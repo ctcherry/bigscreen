@@ -5,7 +5,7 @@ A native, TV-optimised 10-foot interface for browsing and playing a household's 
 ## Library
 
 **Library**:
-Everything bigscreen can browse and play: all Movies and Series known to the Catalog Sources.
+Everything bigscreen can browse and play: the Movies and Series known to the Catalog Sources that have something to play (a Movie with a file, a Series with at least one Episode file). A wanted Title with no files yet is not in the Library.
 _Avoid_: Collection, media server
 
 **Catalog Source**:
