@@ -79,3 +79,17 @@ _Avoid_: Download, import
 **Recently Added**:
 Movies and Series with a recent Arrival that the Household hasn't watched yet.
 _Avoid_: New, latest
+
+## Playback
+
+**Playback Overlay**:
+bigscreen's own controls drawn over a playing Movie or Episode: what's playing, where it is, and the play, track and next-Episode actions.
+_Avoid_: OSD, OSC, controls bar
+
+**Auto-play**:
+Playing the following regular Episode of a Series straight after one ends, without returning to the Series page; it never crosses into a new Season on its own.
+_Avoid_: Binge mode, continuous play
+
+**Next Episode prompt**:
+The card offered near the end of an Episode, counting down to Auto-play of the following Episode.
+_Avoid_: Up next, autoplay countdown
