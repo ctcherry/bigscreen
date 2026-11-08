@@ -8,3 +8,11 @@ bigscreen's main loop blocks in `SDL_WaitEvent` or `SDL_WaitEventTimeout` until 
 - Pads that SDL drives through HIDAPI/hidraw stream reports constantly. While one is connected, bigscreen falls back to polling and accepts the extra wakeups.
 - Every animation must be time-based and declare when it ends, so the loop knows when it can block again.
 - Measured with the render-loop spike (Intel UHD 630, 4K at 60Hz): see the wayfinder ticket "Can an SDL3 + OpenGL render loop meet the speed and idle targets?".
+
+## Amendment: on Wayland, bigscreen paces from its own frame callback
+
+"Draw one frame per vsync" can't be left to `SDL_GL_SetSwapInterval(1)` on Wayland. On linuxbox, with the TV/AVR in standby and the session locked (the normal daily state), KWin answers no frame callbacks and SDL raises no OCCLUDED. Buffers are still released, so an animating loop runs at GPU speed to a dark screen (~107 fps, ~100% GPU). With the display live, SDL's own wait costs 20–55% of a core at 60 Hz there. So on Wayland bigscreen sets swap interval 0, requests `wl_surface.frame` on a private event queue before each swap, and doesn't start the next frame until it is answered. A callback not answered within 100 ms means the output isn't presenting: bigscreen stops drawing and checks every 250 ms until one arrives. On X11 and gamescope it keeps swap interval 1. Measured with the wayfinder ticket "Why doesn't KDE Wayland pace swaps on linuxbox, and how should bigscreen pace frames?": 60 Hz, 4–10% CPU while animating, and 1% CPU in standby.
+
+- Animation clocks keep running through a stall, so the screen comes back at the end state.
+- A fully covered window still gets callbacks on KWin and keeps drawing its (short) animations.
+- If waiting for the callback costs missed vsyncs, allow one frame in flight rather than going back to SDL's wait.
