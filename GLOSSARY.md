@@ -57,13 +57,25 @@ A Movie or Episode is Watched once playback passes the watched threshold (90% by
 _Avoid_: Seen, played, completed
 
 **Continue Watching**:
-The Movies and Episodes with a Resume Point, offered so the Household can pick up where it left off.
+The partly watched Movies, plus at most one partly watched Episode per Series, offered so the Household can pick up where it left off.
 _Avoid_: In progress, on deck
 
 **Next Up**:
-For each recently watched Series, the single Episode it makes most sense to watch next.
+For each Series the Household is following or has recently watched, the first regular Episode after the furthest-along Watched one.
 _Avoid_: Up next, on deck
 
+**Missing Episode**:
+An Episode that has aired but has no file in the Library.
+_Avoid_: Gap, unavailable
+
+**Follow State**:
+The Household's standing choice about a Series: Automatic (bigscreen decides from watch activity), Following (always offered in Next Up), or Ignored (never offered in Next Up or Recently Added).
+_Avoid_: Subscription, dropped, hidden
+
+**Arrival**:
+The moment a Movie or Episode first has a file in the Library; replacing that file with a better copy is not an Arrival.
+_Avoid_: Download, import
+
 **Recently Added**:
-Titles whose Movie or Episode files arrived in the Library recently.
+Movies and Series with a recent Arrival that the Household hasn't watched yet.
 _Avoid_: New, latest
