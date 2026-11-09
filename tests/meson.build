@@ -2,6 +2,7 @@
 #   tests/core/  in-process: the headless core over five faked ports, real
 #                catalog.db/state.db on temp dirs. One executable per area.
 #   tests/cli/   the real `bigscreen` binary as a subprocess.
+#   tests/ui/    pure renderer math (layout, tweens); no display needed.
 # To add a test file, add its name to the matching list below.
 
 test_support_core = static_library('test_support_core',
@@ -41,6 +42,7 @@ cli_tests = [
   'test_cli_logging',
   'test_cli_check_sources',
   'test_cli_paths',
+  'test_cli_launch',
 ]
 
 python3 = find_program('python3')
@@ -61,4 +63,19 @@ foreach name : cli_tests
       'FAKE_SOURCE_PY': fake_source_py,
     },
   )
+endforeach
+
+# tests/ui/: the renderer's pure layout and tween math (no SDL, GL or
+# display). The drawing itself is checked by screenshot
+# (BIGSCREEN_SCREENSHOT), not here.
+ui_tests = [
+  'test_ui_math',
+]
+
+foreach name : ui_tests
+  exe = executable(name, files('ui/' + name + '.c'),
+    include_directories: src_inc,
+    dependencies: ui_math_dep,
+  )
+  test(name, exe, suite: 'ui')
 endforeach

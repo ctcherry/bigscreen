@@ -1,0 +1,25 @@
+#include "ui/keys.h"
+
+static const struct {
+    SDL_Keycode key;
+    bs_action action;
+} key_table[] = {
+    {SDLK_UP, BS_ACTION_UP},
+    {SDLK_DOWN, BS_ACTION_DOWN},
+    {SDLK_LEFT, BS_ACTION_LEFT},
+    {SDLK_RIGHT, BS_ACTION_RIGHT},
+    {SDLK_RETURN, BS_ACTION_SELECT},
+    {SDLK_KP_ENTER, BS_ACTION_SELECT},
+    {SDLK_ESCAPE, BS_ACTION_BACK},
+};
+
+bool bs_key_to_action(SDL_Keycode key, bs_action *out)
+{
+    for (size_t i = 0; i < sizeof key_table / sizeof key_table[0]; i++) {
+        if (key_table[i].key == key) {
+            *out = key_table[i].action;
+            return true;
+        }
+    }
+    return false;
+}

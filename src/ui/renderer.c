@@ -1,0 +1,93 @@
+#include "ui/renderer.h"
+
+#include <stdlib.h>
+
+#include "core/util.h"
+#include "ui/gfx.h"
+#include "ui/screens/painter.h"
+#include "ui/text.h"
+#include "ui/tween.h"
+
+struct bs_renderer {
+    bs_text *text;
+    void *state[BS_SCREEN_KIND_COUNT]; /* each painter's own state */
+    bool have_model;
+    uint64_t revision;
+    int top_kind;      /* -1 = none */
+    size_t depth;      /* stack depth when top_kind was seen */
+    bs_tween fade;     /* 0..1 screen fade-in */
+};
+
+bs_renderer *bs_renderer_create(const char *font_dir, char **error)
+{
+    if (!bs_gfx_init(error))
+        return NULL;
+    bs_renderer *r = bs_xcalloc(1, sizeof *r);
+    r->text = bs_text_create(font_dir, error);
+    if (!r->text) {
+        bs_gfx_shutdown();
+        free(r);
+        return NULL;
+    }
+    for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
+        r->state[k] = bs_painter_for((bs_screen_kind)k)->create();
+    r->top_kind = -1;
+    bs_tween_snap(&r->fade, 1);
+    return r;
+}
+
+void bs_renderer_destroy(bs_renderer *r)
+{
+    if (!r)
+        return;
+    for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
+        bs_painter_for((bs_screen_kind)k)->destroy(r->state[k]);
+    bs_text_destroy(r->text);
+    bs_gfx_shutdown();
+    free(r);
+}
+
+bool bs_renderer_update(bs_renderer *r, const bs_screen_model *model, double now_ms)
+{
+    if (r->have_model && model->revision == r->revision)
+        return false;
+    r->have_model = true;
+    r->revision = model->revision;
+    const bs_model_screen *top = bs_model_top(model);
+    if (!top) {
+        r->top_kind = -1;
+        return true;
+    }
+    /* A different top screen (pushed, popped or replaced) fades in. */
+    bool entered = (int)top->kind != r->top_kind || model->screen_count != r->depth;
+    if (entered) {
+        r->top_kind = (int)top->kind;
+        r->depth = model->screen_count;
+        bs_tween_snap(&r->fade, 0);
+        bs_tween_retarget(&r->fade, 1, now_ms, BS_SCREEN_FADE_MS);
+    }
+    bs_painter_for(top->kind)->update(r->state[top->kind], model, now_ms, entered);
+    return true;
+}
+
+void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, int fb_h, double now_ms)
+{
+    bs_gfx_begin(fb_w, fb_h, bs_view_fit(fb_w, fb_h), BS_COLOR_BG);
+    if (r->top_kind >= 0) {
+        bs_gfx_set_alpha((float)bs_tween_value(&r->fade, now_ms));
+        bs_paint_ctx ctx = {.text = r->text, .now_ms = now_ms};
+        bs_painter_for((bs_screen_kind)r->top_kind)->draw(r->state[r->top_kind], model, &ctx);
+    }
+    bs_gfx_end();
+}
+
+double bs_renderer_animations_end(const bs_renderer *r, double now_ms)
+{
+    double end = bs_tween_active(&r->fade, now_ms) ? bs_tween_end_ms(&r->fade) : -1;
+    if (r->top_kind >= 0) {
+        double e = bs_painter_for((bs_screen_kind)r->top_kind)->animations_end(r->state[r->top_kind], now_ms);
+        if (e > end)
+            end = e;
+    }
+    return end;
+}

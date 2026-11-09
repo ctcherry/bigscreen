@@ -12,6 +12,8 @@
  *   focus       the focused item as a (section, item) path; -1/-1 = none.
  *   next_deadline_ms  when the core next needs bs_core_tick (Clock
  *               monotonic ms), or -1.
+ *   revision    changes whenever the model was rebuilt, so a reader can
+ *               tell "same as last time" without comparing contents.
  *
  * Still to come, appended here by their tickets: the information area
  * (focused Title's details and fanart), Notices (toast and list), the rail,
@@ -112,6 +114,9 @@ typedef struct bs_screen_model {
     size_t section_cap;
     bs_focus focus;
     int64_t next_deadline_ms;
+    /* Bumped by the core each time it rebuilds the model; the renderer
+     * redraws only when it moves. */
+    uint64_t revision;
 } bs_screen_model;
 
 /* ---- Reading ------------------------------------------------------------ */

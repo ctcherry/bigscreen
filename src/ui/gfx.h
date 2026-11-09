@@ -1,0 +1,58 @@
+/*
+ * The GL 3.3 core batch drawer: one shader, one streaming vertex buffer,
+ * shapes as signed-distance rounded rectangles (crisp at any scale), glyphs
+ * from the R8 atlas, and the focus ring with its glow. Everything is
+ * premultiplied alpha.
+ *
+ * Shape calls take canvas units (logical 1920x1080, see grid_layout.h) and
+ * are scaled by the bs_view given to bs_gfx_begin. Glyph quads come in
+ * window pixels so text stays pixel-aligned.
+ *
+ * Main thread only, with the GL context current.
+ */
+#ifndef BS_UI_GFX_H
+#define BS_UI_GFX_H
+
+#include <stdbool.h>
+
+#include "ui/grid_layout.h"
+
+typedef struct bs_color {
+    float r, g, b, a; /* straight (not premultiplied) */
+} bs_color;
+
+/* The palette of direction A, "Cinematic quiet". Amber is for focus,
+ * progress and the primary action only. */
+#define BS_COLOR_BG ((bs_color){0.035f, 0.035f, 0.043f, 1})
+#define BS_COLOR_TEXT ((bs_color){0.94f, 0.92f, 0.88f, 1})
+#define BS_COLOR_TEXT_DIM ((bs_color){0.94f, 0.92f, 0.88f, 0.55f})
+#define BS_COLOR_AMBER ((bs_color){1.0f, 0.74f, 0.36f, 1})
+
+/* Compiles the shader and creates the buffers. false + *error on failure. */
+bool bs_gfx_init(char **error);
+void bs_gfx_shutdown(void);
+
+void bs_gfx_begin(int fb_w, int fb_h, bs_view view, bs_color clear);
+/* Flushes everything drawn since bs_gfx_begin. */
+void bs_gfx_end(void);
+bs_view bs_gfx_view(void);
+
+/* Multiplies every colour drawn after it (screen fades). */
+void bs_gfx_set_alpha(float alpha);
+float bs_gfx_alpha(void);
+/* Restricts drawing to a canvas rectangle; NULL lifts it. */
+void bs_gfx_clip(const bs_rect *canvas_rect);
+
+/* Filled rounded rectangle with a vertical gradient (top -> bottom). */
+void bs_gfx_rrect(bs_rect r, float radius, bs_color top, bs_color bottom);
+/* A ring `width` wide just outside the rect's edge (radius is the rect's
+ * corner radius), then a soft glow fading over `glow` units beyond it. */
+void bs_gfx_ring(bs_rect r, float radius, float width, float glow, bs_color c);
+
+/* For text.c: the atlas texture and one glyph quad in window pixels. */
+void bs_gfx_set_atlas(unsigned texture, int atlas_size);
+void bs_gfx_glyph(float px, float py, float pw, float ph, float u0, float v0, float u1, float v1, bs_color c);
+/* Draws what is queued now (before the atlas is rewritten). */
+void bs_gfx_flush(void);
+
+#endif

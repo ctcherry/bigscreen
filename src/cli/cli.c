@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "core/core.h"
 #include "core/log.h"
@@ -14,6 +15,7 @@
 #include "core/util.h"
 #include "platform/http_curl.h"
 #include "platform/platform.h"
+#include "ui/ui.h"
 
 typedef struct cli_options {
     const char *config_path; /* NULL: the XDG default */
@@ -21,6 +23,7 @@ typedef struct cli_options {
     bool help;
     bool paths;             /* the `paths` subcommand */
     const char *share_root; /* paths --share-root; default /var/mnt */
+    bool sync_once;         /* dev: fetch the catalog headless, then exit */
 } cli_options;
 
 static const char usage_text[] =
@@ -34,6 +37,8 @@ static const char usage_text[] =
     "  paths            suggest [[path_map]] rules for every Sonarr and Radarr\n"
     "                   root folder; never changes the config\n"
     "  --share-root <dir>  where the Media Share is mounted (default /var/mnt)\n"
+    "  --sync-once      fetch the Radarr catalog into the local catalog, then\n"
+    "                   exit without opening the window (for development)\n"
     "  --help           show this help\n";
 
 static bool parse_args(int argc, char **argv, cli_options *opt)
@@ -53,6 +58,8 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
             opt->config_path = argv[++i];
         } else if (strncmp(a, "--config=", 9) == 0 && a[9]) {
             opt->config_path = a + 9;
+        } else if (strcmp(a, "--sync-once") == 0) {
+            opt->sync_once = true;
         } else if (strcmp(a, "paths") == 0 && i == 1) {
             opt->paths = true;
         } else if (strcmp(a, "--share-root") == 0 && opt->paths) {
@@ -70,6 +77,10 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
     }
     if (opt->paths && opt->check) {
         fprintf(stderr, "bigscreen: paths and --check can't be used together.\n");
+        return false;
+    }
+    if (opt->sync_once && (opt->paths || opt->check)) {
+        fprintf(stderr, "bigscreen: --sync-once can't be used with paths or --check.\n");
         return false;
     }
     return true;
@@ -206,7 +217,72 @@ static int run_paths(const bs_paths *paths, const bs_startup *startup, const cha
     return rc;
 }
 
-static int run_app(const bs_paths *paths, const bs_startup *startup)
+/* Where the shipped font is: $BIGSCREEN_DATA_DIR (a Flatpak or dev
+ * override), next to the binary (<prefix>/bin -> <prefix>/share/bigscreen),
+ * the configured datadir, then the source tree for a dev build. */
+static char *find_font_dir(void)
+{
+    char *candidates[4] = {0};
+    int n = 0;
+    const char *env = getenv("BIGSCREEN_DATA_DIR");
+    if (env && env[0])
+        candidates[n++] = bs_path_join(env, "fonts");
+    char exe[4096];
+    ssize_t len = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (len > 0) {
+        exe[len] = '\0';
+        char *bin = bs_path_dirname(exe);
+        candidates[n++] = bs_xasprintf("%s/../share/bigscreen/fonts", bin);
+        free(bin);
+    }
+    candidates[n++] = bs_path_join(BS_DATADIR, "fonts");
+    candidates[n++] = bs_path_join(BS_SOURCE_ASSETS_DIR, "fonts");
+    char *found = NULL;
+    for (int i = 0; i < n; i++) {
+        char *probe = bs_path_join(candidates[i], "Inter-Regular.ttf");
+        if (!found && access(probe, R_OK) == 0)
+            found = bs_xstrdup(candidates[i]);
+        free(probe);
+        free(candidates[i]);
+    }
+    return found;
+}
+
+/* The window and its loop. Dev aids come from the environment:
+ * BIGSCREEN_WINDOWED=1, BIGSCREEN_SCREENSHOT=<file.png>,
+ * BIGSCREEN_ACTIONS=<down,right,...>, BIGSCREEN_SCREENSHOT_DELAY_MS=<ms>. */
+static int run_window(bs_core *core)
+{
+    char *font_dir = find_font_dir();
+    if (!font_dir) {
+        const char *msg = "bigscreen can't find its font (Inter-Regular.ttf); reinstall bigscreen.";
+        BS_LOG_E("app", "%s", msg);
+        printf("%s\n", msg);
+        return BS_EXIT_FAILED;
+    }
+    const char *windowed = getenv("BIGSCREEN_WINDOWED");
+    const char *delay = getenv("BIGSCREEN_SCREENSHOT_DELAY_MS");
+    bs_ui_options ui = {
+        .font_dir = font_dir,
+        .windowed = windowed && windowed[0] && strcmp(windowed, "0") != 0,
+        .screenshot_path = getenv("BIGSCREEN_SCREENSHOT"),
+        .actions = getenv("BIGSCREEN_ACTIONS"),
+        .screenshot_delay_ms = delay && delay[0] ? atof(delay) : -1,
+    };
+    if (ui.screenshot_path && !ui.screenshot_path[0])
+        ui.screenshot_path = NULL;
+    char *error = NULL;
+    int rc = bs_ui_run(core, &ui, &error) == 0 ? BS_EXIT_OK : BS_EXIT_FAILED;
+    if (error) {
+        BS_LOG_E("app", "%s", error);
+        printf("%s\n", error);
+        free(error);
+    }
+    free(font_dir);
+    return rc;
+}
+
+static int run_app(const bs_paths *paths, const bs_startup *startup, bool sync_once)
 {
     const bs_check_report *r = &startup->report;
     for (size_t i = 0; i < r->count; i++) {
@@ -224,10 +300,16 @@ static int run_app(const bs_paths *paths, const bs_startup *startup)
         return BS_EXIT_FAILED;
     }
 
+    /* The core's HTTP port is synchronous and the startup light sync runs
+     * inside bs_core_tick, so with the window up it would block the loop
+     * for up to BS_HTTP_CATALOG_TIMEOUT_MS. Until ticket 05 makes the port
+     * asynchronous, the UI runs with no HTTP port: the sync fails at once
+     * (logged) and the grid shows the local catalog. --sync-once fills the
+     * catalog headless instead. */
     bs_ports ports = {
         .clock = bs_posix_clock(),
         .fs = bs_posix_fs(),
-        .http = bs_curl_http(),
+        .http = sync_once ? bs_curl_http() : NULL,
         /* player and display adapters arrive with their tickets. */
     };
     bs_diags diags = {0};
@@ -238,9 +320,16 @@ static int run_app(const bs_paths *paths, const bs_startup *startup)
     bs_diags_clear(&diags);
     if (!core)
         return BS_EXIT_FAILED;
-    BS_LOG_I("app", "core ready; there is no UI yet, so exiting");
+
+    int rc = BS_EXIT_OK;
+    if (sync_once) {
+        bs_core_tick(core); /* runs the startup light sync */
+        BS_LOG_I("app", "--sync-once: catalog synced, exiting");
+    } else {
+        rc = run_window(core);
+    }
     bs_core_close(core);
-    return BS_EXIT_OK;
+    return rc;
 }
 
 int bs_cli_main(int argc, char **argv)
@@ -271,7 +360,7 @@ int bs_cli_main(int argc, char **argv)
 
     int rc = opt.paths   ? run_paths(&paths, startup, config_path, opt.share_root ? opt.share_root : "/var/mnt")
              : opt.check ? run_check(startup)
-                         : run_app(&paths, startup);
+                         : run_app(&paths, startup, opt.sync_once);
 
     bs_startup_free(startup);
     bs_paths_free(&paths);

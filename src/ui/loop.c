@@ -1,0 +1,300 @@
+/* The Platform Loop; see ui.h. */
+#include <SDL3/SDL.h>
+#include <epoxy/gl.h>
+#include <math.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "core/util.h"
+#include "ui/keys.h"
+#include "ui/mono.h"
+#include "ui/pacer.h"
+#include "ui/renderer.h"
+#include "ui/screenshot.h"
+#include "ui/ui.h"
+
+static atomic_uint wake_type;    /* 0 until registered */
+static atomic_bool wake_pending; /* coalesces bs_ui_wake bursts */
+
+void bs_ui_wake(void)
+{
+    Uint32 type = atomic_load(&wake_type);
+    if (!type || atomic_exchange(&wake_pending, true))
+        return;
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = type;
+    if (!SDL_PushEvent(&e))
+        atomic_store(&wake_pending, false);
+}
+
+typedef enum dev_phase {
+    DEV_OFF,          /* no screenshot asked for */
+    DEV_WAIT_SETTLE,  /* waiting for the first settled frame */
+    DEV_WAIT_SHOT,    /* actions sent; waiting for the frame to shoot */
+} dev_phase;
+
+typedef struct loop {
+    bs_core *core;
+    const bs_ui_options *opt;
+    SDL_Window *window;
+    bs_pacer *pacer;
+    bs_renderer *renderer;
+    int fb_w, fb_h;
+    bool quit, dirty, visible, stalled;
+    long frames;
+    dev_phase dev;
+    double actions_at_ms;
+} loop;
+
+static void send_action(loop *L, bs_action a)
+{
+    bs_core_on_action(L->core, &(bs_action_event){.action = a});
+}
+
+static void handle_event(loop *L, const SDL_Event *e)
+{
+    switch (e->type) {
+    case SDL_EVENT_QUIT:
+        L->quit = true;
+        break;
+    case SDL_EVENT_KEY_DOWN: {
+        bs_action a;
+        /* OS key repeat is ignored; repeat becomes the Input Mapper's job
+         * (ticket 22). */
+        if (!e->key.repeat && bs_key_to_action(e->key.key, &a))
+            send_action(L, a);
+        break;
+    }
+    case SDL_EVENT_WINDOW_HIDDEN:
+    case SDL_EVENT_WINDOW_MINIMIZED:
+    case SDL_EVENT_WINDOW_OCCLUDED:
+        if (L->visible)
+            BS_LOG_D("ui", "window hidden: not drawing");
+        L->visible = false;
+        break;
+    case SDL_EVENT_WINDOW_SHOWN:
+    case SDL_EVENT_WINDOW_RESTORED:
+    case SDL_EVENT_WINDOW_EXPOSED:
+    case SDL_EVENT_WINDOW_MAXIMIZED:
+        L->visible = true;
+        L->dirty = true;
+        break;
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        SDL_GetWindowSizeInPixels(L->window, &L->fb_w, &L->fb_h);
+        L->dirty = true;
+        break;
+    default:
+        if (e->type == atomic_load(&wake_type)) {
+            atomic_store(&wake_pending, false);
+            /* On wake: drain worker queues into the core here (ticket 05). */
+        }
+        break;
+    }
+}
+
+static void send_dev_actions(loop *L)
+{
+    char *list = bs_xstrdup(L->opt->actions ? L->opt->actions : "");
+    char *save = NULL;
+    for (char *tok = strtok_r(list, ", ", &save); tok; tok = strtok_r(NULL, ", ", &save)) {
+        bs_action a;
+        if (strncmp(tok, "key:", 4) == 0) {
+            /* "key:Down": a synthetic key press through the key table. */
+            SDL_Event e;
+            SDL_zero(e);
+            e.type = SDL_EVENT_KEY_DOWN;
+            e.key.key = SDL_GetKeyFromName(tok + 4);
+            e.key.down = true;
+            if (e.key.key == SDLK_UNKNOWN)
+                BS_LOG_W("ui", "BIGSCREEN_ACTIONS: unknown key \"%s\"", tok + 4);
+            else
+                handle_event(L, &e);
+        } else if (bs_action_from_name(tok, &a))
+            send_action(L, a);
+        else
+            BS_LOG_W("ui", "BIGSCREEN_ACTIONS: unknown action \"%s\"", tok);
+    }
+    free(list);
+}
+
+/* After drawing a frame (before the swap): the screenshot dev aid. Returns
+ * true when the frame was written and the loop should end. */
+static bool dev_after_draw(loop *L, double now, bool settled)
+{
+    if (L->dev == DEV_WAIT_SETTLE && settled) {
+        if (!L->opt->actions || !L->opt->actions[0]) {
+            L->dev = DEV_WAIT_SHOT;
+        } else {
+            send_dev_actions(L);
+            L->actions_at_ms = now;
+            L->dev = DEV_WAIT_SHOT;
+            return false; /* the actions' frames come next */
+        }
+    }
+    if (L->dev != DEV_WAIT_SHOT)
+        return false;
+    bool due = L->opt->screenshot_delay_ms >= 0 && L->actions_at_ms > 0
+                   ? now >= L->actions_at_ms + L->opt->screenshot_delay_ms
+                   : settled;
+    if (!due)
+        return false;
+    if (bs_screenshot_write(L->opt->screenshot_path, L->fb_w, L->fb_h))
+        BS_LOG_I("ui", "screenshot written to %s (%dx%d)", L->opt->screenshot_path, L->fb_w, L->fb_h);
+    else
+        BS_LOG_E("ui", "couldn't write the screenshot %s", L->opt->screenshot_path);
+    return true;
+}
+
+static void sleep_until_needed(loop *L, double now)
+{
+    double wake = -1;
+    int64_t dl = bs_core_next_deadline_ms(L->core);
+    if (dl >= 0)
+        wake = (double)dl;
+    if (L->stalled && (wake < 0 || now + BS_PACE_STALLED_POLL_MS < wake))
+        wake = now + BS_PACE_STALLED_POLL_MS;
+    SDL_Event e;
+    bool got;
+    if (wake < 0) {
+        got = SDL_WaitEvent(&e);
+    } else {
+        double ms = wake - now;
+        got = SDL_WaitEventTimeout(&e, ms <= 0 ? 0 : (Sint32)ceil(ms));
+    }
+    if (got)
+        handle_event(L, &e);
+}
+
+static void run(loop *L)
+{
+    while (!L->quit) {
+        double now = bs_mono_ms();
+        int64_t dl = bs_core_next_deadline_ms(L->core);
+        if (dl >= 0 && now >= (double)dl)
+            bs_core_tick(L->core);
+        const bs_screen_model *model = bs_core_model(L->core);
+        if (bs_renderer_update(L->renderer, model, now))
+            L->dirty = true;
+        if (L->stalled && bs_pacer_wait(L->pacer, now)) {
+            BS_LOG_I("ui", "frame callback answered: the output is presenting again");
+            L->stalled = false;
+            L->dirty = true;
+        }
+
+        bool animating = bs_renderer_animations_end(L->renderer, now) > now;
+        if (!(L->dirty || animating) || !L->visible || L->stalled) {
+            sleep_until_needed(L, now);
+            SDL_Event e;
+            while (!L->quit && SDL_PollEvent(&e))
+                handle_event(L, &e);
+            continue;
+        }
+
+        SDL_Event e;
+        while (!L->quit && SDL_PollEvent(&e))
+            handle_event(L, &e);
+        if (L->quit)
+            break;
+        if (bs_pacer_pending(L->pacer)) {
+            if (!bs_pacer_wait(L->pacer, bs_pacer_requested_ms(L->pacer) + BS_PACE_STALL_MS)) {
+                BS_LOG_I("ui", "no frame callback for %.0f ms: the output isn't presenting, so drawing stops",
+                         BS_PACE_STALL_MS);
+                L->stalled = true;
+                continue;
+            }
+        }
+        /* Events may have changed the model; draw the latest. */
+        now = bs_mono_ms();
+        model = bs_core_model(L->core);
+        bs_renderer_update(L->renderer, model, now);
+        bs_renderer_draw(L->renderer, model, L->fb_w, L->fb_h, now);
+        /* A frame drawn mid-animation is followed by one more, so the last
+         * frame shows the exact end state even if it falls between vsyncs. */
+        bool mid_animation = bs_renderer_animations_end(L->renderer, now) >= 0;
+        L->dirty = mid_animation;
+        L->frames++;
+        if (L->dev != DEV_OFF) {
+            int64_t next = bs_core_next_deadline_ms(L->core);
+            bool settled = !mid_animation && (next < 0 || next > now);
+            if (dev_after_draw(L, now, settled))
+                break;
+        }
+        bs_pacer_before_swap(L->pacer, bs_mono_ms());
+        SDL_GL_SwapWindow(L->window);
+    }
+}
+
+int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
+{
+    SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1"); /* let the TV sleep */
+    SDL_SetHint(SDL_HINT_APP_ID, "bigscreen");
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+        *error = bs_xasprintf("bigscreen couldn't open its window (%s). Start it from a desktop session.",
+                              SDL_GetError());
+        return 1;
+    }
+    loop L = {.core = core, .opt = opt, .visible = true, .dirty = true};
+    L.dev = opt->screenshot_path ? DEV_WAIT_SETTLE : DEV_OFF;
+    int rc = 1;
+    SDL_GLContext ctx = NULL;
+
+    Uint32 type = SDL_RegisterEvents(1);
+    atomic_store(&wake_type, type == 0 || type == (Uint32)-1 ? 0u : type);
+
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+
+    SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    int w = 1920, h = 1080;
+    if (opt->windowed) {
+        flags |= SDL_WINDOW_RESIZABLE;
+    } else {
+        SDL_Rect bounds;
+        if (SDL_GetDisplayBounds(SDL_GetPrimaryDisplay(), &bounds)) {
+            w = bounds.w;
+            h = bounds.h;
+        }
+        flags |= SDL_WINDOW_FULLSCREEN;
+    }
+    L.window = SDL_CreateWindow("bigscreen", w, h, flags);
+    if (!L.window) {
+        *error = bs_xasprintf("bigscreen couldn't open its window (%s).", SDL_GetError());
+        goto out;
+    }
+    ctx = SDL_GL_CreateContext(L.window);
+    if (!ctx) {
+        *error = bs_xasprintf("bigscreen needs OpenGL 3.3, and the driver refused it (%s).", SDL_GetError());
+        goto out;
+    }
+    L.pacer = bs_pacer_create(L.window);
+    SDL_SyncWindow(L.window);
+    SDL_GetWindowSizeInPixels(L.window, &L.fb_w, &L.fb_h);
+    BS_LOG_I("ui", "SDL %d.%d.%d, %s, GL %s (%s), %dx%d pixels", SDL_MAJOR_VERSION, SDL_MINOR_VERSION,
+             SDL_MICRO_VERSION, SDL_GetCurrentVideoDriver(), (const char *)glGetString(GL_VERSION),
+             (const char *)glGetString(GL_RENDERER), L.fb_w, L.fb_h);
+    L.renderer = bs_renderer_create(opt->font_dir, error);
+    if (!L.renderer)
+        goto out;
+
+    run(&L);
+    BS_LOG_I("ui", "window closed after %ld frames", L.frames);
+    rc = 0;
+
+out:
+    atomic_store(&wake_type, 0u);
+    bs_renderer_destroy(L.renderer);
+    bs_pacer_destroy(L.pacer);
+    if (ctx)
+        SDL_GL_DestroyContext(ctx);
+    if (L.window)
+        SDL_DestroyWindow(L.window);
+    SDL_Quit();
+    return rc;
+}

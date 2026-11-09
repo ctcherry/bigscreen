@@ -264,6 +264,25 @@ static void test_other_actions_leave_focus_alone(void)
     test_env_free(env);
 }
 
+/* The renderer redraws only when the model's revision moves. */
+static void test_the_revision_moves_only_when_the_model_changes(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 10);
+    uint64_t r0 = bs_core_model(core)->revision;
+    CHECK(bs_core_model(core)->revision == r0); /* reading again is no change */
+    press(core, BS_ACTION_LEFT);                /* column 0: not consumed */
+    press(core, BS_ACTION_SEARCH);              /* no Search yet */
+    bs_core_tick(core);                         /* nothing due */
+    CHECK(bs_core_model(core)->revision == r0);
+    press(core, BS_ACTION_RIGHT);
+    uint64_t r1 = bs_core_model(core)->revision;
+    CHECK(r1 != r0);
+    press(core, BS_ACTION_UP); /* top row: focus stays */
+    CHECK(bs_core_model(core)->revision == r1);
+    test_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_the_movies_grid_is_on_screen_with_poster_cards);
@@ -277,5 +296,6 @@ int main(void)
     RUN(test_down_into_a_short_last_row_lands_on_its_last_poster);
     RUN(test_a_single_row_does_not_move_vertically);
     RUN(test_other_actions_leave_focus_alone);
+    RUN(test_the_revision_moves_only_when_the_model_changes);
     return test_report();
 }

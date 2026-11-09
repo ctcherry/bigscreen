@@ -22,6 +22,7 @@ struct bs_core {
 
     bs_screen_model model;
     bool model_dirty;
+    uint64_t model_revision; /* survives bs_model_clear */
 
     int64_t light_sync_due_ms; /* monotonic; -1 = not scheduled */
 };
@@ -209,6 +210,7 @@ const bs_screen_model *bs_core_model(bs_core *core)
     if (top && ops_of(top)->build_model)
         ops_of(top)->build_model(core, top, &core->model);
     core->model.next_deadline_ms = bs_core_next_deadline_ms(core);
+    core->model.revision = ++core->model_revision;
     core->model_dirty = false;
     return &core->model;
 }

@@ -1,0 +1,47 @@
+/*
+ * The Platform Loop (spec module 15) and the window: everything that needs
+ * SDL, GL or Wayland. The CLI calls bs_ui_run only for a plain launch with
+ * a valid config, so `--check` and `paths` never initialise SDL.
+ *
+ * The loop (ADR 0004):
+ *   - blocks in SDL_WaitEvent / SDL_WaitEventTimeout until an event, the
+ *     core's next deadline (bs_core_next_deadline_ms) or, while the output
+ *     is stalled, the 250 ms poll;
+ *   - draws only while the Screen Model changed (its revision moved) or a
+ *     renderer animation runs, and never while hidden, minimised or occluded;
+ *   - paces frames with bs_pacer (Wayland frame callback, else swap
+ *     interval 1).
+ *
+ * Waking the loop from another thread: call bs_ui_wake(). It pushes one SDL
+ * user event (registered at start-up; coalesced, so a burst of calls costs
+ * one wakeup). A worker never calls the core: it puts its result on its own
+ * locked queue and wakes the loop, and the loop drains that queue into the
+ * core on its thread (the "on wake" step in loop.c, empty until ticket 05's
+ * network and decode workers), then re-reads the Screen Model.
+ */
+#ifndef BS_UI_H
+#define BS_UI_H
+
+#include <stdbool.h>
+
+#include "core/core.h"
+
+typedef struct bs_ui_options {
+    const char *font_dir; /* holds Inter-*.ttf */
+    bool windowed;        /* dev: a 1920x1080 window instead of fullscreen */
+    /* Dev aids (BIGSCREEN_SCREENSHOT, BIGSCREEN_ACTIONS,
+     * BIGSCREEN_SCREENSHOT_DELAY_MS): */
+    const char *screenshot_path; /* write a frame as PNG, then exit */
+    const char *actions;         /* "down,right,key:Down,...": Actions, or key presses
+                                    through the key table, once the first frame settles */
+    double screenshot_delay_ms;  /* < 0: shoot the next settled frame; else the
+                                    first frame this long after the actions */
+} bs_ui_options;
+
+/* Runs until the window is closed. 0, or 1 with *error set to a sentence. */
+int bs_ui_run(bs_core *core, const bs_ui_options *options, char **error);
+
+/* Thread-safe; does nothing before bs_ui_run has started. */
+void bs_ui_wake(void);
+
+#endif

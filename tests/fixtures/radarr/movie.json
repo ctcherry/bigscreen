@@ -1,0 +1,2773 @@
+[
+ {
+  "id": 1,
+  "title": "Alien",
+  "originalTitle": "Alien",
+  "sortTitle": "alien",
+  "year": 1979,
+  "tmdbId": 348,
+  "imdbId": "tt0078748",
+  "runtime": 117,
+  "certification": "R",
+  "genres": [
+   "Horror",
+   "Science Fiction"
+  ],
+  "overview": "A fixture overview for Alien.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Alien (1979)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 101000,
+    "value": 8.5,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 5100,
+    "value": 8.2,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/1/poster.jpg?lastWrite=1700007919",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture348.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/1/fanart.jpg?lastWrite=1700007919",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture348f.jpg"
+   }
+  ],
+  "added": "2025-02-02T12:00:00Z",
+  "movieFile": {
+   "id": 1001,
+   "movieId": 1,
+   "relativePath": "Alien (1979).mkv",
+   "path": "/movies/Alien (1979)/Alien (1979).mkv",
+   "size": 4123456789,
+   "dateAdded": "2025-02-02T20:30:00Z"
+  }
+ },
+ {
+  "id": 2,
+  "title": "Amélie",
+  "originalTitle": "Amélie",
+  "sortTitle": "amlie",
+  "year": 2001,
+  "tmdbId": 194,
+  "imdbId": "tt0211915",
+  "runtime": 122,
+  "certification": "R",
+  "genres": [
+   "Comedy",
+   "Romance"
+  ],
+  "overview": "A fixture overview for Amélie.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Amélie (2001)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 102000,
+    "value": 8.3,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 5200,
+    "value": 8.0,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/2/poster.jpg?lastWrite=1700015838",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture194.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/2/fanart.jpg?lastWrite=1700015838",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture194f.jpg"
+   }
+  ],
+  "added": "2025-03-03T12:00:00Z",
+  "movieFile": {
+   "id": 1002,
+   "movieId": 2,
+   "relativePath": "Amélie (2001).mkv",
+   "path": "/movies/Amélie (2001)/Amélie (2001).mkv",
+   "size": 4246913578,
+   "dateAdded": "2025-03-03T20:30:00Z"
+  }
+ },
+ {
+  "id": 3,
+  "title": "Arrival",
+  "originalTitle": "Arrival",
+  "sortTitle": "arrival",
+  "year": 2016,
+  "tmdbId": 329865,
+  "imdbId": "tt2543164",
+  "runtime": 116,
+  "certification": "PG-13",
+  "genres": [
+   "Drama",
+   "Science Fiction",
+   "Mystery"
+  ],
+  "overview": "A fixture overview for Arrival.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Arrival (2016)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 103000,
+    "value": 7.9,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 5300,
+    "value": 7.6,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/3/poster.jpg?lastWrite=1700023757",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture329865.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/3/fanart.jpg?lastWrite=1700023757",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture329865f.jpg"
+   }
+  ],
+  "added": "2025-04-04T12:00:00Z",
+  "movieFile": {
+   "id": 1003,
+   "movieId": 3,
+   "relativePath": "Arrival (2016).mkv",
+   "path": "/movies/Arrival (2016)/Arrival (2016).mkv",
+   "size": 4370370367,
+   "dateAdded": "2025-04-04T20:30:00Z"
+  }
+ },
+ {
+  "id": 4,
+  "title": "Blade Runner 2049",
+  "originalTitle": "Blade Runner 2049",
+  "sortTitle": "blade runner 2049",
+  "year": 2017,
+  "tmdbId": 335984,
+  "imdbId": "tt1856101",
+  "runtime": 164,
+  "certification": "R",
+  "genres": [
+   "Science Fiction",
+   "Drama"
+  ],
+  "overview": "A fixture overview for Blade Runner 2049.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Blade Runner 2049 (2017)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 104000,
+    "value": 8.0,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 5400,
+    "value": 7.7,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/4/poster.jpg?lastWrite=1700031676",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture335984.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/4/fanart.jpg?lastWrite=1700031676",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture335984f.jpg"
+   }
+  ],
+  "added": "2025-05-05T12:00:00Z",
+  "movieFile": {
+   "id": 1004,
+   "movieId": 4,
+   "relativePath": "Blade Runner 2049 (2017).mkv",
+   "path": "/movies/Blade Runner 2049 (2017)/Blade Runner 2049 (2017).mkv",
+   "size": 4493827156,
+   "dateAdded": "2025-05-05T20:30:00Z"
+  }
+ },
+ {
+  "id": 5,
+  "title": "Back to the Future",
+  "originalTitle": "Back to the Future",
+  "sortTitle": "back to the future",
+  "year": 1985,
+  "tmdbId": 105,
+  "imdbId": "tt0088763",
+  "runtime": 116,
+  "certification": "PG",
+  "genres": [
+   "Adventure",
+   "Comedy",
+   "Science Fiction"
+  ],
+  "overview": "A fixture overview for Back to the Future.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Back to the Future (1985)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 105000,
+    "value": 8.5,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 5500,
+    "value": 8.2,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/5/poster.jpg?lastWrite=1700039595",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture105.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/5/fanart.jpg?lastWrite=1700039595",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture105f.jpg"
+   }
+  ],
+  "added": "2025-06-06T12:00:00Z",
+  "movieFile": {
+   "id": 1005,
+   "movieId": 5,
+   "relativePath": "Back to the Future (1985).mkv",
+   "path": "/movies/Back to the Future (1985)/Back to the Future (1985).mkv",
+   "size": 4617283945,
+   "dateAdded": "2025-06-06T20:30:00Z"
+  }
+ },
+ {
+  "id": 6,
+  "title": "Before Sunrise",
+  "originalTitle": "Before Sunrise",
+  "sortTitle": "before sunrise",
+  "year": 1995,
+  "tmdbId": 76,
+  "imdbId": "tt0112471",
+  "runtime": 101,
+  "certification": "R",
+  "genres": [
+   "Drama",
+   "Romance"
+  ],
+  "overview": "A fixture overview for Before Sunrise.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Before Sunrise (1995)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 106000,
+    "value": 8.1,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 5600,
+    "value": 7.8,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/6/poster.jpg?lastWrite=1700047514",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture76.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/6/fanart.jpg?lastWrite=1700047514",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture76f.jpg"
+   }
+  ],
+  "added": "2025-07-07T12:00:00Z",
+  "movieFile": {
+   "id": 1006,
+   "movieId": 6,
+   "relativePath": "Before Sunrise (1995).mkv",
+   "path": "/movies/Before Sunrise (1995)/Before Sunrise (1995).mkv",
+   "size": 4740740734,
+   "dateAdded": "2025-07-07T20:30:00Z"
+  }
+ },
+ {
+  "id": 7,
+  "title": "The Big Lebowski",
+  "originalTitle": "The Big Lebowski",
+  "sortTitle": "big lebowski",
+  "year": 1998,
+  "tmdbId": 115,
+  "imdbId": "tt0118715",
+  "runtime": 117,
+  "certification": "R",
+  "genres": [
+   "Comedy",
+   "Crime"
+  ],
+  "overview": "A fixture overview for The Big Lebowski.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/The Big Lebowski (1998)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 107000,
+    "value": 8.1,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 5700,
+    "value": 7.8,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/7/poster.jpg?lastWrite=1700055433",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture115.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/7/fanart.jpg?lastWrite=1700055433",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture115f.jpg"
+   }
+  ],
+  "added": "2025-08-08T12:00:00Z",
+  "movieFile": {
+   "id": 1007,
+   "movieId": 7,
+   "relativePath": "The Big Lebowski (1998).mkv",
+   "path": "/movies/The Big Lebowski (1998)/The Big Lebowski (1998).mkv",
+   "size": 4864197523,
+   "dateAdded": "2025-08-08T20:30:00Z"
+  }
+ },
+ {
+  "id": 8,
+  "title": "Casablanca",
+  "originalTitle": "Casablanca",
+  "sortTitle": "casablanca",
+  "year": 1942,
+  "tmdbId": 289,
+  "imdbId": "tt0034583",
+  "runtime": 102,
+  "certification": "PG",
+  "genres": [
+   "Drama",
+   "Romance"
+  ],
+  "overview": "A fixture overview for Casablanca.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Casablanca (1942)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 108000,
+    "value": 8.5,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 5800,
+    "value": 8.2,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/8/poster.jpg?lastWrite=1700063352",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture289.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/8/fanart.jpg?lastWrite=1700063352",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture289f.jpg"
+   }
+  ],
+  "added": "2025-09-09T12:00:00Z",
+  "movieFile": {
+   "id": 1008,
+   "movieId": 8,
+   "relativePath": "Casablanca (1942).mkv",
+   "path": "/movies/Casablanca (1942)/Casablanca (1942).mkv",
+   "size": 4987654312,
+   "dateAdded": "2025-09-09T20:30:00Z"
+  }
+ },
+ {
+  "id": 9,
+  "title": "Children of Men",
+  "originalTitle": "Children of Men",
+  "sortTitle": "children of men",
+  "year": 2006,
+  "tmdbId": 9693,
+  "imdbId": "tt0206634",
+  "runtime": 109,
+  "certification": "R",
+  "genres": [
+   "Drama",
+   "Science Fiction",
+   "Thriller"
+  ],
+  "overview": "A fixture overview for Children of Men.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Children of Men (2006)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 109000,
+    "value": 7.9,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 5900,
+    "value": 7.6,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/9/poster.jpg?lastWrite=1700071271",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture9693.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/9/fanart.jpg?lastWrite=1700071271",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture9693f.jpg"
+   }
+  ],
+  "added": "2025-10-10T12:00:00Z",
+  "movieFile": {
+   "id": 1009,
+   "movieId": 9,
+   "relativePath": "Children of Men (2006).mkv",
+   "path": "/movies/Children of Men (2006)/Children of Men (2006).mkv",
+   "size": 5111111101,
+   "dateAdded": "2025-10-10T20:30:00Z"
+  }
+ },
+ {
+  "id": 10,
+  "title": "Coco",
+  "originalTitle": "Coco",
+  "sortTitle": "coco",
+  "year": 2017,
+  "tmdbId": 354912,
+  "imdbId": "tt2380307",
+  "runtime": 105,
+  "certification": "PG",
+  "genres": [
+   "Animation",
+   "Family",
+   "Fantasy"
+  ],
+  "overview": "A fixture overview for Coco.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Coco (2017)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 110000,
+    "value": 8.4,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 6000,
+    "value": 8.1,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/10/poster.jpg?lastWrite=1700079190",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture354912.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/10/fanart.jpg?lastWrite=1700079190",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture354912f.jpg"
+   }
+  ],
+  "added": "2025-11-11T12:00:00Z",
+  "movieFile": {
+   "id": 1010,
+   "movieId": 10,
+   "relativePath": "Coco (2017).mkv",
+   "path": "/movies/Coco (2017)/Coco (2017).mkv",
+   "size": 5234567890,
+   "dateAdded": "2025-11-11T20:30:00Z"
+  }
+ },
+ {
+  "id": 11,
+  "title": "The Dark Knight",
+  "originalTitle": "The Dark Knight",
+  "sortTitle": "dark knight",
+  "year": 2008,
+  "tmdbId": 155,
+  "imdbId": "tt0468569",
+  "runtime": 152,
+  "certification": "PG-13",
+  "genres": [
+   "Drama",
+   "Action",
+   "Crime"
+  ],
+  "overview": "A fixture overview for The Dark Knight.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/The Dark Knight (2008)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 111000,
+    "value": 9.0,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 6100,
+    "value": 8.7,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/11/poster.jpg?lastWrite=1700087109",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture155.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/11/fanart.jpg?lastWrite=1700087109",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture155f.jpg"
+   }
+  ],
+  "added": "2025-12-12T12:00:00Z",
+  "movieFile": {
+   "id": 1011,
+   "movieId": 11,
+   "relativePath": "The Dark Knight (2008).mkv",
+   "path": "/movies/The Dark Knight (2008)/The Dark Knight (2008).mkv",
+   "size": 5358024679,
+   "dateAdded": "2025-12-12T20:30:00Z"
+  }
+ },
+ {
+  "id": 12,
+  "title": "Dune",
+  "originalTitle": "Dune",
+  "sortTitle": "dune",
+  "year": 2021,
+  "tmdbId": 438631,
+  "imdbId": "tt1160419",
+  "runtime": 155,
+  "certification": "PG-13",
+  "genres": [
+   "Science Fiction",
+   "Adventure"
+  ],
+  "overview": "A fixture overview for Dune.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Dune (2021)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 112000,
+    "value": 8.0,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 6200,
+    "value": 7.7,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/12/poster.jpg?lastWrite=1700095028",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture438631.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/12/fanart.jpg?lastWrite=1700095028",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture438631f.jpg"
+   }
+  ],
+  "added": "2025-01-13T12:00:00Z",
+  "movieFile": {
+   "id": 1012,
+   "movieId": 12,
+   "relativePath": "Dune (2021).mkv",
+   "path": "/movies/Dune (2021)/Dune (2021).mkv",
+   "size": 5481481468,
+   "dateAdded": "2025-01-13T20:30:00Z"
+  }
+ },
+ {
+  "id": 13,
+  "title": "Dune: Part Two",
+  "originalTitle": "Dune: Part Two",
+  "sortTitle": "dune part two",
+  "year": 2024,
+  "tmdbId": 693134,
+  "imdbId": "tt15239678",
+  "runtime": 167,
+  "certification": "PG-13",
+  "genres": [
+   "Science Fiction",
+   "Adventure"
+  ],
+  "overview": "A fixture overview for Dune: Part Two.",
+  "monitored": true,
+  "hasFile": false,
+  "path": "/movies/Dune Part Two (2024)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 113000,
+    "value": 8.5,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 6300,
+    "value": 8.2,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/13/poster.jpg?lastWrite=1700102947",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture693134.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/13/fanart.jpg?lastWrite=1700102947",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture693134f.jpg"
+   }
+  ],
+  "added": "2025-02-14T12:00:00Z"
+ },
+ {
+  "id": 14,
+  "title": "Eternal Sunshine of the Spotless Mind",
+  "originalTitle": "Eternal Sunshine of the Spotless Mind",
+  "sortTitle": "eternal sunshine of the spotless mind",
+  "year": 2004,
+  "tmdbId": 38,
+  "imdbId": "tt0338013",
+  "runtime": 108,
+  "certification": "R",
+  "genres": [
+   "Science Fiction",
+   "Drama",
+   "Romance"
+  ],
+  "overview": "A fixture overview for Eternal Sunshine of the Spotless Mind.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Eternal Sunshine of the Spotless Mind (2004)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 114000,
+    "value": 8.3,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 6400,
+    "value": 8.0,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/14/poster.jpg?lastWrite=1700110866",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture38.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/14/fanart.jpg?lastWrite=1700110866",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture38f.jpg"
+   }
+  ],
+  "added": "2025-03-15T12:00:00Z",
+  "movieFile": {
+   "id": 1014,
+   "movieId": 14,
+   "relativePath": "Eternal Sunshine of the Spotless Mind (2004).mkv",
+   "path": "/movies/Eternal Sunshine of the Spotless Mind (2004)/Eternal Sunshine of the Spotless Mind (2004).mkv",
+   "size": 5728395046,
+   "dateAdded": "2025-03-15T20:30:00Z"
+  }
+ },
+ {
+  "id": 15,
+  "title": "Everything Everywhere All at Once",
+  "originalTitle": "Everything Everywhere All at Once",
+  "sortTitle": "everything everywhere all at once",
+  "year": 2022,
+  "tmdbId": 545611,
+  "imdbId": "tt6710474",
+  "runtime": 140,
+  "certification": "R",
+  "genres": [
+   "Action",
+   "Adventure",
+   "Science Fiction"
+  ],
+  "overview": "A fixture overview for Everything Everywhere All at Once.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Everything Everywhere All at Once (2022)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 115000,
+    "value": 7.8,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 6500,
+    "value": 7.5,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/15/poster.jpg?lastWrite=1700118785",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture545611.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/15/fanart.jpg?lastWrite=1700118785",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture545611f.jpg"
+   }
+  ],
+  "added": "2025-04-16T12:00:00Z",
+  "movieFile": {
+   "id": 1015,
+   "movieId": 15,
+   "relativePath": "Everything Everywhere All at Once (2022).mkv",
+   "path": "/movies/Everything Everywhere All at Once (2022)/Everything Everywhere All at Once (2022).mkv",
+   "size": 5851851835,
+   "dateAdded": "2025-04-16T20:30:00Z"
+  }
+ },
+ {
+  "id": 16,
+  "title": "Fargo",
+  "originalTitle": "Fargo",
+  "sortTitle": "fargo",
+  "year": 1996,
+  "tmdbId": 275,
+  "imdbId": "tt0116282",
+  "runtime": 98,
+  "certification": "R",
+  "genres": [
+   "Crime",
+   "Drama",
+   "Thriller"
+  ],
+  "overview": "A fixture overview for Fargo.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Fargo (1996)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 116000,
+    "value": 8.1,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 6600,
+    "value": 7.8,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/16/poster.jpg?lastWrite=1700126704",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture275.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/16/fanart.jpg?lastWrite=1700126704",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture275f.jpg"
+   }
+  ],
+  "added": "2025-05-17T12:00:00Z",
+  "movieFile": {
+   "id": 1016,
+   "movieId": 16,
+   "relativePath": "Fargo (1996).mkv",
+   "path": "/movies/Fargo (1996)/Fargo (1996).mkv",
+   "size": 5975308624,
+   "dateAdded": "2025-05-17T20:30:00Z"
+  }
+ },
+ {
+  "id": 17,
+  "title": "Finding Nemo",
+  "originalTitle": "Finding Nemo",
+  "sortTitle": "finding nemo",
+  "year": 2003,
+  "tmdbId": 12,
+  "imdbId": "tt0266543",
+  "runtime": 100,
+  "certification": "G",
+  "genres": [
+   "Animation",
+   "Family"
+  ],
+  "overview": "A fixture overview for Finding Nemo.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Finding Nemo (2003)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 117000,
+    "value": 8.2,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 6700,
+    "value": 7.9,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/17/poster.jpg?lastWrite=1700134623",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture12.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/17/fanart.jpg?lastWrite=1700134623",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture12f.jpg"
+   }
+  ],
+  "added": "2025-06-18T12:00:00Z",
+  "movieFile": {
+   "id": 1017,
+   "movieId": 17,
+   "relativePath": "Finding Nemo (2003).mkv",
+   "path": "/movies/Finding Nemo (2003)/Finding Nemo (2003).mkv",
+   "size": 6098765413,
+   "dateAdded": "2025-06-18T20:30:00Z"
+  }
+ },
+ {
+  "id": 18,
+  "title": "The Godfather",
+  "originalTitle": "The Godfather",
+  "sortTitle": "godfather",
+  "year": 1972,
+  "tmdbId": 238,
+  "imdbId": "tt0068646",
+  "runtime": 175,
+  "certification": "R",
+  "genres": [
+   "Drama",
+   "Crime"
+  ],
+  "overview": "A fixture overview for The Godfather.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/The Godfather (1972)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 118000,
+    "value": 9.2,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 6800,
+    "value": 8.9,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/18/poster.jpg?lastWrite=1700142542",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture238.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/18/fanart.jpg?lastWrite=1700142542",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture238f.jpg"
+   }
+  ],
+  "added": "2025-07-19T12:00:00Z",
+  "movieFile": {
+   "id": 1018,
+   "movieId": 18,
+   "relativePath": "The Godfather (1972).mkv",
+   "path": "/movies/The Godfather (1972)/The Godfather (1972).mkv",
+   "size": 6222222202,
+   "dateAdded": "2025-07-19T20:30:00Z"
+  }
+ },
+ {
+  "id": 19,
+  "title": "The Grand Budapest Hotel",
+  "originalTitle": "The Grand Budapest Hotel",
+  "sortTitle": "grand budapest hotel",
+  "year": 2014,
+  "tmdbId": 120467,
+  "imdbId": "tt2278388",
+  "runtime": 100,
+  "certification": "R",
+  "genres": [
+   "Comedy",
+   "Drama"
+  ],
+  "overview": "A fixture overview for The Grand Budapest Hotel.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/The Grand Budapest Hotel (2014)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 119000,
+    "value": 8.1,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 6900,
+    "value": 7.8,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/19/poster.jpg?lastWrite=1700150461",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture120467.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/19/fanart.jpg?lastWrite=1700150461",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture120467f.jpg"
+   }
+  ],
+  "added": "2025-08-20T12:00:00Z",
+  "movieFile": {
+   "id": 1019,
+   "movieId": 19,
+   "relativePath": "The Grand Budapest Hotel (2014).mkv",
+   "path": "/movies/The Grand Budapest Hotel (2014)/The Grand Budapest Hotel (2014).mkv",
+   "size": 6345678991,
+   "dateAdded": "2025-08-20T20:30:00Z"
+  }
+ },
+ {
+  "id": 20,
+  "title": "Gravity",
+  "originalTitle": "Gravity",
+  "sortTitle": "gravity",
+  "year": 2013,
+  "tmdbId": 49047,
+  "imdbId": "tt1454468",
+  "runtime": 91,
+  "certification": "PG-13",
+  "genres": [
+   "Science Fiction",
+   "Thriller",
+   "Drama"
+  ],
+  "overview": "A fixture overview for Gravity.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Gravity (2013)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 120000,
+    "value": 7.7,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 7000,
+    "value": 7.4,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/20/poster.jpg?lastWrite=1700158380",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture49047.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/20/fanart.jpg?lastWrite=1700158380",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture49047f.jpg"
+   }
+  ],
+  "added": "2025-09-21T12:00:00Z",
+  "movieFile": {
+   "id": 1020,
+   "movieId": 20,
+   "relativePath": "Gravity (2013).mkv",
+   "path": "/movies/Gravity (2013)/Gravity (2013).mkv",
+   "size": 6469135780,
+   "dateAdded": "2025-09-21T20:30:00Z"
+  }
+ },
+ {
+  "id": 21,
+  "title": "Heat",
+  "originalTitle": "Heat",
+  "sortTitle": "heat",
+  "year": 1995,
+  "tmdbId": 949,
+  "imdbId": "tt0113277",
+  "runtime": 170,
+  "certification": "R",
+  "genres": [
+   "Crime",
+   "Drama",
+   "Action"
+  ],
+  "overview": "A fixture overview for Heat.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Heat (1995)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 121000,
+    "value": 8.3,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 7100,
+    "value": 8.0,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/21/poster.jpg?lastWrite=1700166299",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture949.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/21/fanart.jpg?lastWrite=1700166299",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture949f.jpg"
+   }
+  ],
+  "added": "2025-10-22T12:00:00Z",
+  "movieFile": {
+   "id": 1021,
+   "movieId": 21,
+   "relativePath": "Heat (1995).mkv",
+   "path": "/movies/Heat (1995)/Heat (1995).mkv",
+   "size": 6592592569,
+   "dateAdded": "2025-10-22T20:30:00Z"
+  }
+ },
+ {
+  "id": 22,
+  "title": "Her",
+  "originalTitle": "Her",
+  "sortTitle": "her",
+  "year": 2013,
+  "tmdbId": 152601,
+  "imdbId": "tt1798709",
+  "runtime": 126,
+  "certification": "R",
+  "genres": [
+   "Romance",
+   "Science Fiction",
+   "Drama"
+  ],
+  "overview": "A fixture overview for Her.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Her (2013)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 122000,
+    "value": 8.0,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 7200,
+    "value": 7.7,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/22/poster.jpg?lastWrite=1700174218",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture152601.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/22/fanart.jpg?lastWrite=1700174218",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture152601f.jpg"
+   }
+  ],
+  "added": "2025-11-23T12:00:00Z",
+  "movieFile": {
+   "id": 1022,
+   "movieId": 22,
+   "relativePath": "Her (2013).mkv",
+   "path": "/movies/Her (2013)/Her (2013).mkv",
+   "size": 6716049358,
+   "dateAdded": "2025-11-23T20:30:00Z"
+  }
+ },
+ {
+  "id": 23,
+  "title": "Inception",
+  "originalTitle": "Inception",
+  "sortTitle": "inception",
+  "year": 2010,
+  "tmdbId": 27205,
+  "imdbId": "tt1375666",
+  "runtime": 148,
+  "certification": "PG-13",
+  "genres": [
+   "Action",
+   "Science Fiction",
+   "Adventure"
+  ],
+  "overview": "A fixture overview for Inception.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Inception (2010)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 123000,
+    "value": 8.8,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 7300,
+    "value": 8.5,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/23/poster.jpg?lastWrite=1700182137",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture27205.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/23/fanart.jpg?lastWrite=1700182137",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture27205f.jpg"
+   }
+  ],
+  "added": "2025-12-24T12:00:00Z",
+  "movieFile": {
+   "id": 1023,
+   "movieId": 23,
+   "relativePath": "Inception (2010).mkv",
+   "path": "/movies/Inception (2010)/Inception (2010).mkv",
+   "size": 6839506147,
+   "dateAdded": "2025-12-24T20:30:00Z"
+  }
+ },
+ {
+  "id": 24,
+  "title": "Interstellar",
+  "originalTitle": "Interstellar",
+  "sortTitle": "interstellar",
+  "year": 2014,
+  "tmdbId": 157336,
+  "imdbId": "tt0816692",
+  "runtime": 169,
+  "certification": "PG-13",
+  "genres": [
+   "Adventure",
+   "Drama",
+   "Science Fiction"
+  ],
+  "overview": "A fixture overview for Interstellar.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Interstellar (2014)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 124000,
+    "value": 8.7,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 7400,
+    "value": 8.4,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/24/poster.jpg?lastWrite=1700190056",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture157336.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/24/fanart.jpg?lastWrite=1700190056",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture157336f.jpg"
+   }
+  ],
+  "added": "2025-01-25T12:00:00Z",
+  "movieFile": {
+   "id": 1024,
+   "movieId": 24,
+   "relativePath": "Interstellar (2014).mkv",
+   "path": "/movies/Interstellar (2014)/Interstellar (2014).mkv",
+   "size": 6962962936,
+   "dateAdded": "2025-01-25T20:30:00Z"
+  }
+ },
+ {
+  "id": 25,
+  "title": "Jaws",
+  "originalTitle": "Jaws",
+  "sortTitle": "jaws",
+  "year": 1975,
+  "tmdbId": 578,
+  "imdbId": "tt0073195",
+  "runtime": 124,
+  "certification": "PG",
+  "genres": [
+   "Horror",
+   "Thriller",
+   "Adventure"
+  ],
+  "overview": "A fixture overview for Jaws.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Jaws (1975)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 125000,
+    "value": 8.1,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 7500,
+    "value": 7.8,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/25/poster.jpg?lastWrite=1700197975",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture578.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/25/fanart.jpg?lastWrite=1700197975",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture578f.jpg"
+   }
+  ],
+  "added": "2025-02-26T12:00:00Z",
+  "movieFile": {
+   "id": 1025,
+   "movieId": 25,
+   "relativePath": "Jaws (1975).mkv",
+   "path": "/movies/Jaws (1975)/Jaws (1975).mkv",
+   "size": 7086419725,
+   "dateAdded": "2025-02-26T20:30:00Z"
+  }
+ },
+ {
+  "id": 26,
+  "title": "Jurassic Park",
+  "originalTitle": "Jurassic Park",
+  "sortTitle": "jurassic park",
+  "year": 1993,
+  "tmdbId": 329,
+  "imdbId": "tt0107290",
+  "runtime": 127,
+  "certification": "PG-13",
+  "genres": [
+   "Adventure",
+   "Science Fiction"
+  ],
+  "overview": "A fixture overview for Jurassic Park.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Jurassic Park (1993)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 126000,
+    "value": 8.2,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 7600,
+    "value": 7.9,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/26/poster.jpg?lastWrite=1700205894",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture329.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/26/fanart.jpg?lastWrite=1700205894",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture329f.jpg"
+   }
+  ],
+  "added": "2025-03-27T12:00:00Z",
+  "movieFile": {
+   "id": 1026,
+   "movieId": 26,
+   "relativePath": "Jurassic Park (1993).mkv",
+   "path": "/movies/Jurassic Park (1993)/Jurassic Park (1993).mkv",
+   "size": 7209876514,
+   "dateAdded": "2025-03-27T20:30:00Z"
+  }
+ },
+ {
+  "id": 27,
+  "title": "Knives Out",
+  "originalTitle": "Knives Out",
+  "sortTitle": "knives out",
+  "year": 2019,
+  "tmdbId": 546554,
+  "imdbId": "tt8946378",
+  "runtime": 131,
+  "certification": "PG-13",
+  "genres": [
+   "Comedy",
+   "Crime",
+   "Mystery"
+  ],
+  "overview": "A fixture overview for Knives Out.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Knives Out (2019)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 127000,
+    "value": 7.9,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 7700,
+    "value": 7.6,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/27/poster.jpg?lastWrite=1700213813",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture546554.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/27/fanart.jpg?lastWrite=1700213813",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture546554f.jpg"
+   }
+  ],
+  "added": "2025-04-28T12:00:00Z",
+  "movieFile": {
+   "id": 1027,
+   "movieId": 27,
+   "relativePath": "Knives Out (2019).mkv",
+   "path": "/movies/Knives Out (2019)/Knives Out (2019).mkv",
+   "size": 7333333303,
+   "dateAdded": "2025-04-28T20:30:00Z"
+  }
+ },
+ {
+  "id": 28,
+  "title": "La La Land",
+  "originalTitle": "La La Land",
+  "sortTitle": "la la land",
+  "year": 2016,
+  "tmdbId": 313369,
+  "imdbId": "tt3783958",
+  "runtime": 129,
+  "certification": "PG-13",
+  "genres": [
+   "Comedy",
+   "Drama",
+   "Romance",
+   "Music"
+  ],
+  "overview": "A fixture overview for La La Land.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/La La Land (2016)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 128000,
+    "value": 8.0,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 7800,
+    "value": 7.7,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/28/poster.jpg?lastWrite=1700221732",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture313369.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/28/fanart.jpg?lastWrite=1700221732",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture313369f.jpg"
+   }
+  ],
+  "added": "2025-05-01T12:00:00Z",
+  "movieFile": {
+   "id": 1028,
+   "movieId": 28,
+   "relativePath": "La La Land (2016).mkv",
+   "path": "/movies/La La Land (2016)/La La Land (2016).mkv",
+   "size": 7456790092,
+   "dateAdded": "2025-05-01T20:30:00Z"
+  }
+ },
+ {
+  "id": 29,
+  "title": "The Lord of the Rings: The Fellowship of the Ring",
+  "originalTitle": "The Lord of the Rings: The Fellowship of the Ring",
+  "sortTitle": "lord of the rings the fellowship of the ring",
+  "year": 2001,
+  "tmdbId": 120,
+  "imdbId": "tt0120737",
+  "runtime": 179,
+  "certification": "PG-13",
+  "genres": [
+   "Adventure",
+   "Fantasy",
+   "Action"
+  ],
+  "overview": "A fixture overview for The Lord of the Rings: The Fellowship of the Ring.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/The Lord of the Rings The Fellowship of the Ring (2001)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 129000,
+    "value": 8.9,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 7900,
+    "value": 8.6,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/29/poster.jpg?lastWrite=1700229651",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture120.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/29/fanart.jpg?lastWrite=1700229651",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture120f.jpg"
+   }
+  ],
+  "added": "2025-06-02T12:00:00Z",
+  "movieFile": {
+   "id": 1029,
+   "movieId": 29,
+   "relativePath": "The Lord of the Rings The Fellowship of the Ring (2001).mkv",
+   "path": "/movies/The Lord of the Rings The Fellowship of the Ring (2001)/The Lord of the Rings The Fellowship of the Ring (2001).mkv",
+   "size": 7580246881,
+   "dateAdded": "2025-06-02T20:30:00Z"
+  }
+ },
+ {
+  "id": 30,
+  "title": "Mad Max: Fury Road",
+  "originalTitle": "Mad Max: Fury Road",
+  "sortTitle": "mad max fury road",
+  "year": 2015,
+  "tmdbId": 76341,
+  "imdbId": "tt1392190",
+  "runtime": 121,
+  "certification": "R",
+  "genres": [
+   "Action",
+   "Adventure",
+   "Science Fiction"
+  ],
+  "overview": "A fixture overview for Mad Max: Fury Road.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Mad Max Fury Road (2015)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 130000,
+    "value": 8.1,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 8000,
+    "value": 7.8,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/30/poster.jpg?lastWrite=1700237570",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture76341.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/30/fanart.jpg?lastWrite=1700237570",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture76341f.jpg"
+   }
+  ],
+  "added": "2025-07-03T12:00:00Z",
+  "movieFile": {
+   "id": 1030,
+   "movieId": 30,
+   "relativePath": "Mad Max Fury Road (2015).mkv",
+   "path": "/movies/Mad Max Fury Road (2015)/Mad Max Fury Road (2015).mkv",
+   "size": 7703703670,
+   "dateAdded": "2025-07-03T20:30:00Z"
+  }
+ },
+ {
+  "id": 31,
+  "title": "The Matrix",
+  "originalTitle": "The Matrix",
+  "sortTitle": "matrix",
+  "year": 1999,
+  "tmdbId": 603,
+  "imdbId": "tt0133093",
+  "runtime": 136,
+  "certification": "R",
+  "genres": [
+   "Action",
+   "Science Fiction"
+  ],
+  "overview": "A fixture overview for The Matrix.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/The Matrix (1999)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 131000,
+    "value": 8.7,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 8100,
+    "value": 8.4,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/31/poster.jpg?lastWrite=1700245489",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture603.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/31/fanart.jpg?lastWrite=1700245489",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture603f.jpg"
+   }
+  ],
+  "added": "2025-08-04T12:00:00Z",
+  "movieFile": {
+   "id": 1031,
+   "movieId": 31,
+   "relativePath": "The Matrix (1999).mkv",
+   "path": "/movies/The Matrix (1999)/The Matrix (1999).mkv",
+   "size": 7827160459,
+   "dateAdded": "2025-08-04T20:30:00Z"
+  }
+ },
+ {
+  "id": 32,
+  "title": "Moonlight",
+  "originalTitle": "Moonlight",
+  "sortTitle": "moonlight",
+  "year": 2016,
+  "tmdbId": 376867,
+  "imdbId": "tt4975722",
+  "runtime": 111,
+  "certification": "R",
+  "genres": [
+   "Drama"
+  ],
+  "overview": "A fixture overview for Moonlight.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Moonlight (2016)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 132000,
+    "value": 7.4,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 8200,
+    "value": 7.1,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/32/poster.jpg?lastWrite=1700253408",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture376867.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/32/fanart.jpg?lastWrite=1700253408",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture376867f.jpg"
+   }
+  ],
+  "added": "2025-09-05T12:00:00Z",
+  "movieFile": {
+   "id": 1032,
+   "movieId": 32,
+   "relativePath": "Moonlight (2016).mkv",
+   "path": "/movies/Moonlight (2016)/Moonlight (2016).mkv",
+   "size": 7950617248,
+   "dateAdded": "2025-09-05T20:30:00Z"
+  }
+ },
+ {
+  "id": 33,
+  "title": "My Neighbor Totoro",
+  "originalTitle": "My Neighbor Totoro",
+  "sortTitle": "my neighbor totoro",
+  "year": 1988,
+  "tmdbId": 8392,
+  "imdbId": "tt0096283",
+  "runtime": 86,
+  "certification": "G",
+  "genres": [
+   "Fantasy",
+   "Animation",
+   "Family"
+  ],
+  "overview": "A fixture overview for My Neighbor Totoro.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/My Neighbor Totoro (1988)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 133000,
+    "value": 8.1,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 8300,
+    "value": 7.8,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/33/poster.jpg?lastWrite=1700261327",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture8392.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/33/fanart.jpg?lastWrite=1700261327",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture8392f.jpg"
+   }
+  ],
+  "added": "2025-10-06T12:00:00Z",
+  "movieFile": {
+   "id": 1033,
+   "movieId": 33,
+   "relativePath": "My Neighbor Totoro (1988).mkv",
+   "path": "/movies/My Neighbor Totoro (1988)/My Neighbor Totoro (1988).mkv",
+   "size": 8074074037,
+   "dateAdded": "2025-10-06T20:30:00Z"
+  }
+ },
+ {
+  "id": 34,
+  "title": "No Country for Old Men",
+  "originalTitle": "No Country for Old Men",
+  "sortTitle": "no country for old men",
+  "year": 2007,
+  "tmdbId": 6977,
+  "imdbId": "tt0477348",
+  "runtime": 122,
+  "certification": "R",
+  "genres": [
+   "Crime",
+   "Drama",
+   "Thriller"
+  ],
+  "overview": "A fixture overview for No Country for Old Men.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/No Country for Old Men (2007)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 134000,
+    "value": 8.2,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 8400,
+    "value": 7.9,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/34/poster.jpg?lastWrite=1700269246",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture6977.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/34/fanart.jpg?lastWrite=1700269246",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture6977f.jpg"
+   }
+  ],
+  "added": "2025-11-07T12:00:00Z",
+  "movieFile": {
+   "id": 1034,
+   "movieId": 34,
+   "relativePath": "No Country for Old Men (2007).mkv",
+   "path": "/movies/No Country for Old Men (2007)/No Country for Old Men (2007).mkv",
+   "size": 8197530826,
+   "dateAdded": "2025-11-07T20:30:00Z"
+  }
+ },
+ {
+  "id": 35,
+  "title": "Oppenheimer",
+  "originalTitle": "Oppenheimer",
+  "sortTitle": "oppenheimer",
+  "year": 2023,
+  "tmdbId": 872585,
+  "imdbId": "tt15398776",
+  "runtime": 181,
+  "certification": "R",
+  "genres": [
+   "Drama",
+   "History"
+  ],
+  "overview": "A fixture overview for Oppenheimer.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Oppenheimer (2023)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 135000,
+    "value": 8.3,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 8500,
+    "value": 8.0,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/35/poster.jpg?lastWrite=1700277165",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture872585.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/35/fanart.jpg?lastWrite=1700277165",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture872585f.jpg"
+   }
+  ],
+  "added": "2025-12-08T12:00:00Z",
+  "movieFile": {
+   "id": 1035,
+   "movieId": 35,
+   "relativePath": "Oppenheimer (2023).mkv",
+   "path": "/movies/Oppenheimer (2023)/Oppenheimer (2023).mkv",
+   "size": 8320987615,
+   "dateAdded": "2025-12-08T20:30:00Z"
+  }
+ },
+ {
+  "id": 36,
+  "title": "Paddington 2",
+  "originalTitle": "Paddington 2",
+  "sortTitle": "paddington 2",
+  "year": 2017,
+  "tmdbId": 346648,
+  "imdbId": "tt4468740",
+  "runtime": 104,
+  "certification": "PG",
+  "genres": [
+   "Adventure",
+   "Comedy",
+   "Family"
+  ],
+  "overview": "A fixture overview for Paddington 2.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Paddington 2 (2017)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 136000,
+    "value": 7.8,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 8600,
+    "value": 7.5,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/36/poster.jpg?lastWrite=1700285084",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture346648.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/36/fanart.jpg?lastWrite=1700285084",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture346648f.jpg"
+   }
+  ],
+  "added": "2025-01-09T12:00:00Z",
+  "movieFile": {
+   "id": 1036,
+   "movieId": 36,
+   "relativePath": "Paddington 2 (2017).mkv",
+   "path": "/movies/Paddington 2 (2017)/Paddington 2 (2017).mkv",
+   "size": 8444444404,
+   "dateAdded": "2025-01-09T20:30:00Z"
+  }
+ },
+ {
+  "id": 37,
+  "title": "Parasite",
+  "originalTitle": "Parasite",
+  "sortTitle": "parasite",
+  "year": 2019,
+  "tmdbId": 496243,
+  "imdbId": "tt6751668",
+  "runtime": 133,
+  "certification": "R",
+  "genres": [
+   "Comedy",
+   "Thriller",
+   "Drama"
+  ],
+  "overview": "A fixture overview for Parasite.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Parasite (2019)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 137000,
+    "value": 8.5,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 8700,
+    "value": 8.2,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/37/poster.jpg?lastWrite=1700293003",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture496243.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/37/fanart.jpg?lastWrite=1700293003",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture496243f.jpg"
+   }
+  ],
+  "added": "2025-02-10T12:00:00Z",
+  "movieFile": {
+   "id": 1037,
+   "movieId": 37,
+   "relativePath": "Parasite (2019).mkv",
+   "path": "/movies/Parasite (2019)/Parasite (2019).mkv",
+   "size": 8567901193,
+   "dateAdded": "2025-02-10T20:30:00Z"
+  }
+ },
+ {
+  "id": 38,
+  "title": "Past Lives",
+  "originalTitle": "Past Lives",
+  "sortTitle": "past lives",
+  "year": 2023,
+  "tmdbId": 666277,
+  "imdbId": "tt13238346",
+  "runtime": 106,
+  "certification": "PG-13",
+  "genres": [
+   "Drama",
+   "Romance"
+  ],
+  "overview": "A fixture overview for Past Lives.",
+  "monitored": true,
+  "hasFile": false,
+  "path": "/movies/Past Lives (2023)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 138000,
+    "value": 7.8,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 8800,
+    "value": 7.5,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/38/poster.jpg?lastWrite=1700300922",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture666277.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/38/fanart.jpg?lastWrite=1700300922",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture666277f.jpg"
+   }
+  ],
+  "added": "2025-03-11T12:00:00Z"
+ },
+ {
+  "id": 39,
+  "title": "Pulp Fiction",
+  "originalTitle": "Pulp Fiction",
+  "sortTitle": "pulp fiction",
+  "year": 1994,
+  "tmdbId": 680,
+  "imdbId": "tt0110912",
+  "runtime": 154,
+  "certification": "R",
+  "genres": [
+   "Thriller",
+   "Crime"
+  ],
+  "overview": "A fixture overview for Pulp Fiction.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Pulp Fiction (1994)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 139000,
+    "value": 8.9,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 8900,
+    "value": 8.6,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/39/poster.jpg?lastWrite=1700308841",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture680.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/39/fanart.jpg?lastWrite=1700308841",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture680f.jpg"
+   }
+  ],
+  "added": "2025-04-12T12:00:00Z",
+  "movieFile": {
+   "id": 1039,
+   "movieId": 39,
+   "relativePath": "Pulp Fiction (1994).mkv",
+   "path": "/movies/Pulp Fiction (1994)/Pulp Fiction (1994).mkv",
+   "size": 8814814771,
+   "dateAdded": "2025-04-12T20:30:00Z"
+  }
+ },
+ {
+  "id": 40,
+  "title": "Ratatouille",
+  "originalTitle": "Ratatouille",
+  "sortTitle": "ratatouille",
+  "year": 2007,
+  "tmdbId": 2062,
+  "imdbId": "tt0382932",
+  "runtime": 111,
+  "certification": "G",
+  "genres": [
+   "Animation",
+   "Comedy",
+   "Family"
+  ],
+  "overview": "A fixture overview for Ratatouille.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Ratatouille (2007)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 140000,
+    "value": 8.1,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 9000,
+    "value": 7.8,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/40/poster.jpg?lastWrite=1700316760",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture2062.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/40/fanart.jpg?lastWrite=1700316760",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture2062f.jpg"
+   }
+  ],
+  "added": "2025-05-13T12:00:00Z",
+  "movieFile": {
+   "id": 1040,
+   "movieId": 40,
+   "relativePath": "Ratatouille (2007).mkv",
+   "path": "/movies/Ratatouille (2007)/Ratatouille (2007).mkv",
+   "size": 8938271560,
+   "dateAdded": "2025-05-13T20:30:00Z"
+  }
+ },
+ {
+  "id": 41,
+  "title": "Raiders of the Lost Ark",
+  "originalTitle": "Raiders of the Lost Ark",
+  "sortTitle": "raiders of the lost ark",
+  "year": 1981,
+  "tmdbId": 85,
+  "imdbId": "tt0082971",
+  "runtime": 115,
+  "certification": "PG",
+  "genres": [
+   "Adventure",
+   "Action"
+  ],
+  "overview": "A fixture overview for Raiders of the Lost Ark.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Raiders of the Lost Ark (1981)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 141000,
+    "value": 8.4,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 9100,
+    "value": 8.1,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/41/poster.jpg?lastWrite=1700324679",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture85.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/41/fanart.jpg?lastWrite=1700324679",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture85f.jpg"
+   }
+  ],
+  "added": "2025-06-14T12:00:00Z",
+  "movieFile": {
+   "id": 1041,
+   "movieId": 41,
+   "relativePath": "Raiders of the Lost Ark (1981).mkv",
+   "path": "/movies/Raiders of the Lost Ark (1981)/Raiders of the Lost Ark (1981).mkv",
+   "size": 9061728349,
+   "dateAdded": "2025-06-14T20:30:00Z"
+  }
+ },
+ {
+  "id": 42,
+  "title": "The Shawshank Redemption",
+  "originalTitle": "The Shawshank Redemption",
+  "sortTitle": "shawshank redemption",
+  "year": 1994,
+  "tmdbId": 278,
+  "imdbId": "tt0111161",
+  "runtime": 142,
+  "certification": "R",
+  "genres": [
+   "Drama",
+   "Crime"
+  ],
+  "overview": "A fixture overview for The Shawshank Redemption.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/The Shawshank Redemption (1994)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 142000,
+    "value": 9.3,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 9200,
+    "value": 9.0,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/42/poster.jpg?lastWrite=1700332598",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture278.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/42/fanart.jpg?lastWrite=1700332598",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture278f.jpg"
+   }
+  ],
+  "added": "2025-07-15T12:00:00Z",
+  "movieFile": {
+   "id": 1042,
+   "movieId": 42,
+   "relativePath": "The Shawshank Redemption (1994).mkv",
+   "path": "/movies/The Shawshank Redemption (1994)/The Shawshank Redemption (1994).mkv",
+   "size": 9185185138,
+   "dateAdded": "2025-07-15T20:30:00Z"
+  }
+ },
+ {
+  "id": 43,
+  "title": "The Silence of the Lambs",
+  "originalTitle": "The Silence of the Lambs",
+  "sortTitle": "silence of the lambs",
+  "year": 1991,
+  "tmdbId": 274,
+  "imdbId": "tt0102926",
+  "runtime": 119,
+  "certification": "R",
+  "genres": [
+   "Crime",
+   "Drama",
+   "Thriller"
+  ],
+  "overview": "A fixture overview for The Silence of the Lambs.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/The Silence of the Lambs (1991)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 143000,
+    "value": 8.6,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 9300,
+    "value": 8.3,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/43/poster.jpg?lastWrite=1700340517",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture274.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/43/fanart.jpg?lastWrite=1700340517",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture274f.jpg"
+   }
+  ],
+  "added": "2025-08-16T12:00:00Z",
+  "movieFile": {
+   "id": 1043,
+   "movieId": 43,
+   "relativePath": "The Silence of the Lambs (1991).mkv",
+   "path": "/movies/The Silence of the Lambs (1991)/The Silence of the Lambs (1991).mkv",
+   "size": 9308641927,
+   "dateAdded": "2025-08-16T20:30:00Z"
+  }
+ },
+ {
+  "id": 44,
+  "title": "Spirited Away",
+  "originalTitle": "Spirited Away",
+  "sortTitle": "spirited away",
+  "year": 2001,
+  "tmdbId": 129,
+  "imdbId": "tt0245429",
+  "runtime": 125,
+  "certification": "PG",
+  "genres": [
+   "Animation",
+   "Family",
+   "Fantasy"
+  ],
+  "overview": "A fixture overview for Spirited Away.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Spirited Away (2001)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 144000,
+    "value": 8.6,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 9400,
+    "value": 8.3,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/44/poster.jpg?lastWrite=1700348436",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture129.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/44/fanart.jpg?lastWrite=1700348436",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture129f.jpg"
+   }
+  ],
+  "added": "2025-09-17T12:00:00Z",
+  "movieFile": {
+   "id": 1044,
+   "movieId": 44,
+   "relativePath": "Spirited Away (2001).mkv",
+   "path": "/movies/Spirited Away (2001)/Spirited Away (2001).mkv",
+   "size": 9432098716,
+   "dateAdded": "2025-09-17T20:30:00Z"
+  }
+ },
+ {
+  "id": 45,
+  "title": "Spider-Man: Into the Spider-Verse",
+  "originalTitle": "Spider-Man: Into the Spider-Verse",
+  "sortTitle": "spiderman into the spiderverse",
+  "year": 2018,
+  "tmdbId": 324857,
+  "imdbId": "tt4633694",
+  "runtime": 117,
+  "certification": "PG",
+  "genres": [
+   "Animation",
+   "Action",
+   "Adventure"
+  ],
+  "overview": "A fixture overview for Spider-Man: Into the Spider-Verse.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Spider-Man Into the Spider-Verse (2018)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 145000,
+    "value": 8.4,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 9500,
+    "value": 8.1,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/45/poster.jpg?lastWrite=1700356355",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture324857.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/45/fanart.jpg?lastWrite=1700356355",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture324857f.jpg"
+   }
+  ],
+  "added": "2025-10-18T12:00:00Z",
+  "movieFile": {
+   "id": 1045,
+   "movieId": 45,
+   "relativePath": "Spider-Man Into the Spider-Verse (2018).mkv",
+   "path": "/movies/Spider-Man Into the Spider-Verse (2018)/Spider-Man Into the Spider-Verse (2018).mkv",
+   "size": 9555555505,
+   "dateAdded": "2025-10-18T20:30:00Z"
+  }
+ },
+ {
+  "id": 46,
+  "title": "Star Wars",
+  "originalTitle": "Star Wars",
+  "sortTitle": "star wars",
+  "year": 1977,
+  "tmdbId": 11,
+  "imdbId": "tt0076759",
+  "runtime": 121,
+  "certification": "PG",
+  "genres": [
+   "Adventure",
+   "Action",
+   "Science Fiction"
+  ],
+  "overview": "A fixture overview for Star Wars.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Star Wars (1977)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 146000,
+    "value": 8.6,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 9600,
+    "value": 8.3,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/46/poster.jpg?lastWrite=1700364274",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture11.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/46/fanart.jpg?lastWrite=1700364274",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture11f.jpg"
+   }
+  ],
+  "added": "2025-11-19T12:00:00Z",
+  "movieFile": {
+   "id": 1046,
+   "movieId": 46,
+   "relativePath": "Star Wars (1977).mkv",
+   "path": "/movies/Star Wars (1977)/Star Wars (1977).mkv",
+   "size": 9679012294,
+   "dateAdded": "2025-11-19T20:30:00Z"
+  }
+ },
+ {
+  "id": 47,
+  "title": "Sicario",
+  "originalTitle": "Sicario",
+  "sortTitle": "sicario",
+  "year": 2015,
+  "tmdbId": 273481,
+  "imdbId": "tt3397884",
+  "runtime": 121,
+  "certification": "R",
+  "genres": [
+   "Action",
+   "Crime",
+   "Thriller"
+  ],
+  "overview": "A fixture overview for Sicario.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Sicario (2015)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 147000,
+    "value": 7.6,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 9700,
+    "value": 7.3,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/47/poster.jpg?lastWrite=1700372193",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture273481.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/47/fanart.jpg?lastWrite=1700372193",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture273481f.jpg"
+   }
+  ],
+  "added": "2025-12-20T12:00:00Z",
+  "movieFile": {
+   "id": 1047,
+   "movieId": 47,
+   "relativePath": "Sicario (2015).mkv",
+   "path": "/movies/Sicario (2015)/Sicario (2015).mkv",
+   "size": 9802469083,
+   "dateAdded": "2025-12-20T20:30:00Z"
+  }
+ },
+ {
+  "id": 48,
+  "title": "There Will Be Blood",
+  "originalTitle": "There Will Be Blood",
+  "sortTitle": "there will be blood",
+  "year": 2007,
+  "tmdbId": 7345,
+  "imdbId": "tt0469494",
+  "runtime": 158,
+  "certification": "R",
+  "genres": [
+   "Drama"
+  ],
+  "overview": "A fixture overview for There Will Be Blood.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/There Will Be Blood (2007)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 148000,
+    "value": 8.2,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 9800,
+    "value": 7.9,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/48/poster.jpg?lastWrite=1700380112",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture7345.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/48/fanart.jpg?lastWrite=1700380112",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture7345f.jpg"
+   }
+  ],
+  "added": "2025-01-21T12:00:00Z",
+  "movieFile": {
+   "id": 1048,
+   "movieId": 48,
+   "relativePath": "There Will Be Blood (2007).mkv",
+   "path": "/movies/There Will Be Blood (2007)/There Will Be Blood (2007).mkv",
+   "size": 9925925872,
+   "dateAdded": "2025-01-21T20:30:00Z"
+  }
+ },
+ {
+  "id": 49,
+  "title": "Up",
+  "originalTitle": "Up",
+  "sortTitle": "up",
+  "year": 2009,
+  "tmdbId": 14160,
+  "imdbId": "tt1049413",
+  "runtime": 96,
+  "certification": "PG",
+  "genres": [
+   "Animation",
+   "Comedy",
+   "Family",
+   "Adventure"
+  ],
+  "overview": "A fixture overview for Up.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Up (2009)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 149000,
+    "value": 8.3,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 9900,
+    "value": 8.0,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/49/poster.jpg?lastWrite=1700388031",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture14160.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/49/fanart.jpg?lastWrite=1700388031",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture14160f.jpg"
+   }
+  ],
+  "added": "2025-02-22T12:00:00Z",
+  "movieFile": {
+   "id": 1049,
+   "movieId": 49,
+   "relativePath": "Up (2009).mkv",
+   "path": "/movies/Up (2009)/Up (2009).mkv",
+   "size": 10049382661,
+   "dateAdded": "2025-02-22T20:30:00Z"
+  }
+ },
+ {
+  "id": 50,
+  "title": "WALL·E",
+  "originalTitle": "WALL·E",
+  "sortTitle": "walle",
+  "year": 2008,
+  "tmdbId": 10681,
+  "imdbId": "tt0910970",
+  "runtime": 98,
+  "certification": "G",
+  "genres": [
+   "Animation",
+   "Family",
+   "Science Fiction"
+  ],
+  "overview": "A fixture overview for WALL·E.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/WALL·E (2008)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 150000,
+    "value": 8.4,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 10000,
+    "value": 8.1,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/50/poster.jpg?lastWrite=1700395950",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture10681.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/50/fanart.jpg?lastWrite=1700395950",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture10681f.jpg"
+   }
+  ],
+  "added": "2025-03-23T12:00:00Z",
+  "movieFile": {
+   "id": 1050,
+   "movieId": 50,
+   "relativePath": "WALL·E (2008).mkv",
+   "path": "/movies/WALL·E (2008)/WALL·E (2008).mkv",
+   "size": 10172839450,
+   "dateAdded": "2025-03-23T20:30:00Z"
+  }
+ },
+ {
+  "id": 51,
+  "title": "Whiplash",
+  "originalTitle": "Whiplash",
+  "sortTitle": "whiplash",
+  "year": 2014,
+  "tmdbId": 244786,
+  "imdbId": "tt2582802",
+  "runtime": 107,
+  "certification": "R",
+  "genres": [
+   "Drama",
+   "Music"
+  ],
+  "overview": "A fixture overview for Whiplash.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Whiplash (2014)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 151000,
+    "value": 8.5,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 10100,
+    "value": 8.2,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/51/poster.jpg?lastWrite=1700403869",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture244786.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/51/fanart.jpg?lastWrite=1700403869",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture244786f.jpg"
+   }
+  ],
+  "added": "2025-04-24T12:00:00Z",
+  "movieFile": {
+   "id": 1051,
+   "movieId": 51,
+   "relativePath": "Whiplash (2014).mkv",
+   "path": "/movies/Whiplash (2014)/Whiplash (2014).mkv",
+   "size": 10296296239,
+   "dateAdded": "2025-04-24T20:30:00Z"
+  }
+ },
+ {
+  "id": 52,
+  "title": "Zodiac",
+  "originalTitle": "Zodiac",
+  "sortTitle": "zodiac",
+  "year": 2007,
+  "tmdbId": 1949,
+  "imdbId": "tt0443706",
+  "runtime": 157,
+  "certification": "R",
+  "genres": [
+   "Crime",
+   "Drama",
+   "Mystery"
+  ],
+  "overview": "A fixture overview for Zodiac.",
+  "monitored": true,
+  "hasFile": true,
+  "path": "/movies/Zodiac (2007)",
+  "alternateTitles": [],
+  "ratings": {
+   "imdb": {
+    "votes": 152000,
+    "value": 7.7,
+    "type": "user"
+   },
+   "tmdb": {
+    "votes": 10200,
+    "value": 7.4,
+    "type": "user"
+   }
+  },
+  "images": [
+   {
+    "coverType": "poster",
+    "url": "/MediaCover/52/poster.jpg?lastWrite=1700411788",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture1949.jpg"
+   },
+   {
+    "coverType": "fanart",
+    "url": "/MediaCover/52/fanart.jpg?lastWrite=1700411788",
+    "remoteUrl": "https://image.tmdb.org/t/p/original/fixture1949f.jpg"
+   }
+  ],
+  "added": "2025-05-25T12:00:00Z",
+  "movieFile": {
+   "id": 1052,
+   "movieId": 52,
+   "relativePath": "Zodiac (2007).mkv",
+   "path": "/movies/Zodiac (2007)/Zodiac (2007).mkv",
+   "size": 10419753028,
+   "dateAdded": "2025-05-25T20:30:00Z"
+  }
+ }
+]

@@ -28,6 +28,23 @@ tomlc17_dep = dependency('tomlc17')
 yyjson_dep = dependency('yyjson', version: '>= 0.10')
 utf8proc_dep = dependency('libutf8proc')
 curl_dep = dependency('libcurl')
+# The window, GL and text (src/ui/ only).
+m_dep = cc.find_library('m', required: false)
+sdl3_dep = dependency('sdl3', version: '>= 3.4')
+epoxy_dep = dependency('epoxy')
+harfbuzz_dep = dependency('harfbuzz')
+freetype_dep = dependency('freetype2')
+wayland_client_dep = dependency('wayland-client')
+png_dep = dependency('libpng')
+
+# Shipped data (the Inter font). Installed under <datadir>/bigscreen; a dev
+# build finds it in the source tree instead (see find_font_dir in src/cli/cli.c).
+bs_data_dir = get_option('prefix') / get_option('datadir') / 'bigscreen'
+install_data(
+  files('assets/fonts/Inter-Regular.ttf', 'assets/fonts/Inter-Medium.ttf',
+        'assets/fonts/Inter-SemiBold.ttf', 'assets/fonts/OFL.txt'),
+  install_dir: bs_data_dir / 'fonts',
+)
 
 src_inc = include_directories('src')
 
@@ -36,6 +53,8 @@ src_inc = include_directories('src')
 subdir('src/core')
 # Real port adapters (POSIX filesystem, clock, log sink, ...).
 subdir('src/platform')
+# The Platform Loop and Renderer (SDL3, GL, HarfBuzz, Wayland).
+subdir('src/ui')
 # The `bigscreen` binary.
 subdir('src/cli')
 

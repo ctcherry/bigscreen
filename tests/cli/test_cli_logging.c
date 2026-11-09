@@ -13,7 +13,7 @@ static void test_launch_logs_to_stderr_and_the_log_file(void)
     cli_env *env = cli_env_new();
     cli_env_write_config(env, "log_level = \"debug\"\n" SOURCES, 0600);
     cli_result r = cli_run(env, NULL);
-    CHECK_INT(r.exit_code, 0);
+    CHECK_INT(r.exit_code, 1); /* no display in tests, so no window (test_cli_launch) */
     char *log = cli_read_file(env->log_path);
     CHECK(log != NULL);
     CHECK_CONTAINS(log, "info  startup: bigscreen ");
@@ -30,7 +30,7 @@ static void test_log_level_filters_messages(void)
     cli_env *env = cli_env_new();
     cli_env_write_config(env, "log_level = \"warn\"\n" SOURCES, 0600);
     cli_result r = cli_run(env, NULL);
-    CHECK_INT(r.exit_code, 0);
+    CHECK_INT(r.exit_code, 1); /* no display in tests, so no window (test_cli_launch) */
     char *log = cli_read_file(env->log_path);
     CHECK(log != NULL);
     CHECK_NOT_CONTAINS(log, " info ");
