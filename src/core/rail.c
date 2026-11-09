@@ -49,7 +49,7 @@ bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_even
         rail->focused = false;
         if (rail->cursor != rail->current) {
             rail->current = rail->cursor;
-            bs_core_replace_root(core, bs_rail_screen_for((bs_rail_section)rail->current));
+            bs_core_switch_section(core, bs_rail_screen_for((bs_rail_section)rail->current));
         }
         return true;
     case BS_ACTION_BACK:

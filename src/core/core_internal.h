@@ -20,8 +20,11 @@ const bs_ports *bs_core_ports(const bs_core *core);
  * Pushing or popping marks the Screen Model dirty. */
 void bs_core_push_screen(bs_core *core, bs_screen_kind kind, const void *params);
 void bs_core_pop_screen(bs_core *core);
-/* Pops everything and pushes `kind` as the new root (a section switch). */
-void bs_core_replace_root(bs_core *core, bs_screen_kind kind);
+/* A section switch from the rail: pops everything above the root, sets the
+ * root aside, and brings back `kind`'s earlier root if there is one (so a
+ * section keeps its grid position or Search query while bigscreen runs),
+ * else pushes a fresh one. */
+void bs_core_switch_section(bs_core *core, bs_screen_kind kind);
 size_t bs_core_screen_depth(const bs_core *core);
 /* The top screen's kind; the stack must not be empty. */
 bs_screen_kind bs_core_top_kind(const bs_core *core);

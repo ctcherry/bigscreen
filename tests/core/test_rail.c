@@ -200,7 +200,8 @@ static void test_select_opens_a_section_and_hands_focus_to_it(void)
     test_env_free(env);
 }
 
-static void test_opening_movies_again_starts_on_the_first_poster(void)
+/* Spec: grid position is kept while bigscreen runs; grids start where they were left. */
+static void test_opening_movies_again_returns_to_where_the_grid_was_left(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start_with_movies(env, 20);
@@ -213,9 +214,11 @@ static void test_opening_movies_again_starts_on_the_first_poster(void)
     press(core, BS_ACTION_DOWN); /* Movies */
     press(core, BS_ACTION_SELECT);
     CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
-    CHECK_INT(focused_index(core), 0);
-    CHECK_STR(focused_line(core), "Movie 01");
+    /* to_rail walked Left to the row's first poster before reaching the rail. */
+    CHECK_INT(focused_index(core), COLS);
+    CHECK_STR(focused_line(core), "Movie 08");
     CHECK_INT(model(core)->sections[0].item_count, 20);
+    CHECK_INT(model(core)->screen_count, 1);
     test_env_free(env);
 }
 
@@ -417,7 +420,7 @@ int main(void)
     RUN(test_up_and_down_move_the_cursor_and_never_wrap);
     RUN(test_left_on_the_rail_goes_nowhere);
     RUN(test_select_opens_a_section_and_hands_focus_to_it);
-    RUN(test_opening_movies_again_starts_on_the_first_poster);
+    RUN(test_opening_movies_again_returns_to_where_the_grid_was_left);
     RUN(test_select_on_the_current_section_just_returns_to_its_content);
     RUN(test_placeholder_sections_hand_left_and_back_to_the_rail);
     RUN(test_back_from_content_goes_to_the_rail);

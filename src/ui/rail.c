@@ -15,7 +15,8 @@
 #define BAR_X 84.0f
 #define BAR_W 5.0f
 #define BAR_H 64.0f
-#define DRAWER_W 470.0f
+#define DRAWER_W 400.0f      /* solid part, behind the labels */
+#define DRAWER_FADE_W 220.0f /* then a fade into the content */
 #define ROW_X 82.0f
 #define ROW_W 276.0f
 #define ROW_H 76.0f
@@ -152,9 +153,18 @@ void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text 
 
     /* The drawer slides out from the left edge over the content. */
     if (t > 0.001f) {
-        float x = -DRAWER_W * (1 - t);
-        bs_color top = {0.03f, 0.03f, 0.036f, 1}, bottom = {0.024f, 0.024f, 0.03f, 1};
-        bs_gfx_rrect((bs_rect){x - 40, -20, DRAWER_W + 40, BS_CANVAS_H + 40}, 28, top, bottom);
+        /* A solid panel behind the labels, then a soft fade into the
+         * content rather than a hard edge across the cards. */
+        float x = -(DRAWER_W + DRAWER_FADE_W) * (1 - t);
+        bs_color shade = {0.03f, 0.03f, 0.036f, 1};
+        bs_gfx_rrect((bs_rect){x - 40, -20, DRAWER_W + 40, BS_CANVAS_H + 40}, 0, shade, shade);
+        const int strips = 32;
+        float w = DRAWER_FADE_W / strips;
+        for (int i = 0; i < strips; i++) {
+            float f = 1.0f - (i + 0.5f) / strips;
+            bs_color c = with_alpha(shade, f * f);
+            bs_gfx_rrect((bs_rect){x + DRAWER_W + i * w, -20, w + 0.5f, BS_CANVAS_H + 40}, 0, c, c);
+        }
     }
 
     /* The amber bar marks the current section whether collapsed or open. */

@@ -23,6 +23,10 @@ struct bs_core {
 
     bs_rail rail;
     bool quit_requested;
+    /* Section roots set aside by bs_core_switch_section, so a section keeps
+     * its state (grid position, Search query) while bigscreen runs. */
+    bs_screen parked[BS_SCREEN_KIND_COUNT];
+    bool is_parked[BS_SCREEN_KIND_COUNT];
 
     bs_screen_model model;
     bool model_dirty;
@@ -129,10 +133,23 @@ static void pop_all_screens(bs_core *core)
     }
 }
 
-void bs_core_replace_root(bs_core *core, bs_screen_kind kind)
+void bs_core_switch_section(bs_core *core, bs_screen_kind kind)
 {
-    pop_all_screens(core);
-    push_screen(core, kind, NULL);
+    while (core->screen_count > 1)
+        pop_screen(core);
+    if (core->screen_count) {
+        /* Park the old root as it is, without leave(). */
+        bs_screen *root = &core->screens[--core->screen_count];
+        core->parked[root->kind] = *root;
+        core->is_parked[root->kind] = true;
+    }
+    if (core->is_parked[kind]) {
+        core->is_parked[kind] = false;
+        core->screens[core->screen_count++] = core->parked[kind];
+        core->model_dirty = true;
+    } else {
+        push_screen(core, kind, NULL);
+    }
 }
 
 static void notify_data_changed(bs_core *core)
@@ -140,6 +157,9 @@ static void notify_data_changed(bs_core *core)
     for (size_t i = 0; i < core->screen_count; i++)
         if (ops_of(&core->screens[i])->on_data_changed)
             ops_of(&core->screens[i])->on_data_changed(core, &core->screens[i]);
+    for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
+        if (core->is_parked[k] && ops_of(&core->parked[k])->on_data_changed)
+            ops_of(&core->parked[k])->on_data_changed(core, &core->parked[k]);
     core->model_dirty = true;
 }
 
@@ -173,6 +193,9 @@ void bs_core_close(bs_core *core)
     if (!core)
         return;
     pop_all_screens(core);
+    for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
+        if (core->is_parked[k] && ops_of(&core->parked[k])->leave)
+            ops_of(&core->parked[k])->leave(core, &core->parked[k]);
     free(core->screens);
     bs_model_clear(&core->model);
     sqlite3_close(core->catalog);
