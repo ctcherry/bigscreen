@@ -1,4 +1,5 @@
 /* The Playback Overlay's drawing; see playback_overlay.h. */
+#include "ui/hit.h"
 #include "ui/playback_overlay.h"
 
 #include <langinfo.h>
@@ -191,6 +192,8 @@ static void draw_buttons(bs_overlay_paint *o, const bs_screen_model *m, bs_paint
         xs[i] = x;
         ws[i] = w;
         bs_rect r = {x, BTN_Y, w, BTN_H};
+        if (m->playback.overlay)
+            bs_hit_item(m, b, (int)i, r);
         bs_color text = BS_COLOR_TEXT;
         if (item->primary) {
             bs_gfx_rrect(r, BTN_RADIUS, faded(BS_COLOR_AMBER, alpha), faded(amber_low, alpha));

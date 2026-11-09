@@ -9,6 +9,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "ui/devices.h"
 #include "ui/keys.h"
 #include "ui/mono.h"
 #include "ui/pacer.h"
@@ -57,7 +58,7 @@ typedef struct loop {
     char *dev_save;         /* strtok_r's place in it */
     double dev_resume_ms;   /* DEV_SENDING: when the next token goes */
     bool screensaver_off;   /* inhibited for the playback session */
-    bool cursor_hidden;     /* hidden while the video shows */
+    bs_devices *devices;    /* pads, mouse, the pointer's hiding (devices.c) */
     int sub_pos;            /* mpv sub-pos as last set; 0 = not yet */
 } loop;
 
@@ -110,8 +111,7 @@ static void send_action(loop *L, bs_action a, bs_action_phase phase)
 
 /* Playback: the screensaver and lock are inhibited for the whole session
  * (SDL_HINT_VIDEO_ALLOW_SCREENSAVER lets the TV sleep the rest of the
- * time), and the pointer is hidden while the video shows. Ticket 23 owns
- * the full pointer rules. */
+ * time). The pointer follows devices.c's one rule (1 s still in playback). */
 static void follow_playback(loop *L, const bs_screen_model *model)
 {
     bool session = model->playback.phase != BS_PLAYBACK_OFF;
@@ -121,14 +121,6 @@ static void follow_playback(loop *L, const bs_screen_model *model)
         else
             BS_LOG_W("ui", "couldn't %s the screensaver: %s", session ? "inhibit" : "re-enable", SDL_GetError());
         L->screensaver_off = session; /* either way, don't retry every frame */
-    }
-    bool hide = model->playback.video;
-    if (hide != L->cursor_hidden) {
-        if (hide)
-            SDL_HideCursor();
-        else
-            SDL_ShowCursor();
-        L->cursor_hidden = hide;
     }
     /* Subtitles move up out of the overlay's way, and a little for the
      * mini bar. */
@@ -141,6 +133,12 @@ static void follow_playback(loop *L, const bs_screen_model *model)
 
 static void handle_event(loop *L, const SDL_Event *e)
 {
+    /* Pads and the mouse (ticket 23). */
+    if (L->devices && bs_devices_on_event(L->devices, L->core, e, L->fb_w, L->fb_h, bs_mono_ms())) {
+        if (L->core)
+            after_input(L);
+        return;
+    }
     switch (e->type) {
     case SDL_EVENT_QUIT:
         L->quit = true;
@@ -149,6 +147,8 @@ static void handle_event(loop *L, const SDL_Event *e)
     case SDL_EVENT_KEY_UP: {
         /* The core's Input Mapper turns raw keys into Actions (bindings,
          * repeat, long-press). OS key repeat is ignored. */
+        if (L->devices)
+            bs_devices_other_input(L->devices); /* the pointer goes at once */
         if (!L->core || (e->type == SDL_EVENT_KEY_DOWN && e->key.repeat))
             break;
         sync_text_input(L, bs_core_model(L->core));
@@ -158,6 +158,8 @@ static void handle_event(loop *L, const SDL_Event *e)
         break;
     }
     case SDL_EVENT_TEXT_INPUT:
+        if (L->devices)
+            bs_devices_other_input(L->devices);
         if (L->core)
             bs_core_on_text(L->core, e->text.text);
         L->dirty = true;
@@ -183,6 +185,9 @@ static void handle_event(loop *L, const SDL_Event *e)
     default:
         if (e->type == atomic_load(&wake_type)) {
             atomic_store(&wake_pending, false);
+            /* The pad watcher: SDL_UpdateJoysticks queues the pads' events. */
+            if (L->devices)
+                bs_devices_on_wake(L->devices, bs_mono_ms());
             /* On wake: drain the workers' queues into the core and the
              * renderer (workers.c). */
             if (L->core && bs_workers_on_wake(L->core, L->renderer, L->opt))
@@ -298,6 +303,9 @@ static double dev_shot_due_ms(const loop *L)
     return L->actions_at_ms + L->opt->screenshot_delay_ms;
 }
 
+/* A playback session is on: the pointer hides after 1 s. */
+static bool playback_on(loop *L) { return L->core && bs_core_model(L->core)->playback.phase != BS_PLAYBACK_OFF; }
+
 static void sleep_until_needed(loop *L, double now)
 {
     double wake = -1;
@@ -309,6 +317,9 @@ static void sleep_until_needed(loop *L, double now)
         wake = shot;
     if (L->stalled && (wake < 0 || now + BS_PACE_STALLED_POLL_MS < wake))
         wake = now + BS_PACE_STALLED_POLL_MS;
+    double dev = L->devices ? bs_devices_next_ms(L->devices, playback_on(L)) : -1;
+    if (dev >= 0 && (wake < 0 || dev < wake))
+        wake = dev;
     SDL_Event e;
     bool got;
     if (wake < 0) {
@@ -357,7 +368,12 @@ static void run(loop *L)
         }
 
         bool animating = bs_renderer_animations_end(L->renderer, now) > now;
-        if (!(L->dirty || animating || every_vsync) || !L->visible || L->stalled) {
+        bool drawing = (L->dirty || animating || every_vsync) && L->visible && !L->stalled;
+        /* Pads: updated every frame while drawing, else on the watcher's
+         * wake or the HIDAPI poll; and the pointer's hiding. */
+        if (L->devices)
+            bs_devices_pass(L->devices, drawing, model->playback.phase != BS_PLAYBACK_OFF, now);
+        if (!drawing) {
             sleep_until_needed(L, now);
             SDL_Event e;
             while (!L->quit && SDL_PollEvent(&e))
@@ -422,11 +438,17 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1"); /* let the TV sleep */
     SDL_SetHint(SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME, "Playing a video"); /* the inhibit, while playing */
     SDL_SetHint(SDL_HINT_APP_ID, "io.github.ctcherry.bigscreen");
+    /* ADR 0004: SDL never polls the pads behind the loop's back; the pad
+     * watcher wakes it and it calls SDL_UpdateJoysticks (devices.c). */
+    SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         *error = bs_xasprintf("bigscreen couldn't open its window (%s). Start it from a desktop session.",
                               SDL_GetError());
         return 1;
     }
+    bool pads = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (!pads)
+        BS_LOG_W("ui", "no gamepad support (%s): keyboard, remote and mouse only", SDL_GetError());
     loop L = {.core = core, .opt = opt, .visible = true, .dirty = true};
     L.dev = opt->screenshot_path ? DEV_WAIT_SETTLE : DEV_OFF;
     int rc = 1;
@@ -476,12 +498,14 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     if (opt->player)
         bs_mpv_player_attach(opt->player, L.window);
     bs_workers_start(opt);
+    L.devices = bs_devices_start(L.window, pads);
 
     run(&L);
     BS_LOG_I("ui", "window closed after %ld frames", L.frames);
     rc = 0;
 
 out:
+    bs_devices_stop(L.devices);
     bs_workers_stop(opt);
     if (opt->player)
         bs_mpv_player_detach(opt->player); /* while the GL context is current */

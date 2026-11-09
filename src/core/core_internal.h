@@ -85,4 +85,15 @@ const bs_notices *bs_core_notices(const bs_core *core);
 typedef struct bs_playback bs_playback;
 bs_playback *bs_core_playback(const bs_core *core);
 
+/* For the pad and the mouse (device_input.c, ticket 23): the top screen
+ * (NULL when the stack is empty), the rail, the pad half of the Input
+ * Mapper, and "rebuild the Screen Model". */
+struct bs_screen;
+struct bs_rail;
+typedef struct bs_pad_mapper bs_pad_mapper;
+struct bs_screen *bs_core_top_screen(bs_core *core);
+struct bs_rail *bs_core_rail(bs_core *core);
+bs_pad_mapper *bs_core_pad_mapper(bs_core *core);
+void bs_core_model_changed(bs_core *core);
+
 #endif

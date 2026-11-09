@@ -109,10 +109,40 @@ static void save_prefs(bs_core *core, const bs_poster_grid *pg)
     }
 }
 
+int bs_poster_grid_page(int focus, int count, int cols, bs_action action)
+{
+    if (focus < 0 || count <= 0 || cols <= 0)
+        return -1;
+    int rows = BS_GRID_PAGE_ROWS;
+    int next;
+    if (action == BS_ACTION_PAGE_UP) {
+        next = focus - rows * cols;
+        while (next < 0)
+            next += cols; /* the top row, same column */
+    } else if (action == BS_ACTION_PAGE_DOWN) {
+        next = focus + rows * cols;
+        int last_row = (count - 1) / cols;
+        if (next / cols > last_row)
+            next = last_row * cols + focus % cols;
+        if (next >= count)
+            next = count - 1;
+    } else {
+        return -1;
+    }
+    return next == focus ? -1 : next;
+}
+
 static bs_grid_result on_grid(bs_poster_grid *pg, bs_action action)
 {
     if (pg->focus < 0)
         return BS_GRID_IGNORED;
+    if (action == BS_ACTION_PAGE_UP || action == BS_ACTION_PAGE_DOWN) {
+        int next = bs_poster_grid_page(pg->focus, pg->count, BS_POSTER_GRID_COLUMNS, action);
+        if (next < 0)
+            return BS_GRID_IGNORED; /* at the edge: nothing changes */
+        pg->focus = next;
+        return BS_GRID_HANDLED;
+    }
     if (bs_action_is_direction(action)) {
         int next = bs_poster_grid_move(pg->focus, pg->count, BS_POSTER_GRID_COLUMNS, action);
         if (next >= 0) {
@@ -236,6 +266,32 @@ bool bs_poster_grid_letter_step(struct bs_screen *screen, int step)
         }
     }
     return false;
+}
+
+bool bs_poster_grid_focus(bs_poster_grid *pg, bs_section_kind kind, int item)
+{
+    switch (kind) {
+    case BS_SECTION_BUTTONS:
+        if (!bs_poster_grid_header_visible(pg) || item < 0 || item >= BS_GRID_HEADER_ITEMS)
+            return false;
+        pg->zone = BS_GRID_ZONE_HEADER;
+        pg->header_focus = item;
+        return true;
+    case BS_SECTION_GRID:
+        if (item < 0 || item >= pg->count)
+            return false;
+        pg->zone = BS_GRID_ZONE_GRID;
+        pg->focus = item;
+        return true;
+    case BS_SECTION_LETTER_STRIP:
+        if (!bs_poster_grid_strip_visible(pg) || item < 0 || item >= BS_LETTER_SLOTS)
+            return false;
+        pg->zone = BS_GRID_ZONE_STRIP;
+        pg->strip_focus = item;
+        return true;
+    default:
+        return false;
+    }
 }
 
 bool bs_poster_grid_content_is_grid(const bs_core *core) { return grid_of_screen(bs_core_content_screen(core)) != NULL; }

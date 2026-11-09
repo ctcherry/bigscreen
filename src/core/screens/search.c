@@ -12,7 +12,8 @@
  *
  * Model sections, in order: ROW "Search" (one text item: the query), the
  * KEYBOARD, and the results GRID (its empty text is the hint, or "No ...
- * match"). Typed text comes from a physical keyboard (bs_core_on_text). Back
+ * match"). Typed text comes from a physical keyboard (bs_core_on_text; "\b"
+ * deletes a character, which is the pad's X). Back
  * deletes a character while the query isn't empty and is the usual Back only
  * when it is.
  *
@@ -217,7 +218,10 @@ static bool on_text(bs_core *core, bs_screen *screen, const char *utf8)
         size_t n = 1;
         while (((unsigned char)p[n] & 0xC0) == 0x80)
             n++;
-        if ((unsigned char)*p >= 0x20 && *p != 0x7F && *p != '/') {
+        if (*p == '\b') { /* pad X (ticket 23): one character off */
+            typed = typed || s->query_len > 0;
+            delete_char(s);
+        } else if ((unsigned char)*p >= 0x20 && *p != 0x7F && *p != '/') {
             char one[8] = {0};
             memcpy(one, p, n < 7 ? n : 7);
             append_text(s, one);
@@ -286,6 +290,13 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
         } else {
             bs_core_push_screen(core, BS_SCREEN_movie_page, hit->key);
         }
+        return true;
+    }
+    if (action == BS_ACTION_PAGE_UP || action == BS_ACTION_PAGE_DOWN) { /* pad LB/RB */
+        int paged = bs_poster_grid_page(s->result, (int)s->hits.count, RESULT_COLUMNS, action);
+        if (paged < 0)
+            return false;
+        s->result = paged;
         return true;
     }
     if (!bs_action_is_direction(action))
@@ -384,6 +395,25 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
         build_info(core, &s->hits.items[s->result], model);
 }
 
+/* The mouse (ticket 23): a key, or a result. */
+static bool on_focus(bs_core *core, bs_screen *screen, bs_section_kind kind, int section, int item)
+{
+    (void)section;
+    search_state *s = screen->state;
+    ensure_fresh(core, s);
+    if (kind == BS_SECTION_KEYBOARD && item < KEY_COUNT) {
+        s->area = AREA_KEYBOARD;
+        s->key = item;
+        return true;
+    }
+    if (kind == BS_SECTION_GRID && (size_t)item < s->hits.count) {
+        s->area = AREA_RESULTS;
+        s->result = item;
+        return true;
+    }
+    return false;
+}
+
 const bs_screen_ops bs_screen_search = {
     .name = "search",
     .enter = enter,
@@ -392,4 +422,5 @@ const bs_screen_ops bs_screen_search = {
     .on_data_changed = on_data_changed,
     .on_text = on_text,
     .build_model = build_model,
+    .on_focus = on_focus,
 };

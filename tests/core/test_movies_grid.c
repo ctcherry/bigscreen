@@ -268,9 +268,9 @@ static void test_other_actions_leave_focus_alone(void)
     press(core, BS_ACTION_RIGHT);
     for (int a = 0; a < BS_ACTION_COUNT; a++)
         /* Back goes to the rail, Select to the Movie page, Menu opens the Menu,
-         * Search (`/`) opens Search. */
+         * Search (`/`) opens Search, page_* move a screen (ticket 23). */
         if (!bs_action_is_direction((bs_action)a) && a != BS_ACTION_BACK && a != BS_ACTION_SELECT &&
-            a != BS_ACTION_MENU && a != BS_ACTION_SEARCH)
+            a != BS_ACTION_MENU && a != BS_ACTION_SEARCH && a != BS_ACTION_PAGE_UP && a != BS_ACTION_PAGE_DOWN)
             press(core, (bs_action)a);
     CHECK_INT(focused_index(core), 1);
     CHECK_INT(bs_core_model(core)->screen_count, 1);
@@ -290,7 +290,7 @@ static void test_the_revision_moves_only_when_the_model_changes(void)
     press(core, BS_ACTION_RIGHT);
     uint64_t r1 = bs_core_model(core)->revision;
     CHECK(r1 != r0);
-    press(core, BS_ACTION_PAGE_UP); /* not the grid's yet: nothing changes */
+    press(core, BS_ACTION_PAGE_UP); /* already on the top row: nothing changes */
     CHECK(bs_core_model(core)->revision == r1);
     test_env_free(env);
 }

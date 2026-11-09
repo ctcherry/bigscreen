@@ -66,6 +66,17 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     model->focus = (bs_focus){section, c->focus};
 }
 
+/* The mouse (ticket 23): a button (the core checked the index). */
+static bool on_focus(bs_core *core, bs_screen *screen, bs_section_kind kind, int section, int item)
+{
+    (void)core;
+    (void)section;
+    if (kind != BS_SECTION_BUTTONS)
+        return false;
+    ((confirm_state *)screen->state)->focus = item;
+    return true;
+}
+
 const bs_screen_ops bs_screen_exit_confirm = {
     .name = "exit_confirm",
     .enter = enter,
@@ -73,4 +84,5 @@ const bs_screen_ops bs_screen_exit_confirm = {
     .on_action = on_action,
     .build_model = build_model,
     .overlay = true,
+    .on_focus = on_focus,
 };

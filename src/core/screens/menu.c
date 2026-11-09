@@ -108,6 +108,17 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     model->focus = m->count ? (bs_focus){section, m->focus} : (bs_focus){-1, -1};
 }
 
+/* The mouse (ticket 23): a button (the core checked the index). */
+static bool on_focus(bs_core *core, bs_screen *screen, bs_section_kind kind, int section, int item)
+{
+    (void)core;
+    (void)section;
+    if (kind != BS_SECTION_BUTTONS)
+        return false;
+    ((menu_state *)screen->state)->focus = item;
+    return true;
+}
+
 const bs_screen_ops bs_screen_menu = {
     .name = "menu",
     .enter = enter,
@@ -117,4 +128,5 @@ const bs_screen_ops bs_screen_menu = {
     .build_stack_entry = build_stack_entry,
     .build_model = build_model,
     .overlay = true,
+    .on_focus = on_focus,
 };

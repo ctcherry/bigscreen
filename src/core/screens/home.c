@@ -47,6 +47,7 @@
 #include "core/log.h"
 #include "core/screens/screen.h"
 #include "core/screens/series_page.h"
+#include "core/tunables.h"
 #include "core/util.h"
 
 #define EMPTY_LIBRARY "Nothing to watch yet. Movies and Series appear here once Radarr and Sonarr have files."
@@ -259,6 +260,15 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
         if (h->col[h->row] + 1 < row_len(h, h->row))
             h->col[h->row]++;
         return true;
+    case BS_ACTION_PAGE_UP: /* pad LB/RB (ticket 23): a screen of cards along the row */
+    case BS_ACTION_PAGE_DOWN: {
+        size_t col = h->col[h->row], last = row_len(h, h->row) - 1;
+        if (event->action == BS_ACTION_PAGE_UP)
+            h->col[h->row] = col > BS_ROW_PAGE_CARDS ? col - BS_ROW_PAGE_CARDS : 0;
+        else
+            h->col[h->row] = col + BS_ROW_PAGE_CARDS < last ? col + BS_ROW_PAGE_CARDS : last;
+        return h->col[h->row] != col;
+    }
     case BS_ACTION_UP:
     case BS_ACTION_DOWN: {
         int step = event->action == BS_ACTION_UP ? -1 : 1;
@@ -338,6 +348,30 @@ static void on_shown(bs_core *core, bs_screen *screen)
     release_hold(screen->state);
 }
 
+/* The mouse (ticket 23): a card. Sections are the rows that have cards, in
+ * order. */
+static bool on_focus(bs_core *core, bs_screen *screen, bs_section_kind kind, int section, int item)
+{
+    (void)core;
+    home_state *h = screen->state;
+    if (kind != BS_SECTION_ROW || h->row < 0)
+        return false;
+    for (int r = 0, s = 0; r < BS_HOME_ROW_COUNT; r++) {
+        if (!row_len(h, r))
+            continue;
+        if (s++ != section)
+            continue;
+        if ((size_t)item >= row_len(h, r))
+            return false;
+        if (r != h->row)
+            release_hold(h); /* focus leaves the held row (ticket 17) */
+        h->row = r;
+        h->col[r] = (size_t)item;
+        return true;
+    }
+    return false;
+}
+
 const bs_screen_ops bs_screen_home = {
     .name = "home",
     .enter = enter,
@@ -347,4 +381,5 @@ const bs_screen_ops bs_screen_home = {
     .build_model = build_model,
     .has_focus_target = has_focus_target,
     .on_shown = on_shown,
+    .on_focus = on_focus,
 };

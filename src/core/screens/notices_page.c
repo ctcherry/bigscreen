@@ -73,6 +73,17 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     model->focus = count ? (bs_focus){section, n->focus < (int)count ? n->focus : (int)count - 1} : (bs_focus){-1, -1};
 }
 
+/* The mouse (ticket 23): a button (the core checked the index). */
+static bool on_focus(bs_core *core, bs_screen *screen, bs_section_kind kind, int section, int item)
+{
+    (void)core;
+    (void)section;
+    if (kind != BS_SECTION_BUTTONS)
+        return false;
+    ((notices_state *)screen->state)->focus = item;
+    return true;
+}
+
 const bs_screen_ops bs_screen_notices_page = {
     .name = "notices_page",
     .enter = enter,
@@ -80,4 +91,5 @@ const bs_screen_ops bs_screen_notices_page = {
     .on_action = on_action,
     .on_data_changed = on_data_changed,
     .build_model = build_model,
+    .on_focus = on_focus,
 };

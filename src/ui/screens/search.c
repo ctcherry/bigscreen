@@ -14,6 +14,7 @@
 #include "ui/cards.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
+#include "ui/hit.h"
 #include "ui/info_area.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
@@ -166,10 +167,11 @@ static void draw_query(bs_paint_ctx *ctx, const bs_screen_model *m)
     bs_gfx_rrect((bs_rect){x, r.y + 18, 4, r.h - 36}, 2, BS_COLOR_AMBER, BS_COLOR_AMBER); /* the caret */
 }
 
-static void draw_keyboard(bs_paint_ctx *ctx, const bs_model_section *kb)
+static void draw_keyboard(bs_paint_ctx *ctx, const bs_screen_model *m, const bs_model_section *kb)
 {
     for (size_t i = 0; i < kb->item_count; i++) {
         bs_rect r = key_rect((int)i);
+        bs_hit_item(m, kb, (int)i, r);
         bs_gfx_rrect(r, KEY_RADIUS, (bs_color){0.16f, 0.16f, 0.18f, 0.88f}, (bs_color){0.09f, 0.09f, 0.10f, 0.88f});
         const char *label = kb->items[i].lines[0] ? kb->items[i].lines[0] : "";
         bool word = i >= 36;
@@ -227,11 +229,12 @@ static void draw_results(search_paint *p, bs_paint_ctx *ctx, const bs_screen_mod
             if (end > p->fade_end)
                 p->fade_end = end;
             draw_label(ctx, &g->items[i], r);
+            if (fade >= 0.5f)
+                bs_hit_item(m, g, i, (bs_rect){r.x - L->gap_x / 2, r.y - L->gap_y / 2, r.w + L->gap_x, r.h + L->gap_y});
         }
     }
     bs_gfx_set_alpha(alpha);
     bs_gfx_clip(NULL);
-    (void)m;
 }
 
 static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
@@ -247,7 +250,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     draw_query(ctx, m);
     const bs_model_section *kb = section_of(m, BS_SECTION_KEYBOARD);
     if (kb)
-        draw_keyboard(ctx, kb);
+        draw_keyboard(ctx, m, kb);
 
     if (m->info.present) {
         bs_info_layout layout = {

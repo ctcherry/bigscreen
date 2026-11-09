@@ -45,10 +45,19 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     bs_playback_build_model(bs_core_playback(core), model);
 }
 
+/* The mouse (ticket 23): a button of the Playback Overlay while it shows. */
+static bool on_focus(bs_core *core, bs_screen *screen, bs_section_kind kind, int section, int item)
+{
+    (void)screen;
+    (void)section;
+    return kind == BS_SECTION_BUTTONS && bs_playback_focus_button(core, bs_core_playback(core), item);
+}
+
 const bs_screen_ops bs_screen_playback = {
     .name = "playback",
     .leave = leave,
     .on_action = on_action,
     .build_model = build_model,
     .wants_releases = true,
+    .on_focus = on_focus,
 };

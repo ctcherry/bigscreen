@@ -12,6 +12,7 @@
 #include "core/library.h"
 #include "core/log.h"
 #include "core/menu.h"
+#include "core/pad_mapper.h"
 #include "core/playback.h"
 #include "core/rail.h"
 #include "core/screens/error_page.h"
@@ -74,6 +75,7 @@ struct bs_core {
     size_t screen_cap;
 
     bs_input_mapper *mapper; /* keys and held buttons -> Actions (input_mapper.c) */
+    bs_pad_mapper *pad;      /* gamepad events -> intents (pad_mapper.c, device_input.c) */
     bs_rail rail;
     bool rail_auto; /* the rail holds focus only because the root had nothing to focus */
     bool quit_requested;
@@ -377,6 +379,7 @@ bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags)
     core->first_retry_due_ms = -1;
     bs_model_clear(&core->model);
     core->mapper = make_mapper(core, init);
+    core->pad = bs_pad_mapper_new();
     if (!init->config) {
         /* Error mode: nothing to browse, so no stores and no sync; the
          * Error page lists what's wrong. */
@@ -453,6 +456,7 @@ void bs_core_close(bs_core *core)
             ops_of(&core->parked[k])->leave(core, &core->parked[k]);
     bs_playback_free(core, core->playback);
     bs_input_mapper_free(core->mapper);
+    bs_pad_mapper_free(core->pad);
     bs_notices_free(core->notices);
     bs_bg_checks_free(core->checks);
     free(core->screens);
@@ -1183,3 +1187,10 @@ const bs_screen *bs_core_content_screen(const bs_core *core)
             return &core->screens[i];
     return NULL;
 }
+
+/* ---- For the pad and the mouse (device_input.c, ticket 23) ------------------------ */
+
+bs_screen *bs_core_top_screen(bs_core *core) { return top_screen(core); }
+bs_rail *bs_core_rail(bs_core *core) { return &core->rail; }
+bs_pad_mapper *bs_core_pad_mapper(bs_core *core) { return core->pad; }
+void bs_core_model_changed(bs_core *core) { core->model_dirty = true; }

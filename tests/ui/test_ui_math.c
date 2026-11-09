@@ -6,6 +6,7 @@
 #include "../test.h"
 #include "ui/backdrop.h"
 #include "ui/grid_layout.h"
+#include "ui/hit.h"
 #include "ui/tween.h"
 
 #define NEAR(a, b) (fabs((double)(a) - (double)(b)) < 1e-3)
@@ -220,6 +221,45 @@ static void test_reset_fades_the_next_page_in_from_the_background(void)
     bs_backdrop_clear(&b);
 }
 
+/* ---- Mouse hit-testing (ticket 23) ---- */
+
+static void test_the_pointer_finds_the_item_drawn_under_it(void)
+{
+    bs_model_section content[2] = {{0}}, overlay[1] = {{0}};
+    bs_screen_model m = {.sections = content, .section_count = 2};
+    m.overlay.sections = overlay;
+    m.overlay.section_count = 1;
+    bs_hits_begin();
+    bs_hit_item(&m, &content[1], 4, (bs_rect){100, 100, 50, 50});
+    bs_hit_rail(2, (bs_rect){0, 0, 120, 1080}); /* drawn later: wins where they overlap */
+    bs_hit_item(&m, &overlay[0], 1, (bs_rect){110, 110, 10, 10});
+    bs_pointer_target t = bs_hits_find(140, 140, false);
+    CHECK_INT(t.section, 1);
+    CHECK_INT(t.item, 4);
+    CHECK(!t.overlay);
+    t = bs_hits_find(110, 120, false);
+    CHECK_INT(t.section, BS_TARGET_RAIL);
+    CHECK_INT(t.item, 2);
+    CHECK_INT(bs_hits_find(500, 500, false).section, BS_TARGET_NONE);
+    /* with an overlay up only its own items count */
+    t = bs_hits_find(115, 115, true);
+    CHECK(t.overlay);
+    CHECK_INT(t.section, 0);
+    CHECK_INT(t.item, 1);
+    CHECK_INT(bs_hits_find(140, 140, true).section, BS_TARGET_NONE);
+    bs_hits_begin(); /* a new frame forgets the old rects */
+    CHECK_INT(bs_hits_find(140, 140, false).section, BS_TARGET_NONE);
+}
+
+static void test_pixels_map_back_to_the_canvas(void)
+{
+    float x, y;
+    bs_view_to_canvas(bs_view_fit(3840, 2160), 1920, 1080, &x, &y);
+    CHECK(fabsf(x - 960) < 0.01f && fabsf(y - 540) < 0.01f);
+    bs_view_to_canvas(bs_view_fit(1920, 1200), 0, 60, &x, &y); /* letterboxed */
+    CHECK(fabsf(x) < 0.01f && fabsf(y) < 0.01f);
+}
+
 int main(void)
 {
     RUN(test_the_backdrop_rule_is_fanart_else_poster);
@@ -236,5 +276,7 @@ int main(void)
     RUN(test_scroll_keeps_the_focused_row_in_view);
     RUN(test_scroll_stops_at_the_last_row);
     RUN(test_only_rows_on_screen_are_visible);
+    RUN(test_the_pointer_finds_the_item_drawn_under_it);
+    RUN(test_pixels_map_back_to_the_canvas);
     return test_report();
 }

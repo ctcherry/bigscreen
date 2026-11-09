@@ -577,3 +577,14 @@ void bs_pb_overlay_build_model(const bs_playback *p, bs_screen_model *model, bs_
     }
     model->focus = p->ov_focus >= 0 ? (bs_focus){section, p->ov_focus} : (bs_focus){-1, -1};
 }
+
+/* ---- The mouse (ticket 23) --------------------------------------------------- */
+
+bool bs_playback_focus_button(bs_core *core, bs_playback *p, int which)
+{
+    if (!p->active || !running(p) || !p->ov_visible || p->scrubbing || which < 0 || which >= button_count(p))
+        return false;
+    p->ov_focus = which;
+    rearm_hide(p, bs_pb_monotonic_now(core));
+    return true;
+}

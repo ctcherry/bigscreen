@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ui/hit.h"
 #include "ui/backdrop.h"
 #include "ui/gfx.h"
 #include "ui/info_area.h"
@@ -264,6 +265,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         if (w < BTN_MIN_W)
             w = BTN_MIN_W;
         bs_rect r = {LEFT, BTN_Y, w, BTN_H};
+        bs_hit_item(m, s.buttons, 0, r);
         bs_color text = BS_COLOR_TEXT;
         if (item->primary && !item->disabled) {
             bs_gfx_rrect(r, BTN_RADIUS, BS_COLOR_AMBER, (bs_color){0.95f, 0.66f, 0.30f, 1});
@@ -312,6 +314,8 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     for (size_t i = 0; i < tab_count; i++) {
         const bs_model_item *tab = &s.tabs->items[i];
         float at = tx[i] - tab_shift;
+        if (at >= LEFT - 30 && at + tw[i] <= RIGHT + 30) /* inside the tabs' window */
+            bs_hit_item(m, s.tabs, (int)i, (bs_rect){at - 22, TABS_BASELINE - 46, tw[i] + 44, 66});
         bs_text_draw(ctx->text, tab->selected ? BS_FONT_SEMIBOLD : BS_FONT_MEDIUM, TAB_SIZE, at, TABS_BASELINE,
                      tab->lines[0] ? tab->lines[0] : "",
                      tab->selected ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.72f});
@@ -336,6 +340,8 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         if (top + ROW_H < LIST_TOP || top > BS_CANVAS_H)
             continue;
         draw_row(ctx, &s.list->items[i], top);
+        if (top >= LIST_TOP - ROW_H / 2 && top + ROW_H / 2 <= BS_CANVAS_H) /* mostly in view */
+            bs_hit_item(m, s.list, i, (bs_rect){ROW_LEFT, top, RIGHT - ROW_LEFT, ROW_H});
         if (i + 1 < count)
             bs_gfx_rrect((bs_rect){ROW_LEFT, top + ROW_H - 1, RIGHT - ROW_LEFT, 1.5f}, 0, divider, divider);
         if (s.focus_kind == BS_SECTION_EPISODE_LIST && i == s.focus_item) {

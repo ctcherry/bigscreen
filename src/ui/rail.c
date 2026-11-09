@@ -1,3 +1,4 @@
+#include "ui/hit.h"
 #include "ui/rail.h"
 
 #include <math.h>
@@ -187,6 +188,9 @@ void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text 
     int entries = BS_RAIL_ENTRY_COUNT + (model->notices.label ? 1 : 0);
     for (int i = 0; i < entries; i++) {
         float cy = entry_cy(i);
+        /* The icon's strip while collapsed, the whole row while open. */
+        float hit_w = t > 0.5f ? ROW_X + ROW_W : ICON_CX + 52;
+        bs_hit_rail(i, (bs_rect){0, cy - ROW_H / 2, hit_w, ROW_H});
         bool notices = i == BS_RAIL_ENTRY_COUNT;
         bool lit = i == r->current || i == r->focus_entry;
         bs_color c = notices ? BS_COLOR_AMBER : lit ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.6f};

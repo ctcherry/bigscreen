@@ -42,6 +42,13 @@ void bs_rail_select(bs_core *core, bs_rail *rail, bs_rail_section section);
 bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_event *event);
 /* After the top screen declined it (Left at the edge, Back at top level). */
 bool bs_rail_on_action_declined(bs_core *core, bs_rail *rail, const bs_action_event *event);
+/* The mouse (ticket 23). Focus: puts the rail's cursor on `entry` (the
+ * sections, then the "N notices" entry while there are Notices), only
+ * beside a section's root and with no overlay up; false otherwise.
+ * Activate: what Select on that entry does, from any depth (pops back to
+ * the section's root, or opens the Notices page). */
+bool bs_rail_focus(bs_core *core, bs_rail *rail, int entry);
+bool bs_rail_activate(bs_core *core, bs_rail *rail, int entry);
 /* Adds the rail to a freshly built model, and clears the content focus
  * while the rail holds it. */
 void bs_rail_build_model(const bs_core *core, const bs_rail *rail, bs_screen_model *model);

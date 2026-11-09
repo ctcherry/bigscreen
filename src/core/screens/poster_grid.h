@@ -30,6 +30,11 @@ struct bs_screen;
  * cell below is empty lands on the last item of the short last row. */
 int bs_poster_grid_move(int focus, int count, int cols, bs_action action);
 
+/* page_up / page_down (ticket 23): BS_GRID_PAGE_ROWS rows up or down in
+ * the same column, stopping at the first or last row (the last item when
+ * the last row is short); -1 when focus can't move. */
+int bs_poster_grid_page(int focus, int count, int cols, bs_action action);
+
 /* The letter strip's slots: '#' (slot 0), then A–Z. */
 #define BS_LETTER_SLOTS 27
 int bs_letter_slot(char letter); /* 0..26; anything but A–Z is slot 0 */
@@ -87,6 +92,10 @@ bs_grid_result bs_poster_grid_on_action(bs_core *core, bs_poster_grid *pg, bs_ac
  * screen is not a poster grid, it isn't sorted A–Z, or there is no such
  * letter. The caller refreshes the Screen Model. */
 bool bs_poster_grid_letter_step(struct bs_screen *screen, int step);
+
+/* The mouse (ticket 23): focus on `item` of the header (BUTTONS), the
+ * grid or the strip. False for anything else or out of range. */
+bool bs_poster_grid_focus(bs_poster_grid *pg, bs_section_kind kind, int item);
 
 /* The Menu's "Sort and filter" row: offered while the content screen is a
  * poster grid; running it moves focus to that grid's header. */

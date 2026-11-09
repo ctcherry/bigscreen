@@ -6,6 +6,7 @@
  */
 #include <stdlib.h>
 
+#include "ui/hit.h"
 #include "ui/gfx.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
@@ -78,6 +79,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     }
     for (size_t i = 0; i < count; i++) {
         bs_rect r = {x, entry_y(count, (int)i), ENTRY_W, ENTRY_H};
+        bs_hit_item(m, s, (int)i, r);
         bs_gfx_rrect(r, RADIUS, (bs_color){0.17f, 0.17f, 0.19f, 1}, (bs_color){0.11f, 0.11f, 0.13f, 1});
         const char *label = s->items[i].lines[0] ? s->items[i].lines[0] : "";
         float lw = bs_text_width(ctx->text, BS_FONT_MEDIUM, LABEL, label);

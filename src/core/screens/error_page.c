@@ -88,10 +88,22 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     model->focus = (bs_focus){buttons, e->focus};
 }
 
+/* The mouse (ticket 23): a button (the core checked the index). */
+static bool on_focus(bs_core *core, bs_screen *screen, bs_section_kind kind, int section, int item)
+{
+    (void)core;
+    (void)section;
+    if (kind != BS_SECTION_BUTTONS)
+        return false;
+    ((error_state *)screen->state)->focus = item;
+    return true;
+}
+
 const bs_screen_ops bs_screen_error_page = {
     .name = "error_page",
     .enter = enter,
     .leave = leave,
     .on_action = on_action,
     .build_model = build_model,
+    .on_focus = on_focus,
 };

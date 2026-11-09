@@ -67,6 +67,11 @@
 
 /* App Core / screens */
 #define BS_POSTER_GRID_COLUMNS 7 /* Movies and Series grids (visual reference: ~7 per row) */
+/* page_up / page_down (pad LB/RB, ticket 23): one screen of cards. The
+ * grids show two whole rows (the third is cut by the screen's edge); Home's
+ * rows show about four landscape cards. */
+#define BS_GRID_PAGE_ROWS 2
+#define BS_ROW_PAGE_CARDS 4
 
 /* Source checks and `bigscreen paths` */
 #define BS_SAMPLE_SERIES_TRIES 3        /* Series asked for an Episode file per root folder */

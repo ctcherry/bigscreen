@@ -4,6 +4,7 @@
 
 #include "core/util.h"
 #include "ui/gfx.h"
+#include "ui/hit.h"
 #include "ui/rail.h"
 #include "ui/screens/painter.h"
 #include "ui/text.h"
@@ -126,6 +127,7 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
      * moves, so an upload never costs a vsync. */
     bool animating = tweens_end(r, now_ms) > now_ms;
     bs_textures_begin_frame(r->textures, now_ms, animating ? BS_UPLOAD_BUDGET_ANIMATING_MS : BS_UPLOAD_BUDGET_IDLE_MS);
+    bs_hits_begin(); /* the painters and the rail report where items go (hit.h) */
     /* Playback: the loop has rendered the video into the framebuffer, so
      * the UI goes over it, and the rail stays away. */
     bool playback = r->top_kind == BS_SCREEN_playback;

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "ui/hit.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
 #include "ui/screens/painter.h"
@@ -57,6 +58,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         return;
     for (size_t i = 0; i < buttons->item_count; i++) {
         bs_rect r = {TEXT_X + (float)i * (BTN_W + BTN_GAP), BTN_Y, BTN_W, BTN_H};
+        bs_hit_item(m, buttons, (int)i, r);
         bs_gfx_rrect(r, 22, (bs_color){0.17f, 0.17f, 0.19f, 1}, (bs_color){0.11f, 0.11f, 0.13f, 1});
         const char *label = buttons->items[i].lines[0] ? buttons->items[i].lines[0] : "";
         float lw = bs_text_width(ctx->text, BS_FONT_MEDIUM, 42, label);

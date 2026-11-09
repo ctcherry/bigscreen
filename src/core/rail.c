@@ -83,6 +83,27 @@ bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_even
     }
 }
 
+bool bs_rail_focus(bs_core *core, bs_rail *rail, int entry)
+{
+    if (confirm_on_top(core) || bs_core_screen_depth(core) != 1 || entry < 0 || entry >= entry_count(core))
+        return false;
+    rail->focused = true;
+    rail->cursor = entry;
+    return true;
+}
+
+bool bs_rail_activate(bs_core *core, bs_rail *rail, int entry)
+{
+    if (confirm_on_top(core) || entry < 0 || entry >= entry_count(core))
+        return false;
+    rail->focused = false;
+    if (entry == BS_RAIL_ENTRY_COUNT)
+        bs_core_push_screen(core, BS_SCREEN_notices_page, NULL);
+    else
+        bs_rail_select(core, rail, (bs_rail_section)entry);
+    return true;
+}
+
 bool bs_rail_on_action_declined(bs_core *core, bs_rail *rail, const bs_action_event *event)
 {
     /* Only a section's root screen has the rail beside it. */

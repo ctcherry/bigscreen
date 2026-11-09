@@ -116,6 +116,14 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     bs_poster_grid_model_focus(model, &g->pg, header, section, strip);
 }
 
+/* The mouse (ticket 23): the header, a poster or a letter. */
+static bool on_focus(bs_core *core, bs_screen *screen, bs_section_kind kind, int section, int item)
+{
+    (void)core;
+    (void)section;
+    return bs_poster_grid_focus(screen->state, kind, item); /* the grid is the state's first member */
+}
+
 const bs_screen_ops bs_screen_series_grid = {
     .name = "series_grid",
     .enter = enter,
@@ -123,4 +131,5 @@ const bs_screen_ops bs_screen_series_grid = {
     .on_action = on_action,
     .on_data_changed = on_data_changed,
     .build_model = build_model,
+    .on_focus = on_focus,
 };

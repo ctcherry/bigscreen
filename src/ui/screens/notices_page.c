@@ -5,6 +5,7 @@
  */
 #include <stdlib.h>
 
+#include "ui/hit.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
 #include "ui/screens/painter.h"
@@ -38,6 +39,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     int first = focus >= VISIBLE_ROWS ? focus - VISIBLE_ROWS + 1 : 0;
     for (size_t i = (size_t)first; i < s->item_count && i < (size_t)first + VISIBLE_ROWS; i++) {
         bs_rect r = {ROW_X, ROWS_TOP + (float)((int)i - first) * (ROW_H + ROW_GAP), ROW_W, ROW_H};
+        bs_hit_item(m, s, (int)i, r);
         bs_gfx_rrect(r, 18, (bs_color){0.14f, 0.14f, 0.16f, 1}, (bs_color){0.10f, 0.10f, 0.12f, 1});
         bs_gfx_rrect((bs_rect){r.x + 30, r.y + ROW_H / 2 - 7, 14, 14}, 7, BS_COLOR_AMBER, BS_COLOR_AMBER);
         const char *text = s->items[i].lines[0] ? s->items[i].lines[0] : "";

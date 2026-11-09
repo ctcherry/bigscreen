@@ -18,6 +18,7 @@
 
 #include "ui/cards.h"
 #include "ui/grid_layout.h"
+#include "ui/hit.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
 
@@ -142,6 +143,7 @@ static void draw_header(bs_paint_ctx *ctx, const bs_screen_model *m, const bs_gr
                                 : b->selected ? (bs_color){1.0f, 0.74f, 0.36f, 0.22f}
                                               : (bs_color){0.94f, 0.92f, 0.88f, 0.09f};
         bs_gfx_rrect(r, HEADER_H / 2, fill, fill);
+        bs_hit_item(m, h, (int)k, r);
         float tx = x + HEADER_PAD;
         bs_text_draw(ctx->text, BS_FONT_MEDIUM, HEADER_SIZE, tx, HEADER_BASELINE, b->lines[0], BS_COLOR_TEXT_DIM);
         tx += bs_text_width(ctx->text, BS_FONT_MEDIUM, HEADER_SIZE, b->lines[0]) + 16;
@@ -168,6 +170,7 @@ static void draw_strip(bs_paint_ctx *ctx, const bs_screen_model *m)
     for (size_t i = 0; i < s->item_count; i++) {
         const bs_model_item *it = &s->items[i];
         float cy = STRIP_TOP + (float)i * pitch + pitch / 2;
+        bs_hit_item(m, s, (int)i, (bs_rect){cx - STRIP_PILL_W / 2, cy - pitch / 2, STRIP_PILL_W, pitch});
         const char *letter = it->lines[0] ? it->lines[0] : "";
         bool here = has_focus && (int)i == focus;
         bs_color color = here ? BS_COLOR_BG : it->disabled ? (bs_color){0.94f, 0.92f, 0.88f, 0.28f}
@@ -232,6 +235,8 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
             bs_rect r = bs_grid_cell(L, i);
             r.y -= scroll;
             draw_card(p, ctx, &g->items[i], r);
+            if (fade >= 0.5f) /* not a sliver under the heading */
+                bs_hit_item(m, g, i, (bs_rect){r.x - L->gap_x / 2, r.y - L->gap_y / 2, r.w + L->gap_x, r.h + L->gap_y});
         }
     }
     bs_gfx_set_alpha(alpha);

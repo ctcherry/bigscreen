@@ -150,6 +150,20 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     model->focus = focus;
 }
 
+/* The mouse (ticket 23): an entry of either list (sections are built in
+ * the order shown). */
+static bool on_focus(bs_core *core, bs_screen *screen, bs_section_kind kind, int section, int item)
+{
+    (void)core;
+    picker_state *s = screen->state;
+    int which[2];
+    if (kind != BS_SECTION_BUTTONS || section >= shown(s, which))
+        return false;
+    s->section = section;
+    s->item = item;
+    return true;
+}
+
 const bs_screen_ops bs_screen_track_picker = {
     .name = "track_picker",
     .enter = enter,
@@ -158,4 +172,5 @@ const bs_screen_ops bs_screen_track_picker = {
     .build_stack_entry = build_stack_entry,
     .build_model = build_model,
     .overlay = true,
+    .on_focus = on_focus,
 };

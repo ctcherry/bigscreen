@@ -23,6 +23,7 @@ core_tests = [
   'test_display_switch',
   'test_grid_sort_filter',
   'test_input_mapper',
+  'test_pad_mouse',
   'test_movie_page',
   'test_movies_grid',
   'test_notices',

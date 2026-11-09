@@ -71,6 +71,12 @@ typedef struct bs_screen_ops {
      * back). Home applies a row order it held while focus was in it.
      * NULL = nothing to do. */
     void (*on_shown)(bs_core *core, bs_screen *screen);
+    /* Appended by ticket 23: the mouse put focus on item `item` of section
+     * `section` (an index into the sections this screen built; `kind` is
+     * that section's kind). Return true when focus is there now. Sections
+     * the screen can't focus return false. NULL = the mouse can't move
+     * focus here (it can still click what is focused). */
+    bool (*on_focus)(bs_core *core, bs_screen *screen, bs_section_kind kind, int section, int item);
 } bs_screen_ops;
 
 /* Indexed by bs_screen_kind; NULL-terminated. */

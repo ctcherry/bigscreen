@@ -112,6 +112,9 @@ void bs_playback_on_input(bs_core *core, bs_playback *p, const bs_action_event *
  * the next Episode now and Back dismisses the prompt (the file then ends
  * to the page). True when the event was taken. */
 bool bs_playback_autoplay_input(bs_core *core, bs_playback *p, const bs_action_event *event);
+/* The mouse (ticket 23): focus on the overlay's button `button` while the
+ * overlay shows (and re-arm its hide); false otherwise. */
+bool bs_playback_focus_button(bs_core *core, bs_playback *p, int button);
 /* The screen is leaving the stack some other way (the core closing). */
 void bs_playback_abandon(bs_core *core, bs_playback *p);
 void bs_playback_build_model(const bs_playback *p, bs_screen_model *model);

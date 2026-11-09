@@ -7,6 +7,7 @@
  */
 #include <stdlib.h>
 
+#include "ui/hit.h"
 #include "ui/gfx.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
@@ -132,6 +133,8 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
             if (y + ROW_H < LIST_TOP - 10 || y > LIST_BOTTOM + 10)
                 continue;
             bs_rect r = {x, y, ROW_W, ROW_H};
+            if (y >= LIST_TOP - 6 && y + ROW_H <= LIST_BOTTOM + 6) /* inside the scrolling window */
+                bs_hit_item(m, s, (int)i, r);
             bs_gfx_rrect(r, RADIUS, (bs_color){0.17f, 0.17f, 0.19f, 1}, (bs_color){0.11f, 0.11f, 0.13f, 1});
             const bs_model_item *item = &s->items[i];
             const char *label = item->lines[0] ? item->lines[0] : "";

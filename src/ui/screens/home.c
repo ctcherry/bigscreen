@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ui/hit.h"
 #include "ui/backdrop.h"
 #include "ui/cards.h"
 #include "ui/gfx.h"
@@ -165,7 +166,8 @@ static double animations_end(const void *state, double now)
     return end;
 }
 
-static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_model_section *s, float title_y)
+static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m, const bs_model_section *s,
+                     float title_y)
 {
     float alpha = bs_gfx_alpha();
     float cw = card_w(s), ch = card_h(s);
@@ -201,6 +203,8 @@ static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_model_section *s
         if (out <= 0)
             continue;
         bs_gfx_set_alpha(alpha * fade * out);
+        if (fade >= 0.5f && out >= 0.5f)
+            bs_hit_item(m, s, (int)i, (bs_rect){r.x - CARD_GAP / 2, r.y, r.w + CARD_GAP, r.h});
         double end = item->card == BS_CARD_POSTER ? bs_card_draw_poster(ctx, item, r)
                                                   : bs_card_draw_landscape(ctx, item, r);
         bs_gfx_set_alpha(alpha * fade);
@@ -243,7 +247,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     float clip_top = ROW_TITLE_Y - ROW_TITLE_SIZE - RING_GAP - RING_GLOW * 2;
     bs_gfx_clip(&(bs_rect){CLIP_LEFT, clip_top, BS_CANVAS_W - CLIP_LEFT, BS_CANVAS_H - clip_top});
     for (size_t i = 0; i < m->section_count; i++)
-        draw_row(p, ctx, &m->sections[i], title_y[i] - scroll);
+        draw_row(p, ctx, m, &m->sections[i], title_y[i] - scroll);
     if (p->have_ring && m->focus.section >= 0) {
         bs_rect r = {(float)bs_tween_value(&p->ring_x, ctx->now_ms) - RING_GAP,
                      (float)bs_tween_value(&p->ring_y, ctx->now_ms) - RING_GAP,

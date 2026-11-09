@@ -1,0 +1,35 @@
+/*
+ * Mouse hit-testing (ticket 23). While drawing a frame, the painters and
+ * the rail report where each focusable item went, in canvas units; the
+ * loop then maps the pointer to the (section, item) under it and hands it
+ * to the core (bs_core_on_mouse). The list is the last frame's, so it is
+ * always what the Household sees.
+ *
+ * Pure (no SDL or GL), like grid_layout.h: tests/ui/ checks it directly.
+ * One list per process, as gfx.c's batch is.
+ */
+#ifndef BS_UI_HIT_H
+#define BS_UI_HIT_H
+
+#include <stdbool.h>
+
+#include "core/core.h"
+#include "core/screen_model.h"
+#include "ui/grid_layout.h"
+
+/* A new frame: forget the last one's rects. */
+void bs_hits_begin(void);
+/* Item `item` of section `section` (an element of model->sections or of
+ * model->overlay.sections: the layer follows from the pointer) was drawn
+ * at `r`. Later rects win where they overlap. */
+void bs_hit_item(const bs_screen_model *model, const bs_model_section *section, int item, bs_rect r);
+/* Rail entry `entry` was drawn at `r`. */
+void bs_hit_rail(int entry, bs_rect r);
+/* Whatever is under the canvas point (x, y); section BS_TARGET_NONE when
+ * nothing is. While an overlay is up only its own items count. */
+bs_pointer_target bs_hits_find(float x, float y, bool overlay_active);
+
+/* A framebuffer pixel to the canvas (the inverse of bs_view_fit). */
+void bs_view_to_canvas(bs_view view, float px, float py, float *x, float *y);
+
+#endif

@@ -341,6 +341,19 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
     p->playing = false; /* any input here: playback is over */
     const season_tab *tab = p->tab < p->tab_count ? &p->tabs[p->tab] : NULL;
     bs_action a = event->action;
+    /* page_up / page_down (pad LB/RB, ticket 23): the previous or next
+     * Season, wherever focus is on the page. */
+    if (a == BS_ACTION_PAGE_UP || a == BS_ACTION_PAGE_DOWN) {
+        size_t next = a == BS_ACTION_PAGE_UP ? (p->tab > 0 ? p->tab - 1 : p->tab)
+                                             : (p->tab + 1 < p->tab_count ? p->tab + 1 : p->tab);
+        if (next == p->tab)
+            return false;
+        p->tab = next;
+        p->row = anchor_row(p, p->tab);
+        if (p->area == AREA_LIST && !p->tabs[p->tab].count)
+            p->area = AREA_TABS;
+        return true;
+    }
     switch (p->area) {
     case AREA_BUTTON:
         if (a == BS_ACTION_DOWN && tab) {
@@ -553,6 +566,39 @@ bool bs_series_page_is_for(const bs_screen *screen, const char *series_key)
     return strcmp(p->key, series_key) == 0;
 }
 
+/* The mouse (ticket 23): the main button, a Season tab or an Episode row
+ * (the three sections, by kind). */
+static bool on_focus(bs_core *core, bs_screen *screen, bs_section_kind kind, int section, int item)
+{
+    (void)core;
+    (void)section;
+    page_state *p = screen->state;
+    switch (kind) {
+    case BS_SECTION_BUTTONS:
+        if (!button_enabled(p))
+            return false;
+        p->area = AREA_BUTTON;
+        return true;
+    case BS_SECTION_TABS:
+        if ((size_t)item >= p->tab_count)
+            return false;
+        if (p->tab != (size_t)item) {
+            p->tab = (size_t)item;
+            p->row = anchor_row(p, p->tab);
+        }
+        p->area = AREA_TABS;
+        return true;
+    case BS_SECTION_EPISODE_LIST:
+        if (p->tab >= p->tab_count || (size_t)item >= p->tabs[p->tab].count)
+            return false;
+        p->area = AREA_LIST;
+        p->row = (size_t)item;
+        return true;
+    default:
+        return false;
+    }
+}
+
 const bs_screen_ops bs_screen_series_page = {
     .name = "series_page",
     .enter = enter,
@@ -561,4 +607,5 @@ const bs_screen_ops bs_screen_series_page = {
     .on_data_changed = on_data_changed,
     .build_stack_entry = build_stack_entry,
     .build_model = build_model,
+    .on_focus = on_focus,
 };

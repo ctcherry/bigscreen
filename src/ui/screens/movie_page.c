@@ -9,6 +9,7 @@
  */
 #include <stdlib.h>
 
+#include "ui/hit.h"
 #include "ui/backdrop.h"
 #include "ui/gfx.h"
 #include "ui/info_area.h"
@@ -130,6 +131,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         xs[i] = x;
         ws[i] = w;
         bs_rect r = {x, btn_y, w, BTN_H};
+        bs_hit_item(m, b, (int)i, r);
         bs_color text = BS_COLOR_TEXT;
         if (item->primary && !item->disabled) {
             bs_gfx_rrect(r, BTN_RADIUS, BS_COLOR_AMBER, (bs_color){0.95f, 0.66f, 0.30f, 1});

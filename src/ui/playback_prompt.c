@@ -6,6 +6,7 @@
 
 #include "core/tunables.h"
 #include "ui/gfx.h"
+#include "ui/hit.h"
 #include "ui/grid_layout.h"
 #include "ui/renderer.h"
 
@@ -150,6 +151,7 @@ static void draw_end(bs_prompt_paint *o, const bs_screen_model *m, bs_paint_ctx 
     float lw = bs_text_width(ctx->text, BS_FONT_MEDIUM, END_LABEL, label);
     float w = lw + 2 * END_BTN_PAD;
     bs_rect r = {(BS_CANVAS_W - w) / 2, END_BTN_Y, w, END_BTN_H};
+    bs_hit_item(m, b, 0, r);
     bs_gfx_rrect(r, END_BTN_RADIUS, BS_COLOR_AMBER, amber_low);
     bs_text_draw(ctx->text, BS_FONT_MEDIUM, END_LABEL, r.x + END_BTN_PAD, END_BTN_Y + END_BTN_H / 2 + 12, label,
                  BS_COLOR_BG);

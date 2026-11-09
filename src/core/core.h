@@ -16,6 +16,7 @@
 #include "core/config.h"
 #include "core/diag.h"
 #include "core/input_mapper.h"
+#include "core/pad_mapper.h"
 #include "core/paths.h"
 #include "core/ports.h"
 #include "core/screen_model.h"
@@ -69,6 +70,48 @@ void bs_core_on_key(bs_core *core, const bs_raw_key *key);
  * PRESS now, REPEAT while held, RELEASE on up. `source` identifies the
  * button ("pad0:dpad_up"). Not for pad A, which sends a PRESS Action. */
 void bs_core_on_held_action(bs_core *core, const char *source, bs_action action, bool down);
+
+/* Ticket 23. A gamepad event (pad_mapper.h has the fixed layout): held
+ * buttons and the left stick go through the Input Mapper's repeat, A, B, Y,
+ * ☰ and View act at once, X deletes in Search, LT/RT step a letter in the
+ * Movies and Series grids or a chapter in playback. Works on the Error page
+ * whatever [keys] says. */
+void bs_core_on_pad(bs_core *core, const bs_raw_pad *event);
+
+/* Ticket 23: the mouse. The loop hit-tests the pointer against the rects
+ * the renderer drew last (ui/hit.h) and passes what is under it.
+ *
+ * A target is a (section, item) of the model: of model->sections, or of
+ * model->overlay.sections when `overlay` is set (a target of the other
+ * layer is ignored). section BS_TARGET_RAIL = the rail's entry `item`;
+ * section -1 = nothing under the pointer. */
+#define BS_TARGET_NONE (-1)
+#define BS_TARGET_RAIL (-2)
+typedef struct bs_pointer_target {
+    bool overlay;
+    int section;
+    int item;
+} bs_pointer_target;
+
+typedef enum bs_mouse_kind {
+    BS_MOUSE_MOVED, /* the mouse itself moved: focus follows it */
+    BS_MOUSE_CLICK, /* left button: focus there, then select (in playback with nothing under it: select) */
+    BS_MOUSE_RIGHT, /* the Menu, for what is under the pointer */
+    BS_MOUSE_BACK,  /* the side (X1) button */
+    BS_MOUSE_WHEEL, /* scrolls the row or grid under the pointer */
+} bs_mouse_kind;
+
+typedef struct bs_raw_mouse {
+    bs_mouse_kind kind;
+    bs_pointer_target target;
+    int wheel_x, wheel_y; /* whole notches; y > 0 = away from the Household (up), x > 0 = right */
+} bs_raw_mouse;
+
+void bs_core_on_mouse(bs_core *core, const bs_raw_mouse *event);
+/* Moves focus to a target (as above, on the top screen's layer) if that
+ * screen lets it; true when focus is there now. Screens implement
+ * bs_screen_ops.on_focus; the rail takes it beside a section's root. */
+bool bs_core_focus(bs_core *core, const bs_pointer_target *target);
 
 /* Typed text (UTF-8) from a physical keyboard, while the model's
  * `wants_text` is set; otherwise ignored. */
