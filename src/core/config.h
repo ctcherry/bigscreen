@@ -1,0 +1,94 @@
+/*
+ * Config: parses and validates config.toml into a fully defaulted,
+ * immutable value, or a list of errors. Warnings (unknown keys, readable
+ * permissions) never stop a value being returned.
+ *
+ * Adding a config key: add the field here, its default and validation in
+ * config.c (the per-section key tables), a commented line in
+ * config_template.c, and a test in tests/core/test_config.c.
+ */
+#ifndef BS_CONFIG_H
+#define BS_CONFIG_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/diag.h"
+#include "core/log.h"
+#include "core/ports.h"
+
+typedef struct bs_source_config {
+    char *url;          /* http(s)://host:port, without a trailing slash */
+    char *api_key;      /* resolved: read from api_key_file when given */
+    char *api_key_file; /* NULL when the key was inline */
+} bs_source_config;
+
+typedef enum bs_source_scope {
+    BS_SOURCE_BOTH,
+    BS_SOURCE_SONARR,
+    BS_SOURCE_RADARR,
+} bs_source_scope;
+
+typedef struct bs_path_rule {
+    char *from;
+    char *to;
+    bs_source_scope source;
+    int line;
+} bs_path_rule;
+
+typedef struct bs_key_binding {
+    char *action;
+    char **keys;
+    size_t key_count;
+    int line;
+} bs_key_binding;
+
+typedef struct bs_playback_config {
+    bool auto_play;
+    int still_watching_after;   /* Auto-played Episodes before asking; 0 = never */
+    int64_t credits_fallback_ms;
+    char **audio_languages;
+    size_t audio_language_count;
+    char **subtitle_languages;
+    size_t subtitle_language_count;
+    bool refresh_rate_switching;
+    int64_t relock_delay_film_ms;  /* into 23.976/24/25 */
+    int64_t relock_delay_60_ms;    /* back to 60/59.94 */
+    int64_t relock_delay_59_60_ms; /* between 59.94 and 60 */
+} bs_playback_config;
+
+typedef struct bs_config {
+    char *path;
+    bs_source_config sonarr;
+    bs_source_config radarr;
+    double watched_threshold; /* percent, 50-100 */
+    int64_t missing_grace_ms;
+    int64_t quick_check_interval_ms;
+    int64_t full_sweep_interval_ms;
+    bs_log_level log_level;
+    bs_playback_config playback;
+    bs_player_option *mpv; /* [mpv] overrides, in file order */
+    size_t mpv_count;
+    bs_path_rule *path_map;
+    size_t path_map_count;
+    bs_key_binding *keys; /* parsed only; validated by the Input Mapper */
+    size_t key_count;
+} bs_config;
+
+typedef struct bs_config_result {
+    const bs_config *config; /* NULL when there is any error */
+    bs_diags diags;
+} bs_config_result;
+
+/* Reads and validates the file through the fs port. Also warns when it, or
+ * an api_key_file, is group- or world-readable. Never returns NULL. */
+bs_config_result *bs_config_load(const bs_fs_port *fs, const char *path);
+void bs_config_result_free(bs_config_result *result);
+
+/* The fully commented first-launch template. */
+const char *bs_config_template(void);
+/* Writes the template (mode 0600, parent dirs 0700). 0 or errno. */
+int bs_config_write_template(const bs_fs_port *fs, const char *path);
+
+#endif

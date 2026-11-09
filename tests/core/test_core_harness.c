@@ -1,0 +1,110 @@
+/* The core seam itself: the core starts over all five fakes, with real
+ * catalog.db/state.db in WAL mode on temp dirs. */
+#include <errno.h>
+#include <sqlite3.h>
+#include <stdlib.h>
+
+#include "../test.h"
+#include "harness.h"
+
+static char *pragma_text(const char *path, const char *pragma)
+{
+    sqlite3 *db;
+    char *out = NULL;
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+        sqlite3_stmt *st;
+        char *sql = bs_xasprintf("PRAGMA %s", pragma);
+        if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+            if (sqlite3_step(st) == SQLITE_ROW)
+                out = bs_xstrdup((const char *)sqlite3_column_text(st, 0));
+            sqlite3_finalize(st);
+        }
+        free(sql);
+    }
+    sqlite3_close(db);
+    return out;
+}
+
+static void expect_store(const char *path)
+{
+    char *mode = pragma_text(path, "journal_mode");
+    CHECK_STR(mode, "wal");
+    free(mode);
+    char *version = pragma_text(path, "user_version");
+    CHECK(version && atoi(version) >= 1);
+    free(version);
+}
+
+static void test_core_starts_over_fakes_with_wal_stores(void)
+{
+    test_env *env = test_env_new();
+    CHECK(test_env_start(env) != NULL);
+    char *catalog = bs_dirs_catalog_db(&env->dirs);
+    char *state = bs_dirs_state_db(&env->dirs);
+    expect_store(catalog);
+    expect_store(state);
+    free(catalog);
+    free(state);
+    test_env_free(env);
+}
+
+static void test_core_restarts_over_existing_stores(void)
+{
+    test_env *env = test_env_new();
+    CHECK(test_env_start(env) != NULL);
+    test_env_stop(env);
+    CHECK(test_env_start(env) != NULL);
+    test_env_free(env);
+}
+
+static void test_core_rebuilds_a_deleted_catalog(void)
+{
+    test_env *env = test_env_new();
+    CHECK(test_env_start(env) != NULL);
+    test_env_stop(env);
+    char *catalog = bs_dirs_catalog_db(&env->dirs);
+    remove(catalog);
+    CHECK(test_env_start(env) != NULL);
+    expect_store(catalog);
+    free(catalog);
+    test_env_free(env);
+}
+
+static void test_core_reports_an_unwritable_data_dir(void)
+{
+    test_env *env = test_env_new();
+    test_env_load_config(env, test_minimal_config);
+    fake_fs_fail(&env->fs, env->dirs.data, EACCES);
+    bs_diags diags = {0};
+    bs_core *core = bs_core_open(
+        &(bs_core_init){.config = env->config_result->config, .ports = &env->ports, .dirs = &env->dirs}, &diags);
+    CHECK(core == NULL);
+    CHECK_INT(bs_diags_count(&diags, BS_ERROR), 1);
+    if (diags.count) {
+        CHECK_CONTAINS(diags.items[0].message, env->dirs.data);
+        CHECK_CONTAINS(diags.items[0].message, "Permission denied");
+    }
+    bs_diags_clear(&diags);
+    test_env_free(env);
+}
+
+static void test_core_has_no_deadline_when_idle(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = test_env_start(env);
+    CHECK_INT(bs_core_next_deadline_ms(core), -1);
+    fake_clock_advance(&env->clock, 60000);
+    bs_core_tick(core);
+    CHECK_INT(bs_core_next_deadline_ms(core), -1);
+    test_env_free(env);
+}
+
+int main(void)
+{
+    RUN(test_core_starts_over_fakes_with_wal_stores);
+    RUN(test_core_restarts_over_existing_stores);
+    RUN(test_core_rebuilds_a_deleted_catalog);
+    RUN(test_core_reports_an_unwritable_data_dir);
+    RUN(test_core_has_no_deadline_when_idle);
+    return test_report();
+}

@@ -1,0 +1,40 @@
+/* Log sink: stderr plus $XDG_STATE_HOME/bigscreen/bigscreen.log. */
+#include "platform/platform.h"
+
+#include <errno.h>
+#include <time.h>
+
+static void write_line(FILE *out, const char *stamp, bs_log_level level, const char *module, const char *message)
+{
+    fprintf(out, "%s %-5s %s: %s\n", stamp, bs_log_level_name(level), module, message);
+    fflush(out);
+}
+
+static void sink_fn(void *self, bs_log_level level, const char *module, const char *message)
+{
+    bs_log_file_sink *sink = self;
+    char stamp[32];
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &tm);
+    write_line(stderr, stamp, level, module, message);
+    if (sink->file)
+        write_line(sink->file, stamp, level, module, message);
+}
+
+void bs_log_file_sink_install(bs_log_file_sink *sink) { bs_log_set_sink(sink_fn, sink); }
+
+int bs_log_file_sink_open(bs_log_file_sink *sink, const char *path)
+{
+    bs_log_file_sink_close(sink);
+    sink->file = fopen(path, "ae");
+    return sink->file ? 0 : errno;
+}
+
+void bs_log_file_sink_close(bs_log_file_sink *sink)
+{
+    if (sink->file)
+        fclose(sink->file);
+    sink->file = NULL;
+}

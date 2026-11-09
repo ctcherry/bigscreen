@@ -1,0 +1,50 @@
+# Two seams (spec, Testing Decisions):
+#   tests/core/  in-process: the headless core over five faked ports, real
+#                catalog.db/state.db on temp dirs. One executable per area.
+#   tests/cli/   the real `bigscreen` binary as a subprocess.
+# To add a test file, add its name to the matching list below.
+
+test_support_core = static_library('test_support_core',
+  files('core/fakes.c', 'core/harness.c'),
+  include_directories: src_inc,
+  dependencies: platform_dep,
+)
+
+core_tests = [
+  'test_config',
+  'test_core_harness',
+]
+
+foreach name : core_tests
+  exe = executable(name, files('core/' + name + '.c'),
+    include_directories: src_inc,
+    link_with: test_support_core,
+    dependencies: [platform_dep, sqlite_dep],
+  )
+  test(name, exe, suite: 'core')
+endforeach
+
+test_support_cli = static_library('test_support_cli',
+  files('cli/cli_harness.c'),
+  include_directories: src_inc,
+  dependencies: core_dep,
+)
+
+cli_tests = [
+  'test_cli_first_launch',
+  'test_cli_check',
+  'test_cli_logging',
+]
+
+foreach name : cli_tests
+  exe = executable(name, files('cli/' + name + '.c'),
+    include_directories: src_inc,
+    link_with: test_support_cli,
+    dependencies: core_dep,
+  )
+  test(name, exe,
+    suite: 'cli',
+    depends: bigscreen_exe,
+    env: {'BIGSCREEN_BIN': bigscreen_exe.full_path()},
+  )
+endforeach

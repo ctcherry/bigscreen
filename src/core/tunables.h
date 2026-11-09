@@ -1,0 +1,38 @@
+/*
+ * Code-only tunables: the hard-coded values the spec names, in one place.
+ * Config-file values and their defaults live in config.c instead.
+ * Add new constants here, grouped by the module that owns them.
+ */
+#ifndef BS_TUNABLES_H
+#define BS_TUNABLES_H
+
+/* Library Rules */
+#define BS_RESUME_MIN_MS (2 * 60 * 1000)          /* Resume Point needs 2 min ... */
+#define BS_RESUME_MIN_FRACTION 0.05               /* ... or 5%, whichever is smaller */
+#define BS_NEXT_UP_WINDOW_DAYS 183                /* watched in the last 6 months */
+#define BS_RECENTLY_ADDED_WINDOW_DAYS 30
+#define BS_HOME_ROW_CAP 20
+
+/* Playback Controller */
+#define BS_RESUME_REWIND_MS 5000
+#define BS_OVERLAY_HIDE_MS 4000
+#define BS_SEEK_STEP_MS 10000
+#define BS_BURN_IN_DIM_MS (5 * 60 * 1000)
+#define BS_BURN_IN_STOP_MS (30 * 60 * 1000)
+#define BS_SHARE_STALL_SPINNER_MS 5000
+#define BS_SHARE_STALL_STOP_MS 60000
+
+/* Input Mapper */
+#define BS_REPEAT_DELAY_MS 400
+#define BS_REPEAT_RATE_HZ 8
+#define BS_REPEAT_FAST_RATE_HZ 16
+#define BS_REPEAT_FAST_AFTER_MS 2000
+#define BS_LONG_PRESS_MS 500
+
+/* Notices */
+#define BS_NOTICE_TOAST_MS 8000
+
+/* Catalog Source HTTP */
+#define BS_HTTP_TIMEOUT_MS 10000
+
+#endif

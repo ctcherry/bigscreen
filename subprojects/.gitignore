@@ -1,0 +1,5 @@
+# Downloaded and extracted by Meson from the .wrap files.
+/packagecache/
+/*/
+!/packagefiles/
+/.wraplock

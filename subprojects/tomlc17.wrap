@@ -1,0 +1,9 @@
+[wrap-file]
+directory = tomlc17-R261003
+source_url = https://github.com/cktan/tomlc17/archive/refs/tags/R261003.tar.gz
+source_filename = tomlc17-R261003.tar.gz
+source_hash = 48876f14bd7a123f95f16074dd0d5681f75c397c1bce61f1a52f42201f90eacc
+patch_directory = tomlc17
+
+[provide]
+dependency_names = tomlc17

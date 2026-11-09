@@ -1,0 +1,144 @@
+#include "core/startup.h"
+
+#include <errno.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/util.h"
+
+void bs_check_report_add(bs_check_report *report, bs_check_status status, const char *key, const char *fmt, ...)
+{
+    if (report->count == report->cap) {
+        report->cap = report->cap ? report->cap * 2 : 16;
+        report->items = bs_xrealloc(report->items, report->cap * sizeof *report->items);
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    report->items[report->count++] = (bs_check){
+        .status = status,
+        .key = bs_xstrdup(key),
+        .message = bs_xvasprintf(fmt, ap),
+    };
+    va_end(ap);
+}
+
+size_t bs_check_report_count(const bs_check_report *report, bs_check_status status)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < report->count; i++)
+        if (report->items[i].status == status)
+            n++;
+    return n;
+}
+
+void bs_check_report_clear(bs_check_report *report)
+{
+    for (size_t i = 0; i < report->count; i++) {
+        free(report->items[i].key);
+        free(report->items[i].message);
+    }
+    free(report->items);
+    *report = (bs_check_report){0};
+}
+
+static void check_config(bs_startup *s, const bs_fs_port *fs, const bs_paths *paths, const char *config_path)
+{
+    s->config_result = bs_config_load(fs, config_path);
+    const bs_diags *diags = &s->config_result->diags;
+    for (size_t i = 0; i < diags->count; i++) {
+        const bs_diag *d = &diags->items[i];
+        if (d->line > 0)
+            bs_check_report_add(&s->report, d->severity == BS_ERROR ? BS_CHECK_FAIL : BS_CHECK_WARN, d->key,
+                                "%s (line %d)", d->message, d->line);
+        else
+            bs_check_report_add(&s->report, d->severity == BS_ERROR ? BS_CHECK_FAIL : BS_CHECK_WARN, d->key, "%s",
+                                d->message);
+    }
+    if (s->config_result->config) {
+        char *shown = bs_paths_display(paths, config_path);
+        bs_check_report_add(&s->report, BS_CHECK_PASS, "", "The config file %s is valid.", shown);
+        free(shown);
+    }
+}
+
+static void check_path_map(bs_startup *s, const bs_fs_port *fs, const bs_config *config)
+{
+    for (size_t i = 0; i < config->path_map_count; i++) {
+        const bs_path_rule *rule = &config->path_map[i];
+        char *key = bs_xasprintf("path_map[%zu].to", i + 1);
+        bs_fs_stat st;
+        int err = fs->stat(fs->self, rule->to, &st);
+        if (!err && st.is_dir)
+            bs_check_report_add(&s->report, BS_CHECK_PASS, key, "[[path_map]] rule %zu to \"%s\" exists.", i + 1,
+                                rule->to);
+        else if (!err)
+            bs_check_report_add(&s->report, BS_CHECK_FAIL, key,
+                                "[[path_map]] rule %zu to \"%s\" is a file, not a folder. Point it at the folder on the Media Share.",
+                                i + 1, rule->to);
+        else if (err == ENOENT || err == ENOTDIR)
+            bs_check_report_add(&s->report, BS_CHECK_FAIL, key,
+                                "[[path_map]] rule %zu to \"%s\" doesn't exist. Check that the Media Share is mounted, or fix the path.",
+                                i + 1, rule->to);
+        else
+            bs_check_report_add(&s->report, BS_CHECK_FAIL, key,
+                                "[[path_map]] rule %zu to \"%s\" can't be reached (%s). Check that the Media Share is mounted and readable.",
+                                i + 1, rule->to, strerror(err));
+        free(key);
+    }
+}
+
+static void check_dir(bs_startup *s, const bs_fs_port *fs, const bs_paths *paths, const char *key,
+                      const char *label, const char *dir)
+{
+    int err = fs->make_dirs(fs->self, dir, 0700);
+    if (!err)
+        err = fs->probe_writable_dir(fs->self, dir);
+    char *shown = bs_paths_display(paths, dir);
+    if (err)
+        bs_check_report_add(&s->report, BS_CHECK_FAIL, key,
+                            "bigscreen can't write to its %s folder %s (%s). Check that folder's permissions.", label,
+                            shown, strerror(err));
+    else
+        bs_check_report_add(&s->report, BS_CHECK_PASS, key, "The %s folder %s is writable.", label, shown);
+    free(shown);
+}
+
+bs_startup *bs_startup_run_blocking(const bs_fs_port *fs, const bs_paths *paths, const char *config_path)
+{
+    bs_startup *s = bs_xcalloc(1, sizeof *s);
+    bs_fs_stat st;
+    if (fs->stat(fs->self, config_path, &st) == ENOENT) {
+        s->needs_setup = true;
+        char *shown = bs_paths_display(paths, config_path);
+        int err = bs_config_write_template(fs, config_path);
+        if (err)
+            bs_check_report_add(&s->report, BS_CHECK_FAIL, "",
+                                "bigscreen needs setting up, but can't write a config template to %s (%s). Create that file by hand, then run bigscreen paths.",
+                                shown, strerror(err));
+        else
+            bs_check_report_add(&s->report, BS_CHECK_FAIL, "",
+                                "bigscreen needs setting up: edit %s, then run bigscreen paths.", shown);
+        free(shown);
+        return s;
+    }
+
+    check_config(s, fs, paths, config_path);
+    if (s->config_result->config)
+        check_path_map(s, fs, s->config_result->config);
+    check_dir(s, fs, paths, "dirs.cache", "cache", paths->dirs.cache);
+    check_dir(s, fs, paths, "dirs.data", "data", paths->dirs.data);
+    check_dir(s, fs, paths, "dirs.state", "state and log", paths->dirs.state);
+    return s;
+}
+
+bool bs_startup_ok(const bs_startup *startup) { return bs_check_report_count(&startup->report, BS_CHECK_FAIL) == 0; }
+
+void bs_startup_free(bs_startup *startup)
+{
+    if (!startup)
+        return;
+    bs_config_result_free(startup->config_result);
+    bs_check_report_clear(&startup->report);
+    free(startup);
+}

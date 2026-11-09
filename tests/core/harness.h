@@ -1,0 +1,57 @@
+/*
+ * The core test seam: a temp directory tree, the five fakes, and the real
+ * headless core over real catalog.db/state.db on those temp dirs.
+ *
+ *     test_env *env = test_env_new();
+ *     test_env_write_config(env, "[sonarr]\nurl = ...");
+ *     bs_core *core = test_env_start(env);   // needs a valid config
+ *     ...drive it with Actions / fake events, check the Screen Model...
+ *     test_env_free(env);
+ */
+#ifndef BS_TEST_HARNESS_H
+#define BS_TEST_HARNESS_H
+
+#include "core/config.h"
+#include "core/core.h"
+#include "fakes.h"
+
+typedef struct test_env {
+    char *root;
+    char *config_path; /* root/config/bigscreen/config.toml */
+    char *share_dir;   /* root/share: a stand-in Media Share */
+    bs_dirs dirs;      /* root/cache, root/data, root/state */
+
+    fake_clock clock;
+    fake_fs fs;
+    fake_http http;
+    fake_player player;
+    fake_display display;
+    bs_ports ports;
+
+    bs_config_result *config_result;
+    bs_core *core;
+} test_env;
+
+test_env *test_env_new(void);
+/* Stops the core and removes the temp tree. */
+void test_env_free(test_env *env);
+
+/* Writes root/<relpath> (creating parent dirs) and returns the absolute
+ * path, owned by the env. */
+const char *test_env_write(test_env *env, const char *relpath, const char *contents, unsigned mode);
+/* Makes root/<relpath> as a directory and returns its absolute path. */
+const char *test_env_mkdir(test_env *env, const char *relpath);
+
+/* Writes config.toml (mode 0600) and loads it through the fake fs. The
+ * result is owned by the env. */
+const bs_config_result *test_env_load_config(test_env *env, const char *toml);
+
+/* A config with every required key set, for tests that don't care. */
+extern const char test_minimal_config[];
+
+/* Loads test_minimal_config (unless a config was loaded already) and
+ * starts the core. Fails the test run if the config has errors. */
+bs_core *test_env_start(test_env *env);
+void test_env_stop(test_env *env);
+
+#endif
