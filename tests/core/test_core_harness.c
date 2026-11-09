@@ -1,4 +1,4 @@
-/* The core seam itself: the core starts over all five fakes, with real
+/* The core seam itself: the core starts over all six fakes, with real
  * catalog.db/state.db in WAL mode on temp dirs. */
 #include <errno.h>
 #include <sqlite3.h>

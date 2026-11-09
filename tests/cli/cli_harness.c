@@ -316,6 +316,31 @@ void cli_source_route(cli_source *source, const char *path, int status, const ch
     free(name);
 }
 
+void cli_source_route_file(cli_source *source, const char *path, int status, const char *body_file)
+{
+    FILE *in = fopen(body_file, "rb");
+    if (!in) {
+        perror(body_file);
+        exit(99);
+    }
+    char *name = bs_xasprintf("%06d.route", source->route_count++);
+    char *file = bs_path_join(source->routes, name);
+    FILE *out = fopen(file, "wb");
+    if (!out) {
+        perror(file);
+        exit(99);
+    }
+    fprintf(out, "%s %d\n", path, status);
+    char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0)
+        fwrite(buf, 1, n, out);
+    fclose(in);
+    fclose(out);
+    free(file);
+    free(name);
+}
+
 char *cli_source_requests(const cli_source *source) { return cli_read_file(source->log); }
 
 static void cli_source_stop(cli_source *source)

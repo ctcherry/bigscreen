@@ -39,6 +39,9 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event);
 /* Answers from asynchronous ports, delivered on the core's thread. */
 void bs_core_on_player_event(bs_core *core, const bs_player_event *event);
 void bs_core_on_display_result(bs_core *core, bool applied);
+/* The answer to an HTTP port `start` with this id. The core reads it (and
+ * may take its body, leaving NULL); the caller clears it afterwards. */
+void bs_core_on_http_response(bs_core *core, uint64_t id, bs_http_response *response);
 
 /* The read-only Screen Model (see screen_model.h), rebuilt if anything
  * changed. Valid until the next call into the core. */

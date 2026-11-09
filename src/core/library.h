@@ -20,9 +20,10 @@ typedef struct bs_library_movie {
     char *key;    /* outside id */
     char *title;
     int year;     /* 0 = unknown */
-    char *poster; /* image handle, NULL = none (see screen_model.h) */
-    char *fanart;
-    char *clearlogo;
+    int64_t radarr_id;
+    char *poster; /* image handle (core/artwork.h): Radarr's poster, else a generated title card */
+    char *fanart;    /* NULL = none */
+    char *clearlogo; /* NULL = none */
 } bs_library_movie;
 
 typedef struct bs_library_movies {

@@ -14,6 +14,7 @@
 #include "ui/renderer.h"
 #include "ui/screenshot.h"
 #include "ui/ui.h"
+#include "ui/workers.h"
 
 static atomic_uint wake_type;    /* 0 until registered */
 static atomic_bool wake_pending; /* coalesces bs_ui_wake bursts */
@@ -91,7 +92,10 @@ static void handle_event(loop *L, const SDL_Event *e)
     default:
         if (e->type == atomic_load(&wake_type)) {
             atomic_store(&wake_pending, false);
-            /* On wake: drain worker queues into the core here (ticket 05). */
+            /* On wake: drain the workers' queues into the core and the
+             * renderer (workers.c). */
+            if (bs_workers_on_wake(L->core, L->renderer, L->opt))
+                L->dirty = true;
         }
         break;
     }
@@ -281,15 +285,17 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     BS_LOG_I("ui", "SDL %d.%d.%d, %s, GL %s (%s), %dx%d pixels", SDL_MAJOR_VERSION, SDL_MINOR_VERSION,
              SDL_MICRO_VERSION, SDL_GetCurrentVideoDriver(), (const char *)glGetString(GL_VERSION),
              (const char *)glGetString(GL_RENDERER), L.fb_w, L.fb_h);
-    L.renderer = bs_renderer_create(opt->font_dir, error);
+    L.renderer = bs_renderer_create(opt->font_dir, opt->art_dir, error);
     if (!L.renderer)
         goto out;
+    bs_workers_start(opt);
 
     run(&L);
     BS_LOG_I("ui", "window closed after %ld frames", L.frames);
     rc = 0;
 
 out:
+    bs_workers_stop(opt);
     atomic_store(&wake_type, 0u);
     bs_renderer_destroy(L.renderer);
     bs_pacer_destroy(L.pacer);

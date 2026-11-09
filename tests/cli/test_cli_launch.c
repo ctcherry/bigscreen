@@ -1,10 +1,26 @@
 /* A plain launch opens the window; the CLI tests have no display, so it
  * must fail cleanly with a sentence. --sync-once fills the catalog headless. */
+#include <dirent.h>
 #include <stdlib.h>
 #include <unistd.h>
 
 #include "../test.h"
 #include "sources_fixture.h"
+
+/* The names in a directory, one per line. */
+static char *list_dir(const char *dir)
+{
+    char *out = bs_xstrdup("");
+    DIR *d = opendir(dir);
+    for (struct dirent *e; d && (e = readdir(d));) {
+        char *more = bs_xasprintf("%s%s\n", out, e->d_name);
+        free(out);
+        out = more;
+    }
+    if (d)
+        closedir(d);
+    return out;
+}
 
 static void test_a_launch_without_a_display_fails_with_a_sentence(void)
 {
@@ -15,8 +31,8 @@ static void test_a_launch_without_a_display_fails_with_a_sentence(void)
     cli_result r = cli_run(f.env, NULL);
     CHECK_INT(r.exit_code, 1);
     CHECK_CONTAINS(r.out, "bigscreen couldn't open its window");
-    /* The window's loop never fetches synchronously (ticket 05 makes HTTP
-     * asynchronous), so nothing reached Radarr's /movie. */
+    /* Without a window nothing runs the loop, so the startup sync never
+     * started: nothing reached Radarr's /movie. */
     char *requests = cli_source_requests(f.radarr);
     CHECK_NOT_CONTAINS(requests ? requests : "", "/api/v3/movie");
     free(requests);
@@ -44,6 +60,51 @@ static void test_sync_once_fills_the_catalog_without_a_window(void)
     sources_fixture_free(&f);
 }
 
+/* The Artwork Pipeline end to end: originals through /api/v3/mediacover
+ * with the key, variants written under the XDG cache dir, and a failed
+ * download (fanart here) only logged. */
+static void test_sync_once_fetches_art_into_the_cache(void)
+{
+    sources_fixture f;
+    sources_fixture_init(&f);
+    cli_source_route(f.radarr, "/api/v3/movie", 200,
+                     "[{\"id\":2,\"tmdbId\":438631,\"title\":\"Dune\",\"hasFile\":true,"
+                     "\"movieFile\":{\"path\":\"/movies/Dune (2021)/Dune (2021).mkv\"},\"images\":["
+                     "{\"coverType\":\"poster\",\"url\":\"/MediaCover/2/poster.jpg?lastWrite=5\"},"
+                     "{\"coverType\":\"fanart\",\"url\":\"/MediaCover/2/fanart.jpg?lastWrite=6\"},"
+                     "{\"coverType\":\"clearlogo\",\"url\":\"/MediaCover/2/clearlogo.png?lastWrite=7\"}]}]");
+    char *poster = bs_path_join(getenv("FIXTURE_ART_DIR"), "poster-1.jpg");
+    char *logo = bs_path_join(getenv("FIXTURE_ART_DIR"), "clearlogo-0.png");
+    cli_source_route_file(f.radarr, "/api/v3/mediacover/2/poster.jpg", 200, poster);
+    cli_source_route_file(f.radarr, "/api/v3/mediacover/2/clearlogo.png", 200, logo);
+    char *toml = sources_fixture_sections(&f, "sonarr-key", "radarr-key");
+    cli_env_write_config(f.env, toml, 0600);
+    cli_result r = cli_run(f.env, "--sync-once", NULL);
+    CHECK_INT(r.exit_code, 0);
+    char *requests = cli_source_requests(f.radarr);
+    CHECK_CONTAINS(requests ? requests : "", "GET /api/v3/mediacover/2/poster.jpg key=radarr-key");
+    CHECK_CONTAINS(requests ? requests : "", "GET /api/v3/mediacover/2/fanart.jpg key=radarr-key");
+    CHECK_CONTAINS(requests ? requests : "", "GET /api/v3/mediacover/2/clearlogo.png key=radarr-key");
+    CHECK_NOT_CONTAINS(requests ? requests : "", "/MediaCover/");
+    free(requests);
+    char *art = bs_path_join(f.env->cache_home, "bigscreen/art");
+    char *listing = list_dir(art);
+    CHECK_CONTAINS(listing, "radarr_2_poster_5-");
+    CHECK_CONTAINS(listing, ".card.jpg");
+    CHECK_CONTAINS(listing, "radarr_2_clearlogo_7-");
+    CHECK_CONTAINS(listing, ".logo.png");
+    CHECK_NOT_CONTAINS(listing, "fanart");
+    free(listing);
+    CHECK_CONTAINS(r.err, "couldn't fetch radarr:2:fanart:6: HTTP 404");
+    CHECK_CONTAINS(r.err, "cache now 2 files");
+    free(art);
+    free(poster);
+    free(logo);
+    cli_result_free(&r);
+    free(toml);
+    sources_fixture_free(&f);
+}
+
 static void test_sync_once_is_not_for_check_or_paths(void)
 {
     cli_env *env = cli_env_new();
@@ -58,6 +119,7 @@ int main(void)
 {
     RUN(test_a_launch_without_a_display_fails_with_a_sentence);
     RUN(test_sync_once_fills_the_catalog_without_a_window);
+    RUN(test_sync_once_fetches_art_into_the_cache);
     RUN(test_sync_once_is_not_for_check_or_paths);
     return test_report();
 }

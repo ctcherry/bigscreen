@@ -4,7 +4,7 @@
  * internals; each screen kind has a painter in src/ui/screens/.
  *
  * Animation ownership: presentation-only tweens live here (focus slide,
- * scroll, screen fade-in, later art fades); the core keeps behavioural
+ * scroll, screen fade-in, art fade-ins); the core keeps behavioural
  * timers only. The loop asks bs_renderer_animations_end when it may sleep.
  */
 #ifndef BS_UI_RENDERER_H
@@ -15,11 +15,15 @@
 #include "core/screen_model.h"
 
 #define BS_SCREEN_FADE_MS 150.0
+/* Art texture uploads per frame (spec module 10). */
+#define BS_UPLOAD_BUDGET_ANIMATING_MS 2.0
+#define BS_UPLOAD_BUDGET_IDLE_MS 8.0
 
 typedef struct bs_renderer bs_renderer;
 
-/* Needs the GL context current. NULL + *error on failure. */
-bs_renderer *bs_renderer_create(const char *font_dir, char **error);
+/* Needs the GL context current. art_dir (the Artwork Pipeline's cache, may
+ * be NULL) is where the texture cache finds art. NULL + *error on failure. */
+bs_renderer *bs_renderer_create(const char *font_dir, const char *art_dir, char **error);
 void bs_renderer_destroy(bs_renderer *r);
 
 /* Notes a model. Returns true when it differs from the last one (so a frame
@@ -27,7 +31,10 @@ void bs_renderer_destroy(bs_renderer *r);
 bool bs_renderer_update(bs_renderer *r, const bs_screen_model *model, double now_ms);
 /* Draws one frame of the last model into the current framebuffer. */
 void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, int fb_h, double now_ms);
-/* Monotonic ms when the last running animation ends, or -1 if none. */
+/* Monotonic ms when the last running animation ends, or -1 if none. Art
+ * waiting to upload counts as an animation ending next millisecond. */
 double bs_renderer_animations_end(const bs_renderer *r, double now_ms);
+/* The Artwork Pipeline finished this handle: look for its files again. */
+void bs_renderer_art_ready(bs_renderer *r, const char *handle);
 
 #endif

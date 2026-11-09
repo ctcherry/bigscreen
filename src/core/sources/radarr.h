@@ -15,5 +15,14 @@ bool bs_radarr_root_folders(const bs_source_client *radarr, bs_root_folders *out
 /* GET /movie (every Movie, one call, BS_HTTP_CATALOG_TIMEOUT_MS), parsed.
  * On failure `reply` holds the sentence and *out is left empty. */
 bool bs_radarr_movies(const bs_source_client *radarr, bs_movie_list *out, bs_source_reply *reply);
+/* The same, asynchronously: the URL to start (malloc'd, fetched with
+ * BS_HTTP_CATALOG_TIMEOUT_MS), then its answer parsed. */
+char *bs_radarr_movies_url(const bs_source_client *radarr);
+bool bs_radarr_movies_from_response(const bs_source_client *radarr, bs_http_response *response, bs_movie_list *out,
+                                    bs_source_reply *reply);
+/* An original image through /api/v3/mediacover (which takes the API key;
+ * the /MediaCover URLs in /movie need the web UI's login). `role` is
+ * "poster", "fanart" or "clearlogo". malloc'd. */
+char *bs_radarr_mediacover_url(const bs_source_client *radarr, int64_t radarr_id, const char *role);
 
 #endif

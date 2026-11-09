@@ -1,5 +1,5 @@
 /*
- * The core test seam: a temp directory tree, the five fakes, and the real
+ * The core test seam: a temp directory tree, the six fakes, and the real
  * headless core over real catalog.db/state.db on those temp dirs.
  *
  *     test_env *env = test_env_new();
@@ -26,6 +26,7 @@ typedef struct test_env {
     fake_http http;
     fake_player player;
     fake_display display;
+    fake_artwork artwork;
     bs_ports ports;
 
     bs_config_result *config_result;

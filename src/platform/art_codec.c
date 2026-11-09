@@ -1,0 +1,244 @@
+/* JPEG/WebP/PNG decoding and JPEG/PNG writing; see art_codec.h. */
+#include "platform/art_codec.h"
+
+#include <errno.h>
+#include <png.h>
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <jpeglib.h>
+#include <webp/decode.h>
+
+#include "core/util.h"
+
+/* ---- JPEG ------------------------------------------------------------------- */
+
+typedef struct jpeg_err {
+    struct jpeg_error_mgr mgr;
+    jmp_buf jump;
+    char message[JMSG_LENGTH_MAX];
+    uint8_t *owned; /* freed on a longjmp (kept here, not in a local, so setjmp can't clobber it) */
+} jpeg_err;
+
+static void jpeg_fail(j_common_ptr cinfo)
+{
+    jpeg_err *e = (jpeg_err *)cinfo->err;
+    e->mgr.format_message(cinfo, e->message);
+    longjmp(e->jump, 1);
+}
+
+static void jpeg_quiet(j_common_ptr cinfo, int level) { (void)cinfo, (void)level; }
+
+static bool decode_jpeg(const unsigned char *data, size_t len, int min_w, int min_h, bs_image *out, char **error)
+{
+    struct jpeg_decompress_struct cinfo;
+    jpeg_err err;
+    cinfo.err = jpeg_std_error(&err.mgr);
+    err.mgr.error_exit = jpeg_fail;
+    err.mgr.emit_message = jpeg_quiet;
+    err.owned = NULL;
+    if (setjmp(err.jump)) {
+        jpeg_destroy_decompress(&cinfo);
+        free(err.owned);
+        *error = bs_xasprintf("JPEG: %s", err.message);
+        return false;
+    }
+    jpeg_create_decompress(&cinfo);
+    jpeg_mem_src(&cinfo, data, (unsigned long)len);
+    jpeg_read_header(&cinfo, TRUE);
+    cinfo.out_color_space = JCS_RGB;
+    /* The smallest M/8 scale that still covers min_w x min_h. */
+    cinfo.scale_denom = 8;
+    cinfo.scale_num = 8;
+    if (min_w > 0 && min_h > 0) {
+        for (unsigned m = 1; m <= 8; m++) {
+            if ((long)cinfo.image_width * m / 8 >= min_w && (long)cinfo.image_height * m / 8 >= min_h) {
+                cinfo.scale_num = m;
+                break;
+            }
+        }
+    }
+    cinfo.dct_method = JDCT_ISLOW;
+    jpeg_start_decompress(&cinfo);
+    bs_image img = bs_image_new((int)cinfo.output_width, (int)cinfo.output_height, 3);
+    err.owned = img.px;
+    while (cinfo.output_scanline < cinfo.output_height) {
+        JSAMPROW row = img.px + (size_t)cinfo.output_scanline * img.w * 3;
+        jpeg_read_scanlines(&cinfo, &row, 1);
+    }
+    jpeg_finish_decompress(&cinfo);
+    jpeg_destroy_decompress(&cinfo);
+    *out = img;
+    return true;
+}
+
+/* ---- PNG ---------------------------------------------------------------------- */
+
+static bool decode_png(const unsigned char *data, size_t len, bs_image *out, char **error)
+{
+    png_image png = {.version = PNG_IMAGE_VERSION};
+    if (!png_image_begin_read_from_memory(&png, data, len)) {
+        *error = bs_xasprintf("PNG: %s", png.message);
+        return false;
+    }
+    bool alpha = (png.format & PNG_FORMAT_FLAG_ALPHA) != 0;
+    png.format = alpha ? PNG_FORMAT_RGBA : PNG_FORMAT_RGB;
+    bs_image img = bs_image_new((int)png.width, (int)png.height, alpha ? 4 : 3);
+    if (!png_image_finish_read(&png, NULL, img.px, 0, NULL)) {
+        *error = bs_xasprintf("PNG: %s", png.message);
+        png_image_free(&png);
+        bs_image_free(&img);
+        return false;
+    }
+    *out = img;
+    return true;
+}
+
+/* ---- WebP --------------------------------------------------------------------- */
+
+static bool decode_webp(const unsigned char *data, size_t len, bs_image *out, char **error)
+{
+    WebPBitstreamFeatures f;
+    if (WebPGetFeatures(data, len, &f) != VP8_STATUS_OK || f.width <= 0 || f.height <= 0) {
+        *error = bs_xstrdup("WebP: not a readable image");
+        return false;
+    }
+    int c = f.has_alpha ? 4 : 3;
+    bs_image img = bs_image_new(f.width, f.height, c);
+    size_t stride = (size_t)f.width * c, size = stride * f.height;
+    uint8_t *ok = c == 4 ? WebPDecodeRGBAInto(data, len, img.px, size, (int)stride)
+                         : WebPDecodeRGBInto(data, len, img.px, size, (int)stride);
+    if (!ok) {
+        bs_image_free(&img);
+        *error = bs_xstrdup("WebP: decoding failed");
+        return false;
+    }
+    *out = img;
+    return true;
+}
+
+bool bs_image_decode(const unsigned char *data, size_t len, int min_w, int min_h, bs_image *out, char **error)
+{
+    *out = (bs_image){0};
+    *error = NULL;
+    if (len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF)
+        return decode_jpeg(data, len, min_w, min_h, out, error);
+    if (len >= 8 && memcmp(data, "\x89PNG\r\n\x1a\n", 8) == 0)
+        return decode_png(data, len, out, error);
+    if (len >= 12 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP", 4) == 0)
+        return decode_webp(data, len, out, error);
+    *error = bs_xstrdup("not a JPEG, PNG or WebP image");
+    return false;
+}
+
+bool bs_image_load(const char *path, int min_w, int min_h, bs_image *out, char **error)
+{
+    *out = (bs_image){0};
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        *error = bs_xstrdup(strerror(errno));
+        return false;
+    }
+    unsigned char *data = NULL;
+    size_t len = 0, cap = 0;
+    for (;;) {
+        if (len == cap) {
+            cap = cap ? cap * 2 : 256 * 1024;
+            data = bs_xrealloc(data, cap);
+        }
+        size_t n = fread(data + len, 1, cap - len, f);
+        len += n;
+        if (n == 0)
+            break;
+    }
+    bool read_ok = !ferror(f);
+    fclose(f);
+    bool ok = read_ok && bs_image_decode(data, len, min_w, min_h, out, error);
+    if (!read_ok)
+        *error = bs_xstrdup("read error");
+    free(data);
+    return ok;
+}
+
+/* ---- Writing ------------------------------------------------------------------ */
+
+static char *temp_path(const char *path) { return bs_xasprintf("%s.tmp%ld", path, (long)gettid()); }
+
+static bool finish_write(char *tmp, const char *path, bool ok, char **error)
+{
+    if (ok && rename(tmp, path) != 0) {
+        *error = bs_xstrdup(strerror(errno));
+        ok = false;
+    }
+    if (!ok)
+        unlink(tmp);
+    free(tmp);
+    return ok;
+}
+
+bool bs_image_write_jpeg(const char *path, const bs_image *img, int quality, char **error)
+{
+    char *tmp = temp_path(path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) {
+        *error = bs_xstrdup(strerror(errno));
+        free(tmp);
+        return false;
+    }
+    struct jpeg_compress_struct cinfo;
+    jpeg_err err;
+    cinfo.err = jpeg_std_error(&err.mgr);
+    err.mgr.error_exit = jpeg_fail;
+    err.mgr.emit_message = jpeg_quiet;
+    err.owned = NULL;
+    if (setjmp(err.jump)) {
+        jpeg_destroy_compress(&cinfo);
+        fclose(f);
+        free(err.owned);
+        *error = bs_xasprintf("JPEG: %s", err.message);
+        return finish_write(tmp, path, false, error);
+    }
+    jpeg_create_compress(&cinfo);
+    jpeg_stdio_dest(&cinfo, f);
+    cinfo.image_width = (JDIMENSION)img->w;
+    cinfo.image_height = (JDIMENSION)img->h;
+    cinfo.input_components = 3;
+    cinfo.in_color_space = JCS_RGB;
+    jpeg_set_defaults(&cinfo);
+    jpeg_set_quality(&cinfo, quality, TRUE);
+    jpeg_start_compress(&cinfo, TRUE);
+    uint8_t *rgb = err.owned = bs_xmalloc((size_t)img->w * 3);
+    while (cinfo.next_scanline < cinfo.image_height) {
+        const uint8_t *src = img->px + (size_t)cinfo.next_scanline * img->w * img->channels;
+        for (int x = 0; x < img->w; x++)
+            memcpy(rgb + (size_t)x * 3, src + (size_t)x * img->channels, 3);
+        JSAMPROW row = rgb;
+        jpeg_write_scanlines(&cinfo, &row, 1);
+    }
+    jpeg_finish_compress(&cinfo);
+    jpeg_destroy_compress(&cinfo);
+    free(rgb);
+    bool ok = fclose(f) == 0;
+    if (!ok)
+        *error = bs_xstrdup(strerror(errno));
+    return finish_write(tmp, path, ok, error);
+}
+
+bool bs_image_write_png(const char *path, const bs_image *img, char **error)
+{
+    char *tmp = temp_path(path);
+    png_image png = {
+        .version = PNG_IMAGE_VERSION,
+        .width = (png_uint_32)img->w,
+        .height = (png_uint_32)img->h,
+        .format = img->channels == 4 ? PNG_FORMAT_RGBA : PNG_FORMAT_RGB,
+    };
+    bool ok = png_image_write_to_file(&png, tmp, 0, img->px, 0, NULL);
+    if (!ok)
+        *error = bs_xasprintf("PNG: %s", png.message);
+    png_image_free(&png);
+    return finish_write(tmp, path, ok, error);
+}

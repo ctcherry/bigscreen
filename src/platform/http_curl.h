@@ -1,18 +1,37 @@
 /*
  * The real Catalog Source HTTP port over libcurl. Its own static library
- * (bigscreen_http_curl) so core tests never link libcurl.
+ * (bigscreen_http_curl, with the network thread in net_curl.c) so core
+ * tests never link libcurl.
  *
  * GET only. The API key goes in an X-Api-Key header, never the URL.
  * Redirects are not followed (they could carry the key to another host).
  * gzip/deflate are accepted.
+ *
+ * `get` runs on the caller's thread (CLI-only paths). `start` hands the
+ * request to the network thread; the answer waits on a locked queue, the
+ * wake function (bs_ui_wake in the window) is called, and the loop calls
+ * bs_curl_http_drain to deliver it into the core on the core's thread.
  */
 #ifndef BS_PLATFORM_HTTP_CURL_H
 #define BS_PLATFORM_HTTP_CURL_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include "core/ports.h"
 
-/* Calls curl_global_init on first use; call bs_curl_http_cleanup at exit. */
 const bs_http_port *bs_curl_http(void);
+
+/* Called (from the network thread) whenever an answer is queued. */
+void bs_curl_http_set_wake(void (*wake)(void));
+/* Delivers each queued answer, oldest first, on the caller's thread, then
+ * clears it. Returns how many. */
+size_t bs_curl_http_drain(void (*deliver)(void *ctx, uint64_t id, bs_http_response *response), void *ctx);
+/* Blocks until an answer is queued or nothing is in flight (for headless
+ * callers such as --sync-once). */
+void bs_curl_http_wait(void);
+
+/* Stops the network thread and frees undelivered answers; call at exit. */
 void bs_curl_http_cleanup(void);
 
 #endif

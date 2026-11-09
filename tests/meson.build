@@ -1,5 +1,5 @@
 # Two seams (spec, Testing Decisions):
-#   tests/core/  in-process: the headless core over five faked ports, real
+#   tests/core/  in-process: the headless core over six faked ports, real
 #                catalog.db/state.db on temp dirs. One executable per area.
 #   tests/cli/   the real `bigscreen` binary as a subprocess.
 #   tests/ui/    pure renderer math (layout, tweens); no display needed.
@@ -13,6 +13,7 @@ test_support_core = static_library('test_support_core',
 
 core_tests = [
   'test_actions',
+  'test_artwork',
   'test_catalog_sync',
   'test_config',
   'test_core_harness',
@@ -62,6 +63,7 @@ foreach name : cli_tests
       'BIGSCREEN_BIN': bigscreen_exe.full_path(),
       'PYTHON3': python3.full_path(),
       'FAKE_SOURCE_PY': fake_source_py,
+      'FIXTURE_ART_DIR': meson.current_source_dir() / 'fixtures' / 'radarr' / 'art',
     },
   )
 endforeach
@@ -79,4 +81,18 @@ foreach name : ui_tests
     dependencies: ui_math_dep,
   )
   test(name, exe, suite: 'ui')
+endforeach
+
+# tests/platform/: the Artwork Pipeline's pure pixel work (resize, crop,
+# blur, the baked backdrop); no codecs, files, threads or GL.
+platform_tests = [
+  'test_art_image',
+]
+
+foreach name : platform_tests
+  exe = executable(name, files('platform/' + name + '.c'),
+    include_directories: src_inc,
+    dependencies: art_image_dep,
+  )
+  test(name, exe, suite: 'platform')
 endforeach

@@ -2,6 +2,7 @@
 
 #include <stdlib.h>
 
+#include "core/artwork.h"
 #include "core/log.h"
 #include "core/store/db.h"
 #include "core/util.h"
@@ -23,15 +24,12 @@ void bs_library_movies_clear(bs_library_movies *movies)
     *movies = (bs_library_movies){0};
 }
 
-/* An image handle for the Artwork Pipeline: which source and record to
- * fetch from, the role, and the token that changes with the image. Opaque
- * to everything else. */
+/* An image handle (core/artwork.h) for a token column, or NULL when Radarr
+ * has no such image. */
 static char *movie_image_handle(int64_t radarr_id, const char *role, sqlite3_stmt *st, int col)
 {
     const unsigned char *token = sqlite3_column_text(st, col);
-    if (!token)
-        return NULL;
-    return bs_xasprintf("radarr:%lld:%s:%s", (long long)radarr_id, role, (const char *)token);
+    return token ? bs_artwork_radarr_handle(radarr_id, role, (const char *)token) : NULL;
 }
 
 bool bs_library_movies_az(sqlite3 *db, bs_library_movies *out)
@@ -53,14 +51,19 @@ bool bs_library_movies_az(sqlite3 *db, bs_library_movies *out)
             out->items = bs_xrealloc(out->items, cap * sizeof *out->items);
         }
         int64_t radarr_id = sqlite3_column_int64(st, 3);
-        out->items[out->count++] = (bs_library_movie){
+        bs_library_movie *m = &out->items[out->count++];
+        *m = (bs_library_movie){
             .key = bs_db_column_dup(st, 0),
             .title = bs_db_column_dup(st, 1),
             .year = sqlite3_column_int(st, 2),
+            .radarr_id = radarr_id,
             .poster = movie_image_handle(radarr_id, "poster", st, 4),
             .fanart = movie_image_handle(radarr_id, "fanart", st, 5),
             .clearlogo = movie_image_handle(radarr_id, "clearlogo", st, 6),
         };
+        /* No poster: a generated title card stands in for it. */
+        if (!m->poster)
+            m->poster = bs_artwork_title_card_handle(m->key, m->title, m->year);
     }
     sqlite3_finalize(st);
     return true;

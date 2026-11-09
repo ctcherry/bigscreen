@@ -7,7 +7,7 @@
 
 #include "core/util.h"
 
-enum { MODE_RRECT = 0, MODE_GLYPH = 1, MODE_RING = 2 };
+enum { MODE_RRECT = 0, MODE_GLYPH = 1, MODE_RING = 2, MODE_IMAGE = 3 };
 
 typedef struct vtx {
     float x, y;         /* window pixels */
@@ -25,6 +25,7 @@ static struct {
     GLint u_screen;
     GLuint atlas;
     int atlas_size;
+    GLuint bound; /* the texture the queued quads sample */
     vtx verts[MAX_VERTS];
     int nv;
     int fb_w, fb_h;
@@ -51,6 +52,8 @@ static const char *fs_src =
     "  if(m==1){ o=vCol*texture(uTex,vUV).r; return; }\n"
     "  float d=sdrr(vLocal,vHalf,vRM.x);\n"
     "  if(m==0){ o=vCol*clamp(0.5-d,0.0,1.0); return; }\n"
+    /* Art: straight-alpha RGBA, premultiplied here, masked to the rounded rect. */
+    "  if(m==3){ vec4 t=texture(uTex,vUV); o=vec4(t.rgb*t.a,t.a)*vCol*clamp(0.5-d,0.0,1.0); return; }\n"
     "  float w=vRM.z; float ring=clamp(d+0.5,0.0,1.0)*clamp(w-d+0.5,0.0,1.0);\n"
     "  float gl=max(vRM.w,1.0);\n"
     /* Fades fully out by 3 glow widths, where the quad ends. */
@@ -138,7 +141,7 @@ void bs_gfx_flush(void)
     if (!G.nv)
         return;
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, G.atlas);
+    glBindTexture(GL_TEXTURE_2D, G.bound);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(vtx) * (size_t)G.nv), G.verts, GL_STREAM_DRAW);
     glDrawArrays(GL_TRIANGLES, 0, G.nv);
     G.nv = 0;
@@ -265,9 +268,18 @@ void bs_gfx_ring(bs_rect r, float radius, float width, float glow, bs_color c)
               radius * s, MODE_RING, width * s, glow * s);
 }
 
+/* Queued quads all sample one texture; switching flushes them first. */
+static void use_texture(GLuint texture)
+{
+    if (texture != G.bound) {
+        bs_gfx_flush();
+        G.bound = texture;
+    }
+}
+
 void bs_gfx_set_atlas(unsigned texture, int atlas_size)
 {
-    if (texture != G.atlas)
+    if (texture != G.atlas && G.bound == G.atlas)
         bs_gfx_flush();
     G.atlas = texture;
     G.atlas_size = atlas_size;
@@ -275,5 +287,20 @@ void bs_gfx_set_atlas(unsigned texture, int atlas_size)
 
 void bs_gfx_glyph(float px, float py, float pw, float ph, float u0, float v0, float u1, float v1, bs_color c)
 {
+    use_texture(G.atlas);
     push_quad(px, py, px + pw, py + ph, 0, 0, 0, 0, u0, v0, u1, v1, c, c, 0, MODE_GLYPH, 0, 0);
+}
+
+void bs_gfx_image(bs_rect r, float radius, unsigned texture, float opacity)
+{
+    if (!texture || opacity <= 0)
+        return;
+    use_texture(texture);
+    float s = G.view.scale;
+    float x0 = r.x * s + G.view.off_x, y0 = r.y * s + G.view.off_y;
+    float w = r.w * s, h = r.h * s;
+    /* No anti-aliasing margin here: it would stretch the texture's edge. */
+    bs_color white = {1, 1, 1, opacity};
+    push_quad(x0, y0, x0 + w, y0 + h, x0 + w / 2, y0 + h / 2, w / 2, h / 2, 0, 0, 1, 1, white, white, radius * s,
+              MODE_IMAGE, 0, 0);
 }

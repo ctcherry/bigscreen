@@ -55,6 +55,12 @@ bool bs_source_get(const bs_source_client *client, const char *path, bs_source_r
 /* The same with its own timeout, for whole-catalog fetches such as /movie
  * (BS_HTTP_CATALOG_TIMEOUT_MS). */
 bool bs_source_get_timeout(const bs_source_client *client, const char *path, int timeout_ms, bs_source_reply *out);
+/* The asynchronous form, in two halves: the URL to start (malloc'd), then
+ * the answer turned into a reply exactly as bs_source_get_timeout would
+ * (taking the response's body on success). */
+char *bs_source_url(const bs_source_client *client, const char *path);
+bool bs_source_reply_from_response(const bs_source_client *client, const char *path, int timeout_ms,
+                                   bs_http_response *response, bs_source_reply *out);
 /* Marks a reply as BAD_REPLY (after a parse failure) with its sentence. */
 void bs_source_reply_bad(const bs_source_client *client, const char *path, bs_source_reply *reply);
 void bs_source_reply_clear(bs_source_reply *reply);

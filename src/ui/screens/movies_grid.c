@@ -1,8 +1,9 @@
 /*
  * The Movies grid (visual reference A-movies-grid): the "Movies" heading,
  * seven rounded poster cards a row, and the amber focus ring that slides
- * between them. Until the Artwork Pipeline (ticket 05) every card is a title
- * placeholder.
+ * between them. Each card is a title placeholder until its poster is on the
+ * GPU, then the poster fades in over it (BS_ART_FADE_MS). Posters are asked
+ * for only for the rows drawn, plus PREFETCH_ROWS either side.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,15 +16,23 @@
 #define RING_GAP 5.0f   /* ring sits this far outside the card */
 #define RING_WIDTH 4.0f
 #define RING_GLOW 10.0f
+#define PREFETCH_ROWS 2
 
 typedef struct grid_paint {
     bs_grid_layout layout;
     int focus;     /* -1 = none */
     bs_tween ring_x, ring_y; /* content space, top-left of the focused card */
     bs_tween scroll;
+    double fade_end; /* when the last poster fade drawn ends; -1 = none */
 } grid_paint;
 
-static void *create(void) { return calloc(1, sizeof(grid_paint)); }
+static void *create(void)
+{
+    grid_paint *p = calloc(1, sizeof(grid_paint));
+    if (p)
+        p->fade_end = -1;
+    return p;
+}
 static void destroy(void *state) { free(state); }
 
 static const bs_model_section *the_grid(const bs_screen_model *m, int *focus)
@@ -61,14 +70,14 @@ static double animations_end(const void *state, double now)
 {
     const grid_paint *p = state;
     const bs_tween *tw[] = {&p->ring_x, &p->ring_y, &p->scroll};
-    double end = -1;
+    double end = p->fade_end > now ? p->fade_end : -1;
     for (size_t i = 0; i < sizeof tw / sizeof tw[0]; i++)
         if (bs_tween_active(tw[i], now) && bs_tween_end_ms(tw[i]) > end)
             end = bs_tween_end_ms(tw[i]);
     return end;
 }
 
-static void draw_card(bs_paint_ctx *ctx, const bs_model_item *item, bs_rect r)
+static void draw_placeholder(bs_paint_ctx *ctx, const bs_model_item *item, bs_rect r)
 {
     /* A quiet placeholder: dark rounded card, title near the top as on the
      * reference posters, the year at the foot. */
@@ -80,6 +89,21 @@ static void draw_card(bs_paint_ctx *ctx, const bs_model_item *item, bs_rect r)
     if (item->lines[1])
         bs_text_draw_wrapped(ctx->text, BS_FONT_REGULAR, 22, r.x + pad, r.y + r.h - 26, r.w - 2 * pad, 28, 1,
                              BS_ALIGN_CENTER, item->lines[1], BS_COLOR_TEXT_DIM);
+}
+
+static void draw_card(grid_paint *p, bs_paint_ctx *ctx, const bs_model_item *item, bs_rect r)
+{
+    const bs_texture *tex = bs_textures_get(ctx->textures, item->images[BS_IMAGE_POSTER], BS_ART_CARD);
+    double t = tex ? (ctx->now_ms - tex->ready_ms) / BS_ART_FADE_MS : 0;
+    float art = tex ? (float)bs_ease_out_cubic(t) : 0;
+    if (art < 1)
+        draw_placeholder(ctx, item, r);
+    if (tex) {
+        bs_gfx_image(r, CARD_RADIUS, tex->id, art);
+        double end = tex->ready_ms + BS_ART_FADE_MS;
+        if (end > ctx->now_ms && end > p->fade_end)
+            p->fade_end = end;
+    }
 }
 
 static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
@@ -105,6 +129,14 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     float scroll = (float)bs_tween_value(&p->scroll, ctx->now_ms);
     int first, last;
     bs_grid_visible_rows(L, scroll, count, RING_GLOW, &first, &last);
+    /* Rows just out of view load ahead, so scrolling finds them ready. */
+    int rows = (count + L->columns - 1) / L->columns;
+    for (int row = first - PREFETCH_ROWS; row <= last + PREFETCH_ROWS; row++) {
+        if (row >= 0 && row < rows && (row < first || row > last))
+            for (int i = row * L->columns; i < (row + 1) * L->columns && i < count; i++)
+                bs_textures_prefetch(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD);
+    }
+    p->fade_end = -1;
     float alpha = bs_gfx_alpha();
     for (int row = first; row <= last; row++) {
         /* A row scrolling up under the heading fades out rather than
@@ -121,7 +153,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
                 break;
             bs_rect r = bs_grid_cell(L, i);
             r.y -= scroll;
-            draw_card(ctx, &g->items[i], r);
+            draw_card(p, ctx, &g->items[i], r);
         }
     }
     bs_gfx_set_alpha(alpha);

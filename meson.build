@@ -36,6 +36,10 @@ harfbuzz_dep = dependency('harfbuzz')
 freetype_dep = dependency('freetype2')
 wayland_client_dep = dependency('wayland-client')
 png_dep = dependency('libpng')
+# The Artwork Pipeline (src/platform/artwork*.c).
+jpeg_dep = dependency('libjpeg')
+webp_dep = dependency('libwebp')
+threads_dep = dependency('threads')
 
 # Shipped data (the Inter font). Installed under <datadir>/bigscreen; a dev
 # build finds it in the source tree instead (see find_font_dir in src/cli/cli.c).

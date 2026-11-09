@@ -1,0 +1,651 @@
+/* The real Artwork port; see artwork.h. */
+#include "platform/artwork.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "core/log.h"
+#include "core/util.h"
+#include "platform/art_codec.h"
+#include "platform/art_image.h"
+#include "platform/art_titlecard.h"
+#include "platform/net_curl.h"
+#include "platform/platform.h"
+
+#define MAX_FETCHES 4            /* downloads out at once */
+#define FETCH_TIMEOUT_MS 60000
+#define JPEG_QUALITY 88
+#define BACKDROP_DIM 0.62f       /* fanart backdrop, before the left/bottom gradient */
+#define FALLBACK_DIM 0.45f       /* the blurred poster is darker still */
+#define FALLBACK_BLUR 6          /* box radius at 480x270, three passes */
+
+/* ---- Names ---------------------------------------------------------------------- */
+
+static const char *const variant_suffix[BS_ART_VARIANT_COUNT] = {"card.jpg", "backdrop.jpg", "logo.png"};
+
+char *bs_art_variant_path(const char *art_dir, const char *handle, bs_art_variant variant)
+{
+    uint64_t h = 1469598103934665603ull;
+    for (const unsigned char *p = (const unsigned char *)handle; *p; p++)
+        h = (h ^ *p) * 1099511628211ull;
+    char safe[96];
+    size_t n = 0;
+    for (const char *p = handle; *p && n < sizeof safe - 1; p++) {
+        char c = *p;
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-';
+        safe[n++] = ok ? c : '_';
+    }
+    safe[n] = '\0';
+    return bs_xasprintf("%s/%s-%016llx.%s", art_dir, safe, (unsigned long long)h, variant_suffix[variant]);
+}
+
+/* The variants a job makes. Returns how many. */
+static int variants_for(bs_artwork_role role, bool fallback, bs_art_variant out[2])
+{
+    switch (role) {
+    case BS_ARTWORK_POSTER:
+    case BS_ARTWORK_TITLE_CARD:
+        out[0] = BS_ART_CARD;
+        out[1] = BS_ART_BACKDROP;
+        return fallback ? 2 : 1;
+    case BS_ARTWORK_FANART:
+        out[0] = BS_ART_BACKDROP;
+        out[1] = BS_ART_CARD;
+        return 2;
+    case BS_ARTWORK_CLEARLOGO:
+        out[0] = BS_ART_LOGO;
+        return 1;
+    }
+    return 0;
+}
+
+/* ---- A set of handles (those queued or in progress) ---------------------------- */
+
+#define SET_BUCKETS 4096
+
+typedef struct set_node {
+    char *key;
+    struct set_node *next;
+} set_node;
+
+typedef struct strset {
+    set_node *buckets[SET_BUCKETS];
+} strset;
+
+static unsigned set_hash(const char *s)
+{
+    unsigned h = 2166136261u;
+    for (; *s; s++)
+        h = (h ^ (unsigned char)*s) * 16777619u;
+    return h % SET_BUCKETS;
+}
+
+/* Adds `key`; false if it was there already. */
+static bool set_add(strset *set, const char *key)
+{
+    set_node **b = &set->buckets[set_hash(key)];
+    for (set_node *n = *b; n; n = n->next)
+        if (strcmp(n->key, key) == 0)
+            return false;
+    set_node *n = bs_xmalloc(sizeof *n);
+    n->key = bs_xstrdup(key);
+    n->next = *b;
+    *b = n;
+    return true;
+}
+
+static void set_remove(strset *set, const char *key)
+{
+    for (set_node **p = &set->buckets[set_hash(key)]; *p; p = &(*p)->next) {
+        if (strcmp((*p)->key, key) == 0) {
+            set_node *n = *p;
+            *p = n->next;
+            free(n->key);
+            free(n);
+            return;
+        }
+    }
+}
+
+static void set_clear(strset *set)
+{
+    for (size_t i = 0; i < SET_BUCKETS; i++) {
+        for (set_node *n = set->buckets[i], *next; n; n = next) {
+            next = n->next;
+            free(n->key);
+            free(n);
+        }
+        set->buckets[i] = NULL;
+    }
+}
+
+/* ---- Work items ------------------------------------------------------------------ */
+
+typedef enum op_kind { OP_SCAN, OP_REQUEST, OP_DECODE, OP_FORGET } op_kind;
+
+typedef struct op {
+    op_kind kind;
+    bs_artwork *art;
+    char *handle;
+    bs_artwork_role role;
+    char *url, *api_key, *title;
+    int year;
+    bool fallback;
+    char *body; /* OP_DECODE: the original */
+    size_t body_len;
+    struct op *next;
+} op;
+
+typedef struct opq {
+    op *head, *tail;
+} opq;
+
+static void push(opq *q, op *o)
+{
+    o->next = NULL;
+    if (q->tail)
+        q->tail->next = o;
+    else
+        q->head = o;
+    q->tail = o;
+}
+
+static op *pop(opq *q)
+{
+    op *o = q->head;
+    if (o) {
+        q->head = o->next;
+        if (!q->head)
+            q->tail = NULL;
+        o->next = NULL;
+    }
+    return o;
+}
+
+static void op_free(op *o)
+{
+    if (!o)
+        return;
+    free(o->handle);
+    free(o->url);
+    free(o->api_key);
+    free(o->title);
+    free(o->body);
+    free(o);
+}
+
+static void free_queue(opq *q)
+{
+    for (op *o; (o = pop(q));)
+        op_free(o);
+}
+
+struct bs_artwork {
+    bs_artwork_port port;
+    char *dir;
+    char *font;
+    pthread_mutex_t lock;
+    pthread_cond_t work; /* workers wait on it */
+    pthread_cond_t idle; /* bs_artwork_wait_idle waits on it */
+    opq decode, requests, fetch_wait;
+    int in_flight;       /* downloads out */
+    int busy;            /* items a worker is on */
+    bool paused, stop;
+    strset active;       /* handles queued or in progress */
+    bs_ptr_list ready;   /* char *, finished handles not yet drained */
+    void (*wake)(void);
+    pthread_t *threads;
+    int thread_count;
+    /* For the log. */
+    size_t made, failed;
+    bool worked_since_log;
+};
+
+static bool is_idle(const bs_artwork *a)
+{
+    return !a->decode.head && !a->requests.head && !a->busy && !a->in_flight && (!a->fetch_wait.head || a->paused);
+}
+
+/* Takes the downloads that may start now (under the lock); the caller
+ * submits them after unlocking, since a submit may call back at once. */
+static op *take_fetches(bs_artwork *a)
+{
+    opq out = {0};
+    while (!a->paused && a->in_flight < MAX_FETCHES && a->fetch_wait.head) {
+        push(&out, pop(&a->fetch_wait));
+        a->in_flight++;
+    }
+    return out.head;
+}
+
+static void on_fetched(void *ctx, bs_http_response *response);
+
+static void submit_fetches(op *o)
+{
+    for (op *next; o; o = next) {
+        next = o->next;
+        o->next = NULL;
+        bs_net_submit(&(bs_http_request){.url = o->url, .api_key = o->api_key, .timeout_ms = FETCH_TIMEOUT_MS},
+                      "image/*", on_fetched, o);
+    }
+}
+
+/* A handle is done (written or not). */
+static void finish(bs_artwork *a, const char *handle, bool wrote)
+{
+    pthread_mutex_lock(&a->lock);
+    set_remove(&a->active, handle);
+    if (wrote) {
+        bs_ptr_list_push(&a->ready, bs_xstrdup(handle));
+        a->made++;
+    }
+    a->worked_since_log = true;
+    void (*wake)(void) = a->wake;
+    pthread_cond_broadcast(&a->work); /* so an idle worker can notice */
+    pthread_mutex_unlock(&a->lock);
+    if (wrote && wake)
+        wake();
+}
+
+static void fail(bs_artwork *a, const char *handle)
+{
+    pthread_mutex_lock(&a->lock);
+    a->failed++;
+    pthread_mutex_unlock(&a->lock);
+    finish(a, handle, false);
+}
+
+/* On the network thread. */
+static void on_fetched(void *ctx, bs_http_response *response)
+{
+    op *o = ctx;
+    bs_artwork *a = o->art;
+    bool ok = response->outcome == BS_HTTP_OK && response->status == 200 && response->body_len > 0;
+    bool cancelled = response->outcome == BS_HTTP_FAILED && response->error && strcmp(response->error, "cancelled") == 0;
+    if (!ok && !cancelled) {
+        if (response->outcome == BS_HTTP_OK)
+            BS_LOG_W("artwork", "couldn't fetch %s: HTTP %ld", o->handle, response->status);
+        else
+            BS_LOG_W("artwork", "couldn't fetch %s: %s", o->handle, response->error ? response->error : "failed");
+    }
+    pthread_mutex_lock(&a->lock);
+    a->in_flight--;
+    if (ok) {
+        o->kind = OP_DECODE;
+        o->body = response->body;
+        o->body_len = response->body_len;
+        response->body = NULL;
+        push(&a->decode, o);
+        o = NULL;
+    }
+    op *more = take_fetches(a);
+    pthread_cond_broadcast(&a->work);
+    pthread_mutex_unlock(&a->lock);
+    bs_http_response_clear(response);
+    if (o) {
+        if (cancelled)
+            finish(a, o->handle, false);
+        else
+            fail(a, o->handle);
+        op_free(o);
+    }
+    submit_fetches(more);
+}
+
+/* ---- Making the variants ------------------------------------------------------ */
+
+static bool write_variant(bs_artwork *a, const char *handle, bs_art_variant v, const bs_image *img)
+{
+    char *path = bs_art_variant_path(a->dir, handle, v);
+    char *error = NULL;
+    bool ok = v == BS_ART_LOGO ? bs_image_write_png(path, img, &error)
+                               : bs_image_write_jpeg(path, img, JPEG_QUALITY, &error);
+    if (!ok)
+        BS_LOG_W("artwork", "couldn't write %s: %s", path, error);
+    free(error);
+    free(path);
+    return ok;
+}
+
+static bool write_fallback_backdrop(bs_artwork *a, const char *handle, const bs_image *poster)
+{
+    bs_image small = bs_image_cover(poster, BS_ART_FALLBACK_W / 2, BS_ART_FALLBACK_H / 2);
+    bs_image_blur(&small, FALLBACK_BLUR);
+    bs_image big = bs_image_resize(&small, BS_ART_FALLBACK_W, BS_ART_FALLBACK_H);
+    bs_image_bake_backdrop(&big, FALLBACK_DIM);
+    bool ok = write_variant(a, handle, BS_ART_BACKDROP, &big);
+    bs_image_free(&small);
+    bs_image_free(&big);
+    return ok;
+}
+
+static bool make_poster(bs_artwork *a, const op *o, const bs_image *img)
+{
+    bs_image card = bs_image_cover(img, BS_ART_POSTER_W, BS_ART_POSTER_H);
+    bool ok = write_variant(a, o->handle, BS_ART_CARD, &card);
+    if (ok && o->fallback)
+        ok = write_fallback_backdrop(a, o->handle, img);
+    bs_image_free(&card);
+    return ok;
+}
+
+static bool make_fanart(bs_artwork *a, const op *o, const bs_image *img)
+{
+    /* The backdrop: 16:9, at most 1920x1080, never upscaled. */
+    int w = img->w < BS_ART_BACKDROP_W ? img->w : BS_ART_BACKDROP_W, h = w * 9 / 16;
+    if (h > img->h) {
+        h = img->h;
+        w = h * 16 / 9;
+    }
+    bs_image backdrop = bs_image_cover(img, w < 16 ? 16 : w, h < 9 ? 9 : h);
+    bs_image_bake_backdrop(&backdrop, BACKDROP_DIM);
+    bool ok = write_variant(a, o->handle, BS_ART_BACKDROP, &backdrop);
+    bs_image_free(&backdrop);
+    if (ok) {
+        bs_image card = bs_image_cover(img, BS_ART_LANDSCAPE_W, BS_ART_LANDSCAPE_H);
+        ok = write_variant(a, o->handle, BS_ART_CARD, &card);
+        bs_image_free(&card);
+    }
+    return ok;
+}
+
+static bool make_logo(bs_artwork *a, const op *o, const bs_image *img)
+{
+    int w, h;
+    bs_image_fit_size(img->w, img->h, BS_ART_LOGO_W, BS_ART_LOGO_H, &w, &h);
+    bs_image logo = w == img->w && h == img->h ? (bs_image){0} : bs_image_resize(img, w, h);
+    bool ok = write_variant(a, o->handle, BS_ART_LOGO, logo.px ? &logo : img);
+    bs_image_free(&logo);
+    return ok;
+}
+
+static void do_decode(bs_artwork *a, op *o)
+{
+    int min_w = 0, min_h = 0;
+    if (o->role == BS_ARTWORK_POSTER)
+        min_w = BS_ART_POSTER_W, min_h = BS_ART_POSTER_H;
+    else if (o->role == BS_ARTWORK_FANART)
+        min_w = BS_ART_BACKDROP_W, min_h = BS_ART_BACKDROP_H;
+    bs_image img;
+    char *error = NULL;
+    if (!bs_image_decode((const unsigned char *)o->body, o->body_len, min_w, min_h, &img, &error)) {
+        BS_LOG_W("artwork", "couldn't decode %s: %s", o->handle, error);
+        free(error);
+        fail(a, o->handle);
+        return;
+    }
+    free(o->body);
+    o->body = NULL;
+    bool ok = o->role == BS_ARTWORK_FANART      ? make_fanart(a, o, &img)
+              : o->role == BS_ARTWORK_CLEARLOGO ? make_logo(a, o, &img)
+                                                : make_poster(a, o, &img);
+    bs_image_free(&img);
+    if (ok)
+        finish(a, o->handle, true);
+    else
+        fail(a, o->handle);
+}
+
+static bool have_all(bs_artwork *a, const op *o)
+{
+    bs_art_variant v[2];
+    int n = variants_for(o->role, o->fallback, v);
+    for (int i = 0; i < n; i++) {
+        char *path = bs_art_variant_path(a->dir, o->handle, v[i]);
+        struct stat st;
+        bool there = stat(path, &st) == 0 && st.st_size > 0;
+        free(path);
+        if (!there)
+            return false;
+    }
+    return true;
+}
+
+/* Returns true if the op was handed on (to the download queue). */
+static bool do_request(bs_artwork *a, op *o)
+{
+    if (have_all(a, o)) {
+        finish(a, o->handle, false);
+        return false;
+    }
+    if (o->role == BS_ARTWORK_TITLE_CARD) {
+        bs_image card = bs_title_card(a->font, o->title, o->year, BS_ART_POSTER_W, BS_ART_POSTER_H);
+        bool ok = make_poster(a, o, &card);
+        bs_image_free(&card);
+        if (ok)
+            finish(a, o->handle, true);
+        else
+            fail(a, o->handle);
+        return false;
+    }
+    pthread_mutex_lock(&a->lock);
+    push(&a->fetch_wait, o);
+    op *now = take_fetches(a);
+    pthread_mutex_unlock(&a->lock);
+    submit_fetches(now);
+    return true;
+}
+
+static void do_forget(bs_artwork *a, const op *o)
+{
+    for (int v = 0; v < BS_ART_VARIANT_COUNT; v++) {
+        char *path = bs_art_variant_path(a->dir, o->handle, (bs_art_variant)v);
+        if (unlink(path) != 0 && errno != ENOENT)
+            BS_LOG_W("artwork", "couldn't delete %s: %s", path, strerror(errno));
+        free(path);
+    }
+    pthread_mutex_lock(&a->lock);
+    a->worked_since_log = true;
+    pthread_mutex_unlock(&a->lock);
+}
+
+static void log_cache(bs_artwork *a, const char *when)
+{
+    DIR *d = opendir(a->dir);
+    if (!d)
+        return;
+    size_t files = 0;
+    long long bytes = 0;
+    for (struct dirent *e; (e = readdir(d));) {
+        struct stat st;
+        if (e->d_name[0] == '.' || fstatat(dirfd(d), e->d_name, &st, 0) != 0 || !S_ISREG(st.st_mode))
+            continue;
+        files++;
+        bytes += st.st_size;
+    }
+    closedir(d);
+    pthread_mutex_lock(&a->lock);
+    size_t made = a->made, failed = a->failed;
+    pthread_mutex_unlock(&a->lock);
+    if (strcmp(when, "start") == 0)
+        BS_LOG_I("artwork", "cache %s: %zu files, %.1f MB", a->dir, files, bytes / 1048576.0);
+    else
+        BS_LOG_I("artwork", "%zu images made, %zu failed so far; cache now %zu files, %.1f MB", made, failed, files,
+                 bytes / 1048576.0);
+}
+
+static void *worker_main(void *arg)
+{
+    bs_artwork *a = arg;
+    pthread_mutex_lock(&a->lock);
+    while (!a->stop) {
+        op *o = pop(&a->decode);
+        if (!o)
+            o = pop(&a->requests);
+        if (!o) {
+            if (is_idle(a)) {
+                pthread_cond_broadcast(&a->idle);
+                if (a->worked_since_log) {
+                    a->worked_since_log = false;
+                    a->busy++;
+                    pthread_mutex_unlock(&a->lock);
+                    log_cache(a, "idle");
+                    pthread_mutex_lock(&a->lock);
+                    a->busy--;
+                    continue;
+                }
+            }
+            pthread_cond_wait(&a->work, &a->lock);
+            continue;
+        }
+        a->busy++;
+        pthread_mutex_unlock(&a->lock);
+        bool kept = false;
+        switch (o->kind) {
+        case OP_SCAN: log_cache(a, "start"); break;
+        case OP_REQUEST: kept = do_request(a, o); break;
+        case OP_DECODE: do_decode(a, o); break;
+        case OP_FORGET: do_forget(a, o); break;
+        }
+        if (!kept)
+            op_free(o);
+        pthread_mutex_lock(&a->lock);
+        a->busy--;
+    }
+    pthread_mutex_unlock(&a->lock);
+    return NULL;
+}
+
+/* ---- The port --------------------------------------------------------------------- */
+
+static void port_request(void *self, const bs_artwork_job *job)
+{
+    bs_artwork *a = self;
+    if (!job->handle || (!job->url && job->role != BS_ARTWORK_TITLE_CARD))
+        return;
+    pthread_mutex_lock(&a->lock);
+    if (set_add(&a->active, job->handle)) {
+        op *o = bs_xcalloc(1, sizeof *o);
+        *o = (op){
+            .kind = OP_REQUEST,
+            .art = a,
+            .handle = bs_xstrdup(job->handle),
+            .role = job->role,
+            .url = job->url ? bs_xstrdup(job->url) : NULL,
+            .api_key = job->api_key ? bs_xstrdup(job->api_key) : NULL,
+            .title = job->title ? bs_xstrdup(job->title) : NULL,
+            .year = job->year,
+            .fallback = job->backdrop_fallback,
+        };
+        push(&a->requests, o);
+        pthread_cond_signal(&a->work);
+    }
+    pthread_mutex_unlock(&a->lock);
+}
+
+static void port_forget(void *self, const char *handle)
+{
+    bs_artwork *a = self;
+    op *o = bs_xcalloc(1, sizeof *o);
+    *o = (op){.kind = OP_FORGET, .art = a, .handle = bs_xstrdup(handle)};
+    pthread_mutex_lock(&a->lock);
+    push(&a->requests, o);
+    pthread_cond_signal(&a->work);
+    pthread_mutex_unlock(&a->lock);
+}
+
+static void port_set_paused(void *self, bool paused)
+{
+    bs_artwork *a = self;
+    pthread_mutex_lock(&a->lock);
+    a->paused = paused;
+    op *now = take_fetches(a);
+    pthread_cond_broadcast(&a->work);
+    pthread_mutex_unlock(&a->lock);
+    submit_fetches(now);
+    BS_LOG_D("artwork", "downloads %s", paused ? "paused" : "resumed");
+}
+
+bs_artwork *bs_artwork_create(const bs_artwork_options *opt)
+{
+    int err = bs_posix_fs()->make_dirs(NULL, opt->art_dir, 0700);
+    if (err) {
+        BS_LOG_W("artwork", "can't create %s (%s); no art this time", opt->art_dir, strerror(err));
+        return NULL;
+    }
+    bs_artwork *a = bs_xcalloc(1, sizeof *a);
+    a->port = (bs_artwork_port){
+        .self = a, .request = port_request, .forget = port_forget, .set_paused = port_set_paused};
+    a->dir = bs_xstrdup(opt->art_dir);
+    a->font = opt->font_path ? bs_xstrdup(opt->font_path) : NULL;
+    pthread_mutex_init(&a->lock, NULL);
+    pthread_cond_init(&a->work, NULL);
+    pthread_cond_init(&a->idle, NULL);
+    op *scan = bs_xcalloc(1, sizeof *scan);
+    scan->kind = OP_SCAN;
+    push(&a->requests, scan);
+    int n = opt->workers > 0 ? opt->workers : 2;
+    a->threads = bs_xcalloc((size_t)n, sizeof *a->threads);
+    for (int i = 0; i < n; i++)
+        if (pthread_create(&a->threads[a->thread_count], NULL, worker_main, a) == 0)
+            a->thread_count++;
+    if (!a->thread_count) {
+        BS_LOG_E("artwork", "couldn't start the artwork workers; no art this time");
+        bs_artwork_destroy(a);
+        return NULL;
+    }
+    return a;
+}
+
+void bs_artwork_destroy(bs_artwork *a)
+{
+    if (!a)
+        return;
+    /* Downloads in flight call back into us; stop them first. */
+    bs_net_shutdown();
+    pthread_mutex_lock(&a->lock);
+    a->stop = true;
+    pthread_cond_broadcast(&a->work);
+    pthread_mutex_unlock(&a->lock);
+    for (int i = 0; i < a->thread_count; i++)
+        pthread_join(a->threads[i], NULL);
+    free(a->threads);
+    free_queue(&a->decode);
+    free_queue(&a->requests);
+    free_queue(&a->fetch_wait);
+    set_clear(&a->active);
+    bs_ptr_list_clear(&a->ready, free);
+    pthread_mutex_destroy(&a->lock);
+    pthread_cond_destroy(&a->work);
+    pthread_cond_destroy(&a->idle);
+    bs_title_card_shutdown();
+    free(a->dir);
+    free(a->font);
+    free(a);
+}
+
+const bs_artwork_port *bs_artwork_port_of(bs_artwork *a) { return &a->port; }
+
+void bs_artwork_set_wake(bs_artwork *a, void (*wake)(void))
+{
+    pthread_mutex_lock(&a->lock);
+    a->wake = wake;
+    pthread_mutex_unlock(&a->lock);
+}
+
+size_t bs_artwork_drain_ready(bs_artwork *a, void (*fn)(void *ctx, const char *handle), void *ctx)
+{
+    pthread_mutex_lock(&a->lock);
+    bs_ptr_list ready = a->ready;
+    a->ready = (bs_ptr_list){0};
+    pthread_mutex_unlock(&a->lock);
+    for (size_t i = 0; i < ready.count; i++)
+        fn(ctx, ready.items[i]);
+    size_t n = ready.count;
+    bs_ptr_list_clear(&ready, free);
+    return n;
+}
+
+void bs_artwork_wait_idle(bs_artwork *a)
+{
+    pthread_mutex_lock(&a->lock);
+    while (!is_idle(a) && !a->stop)
+        pthread_cond_wait(&a->idle, &a->lock);
+    pthread_mutex_unlock(&a->lock);
+}

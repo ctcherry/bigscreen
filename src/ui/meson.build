@@ -15,7 +15,8 @@ ui_math_dep = declare_dependency(
   dependencies: m_dep,
 )
 
-ui_deps = [core_dep, ui_math_dep, sdl3_dep, epoxy_dep, harfbuzz_dep, freetype_dep, wayland_client_dep, png_dep]
+ui_deps = [core_dep, ui_math_dep, sdl3_dep, epoxy_dep, harfbuzz_dep, freetype_dep, wayland_client_dep, png_dep,
+           http_curl_dep, artwork_dep, threads_dep]
 
 bigscreen_ui = static_library('bigscreen_ui',
   files(
@@ -27,6 +28,8 @@ bigscreen_ui = static_library('bigscreen_ui',
     'renderer.c',
     'screenshot.c',
     'text.c',
+    'textures.c',
+    'workers.c',
     'screens/exit_confirm.c',
     'screens/movies_grid.c',
     'screens/placeholders.c',

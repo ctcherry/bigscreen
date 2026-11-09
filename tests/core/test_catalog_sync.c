@@ -2,6 +2,7 @@
  * Arrival in state.db (seeding, downtime clamping, upgrades). */
 #include <sqlite3.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "../test.h"
 #include "core/timefmt.h"
@@ -104,6 +105,71 @@ static void test_light_sync_fetches_every_movie_in_one_call(void)
     }
     CHECK_COLUMN(env, "title", "tmdb:603", "The Matrix");
     CHECK_COLUMN(env, "title", "tmdb:604", "The Matrix Reloaded");
+    test_env_free(env);
+}
+
+/* The fetch is asynchronous: the tick only starts it, the window keeps
+ * working, and the answer is committed when it arrives. */
+static void test_light_sync_commits_when_the_answer_arrives(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.tmdb = 603, .title = "The Matrix", .year = 1999, .file = "/movies/m.mkv", .date_added = "2026-01-01T00:00:00Z"},
+        {.tmdb = 605, .title = "Heat", .year = 1995, .file = "/movies/h.mkv", .date_added = "2026-01-01T00:00:00Z"},
+    };
+    fake_radarr_serve_movies(&env->http, movies, 2);
+    env->http.hold = true;
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(env->http.call_count, 1);
+    CHECK_INT(env->http.held_count, 1);
+    CHECK_INT(grid_count(core), 0);
+    CHECK_INT(bs_core_next_deadline_ms(core), -1); /* nothing to tick while waiting */
+    /* Actions are handled while the request is out. */
+    uint64_t before = bs_core_model(core)->revision;
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_DOWN});
+    CHECK(bs_core_model(core)->revision >= before);
+    /* Another tick doesn't start a second fetch. */
+    fake_clock_advance(&env->clock, 1000);
+    bs_core_tick(core);
+    CHECK_INT(env->http.call_count, 1);
+    CHECK_INT(fake_http_release(&env->http), 1);
+    CHECK_INT(grid_count(core), 2);
+    CHECK_COLUMN(env, "title", "tmdb:605", "Heat");
+    test_env_free(env);
+}
+
+/* An answer nobody is waiting for (a stale or unknown id) changes nothing. */
+static void test_an_unexpected_answer_is_ignored(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.tmdb = 603, .title = "The Matrix", .year = 1999, .file = "/movies/m.mkv", .date_added = "2026-01-01T00:00:00Z"},
+    };
+    bs_core *core = test_env_start(env);
+    char *json = fake_radarr_movies_json(movies, 1);
+    bs_http_response res = {.outcome = BS_HTTP_OK, .status = 200, .body = json, .body_len = strlen(json)};
+    bs_core_on_http_response(core, 4242, &res);
+    bs_http_response_clear(&res);
+    CHECK_INT(grid_count(core), 0);
+    test_env_free(env);
+}
+
+/* A timeout while the request was out keeps the last good catalog. */
+static void test_a_failed_answer_keeps_the_last_good_catalog(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.tmdb = 603, .title = "The Matrix", .year = 1999, .file = "/movies/m.mkv", .date_added = "2026-01-01T00:00:00Z"},
+    };
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    start_and_sync(env);
+    fake_http_fail(&env->http, FAKE_RADARR_MOVIES_URL, BS_HTTP_TIMEOUT);
+    env->http.hold = true;
+    bs_core *core = start_and_sync(env);
+    CHECK_INT(fake_http_release(&env->http), 1);
+    CHECK_INT(grid_count(core), 1);
+    CHECK_COLUMN(env, "title", "tmdb:603", "The Matrix");
     test_env_free(env);
 }
 
@@ -357,6 +423,9 @@ static void test_arrival_survives_losing_the_catalog(void)
 int main(void)
 {
     RUN(test_light_sync_fetches_every_movie_in_one_call);
+    RUN(test_light_sync_commits_when_the_answer_arrives);
+    RUN(test_an_unexpected_answer_is_ignored);
+    RUN(test_a_failed_answer_keeps_the_last_good_catalog);
     RUN(test_light_sync_stores_the_extracted_fields_and_raw_json);
     RUN(test_rating_falls_back_to_tmdb);
     RUN(test_a_movie_without_tmdb_id_is_keyed_by_imdb_id);

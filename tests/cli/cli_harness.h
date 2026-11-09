@@ -73,6 +73,8 @@ const char *cli_source_url(const cli_source *source);
  * route for the same path replaces an earlier one. */
 void cli_source_route(cli_source *source, const char *path, int status, const char *body);
 /* Every request so far, one "METHOD PATH key=<X-Api-Key or ->" per line. */
+/* The same, with the body copied from a file (binary is fine: images). */
+void cli_source_route_file(cli_source *source, const char *path, int status, const char *body_file);
 char *cli_source_requests(const cli_source *source);
 /* A URL where nothing listens, for "can't reach" tests. */
 char *cli_unreachable_url(void);

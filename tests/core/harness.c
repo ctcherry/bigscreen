@@ -65,12 +65,15 @@ test_env *test_env_new(void)
     fake_http_init(&env->http);
     fake_player_init(&env->player);
     fake_display_init(&env->display);
+    fake_artwork_init(&env->artwork);
+    env->http.core = &env->core;
     env->ports = (bs_ports){
         .clock = &env->clock.port,
         .fs = &env->fs.port,
         .http = &env->http.port,
         .player = &env->player.port,
         .display = &env->display.port,
+        .artwork = &env->artwork.port,
     };
     return env;
 }
@@ -83,6 +86,7 @@ void test_env_free(test_env *env)
     fake_http_free(&env->http);
     fake_player_free(&env->player);
     fake_display_free(&env->display);
+    fake_artwork_free(&env->artwork);
     nftw(env->root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
     free(env->root);
     free(env->config_path);

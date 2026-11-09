@@ -55,8 +55,11 @@ typedef enum bs_card_kind {
 } bs_card_kind;
 
 /* Image roles. A handle is an opaque string the Artwork Pipeline resolves
- * (ticket 05); it changes whenever the image does. NULL = no such image,
- * so the renderer draws the fallback (title placeholder, blurred poster). */
+ * (core/artwork.h); it changes whenever the image does. NULL = no such
+ * image: a Movie's poster is never NULL (a generated title card stands in),
+ * and with no fanart the renderer uses the poster handle's blurred backdrop
+ * variant. Until a handle's art is on the GPU the card shows its title
+ * placeholder. */
 typedef enum bs_image_role {
     BS_IMAGE_POSTER,
     BS_IMAGE_FANART,

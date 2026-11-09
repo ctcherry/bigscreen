@@ -1,0 +1,59 @@
+/*
+ * The renderer's texture cache for art, keyed by image handle and variant
+ * (platform/artwork.h). The Screen Model carries handles only; painters ask
+ * here for what they draw.
+ *
+ *   - bs_textures_get: the texture if it's on the GPU, else NULL, and the
+ *     cached variant file is loaded. Painters call it only for cards they
+ *     draw, and bs_textures_prefetch for rows just out of view, so 2,000
+ *     posters never load at once.
+ *   - Two loader threads read and decode the variant files (loads start
+ *     at bs_textures_end_frame); results wait until bs_textures_begin_frame
+ *     (start of each frame, main thread)
+ *     uploads them, with mipmaps, under a time budget (2 ms while
+ *     animating). Each finished load wakes the loop (bs_ui_wake).
+ *   - A file that isn't there yet (still downloading, or the download
+ *     failed) leaves the card's placeholder; bs_textures_art_ready, called
+ *     when the Artwork Pipeline finishes a handle, makes it look again.
+ *   - Textures not wanted lately are dropped once more than
+ *     BS_TEXTURES_MAX are resident (the files stay on disk).
+ *
+ * Main thread only, with the GL context current, except the loaders.
+ */
+#ifndef BS_UI_TEXTURES_H
+#define BS_UI_TEXTURES_H
+
+#include <stdbool.h>
+
+#include "platform/artwork.h"
+
+#define BS_TEXTURES_MAX 160 /* resident textures; a 480x720 poster with mipmaps is ~1.8 MB */
+#define BS_ART_FADE_MS 300.0
+
+typedef struct bs_texture {
+    unsigned id; /* GL texture */
+    int w, h;
+    double ready_ms; /* monotonic ms it was uploaded: art fades in from then */
+} bs_texture;
+
+typedef struct bs_textures bs_textures;
+
+/* art_dir may be NULL (no art: get always returns NULL). */
+bs_textures *bs_textures_create(const char *art_dir);
+void bs_textures_destroy(bs_textures *tc);
+
+const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_variant variant);
+void bs_textures_prefetch(bs_textures *tc, const char *handle, bs_art_variant variant);
+
+/* Before drawing: uploads finished loads for up to budget_ms (at least
+ * one). */
+void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms);
+/* After drawing: starts the loads asked for while drawing (visible first)
+ * and drops far-off textures over the cap. */
+void bs_textures_end_frame(bs_textures *tc);
+/* Loads finished but not uploaded yet: the loop should draw again. */
+bool bs_textures_uploads_pending(bs_textures *tc);
+/* The Artwork Pipeline wrote this handle's files. */
+void bs_textures_art_ready(bs_textures *tc, const char *handle);
+
+#endif

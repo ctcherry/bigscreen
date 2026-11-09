@@ -3,12 +3,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/artwork.h"
 #include "core/catalog_sync.h"
 #include "core/core_internal.h"
 #include "core/log.h"
 #include "core/rail.h"
 #include "core/screens/screen.h"
 #include "core/store/db.h"
+#include "core/tunables.h"
 #include "core/util.h"
 
 struct bs_core {
@@ -33,6 +35,8 @@ struct bs_core {
     uint64_t model_revision; /* survives bs_model_clear */
 
     int64_t light_sync_due_ms; /* monotonic; -1 = not scheduled */
+    uint64_t next_request_id;  /* for the HTTP port's start */
+    uint64_t light_sync_request; /* the /movie request in flight; 0 = none */
 };
 
 /* ---- Stores --------------------------------------------------------------- */
@@ -237,13 +241,56 @@ void bs_core_on_display_result(bs_core *core, bool applied)
 
 int64_t bs_core_next_deadline_ms(const bs_core *core) { return core->light_sync_due_ms; }
 
-static void run_light_sync(bs_core *core)
+/* The light sync is asynchronous: the tick starts the /movie request, and
+ * its answer (bs_core_on_http_response) is parsed and committed here on the
+ * core's thread, then the art is asked for. */
+static void start_light_sync(bs_core *core)
 {
+    const bs_http_port *http = core->ports->http;
+    if (!http || !http->start) {
+        BS_LOG_W("sync", "Radarr sync failed; keeping the last good catalog: there is no network access");
+        return;
+    }
+    char *url = bs_sync_radarr_light_url(&core->config->radarr);
+    core->light_sync_request = ++core->next_request_id;
+    /* The answer may come back inside start (see ports.h). */
+    http->start(http->self,
+                &(bs_http_request){.url = url, .api_key = core->config->radarr.api_key,
+                                   .timeout_ms = BS_HTTP_CATALOG_TIMEOUT_MS},
+                core->light_sync_request);
+    free(url);
+}
+
+static void finish_light_sync(bs_core *core, bs_http_response *response)
+{
+    int64_t started = monotonic_now(core);
+    bs_ptr_list before;
+    bs_artwork_library_handles(core->catalog, &before);
     bs_sync_result result;
-    bs_sync_radarr_light(core->catalog, core->ports->http, &core->config->radarr, wall_now(core), &result);
-    if (result.ok && result.changed.count)
-        notify_data_changed(core);
+    bs_sync_radarr_light_apply(core->catalog, &core->config->radarr, response, wall_now(core), &result);
+    if (result.ok) {
+        BS_LOG_I("sync", "Radarr: %zu Movies, %zu changed; parsed and committed in %lld ms", result.title_count,
+                 result.changed.count, (long long)(monotonic_now(core) - started));
+        bs_ptr_list after;
+        bs_artwork_library_handles(core->catalog, &after);
+        bs_artwork_forget_gone(&before, &after, core->ports->artwork);
+        bs_ptr_list_clear(&after, free);
+        bs_artwork_request_library(core->catalog, &core->config->radarr, core->ports->artwork);
+        if (result.changed.count)
+            notify_data_changed(core);
+    }
+    bs_ptr_list_clear(&before, free);
     bs_sync_result_clear(&result);
+}
+
+void bs_core_on_http_response(bs_core *core, uint64_t id, bs_http_response *response)
+{
+    if (id && id == core->light_sync_request) {
+        core->light_sync_request = 0;
+        finish_light_sync(core, response);
+        return;
+    }
+    BS_LOG_D("core", "HTTP answer %llu ignored: nothing is waiting for it", (unsigned long long)id);
 }
 
 void bs_core_tick(bs_core *core)
@@ -254,7 +301,8 @@ void bs_core_tick(bs_core *core)
          * the retry. */
         core->light_sync_due_ms = -1;
         core->model_dirty = true;
-        run_light_sync(core);
+        if (!core->light_sync_request)
+            start_light_sync(core);
     }
 }
 

@@ -1,0 +1,29 @@
+/*
+ * The loop's side of the worker threads: who wakes it, and what it drains
+ * into the core and the renderer when woken (ui.h, "Waking the loop").
+ *
+ *   - the network thread (platform/http_curl.h): finished HTTP answers go
+ *     into the core with bs_core_on_http_response;
+ *   - the Artwork Pipeline (platform/artwork.h): finished handles go to the
+ *     renderer's texture cache, which looks for their files again;
+ *   - the texture loaders (textures.h) wake the loop themselves; their
+ *     results are taken at the start of the next frame.
+ */
+#ifndef BS_UI_WORKERS_H
+#define BS_UI_WORKERS_H
+
+#include <stdbool.h>
+
+#include "core/core.h"
+#include "ui/renderer.h"
+#include "ui/ui.h"
+
+/* Points the workers' wake functions at bs_ui_wake. */
+void bs_workers_start(const bs_ui_options *options);
+/* Unhooks them (the workers themselves are stopped by their owners). */
+void bs_workers_stop(const bs_ui_options *options);
+/* The "on wake" step. Returns true when a frame is due (always, for now:
+ * a wake means something arrived). */
+bool bs_workers_on_wake(bs_core *core, bs_renderer *renderer, const bs_ui_options *options);
+
+#endif

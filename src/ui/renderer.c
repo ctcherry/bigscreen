@@ -7,10 +7,12 @@
 #include "ui/rail.h"
 #include "ui/screens/painter.h"
 #include "ui/text.h"
+#include "ui/textures.h"
 #include "ui/tween.h"
 
 struct bs_renderer {
     bs_text *text;
+    bs_textures *textures; /* art, keyed by image handle */
     void *state[BS_SCREEN_KIND_COUNT]; /* each painter's own state */
     bool have_model;
     uint64_t revision;
@@ -20,7 +22,7 @@ struct bs_renderer {
     bs_rail_paint *rail;
 };
 
-bs_renderer *bs_renderer_create(const char *font_dir, char **error)
+bs_renderer *bs_renderer_create(const char *font_dir, const char *art_dir, char **error)
 {
     if (!bs_gfx_init(error))
         return NULL;
@@ -31,6 +33,7 @@ bs_renderer *bs_renderer_create(const char *font_dir, char **error)
         free(r);
         return NULL;
     }
+    r->textures = bs_textures_create(art_dir);
     for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
         r->state[k] = bs_painter_for((bs_screen_kind)k)->create();
     r->rail = bs_rail_paint_create();
@@ -46,6 +49,7 @@ void bs_renderer_destroy(bs_renderer *r)
     for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
         bs_painter_for((bs_screen_kind)k)->destroy(r->state[k]);
     bs_rail_paint_destroy(r->rail);
+    bs_textures_destroy(r->textures);
     bs_text_destroy(r->text);
     bs_gfx_shutdown();
     free(r);
@@ -75,21 +79,8 @@ bool bs_renderer_update(bs_renderer *r, const bs_screen_model *model, double now
     return true;
 }
 
-void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, int fb_h, double now_ms)
-{
-    bs_gfx_begin(fb_w, fb_h, bs_view_fit(fb_w, fb_h), BS_COLOR_BG);
-    if (r->top_kind >= 0) {
-        bs_gfx_set_alpha((float)bs_tween_value(&r->fade, now_ms));
-        bs_paint_ctx ctx = {.text = r->text, .now_ms = now_ms};
-        bs_painter_for((bs_screen_kind)r->top_kind)->draw(r->state[r->top_kind], model, &ctx);
-    }
-    /* Chrome: the rail sits over every screen and does not fade with them. */
-    bs_gfx_set_alpha(1);
-    bs_rail_paint_draw(r->rail, model, r->text, now_ms);
-    bs_gfx_end();
-}
-
-double bs_renderer_animations_end(const bs_renderer *r, double now_ms)
+/* Tweens only, without pending uploads. */
+static double tweens_end(const bs_renderer *r, double now_ms)
 {
     double end = bs_tween_active(&r->fade, now_ms) ? bs_tween_end_ms(&r->fade) : -1;
     double rail_end = bs_rail_paint_animations_end(r->rail, now_ms);
@@ -102,3 +93,33 @@ double bs_renderer_animations_end(const bs_renderer *r, double now_ms)
     }
     return end;
 }
+
+void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, int fb_h, double now_ms)
+{
+    /* Art uploads first, under the per-frame budget: tight while something
+     * moves, so an upload never costs a vsync. */
+    bool animating = tweens_end(r, now_ms) > now_ms;
+    bs_textures_begin_frame(r->textures, now_ms, animating ? BS_UPLOAD_BUDGET_ANIMATING_MS : BS_UPLOAD_BUDGET_IDLE_MS);
+    bs_gfx_begin(fb_w, fb_h, bs_view_fit(fb_w, fb_h), BS_COLOR_BG);
+    if (r->top_kind >= 0) {
+        bs_gfx_set_alpha((float)bs_tween_value(&r->fade, now_ms));
+        bs_paint_ctx ctx = {.text = r->text, .now_ms = now_ms, .textures = r->textures};
+        bs_painter_for((bs_screen_kind)r->top_kind)->draw(r->state[r->top_kind], model, &ctx);
+    }
+    /* Chrome: the rail sits over every screen and does not fade with them. */
+    bs_gfx_set_alpha(1);
+    bs_rail_paint_draw(r->rail, model, r->text, now_ms);
+    bs_gfx_end();
+    bs_textures_end_frame(r->textures);
+}
+
+double bs_renderer_animations_end(const bs_renderer *r, double now_ms)
+{
+    double end = tweens_end(r, now_ms);
+    /* Decoded art waiting for upload keeps frames coming. */
+    if (bs_textures_uploads_pending(r->textures) && end < now_ms + 1)
+        end = now_ms + 1;
+    return end;
+}
+
+void bs_renderer_art_ready(bs_renderer *r, const char *handle) { bs_textures_art_ready(r->textures, handle); }

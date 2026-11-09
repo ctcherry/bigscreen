@@ -3,6 +3,7 @@
 # to adapters in src/platform/ behind the ports in ports.h.
 core_sources = files(
   'action.c',
+  'artwork.c',
   'catalog_sync.c',
   'config.c',
   'config_template.c',

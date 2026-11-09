@@ -1,5 +1,5 @@
 /*
- * The core's five ports.
+ * The core's six ports.
  *
  * The headless core never touches the outside world directly: no time(),
  * clock_gettime(), sleep(), open(), stat(), sockets or threads. Everything
@@ -69,10 +69,15 @@ typedef struct bs_fs_port {
 
 /* ---- Catalog Source HTTP --------------------------------------------------- */
 /*
- * GET only (ADR 0002). Synchronous: the core issues requests from its
- * catalog sync step; the real adapter (libcurl) may run them on the network
- * thread and the platform loop feeds results back. Sync tickets may add an
- * asynchronous variant beside `get`.
+ * GET only (ADR 0002). Two ways to ask:
+ *   - `get` is synchronous. Only the CLI-only paths that never run the loop
+ *     use it (--check, `paths`): it would stall the window.
+ *   - `start` is asynchronous. The adapter runs the request elsewhere (the
+ *     libcurl adapter: on its network thread) and the answer comes back on
+ *     the core's thread as bs_core_on_http_response(core, id, response),
+ *     carrying the caller's `id`. The answer may arrive during `start`
+ *     itself (the test fake does that), so the core must be ready for it
+ *     before calling `start`. Every started request gets exactly one answer.
  */
 
 typedef enum bs_http_outcome {
@@ -101,6 +106,7 @@ void bs_http_response_clear(bs_http_response *response);
 typedef struct bs_http_port {
     void *self;
     void (*get)(void *self, const bs_http_request *request, bs_http_response *out);
+    void (*start)(void *self, const bs_http_request *request, uint64_t id);
 } bs_http_port;
 
 /* ---- Player ------------------------------------------------------------- */
@@ -165,7 +171,50 @@ typedef struct bs_display_port {
     bool (*request_mode)(void *self, const bs_display_mode *mode);
 } bs_display_port;
 
-/* ---- All five --------------------------------------------------------------- */
+/* ---- Artwork Pipeline ------------------------------------------------------- */
+/*
+ * The core decides which art is needed; the platform fetches, decodes,
+ * resizes and caches it (spec module 10). After each Catalog Sync the core
+ * asks for every Library Title's art by image handle (the opaque strings in
+ * the Screen Model, which change whenever the image does) and forgets the
+ * handles that went away (removed Titles, replaced images), whose cached
+ * files the adapter deletes. A handle already cached costs the adapter a
+ * stat, so asking again after every sync is cheap and retries failures.
+ * Nothing comes back to the core: the renderer finds the cached variants
+ * by handle, and a failed download is only logged (the card keeps its
+ * title placeholder).
+ */
+
+typedef enum bs_artwork_role {
+    BS_ARTWORK_POSTER,     /* fetched; a poster card (and maybe a backdrop fallback) */
+    BS_ARTWORK_FANART,     /* fetched; a backdrop and a landscape card */
+    BS_ARTWORK_CLEARLOGO,  /* fetched; a size-capped PNG with alpha */
+    BS_ARTWORK_TITLE_CARD, /* generated from `title`/`year`: the poster when there is none */
+} bs_artwork_role;
+
+typedef struct bs_artwork_job {
+    const char *handle;  /* names the cached files */
+    bs_artwork_role role;
+    const char *url;     /* the original, through mediacover; NULL for a title card */
+    const char *api_key; /* sent as X-Api-Key with `url` */
+    const char *title;   /* for a title card */
+    int year;            /* for a title card; 0 = unknown */
+    /* The Title has no fanart, so also make a blurred, darkened backdrop
+     * from this poster or title card. */
+    bool backdrop_fallback;
+} bs_artwork_job;
+
+typedef struct bs_artwork_port {
+    void *self;
+    /* Queues the job (copying it); returns at once. */
+    void (*request)(void *self, const bs_artwork_job *job);
+    /* Deletes that handle's cached files. */
+    void (*forget)(void *self, const char *handle);
+    /* Holds downloads while playback runs (spec: images wait until it stops). */
+    void (*set_paused)(void *self, bool paused);
+} bs_artwork_port;
+
+/* ---- All six ---------------------------------------------------------------- */
 
 typedef struct bs_ports {
     const bs_clock_port *clock;
@@ -173,6 +222,7 @@ typedef struct bs_ports {
     const bs_http_port *http;
     const bs_player_port *player;
     const bs_display_port *display;
+    const bs_artwork_port *artwork; /* may be NULL: no art (CLI-only paths) */
 } bs_ports;
 
 #endif

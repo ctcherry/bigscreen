@@ -1,5 +1,5 @@
 /*
- * Fakes for the core's five ports (see src/core/ports.h). They are thin on
+ * Fakes for the core's six ports (see src/core/ports.h). They are thin on
  * purpose: grow each one when a ticket first needs more from it, and keep
  * tests asserting on what the outside world would see (requests made,
  * commands received), never on core internals.
@@ -57,12 +57,26 @@ typedef struct fake_http_call {
     char *api_key;
 } fake_http_call;
 
+typedef struct fake_http_held {
+    uint64_t id;
+    bs_http_response response;
+} fake_http_held;
+
+typedef struct bs_core bs_core;
+
 typedef struct fake_http {
     bs_http_port port;
     fake_http_route *routes;
     size_t route_count;
     fake_http_call *calls;
     size_t call_count;
+    /* Asynchronous `start`: by default the answer goes to *core inside
+     * start itself. With `hold` set, answers wait (as the routes stood when
+     * the request started) until fake_http_release. */
+    bs_core **core; /* set by the harness */
+    bool hold;
+    fake_http_held *held;
+    size_t held_count;
 } fake_http;
 
 void fake_http_init(fake_http *http);
@@ -70,6 +84,8 @@ void fake_http_free(fake_http *http);
 void fake_http_respond(fake_http *http, const char *url, long status, const char *body);
 void fake_http_fail(fake_http *http, const char *url, bs_http_outcome outcome);
 /* Unrouted URLs answer 404. */
+/* Delivers every held answer to the core, oldest first; returns how many. */
+size_t fake_http_release(fake_http *http);
 
 /* ---- Player: records commands, scripts events --------------------------- */
 
@@ -96,6 +112,28 @@ void fake_display_init(fake_display *display);
 void fake_display_free(fake_display *display);
 /* Answers go to the core with bs_core_on_display_result(). */
 
+/* ---- Artwork Pipeline: records what the core asks for ------------------ */
+
+typedef struct fake_artwork {
+    bs_artwork_port port;
+    /* char *, in call order:
+     *   "request <role> <handle> <url> key=<api key>[ backdrop]"
+     *   "request title <handle> \"<title>\" <year>[ backdrop]"
+     *   "forget <handle>"
+     *   "paused yes|no"
+     * where role is poster, fanart or clearlogo. */
+    bs_ptr_list calls;
+} fake_artwork;
+
+void fake_artwork_init(fake_artwork *artwork);
+void fake_artwork_free(fake_artwork *artwork);
+/* Forgets the calls recorded so far. */
+void fake_artwork_reset(fake_artwork *artwork);
+/* How many recorded calls start with `prefix`. */
+size_t fake_artwork_count(const fake_artwork *artwork, const char *prefix);
+/* Is there a call exactly equal to `call`? */
+bool fake_artwork_has(const fake_artwork *artwork, const char *call);
+
 /* ---- Canned Radarr /movie responses ------------------------------------- */
 
 /* Radarr's /movie URL under test_minimal_config (harness.h). */
@@ -111,6 +149,12 @@ typedef struct fake_movie {
     const char *file;       /* movieFile.path; NULL = no file */
     const char *date_added; /* movieFile.dateAdded (ISO 8601) */
     long long size;
+    /* Image tokens (lastWrite=<token>). poster: NULL = "1"; no_poster drops
+     * it. fanart, clearlogo: NULL = none. */
+    const char *poster;
+    bool no_poster;
+    const char *fanart;
+    const char *clearlogo;
 } fake_movie;
 
 /* A Radarr-shaped JSON array (title strings are not escaped). */

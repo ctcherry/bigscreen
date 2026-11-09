@@ -38,6 +38,10 @@ A numbered group of Episodes within a Series.
 **Episode**:
 A single playable instalment of a Series, identified by its Season and episode number.
 
+**Title card**:
+The poster bigscreen makes itself, from a Title's name and year, when the Catalog Source has no poster for it. It is cached and fades in like any other art.
+_Avoid_: placeholder (the plain card shown until a Title's art arrives)
+
 ## Viewing
 
 **Household**:

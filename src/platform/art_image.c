@@ -1,0 +1,249 @@
+/* Pure pixel work for the Artwork Pipeline; see art_image.h. */
+#include "platform/art_image.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/util.h"
+
+bs_image bs_image_new(int w, int h, int channels)
+{
+    bs_image img = {.w = w, .h = h, .channels = channels};
+    img.px = bs_xcalloc((size_t)w * (size_t)h * (size_t)channels + 1, 1);
+    return img;
+}
+
+void bs_image_free(bs_image *img)
+{
+    free(img->px);
+    *img = (bs_image){0};
+}
+
+void bs_image_fit_size(int w, int h, int max_w, int max_h, int *out_w, int *out_h)
+{
+    double s = 1.0;
+    if (w > max_w)
+        s = (double)max_w / w;
+    if (h * s > max_h)
+        s = (double)max_h / h;
+    int ow = (int)lround(w * s), oh = (int)lround(h * s);
+    *out_w = ow < 1 ? 1 : ow > max_w ? max_w : ow;
+    *out_h = oh < 1 ? 1 : oh > max_h ? max_h : oh;
+}
+
+/* ---- Resampling --------------------------------------------------------------- */
+
+/* For each output position along one axis: the first source index and the
+ * normalised weights of the source pixels it covers. */
+typedef struct taps {
+    int *first;
+    int *count;
+    float *weights; /* count[i] weights per output, at offset[i] */
+    int *offset;
+} taps;
+
+static taps make_taps(int src, int dst)
+{
+    double scale = (double)src / dst;
+    double support = scale > 1 ? scale : 1;
+    taps t = {
+        .first = bs_xmalloc(sizeof(int) * (size_t)dst),
+        .count = bs_xmalloc(sizeof(int) * (size_t)dst),
+        .offset = bs_xmalloc(sizeof(int) * (size_t)dst),
+    };
+    int max_taps = (int)ceil(support * 2) + 2;
+    t.weights = bs_xmalloc(sizeof(float) * (size_t)dst * (size_t)max_taps);
+    for (int i = 0; i < dst; i++) {
+        double centre = (i + 0.5) * scale - 0.5;
+        int lo = (int)floor(centre - support) + 1, hi = (int)ceil(centre + support) - 1;
+        /* Taps outside the image are dropped (and the rest renormalised)
+         * rather than clamped, so edges aren't biased toward the edge pixel. */
+        lo = lo < 0 ? 0 : lo;
+        hi = hi > src - 1 ? src - 1 : hi;
+        if (hi < lo)
+            hi = lo = centre < 0 ? 0 : src - 1;
+        if (hi - lo + 1 > max_taps)
+            hi = lo + max_taps - 1;
+        t.first[i] = lo;
+        t.offset[i] = i * max_taps;
+        double sum = 0;
+        int n = 0;
+        for (int j = lo; j <= hi; j++, n++) {
+            double w = 1 - fabs(j - centre) / support;
+            w = w > 0 ? w : 0;
+            t.weights[t.offset[i] + n] = (float)w;
+            sum += w;
+        }
+        t.count[i] = n;
+        for (int k = 0; k < n; k++)
+            t.weights[t.offset[i] + k] = sum > 0 ? (float)(t.weights[t.offset[i] + k] / sum) : 1.0f / n;
+    }
+    return t;
+}
+
+static void free_taps(taps *t)
+{
+    free(t->first);
+    free(t->count);
+    free(t->offset);
+    free(t->weights);
+}
+
+static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+static inline uint8_t to_byte(float v) { return (uint8_t)(v <= 0 ? 0 : v >= 255 ? 255 : v + 0.5f); }
+
+bs_image bs_image_resize(const bs_image *src, int w, int h)
+{
+    int c = src->channels;
+    bs_image out = bs_image_new(w, h, c);
+    if (!src->px || src->w <= 0 || src->h <= 0)
+        return out;
+    /* Horizontal pass into floats (src->h rows of w), then vertical. */
+    taps tx = make_taps(src->w, w), ty = make_taps(src->h, h);
+    float *mid = bs_xmalloc(sizeof(float) * (size_t)w * (size_t)src->h * (size_t)c);
+    for (int y = 0; y < src->h; y++) {
+        const uint8_t *row = src->px + (size_t)y * src->w * c;
+        float *mrow = mid + (size_t)y * w * c;
+        for (int x = 0; x < w; x++) {
+            float acc[4] = {0};
+            for (int k = 0; k < tx.count[x]; k++) {
+                float wt = tx.weights[tx.offset[x] + k];
+                const uint8_t *p = row + (size_t)clampi(tx.first[x] + k, 0, src->w - 1) * c;
+                for (int ch = 0; ch < c; ch++)
+                    acc[ch] += wt * p[ch];
+            }
+            memcpy(mrow + (size_t)x * c, acc, sizeof(float) * (size_t)c);
+        }
+    }
+    for (int y = 0; y < h; y++) {
+        uint8_t *orow = out.px + (size_t)y * w * c;
+        for (int x = 0; x < w; x++) {
+            float acc[4] = {0};
+            for (int k = 0; k < ty.count[y]; k++) {
+                float wt = ty.weights[ty.offset[y] + k];
+                const float *p = mid + ((size_t)clampi(ty.first[y] + k, 0, src->h - 1) * w + x) * c;
+                for (int ch = 0; ch < c; ch++)
+                    acc[ch] += wt * p[ch];
+            }
+            for (int ch = 0; ch < c; ch++)
+                orow[(size_t)x * c + ch] = to_byte(acc[ch]);
+        }
+    }
+    free(mid);
+    free_taps(&tx);
+    free_taps(&ty);
+    return out;
+}
+
+bs_image bs_image_cover(const bs_image *src, int w, int h)
+{
+    /* The largest centred w:h window of the source. */
+    int cw = src->w, ch = (int)lround((double)src->w * h / w);
+    if (ch > src->h) {
+        ch = src->h;
+        cw = (int)lround((double)src->h * w / h);
+    }
+    cw = clampi(cw, 1, src->w);
+    ch = clampi(ch, 1, src->h);
+    int x0 = (src->w - cw) / 2, y0 = (src->h - ch) / 2;
+    bs_image crop = bs_image_new(cw, ch, src->channels);
+    for (int y = 0; y < ch; y++)
+        memcpy(crop.px + (size_t)y * cw * src->channels,
+               src->px + ((size_t)(y0 + y) * src->w + x0) * src->channels, (size_t)cw * src->channels);
+    bs_image out = bs_image_resize(&crop, w, h);
+    bs_image_free(&crop);
+    return out;
+}
+
+/* ---- Blur, darken, backdrop ------------------------------------------------- */
+
+/* One box pass along a line of `n` pixels `stride` bytes apart. */
+static void box_line(uint8_t *line, int n, size_t stride, int c, int r, uint8_t *tmp)
+{
+    for (int i = 0; i < n; i++)
+        memcpy(tmp + (size_t)i * c, line + (size_t)i * stride, (size_t)c);
+    for (int ch = 0; ch < c; ch++) {
+        int sum = 0;
+        for (int k = -r; k <= r; k++)
+            sum += tmp[(size_t)clampi(k, 0, n - 1) * c + ch];
+        for (int i = 0; i < n; i++) {
+            line[(size_t)i * stride + ch] = (uint8_t)((sum + r) / (2 * r + 1));
+            sum += tmp[(size_t)clampi(i + r + 1, 0, n - 1) * c + ch] - tmp[(size_t)clampi(i - r, 0, n - 1) * c + ch];
+        }
+    }
+}
+
+void bs_image_blur(bs_image *img, int radius)
+{
+    if (radius <= 0 || !img->px)
+        return;
+    int c = img->channels;
+    uint8_t *tmp = bs_xmalloc((size_t)(img->w > img->h ? img->w : img->h) * c);
+    for (int pass = 0; pass < 3; pass++) {
+        for (int y = 0; y < img->h; y++)
+            box_line(img->px + (size_t)y * img->w * c, img->w, (size_t)c, c, radius, tmp);
+        for (int x = 0; x < img->w; x++)
+            box_line(img->px + (size_t)x * c, img->h, (size_t)img->w * c, c, radius, tmp);
+    }
+    free(tmp);
+}
+
+void bs_image_darken(bs_image *img, float factor)
+{
+    size_t n = (size_t)img->w * img->h;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t *p = img->px + i * img->channels;
+        for (int ch = 0; ch < 3; ch++)
+            p[ch] = to_byte(p[ch] * factor);
+    }
+}
+
+static float smoothstep(float e0, float e1, float x)
+{
+    float t = (x - e0) / (e1 - e0);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return t * t * (3 - 2 * t);
+}
+
+float bs_backdrop_shade(float base, float fx, float fy)
+{
+    float left = 1 - 0.5f * (1 - smoothstep(0, 0.6f, fx));
+    float bottom = 1 - 0.65f * smoothstep(0.4f, 1, fy);
+    return base * left * bottom;
+}
+
+void bs_image_bake_backdrop(bs_image *img, float base)
+{
+    int c = img->channels;
+    float *col = bs_xmalloc(sizeof(float) * (size_t)img->w);
+    for (int x = 0; x < img->w; x++)
+        col[x] = img->w > 1 ? (float)x / (img->w - 1) : 1;
+    for (int y = 0; y < img->h; y++) {
+        float fy = img->h > 1 ? (float)y / (img->h - 1) : 0;
+        uint8_t *row = img->px + (size_t)y * img->w * c;
+        for (int x = 0; x < img->w; x++) {
+            float s = bs_backdrop_shade(base, col[x], fy);
+            for (int ch = 0; ch < 3; ch++)
+                row[(size_t)x * c + ch] = to_byte(row[(size_t)x * c + ch] * s);
+        }
+    }
+    free(col);
+}
+
+void bs_image_fill_gradient(bs_image *img, const uint8_t top[3], const uint8_t bottom[3])
+{
+    int c = img->channels;
+    for (int y = 0; y < img->h; y++) {
+        float t = img->h > 1 ? (float)y / (img->h - 1) : 0;
+        uint8_t rgb[3];
+        for (int ch = 0; ch < 3; ch++)
+            rgb[ch] = to_byte(top[ch] + (bottom[ch] - top[ch]) * t);
+        for (int x = 0; x < img->w; x++) {
+            uint8_t *p = img->px + ((size_t)y * img->w + x) * c;
+            memcpy(p, rgb, 3);
+            if (c == 4)
+                p[3] = 255;
+        }
+    }
+}

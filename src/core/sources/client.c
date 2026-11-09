@@ -25,31 +25,46 @@ bool bs_source_get(const bs_source_client *c, const char *path, bs_source_reply 
     return bs_source_get_timeout(c, path, BS_HTTP_TIMEOUT_MS, out);
 }
 
+char *bs_source_url(const bs_source_client *c, const char *path)
+{
+    return bs_xasprintf("%s%s%s", c->config->url, c->api_root, path);
+}
+
 bool bs_source_get_timeout(const bs_source_client *c, const char *path, int timeout_ms, bs_source_reply *out)
 {
-    *out = (bs_source_reply){0};
-    const char *base = c->config->url;
-    char *url = bs_xasprintf("%s%s%s", base, c->api_root, path);
+    char *url = bs_source_url(c, path);
     bs_http_response res = {0};
     c->http->get(c->http->self,
                  &(bs_http_request){.url = url, .api_key = c->config->api_key, .timeout_ms = timeout_ms},
                  &res);
-    const char *detail = res.error && *res.error ? res.error : NULL;
-    switch (res.outcome) {
+    bool ok = bs_source_reply_from_response(c, path, timeout_ms, &res, out);
+    bs_http_response_clear(&res);
+    free(url);
+    return ok;
+}
+
+bool bs_source_reply_from_response(const bs_source_client *c, const char *path, int timeout_ms,
+                                   bs_http_response *res, bs_source_reply *out)
+{
+    *out = (bs_source_reply){0};
+    const char *base = c->config->url;
+    const char *detail = res->error && *res->error ? res->error : NULL;
+    switch (res->outcome) {
     case BS_HTTP_OK:
-        out->status = res.status;
-        if (res.status >= 200 && res.status < 300) {
-            out->body = res.body;
-            out->body_len = res.body_len;
-            res.body = NULL;
-        } else if (res.status == 401 || res.status == 403) {
+        out->status = res->status;
+        if (res->status >= 200 && res->status < 300) {
+            out->body = res->body ? res->body : bs_xstrdup("");
+            out->body_len = res->body ? res->body_len : 0;
+            res->body = NULL;
+            res->body_len = 0;
+        } else if (res->status == 401 || res->status == 403) {
             fail(out, BS_SOURCE_WRONG_KEY,
                  bs_xasprintf("%s at %s rejected the API key. Copy the key from %s's Settings > General into %s.%s.",
                               c->name, base, c->name, c->key, key_name(c)));
         } else {
             fail(out, BS_SOURCE_HTTP_STATUS,
                  bs_xasprintf("%s at %s answered HTTP %ld to %s%s. Check %s.url (including any URL base) and %s's logs.",
-                              c->name, base, res.status, c->api_root, path, c->key, c->name));
+                              c->name, base, res->status, c->api_root, path, c->key, c->name));
         }
         break;
     case BS_HTTP_TIMEOUT:
@@ -72,8 +87,6 @@ bool bs_source_get_timeout(const bs_source_client *c, const char *path, int time
         BS_LOG_W("source", "GET %s%s: %s", c->api_root, path, out->message);
     else
         BS_LOG_D("source", "GET %s%s: HTTP %ld, %zu bytes", c->api_root, path, out->status, out->body_len);
-    bs_http_response_clear(&res);
-    free(url);
     return out->error == BS_SOURCE_OK;
 }
 

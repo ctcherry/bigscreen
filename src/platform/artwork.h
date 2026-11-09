@@ -1,0 +1,84 @@
+/*
+ * The Artwork Pipeline's platform half (spec module 10): the real Artwork
+ * port. Its own static library (bigscreen_artwork), linked only by the
+ * binary and the renderer.
+ *
+ * request() queues a job and returns. Worker threads check the cache, and
+ * for what's missing the original is fetched through mediacover with the
+ * API key on the network thread (net_curl.h), then decoded (scaled JPEG,
+ * WebP, PNG), resized and baked into variants on a worker:
+ *
+ *   role        variants
+ *   poster      card (480x720 JPEG); backdrop fallback if asked
+ *   title card  card, generated from the title; backdrop fallback if asked
+ *   fanart      backdrop (up to 1920x1080, dimming/gradient baked in) and
+ *               card (800x450, for landscape cards at 4K)
+ *   clearlogo   logo (PNG with alpha, at most 800x310)
+ *
+ * The backdrop fallback is the poster (or title card) cover-cropped,
+ * blurred and darkened, at 960x540 (blurred, so the upscale doesn't show).
+ *
+ * Files live in <cache>/art/ named after the handle, so a reader (the
+ * renderer's texture cache) finds them with bs_art_variant_path. They are
+ * written through a temporary file and renamed, so a reader never sees half
+ * a file. There's no eviction; forget() deletes a handle's files, and the
+ * cache size is logged at start and after each burst of work. A failed
+ * download is logged and nothing else: the card keeps its placeholder.
+ *
+ * Each finished handle is queued for the loop (bs_artwork_drain_ready),
+ * which tells the renderer to look again; the wake function is called.
+ */
+#ifndef BS_PLATFORM_ARTWORK_H
+#define BS_PLATFORM_ARTWORK_H
+
+#include <stddef.h>
+
+#include "core/ports.h"
+
+typedef enum bs_art_variant {
+    BS_ART_CARD,     /* poster card, title card or landscape fanart card (JPEG) */
+    BS_ART_BACKDROP, /* full-screen backdrop, baked (JPEG) */
+    BS_ART_LOGO,     /* clearlogo (PNG) */
+    BS_ART_VARIANT_COUNT
+} bs_art_variant;
+
+#define BS_ART_POSTER_W 480
+#define BS_ART_POSTER_H 720
+#define BS_ART_LANDSCAPE_W 800
+#define BS_ART_LANDSCAPE_H 450
+#define BS_ART_BACKDROP_W 1920
+#define BS_ART_BACKDROP_H 1080
+#define BS_ART_FALLBACK_W 960
+#define BS_ART_FALLBACK_H 540
+#define BS_ART_LOGO_W 800
+#define BS_ART_LOGO_H 310
+
+/* <art_dir>/<name>.<variant>.<jpg|png>, where name is the handle made safe
+ * for a file name plus a hash of it. malloc'd. */
+char *bs_art_variant_path(const char *art_dir, const char *handle, bs_art_variant variant);
+
+typedef struct bs_artwork bs_artwork;
+
+typedef struct bs_artwork_options {
+    const char *art_dir;   /* created if missing */
+    const char *font_path; /* Inter SemiBold, for title cards; may be NULL */
+    int workers;           /* decode threads; 0 = 2 */
+} bs_artwork_options;
+
+/* Starts the worker threads. NULL if the art folder can't be made. */
+bs_artwork *bs_artwork_create(const bs_artwork_options *options);
+/* Waits for the workers, after stopping the network thread (which cancels
+ * downloads in flight). */
+void bs_artwork_destroy(bs_artwork *art);
+
+const bs_artwork_port *bs_artwork_port_of(bs_artwork *art);
+
+/* Called (from a worker) when a handle's files are ready. */
+void bs_artwork_set_wake(bs_artwork *art, void (*wake)(void));
+/* Hands each handle finished since the last call to fn, on the caller's
+ * thread. Returns how many. */
+size_t bs_artwork_drain_ready(bs_artwork *art, void (*fn)(void *ctx, const char *handle), void *ctx);
+/* Blocks until every queued job is done (for tests and headless runs). */
+void bs_artwork_wait_idle(bs_artwork *art);
+
+#endif

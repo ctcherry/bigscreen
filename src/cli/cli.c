@@ -13,6 +13,7 @@
 #include "core/startup.h"
 #include "core/tunables.h"
 #include "core/util.h"
+#include "platform/artwork.h"
 #include "platform/http_curl.h"
 #include "platform/platform.h"
 #include "ui/ui.h"
@@ -251,15 +252,8 @@ static char *find_font_dir(void)
 /* The window and its loop. Dev aids come from the environment:
  * BIGSCREEN_WINDOWED=1, BIGSCREEN_SCREENSHOT=<file.png>,
  * BIGSCREEN_ACTIONS=<down,right,...>, BIGSCREEN_SCREENSHOT_DELAY_MS=<ms>. */
-static int run_window(bs_core *core)
+static int run_window(bs_core *core, const char *font_dir, bs_artwork *artwork, const char *art_dir)
 {
-    char *font_dir = find_font_dir();
-    if (!font_dir) {
-        const char *msg = "bigscreen can't find its font (Inter-Regular.ttf); reinstall bigscreen.";
-        BS_LOG_E("app", "%s", msg);
-        printf("%s\n", msg);
-        return BS_EXIT_FAILED;
-    }
     const char *windowed = getenv("BIGSCREEN_WINDOWED");
     const char *delay = getenv("BIGSCREEN_SCREENSHOT_DELAY_MS");
     bs_ui_options ui = {
@@ -268,6 +262,8 @@ static int run_window(bs_core *core)
         .screenshot_path = getenv("BIGSCREEN_SCREENSHOT"),
         .actions = getenv("BIGSCREEN_ACTIONS"),
         .screenshot_delay_ms = delay && delay[0] ? atof(delay) : -1,
+        .artwork = artwork,
+        .art_dir = art_dir,
     };
     if (ui.screenshot_path && !ui.screenshot_path[0])
         ui.screenshot_path = NULL;
@@ -278,8 +274,27 @@ static int run_window(bs_core *core)
         printf("%s\n", error);
         free(error);
     }
-    free(font_dir);
     return rc;
+}
+
+static void deliver_http(void *ctx, uint64_t id, bs_http_response *response)
+{
+    bs_core_on_http_response(ctx, id, response);
+}
+
+/* --sync-once (dev): the startup light sync with no window, then the art it
+ * asks for, then exit. Uses the same asynchronous port as the window, waiting
+ * where the loop would sleep. */
+static void sync_headless(bs_core *core, bs_artwork *artwork)
+{
+    bs_core_tick(core); /* starts the startup light sync */
+    for (;;) {
+        bs_curl_http_wait();
+        if (!bs_curl_http_drain(deliver_http, core))
+            break;
+    }
+    if (artwork)
+        bs_artwork_wait_idle(artwork);
 }
 
 static int run_app(const bs_paths *paths, const bs_startup *startup, bool sync_once)
@@ -300,16 +315,25 @@ static int run_app(const bs_paths *paths, const bs_startup *startup, bool sync_o
         return BS_EXIT_FAILED;
     }
 
-    /* The core's HTTP port is synchronous and the startup light sync runs
-     * inside bs_core_tick, so with the window up it would block the loop
-     * for up to BS_HTTP_CATALOG_TIMEOUT_MS. Until ticket 05 makes the port
-     * asynchronous, the UI runs with no HTTP port: the sync fails at once
-     * (logged) and the grid shows the local catalog. --sync-once fills the
-     * catalog headless instead. */
+    char *font_dir = find_font_dir();
+    if (!font_dir && !sync_once) {
+        const char *msg = "bigscreen can't find its font (Inter-Regular.ttf); reinstall bigscreen.";
+        BS_LOG_E("app", "%s", msg);
+        printf("%s\n", msg);
+        return BS_EXIT_FAILED;
+    }
+    /* The Artwork Pipeline: art in <cache>/art, title cards in Inter. */
+    char *art_dir = bs_path_join(paths->dirs.cache, "art");
+    char *title_font = font_dir ? bs_path_join(font_dir, "Inter-SemiBold.ttf") : NULL;
+    bs_artwork *artwork = bs_artwork_create(&(bs_artwork_options){.art_dir = art_dir, .font_path = title_font});
+
+    /* HTTP is asynchronous (the network thread; answers are drained into
+     * the core by the loop, or by sync_headless). */
     bs_ports ports = {
         .clock = bs_posix_clock(),
         .fs = bs_posix_fs(),
-        .http = sync_once ? bs_curl_http() : NULL,
+        .http = bs_curl_http(),
+        .artwork = artwork ? bs_artwork_port_of(artwork) : NULL,
         /* player and display adapters arrive with their tickets. */
     };
     bs_diags diags = {0};
@@ -318,17 +342,22 @@ static int run_app(const bs_paths *paths, const bs_startup *startup, bool sync_o
     for (size_t i = 0; i < diags.count; i++)
         BS_LOG_E("startup", "%s", diags.items[i].message);
     bs_diags_clear(&diags);
-    if (!core)
-        return BS_EXIT_FAILED;
 
-    int rc = BS_EXIT_OK;
-    if (sync_once) {
-        bs_core_tick(core); /* runs the startup light sync */
-        BS_LOG_I("app", "--sync-once: catalog synced, exiting");
-    } else {
-        rc = run_window(core);
+    int rc = BS_EXIT_FAILED;
+    if (core && sync_once) {
+        sync_headless(core, artwork);
+        BS_LOG_I("app", "--sync-once: catalog and art synced, exiting");
+        rc = BS_EXIT_OK;
+    } else if (core) {
+        rc = run_window(core, font_dir, artwork, art_dir);
     }
+    /* Stops the network thread first (its callbacks reach the artwork
+     * workers), then the workers, then the core they were feeding. */
+    bs_artwork_destroy(artwork);
     bs_core_close(core);
+    free(title_font);
+    free(art_dir);
+    free(font_dir);
     return rc;
 }
 

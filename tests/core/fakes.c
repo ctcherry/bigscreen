@@ -1,9 +1,10 @@
-/* Fakes for the five ports; see fakes.h. */
+/* Fakes for the six ports; see fakes.h. */
 #include "fakes.h"
 
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/core.h"
 #include "platform/platform.h"
 
 /* ---- Clock -------------------------------------------------------------- */
@@ -105,9 +106,8 @@ static bool route_matches(const char *pattern, const char *url)
     return strcmp(pattern, url) == 0;
 }
 
-static void http_get(void *self, const bs_http_request *request, bs_http_response *out)
+static void answer(fake_http *http, const bs_http_request *request, bs_http_response *out)
 {
-    fake_http *http = self;
     http->calls = bs_xrealloc(http->calls, (http->call_count + 1) * sizeof *http->calls);
     http->calls[http->call_count++] = (fake_http_call){
         .url = bs_xstrdup(request->url),
@@ -130,7 +130,40 @@ static void http_get(void *self, const bs_http_request *request, bs_http_respons
     }
 }
 
-void fake_http_init(fake_http *http) { *http = (fake_http){.port = {.self = http, .get = http_get}}; }
+static void http_get(void *self, const bs_http_request *request, bs_http_response *out) { answer(self, request, out); }
+
+static void http_start(void *self, const bs_http_request *request, uint64_t id)
+{
+    fake_http *http = self;
+    bs_http_response res;
+    answer(http, request, &res);
+    if (http->hold || !http->core || !*http->core) {
+        http->held = bs_xrealloc(http->held, (http->held_count + 1) * sizeof *http->held);
+        http->held[http->held_count++] = (fake_http_held){.id = id, .response = res};
+        return;
+    }
+    bs_core_on_http_response(*http->core, id, &res);
+    bs_http_response_clear(&res);
+}
+
+size_t fake_http_release(fake_http *http)
+{
+    size_t n = 0;
+    while (http->held_count) {
+        fake_http_held h = http->held[0];
+        memmove(http->held, http->held + 1, --http->held_count * sizeof *http->held);
+        if (http->core && *http->core)
+            bs_core_on_http_response(*http->core, h.id, &h.response);
+        bs_http_response_clear(&h.response);
+        n++;
+    }
+    return n;
+}
+
+void fake_http_init(fake_http *http)
+{
+    *http = (fake_http){.port = {.self = http, .get = http_get, .start = http_start}};
+}
 
 static void add_route(fake_http *http, const char *url, bs_http_outcome outcome, long status, const char *body)
 {
@@ -160,6 +193,9 @@ void fake_http_free(fake_http *http)
         free(http->calls[i].url);
         free(http->calls[i].api_key);
     }
+    for (size_t i = 0; i < http->held_count; i++)
+        bs_http_response_clear(&http->held[i].response);
+    free(http->held);
     free(http->routes);
     free(http->calls);
     *http = (fake_http){0};
@@ -242,6 +278,66 @@ void fake_display_free(fake_display *display)
     display->request_count = 0;
 }
 
+/* ---- Artwork Pipeline ----------------------------------------------------------- */
+
+static const char *role_name(bs_artwork_role role)
+{
+    switch (role) {
+    case BS_ARTWORK_POSTER: return "poster";
+    case BS_ARTWORK_FANART: return "fanart";
+    case BS_ARTWORK_CLEARLOGO: return "clearlogo";
+    case BS_ARTWORK_TITLE_CARD: return "title";
+    }
+    return "?";
+}
+
+static void artwork_request(void *self, const bs_artwork_job *job)
+{
+    fake_artwork *a = self;
+    char *what = job->role == BS_ARTWORK_TITLE_CARD ? bs_xasprintf("\"%s\" %d", job->title, job->year)
+                                                    : bs_xasprintf("%s key=%s", job->url, job->api_key);
+    bs_ptr_list_push(&a->calls, bs_xasprintf("request %s %s %s%s", role_name(job->role), job->handle, what,
+                                             job->backdrop_fallback ? " backdrop" : ""));
+    free(what);
+}
+
+static void artwork_forget(void *self, const char *handle)
+{
+    bs_ptr_list_push(&((fake_artwork *)self)->calls, bs_xasprintf("forget %s", handle));
+}
+
+static void artwork_paused(void *self, bool paused)
+{
+    bs_ptr_list_push(&((fake_artwork *)self)->calls, bs_xasprintf("paused %s", paused ? "yes" : "no"));
+}
+
+void fake_artwork_init(fake_artwork *artwork)
+{
+    *artwork = (fake_artwork){
+        .port = {.self = artwork, .request = artwork_request, .forget = artwork_forget, .set_paused = artwork_paused},
+    };
+}
+
+void fake_artwork_free(fake_artwork *artwork) { bs_ptr_list_clear(&artwork->calls, free); }
+void fake_artwork_reset(fake_artwork *artwork) { bs_ptr_list_clear(&artwork->calls, free); }
+
+size_t fake_artwork_count(const fake_artwork *artwork, const char *prefix)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < artwork->calls.count; i++)
+        if (strncmp(artwork->calls.items[i], prefix, strlen(prefix)) == 0)
+            n++;
+    return n;
+}
+
+bool fake_artwork_has(const fake_artwork *artwork, const char *call)
+{
+    for (size_t i = 0; i < artwork->calls.count; i++)
+        if (strcmp(artwork->calls.items[i], call) == 0)
+            return true;
+    return false;
+}
+
 /* ---- Canned Radarr /movie responses ------------------------------------- */
 
 static char *lowered(const char *s)
@@ -264,16 +360,29 @@ char *fake_radarr_movies_json(const fake_movie *movies, size_t count)
                                             "\"size\":%lld,\"dateAdded\":\"%s\"}",
                                             id * 10, id, m->file, m->size, m->date_added ? m->date_added : "")
                               : bs_xstrdup("");
+        char *images = bs_xstrdup("");
+        const char *types[] = {"poster", "fanart", "clearlogo"};
+        const char *tokens[] = {m->no_poster ? NULL : m->poster ? m->poster : "1", m->fanart, m->clearlogo};
+        for (int t = 0; t < 3; t++) {
+            if (!tokens[t])
+                continue;
+            char *more = bs_xasprintf("%s%s{\"coverType\":\"%s\",\"url\":\"/MediaCover/%lld/%s.%s?lastWrite=%s\"}",
+                                      images, images[0] ? "," : "", types[t], id, types[t], t == 2 ? "png" : "jpg",
+                                      tokens[t]);
+            free(images);
+            images = more;
+        }
         char *imdb = m->imdb ? bs_xasprintf(",\"imdbId\":\"%s\"", m->imdb) : bs_xstrdup("");
         char *item = bs_xasprintf(
             "%s{\"id\":%lld,\"title\":\"%s\",\"sortTitle\":\"%s\",\"year\":%d,\"tmdbId\":%lld%s,"
             "\"hasFile\":%s,\"monitored\":true,\"runtime\":120,\"genres\":[\"Drama\"],"
-            "\"images\":[{\"coverType\":\"poster\",\"url\":\"/MediaCover/%lld/poster.jpg?lastWrite=1\"}]%s}",
-            i ? "," : "", id, m->title, sort, m->year, m->tmdb, imdb, m->file ? "true" : "false", id, file);
+            "\"images\":[%s]%s}",
+            i ? "," : "", id, m->title, sort, m->year, m->tmdb, imdb, m->file ? "true" : "false", images, file);
         char *joined = bs_xasprintf("%s%s", json, item);
         free(json);
         json = joined;
         free(item);
+        free(images);
         free(imdb);
         free(file);
         free(sort);

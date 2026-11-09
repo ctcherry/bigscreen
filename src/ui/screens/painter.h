@@ -16,6 +16,7 @@
 
 #include "core/screen_model.h"
 #include "ui/text.h"
+#include "ui/textures.h"
 
 /* Focus outline slide and the grid scroll that goes with it. */
 #define BS_FOCUS_SLIDE_MS 120.0
@@ -23,6 +24,10 @@
 typedef struct bs_paint_ctx {
     bs_text *text;
     double now_ms;
+    /* Art by image handle (textures.h): get what is drawn, prefetch what is
+     * near. Art arriving fades in over BS_ART_FADE_MS (a presentation tween,
+     * ADR 0010), reported through animations_end. */
+    bs_textures *textures;
 } bs_paint_ctx;
 
 typedef struct bs_painter {

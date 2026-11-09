@@ -16,8 +16,9 @@
  * user event (registered at start-up; coalesced, so a burst of calls costs
  * one wakeup). A worker never calls the core: it puts its result on its own
  * locked queue and wakes the loop, and the loop drains that queue into the
- * core on its thread (the "on wake" step in loop.c, empty until ticket 05's
- * network and decode workers), then re-reads the Screen Model.
+ * core on its thread (the "on wake" step in loop.c, which calls workers.c:
+ * HTTP answers into the core, finished art into the renderer), then
+ * re-reads the Screen Model.
  */
 #ifndef BS_UI_H
 #define BS_UI_H
@@ -36,6 +37,10 @@ typedef struct bs_ui_options {
                                     through the key table, once the first frame settles */
     double screenshot_delay_ms;  /* < 0: shoot the next settled frame; else the
                                     first frame this long after the actions */
+    /* The Artwork Pipeline (may be NULL): its finished handles are drained
+     * on wake, and the renderer's texture cache reads art_dir. */
+    struct bs_artwork *artwork;
+    const char *art_dir;
 } bs_ui_options;
 
 /* Runs until the window is closed. 0, or 1 with *error set to a sentence. */

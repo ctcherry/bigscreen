@@ -16,13 +16,46 @@ platform_dep = declare_dependency(
 # The Catalog Source HTTP port over libcurl, kept apart so core tests never
 # link libcurl.
 bigscreen_http_curl = static_library('bigscreen_http_curl',
-  files('http_curl.c'),
+  files('http_curl.c', 'net_curl.c'),
   include_directories: src_inc,
-  dependencies: [core_dep, curl_dep],
+  dependencies: [core_dep, curl_dep, threads_dep],
 )
 
 http_curl_dep = declare_dependency(
   link_with: bigscreen_http_curl,
   include_directories: src_inc,
-  dependencies: [core_dep, curl_dep],
+  dependencies: [core_dep, curl_dep, threads_dep],
+)
+
+# The Artwork Pipeline's pure pixel work (resize, crop, blur, the baked
+# backdrop), with no codecs, files or threads, so tests/platform/ links it
+# on its own.
+bigscreen_art_image = static_library('bigscreen_art_image',
+  files('art_image.c'),
+  include_directories: src_inc,
+  dependencies: [core_dep, m_dep],
+)
+
+art_image_dep = declare_dependency(
+  link_with: bigscreen_art_image,
+  include_directories: src_inc,
+  dependencies: [core_dep, m_dep],
+)
+
+# The real Artwork port: workers, codecs (libjpeg, libwebp, libpng), title
+# cards (FreeType), downloads on the network thread. Linked by the binary
+# and by the renderer (whose texture loader decodes the cached variants).
+artwork_deps = [core_dep, platform_dep, http_curl_dep, art_image_dep, jpeg_dep, webp_dep, png_dep,
+                freetype_dep, threads_dep]
+
+bigscreen_artwork = static_library('bigscreen_artwork',
+  files('art_codec.c', 'art_titlecard.c', 'artwork.c'),
+  include_directories: src_inc,
+  dependencies: artwork_deps,
+)
+
+artwork_dep = declare_dependency(
+  link_with: bigscreen_artwork,
+  include_directories: src_inc,
+  dependencies: artwork_deps,
 )

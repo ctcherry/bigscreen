@@ -52,6 +52,10 @@ void bs_gfx_line(float x0, float y0, float x1, float y1, float width, bs_color c
  * corner radius), then a soft glow fading over `glow` units beyond it. */
 void bs_gfx_ring(bs_rect r, float radius, float width, float glow, bs_color c);
 
+/* A GL texture (art, from textures.c) filling the rect with rounded
+ * corners, at `opacity` (times the screen alpha). */
+void bs_gfx_image(bs_rect r, float radius, unsigned texture, float opacity);
+
 /* For text.c: the atlas texture and one glyph quad in window pixels. */
 void bs_gfx_set_atlas(unsigned texture, int atlas_size);
 void bs_gfx_glyph(float px, float py, float pw, float ph, float u0, float v0, float u1, float v1, bs_color c);
