@@ -263,4 +263,4 @@ modules:
     post-install:
       - install -Dm755 "${FLATPAK_BUILDER_BUILDDIR}/packaging/flatpak/bigscreen-flatpak.sh" /app/bin/bigscreen-flatpak
       - install -Dm644 "${FLATPAK_BUILDER_BUILDDIR}/packaging/flatpak/io.github.ctcherry.bigscreen.desktop" /app/share/applications/io.github.ctcherry.bigscreen.desktop
-      - install -Dm644 "${FLATPAK_BUILDER_BUILDDIR}/packaging/flatpak/io.github.ctcherry.bigscreen.svg" /app/share/icons/hicolor/scalable/apps/io.github.ctcherry.bigscreen.svg
+      - install -Dm644 "${FLATPAK_BUILDER_BUILDDIR}/assets/icon.svg" /app/share/icons/hicolor/scalable/apps/io.github.ctcherry.bigscreen.svg

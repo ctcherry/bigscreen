@@ -1,4 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
   <rect width="64" height="64" rx="14" fill="#0891b2"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">B</text>
+  <!-- The "B" is a path, not text: Flatpak's icon validator (and some renderers) have no fonts. -->
+  <path fill="#ffffff" fill-rule="evenodd" d="M20 14h14c7 0 11 3.6 11 9 0 3.6-1.900 6.200-5.200 7.400C44 31.600 47 34.800 47 39.500 47 45.800 42.400 50 34.500 50H20zM27 20v8h6.500c2.800 0 4.300-1.400 4.300-4s-1.500-4-4.300-4zM27 34v10h7.500c3.100 0 4.800-1.800 4.800-5s-1.700-5-4.800-5z"/>
 </svg>

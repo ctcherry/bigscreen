@@ -1,6 +1,6 @@
 # Dev Flatpak bundle
 
-Everything is built on the dev box. linuxbox (Bazzite) never compiles anything: it downloads a `.flatpak` bundle from a temporary HTTP server on the dev box and installs it `--user`. This is ticket 26; the admin-facing guide is `docs/install.md`. The manifest installs `io.github.ctcherry.bigscreen.desktop` (Multimedia; `StartupWMClass` is the Flatpak id, which is also SDL's window app id) and the icon `io.github.ctcherry.bigscreen.svg` (the `B` of `assets/icon.svg` drawn as a path, because Flatpak's icon validator has no fonts).
+Everything is built on the dev box. linuxbox (Bazzite) never compiles anything: it downloads a `.flatpak` bundle from a temporary HTTP server on the dev box and installs it `--user`. This is ticket 26; the admin-facing guide is `docs/install.md`. The manifest installs `io.github.ctcherry.bigscreen.desktop` (Multimedia; `StartupWMClass` is the Flatpak id, which is also SDL's window app id) and `assets/icon.svg` as the icon `io.github.ctcherry.bigscreen.svg` (its `B` is a path, because Flatpak's icon validator has no fonts).
 
 Files here:
 
