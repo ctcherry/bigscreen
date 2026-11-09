@@ -188,6 +188,27 @@ static void test_starts_with_comes_first_then_word_matches_each_a_to_z(void)
     test_env_free(env);
 }
 
+/* Tier 0 is the main title only: a Title whose alternate title starts with
+ * the query ranks with the word matches (real data: "star" listed Andor,
+ * alternate "Star Wars: Andor", above Star Wars). */
+static void test_only_the_main_title_counts_for_starts_with(void)
+{
+    static const char *const andor_alts[] = {"Star Wars: Andor", NULL};
+    static const fake_movie mine[] = {
+        MV(21, .title = "Star Wars", .year = 1977),
+        MV(22, .title = "Andor", .year = 2022, .alternates = andor_alts),
+        MV(23, .title = "Lone Star", .year = 1996),
+    };
+    test_env *env = test_env_new();
+    fake_radarr_serve_movies(&env->http, mine, sizeof mine / sizeof mine[0]);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    press(core, BS_ACTION_SEARCH);
+    CHECK_SEARCH(core, "star", "Star Wars|Andor|Lone Star");
+    CHECK_SEARCH(core, "andor", "Andor");
+    test_env_free(env);
+}
+
 static void test_results_are_labelled_movie_or_series_with_the_year(void)
 {
     test_env *env = test_env_new();
@@ -553,6 +574,7 @@ int main(void)
     RUN(test_punctuation_case_and_accents_do_not_matter);
     RUN(test_ampersand_and_and_are_the_same_word);
     RUN(test_a_title_is_found_by_its_original_or_an_alternate_title);
+    RUN(test_only_the_main_title_counts_for_starts_with);
     RUN(test_only_titles_with_something_to_play_are_searchable);
     RUN(test_starts_with_comes_first_then_word_matches_each_a_to_z);
     RUN(test_results_are_labelled_movie_or_series_with_the_year);

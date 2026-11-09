@@ -330,7 +330,7 @@ size_t bs_search_index_title_count(const bs_search_index *index) { return index-
 
 typedef struct ranked {
     const entry *e;
-    int rank; /* 0 = a name starts with the query, 1 = word match */
+    int rank; /* 0 = the main title starts with the query, 1 = any other match */
 } ranked;
 
 static bool name_matches(const name *n, char *const *qwords, size_t qcount)
@@ -374,7 +374,12 @@ void bs_search_index_query(const bs_search_index *index, const char *query, bs_s
                 const name *nm = &e->names[k];
                 if (!name_matches(nm, (char *const *)qwords.items, qwords.count))
                     continue;
-                int rank = strncmp(nm->joined, phrase, plen) == 0 || strncmp(nm->spaced, phrase, plen) == 0 ? 0 : 1;
+                /* Tier 0 is the main title starting with the query (names[0]);
+                 * an alternate or original title that starts with it ranks
+                 * with the word matches, so "star" lists Star Wars before a
+                 * Title merely also known as "Star Wars: Andor". */
+                bool starts = strncmp(nm->joined, phrase, plen) == 0 || strncmp(nm->spaced, phrase, plen) == 0;
+                int rank = k == 0 && starts ? 0 : 1;
                 if (best < 0 || rank < best)
                     best = rank;
             }
