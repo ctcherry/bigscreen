@@ -46,6 +46,14 @@ typedef struct bs_ui_options {
     /* The libmpv Player (may be NULL): attached to the window here, its
      * events drained on wake, its frames drawn under the playback screen. */
     struct bs_mpv_player *player;
+    /* Try again on the Error page (ticket 20): when the Screen Model says
+     * retry_requested the loop calls this to start over (re-read the
+     * config, re-run the blocking checks, open a new core) and carries on
+     * with the core it returns, in the same window. The callback closes
+     * `old` itself, since the new core may need what it was built from
+     * replaced first. NULL return = give up: the loop ends. */
+    bs_core *(*restart)(void *ctx, bs_core *old);
+    void *restart_ctx;
 } bs_ui_options;
 
 /* Runs until the window is closed. 0, or 1 with *error set to a sentence. */

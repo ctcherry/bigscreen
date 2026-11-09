@@ -157,3 +157,71 @@ void bs_sample_files_clear(bs_sample_files *files)
     free(files->paths);
     *files = (bs_sample_files){0};
 }
+
+/* ---- For the asynchronous check (core/background_checks.c) ----------------- */
+
+void bs_sample_files_init(bs_sample_files *out, size_t folder_count)
+{
+    *out = (bs_sample_files){.paths = bs_xcalloc(folder_count + 1, sizeof(char *)), .count = folder_count};
+}
+
+bool bs_sample_files_offer(const bs_root_folders *folders, bs_sample_files *files, const char *path)
+{
+    long f = folder_of(folders, path);
+    if (f >= 0 && !files->paths[f])
+        files->paths[f] = bs_xstrdup(path);
+    return all_found(files);
+}
+
+bool bs_sample_candidates_from_series(const bs_root_folders *folders, const char *json, size_t len,
+                                      bs_sample_candidates *out)
+{
+    *out = (bs_sample_candidates){0};
+    yyjson_doc *doc = yyjson_read(json, len, 0);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    if (!yyjson_is_arr(root)) {
+        yyjson_doc_free(doc);
+        return false;
+    }
+    int *tries = bs_xcalloc(folders->count + 1, sizeof *tries);
+    size_t i, max;
+    yyjson_val *series;
+    yyjson_arr_foreach(root, i, max, series)
+    {
+        const char *dir = yyjson_get_str(yyjson_obj_get(series, "path"));
+        yyjson_val *id = yyjson_obj_get(series, "id");
+        yyjson_val *files = yyjson_ptr_get(series, "/statistics/episodeFileCount");
+        if (!dir || !yyjson_is_int(id) || (files && yyjson_get_sint(files) <= 0))
+            continue;
+        long f = folder_of(folders, dir);
+        if (f < 0 || tries[f] >= BS_SAMPLE_SERIES_TRIES)
+            continue;
+        tries[f]++;
+        out->items = bs_xrealloc(out->items, (out->count + 1) * sizeof *out->items);
+        out->items[out->count++] = (bs_sample_candidate){.series_id = yyjson_get_sint(id), .folder = (size_t)f};
+    }
+    free(tries);
+    yyjson_doc_free(doc);
+    return true;
+}
+
+bool bs_episode_files_first_path(const char *json, size_t len, char **path)
+{
+    *path = NULL;
+    yyjson_doc *doc = yyjson_read(json, len, 0);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    bool ok = yyjson_is_arr(root);
+    size_t i, max;
+    yyjson_val *ep;
+    if (ok)
+        yyjson_arr_foreach(root, i, max, ep)
+        {
+            const char *p = yyjson_get_str(yyjson_obj_get(ep, "path"));
+            if (p && *p) {
+                *path = bs_xstrdup(p);
+                break;
+            }
+        }
+    yyjson_doc_free(doc);
+    return ok;
+}

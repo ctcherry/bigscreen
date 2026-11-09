@@ -65,6 +65,15 @@ typedef struct bs_fs_port {
      * symlinks followed), in no particular order. *names is a malloc'd
      * array of malloc'd strings; free each, then the array. */
     int (*list_subdirs)(void *self, const char *path, char ***names, size_t *count);
+    /* Appended by ticket 20. The asynchronous probe_readable, for files on
+     * a Media Share that may hang (a stuck CIFS mount would freeze the
+     * window): returns at once, and the answer (0 or an errno value)
+     * comes back on the core's thread as
+     * bs_core_on_fs_result(core, id, err), carrying the caller's `id`. It
+     * may arrive during probe_start itself (the test fake does that), so
+     * register the id before calling. Every started probe gets exactly one
+     * answer. NULL = not supported: use probe_readable. */
+    void (*probe_start)(void *self, const char *path, uint64_t id);
 } bs_fs_port;
 
 /* ---- Catalog Source HTTP --------------------------------------------------- */

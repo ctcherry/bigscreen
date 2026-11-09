@@ -31,6 +31,10 @@ typedef struct test_env {
 
     bs_config_result *config_result;
     bs_core *core;
+    /* Run the non-blocking startup checks (background_checks.h) from the
+     * first tick. Off by default: most tests don't want their HTTP. */
+    bool run_background_checks;
+    bs_startup *startup; /* from test_env_launch */
 } test_env;
 
 test_env *test_env_new(void);
@@ -54,5 +58,11 @@ extern const char test_minimal_config[];
  * starts the core. Fails the test run if the config has errors. */
 bs_core *test_env_start(test_env *env);
 void test_env_stop(test_env *env);
+
+/* What the CLI does at launch and again for Try again: run the blocking
+ * startup checks over config.toml as it is now (writing the template when
+ * there is none), then open the core for the result, which is the Error
+ * page when they failed. The previous startup and core are replaced. */
+bs_core *test_env_launch(test_env *env);
 
 #endif

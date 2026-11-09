@@ -41,6 +41,21 @@ static void test_a_launch_without_a_display_fails_with_a_sentence(void)
     sources_fixture_free(&f);
 }
 
+/* A launch that can't browse still opens the window (its Error page lists
+ * the problems); the sentences also reach the terminal, and with no display
+ * it ends at exit 1 as before. */
+static void test_a_bad_config_tries_the_window_and_prints_its_sentences(void)
+{
+    cli_env *env = cli_env_new();
+    cli_env_write_config(env, "[sonarr]\nurl = \"http://sonarr.test:8989\"\n", 0600);
+    cli_result r = cli_run(env, NULL);
+    CHECK_INT(r.exit_code, 1);
+    CHECK_CONTAINS(r.out, "sonarr.api_key is missing.");
+    CHECK_CONTAINS(r.out, "bigscreen couldn't open its window");
+    cli_result_free(&r);
+    cli_env_free(env);
+}
+
 static void test_sync_once_fills_the_catalog_without_a_window(void)
 {
     sources_fixture f;
@@ -118,6 +133,7 @@ static void test_sync_once_is_not_for_check_or_paths(void)
 int main(void)
 {
     RUN(test_a_launch_without_a_display_fails_with_a_sentence);
+    RUN(test_a_bad_config_tries_the_window_and_prints_its_sentences);
     RUN(test_sync_once_fills_the_catalog_without_a_window);
     RUN(test_sync_once_fetches_art_into_the_cache);
     RUN(test_sync_once_is_not_for_check_or_paths);

@@ -34,7 +34,13 @@ struct bs_rail_paint {
 bs_rail_paint *bs_rail_paint_create(void) { return calloc(1, sizeof(bs_rail_paint)); }
 void bs_rail_paint_destroy(bs_rail_paint *p) { free(p); }
 
-static float entry_cy(int entry) { return ICON_FIRST_CY + ICON_PITCH * (float)entry; }
+/* The "N notices" entry (index BS_RAIL_ENTRY_COUNT) sits alone at the bottom. */
+#define NOTICES_CY 976.0f
+
+static float entry_cy(int entry)
+{
+    return entry >= BS_RAIL_ENTRY_COUNT ? NOTICES_CY : ICON_FIRST_CY + ICON_PITCH * (float)entry;
+}
 
 void bs_rail_paint_update(bs_rail_paint *p, const bs_screen_model *model, double now_ms)
 {
@@ -121,6 +127,11 @@ static void icon_search(float cx, float cy, bs_color c)
 
 static void draw_icon(int entry, float cx, float cy, bs_color c)
 {
+    if (entry >= BS_RAIL_ENTRY_COUNT) {
+        /* A quiet amber dot: there is something to read, nothing urgent. */
+        bs_gfx_rrect((bs_rect){cx - 9, cy - 9, 18, 18}, 9, c, c);
+        return;
+    }
     switch (entry) {
     case BS_RAIL_HOME:
         icon_home(cx, cy, c);
@@ -173,14 +184,17 @@ void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text 
         bs_gfx_ring(row, 18, 3.5f, 8, with_alpha(BS_COLOR_AMBER, t));
     }
 
-    for (int i = 0; i < BS_RAIL_ENTRY_COUNT; i++) {
+    int entries = BS_RAIL_ENTRY_COUNT + (model->notices.label ? 1 : 0);
+    for (int i = 0; i < entries; i++) {
         float cy = entry_cy(i);
+        bool notices = i == BS_RAIL_ENTRY_COUNT;
         bool lit = i == r->current || i == r->focus_entry;
-        bs_color c = lit ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.6f};
+        bs_color c = notices ? BS_COLOR_AMBER : lit ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.6f};
         draw_icon(i, ICON_CX, cy, c);
-        if (t > 0.05f && r->labels[i])
+        const char *label = notices ? model->notices.label : r->labels[i];
+        if (t > 0.05f && label)
             bs_text_draw(text, i == r->focus_entry ? BS_FONT_SEMIBOLD : BS_FONT_MEDIUM, LABEL_SIZE, LABEL_X,
-                         cy + LABEL_SIZE * 0.36f, r->labels[i],
+                         cy + LABEL_SIZE * 0.36f, label,
                          with_alpha(i == r->focus_entry ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.75f}, t));
     }
 }

@@ -9,7 +9,9 @@
 #include <sqlite3.h>
 
 #include "core/core.h"
+#include "core/notices.h"
 #include "core/screen_model.h"
+#include "core/util.h"
 #include "core/screens/screen_kind.h"
 
 /* catalog.db with state.db attached as "state". */
@@ -55,6 +57,24 @@ void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start);
 /* The catalog or state.db changed: every screen reloads (ticks, bars,
  * buttons). */
 void bs_core_data_changed(bs_core *core);
+/* Ids for asynchronous port requests (HTTP `start`, fs `probe_start`),
+ * unique across cores (a late answer to a core closed by Try again never
+ * matches the new one). */
+uint64_t bs_core_next_request_id(bs_core *core);
+
+/* Notices (core/notices.h). Raise by key with one sentence (printf-style);
+ * the same key and sentence again changes nothing. Clear when the cause
+ * clears. Dismiss hides it until its cause changes. */
+void bs_core_notice_raise(bs_core *core, const char *key, const char *fmt, ...) BS_PRINTF(3, 4);
+void bs_core_notice_clear(bs_core *core, const char *key);
+void bs_core_notice_dismiss(bs_core *core, const char *key);
+/* The active Notice's sentence (dismissed or not), or NULL. */
+const char *bs_core_notice_sentence(const bs_core *core, const char *key);
+/* The Error page's Try again was chosen: the model's retry_requested goes true. */
+void bs_core_request_retry(bs_core *core);
+/* The Notices, read-only (the Notices page lists them). */
+const bs_notices *bs_core_notices(const bs_core *core);
+
 /* The Playback Controller, for the playback screen. */
 typedef struct bs_playback bs_playback;
 bs_playback *bs_core_playback(const bs_core *core);

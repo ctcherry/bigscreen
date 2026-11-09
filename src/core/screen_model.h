@@ -23,8 +23,7 @@
  *   info        the information area: the Title a page (or, later, Home's
  *               focused card) is about, with its details and image handles.
  *
- * Still to come, appended here by their tickets: Notices (toast and list)
- * and playback state.
+ * Still to come, appended here by their tickets: nothing known.
  *
  * Screens fill the model in their build_model op with the builder
  * functions at the bottom; nothing else writes it.
@@ -47,6 +46,7 @@ typedef enum bs_subject_kind {
     BS_SUBJECT_MOVIE,
     BS_SUBJECT_SERIES,
     BS_SUBJECT_EPISODE,
+    BS_SUBJECT_NOTICE, /* appended by ticket 20: a Notice on the Notices page; key = the Notice's key */
 } bs_subject_kind;
 
 typedef struct bs_subject {
@@ -203,6 +203,23 @@ typedef struct bs_model_playback {
     char *message;       /* one sentence, MESSAGE only */
 } bs_model_playback;
 
+/* Notices (appended by ticket 20; core/notices.h). `items` are the active,
+ * undismissed Notices, oldest first; the rail shows the "N notices" entry
+ * (`label`) while there are any. `toast` is the sentence of the 8 s toast
+ * while it shows, else NULL; it is never set while a playback session is
+ * on. */
+typedef struct bs_model_notice {
+    char *key;
+    char *sentence;
+} bs_model_notice;
+
+typedef struct bs_model_notices {
+    bs_model_notice *items;
+    size_t count;
+    char *label; /* "1 notice", "3 notices"; NULL when there are none */
+    char *toast; /* NULL = no toast showing */
+} bs_model_notices;
+
 typedef struct bs_screen_model {
     bs_model_screen *screens;
     size_t screen_count;
@@ -225,6 +242,11 @@ typedef struct bs_screen_model {
     bs_model_info info;
     /* Appended by ticket 09. */
     bs_model_playback playback;
+    /* Appended by ticket 20. */
+    bs_model_notices notices;
+    /* Set when Try again was chosen on the Error page; the loop then asks
+     * the CLI to start over (bs_ui_options.restart) and swaps the core. */
+    bool retry_requested;
 } bs_screen_model;
 
 /* ---- Reading ------------------------------------------------------------ */
@@ -267,6 +289,10 @@ void bs_model_info_set_image(bs_model_info *info, bs_image_role role, const char
  * fill the numbers directly and the message with bs_model_info_set_text. */
 bs_model_playback *bs_model_set_playback(bs_screen_model *model, bs_playback_phase phase, bs_subject_kind kind,
                                          const char *key, const char *title);
+/* For the core: adds a listed Notice (and keeps the rail label, "N
+ * notices", in step), and sets or clears the toast. */
+void bs_model_add_notice(bs_screen_model *model, const char *key, const char *sentence);
+void bs_model_set_toast(bs_screen_model *model, const char *sentence);
 /* For the core: moves `from`'s sections, focus and overlay title into
  * `to`'s overlay part (an overlay screen builds into a scratch model). */
 void bs_model_take_overlay(bs_screen_model *to, bs_screen_model *from, bs_screen_kind kind);

@@ -4,13 +4,13 @@
 bigscreen_platform = static_library('bigscreen_platform',
   files('clock_posix.c', 'fs_posix.c', 'log_sink.c'),
   include_directories: src_inc,
-  dependencies: core_dep,
+  dependencies: [core_dep, threads_dep],
 )
 
 platform_dep = declare_dependency(
   link_with: bigscreen_platform,
   include_directories: src_inc,
-  dependencies: core_dep,
+  dependencies: [core_dep, threads_dep],
 )
 
 # The Catalog Source HTTP port over libcurl, kept apart so core tests never

@@ -254,7 +254,7 @@ static char *find_font_dir(void)
  * BIGSCREEN_WINDOWED=1, BIGSCREEN_SCREENSHOT=<file.png>,
  * BIGSCREEN_ACTIONS=<down,right,...>, BIGSCREEN_SCREENSHOT_DELAY_MS=<ms>. */
 static int run_window(bs_core *core, const char *font_dir, bs_artwork *artwork, const char *art_dir,
-                      bs_mpv_player *player)
+                      bs_mpv_player *player, bs_core *(*restart)(void *ctx, bs_core *old), void *restart_ctx)
 {
     const char *windowed = getenv("BIGSCREEN_WINDOWED");
     const char *delay = getenv("BIGSCREEN_SCREENSHOT_DELAY_MS");
@@ -267,6 +267,8 @@ static int run_window(bs_core *core, const char *font_dir, bs_artwork *artwork, 
         .artwork = artwork,
         .art_dir = art_dir,
         .player = player,
+        .restart = restart,
+        .restart_ctx = restart_ctx,
     };
     if (ui.screenshot_path && !ui.screenshot_path[0])
         ui.screenshot_path = NULL;
@@ -300,7 +302,18 @@ static void sync_headless(bs_core *core, bs_artwork *artwork)
         bs_artwork_wait_idle(artwork);
 }
 
-static int run_app(const bs_paths *paths, const bs_startup *startup, bool sync_once)
+/* What the window needs to start over: Try again on the Error page re-runs
+ * startup from the top (the config is read again, so it can be fixed over
+ * SSH) and swaps in a new core, keeping the window. */
+typedef struct app {
+    const bs_paths *paths;
+    const char *config_path;
+    bs_startup **startup; /* replaced on each restart */
+    bs_ports ports;
+    bs_core *core;        /* the current one */
+} app;
+
+static void log_report(const bs_startup *startup)
 {
     const bs_check_report *r = &startup->report;
     for (size_t i = 0; i < r->count; i++) {
@@ -309,13 +322,43 @@ static int run_app(const bs_paths *paths, const bs_startup *startup, bool sync_o
         else if (r->items[i].status == BS_CHECK_WARN)
             BS_LOG_W("startup", "%s", r->items[i].message);
     }
-    if (!bs_startup_ok(startup)) {
-        /* Until the Error page exists (ticket 20), the sentences go to the
-         * terminal and the log; the UI will show them full screen. */
+}
+
+/* The real core when startup passed, else the Error page. The checks that
+ * need the network and the Media Share run in the background, after the
+ * first screen. */
+static bs_core *app_open_core(app *a)
+{
+    return bs_core_open_for_startup(*a->startup, &a->ports, &a->paths->dirs, true);
+}
+
+static bs_core *app_restart(void *ctx, bs_core *old)
+{
+    app *a = ctx;
+    bs_core_close(old);
+    a->core = NULL;
+    bs_startup_free(*a->startup);
+    *a->startup = bs_startup_run_blocking(bs_posix_fs(), a->paths, a->config_path);
+    const bs_config_result *cr = (*a->startup)->config_result;
+    if (cr && cr->config)
+        bs_log_set_level(cr->config->log_level);
+    log_report(*a->startup);
+    a->core = app_open_core(a);
+    return a->core;
+}
+
+static int run_app(const bs_paths *paths, bs_startup **startup, const char *config_path, bool sync_once)
+{
+    log_report(*startup);
+    if (!bs_startup_ok(*startup)) {
+        /* The window shows these on the Error page; they also go to the
+         * terminal and the log, for SSH and for the no-display case. */
+        const bs_check_report *r = &(*startup)->report;
         for (size_t i = 0; i < r->count; i++)
             if (r->items[i].status == BS_CHECK_FAIL)
                 printf("%s\n", r->items[i].message);
-        return BS_EXIT_FAILED;
+        if (sync_once)
+            return BS_EXIT_FAILED;
     }
 
     char *font_dir = find_font_dir();
@@ -334,33 +377,36 @@ static int run_app(const bs_paths *paths, const bs_startup *startup, bool sync_o
 
     /* HTTP is asynchronous (the network thread; answers are drained into
      * the core by the loop, or by sync_headless). */
-    bs_ports ports = {
-        .clock = bs_posix_clock(),
-        .fs = bs_posix_fs(),
-        .http = bs_curl_http(),
-        .artwork = artwork ? bs_artwork_port_of(artwork) : NULL,
-        .player = player ? bs_mpv_player_port(player) : NULL,
-        /* the display adapter arrives with ticket 10. */
+    app a = {
+        .paths = paths,
+        .config_path = config_path,
+        .startup = startup,
+        .ports =
+            {
+                .clock = bs_posix_clock(),
+                .fs = bs_posix_fs(),
+                .http = bs_curl_http(),
+                .artwork = artwork ? bs_artwork_port_of(artwork) : NULL,
+                .player = player ? bs_mpv_player_port(player) : NULL,
+                /* the display adapter arrives with ticket 10. */
+            },
     };
-    bs_diags diags = {0};
-    bs_core *core = bs_core_open(
-        &(bs_core_init){.config = startup->config_result->config, .ports = &ports, .dirs = &paths->dirs}, &diags);
-    for (size_t i = 0; i < diags.count; i++)
-        BS_LOG_E("startup", "%s", diags.items[i].message);
-    bs_diags_clear(&diags);
+    /* --sync-once is headless: no background checks, no probes. */
+    a.core = sync_once ? bs_core_open_for_startup(*startup, &a.ports, &paths->dirs, false) : app_open_core(&a);
 
     int rc = BS_EXIT_FAILED;
-    if (core && sync_once) {
-        sync_headless(core, artwork);
+    if (a.core && sync_once) {
+        sync_headless(a.core, artwork);
         BS_LOG_I("app", "--sync-once: catalog and art synced, exiting");
         rc = BS_EXIT_OK;
-    } else if (core) {
-        rc = run_window(core, font_dir, artwork, art_dir, player);
+    } else if (a.core) {
+        rc = run_window(a.core, font_dir, artwork, art_dir, player, app_restart, &a);
     }
     /* Stops the network thread first (its callbacks reach the artwork
-     * workers), then the workers, then the core they were feeding. */
+     * workers), then the workers, then the core they were feeding (the one
+     * Try again may have replaced). */
     bs_artwork_destroy(artwork);
-    bs_core_close(core);
+    bs_core_close(a.core);
     bs_mpv_player_destroy(player);
     free(title_font);
     free(art_dir);
@@ -396,7 +442,7 @@ int bs_cli_main(int argc, char **argv)
 
     int rc = opt.paths   ? run_paths(&paths, startup, config_path, opt.share_root ? opt.share_root : "/var/mnt")
              : opt.check ? run_check(startup)
-                         : run_app(&paths, startup, opt.sync_once);
+                         : run_app(&paths, &startup, config_path, opt.sync_once);
 
     bs_startup_free(startup);
     bs_paths_free(&paths);

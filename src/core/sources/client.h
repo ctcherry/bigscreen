@@ -89,6 +89,14 @@ typedef struct bs_root_folders {
  * status and the record owns the raw JSON. */
 bool bs_source_system_status(const bs_source_client *client, bs_system_status *out, bs_source_reply *reply);
 bool bs_source_root_folders(const bs_source_client *client, bs_root_folders *out, bs_source_reply *reply);
+/* The parsing halves of the two above, for an asynchronous caller that has
+ * the answer already (bs_source_reply_from_response) for these paths. The
+ * reply must be a good answer; a body that isn't the JSON expected turns it
+ * into BS_SOURCE_BAD_REPLY. */
+extern const char bs_path_system_status[];
+extern const char bs_path_root_folders[];
+bool bs_source_system_status_parse(const bs_source_client *client, bs_system_status *out, bs_source_reply *reply);
+bool bs_source_root_folders_parse(const bs_source_client *client, bs_root_folders *out, bs_source_reply *reply);
 void bs_system_status_clear(bs_system_status *status);
 void bs_root_folders_clear(bs_root_folders *folders);
 

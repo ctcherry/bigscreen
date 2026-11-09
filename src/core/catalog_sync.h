@@ -64,7 +64,10 @@ void bs_sync_radarr_light_apply(sqlite3 *db, const bs_source_config *radarr, bs_
 typedef struct bs_sonarr_sync bs_sonarr_sync;
 
 char *bs_sync_sonarr_series_url(const bs_source_config *sonarr);
-bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config *sonarr, bs_http_response *response);
+/* On failure returns NULL and, when `error` isn't NULL, sets it to the
+ * client's one-sentence reason (free it). */
+bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config *sonarr, bs_http_response *response,
+                                            char **error);
 size_t bs_sync_sonarr_wanted(const bs_sonarr_sync *sync);
 char *bs_sync_sonarr_episodes_url(const bs_sonarr_sync *sync, size_t i);
 void bs_sync_sonarr_episodes_apply(bs_sonarr_sync *sync, size_t i, bs_http_response *response);

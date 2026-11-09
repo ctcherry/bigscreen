@@ -32,5 +32,14 @@ bool bs_catalog_replace_episodes(sqlite3 *db, const bs_episode_list *episodes, c
 /* The stats the catalog recorded for a Series when its Episodes were last
  * fetched (malloc'd), or NULL when it has none. */
 char *bs_catalog_series_stats(sqlite3 *db, const char *key);
+/* The wall-clock ms of the last good sync of a Catalog Source ("radarr",
+ * "sonarr"), kept in catalog.db's store_info so "Showing your library as of
+ * 2 hours ago" survives a restart. Rebuildable like the rest of catalog.db:
+ * losing it only loses the age. Not part of a sync's transaction. */
+bool bs_catalog_record_sync(sqlite3 *db, const char *source, int64_t now_ms);
+bool bs_catalog_last_sync(sqlite3 *db, const char *source, int64_t *ms);
+/* The file_path (as Radarr reports it, char *, free each) of every Movie
+ * that has a file. */
+void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths);
 
 #endif

@@ -298,3 +298,47 @@ char *bs_catalog_series_stats(sqlite3 *db, const char *key)
     sqlite3_finalize(st);
     return out;
 }
+
+bool bs_catalog_record_sync(sqlite3 *db, const char *source, int64_t now_ms)
+{
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO main.store_info (key, value) VALUES (?1, ?2)", -1, &st, NULL) !=
+        SQLITE_OK)
+        return false;
+    char *key = bs_xasprintf("last_sync_%s", source);
+    char *value = bs_xasprintf("%lld", (long long)now_ms);
+    bs_db_bind_text(st, 1, key);
+    bs_db_bind_text(st, 2, value);
+    bool ok = sqlite3_step(st) == SQLITE_DONE;
+    sqlite3_finalize(st);
+    free(key);
+    free(value);
+    return ok;
+}
+
+bool bs_catalog_last_sync(sqlite3 *db, const char *source, int64_t *ms)
+{
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "SELECT value FROM main.store_info WHERE key = ?1", -1, &st, NULL) != SQLITE_OK)
+        return false;
+    char *key = bs_xasprintf("last_sync_%s", source);
+    bs_db_bind_text(st, 1, key);
+    bool found = sqlite3_step(st) == SQLITE_ROW;
+    if (found)
+        *ms = (int64_t)strtoll((const char *)sqlite3_column_text(st, 0), NULL, 10);
+    sqlite3_finalize(st);
+    free(key);
+    return found;
+}
+
+void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths)
+{
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(
+            db, "SELECT file_path FROM movie WHERE has_file = 1 AND file_path IS NOT NULL ORDER BY sort_title", -1,
+            &st, NULL) != SQLITE_OK)
+        return;
+    while (sqlite3_step(st) == SQLITE_ROW)
+        bs_ptr_list_push(paths, bs_db_column_dup(st, 0));
+    sqlite3_finalize(st);
+}

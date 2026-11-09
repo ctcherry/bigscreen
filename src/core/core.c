@@ -1,9 +1,11 @@
 #include "core/core.h"
 
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "core/artwork.h"
+#include "core/background_checks.h"
 #include "core/catalog_sync.h"
 #include "core/core_internal.h"
 #include "core/library.h"
@@ -11,7 +13,9 @@
 #include "core/menu.h"
 #include "core/playback.h"
 #include "core/rail.h"
+#include "core/screens/error_page.h"
 #include "core/screens/screen.h"
+#include "core/store/catalog.h"
 #include "core/store/db.h"
 #include "core/store/state.h"
 #include "core/tunables.h"
@@ -36,10 +40,11 @@ struct bs_core {
 
     bs_screen_model model;
     bool model_dirty;
-    uint64_t model_revision; /* survives bs_model_clear */
 
     int64_t light_sync_due_ms; /* monotonic; -1 = not scheduled */
-    uint64_t next_request_id;  /* for the HTTP port's start */
+    /* (request ids come from the file-level counter below, unique across
+     * cores, so a late answer meant for a core closed by Try again can't
+     * match a request of the new one) */
     uint64_t light_sync_request; /* the /movie request in flight; 0 = none */
 
     bs_playback *playback; /* the Playback Controller (playback.c) */
@@ -53,7 +58,18 @@ struct bs_core {
     size_t sonarr_episodes_count;
     size_t sonarr_episodes_answered;
     int64_t sonarr_parse_ms; /* core-thread time spent parsing this sync's answers */
+    /* Ticket 20 */
+    bs_notices *notices;
+    bs_bg_checks *checks;
+    bool checks_due;        /* start the background checks on the next tick */
+    bool retry_requested;   /* the Error page's Try again */
 };
+
+/* Revisions are numbered across cores, so the renderer, which compares them,
+ * can't mistake a replacement core (after Try again) for the one before. */
+static uint64_t model_revision;
+/* HTTP start and fs probe_start ids. */
+static uint64_t next_request_id;
 
 /* ---- Stores --------------------------------------------------------------- */
 
@@ -251,11 +267,23 @@ bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags)
     core->config = init->config;
     core->ports = init->ports;
     core->playback = bs_playback_new();
+    core->notices = bs_notices_new();
+    core->checks = bs_bg_checks_new();
+    core->light_sync_due_ms = -1;
     bs_model_clear(&core->model);
+    if (!init->config) {
+        /* Error mode: nothing to browse, so no stores and no sync; the
+         * Error page lists what's wrong. */
+        bs_error_page_params params = {.report = init->startup_report};
+        push_screen(core, BS_SCREEN_error_page, &params);
+        BS_LOG_I("core", "opened in error mode");
+        return core;
+    }
     if (!open_stores(core, init, diags)) {
         bs_core_close(core);
         return NULL;
     }
+    core->checks_due = init->run_background_checks;
     /* Until Home and the rail exist (tickets 07, 15), the Movies grid is
      * the root screen. It shows the local catalog at once; the startup
      * light sync then brings it up to date. */
@@ -263,6 +291,38 @@ bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags)
     push_screen(core, BS_SCREEN_movies_grid, NULL);
     core->light_sync_due_ms = monotonic_now(core);
     BS_LOG_D("core", "opened with %d registered screens", (int)BS_SCREEN_KIND_COUNT);
+    return core;
+}
+
+bs_core *bs_core_open_for_startup(const bs_startup *startup, const bs_ports *ports, const bs_dirs *dirs,
+                                  bool run_background_checks)
+{
+    bs_diags diags = {0};
+    bs_core *core = NULL;
+    if (bs_startup_ok(startup) && startup->config_result && startup->config_result->config) {
+        core = bs_core_open(&(bs_core_init){.config = startup->config_result->config,
+                                           .ports = ports,
+                                           .dirs = dirs,
+                                           .run_background_checks = run_background_checks},
+                            &diags);
+        for (size_t i = 0; i < diags.count; i++)
+            BS_LOG_E("startup", "%s", diags.items[i].message);
+    }
+    if (core) {
+        bs_diags_clear(&diags);
+        return core;
+    }
+    /* Nothing to browse: the Error page lists the blocking failures, or what
+     * stopped the stores opening. */
+    bs_check_report extra = {0};
+    for (size_t i = 0; i < diags.count; i++)
+        bs_check_report_add(&extra, BS_CHECK_FAIL, "", "%s", diags.items[i].message);
+    core = bs_core_open(&(bs_core_init){.ports = ports,
+                                       .dirs = dirs,
+                                       .startup_report = diags.count ? &extra : &startup->report},
+                        &diags);
+    bs_check_report_clear(&extra);
+    bs_diags_clear(&diags);
     return core;
 }
 
@@ -275,6 +335,8 @@ void bs_core_close(bs_core *core)
         if (core->is_parked[k] && ops_of(&core->parked[k])->leave)
             ops_of(&core->parked[k])->leave(core, &core->parked[k]);
     bs_playback_free(core, core->playback);
+    bs_notices_free(core->notices);
+    bs_bg_checks_free(core->checks);
     free(core->screens);
     bs_sync_sonarr_free(core->sonarr_sync);
     bs_model_clear(&core->model);
@@ -364,8 +426,68 @@ static int64_t earliest(int64_t a, int64_t b) { return a < 0 ? b : b < 0 ? a : a
 
 int64_t bs_core_next_deadline_ms(const bs_core *core)
 {
-    return earliest(core->light_sync_due_ms, bs_playback_next_deadline_ms(core->playback));
+    int64_t next = earliest(core->light_sync_due_ms, bs_playback_next_deadline_ms(core->playback));
+    next = earliest(next, bs_notices_next_deadline_ms(core->notices));
+    return core->checks_due ? monotonic_now(core) : next;
 }
+
+/* ---- Notices ------------------------------------------------------------------- */
+
+/* The toast is held while a playback session is on and shown after it. */
+static bool notices_sync(bs_core *core)
+{
+    bool changed = bs_notices_sync(core->notices, monotonic_now(core), bs_playback_active(core->playback));
+    if (changed)
+        core->model_dirty = true;
+    return changed;
+}
+
+void bs_core_notice_raise(bs_core *core, const char *key, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    char *sentence = bs_xvasprintf(fmt, ap);
+    va_end(ap);
+    if (bs_notices_raise(core->notices, key, sentence)) {
+        BS_LOG_I("notice", "raised %s: %s", key, sentence);
+        core->model_dirty = true;
+    }
+    free(sentence);
+    notices_sync(core);
+}
+
+void bs_core_notice_clear(bs_core *core, const char *key)
+{
+    if (bs_notices_clear(core->notices, key)) {
+        BS_LOG_I("notice", "cleared %s", key);
+        core->model_dirty = true;
+    }
+    notices_sync(core);
+}
+
+void bs_core_notice_dismiss(bs_core *core, const char *key)
+{
+    if (bs_notices_dismiss(core->notices, key)) {
+        core->model_dirty = true;
+        notify_data_changed(core); /* the Notices page reloads */
+    }
+    notices_sync(core);
+}
+
+const char *bs_core_notice_sentence(const bs_core *core, const char *key)
+{
+    return bs_notices_sentence(core->notices, key);
+}
+
+const bs_notices *bs_core_notices(const bs_core *core) { return core->notices; }
+
+void bs_core_request_retry(bs_core *core)
+{
+    core->retry_requested = true;
+    core->model_dirty = true;
+}
+
+uint64_t bs_core_next_request_id(bs_core *core) { return ++next_request_id; }
 
 /* The light sync is asynchronous: the tick starts the /movie request, and
  * its answer (bs_core_on_http_response) is parsed and committed here on the
@@ -378,7 +500,7 @@ static void start_light_sync(bs_core *core)
         return;
     }
     char *url = bs_sync_radarr_light_url(&core->config->radarr);
-    core->light_sync_request = ++core->next_request_id;
+    core->light_sync_request = ++next_request_id;
     /* The answer may come back inside start (see ports.h). */
     http->start(http->self,
                 &(bs_http_request){.url = url, .api_key = core->config->radarr.api_key,
@@ -404,6 +526,13 @@ static void finish_light_sync(bs_core *core, bs_http_response *response)
         bs_artwork_request_library(core->catalog, &core->config->radarr, core->ports->artwork);
         if (result.changed.count)
             notify_data_changed(core);
+        /* The age "Showing your library as of ..." counts from here. This
+         * is the one write to catalog.db outside a sync's transaction. */
+        bs_catalog_record_sync(core->catalog, "radarr", wall_now(core));
+        bs_core_source_recovered(core, BS_RADARR);
+        bs_bg_checks_on_radarr_synced(core, core->checks);
+    } else {
+        bs_core_source_problem(core, BS_RADARR, result.error ? result.error : "Its Movies couldn't be fetched.");
     }
     bs_ptr_list_clear(&before, free);
     bs_sync_result_clear(&result);
@@ -421,7 +550,7 @@ static void start_sonarr_sync(bs_core *core)
         return;
     }
     char *url = bs_sync_sonarr_series_url(&core->config->sonarr);
-    core->sonarr_series_request = ++core->next_request_id;
+    core->sonarr_series_request = ++next_request_id;
     core->sonarr_parse_ms = 0;
     http->start(http->self,
                 &(bs_http_request){.url = url, .api_key = core->config->sonarr.api_key,
@@ -453,6 +582,12 @@ static void finish_sonarr_sync(bs_core *core)
         bs_artwork_request_series(core->catalog, &core->config->sonarr, core->ports->artwork);
         if (result.changed.count)
             notify_data_changed(core);
+        /* As for Radarr: the age counts from here, and a good sync clears
+         * the unreachable Notice. */
+        bs_catalog_record_sync(core->catalog, "sonarr", wall_now(core));
+        bs_core_source_recovered(core, BS_SONARR);
+    } else {
+        bs_core_source_problem(core, BS_SONARR, result.error ? result.error : "Its Series couldn't be saved.");
     }
     bs_ptr_list_clear(&before, free);
     bs_sync_result_clear(&result);
@@ -462,10 +597,14 @@ static void finish_sonarr_sync(bs_core *core)
 static void on_sonarr_series(bs_core *core, bs_http_response *response)
 {
     int64_t started = monotonic_now(core);
-    bs_sonarr_sync *sync = bs_sync_sonarr_series_apply(core->catalog, &core->config->sonarr, response);
+    char *error = NULL;
+    bs_sonarr_sync *sync = bs_sync_sonarr_series_apply(core->catalog, &core->config->sonarr, response, &error);
     core->sonarr_parse_ms += monotonic_now(core) - started;
-    if (!sync)
+    if (!sync) {
+        bs_core_source_problem(core, BS_SONARR, error ? error : "Its Series couldn't be fetched.");
+        free(error);
         return;
+    }
     size_t wanted = bs_sync_sonarr_wanted(sync);
     /* Set everything up before the first start: answers may come back
      * inside it, and the last one finishes (and frees) the sync. */
@@ -473,10 +612,10 @@ static void on_sonarr_series(bs_core *core, bs_http_response *response)
     for (size_t i = 0; i < wanted; i++)
         bs_ptr_list_push(&urls, bs_sync_sonarr_episodes_url(sync, i));
     core->sonarr_sync = sync;
-    core->sonarr_episodes_base = core->next_request_id + 1;
+    core->sonarr_episodes_base = next_request_id + 1;
     core->sonarr_episodes_count = wanted;
     core->sonarr_episodes_answered = 0;
-    core->next_request_id += wanted;
+    next_request_id += wanted;
     uint64_t base = core->sonarr_episodes_base;
     if (!wanted)
         finish_sonarr_sync(core);
@@ -521,12 +660,27 @@ void bs_core_on_http_response(bs_core *core, uint64_t id, bs_http_response *resp
         on_sonarr_episodes(core, id, response);
         return;
     }
+    if (bs_bg_checks_on_http(core, core->checks, id, response))
+        return;
     BS_LOG_D("core", "HTTP answer %llu ignored: nothing is waiting for it", (unsigned long long)id);
+}
+
+void bs_core_on_fs_result(bs_core *core, uint64_t id, int err)
+{
+    if (bs_bg_checks_on_fs(core, core->checks, id, err))
+        return;
+    BS_LOG_D("core", "file probe answer %llu ignored: nothing is waiting for it", (unsigned long long)id);
 }
 
 void bs_core_tick(bs_core *core)
 {
     int64_t now = monotonic_now(core);
+    if (core->checks_due) {
+        /* After the first screen is up: the checks run in the background. */
+        core->checks_due = false;
+        bs_bg_checks_start(core, core->checks);
+    }
+    notices_sync(core);
     if (core->light_sync_due_ms >= 0 && now >= core->light_sync_due_ms) {
         /* No retry is scheduled on failure: the quick check (ticket 17) is
          * the retry. */
@@ -547,6 +701,7 @@ const bs_screen_model *bs_core_model(bs_core *core)
 {
     if (!core->model_dirty)
         return &core->model;
+    notices_sync(core);
     bs_model_clear(&core->model);
     for (size_t i = 0; i < core->screen_count; i++) {
         const bs_screen *screen = &core->screens[i];
@@ -577,8 +732,12 @@ const bs_screen_model *bs_core_model(bs_core *core)
     }
     bs_rail_build_model(core, &core->rail, &core->model);
     core->model.quit_requested = core->quit_requested;
+    core->model.retry_requested = core->retry_requested;
+    for (size_t i = 0; i < bs_notices_count(core->notices); i++)
+        bs_model_add_notice(&core->model, bs_notices_key_at(core->notices, i), bs_notices_sentence_at(core->notices, i));
+    bs_model_set_toast(&core->model, bs_notices_toast(core->notices));
     core->model.next_deadline_ms = bs_core_next_deadline_ms(core);
-    core->model.revision = ++core->model_revision;
+    core->model.revision = ++model_revision;
     core->model_dirty = false;
     return &core->model;
 }

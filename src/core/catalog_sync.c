@@ -78,8 +78,11 @@ char *bs_sync_sonarr_series_url(const bs_source_config *sonarr)
     return bs_sonarr_series_url(&client);
 }
 
-bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config *sonarr, bs_http_response *response)
+bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config *sonarr, bs_http_response *response,
+                                            char **error)
 {
+    if (error)
+        *error = NULL;
     bs_sonarr_sync *sync = bs_xcalloc(1, sizeof *sync);
     sync->client = bs_sonarr_client(NULL, sonarr);
     bs_source_reply reply;
@@ -87,6 +90,8 @@ bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config 
     if (!fetched) {
         BS_LOG_W("sync", "Sonarr sync failed; keeping the last good catalog: %s",
                  reply.message ? reply.message : "Sonarr's Series couldn't be fetched");
+        if (error)
+            *error = bs_xstrdup(reply.message ? reply.message : "Its Series couldn't be fetched.");
         bs_source_reply_clear(&reply);
         bs_sync_sonarr_free(sync);
         return NULL;

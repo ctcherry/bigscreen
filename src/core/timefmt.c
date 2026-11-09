@@ -97,3 +97,19 @@ bool bs_format_day_month(const char *ymd, int64_t now_ms, char *buf, size_t size
         snprintf(buf, size, "%d %s %d", day, month_names[mon - 1], year);
     return true;
 }
+
+void bs_format_age(int64_t ms, char *buf, size_t size)
+{
+    int64_t minutes = ms / 60000;
+    if (minutes < 1) {
+        snprintf(buf, size, "a moment ago");
+    } else if (minutes < 60) {
+        snprintf(buf, size, "%lld minute%s ago", (long long)minutes, minutes == 1 ? "" : "s");
+    } else if (minutes < 60 * 24) {
+        int64_t hours = minutes / 60;
+        snprintf(buf, size, "%lld hour%s ago", (long long)hours, hours == 1 ? "" : "s");
+    } else {
+        int64_t days = minutes / (60 * 24);
+        snprintf(buf, size, "%lld day%s ago", (long long)days, days == 1 ? "" : "s");
+    }
+}

@@ -22,5 +22,8 @@ bool bs_format_air_date(const char *ymd, char *buf, size_t size);
 /* The same as "14 Nov" (for "Airs 14 Nov"), with the year added
  * ("14 Nov 2027") when it isn't the year of `now_ms` (wall clock, UTC). */
 bool bs_format_day_month(const char *ymd, int64_t now_ms, char *buf, size_t size);
+/* How long ago something was, for "as of 2 hours ago": "a moment ago",
+ * "5 minutes ago", "1 hour ago", "3 days ago". `ms` is the age. */
+void bs_format_age(int64_t ms, char *buf, size_t size);
 
 #endif

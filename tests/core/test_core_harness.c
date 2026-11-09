@@ -93,6 +93,7 @@ static void test_core_reports_an_unwritable_data_dir(void)
 static void test_core_has_no_deadline_when_idle(void)
 {
     test_env *env = test_env_new();
+    fake_radarr_serve_movies(&env->http, NULL, 0); /* a sync that works (a failing one raises a Notice's toast) */
     bs_core *core = test_env_start(env);
     CHECK_INT(bs_core_next_deadline_ms(core), env->clock.monotonic_ms);
     CHECK_INT(bs_core_model(core)->next_deadline_ms, env->clock.monotonic_ms);

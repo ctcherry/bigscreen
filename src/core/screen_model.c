@@ -101,6 +101,17 @@ static void free_playback(bs_model_playback *p)
     free(p->message);
 }
 
+static void free_notices(bs_model_notices *n)
+{
+    for (size_t i = 0; i < n->count; i++) {
+        free(n->items[i].key);
+        free(n->items[i].sentence);
+    }
+    free(n->items);
+    free(n->label);
+    free(n->toast);
+}
+
 void bs_model_clear(bs_screen_model *model)
 {
     for (size_t i = 0; i < model->screen_count; i++)
@@ -111,6 +122,7 @@ void bs_model_clear(bs_screen_model *model)
     free(model->overlay.title);
     free_info(&model->info);
     free_playback(&model->playback);
+    free_notices(&model->notices);
     *model = (bs_screen_model){
         .focus = {-1, -1},
         .next_deadline_ms = -1,
@@ -166,6 +178,26 @@ void bs_model_info_set_text(char **field, const char *text)
 void bs_model_info_set_image(bs_model_info *info, bs_image_role role, const char *handle)
 {
     bs_model_info_set_text(&info->images[role], handle);
+}
+
+static void grow_notices(bs_model_notices *n)
+{
+    n->items = bs_xrealloc(n->items, (n->count + 1) * sizeof *n->items);
+}
+
+void bs_model_add_notice(bs_screen_model *model, const char *key, const char *sentence)
+{
+    bs_model_notices *n = &model->notices;
+    grow_notices(n);
+    n->items[n->count++] = (bs_model_notice){.key = bs_xstrdup(key), .sentence = bs_xstrdup(sentence)};
+    free(n->label);
+    n->label = bs_xasprintf("%zu notice%s", n->count, n->count == 1 ? "" : "s");
+}
+
+void bs_model_set_toast(bs_screen_model *model, const char *sentence)
+{
+    free(model->notices.toast);
+    model->notices.toast = sentence ? bs_xstrdup(sentence) : NULL;
 }
 
 void bs_model_take_overlay(bs_screen_model *to, bs_screen_model *from, bs_screen_kind kind)

@@ -65,6 +65,38 @@ static int fs_list_subdirs(void *self, const char *path, char ***names, size_t *
     DELEGATE(list_subdirs, path, path, names, count);
 }
 
+/* The asynchronous probe: answers inside probe_start by default; with
+ * `hold` set (or no core yet) the answers wait for fake_fs_release, as the
+ * paths stood (injected failures included) when they were asked. */
+static void fs_probe_start(void *self, const char *path, uint64_t id)
+{
+    fake_fs *fs = self;
+    fs->probes = bs_xrealloc(fs->probes, (fs->probe_count + 1) * sizeof *fs->probes);
+    fs->probes[fs->probe_count++] = bs_xstrdup(path);
+    int err = injected(fs, path);
+    if (!err)
+        err = fs->real->probe_readable(fs->real->self, path);
+    if (fs->hold || !fs->core || !*fs->core) {
+        fs->held = bs_xrealloc(fs->held, (fs->held_count + 1) * sizeof *fs->held);
+        fs->held[fs->held_count++] = (fake_fs_held){.id = id, .error = err};
+        return;
+    }
+    bs_core_on_fs_result(*fs->core, id, err);
+}
+
+size_t fake_fs_release(fake_fs *fs)
+{
+    size_t n = 0;
+    while (fs->held_count) {
+        fake_fs_held h = fs->held[0];
+        memmove(fs->held, fs->held + 1, --fs->held_count * sizeof *fs->held);
+        if (fs->core && *fs->core)
+            bs_core_on_fs_result(*fs->core, h.id, h.error);
+        n++;
+    }
+    return n;
+}
+
 void fake_fs_init(fake_fs *fs)
 {
     *fs = (fake_fs){
@@ -78,6 +110,7 @@ void fake_fs_init(fake_fs *fs)
                 .probe_writable_dir = fs_probe_writable_dir,
                 .probe_readable = fs_probe_readable,
                 .list_subdirs = fs_list_subdirs,
+                .probe_start = fs_probe_start,
             },
         .real = bs_posix_fs(),
     };
@@ -96,6 +129,14 @@ void fake_fs_free(fake_fs *fs)
     free(fs->failures);
     fs->failures = NULL;
     fs->failure_count = 0;
+    for (size_t i = 0; i < fs->probe_count; i++)
+        free(fs->probes[i]);
+    free(fs->probes);
+    free(fs->held);
+    fs->probes = NULL;
+    fs->probe_count = 0;
+    fs->held = NULL;
+    fs->held_count = 0;
 }
 
 /* ---- HTTP ----------------------------------------------------------------- */

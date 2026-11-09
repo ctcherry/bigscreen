@@ -63,10 +63,15 @@ test_env *test_env_new(void)
     fake_clock_init(&env->clock);
     fake_fs_init(&env->fs);
     fake_http_init(&env->http);
+    /* A reachable Sonarr with no Series, unless a test serves its own (later
+     * routes win): otherwise every Movie test would also see a "can't reach
+     * Sonarr" Notice. */
+    fake_http_respond(&env->http, FAKE_SONARR_SERIES_URL, 200, "[]");
     fake_player_init(&env->player);
     fake_display_init(&env->display);
     fake_artwork_init(&env->artwork);
     env->http.core = &env->core;
+    env->fs.core = &env->core;
     env->ports = (bs_ports){
         .clock = &env->clock.port,
         .fs = &env->fs.port,
@@ -81,6 +86,7 @@ test_env *test_env_new(void)
 void test_env_free(test_env *env)
 {
     test_env_stop(env);
+    bs_startup_free(env->startup);
     bs_config_result_free(env->config_result);
     fake_fs_free(&env->fs);
     fake_http_free(&env->http);
@@ -144,10 +150,22 @@ bs_core *test_env_start(test_env *env)
     test_env_stop(env);
     bs_diags diags = {0};
     env->core = bs_core_open(
-        &(bs_core_init){.config = env->config_result->config, .ports = &env->ports, .dirs = &env->dirs}, &diags);
+        &(bs_core_init){.config = env->config_result->config, .ports = &env->ports, .dirs = &env->dirs,
+                       .run_background_checks = env->run_background_checks},
+        &diags);
     for (size_t i = 0; i < diags.count; i++)
         fprintf(stderr, "core: %s\n", diags.items[i].message);
     bs_diags_clear(&diags);
+    return env->core;
+}
+
+bs_core *test_env_launch(test_env *env)
+{
+    test_env_stop(env);
+    bs_startup_free(env->startup);
+    bs_paths paths = {.config_file = env->config_path, .dirs = env->dirs};
+    env->startup = bs_startup_run_blocking(&env->fs.port, &paths, env->config_path);
+    env->core = bs_core_open_for_startup(env->startup, &env->ports, &env->dirs, env->run_background_checks);
     return env->core;
 }
 

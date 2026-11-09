@@ -19,6 +19,9 @@ static void mark_watched(bs_core *core, const bs_subject *s) { bs_core_mark_watc
 static void mark_unwatched(bs_core *core, const bs_subject *s) { bs_core_mark_watched(core, s->key, false); }
 static void play_from_start(bs_core *core, const bs_subject *s) { bs_core_play(core, s, true); }
 
+/* Dismiss hides a Notice (the Notices page's rows) until its cause changes. */
+static void dismiss_notice(bs_core *core, const bs_subject *s) { bs_core_notice_dismiss(core, s->key); }
+
 /* Episodes: a row may stand for a multi-episode file, which counts as
  * Watched only when every Episode on it is, and is marked as one. */
 static bool episode_row_watched(const bs_core *core, const bs_subject *s)
@@ -59,12 +62,14 @@ static void go_to_series(bs_core *core, const bs_subject *s)
 }
 
 /* Later tickets append rows: Seasons and Series for the marks, Follow /
- * Ignore / Back to automatic (16), Refresh catalog, the sort/filter hint,
- * Dismiss. */
+ * Ignore / Back to automatic (16), Refresh catalog, the sort/filter hint. */
 static const bs_menu_entry table[] = {
     {"Mark watched", BS_MENU_ON(BS_SUBJECT_MOVIE), is_unwatched, mark_watched},
     {"Mark unwatched", BS_MENU_ON(BS_SUBJECT_MOVIE), is_watched, mark_unwatched},
     {"Play from start", BS_MENU_ON(BS_SUBJECT_MOVIE), has_resume_point, play_from_start},
+    {"Dismiss", BS_MENU_ON(BS_SUBJECT_NOTICE), NULL, dismiss_notice},
+
+
     {"Mark watched", BS_MENU_ON(BS_SUBJECT_EPISODE), episode_unwatched, mark_episode_watched},
     {"Mark unwatched", BS_MENU_ON(BS_SUBJECT_EPISODE), episode_row_watched, mark_episode_unwatched},
     {"Go to Series", BS_MENU_ON(BS_SUBJECT_EPISODE), not_on_its_series_page, go_to_series},

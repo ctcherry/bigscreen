@@ -18,6 +18,7 @@
 #include "core/paths.h"
 #include "core/ports.h"
 #include "core/screen_model.h"
+#include "core/startup.h"
 
 typedef struct bs_core bs_core;
 
@@ -25,12 +26,32 @@ typedef struct bs_core_init {
     const bs_config *config; /* must outlive the core */
     const bs_ports *ports;   /* must outlive the core */
     const bs_dirs *dirs;
+    /* Appended by ticket 20. Run the non-blocking startup checks
+     * (background_checks.h) after the first screen appears and raise
+     * Notices from them. Off by default so a test or a headless run isn't
+     * surprised by their HTTP and probes. */
+    bool run_background_checks;
+    /* The blocking startup report (startup.h) the Error page lists. Only
+     * read when `config` is NULL. */
+    const bs_check_report *startup_report;
 } bs_core_init;
 
 /* Opens catalog.db (cache dir) and state.db (data dir), creating the dirs
  * and applying migrations. Returns NULL and adds an error to `diags` on
- * failure. */
+ * failure.
+ *
+ * With `config` NULL the core opens in error mode instead: no stores, no
+ * sync, and the Error page (screens/error_page.c) as its only screen,
+ * listing the failures in `startup_report`. Try again there sets the
+ * model's retry_requested; the platform loop then starts over (re-reads the
+ * config, re-runs the blocking checks) and replaces the core. */
 bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags);
+/* Opens the core for what startup found: the real core when the blocking
+ * checks passed (and its stores opened), else one in error mode listing the
+ * failures. Never NULL. `startup` (and its config) must outlive the core.
+ * The CLI uses this at launch and again for Try again. */
+bs_core *bs_core_open_for_startup(const bs_startup *startup, const bs_ports *ports, const bs_dirs *dirs,
+                                  bool run_background_checks);
 void bs_core_close(bs_core *core);
 
 /* An Action from the Input Mapper (see action.h). */
@@ -42,6 +63,9 @@ void bs_core_on_display_result(bs_core *core, bool applied);
 /* The answer to an HTTP port `start` with this id. The core reads it (and
  * may take its body, leaving NULL); the caller clears it afterwards. */
 void bs_core_on_http_response(bs_core *core, uint64_t id, bs_http_response *response);
+/* The answer to an fs port `probe_start` with this id: 0 or an errno value
+ * (ticket 20). */
+void bs_core_on_fs_result(bs_core *core, uint64_t id, int err);
 
 /* The read-only Screen Model (see screen_model.h), rebuilt if anything
  * changed. Valid until the next call into the core. */

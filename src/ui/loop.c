@@ -51,11 +51,30 @@ typedef struct loop {
     double actions_at_ms;
 } loop;
 
+/* Try again: the CLI starts over and hands back a new core. */
+static void restart_core(loop *L)
+{
+    if (!L->opt->restart) {
+        BS_LOG_W("ui", "Try again was chosen, but there is nothing to restart with");
+        return;
+    }
+    BS_LOG_I("ui", "Try again: starting over");
+    L->core = L->opt->restart(L->opt->restart_ctx, L->core);
+    if (!L->core)
+        L->quit = true;
+    L->dirty = true;
+}
+
 static void send_action(loop *L, bs_action a)
 {
+    if (!L->core)
+        return;
     bs_core_on_action(L->core, &(bs_action_event){.action = a});
-    if (bs_core_model(L->core)->quit_requested)
+    const bs_screen_model *m = bs_core_model(L->core);
+    if (m->quit_requested)
         L->quit = true;
+    else if (m->retry_requested)
+        restart_core(L);
 }
 
 static void handle_event(loop *L, const SDL_Event *e)
@@ -95,7 +114,7 @@ static void handle_event(loop *L, const SDL_Event *e)
             atomic_store(&wake_pending, false);
             /* On wake: drain the workers' queues into the core and the
              * renderer (workers.c). */
-            if (bs_workers_on_wake(L->core, L->renderer, L->opt))
+            if (L->core && bs_workers_on_wake(L->core, L->renderer, L->opt))
                 L->dirty = true;
         }
         break;
@@ -268,7 +287,7 @@ static void run(loop *L)
     }
     /* Closing mid-film: stop it as Back would (the Resume Point is saved),
      * while the Player can still take the command. */
-    if (bs_core_model(L->core)->playback.phase != BS_PLAYBACK_OFF)
+    if (L->core && bs_core_model(L->core)->playback.phase != BS_PLAYBACK_OFF)
         bs_core_on_action(L->core, &(bs_action_event){.action = BS_ACTION_STOP});
 }
 

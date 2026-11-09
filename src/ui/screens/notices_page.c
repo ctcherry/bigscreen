@@ -1,0 +1,60 @@
+/*
+ * The Notices page: the "Notices" heading where the grids have theirs, then
+ * one plain row per Notice (its sentence, up to two lines), the focused row
+ * ringed in amber. Rows scroll to keep the focused one in view.
+ */
+#include <stdlib.h>
+
+#include "ui/gfx.h"
+#include "ui/grid_layout.h"
+#include "ui/screens/painter.h"
+
+#define ROW_X 168.0f
+#define ROW_W 1560.0f
+#define ROW_H 112.0f
+#define ROW_GAP 20.0f
+#define ROWS_TOP 220.0f
+#define VISIBLE_ROWS 6
+#define TEXT_SIZE 34.0f
+
+static void *create(void) { return calloc(1, 1); }
+static void destroy(void *state) { free(state); }
+static void update(void *state, const bs_screen_model *m, double now, bool entered) {}
+static double animations_end(const void *state, double now) { return -1; }
+
+static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
+{
+    bs_grid_layout L = bs_grid_layout_posters(7);
+    bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, 64, L.title_x, L.title_baseline, "Notices", BS_COLOR_TEXT);
+    const bs_model_section *s = m->section_count ? &m->sections[0] : NULL;
+    if (!s)
+        return;
+    if (!s->item_count) {
+        if (s->empty_text)
+            bs_text_draw(ctx->text, BS_FONT_REGULAR, 34, L.left, ROWS_TOP + 60, s->empty_text, BS_COLOR_TEXT_DIM);
+        return;
+    }
+    int focus = m->focus.section == 0 ? m->focus.item : 0;
+    int first = focus >= VISIBLE_ROWS ? focus - VISIBLE_ROWS + 1 : 0;
+    for (size_t i = (size_t)first; i < s->item_count && i < (size_t)first + VISIBLE_ROWS; i++) {
+        bs_rect r = {ROW_X, ROWS_TOP + (float)((int)i - first) * (ROW_H + ROW_GAP), ROW_W, ROW_H};
+        bs_gfx_rrect(r, 18, (bs_color){0.14f, 0.14f, 0.16f, 1}, (bs_color){0.10f, 0.10f, 0.12f, 1});
+        bs_gfx_rrect((bs_rect){r.x + 30, r.y + ROW_H / 2 - 7, 14, 14}, 7, BS_COLOR_AMBER, BS_COLOR_AMBER);
+        const char *text = s->items[i].lines[0] ? s->items[i].lines[0] : "";
+        float avail = r.w - 74 - 30;
+        bool one_line = bs_text_width(ctx->text, BS_FONT_REGULAR, TEXT_SIZE, text) <= avail;
+        bs_text_draw_wrapped(ctx->text, BS_FONT_REGULAR, TEXT_SIZE, r.x + 74, r.y + (one_line ? 68 : 46), avail, 44, 2,
+                             BS_ALIGN_LEFT, text, BS_COLOR_TEXT);
+        if ((int)i == focus)
+            bs_gfx_ring((bs_rect){r.x - 5, r.y - 5, r.w + 10, r.h + 10}, 23, 4, 10, BS_COLOR_AMBER);
+    }
+}
+
+const bs_painter bs_painter_notices_page = {
+    .name = "notices_page",
+    .create = create,
+    .destroy = destroy,
+    .update = update,
+    .draw = draw,
+    .animations_end = animations_end,
+};

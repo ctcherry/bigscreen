@@ -116,12 +116,15 @@ static char *json_str(yyjson_val *obj, const char *key)
     return s ? bs_xstrdup(s) : NULL;
 }
 
-bool bs_source_system_status(const bs_source_client *c, bs_system_status *out, bs_source_reply *reply)
+const char bs_path_system_status[] = "/system/status";
+const char bs_path_root_folders[] = "/rootfolder";
+
+/* The parsing halves take a reply that is already a good answer, so the
+ * asynchronous background check (core/background_checks.c) can use them. */
+bool bs_source_system_status_parse(const bs_source_client *c, bs_system_status *out, bs_source_reply *reply)
 {
     static const char path[] = "/system/status";
     *out = (bs_system_status){0};
-    if (!bs_source_get(c, path, reply))
-        return false;
     yyjson_doc *doc = yyjson_read(reply->body, reply->body_len, 0);
     yyjson_val *root = yyjson_doc_get_root(doc);
     if (!yyjson_is_obj(root) || !yyjson_is_str(yyjson_obj_get(root, "version"))) {
@@ -137,12 +140,10 @@ bool bs_source_system_status(const bs_source_client *c, bs_system_status *out, b
     return true;
 }
 
-bool bs_source_root_folders(const bs_source_client *c, bs_root_folders *out, bs_source_reply *reply)
+bool bs_source_root_folders_parse(const bs_source_client *c, bs_root_folders *out, bs_source_reply *reply)
 {
     static const char path[] = "/rootfolder";
     *out = (bs_root_folders){0};
-    if (!bs_source_get(c, path, reply))
-        return false;
     yyjson_doc *doc = yyjson_read(reply->body, reply->body_len, 0);
     yyjson_val *root = yyjson_doc_get_root(doc);
     if (!yyjson_is_arr(root)) {
@@ -168,6 +169,18 @@ bool bs_source_root_folders(const bs_source_client *c, bs_root_folders *out, bs_
     reply->body = NULL;
     yyjson_doc_free(doc);
     return true;
+}
+
+bool bs_source_system_status(const bs_source_client *c, bs_system_status *out, bs_source_reply *reply)
+{
+    *out = (bs_system_status){0};
+    return bs_source_get(c, bs_path_system_status, reply) && bs_source_system_status_parse(c, out, reply);
+}
+
+bool bs_source_root_folders(const bs_source_client *c, bs_root_folders *out, bs_source_reply *reply)
+{
+    *out = (bs_root_folders){0};
+    return bs_source_get(c, bs_path_root_folders, reply) && bs_source_root_folders_parse(c, out, reply);
 }
 
 void bs_system_status_clear(bs_system_status *status)

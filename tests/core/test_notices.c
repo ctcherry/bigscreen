@@ -1,0 +1,605 @@
+/*
+ * Notices (ticket 20): raising by key, the 8 s toast, clearing, Dismiss,
+ * holding the toast during playback, the rail's "N notices" entry and the
+ * Notices page, "Can't reach Radarr. Showing your library as of ..." and the
+ * background startup checks that raise them. Fake Catalog Source answers,
+ * share files, Actions and clock advances in; the Screen Model out.
+ */
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "../test.h"
+#include "core/notices.h"
+#include "core/tunables.h"
+#include "harness.h"
+
+#define SONARR "http://sonarr.test:8989/api/v3"
+#define RADARR "http://radarr.test:7878/api/v3"
+#define HOUR_MS 3600000LL
+
+/* ---- The module itself: raise, toast timing, clear, dismiss --------------- */
+
+static void test_a_raised_notice_toasts_for_8_seconds_then_stays_listed(void)
+{
+    bs_notices *n = bs_notices_new();
+    bs_notices_raise(n, "a", "Something is wrong.");
+    CHECK(bs_notices_toast(n) == NULL); /* shown by the next sync */
+    bs_notices_sync(n, 1000, false);
+    CHECK_STR(bs_notices_toast(n), "Something is wrong.");
+    CHECK_INT(bs_notices_next_deadline_ms(n), 1000 + BS_NOTICE_TOAST_MS);
+    bs_notices_sync(n, 1000 + BS_NOTICE_TOAST_MS - 1, false);
+    CHECK_STR(bs_notices_toast(n), "Something is wrong.");
+    bs_notices_sync(n, 1000 + BS_NOTICE_TOAST_MS, false);
+    CHECK(bs_notices_toast(n) == NULL);
+    CHECK_INT(bs_notices_next_deadline_ms(n), -1);
+    CHECK_INT(bs_notices_count(n), 1);
+    bs_notices_free(n);
+}
+
+static void test_raising_the_same_notice_again_does_not_toast_again(void)
+{
+    bs_notices *n = bs_notices_new();
+    bs_notices_raise(n, "a", "One.");
+    bs_notices_sync(n, 0, false);
+    bs_notices_sync(n, BS_NOTICE_TOAST_MS, false);
+    CHECK(!bs_notices_raise(n, "a", "One."));
+    bs_notices_sync(n, BS_NOTICE_TOAST_MS + 1, false);
+    CHECK(bs_notices_toast(n) == NULL);
+    CHECK_INT(bs_notices_count(n), 1);
+    bs_notices_free(n);
+}
+
+static void test_toasts_come_one_at_a_time(void)
+{
+    bs_notices *n = bs_notices_new();
+    bs_notices_raise(n, "a", "First.");
+    bs_notices_raise(n, "b", "Second.");
+    bs_notices_sync(n, 0, false);
+    CHECK_STR(bs_notices_toast(n), "First.");
+    bs_notices_sync(n, BS_NOTICE_TOAST_MS, false);
+    CHECK_STR(bs_notices_toast(n), "Second.");
+    bs_notices_sync(n, 2 * BS_NOTICE_TOAST_MS, false);
+    CHECK(bs_notices_toast(n) == NULL);
+    CHECK_INT(bs_notices_count(n), 2);
+    bs_notices_free(n);
+}
+
+static void test_a_notice_clears_itself_and_takes_its_toast_with_it(void)
+{
+    bs_notices *n = bs_notices_new();
+    bs_notices_raise(n, "a", "One.");
+    bs_notices_sync(n, 0, false);
+    CHECK(bs_notices_clear(n, "a"));
+    CHECK(bs_notices_toast(n) == NULL);
+    CHECK_INT(bs_notices_count(n), 0);
+    CHECK(!bs_notices_clear(n, "a"));
+    bs_notices_free(n);
+}
+
+static void test_dismiss_hides_it_until_its_cause_changes(void)
+{
+    bs_notices *n = bs_notices_new();
+    bs_notices_raise(n, "a", "One.");
+    bs_notices_sync(n, 0, false);
+    bs_notices_dismiss(n, "a");
+    CHECK_INT(bs_notices_count(n), 0);
+    CHECK(bs_notices_toast(n) == NULL);
+    /* The same cause, raised again: still hidden. */
+    CHECK(!bs_notices_raise(n, "a", "One."));
+    CHECK_INT(bs_notices_count(n), 0);
+    /* The cause changed (a different sentence): back, with a toast. */
+    CHECK(bs_notices_raise(n, "a", "One, differently."));
+    CHECK_INT(bs_notices_count(n), 1);
+    bs_notices_sync(n, 5, false);
+    CHECK_STR(bs_notices_toast(n), "One, differently.");
+    /* Cleared and raised again: a new Notice. */
+    bs_notices_dismiss(n, "a");
+    bs_notices_clear(n, "a");
+    bs_notices_raise(n, "a", "One, differently.");
+    CHECK_INT(bs_notices_count(n), 1);
+    bs_notices_free(n);
+}
+
+static void test_the_toast_is_held_while_a_session_runs_and_shown_in_full_after(void)
+{
+    bs_notices *n = bs_notices_new();
+    bs_notices_raise(n, "a", "Raised during playback.");
+    bs_notices_sync(n, 100, true);
+    CHECK(bs_notices_toast(n) == NULL);
+    CHECK_INT(bs_notices_next_deadline_ms(n), -1);
+    bs_notices_sync(n, 100 + 60 * 60 * 1000, true); /* an hour of film */
+    CHECK(bs_notices_toast(n) == NULL);
+    bs_notices_sync(n, 5000000, false);
+    CHECK_STR(bs_notices_toast(n), "Raised during playback.");
+    CHECK_INT(bs_notices_next_deadline_ms(n), 5000000 + BS_NOTICE_TOAST_MS);
+    /* A session starting under a showing toast hides it; it returns whole. */
+    bs_notices_sync(n, 5002000, true);
+    CHECK(bs_notices_toast(n) == NULL);
+    bs_notices_sync(n, 6000000, false);
+    CHECK_INT(bs_notices_next_deadline_ms(n), 6000000 + BS_NOTICE_TOAST_MS);
+    bs_notices_free(n);
+}
+
+/* ---- Through the core ------------------------------------------------------- */
+
+static void press(bs_core *core, bs_action action) { bs_core_on_action(core, &(bs_action_event){.action = action}); }
+static const bs_screen_model *model(bs_core *core) { return bs_core_model(core); }
+static bs_screen_kind top_kind(bs_core *core) { return bs_model_top(model(core))->kind; }
+
+static void advance(test_env *env, int64_t ms)
+{
+    fake_clock_advance(&env->clock, ms);
+    int64_t due = bs_core_next_deadline_ms(env->core);
+    if (due >= 0 && env->clock.monotonic_ms >= due)
+        bs_core_tick(env->core);
+}
+
+static bool has_notice_containing(bs_core *core, const char *text)
+{
+    const bs_model_notices *n = &model(core)->notices;
+    for (size_t i = 0; i < n->count; i++)
+        if (strstr(n->items[i].sentence, text))
+            return true;
+    return false;
+}
+
+/* Config with a rule per source, into a stand-in share holding a movie. */
+static void load_config(test_env *env, const char *extra_rules)
+{
+    const char *tv = test_env_mkdir(env, "share/TV");
+    const char *movies = test_env_mkdir(env, "share/Movies");
+    char *toml = bs_xasprintf("%s"
+                              "[[path_map]]\nfrom = \"/tv\"\nto = \"%s\"\nsource = \"sonarr\"\n"
+                              "[[path_map]]\nfrom = \"/movies\"\nto = \"%s\"\nsource = \"radarr\"\n%s",
+                              test_minimal_config, tv, movies, extra_rules ? extra_rules : "");
+    const bs_config_result *r = test_env_load_config(env, toml);
+    CHECK(r->config != NULL);
+    free(toml);
+}
+
+static void serve_movies(test_env *env)
+{
+    test_env_write(env, "share/Movies/Dune (2021)/Dune.mkv", "not really a video", 0644);
+    test_env_write(env, "share/Movies/Alien/Alien.mkv", "not really a video", 0644);
+    fake_movie movies[] = {
+        {.tmdb = 438631, .title = "Dune", .year = 2021, .file = "/movies/Dune (2021)/Dune.mkv",
+         .date_added = "2026-01-01T00:00:00Z"},
+        {.tmdb = 348, .title = "Alien", .year = 1979, .file = "/movies/Alien/Alien.mkv",
+         .date_added = "2026-01-02T00:00:00Z"},
+    };
+    fake_radarr_serve_movies(&env->http, movies, 2);
+}
+
+static void serve_healthy_sources(test_env *env)
+{
+    fake_http *h = &env->http;
+    fake_http_respond(h, SONARR "/system/status", 200, "{\"appName\":\"Sonarr\",\"version\":\"4.0.20.1\"}");
+    fake_http_respond(h, RADARR "/system/status", 200, "{\"appName\":\"Radarr\",\"version\":\"6.4.4.1\"}");
+    fake_http_respond(h, SONARR "/rootfolder", 200, "[{\"id\":1,\"path\":\"/tv/\",\"accessible\":true}]");
+    fake_http_respond(h, RADARR "/rootfolder", 200, "[{\"id\":1,\"path\":\"/movies\",\"accessible\":true}]");
+    fake_http_respond(h, SONARR "/series", 200,
+                      "[{\"id\":9,\"path\":\"/tv/Bluey\",\"statistics\":{\"episodeFileCount\":3}}]");
+    fake_http_respond(h, SONARR "/episodefile?seriesId=9", 200,
+                      "[{\"id\":1,\"path\":\"/tv/Bluey/Season 1/Bluey - S01E01.mkv\"}]");
+    test_env_write(env, "share/TV/Bluey/Season 1/Bluey - S01E01.mkv", "not really a video", 0644);
+    serve_movies(env);
+}
+
+static void remove_share_file(test_env *env, const char *relpath)
+{
+    char *path = bs_path_join(env->root, relpath);
+    unlink(path);
+    free(path);
+}
+
+/* A catalog from a good sync, then a fresh core (a restart) for the test. */
+static void seed_catalog_then_restart(test_env *env)
+{
+    serve_movies(env);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK(bs_model_find_section(model(core), BS_SECTION_GRID)->item_count == 2);
+    test_env_stop(env);
+}
+
+static void test_an_unreachable_radarr_keeps_the_library_with_one_notice_giving_its_age(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    seed_catalog_then_restart(env);
+    fake_http_fail(&env->http, RADARR "/movie", BS_HTTP_CONNECT_FAILED);
+    fake_clock_advance(&env->clock, 2 * HOUR_MS);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    CHECK_INT(bs_model_find_section(model(core), BS_SECTION_GRID)->item_count, 2); /* the last catalog */
+    CHECK_INT(model(core)->notices.count, 1);
+    CHECK_CONTAINS(model(core)->notices.items[0].sentence, "Can't reach Radarr. Showing your library as of 2 hours ago.");
+    CHECK_CONTAINS(model(core)->notices.items[0].sentence, "connection refused"); /* the reason */
+    CHECK_STR(model(core)->notices.toast, model(core)->notices.items[0].sentence);
+    CHECK_STR(model(core)->notices.label, "1 notice");
+    test_env_free(env);
+}
+
+/* Sonarr's light sync raises and clears its own Notice, as Radarr's does. */
+static void test_an_unreachable_sonarr_raises_its_notice_and_a_good_sync_clears_it(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    seed_catalog_then_restart(env);
+    fake_http_fail(&env->http, SONARR "/series", BS_HTTP_CONNECT_FAILED);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK(has_notice_containing(core, "Can't reach Sonarr"));
+    test_env_stop(env);
+    fake_http_respond(&env->http, SONARR "/series", 200, "[]");
+    core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK(!has_notice_containing(core, "Sonarr"));
+    test_env_free(env);
+}
+
+static void test_the_toast_ends_after_8_seconds_but_the_notice_stays(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    seed_catalog_then_restart(env);
+    fake_http_fail(&env->http, RADARR "/movie", BS_HTTP_TIMEOUT);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK(model(core)->notices.toast != NULL);
+    CHECK_INT(model(core)->next_deadline_ms, env->clock.monotonic_ms + BS_NOTICE_TOAST_MS);
+
+    advance(env, BS_NOTICE_TOAST_MS - 1);
+    CHECK(model(core)->notices.toast != NULL);
+    advance(env, 1);
+    CHECK(model(core)->notices.toast == NULL);
+    CHECK_INT(model(core)->notices.count, 1);
+    CHECK_INT(model(core)->next_deadline_ms, -1);
+    test_env_free(env);
+}
+
+static void test_a_good_sync_clears_the_notice(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    /* Radarr's status check fails but its sync works: the problem was
+     * transient, and the good sync clears the one Notice for the source. */
+    fake_http_fail(&env->http, RADARR "/system/status", BS_HTTP_CONNECT_FAILED);
+    env->http.hold = true;
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(model(core)->notices.count, 0);
+    fake_http_release(&env->http);
+    CHECK_INT(model(core)->notices.count, 0); /* raised by the status answer, cleared by the sync's */
+    test_env_free(env);
+}
+
+static void test_only_the_first_failure_raises_the_notice(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    fake_http_fail(&env->http, RADARR "/system/status", BS_HTTP_CONNECT_FAILED);
+    fake_http_fail(&env->http, RADARR "/movie", BS_HTTP_CONNECT_FAILED);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    /* The status check and the sync both failed: one Notice for Radarr. */
+    CHECK_INT(model(core)->notices.count, 1);
+    advance(env, BS_NOTICE_TOAST_MS);
+    CHECK(model(core)->notices.toast == NULL);
+    test_env_free(env);
+}
+
+static void test_the_rail_has_a_notices_entry_that_opens_the_notices_page(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    seed_catalog_then_restart(env);
+    fake_http_fail(&env->http, RADARR "/movie", BS_HTTP_CONNECT_FAILED);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+
+    for (int i = 0; i < BS_POSTER_GRID_COLUMNS; i++)
+        press(core, BS_ACTION_LEFT);
+    CHECK(model(core)->rail.focused);
+    for (int i = 0; i < 6; i++)
+        press(core, BS_ACTION_DOWN); /* never wraps; the last entry is the notices */
+    CHECK_INT(model(core)->rail.focus_entry, BS_RAIL_ENTRY_COUNT);
+    CHECK_STR(model(core)->notices.label, "1 notice");
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_notices_page);
+    const bs_model_section *list = bs_model_find_section(model(core), BS_SECTION_BUTTONS);
+    CHECK(list != NULL);
+    CHECK_INT(list->item_count, 1);
+    CHECK_CONTAINS(list->items[0].lines[0], "Can't reach Radarr.");
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    test_env_free(env);
+}
+
+static void test_the_rail_has_no_notices_entry_without_notices(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    serve_movies(env);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK(model(core)->notices.label == NULL);
+    for (int i = 0; i < BS_POSTER_GRID_COLUMNS; i++)
+        press(core, BS_ACTION_LEFT);
+    for (int i = 0; i < 6; i++)
+        press(core, BS_ACTION_DOWN);
+    CHECK_INT(model(core)->rail.focus_entry, BS_RAIL_ENTRY_COUNT - 1);
+    test_env_free(env);
+}
+
+static void test_dismiss_from_the_menu_hides_the_notice_and_its_rail_entry(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    seed_catalog_then_restart(env);
+    fake_http_fail(&env->http, RADARR "/movie", BS_HTTP_CONNECT_FAILED);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    for (int i = 0; i < BS_POSTER_GRID_COLUMNS; i++)
+        press(core, BS_ACTION_LEFT);
+    for (int i = 0; i < 6; i++)
+        press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_notices_page);
+
+    press(core, BS_ACTION_MENU);
+    CHECK(model(core)->overlay.active);
+    const bs_model_item *entry = bs_model_overlay_focused(model(core));
+    CHECK(entry != NULL);
+    CHECK_STR(entry->lines[0], "Dismiss");
+    press(core, BS_ACTION_SELECT);
+
+    CHECK(!model(core)->overlay.active);
+    CHECK_INT(top_kind(core), BS_SCREEN_notices_page);
+    CHECK_INT(model(core)->notices.count, 0);
+    CHECK(model(core)->notices.label == NULL);
+    const bs_model_section *list = bs_model_find_section(model(core), BS_SECTION_BUTTONS);
+    CHECK_INT(list->item_count, 0);
+    CHECK_STR(list->empty_text, "No notices");
+    test_env_free(env);
+}
+
+/* ---- Holding during playback ----------------------------------------------- */
+
+static void test_a_notice_raised_during_playback_toasts_after_it(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    seed_catalog_then_restart(env);
+    fake_http_fail(&env->http, RADARR "/movie", BS_HTTP_CONNECT_FAILED);
+    env->http.hold = true;
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core); /* the sync is asked, not answered yet */
+
+    press(core, BS_ACTION_SELECT); /* the first Movie's page */
+    press(core, BS_ACTION_SELECT); /* Play */
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+
+    fake_http_release(&env->http); /* the sync fails, mid-playback */
+    CHECK_INT(model(core)->notices.count, 1);
+    CHECK(model(core)->notices.toast == NULL);
+    advance(env, 10 * BS_NOTICE_TOAST_MS);
+    CHECK(model(core)->notices.toast == NULL);
+
+    press(core, BS_ACTION_BACK); /* stop: back on the page */
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK(model(core)->notices.toast != NULL);
+    CHECK_INT(model(core)->next_deadline_ms, env->clock.monotonic_ms + BS_NOTICE_TOAST_MS);
+    advance(env, BS_NOTICE_TOAST_MS);
+    CHECK(model(core)->notices.toast == NULL);
+    CHECK_INT(model(core)->notices.count, 1);
+    test_env_free(env);
+}
+
+static void test_a_toast_showing_when_playback_starts_waits_for_the_end(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    seed_catalog_then_restart(env);
+    fake_http_fail(&env->http, RADARR "/movie", BS_HTTP_CONNECT_FAILED);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK(model(core)->notices.toast != NULL);
+
+    press(core, BS_ACTION_SELECT);
+    press(core, BS_ACTION_SELECT); /* Play */
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK(model(core)->notices.toast == NULL);
+    press(core, BS_ACTION_BACK);
+    CHECK(model(core)->notices.toast != NULL);
+    test_env_free(env);
+}
+
+/* ---- The background startup checks ------------------------------------------ */
+
+static void test_checks_wait_for_the_first_tick_and_find_nothing_wrong_when_all_is_well(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    bs_core *core = test_env_start(env);
+    CHECK_INT(env->http.call_count, 0); /* the first screen first */
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    bs_core_tick(core);
+    CHECK(env->http.call_count > 0);
+    CHECK_INT(model(core)->notices.count, 0);
+    /* One sample file per root folder was opened through the async probe. */
+    CHECK_INT(env->fs.probe_count, 2);
+    test_env_free(env);
+}
+
+static void test_checks_that_are_not_asked_for_do_not_run(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    serve_healthy_sources(env);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(env->fs.probe_count, 0);
+    for (size_t i = 0; i < env->http.call_count; i++)
+        CHECK(strstr(env->http.calls[i].url, "system/status") == NULL);
+    test_env_free(env);
+}
+
+static void test_an_unreachable_source_at_startup_raises_a_notice_with_the_reason(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    /* Sonarr down altogether: the status check and the light sync both find
+     * it, and they share the one "source:sonarr" Notice (a good sync clears
+     * it, so a refused status with a working /series isn't a real case). */
+    fake_http_fail(&env->http, SONARR "/*", BS_HTTP_CONNECT_FAILED);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(model(core)->notices.count, 1);
+    CHECK_CONTAINS(model(core)->notices.items[0].sentence, "Can't reach Sonarr at http://sonarr.test:8989");
+    CHECK_CONTAINS(model(core)->notices.items[0].sentence, "Check sonarr.url");
+    test_env_free(env);
+}
+
+static void test_the_wrong_app_at_a_url_raises_a_notice(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    fake_http_respond(&env->http, SONARR "/system/status", 200, "{\"appName\":\"Radarr\",\"version\":\"6.4.4.1\"}");
+    fake_http_respond(&env->http, SONARR "/series", 404, ""); /* Radarr has no /series */
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK(has_notice_containing(core, "sonarr.url http://sonarr.test:8989 points at Radarr, not Sonarr. Fix sonarr.url."));
+    test_env_free(env);
+}
+
+static void test_a_root_folder_without_a_rule_raises_a_notice(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    fake_http_respond(&env->http, RADARR "/rootfolder", 200,
+                      "[{\"id\":1,\"path\":\"/movies\",\"accessible\":true},{\"id\":2,\"path\":\"/kids\",\"accessible\":true}]");
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(model(core)->notices.count, 1);
+    CHECK_STR(model(core)->notices.items[0].sentence,
+              "Radarr root folder /kids has no path mapping. Run bigscreen paths on this machine.");
+    test_env_free(env);
+}
+
+static void test_a_sample_file_missing_from_the_share_raises_a_notice(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    remove_share_file(env, "share/Movies/Alien/Alien.mkv");
+    remove_share_file(env, "share/Movies/Dune (2021)/Dune.mkv");
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(model(core)->notices.count, 1);
+    CHECK_CONTAINS(model(core)->notices.items[0].sentence,
+                   "This file isn't on the Media Share. Check the path mapping or Radarr. ");
+    CHECK_CONTAINS(model(core)->notices.items[0].sentence, "/share/Movies/");
+    test_env_free(env);
+}
+
+static void test_an_unreadable_sample_file_raises_the_permission_notice(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    char *bluey = bs_path_join(env->root, "share/TV/Bluey/Season 1/Bluey - S01E01.mkv");
+    fake_fs_fail(&env->fs, bluey, EACCES);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(model(core)->notices.count, 1);
+    CHECK_CONTAINS(model(core)->notices.items[0].sentence,
+                   "bigscreen isn't allowed to read this file. Check its permissions on the NAS.");
+    free(bluey);
+    test_env_free(env);
+}
+
+static void test_a_media_share_that_cannot_be_reached_raises_the_unavailable_notice(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    char *movies = bs_path_join(env->root, "share/Movies");
+    fake_fs_fail(&env->fs, movies, EIO);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(model(core)->notices.count, 1);
+    char *expected = bs_xasprintf("The Media Share isn't available at %s.", movies);
+    CHECK_STR(model(core)->notices.items[0].sentence, expected);
+    free(expected);
+    free(movies);
+    test_env_free(env);
+}
+
+static void test_the_sample_probe_is_asynchronous(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    remove_share_file(env, "share/Movies/Alien/Alien.mkv");
+    remove_share_file(env, "share/Movies/Dune (2021)/Dune.mkv");
+    env->fs.hold = true; /* the Media Share is slow to answer */
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(env->fs.probe_count, 2);
+    CHECK_INT(model(core)->notices.count, 0);   /* still waiting; the window isn't */
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    fake_fs_release(&env->fs);
+    CHECK_INT(model(core)->notices.count, 1);
+    test_env_free(env);
+}
+
+int main(void)
+{
+    RUN(test_a_raised_notice_toasts_for_8_seconds_then_stays_listed);
+    RUN(test_raising_the_same_notice_again_does_not_toast_again);
+    RUN(test_toasts_come_one_at_a_time);
+    RUN(test_a_notice_clears_itself_and_takes_its_toast_with_it);
+    RUN(test_dismiss_hides_it_until_its_cause_changes);
+    RUN(test_the_toast_is_held_while_a_session_runs_and_shown_in_full_after);
+    RUN(test_an_unreachable_radarr_keeps_the_library_with_one_notice_giving_its_age);
+    RUN(test_an_unreachable_sonarr_raises_its_notice_and_a_good_sync_clears_it);
+    RUN(test_the_toast_ends_after_8_seconds_but_the_notice_stays);
+    RUN(test_a_good_sync_clears_the_notice);
+    RUN(test_only_the_first_failure_raises_the_notice);
+    RUN(test_the_rail_has_a_notices_entry_that_opens_the_notices_page);
+    RUN(test_the_rail_has_no_notices_entry_without_notices);
+    RUN(test_dismiss_from_the_menu_hides_the_notice_and_its_rail_entry);
+    RUN(test_a_notice_raised_during_playback_toasts_after_it);
+    RUN(test_a_toast_showing_when_playback_starts_waits_for_the_end);
+    RUN(test_checks_wait_for_the_first_tick_and_find_nothing_wrong_when_all_is_well);
+    RUN(test_checks_that_are_not_asked_for_do_not_run);
+    RUN(test_an_unreachable_source_at_startup_raises_a_notice_with_the_reason);
+    RUN(test_the_wrong_app_at_a_url_raises_a_notice);
+    RUN(test_a_root_folder_without_a_rule_raises_a_notice);
+    RUN(test_a_sample_file_missing_from_the_share_raises_a_notice);
+    RUN(test_an_unreadable_sample_file_raises_the_permission_notice);
+    RUN(test_a_media_share_that_cannot_be_reached_raises_the_unavailable_notice);
+    RUN(test_the_sample_probe_is_asynchronous);
+    return test_report();
+}

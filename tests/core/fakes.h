@@ -31,15 +31,31 @@ typedef struct fake_fs_failure {
     int error;
 } fake_fs_failure;
 
+typedef struct fake_fs_held {
+    uint64_t id;
+    int error;
+} fake_fs_held;
+
 typedef struct fake_fs {
     bs_fs_port port;
     const bs_fs_port *real;
     fake_fs_failure *failures;
     size_t failure_count;
+    /* Asynchronous probe_start: by default the answer goes to *core inside
+     * probe_start itself. With `hold` set, answers wait until
+     * fake_fs_release. `probes` lists every path asked, in order. */
+    struct bs_core **core; /* set by the harness */
+    bool hold;
+    fake_fs_held *held;
+    size_t held_count;
+    char **probes;
+    size_t probe_count;
 } fake_fs;
 
 void fake_fs_init(fake_fs *fs);
 void fake_fs_free(fake_fs *fs);
+/* Delivers every held probe answer to the core, oldest first; returns how many. */
+size_t fake_fs_release(fake_fs *fs);
 /* Every call on `path` (or below it) now fails with `error`. */
 void fake_fs_fail(fake_fs *fs, const char *path, int error);
 

@@ -13,6 +13,12 @@
 #include "core/ports.h"
 
 const bs_fs_port *bs_posix_fs(void);
+/* The fs port's asynchronous probe_start (ports.h) answers on a worker
+ * thread: the wake function is called (from that thread) when an answer is
+ * queued, and the loop calls bs_posix_fs_drain on the core's thread to
+ * deliver each one (bs_core_on_fs_result). Returns how many. */
+void bs_posix_fs_set_wake(void (*wake)(void));
+size_t bs_posix_fs_drain(void (*deliver)(void *ctx, uint64_t id, int err), void *ctx);
 const bs_clock_port *bs_posix_clock(void);
 
 /* Log sink writing every message to stderr and, once opened, to a file. */

@@ -24,6 +24,14 @@ bs_screen_kind bs_rail_screen_for(bs_rail_section section)
     }
 }
 
+/* The rail's entries are the sections, then, only while there are Notices,
+ * a last "N notices" entry (index BS_RAIL_ENTRY_COUNT) that opens the
+ * Notices page. */
+static int entry_count(const bs_core *core)
+{
+    return BS_RAIL_ENTRY_COUNT + (bs_notices_count(bs_core_notices(core)) > 0 ? 1 : 0);
+}
+
 /* An overlay (Exit confirm, Menu) has the input; the rail waits beneath. */
 static bool confirm_on_top(const bs_core *core) { return bs_core_overlay_on_top(core); }
 
@@ -31,13 +39,15 @@ bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_even
 {
     if (!rail->focused || confirm_on_top(core))
         return false;
+    if (rail->cursor >= entry_count(core)) /* the notices went away under it */
+        rail->cursor = entry_count(core) - 1;
     switch (event->action) {
     case BS_ACTION_UP:
         if (rail->cursor > 0)
             rail->cursor--;
         return true;
     case BS_ACTION_DOWN:
-        if (rail->cursor < BS_RAIL_ENTRY_COUNT - 1)
+        if (rail->cursor < entry_count(core) - 1)
             rail->cursor++;
         return true;
     case BS_ACTION_RIGHT:
@@ -45,7 +55,9 @@ bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_even
         return true;
     case BS_ACTION_SELECT:
         rail->focused = false;
-        if (rail->cursor != rail->current) {
+        if (rail->cursor == BS_RAIL_ENTRY_COUNT) {
+            bs_core_push_screen(core, BS_SCREEN_notices_page, NULL);
+        } else if (rail->cursor != rail->current) {
             rail->current = rail->cursor;
             bs_core_switch_section(core, bs_rail_screen_for((bs_rail_section)rail->current));
         }
@@ -80,7 +92,7 @@ void bs_rail_build_model(const bs_core *core, const bs_rail *rail, bs_screen_mod
         out->labels[i] = labels[i];
     out->current = rail->current;
     out->focused = holds_focus;
-    out->focus_entry = holds_focus ? rail->cursor : -1;
+    out->focus_entry = holds_focus ? (rail->cursor < entry_count(core) ? rail->cursor : entry_count(core) - 1) : -1;
     out->expanded = holds_focus;
     if (holds_focus)
         model->focus = (bs_focus){-1, -1};

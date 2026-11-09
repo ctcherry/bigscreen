@@ -31,6 +31,7 @@
 
 /* Notices */
 #define BS_NOTICE_TOAST_MS 8000
+#define BS_NOTICE_MAX 32 /* more than this are dropped (oldest kept); nothing honest raises that many */
 
 /* Catalog Source HTTP */
 #define BS_HTTP_TIMEOUT_MS 10000

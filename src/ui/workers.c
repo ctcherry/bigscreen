@@ -3,11 +3,13 @@
 
 #include "platform/artwork.h"
 #include "platform/http_curl.h"
+#include "platform/platform.h"
 #include "ui/player_mpv.h"
 
 void bs_workers_start(const bs_ui_options *opt)
 {
     bs_curl_http_set_wake(bs_ui_wake);
+    bs_posix_fs_set_wake(bs_ui_wake);
     if (opt->artwork)
         bs_artwork_set_wake(opt->artwork, bs_ui_wake);
     if (opt->player)
@@ -17,6 +19,7 @@ void bs_workers_start(const bs_ui_options *opt)
 void bs_workers_stop(const bs_ui_options *opt)
 {
     bs_curl_http_set_wake(NULL);
+    bs_posix_fs_set_wake(NULL);
     if (opt->artwork)
         bs_artwork_set_wake(opt->artwork, NULL);
     if (opt->player)
@@ -28,6 +31,8 @@ static void deliver_http(void *ctx, uint64_t id, bs_http_response *response)
     bs_core_on_http_response(ctx, id, response);
 }
 
+static void deliver_fs(void *ctx, uint64_t id, int err) { bs_core_on_fs_result(ctx, id, err); }
+
 static void art_ready(void *ctx, const char *handle) { bs_renderer_art_ready(ctx, handle); }
 
 static void deliver_player(void *ctx, const bs_player_event *event) { bs_core_on_player_event(ctx, event); }
@@ -35,6 +40,7 @@ static void deliver_player(void *ctx, const bs_player_event *event) { bs_core_on
 bool bs_workers_on_wake(bs_core *core, bs_renderer *renderer, const bs_ui_options *opt)
 {
     bs_curl_http_drain(deliver_http, core);
+    bs_posix_fs_drain(deliver_fs, core);
     if (opt->artwork)
         bs_artwork_drain_ready(opt->artwork, art_ready, renderer);
     if (opt->player)
