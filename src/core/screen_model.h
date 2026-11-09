@@ -187,6 +187,9 @@ typedef struct bs_model_info {
      * Automatic). */
     int season_count;
     char *tag;
+    /* Appended by ticket 21: the Unplayable reason line, quiet, above the
+     * page's buttons ("This file looks damaged."); NULL = none. */
+    char *unplayable;
 } bs_model_info;
 
 /* Playback (appended by ticket 09): what the playback screen shows. It is
@@ -257,6 +260,15 @@ typedef struct bs_model_playback {
     int countdown_s;
     bs_playback_end end;
     char *end_title;
+    /* Appended by ticket 21. MESSAGE: `heading` ("Couldn't play Dune",
+     * "Playback stopped") over the reason sentence (`message`) and a
+     * quieter `detail` (the path, the --check --files hint, mpv's message;
+     * NULL = none). `waiting`: the Media Share is slow to answer, "Waiting
+     * for the Media Share…" shows (on the hold screen while STARTING, with
+     * a spinner over the last frame while PLAYING). */
+    char *heading;
+    char *detail;
+    bool waiting;
 } bs_model_playback;
 
 /* Notices (appended by ticket 20; core/notices.h). `items` are the active,

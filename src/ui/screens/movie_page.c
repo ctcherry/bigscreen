@@ -11,6 +11,7 @@
 
 #include "ui/hit.h"
 #include "ui/backdrop.h"
+#include "ui/cards.h"
 #include "ui/gfx.h"
 #include "ui/info_area.h"
 #include "ui/screens/painter.h"
@@ -114,6 +115,8 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
      * so a short or missing overview doesn't pull them up too far. */
     float btn_y = bs_info_area_draw(&m->info, &layout, ctx, &p->fade_end) + BTN_GAP_ABOVE;
     btn_y = btn_y < BTN_Y_MIN ? BTN_Y_MIN : btn_y > BTN_Y_MAX ? BTN_Y_MAX : btn_y;
+    /* The Unplayable reason, a quiet line just above the buttons (21). */
+    bs_cant_play_line(ctx, m->info.unplayable, LEFT, btn_y - 30, 30, 1560);
 
     int focus;
     const bs_model_section *b = the_buttons(m, &focus);

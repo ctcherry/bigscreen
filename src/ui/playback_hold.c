@@ -93,20 +93,24 @@ static void draw_logo(bs_playback_hold *h, bs_paint_ctx *ctx)
 }
 
 /* A ring of short strokes with a soft tail turning round it. */
-static void draw_spinner(bs_playback_hold *h, double now_ms)
+void bs_spinner_draw(float cx, float cy, float radius, double t0_ms, double now_ms)
 {
-    double turn = fmod((now_ms - h->spin_t0) / SPINNER_PERIOD_MS, 1.0);
-    float cx = BS_CANVAS_W / 2.0f;
+    double turn = fmod((now_ms - t0_ms) / SPINNER_PERIOD_MS, 1.0);
     for (int i = 0; i < SPINNER_SEGMENTS; i++) {
         double a = 2.0 * M_PI * i / SPINNER_SEGMENTS - M_PI / 2;
         /* How far behind the head this stroke is, 0..1. */
         double behind = fmod(turn - (double)i / SPINNER_SEGMENTS + 1.0, 1.0);
         bs_color c = BS_COLOR_TEXT;
         c.a = 0.10f + 0.45f * (float)pow(1.0 - behind, 3.0);
-        float x0 = cx + (float)cos(a) * SPINNER_R * 0.55f, y0 = SPINNER_Y + (float)sin(a) * SPINNER_R * 0.55f;
-        float x1 = cx + (float)cos(a) * SPINNER_R, y1 = SPINNER_Y + (float)sin(a) * SPINNER_R;
-        bs_gfx_line(x0, y0, x1, y1, 3.0f, c);
+        float x0 = cx + (float)cos(a) * radius * 0.55f, y0 = cy + (float)sin(a) * radius * 0.55f;
+        float x1 = cx + (float)cos(a) * radius, y1 = cy + (float)sin(a) * radius;
+        bs_gfx_line(x0, y0, x1, y1, radius * 0.19f, c);
     }
+}
+
+static void draw_spinner(bs_playback_hold *h, double now_ms)
+{
+    bs_spinner_draw(BS_CANVAS_W / 2.0f, SPINNER_Y, SPINNER_R, h->spin_t0, now_ms);
 }
 
 static void draw_hold(bs_playback_hold *h, bs_paint_ctx *ctx, bool spinner)

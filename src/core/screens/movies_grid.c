@@ -109,6 +109,7 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
         bs_model_item_set_image(item, BS_IMAGE_CLEARLOGO, m->clearlogo);
         item->watched = m->watch.watched;
         item->progress = bs_watch_progress(&m->watch, m->runtime_min);
+        item->unplayable = bs_library_unplayable(bs_core_library_db(core), BS_SUBJECT_MOVIE, m->key, NULL); /* 21 */
     }
     int strip = bs_poster_grid_model_strip(model, &g->pg);
     bs_poster_grid_model_focus(model, &g->pg, header, section, strip);

@@ -17,6 +17,7 @@
 
 #include "ui/hit.h"
 #include "ui/backdrop.h"
+#include "ui/cards.h"
 #include "ui/gfx.h"
 #include "ui/info_area.h"
 #include "ui/screens/painter.h"
@@ -181,7 +182,9 @@ static void draw_mark(const bs_model_item *item, float cy)
 {
     if (item->disabled)
         return;
-    if (item->watched) {
+    if (item->unplayable) { /* ticket 21: in place of the watch mark */
+        bs_cant_play_glyph(COL_MARK, cy, 32, BS_COLOR_CANT_PLAY);
+    } else if (item->watched) {
         float cx = COL_MARK;
         bs_gfx_line(cx - 16, cy + 1, cx - 5, cy + 12, 4.5f, BS_COLOR_AMBER);
         bs_gfx_line(cx - 5, cy + 12, cx + 17, cy - 13, 4.5f, BS_COLOR_AMBER);
@@ -276,6 +279,8 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
                 text = BS_COLOR_TEXT_DIM;
         }
         bs_text_draw(ctx->text, BS_FONT_MEDIUM, BTN_LABEL, LEFT + (w - lw) / 2, BTN_Y + BTN_H / 2 + 13, label, text);
+        /* The Unplayable reason for the Episode it plays, beside it (21). */
+        bs_cant_play_line(ctx, m->info.unplayable, LEFT + w + 40, BTN_Y + BTN_H / 2 + 11, 30, RIGHT - LEFT - w - 40);
         if (s.focus_kind == BS_SECTION_BUTTONS && !item->disabled) {
             ring = r;
             have_ring = true;

@@ -3,10 +3,12 @@
  *
  *   bigscreen [--config <path>]            launch
  *   bigscreen --check [--config <path>]    run both tiers of startup checks, exit 1 on failure
+ *   bigscreen --check --files              open every listed file, print the unreadable ones
+ *                                          grouped by reason; exit 1 if any
  *   bigscreen paths [--share-root <dir>]   suggest [[path_map]] rules; exit 1 if any root
  *                                          folder wasn't found or a source failed
  *
- * Later tickets add `--check --files`, `keys` and `--bench` here:
+ * Later tickets add `--bench` here:
  * one handler function per command, dispatched from bs_cli_main.
  *
  * Exit codes: 0 success, 1 a check or startup failed, 2 bad usage.

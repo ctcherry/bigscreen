@@ -23,7 +23,16 @@ double bs_card_draw_poster(bs_paint_ctx *ctx, const bs_model_item *item, bs_rect
  * "+N more" badge top right; then the watch marks. Returns when its fades
  * end, or -1. */
 double bs_card_draw_landscape(bs_paint_ctx *ctx, const bs_model_item *item, bs_rect r);
-/* The Watched tick (top right) and the Resume Point bar (along the foot). */
+/* The Watched tick (top right), the Resume Point bar (along the foot) and
+ * the can't-play mark (top left, ticket 21). */
 void bs_card_draw_marks(const bs_model_item *item, bs_rect r);
+
+/* The can't-play mark (ticket 21): a slashed ring of diameter `d`, the
+ * same glyph on cards, Episode rows and the reason line. */
+#define BS_COLOR_CANT_PLAY ((bs_color){0.96f, 0.47f, 0.42f, 1})
+void bs_cant_play_glyph(float cx, float cy, float d, bs_color c);
+/* A page's Unplayable reason line: the glyph, then "Can't play · <reason>"
+ * in quiet text, starting at `x` on `baseline`. */
+void bs_cant_play_line(bs_paint_ctx *ctx, const char *reason, float x, float baseline, float size, float max_w);
 
 #endif

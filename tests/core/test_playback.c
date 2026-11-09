@@ -271,12 +271,15 @@ static void test_a_file_missing_from_the_share_is_a_message(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env, NULL);
-    fake_fs_fail(&env->fs, env->share_dir, ENOENT);
+    char *file = bs_path_join(env->share_dir, "m01.mkv");
+    fake_fs_fail(&env->fs, file, ENOENT);
     open_page(core, 0);
     press(core, BS_ACTION_SELECT);
     CHECK_INT(fake_player_count(&env->player, "load"), 0);
     CHECK_INT(model(core)->playback.phase, BS_PLAYBACK_MESSAGE);
-    CHECK_STR(model(core)->playback.message, "This file isn't on the Media Share.");
+    CHECK_STR(model(core)->playback.message, "This file isn't on the Media Share. Check the path mapping or Radarr.");
+    CHECK_STR(model(core)->playback.detail, file); /* plus the path */
+    free(file);
     press(core, BS_ACTION_SELECT); /* OK also returns */
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     test_env_free(env);
@@ -286,10 +289,13 @@ static void test_an_unreadable_file_is_a_message(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env, NULL);
-    fake_fs_fail(&env->fs, env->share_dir, EACCES);
+    char *file = bs_path_join(env->share_dir, "m01.mkv");
+    fake_fs_fail(&env->fs, file, EACCES);
+    free(file);
     open_page(core, 0);
     press(core, BS_ACTION_SELECT);
-    CHECK_STR(model(core)->playback.message, "bigscreen isn't allowed to read this file.");
+    CHECK_STR(model(core)->playback.message,
+              "bigscreen isn't allowed to read this file. Check its permissions on the NAS.");
     test_env_free(env);
 }
 
@@ -311,7 +317,7 @@ static void test_a_player_failure_at_the_start_leaves_watch_state_untouched(void
     end_file(core, BS_PLAYER_END_ERROR, "unrecognized file format");
     const bs_screen_model *m = model(core);
     CHECK_INT(m->playback.phase, BS_PLAYBACK_MESSAGE);
-    CHECK_CONTAINS(m->playback.message, "can't play this file");
+    CHECK_STR(m->playback.message, "This doesn't look like a video file.");
     CHECK_INT(fake_player_count(&env->player, "pause"), pauses); /* never unpaused */
     CHECK_STR(env->artwork.calls.count ? env->artwork.calls.items[env->artwork.calls.count - 1] : NULL,
               "paused no");
@@ -671,6 +677,8 @@ static void test_a_failure_mid_play_saves_the_last_good_position(void)
     loaded(core, 5400);
     play_to(core, 1234, 5400);
     end_file(core, BS_PLAYER_END_ERROR, "read error");
+    CHECK_INT(model(core)->playback.phase, BS_PLAYBACK_MESSAGE); /* "Playback stopped: ..." */
+    press(core, BS_ACTION_SELECT);
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     CHECK_INT(resume_of(env, "tmdb:1001"), 1234000);
     CHECK_INT(watch_column(env, "watched", "tmdb:1001"), 0);

@@ -119,7 +119,7 @@ typedef struct bs_home_picks {
 void bs_home_decide(const bs_home_input *in, int64_t now_ms, bs_home_picks *out);
 
 /* Ticket 21's hook: whether this Movie or Episode is known to be
- * Unplayable. Always false until Unplayable marks exist. */
+ * Unplayable (bs_library_unplayable). */
 bool bs_home_unplayable(sqlite3 *db, bs_subject_kind kind, const char *key);
 
 /* ---- From the stores ------------------------------------------------------- */

@@ -409,3 +409,47 @@ void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths)
         bs_ptr_list_push(paths, bs_db_column_dup(st, 0));
     sqlite3_finalize(st);
 }
+
+/* ---- Unplayable ------------------------------------------------------------------ */
+
+bool bs_catalog_set_unplayable(sqlite3 *db, const char *path, int64_t size, int64_t date_added_ms, const char *reason,
+                               const char *detail, char **error)
+{
+    sqlite3_stmt *st;
+    int rc = sqlite3_prepare_v2(db,
+                                "INSERT OR REPLACE INTO unplayable (path, size, date_added_ms, reason, detail)"
+                                " VALUES (?1, ?2, ?3, ?4, ?5)",
+                                -1, &st, NULL);
+    if (rc == SQLITE_OK) {
+        bs_db_bind_text(st, 1, path);
+        sqlite3_bind_int64(st, 2, size);
+        sqlite3_bind_int64(st, 3, date_added_ms);
+        bs_db_bind_text(st, 4, reason);
+        bs_db_bind_text(st, 5, detail);
+        rc = sqlite3_step(st);
+        sqlite3_finalize(st);
+    }
+    if (rc != SQLITE_DONE) {
+        *error = bs_xasprintf("can't record that %s is Unplayable: %s", path, sqlite3_errmsg(db));
+        return false;
+    }
+    return true;
+}
+
+bool bs_catalog_clear_unplayable(sqlite3 *db, const char *path, bool *cleared, char **error)
+{
+    *cleared = false;
+    sqlite3_stmt *st;
+    int rc = sqlite3_prepare_v2(db, "DELETE FROM unplayable WHERE path = ?1", -1, &st, NULL);
+    if (rc == SQLITE_OK) {
+        bs_db_bind_text(st, 1, path);
+        rc = sqlite3_step(st);
+        sqlite3_finalize(st);
+    }
+    if (rc != SQLITE_DONE) {
+        *error = bs_xasprintf("can't clear the Unplayable mark on %s: %s", path, sqlite3_errmsg(db));
+        return false;
+    }
+    *cleared = sqlite3_changes(db) > 0;
+    return true;
+}

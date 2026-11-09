@@ -40,13 +40,17 @@ static void clear_session(bs_playback *p)
     bs_pb_tracks_free(p);
     bs_pb_switch_clear(p);
     bs_pb_autoplay_clear(p);
-    /* The display outlives the session (ticket 10), and Auto-play's chain
-     * runs from one Episode to the next (ticket 14). */
+    bs_pb_fail_clear(p);
+    /* The display outlives the session (ticket 10), Auto-play's chain
+     * runs from one Episode to the next (ticket 14), and start checks
+     * still out are remembered (ticket 21). */
     struct bs_pb_display display = p->display;
     struct bs_pb_chain chain = p->chain;
+    struct bs_pb_probes probes = p->probes;
     *p = (bs_playback){0};
     p->display = display;
     p->chain = chain;
+    p->probes = probes;
 }
 
 /* The keys Watch State is saved under: every Episode on the file (ticket
@@ -152,20 +156,6 @@ void bs_pb_show_failure(bs_core *core, bs_playback *p, char *message)
     set_art_paused(core, p, false);
 }
 
-static char *probe_failure(int err)
-{
-    switch (err) {
-    case ENOENT:
-    case ENOTDIR:
-        return bs_xstrdup("This file isn't on the Media Share.");
-    case EACCES:
-    case EPERM:
-        return bs_xstrdup("bigscreen isn't allowed to read this file.");
-    default:
-        return bs_xasprintf("bigscreen can't read this file (%s).", strerror(err));
-    }
-}
-
 void bs_playback_play(bs_core *core, bs_playback *p, const bs_subject *subject, bool from_start)
 {
     if (p->active) {
@@ -185,7 +175,6 @@ void bs_playback_play(bs_core *core, bs_playback *p, const bs_subject *subject, 
 
 void bs_pb_start(bs_core *core, bs_playback *p, const bs_subject *subject, bool from_start)
 {
-    const bs_ports *ports = bs_core_ports(core);
     const bs_config *config = bs_core_config(core);
     char *key = bs_xstrdup(subject->key);
     clear_session(p);
@@ -197,6 +186,7 @@ void bs_pb_start(bs_core *core, bs_playback *p, const bs_subject *subject, bool 
     p->save_due_ms = -1;
     p->credits_ms = p->countdown_due_ms = -1; /* ticket 14 */
     p->phase = BS_PLAYBACK_STARTING;
+    p->from_start = from_start;
 
     char *source_path = NULL;
     bool episode = p->kind == BS_SUBJECT_EPISODE;
@@ -212,8 +202,9 @@ void bs_pb_start(bs_core *core, bs_playback *p, const bs_subject *subject, bool 
         return;
     }
     bs_pb_switch_on_play(core, p);
+    size_t rule = 0;
     char *path = bs_path_map(config->path_map, config->path_map_count, episode ? BS_SOURCE_SONARR : BS_SOURCE_RADARR,
-                             source_path, NULL);
+                             source_path, &rule);
     if (!path) {
         bs_pb_show_failure(core, p, bs_xasprintf("No [[path_map]] rule covers %s. Run bigscreen paths to add one.",
                                            source_path));
@@ -221,12 +212,17 @@ void bs_pb_start(bs_core *core, bs_playback *p, const bs_subject *subject, bool 
         return;
     }
     free(source_path);
-    int err = ports->fs->probe_readable(ports->fs->self, path);
-    if (err) {
-        bs_pb_show_failure(core, p, probe_failure(err));
-        free(path);
-        return;
-    }
+    /* The share is reachable and the file opens, asynchronously; then
+     * bs_pb_load (ticket 21). */
+    bs_pb_fail_check(core, p, path, config->path_map[rule].to);
+}
+
+void bs_pb_load(bs_core *core, bs_playback *p)
+{
+    const bs_ports *ports = bs_core_ports(core);
+    const bs_config *config = bs_core_config(core);
+    const char *path = p->path;
+    bool from_start = p->from_start;
     bs_watch_state ws = bs_library_watch_state(bs_core_library_db(core), p->key);
     int64_t start_ms = bs_watch_start_ms(ws.resume_ms, from_start);
     const bs_player_port *player = ports->player;
@@ -240,13 +236,11 @@ void bs_pb_start(bs_core *core, bs_playback *p, const bs_subject *subject, bool 
                  : -1;
     if (rc != 0) {
         bs_pb_show_failure(core, p, bs_xstrdup("bigscreen couldn't start its video player."));
-        free(path);
         return;
     }
     p->player_loaded = true;
     BS_LOG_I("playback", "%s %s from %lld ms: %s", from_start ? "play from start" : "play", p->key,
              (long long)start_ms, path);
-    free(path);
 }
 
 /* ---- Running ------------------------------------------------------------------ */
@@ -266,6 +260,7 @@ void bs_pb_set_paused(bs_core *core, bs_playback *p, bool paused)
         bs_pb_start_saving(core, p);
         bs_pb_overlay_paused_changed(core, p);
         bs_pb_autoplay_paused_changed(core, p);
+        bs_pb_fail_on_progress(core, p); /* the watchdog starts over (ticket 21) */
     }
 }
 
@@ -275,6 +270,7 @@ void bs_pb_begin_playing(bs_core *core, bs_playback *p)
     bs_core_ports(core)->player->set_pause(bs_core_ports(core)->player->self, false);
     bs_pb_start_saving(core, p);
     bs_pb_overlay_begin(core, p);
+    bs_pb_fail_on_progress(core, p); /* the watchdog (ticket 21) */
 }
 
 /* Ends the session: saves, stops the Player, releases the art, and pops the
@@ -320,18 +316,21 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
         if (p->loaded)
             return false;
         p->loaded = true;
+        bs_pb_fail_on_loaded(core, p); /* it plays: the Unplayable mark goes (ticket 21) */
         bs_pb_tracks_on_loaded(core, p); /* the tracks, before anything starts (ticket 13) */
         /* Switch the display and hold, or start now (ticket 10). */
         bs_pb_switch_on_loaded(core, p, e->fps);
         return true;
     case BS_PLAYER_TIME_POS: {
-        int64_t old_s = p->position_ms / 1000;
+        int64_t old_s = p->position_ms / 1000, old_ms = p->position_ms;
         p->position_ms = e->number > 0 ? (int64_t)(e->number * 1000.0) : 0;
         if (p->phase == BS_PLAYBACK_PLAYING)
             p->played = true;
+        /* The hung-share watchdog sees it move (ticket 21). */
+        bool waking = p->position_ms != old_ms && bs_pb_fail_on_progress(core, p);
         check_threshold(core, p);
         bool prompt = bs_pb_autoplay_on_position(core, p); /* the Next Episode prompt (ticket 14) */
-        return prompt || p->position_ms / 1000 != old_s;
+        return prompt || waking || p->position_ms / 1000 != old_s;
     }
     case BS_PLAYER_DURATION:
         p->duration_ms = e->number > 0 ? (int64_t)(e->number * 1000.0) : -1;
@@ -352,15 +351,15 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
     }
     case BS_PLAYER_TRACK_LIST:
         return bs_pb_tracks_on_list(core, p, e);
+    case BS_PLAYER_CACHE_STATE:
+        bs_pb_fail_on_cache(p, e->flag);
+        return false;
     case BS_PLAYER_END_FILE:
-        if (!p->loaded) {
-            /* It never started: Watch State stays as it was. */
-            p->player_loaded = false;
-            bs_pb_show_failure(core, p,
-                         e->text && e->text[0] ? bs_xasprintf("bigscreen can't play this file (%s).", e->text)
-                                               : bs_xstrdup("bigscreen can't play this file."));
+        /* Before the first frame it never started (Watch State stays as it
+         * was); after it, an error or an early end with a read error
+         * stops with a message (ticket 21). */
+        if (bs_pb_fail_on_end(core, p, e))
             return true;
-        }
         p->player_loaded = false; /* the Player is done with it */
         if (e->end_reason == BS_PLAYER_END_EOF && bs_pb_autoplay_on_eof(core, p))
             return true; /* the next Episode, or an end screen (ticket 14) */
@@ -393,6 +392,7 @@ int64_t bs_playback_next_deadline_ms(const bs_playback *p)
     due = bs_pb_min_deadline(due, bs_pb_switch_deadline(p));
     due = bs_pb_min_deadline(due, bs_pb_overlay_next_deadline_ms(p));
     due = bs_pb_min_deadline(due, bs_pb_autoplay_next_deadline_ms(p));
+    due = bs_pb_min_deadline(due, bs_pb_fail_deadline(p)); /* the watchdog (ticket 21) */
     return due;
 }
 
@@ -401,6 +401,7 @@ bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms)
     bool changed = bs_pb_switch_tick(core, p, now_ms); /* the hold ending (ticket 10) */
     changed |= bs_pb_overlay_tick(core, p, now_ms);    /* may end the session (ticket 12) */
     changed |= bs_pb_autoplay_tick(core, p, now_ms);   /* the countdown; may start the next Episode (ticket 14) */
+    changed |= bs_pb_fail_tick(core, p, now_ms);       /* the watchdog; may stop (ticket 21) */
     if (!p->active || p->phase != BS_PLAYBACK_PLAYING || p->save_due_ms < 0 || now_ms < p->save_due_ms)
         return changed;
     bs_pb_save(core, p, "periodic");
@@ -441,6 +442,7 @@ void bs_playback_free(bs_core *core, bs_playback *p)
         return;
     bs_playback_abandon(core, p);
     clear_session(p);
+    bs_pb_fail_free_probes(p);
     free(p);
 }
 
@@ -457,4 +459,5 @@ void bs_playback_build_model(const bs_playback *p, bs_screen_model *model)
     bs_pb_switch_build_model(p, model); /* the hold screen's art (ticket 10) */
     bs_pb_overlay_build_model(p, model, out);
     bs_pb_autoplay_build_model(p, model, out); /* the prompt and the end screens (ticket 14) */
+    bs_pb_fail_build_model(p, out);            /* the heading, detail and waiting (ticket 21) */
 }

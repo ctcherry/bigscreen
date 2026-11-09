@@ -4,6 +4,7 @@
  */
 #include "ui/cards.h"
 
+#include "ui/text.h"
 #include "ui/tween.h"
 
 #include <stddef.h>
@@ -22,8 +23,37 @@ static void draw_placeholder(bs_paint_ctx *ctx, const bs_model_item *item, bs_re
                              BS_ALIGN_CENTER, item->lines[1], BS_COLOR_TEXT_DIM);
 }
 
+void bs_cant_play_glyph(float cx, float cy, float d, bs_color c)
+{
+    float w = d * 0.12f;
+    bs_gfx_ring((bs_rect){cx - d / 2, cy - d / 2, d, d}, d / 2, w, 0, c);
+    float k = d * 0.5f * 0.70710678f - w / 2;
+    bs_gfx_line(cx - k, cy - k, cx + k, cy + k, w, c);
+}
+
+void bs_cant_play_line(bs_paint_ctx *ctx, const char *reason, float x, float baseline, float size, float max_w)
+{
+    if (!reason || !*reason)
+        return;
+    float d = size * 0.9f;
+    bs_cant_play_glyph(x + d / 2, baseline - size * 0.36f, d, BS_COLOR_CANT_PLAY);
+    float tx = x + d + size * 0.45f;
+    const char *lead = "Can't play \xc2\xb7 ";
+    bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, size, tx, baseline, lead, BS_COLOR_CANT_PLAY);
+    tx += bs_text_width(ctx->text, BS_FONT_SEMIBOLD, size, lead);
+    bs_text_draw_wrapped(ctx->text, BS_FONT_MEDIUM, size, tx, baseline, max_w - (tx - x), size * 1.2f, 1,
+                         BS_ALIGN_LEFT, reason, BS_COLOR_TEXT_DIM);
+}
+
 void bs_card_draw_marks(const bs_model_item *item, bs_rect r)
 {
+    if (item->unplayable) {
+        /* Top left, on a dark disc, so it reads over any art. */
+        float d = 40, cx = r.x + 14 + d / 2, cy = r.y + 14 + d / 2;
+        bs_color disc = {0.05f, 0.05f, 0.06f, 0.82f};
+        bs_gfx_rrect((bs_rect){cx - d / 2, cy - d / 2, d, d}, d / 2, disc, disc);
+        bs_cant_play_glyph(cx, cy, d * 0.62f, BS_COLOR_CANT_PLAY);
+    }
     if (item->watched) {
         float d = 40, cx = r.x + r.w - 14 - d / 2, cy = r.y + 14 + d / 2;
         bs_gfx_rrect((bs_rect){cx - d / 2, cy - d / 2, d, d}, d / 2, (bs_color){0.05f, 0.05f, 0.06f, 0.78f},

@@ -386,6 +386,8 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
         if (h->year > 0)
             bs_model_item_set_line(item, 1, "%d", h->year);
         item->badge = bs_xstrdup(h->is_series ? "Series" : "Movie");
+        if (!h->is_series) /* the can't-play mark (ticket 21) */
+            item->unplayable = bs_library_unplayable(bs_core_library_db(core), BS_SUBJECT_MOVIE, h->key, NULL);
         bs_model_item_set_image(item, BS_IMAGE_POSTER, h->poster);
         bs_model_item_set_image(item, BS_IMAGE_FANART, h->fanart);
         bs_model_item_set_image(item, BS_IMAGE_CLEARLOGO, h->clearlogo);

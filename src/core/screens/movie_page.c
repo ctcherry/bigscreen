@@ -146,6 +146,9 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     bs_model_info_set_image(info, BS_IMAGE_FANART, m->fanart);
     bs_model_info_set_image(info, BS_IMAGE_CLEARLOGO, m->clearlogo);
 
+    /* The Unplayable reason line above the buttons (ticket 21). */
+    if (!p->gone)
+        bs_library_unplayable(bs_core_library_db(core), BS_SUBJECT_MOVIE, p->key, &info->unplayable);
     int section = bs_model_add_section(model, BS_SECTION_BUTTONS, NULL, 0);
     if (p->gone) {
         bs_model_item *item = bs_model_add_item(model, section, BS_CARD_TEXT, BS_SUBJECT_NONE, NULL);

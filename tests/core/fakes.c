@@ -73,6 +73,14 @@ static void fs_probe_start(void *self, const char *path, uint64_t id)
     fake_fs *fs = self;
     fs->probes = bs_xrealloc(fs->probes, (fs->probe_count + 1) * sizeof *fs->probes);
     fs->probes[fs->probe_count++] = bs_xstrdup(path);
+    for (size_t i = 0; i < fs->hung_count; i++) {
+        size_t n = strlen(fs->hung[i]);
+        if (strncmp(path, fs->hung[i], n) == 0 && (path[n] == '\0' || path[n] == '/')) {
+            fs->held = bs_xrealloc(fs->held, (fs->held_count + 1) * sizeof *fs->held);
+            fs->held[fs->held_count++] = (fake_fs_held){.id = id, .path = bs_xstrdup(path)};
+            return;
+        }
+    }
     int err = injected(fs, path);
     if (!err)
         err = fs->real->probe_readable(fs->real->self, path);
@@ -90,6 +98,12 @@ size_t fake_fs_release(fake_fs *fs)
     while (fs->held_count) {
         fake_fs_held h = fs->held[0];
         memmove(fs->held, fs->held + 1, --fs->held_count * sizeof *fs->held);
+        if (h.path) {
+            h.error = injected(fs, h.path);
+            if (!h.error)
+                h.error = fs->real->probe_readable(fs->real->self, h.path);
+            free(h.path);
+        }
         if (fs->core && *fs->core)
             bs_core_on_fs_result(*fs->core, h.id, h.error);
         n++;
@@ -122,6 +136,19 @@ void fake_fs_fail(fake_fs *fs, const char *path, int error)
     fs->failures[fs->failure_count++] = (fake_fs_failure){.path = bs_xstrdup(path), .error = error};
 }
 
+void fake_fs_hang(fake_fs *fs, const char *path)
+{
+    fs->hung = bs_xrealloc(fs->hung, (fs->hung_count + 1) * sizeof *fs->hung);
+    fs->hung[fs->hung_count++] = bs_xstrdup(path);
+}
+
+void fake_fs_unhang(fake_fs *fs)
+{
+    for (size_t i = 0; i < fs->hung_count; i++)
+        free(fs->hung[i]);
+    fs->hung_count = 0;
+}
+
 void fake_fs_free(fake_fs *fs)
 {
     for (size_t i = 0; i < fs->failure_count; i++)
@@ -132,7 +159,14 @@ void fake_fs_free(fake_fs *fs)
     for (size_t i = 0; i < fs->probe_count; i++)
         free(fs->probes[i]);
     free(fs->probes);
+    for (size_t i = 0; i < fs->held_count; i++)
+        free(fs->held[i].path);
     free(fs->held);
+    for (size_t i = 0; i < fs->hung_count; i++)
+        free(fs->hung[i]);
+    free(fs->hung);
+    fs->hung = NULL;
+    fs->hung_count = 0;
     fs->probes = NULL;
     fs->probe_count = 0;
     fs->held = NULL;

@@ -83,9 +83,7 @@ static char *heading_of(const bs_library_episode *e)
  * "can't be played" end screen instead of an Auto-play that would fail. */
 static bool known_unplayable(bs_core *core, const char *key)
 {
-    (void)core;
-    (void)key;
-    return false;
+    return bs_library_unplayable(bs_core_library_db(core), BS_SUBJECT_EPISODE, key, NULL);
 }
 
 static int index_of(const bs_library_episodes *eps, const char *key)

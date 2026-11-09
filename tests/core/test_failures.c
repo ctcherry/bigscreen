@@ -1,0 +1,692 @@
+/* Playback failures and Unplayable (ticket 21): the eight reasons at the
+ * start (the asynchronous file check, the Player before its first frame)
+ * and partway through; the Unplayable lifecycle (set, shown on posters,
+ * cards, rows and pages, left out of Continue Watching and Recently Added,
+ * cleared when Play works, reset by an upgraded file); the Media Share
+ * Notice; the hung-share waits (5 s, 60 s) and Back always working.
+ * Actions, fake fs answers, scripted Player events and Clock advances in;
+ * the Screen Model, the Player's commands, Notices and state.db out. */
+#include <errno.h>
+#include <sqlite3.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../test.h"
+#include "harness.h"
+
+#define NO_ROW (-2)
+#define NOW 1794182400000LL
+#define DAY (24LL * 60 * 60 * 1000)
+
+#define DAMAGED "This file looks damaged."
+#define SHARE_GONE_PREFIX "The Media Share isn't available at "
+
+/* ---- Driving it ------------------------------------------------------------ */
+
+static void press(bs_core *core, bs_action action) { bs_core_on_action(core, &(bs_action_event){.action = action}); }
+static const bs_screen_model *model(bs_core *core) { return bs_core_model(core); }
+static bs_screen_kind top_kind(bs_core *core) { return bs_model_top(model(core))->kind; }
+static const bs_model_playback *pb(bs_core *core) { return &model(core)->playback; }
+
+static void event(bs_core *core, bs_player_event_kind kind, double number)
+{
+    bs_core_on_player_event(core, &(bs_player_event){.kind = kind, .number = number});
+}
+
+static void end_file(bs_core *core, bs_player_end_reason reason, const char *error, const char *detail)
+{
+    bs_core_on_player_event(
+        core, &(bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = reason, .text = error, .detail = detail});
+}
+
+static void cache_reading(bs_core *core, bool reading)
+{
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_CACHE_STATE, .flag = !reading});
+}
+
+static void loaded(bs_core *core, double duration_s)
+{
+    event(core, BS_PLAYER_DURATION, duration_s);
+    event(core, BS_PLAYER_LOADED, 1080);
+}
+
+static void advance(test_env *env, int64_t ms)
+{
+    int64_t end = env->clock.monotonic_ms + ms;
+    for (int guard = 0; guard < 1000; guard++) {
+        int64_t due = bs_core_next_deadline_ms(env->core);
+        if (due < 0 || due > end)
+            break;
+        if (due > env->clock.monotonic_ms)
+            fake_clock_advance(&env->clock, due - env->clock.monotonic_ms);
+        bs_core_tick(env->core);
+    }
+    if (end > env->clock.monotonic_ms)
+        fake_clock_advance(&env->clock, end - env->clock.monotonic_ms);
+}
+
+/* /movies and /tv map to share/movies and share/tv. */
+static char *movies_dir(test_env *env) { return bs_path_join(env->share_dir, "movies"); }
+
+static void load_config(test_env *env)
+{
+    char *movies = movies_dir(env);
+    char *tv = bs_path_join(env->share_dir, "tv");
+    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/movies\"\nto = \"%s\"\n"
+                              "[[path_map]]\nfrom = \"/tv\"\nto = \"%s\"\n",
+                              test_minimal_config, movies, tv);
+    CHECK(test_env_load_config(env, toml)->config != NULL);
+    free(toml);
+    free(movies);
+    free(tv);
+}
+
+/* Radarr's Movies "Movie 01".. (tmdb 1001..), files /movies/mNN.mkv on the
+ * share, added `added` with size `size`. */
+static void serve_movies(test_env *env, size_t count, const char *added, long long size)
+{
+    fake_movie movies[8];
+    char titles[8][32], files[8][48];
+    for (int i = 0; i < (int)count && i < 8; i++) {
+        snprintf(titles[i], sizeof titles[i], "Movie %02d", i + 1);
+        snprintf(files[i], sizeof files[i], "/movies/m%02d.mkv", i + 1);
+        char *rel = bs_xasprintf("share/movies/m%02d.mkv", i + 1);
+        test_env_write(env, rel, "not really a video", 0644);
+        free(rel);
+        movies[i] = (fake_movie){.tmdb = 1001 + (long long)i, .title = titles[i], .year = 2000, .file = files[i],
+                                 .date_added = added, .size = size};
+    }
+    fake_radarr_serve_movies(&env->http, movies, count);
+}
+
+static bs_core *start(test_env *env, size_t movies)
+{
+    load_config(env);
+    serve_movies(env, movies, "2026-01-01T00:00:00Z", 1000);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    test_open_section(core, BS_RAIL_MOVIES);
+    return core;
+}
+
+/* From the Movies grid: the `index`th Movie's page, then Play. */
+static void play(bs_core *core, int index)
+{
+    for (int i = 0; i < index; i++)
+        press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_SELECT);
+    press(core, BS_ACTION_SELECT);
+}
+
+static char *file_of(test_env *env, int n)
+{
+    char *dir = movies_dir(env);
+    char *name = bs_xasprintf("m%02d.mkv", n);
+    char *path = bs_path_join(dir, name);
+    free(dir);
+    free(name);
+    return path;
+}
+
+static const bs_model_item *grid_item(bs_core *core, int index)
+{
+    const bs_model_section *g = bs_model_find_section(model(core), BS_SECTION_GRID);
+    return g && (size_t)index < g->item_count ? &g->items[index] : NULL;
+}
+
+static const char *notice(bs_core *core, const char *key)
+{
+    const bs_model_notices *n = &model(core)->notices;
+    for (size_t i = 0; i < n->count; i++)
+        if (strcmp(n->items[i].key, key) == 0)
+            return n->items[i].sentence;
+    return NULL;
+}
+
+static int64_t watch_column(test_env *env, const char *column, const char *key)
+{
+    char *path = bs_dirs_state_db(&env->dirs);
+    sqlite3 *db = NULL;
+    sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL);
+    free(path);
+    char *sql = bs_xasprintf("SELECT %s FROM watch_state WHERE key = ?1", column);
+    int64_t out = NO_ROW;
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, key, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW)
+            out = sqlite3_column_type(st, 0) == SQLITE_NULL ? -1 : sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    free(sql);
+    sqlite3_close(db);
+    return out;
+}
+
+/* ---- The file check at the start -------------------------------------------------- */
+
+static void test_each_file_check_reason_is_one_sentence_with_its_detail(void)
+{
+    static const struct {
+        int err;
+        const char *message;
+        bool path_detail;
+        const char *detail;
+    } cases[] = {
+        {ENOENT, "This file isn't on the Media Share. Check the path mapping or Radarr.", true, NULL},
+        {EACCES, "bigscreen isn't allowed to read this file. Check its permissions on the NAS.", false,
+         "Run bigscreen --check --files to list every file with this problem."},
+        {EPERM, "bigscreen isn't allowed to read this file. Check its permissions on the NAS.", false,
+         "Run bigscreen --check --files to list every file with this problem."},
+        {EIO, "The Media Share couldn't read this file.", false, NULL},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        test_env *env = test_env_new();
+        bs_core *core = start(env, 2);
+        char *file = file_of(env, 1);
+        fake_fs_fail(&env->fs, file, cases[i].err);
+        play(core, 0);
+        CHECK_INT(fake_player_count(&env->player, "load"), 0);
+        CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+        CHECK_STR(pb(core)->heading, "Couldn't play Movie 01");
+        CHECK_STR(pb(core)->message, cases[i].message);
+        if (cases[i].path_detail)
+            CHECK_STR(pb(core)->detail, file);
+        else if (cases[i].detail)
+            CHECK_STR(pb(core)->detail, cases[i].detail);
+        else
+            CHECK(pb(core)->detail == NULL);
+        CHECK(notice(core, "media-share") == NULL);
+        press(core, BS_ACTION_SELECT); /* OK: back on the page, with the reason line */
+        CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+        CHECK_STR(model(core)->info.unplayable, cases[i].message);
+        CHECK_INT(watch_column(env, "watched", "tmdb:1001"), NO_ROW);
+        free(file);
+        test_env_free(env);
+    }
+}
+
+static void test_an_unavailable_share_raises_the_notice_and_marks_nothing(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 2);
+    char *dir = movies_dir(env);
+    fake_fs_fail(&env->fs, dir, ENOENT); /* not mounted: the root itself is gone */
+    play(core, 0);
+    char *sentence = bs_xasprintf(SHARE_GONE_PREFIX "%s.", dir);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+    CHECK_STR(pb(core)->message, sentence);
+    CHECK_STR(notice(core, "media-share"), sentence);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK(model(core)->info.unplayable == NULL);
+    press(core, BS_ACTION_BACK);
+    CHECK(!grid_item(core, 0)->unplayable);
+    free(sentence);
+    free(dir);
+    test_env_free(env);
+}
+
+/* ---- The Player before its first frame -------------------------------------------- */
+
+static void test_each_player_reason_at_the_start(void)
+{
+    static const struct {
+        const char *error, *detail, *message, *shown_detail;
+    } cases[] = {
+        {"unrecognized file format", "Failed to recognize file format.", "This doesn't look like a video file.", NULL},
+        {"no audio or video data played", "[vd] Failed to initialize a decoder for codec 'av1'.",
+         "bigscreen can't play this file's video format (av1).", NULL},
+        {"loading failed", "[ffmpeg/demuxer] matroska,webm: Invalid data found when processing input", DAMAGED, NULL},
+        {"loading failed", NULL, "Couldn't play this file.", "loading failed"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        test_env *env = test_env_new();
+        bs_core *core = start(env, 1);
+        play(core, 0);
+        CHECK_INT(fake_player_count(&env->player, "load"), 1);
+        end_file(core, BS_PLAYER_END_ERROR, cases[i].error, cases[i].detail);
+        CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+        CHECK_STR(pb(core)->message, cases[i].message);
+        if (cases[i].shown_detail)
+            CHECK_STR(pb(core)->detail, cases[i].shown_detail);
+        press(core, BS_ACTION_BACK);
+        CHECK_STR(model(core)->info.unplayable, cases[i].message); /* every one is the file's fault */
+        test_env_free(env);
+    }
+}
+
+/* ---- The Unplayable lifecycle ------------------------------------------------------- */
+
+static void test_a_mark_shows_on_the_poster_and_page_and_play_clears_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 2);
+    CHECK(!grid_item(core, 0)->unplayable);
+    play(core, 0);
+    end_file(core, BS_PLAYER_END_ERROR, "loading failed", "Invalid data found when processing input");
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_STR(model(core)->info.unplayable, DAMAGED);
+    CHECK_STR(bs_model_focused(model(core))->lines[0], "Play"); /* Play is never blocked */
+    press(core, BS_ACTION_BACK);
+    CHECK(grid_item(core, 0)->unplayable);
+    CHECK(!grid_item(core, 1)->unplayable);
+
+    /* The file was fixed (or replaced under the same name): Play works. */
+    press(core, BS_ACTION_SELECT);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(fake_player_count(&env->player, "load"), 2);
+    loaded(core, 5400);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    press(core, BS_ACTION_BACK);
+    CHECK(model(core)->info.unplayable == NULL);
+    press(core, BS_ACTION_BACK);
+    CHECK(!grid_item(core, 0)->unplayable);
+    test_env_free(env);
+}
+
+static void test_an_upgraded_file_starts_clean(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 1);
+    play(core, 0);
+    end_file(core, BS_PLAYER_END_ERROR, "unrecognized file format", NULL);
+    press(core, BS_ACTION_BACK);
+    press(core, BS_ACTION_BACK);
+    CHECK(grid_item(core, 0)->unplayable);
+
+    /* The same mark survives a restart while the file is the same... */
+    test_env_stop(env);
+    core = test_env_start(env);
+    bs_core_tick(core);
+    test_open_section(core, BS_RAIL_MOVIES);
+    CHECK(grid_item(core, 0)->unplayable);
+
+    /* ...and an upgrade (same path, new size and dateAdded) starts clean. */
+    serve_movies(env, 1, "2026-06-01T00:00:00Z", 2000);
+    test_env_stop(env);
+    core = test_env_start(env);
+    bs_core_tick(core);
+    test_open_section(core, BS_RAIL_MOVIES);
+    CHECK(!grid_item(core, 0)->unplayable);
+    test_env_free(env);
+}
+
+/* Home: Continue Watching and Recently Added Movies leave it out. */
+static const bs_model_section *home_row(bs_core *core, const char *title)
+{
+    const bs_screen_model *m = model(core);
+    for (size_t i = 0; i < m->section_count; i++)
+        if (m->sections[i].title && strcmp(m->sections[i].title, title) == 0)
+            return &m->sections[i];
+    return NULL;
+}
+
+static bool row_has(bs_core *core, const char *title, const char *key)
+{
+    const bs_model_section *s = home_row(core, title);
+    for (size_t i = 0; s && i < s->item_count; i++)
+        if (s->items[i].subject.key && strcmp(s->items[i].subject.key, key) == 0)
+            return true;
+    return false;
+}
+
+static void test_unplayable_movies_leave_continue_watching_and_recently_added(void)
+{
+    test_env *env = test_env_new();
+    load_config(env);
+    char added[32];
+    snprintf(added, sizeof added, "2026-11-0%dT00:00:00Z", 5); /* 4 days before the fake Clock */
+    serve_movies(env, 3, added, 1000);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK(row_has(core, "Recently Added Movies", "tmdb:1002"));
+
+    /* Movie 01 gets a Resume Point. */
+    test_open_section(core, BS_RAIL_MOVIES);
+    play(core, 0);
+    loaded(core, 5400);
+    event(core, BS_PLAYER_TIME_POS, 600);
+    press(core, BS_ACTION_BACK);
+    press(core, BS_ACTION_BACK);
+    /* Movie 02 fails. */
+    play(core, 1);
+    end_file(core, BS_PLAYER_END_ERROR, "unrecognized file format", NULL);
+    press(core, BS_ACTION_BACK);
+    press(core, BS_ACTION_BACK);
+    test_open_section(core, BS_RAIL_HOME);
+    CHECK(row_has(core, "Continue Watching", "tmdb:1001"));
+    CHECK(!row_has(core, "Recently Added Movies", "tmdb:1002"));
+    CHECK(row_has(core, "Recently Added Movies", "tmdb:1003"));
+
+    /* Movie 01 resumes from Continue Watching and turns out damaged. */
+    const bs_model_section *cw = home_row(core, "Continue Watching");
+    CHECK(cw && cw->item_count == 1 && !cw->items[0].unplayable);
+    for (int i = 0; i < 4; i++)
+        press(core, BS_ACTION_UP); /* the top row */
+    press(core, BS_ACTION_SELECT); /* resumes at once */
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    end_file(core, BS_PLAYER_END_ERROR, "loading failed", "EBML header parsing failed");
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_home);
+    CHECK(!row_has(core, "Continue Watching", "tmdb:1001"));
+    CHECK(!row_has(core, "Recently Added Movies", "tmdb:1001")); /* not offered there instead */
+    CHECK_INT(watch_column(env, "resume_ms", "tmdb:1001"), 600000); /* its Resume Point is kept */
+    test_env_free(env);
+}
+
+/* Episodes: the row's mark, the page's reason line, and Next Up keeping
+ * its card with the mark. */
+static void test_an_unplayable_episode_keeps_its_next_up_card_with_the_mark(void)
+{
+    test_env *env = test_env_new();
+    load_config(env);
+    fake_episode eps[3];
+    for (int i = 0; i < 3; i++) {
+        char *rel = bs_xasprintf("share/tv/Show/S01E%02d.mkv", i + 1);
+        test_env_write(env, rel, "not really a video", 0644);
+        free(rel);
+        eps[i] = (fake_episode){1, i + 1, 9000 + i + 1, NULL, "2025-01-01T02:00:00Z", 500 + i + 1, NULL, 45};
+    }
+    fake_series series[] = {{.tvdb = 90, .title = "Show", .year = 2025, .episodes = eps, .episode_count = 3}};
+    fake_sonarr_serve(&env->http, series, 1);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+
+    /* Watch S1·E1 from the Series page: Next Up is S1·E2. */
+    test_open_section(core, BS_RAIL_SERIES);
+    press(core, BS_ACTION_SELECT); /* the Series page */
+    press(core, BS_ACTION_SELECT); /* Play S1·E1 */
+    loaded(core, 2700);
+    event(core, BS_PLAYER_TIME_POS, 2690);
+    event(core, BS_PLAYER_PERCENT_POS, 99.6);
+    press(core, BS_ACTION_STOP); /* (Back would dismiss the Next Episode prompt) */
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    press(core, BS_ACTION_BACK);
+    test_open_section(core, BS_RAIL_HOME);
+    const bs_model_section *next = home_row(core, "Next Up");
+    CHECK(next && next->item_count == 1 && !next->items[0].unplayable);
+    for (int i = 0; i < 4; i++)
+        press(core, BS_ACTION_UP);
+    press(core, BS_ACTION_SELECT); /* plays S1·E2 at once */
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    end_file(core, BS_PLAYER_END_ERROR, "loading failed", "[mkv] Invalid data");
+    CHECK_STR(pb(core)->message, DAMAGED);
+    press(core, BS_ACTION_SELECT);
+    next = home_row(core, "Next Up");
+    CHECK(next && next->item_count == 1);
+    CHECK(next && next->items[0].unplayable); /* still offered, with the mark */
+
+    /* The Series page: the row's mark and the reason line for Play S1·E2. */
+    test_open_section(core, BS_RAIL_SERIES);
+    press(core, BS_ACTION_SELECT);
+    CHECK_STR(model(core)->info.unplayable, DAMAGED);
+    const bs_model_section *list = bs_model_find_section(model(core), BS_SECTION_EPISODE_LIST);
+    CHECK(list && list->item_count == 3);
+    CHECK(list && !list->items[0].unplayable && list->items[1].unplayable && !list->items[2].unplayable);
+
+    /* Auto-play from S1·E1 into it stops on "S1·E2 can't be played"
+     * (ticket 14's end screen) instead of trying it. */
+    press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_DOWN); /* the Episode list */
+    for (int i = 0; i < 3 && strcmp(bs_model_focused(model(core))->subject.key, "tvdb:90:ep:9001") != 0; i++)
+        press(core, BS_ACTION_UP); /* S1·E1 */
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    loaded(core, 2700);
+    event(core, BS_PLAYER_TIME_POS, 2699);
+    size_t loads = fake_player_count(&env->player, "load");
+    end_file(core, BS_PLAYER_END_EOF, NULL, NULL);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_END);
+    CHECK_INT(pb(core)->end, BS_PLAYBACK_END_UNPLAYABLE);
+    CHECK_STR(pb(core)->end_title, "S1·E2 can't be played");
+    CHECK_INT(fake_player_count(&env->player, "load"), loads);
+    test_env_free(env);
+}
+
+/* ---- Partway through ------------------------------------------------------------------ */
+
+static void test_a_failure_partway_saves_stops_and_marks_only_damage(void)
+{
+    static const struct {
+        const char *error, *detail, *message;
+        bool marks;
+    } cases[] = {
+        {"loading failed", "Invalid data found when processing input", DAMAGED, true},
+        {"loading failed", "[vd] Failed to initialize a decoder for codec 'vvc'.",
+         "bigscreen can't play this file's video format (vvc).", true},
+        {"loading failed", "[ffmpeg] Input/output error", "The Media Share couldn't read this file.", false},
+        {"something happened", NULL, "Couldn't play this file.", false},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        test_env *env = test_env_new();
+        bs_core *core = start(env, 1);
+        play(core, 0);
+        loaded(core, 5400);
+        event(core, BS_PLAYER_TIME_POS, 1234);
+        end_file(core, BS_PLAYER_END_ERROR, cases[i].error, cases[i].detail);
+        CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+        CHECK(!pb(core)->video);
+        CHECK_STR(pb(core)->heading, "Playback stopped");
+        CHECK_STR(pb(core)->message, cases[i].message);
+        CHECK_INT(watch_column(env, "resume_ms", "tmdb:1001"), 1234000); /* the last good position */
+        CHECK_INT(watch_column(env, "watched", "tmdb:1001"), 0);
+        press(core, BS_ACTION_SELECT);
+        CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+        CHECK_STR(bs_model_focused(model(core))->lines[0], "Resume from 20:34");
+        if (cases[i].marks)
+            CHECK_STR(model(core)->info.unplayable, cases[i].message);
+        else
+            CHECK(model(core)->info.unplayable == NULL);
+        test_env_free(env);
+    }
+}
+
+static void test_an_early_end_after_a_read_error_is_a_stop_not_the_end(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 1);
+    play(core, 0);
+    loaded(core, 5400);
+    event(core, BS_PLAYER_TIME_POS, 600);
+    end_file(core, BS_PLAYER_END_EOF, NULL, "[ffmpeg] Input/output error");
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+    CHECK_STR(pb(core)->heading, "Playback stopped");
+    CHECK_STR(pb(core)->message, "The Media Share couldn't read this file.");
+    CHECK_INT(watch_column(env, "resume_ms", "tmdb:1001"), 600000);
+    press(core, BS_ACTION_BACK);
+    CHECK(model(core)->info.unplayable == NULL);
+    test_env_free(env);
+}
+
+static void test_the_end_of_the_file_with_a_warning_is_still_the_end(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 1);
+    play(core, 0);
+    loaded(core, 5400);
+    event(core, BS_PLAYER_TIME_POS, 5399);
+    event(core, BS_PLAYER_PERCENT_POS, 99.9);
+    end_file(core, BS_PLAYER_END_EOF, NULL, "[mkv] Discarding potentially broken or useless index.");
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_INT(watch_column(env, "watched", "tmdb:1001"), 1);
+    test_env_free(env);
+}
+
+/* ---- A slow or hung Media Share ---------------------------------------------------------- */
+
+static void test_a_hung_check_waits_then_gives_up_and_back_always_works(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 2);
+    char *dir = movies_dir(env);
+    fake_fs_hang(&env->fs, dir);
+    play(core, 0);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_STARTING); /* the hold screen */
+    CHECK(!pb(core)->waiting);
+    CHECK_INT(fake_player_count(&env->player, "load"), 0);
+    advance(env, 4999);
+    CHECK(!pb(core)->waiting);
+    advance(env, 1);
+    CHECK(pb(core)->waiting); /* "Waiting for the Media Share…" */
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+
+    /* Play again on the same share: no second check while the first is out. */
+    size_t probes = env->fs.probe_count;
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(env->fs.probe_count, probes);
+    CHECK(pb(core)->waiting);
+    advance(env, 60000);
+    char *sentence = bs_xasprintf(SHARE_GONE_PREFIX "%s.", dir);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+    CHECK_STR(pb(core)->message, sentence);
+    CHECK_STR(notice(core, "media-share"), sentence);
+    CHECK_INT(fake_player_count(&env->player, "load"), 0);
+    press(core, BS_ACTION_SELECT);
+    CHECK(model(core)->info.unplayable == NULL);
+
+    /* The share wakes up: the old check answers late (ignored but for the
+     * Notice), and the next Play starts its own and plays. */
+    fake_fs_unhang(&env->fs);
+    fake_fs_release(&env->fs);
+    CHECK(notice(core, "media-share") == NULL);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(env->fs.probe_count, probes + 1);
+    CHECK_INT(fake_player_count(&env->player, "load"), 1);
+    free(sentence);
+    free(dir);
+    test_env_free(env);
+}
+
+static void test_a_play_waiting_on_the_share_checks_its_file_once_it_answers(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 2);
+    char *dir = movies_dir(env);
+    fake_fs_hang(&env->fs, dir);
+    play(core, 0);
+    press(core, BS_ACTION_BACK); /* gave up on Movie 01 */
+    press(core, BS_ACTION_BACK);
+    play(core, 1); /* Movie 02, same share */
+    CHECK(pb(core)->waiting);
+    CHECK_INT(env->fs.probe_count, 1);
+    fake_fs_unhang(&env->fs);
+    fake_fs_release(&env->fs); /* the first check answers: now Movie 02's own */
+    CHECK_INT(env->fs.probe_count, 2);
+    char *file = file_of(env, 2);
+    CHECK_STR(env->fs.probes[1], file);
+    CHECK(!pb(core)->waiting);
+    CHECK_INT(fake_player_count(&env->player, "load"), 1);
+    CHECK_CONTAINS(fake_player_last(&env->player, "load"), "m02.mkv");
+    free(file);
+    free(dir);
+    test_env_free(env);
+}
+
+static void test_a_load_that_never_reaches_its_first_frame_gives_up_at_60_s(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 1);
+    play(core, 0);
+    CHECK_INT(fake_player_count(&env->player, "load"), 1);
+    advance(env, 5000);
+    CHECK(pb(core)->waiting);
+    advance(env, 55000);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+    CHECK_CONTAINS(pb(core)->message, SHARE_GONE_PREFIX);
+    CHECK_INT(fake_player_count(&env->player, "stop"), 1);
+    test_env_free(env);
+}
+
+static void test_the_watchdog_spins_at_5_s_and_stops_at_60_s(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 1);
+    play(core, 0);
+    loaded(core, 5400);
+    event(core, BS_PLAYER_TIME_POS, 600);
+    cache_reading(core, true); /* the cache ran dry: mpv waits on the share */
+    advance(env, 4999);
+    CHECK(!pb(core)->waiting);
+    advance(env, 1);
+    CHECK(pb(core)->waiting); /* the spinner over the last frame */
+    CHECK(pb(core)->video);
+    event(core, BS_PLAYER_TIME_POS, 600.5); /* it moves again */
+    CHECK(!pb(core)->waiting);
+    advance(env, 5000);
+    CHECK(pb(core)->waiting);
+    advance(env, 54999);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    advance(env, 1);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+    CHECK_STR(pb(core)->heading, "Playback stopped");
+    CHECK_CONTAINS(pb(core)->message, SHARE_GONE_PREFIX);
+    CHECK_INT(fake_player_count(&env->player, "stop"), 1);
+    CHECK(notice(core, "media-share") != NULL);
+    CHECK_INT(watch_column(env, "resume_ms", "tmdb:1001"), 600500);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK(model(core)->info.unplayable == NULL); /* the share's fault, not the file's */
+    test_env_free(env);
+}
+
+static void test_the_watchdog_ignores_pauses_and_a_full_cache(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 1);
+    play(core, 0);
+    loaded(core, 5400);
+    event(core, BS_PLAYER_TIME_POS, 600);
+    cache_reading(core, false); /* idle: the cache is full */
+    advance(env, 70000);
+    CHECK(!pb(core)->waiting);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    cache_reading(core, true);
+    press(core, BS_ACTION_SELECT); /* pause */
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_PAUSE, .flag = true});
+    advance(env, 70000);
+    CHECK(!pb(core)->waiting);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PAUSED);
+    test_env_free(env);
+}
+
+static void test_back_works_while_waiting_mid_play(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 1);
+    play(core, 0);
+    loaded(core, 5400);
+    event(core, BS_PLAYER_TIME_POS, 600);
+    cache_reading(core, true);
+    advance(env, 6000);
+    CHECK(pb(core)->waiting);
+    press(core, BS_ACTION_BACK); /* the overlay isn't up: Back stops */
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_INT(fake_player_count(&env->player, "stop"), 1);
+    CHECK_INT(watch_column(env, "resume_ms", "tmdb:1001"), 600000);
+    test_env_free(env);
+}
+
+int main(void)
+{
+    RUN(test_each_file_check_reason_is_one_sentence_with_its_detail);
+    RUN(test_an_unavailable_share_raises_the_notice_and_marks_nothing);
+    RUN(test_each_player_reason_at_the_start);
+    RUN(test_a_mark_shows_on_the_poster_and_page_and_play_clears_it);
+    RUN(test_an_upgraded_file_starts_clean);
+    RUN(test_unplayable_movies_leave_continue_watching_and_recently_added);
+    RUN(test_an_unplayable_episode_keeps_its_next_up_card_with_the_mark);
+    RUN(test_a_failure_partway_saves_stops_and_marks_only_damage);
+    RUN(test_an_early_end_after_a_read_error_is_a_stop_not_the_end);
+    RUN(test_the_end_of_the_file_with_a_warning_is_still_the_end);
+    RUN(test_a_hung_check_waits_then_gives_up_and_back_always_works);
+    RUN(test_a_play_waiting_on_the_share_checks_its_file_once_it_answers);
+    RUN(test_a_load_that_never_reaches_its_first_frame_gives_up_at_60_s);
+    RUN(test_the_watchdog_spins_at_5_s_and_stops_at_60_s);
+    RUN(test_the_watchdog_ignores_pauses_and_a_full_cache);
+    RUN(test_back_works_while_waiting_mid_play);
+    return test_report();
+}

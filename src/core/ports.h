@@ -223,6 +223,12 @@ typedef struct bs_player_event {
      * only during the call. */
     const bs_player_track *tracks;
     size_t track_count;
+    /* END_FILE (appended by ticket 21): the last error or warning mpv
+     * logged for the file (e.g. "Failed to initialize a decoder for codec
+     * 'av1'.", "Input/output error"), NULL if none; for classifying the
+     * failure (core/failure.h). Also set on an EOF, which a read error can
+     * cause partway through. */
+    const char *detail;
 } bs_player_event;
 
 /* ---- Display Mode Switcher ------------------------------------------------- */

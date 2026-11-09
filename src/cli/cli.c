@@ -9,6 +9,7 @@
 
 #include "cli/supervisor.h"
 #include "core/core.h"
+#include "core/file_check.h"
 #include "core/log.h"
 #include "core/path_suggest.h"
 #include "core/paths.h"
@@ -30,6 +31,7 @@
 typedef struct cli_options {
     const char *config_path; /* NULL: the XDG default */
     bool check;
+    bool files;             /* --check --files (ticket 21) */
     bool help;
     bool paths;             /* the `paths` subcommand */
     const char *share_root; /* paths --share-root; default /var/mnt */
@@ -41,7 +43,7 @@ typedef struct cli_options {
 
 static const char usage_text[] =
     "Usage: bigscreen [--config <path>]\n"
-    "       bigscreen --check [--config <path>]\n"
+    "       bigscreen --check [--files] [--config <path>]\n"
     "       bigscreen paths [--share-root <dir>] [--config <path>]\n"
     "       bigscreen display-modes\n"
     "       bigscreen keys [--config <path>]\n"
@@ -49,6 +51,9 @@ static const char usage_text[] =
     "  --config <path>  use this config file instead of\n"
     "                   $XDG_CONFIG_HOME/bigscreen/config.toml\n"
     "  --check          run the startup checks and exit non-zero on failure\n"
+    "  --files          with --check: open every Movie and Episode file the\n"
+    "                   sources list and print the ones that can't be read,\n"
+    "                   grouped by reason; never changes anything\n"
     "  paths            suggest [[path_map]] rules for every Sonarr and Radarr\n"
     "                   root folder; never changes the config\n"
     "  --share-root <dir>  where the Media Share is mounted (default /var/mnt)\n"
@@ -72,6 +77,8 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
         const char *a = argv[i];
         if (strcmp(a, "--check") == 0) {
             opt->check = true;
+        } else if (strcmp(a, "--files") == 0) {
+            opt->files = true;
         } else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             opt->help = true;
         } else if (strcmp(a, "--config") == 0) {
@@ -104,6 +111,10 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
             fprintf(stderr, "bigscreen: unknown option \"%s\".\n", a);
             return false;
         }
+    }
+    if (opt->files && !opt->check) {
+        fprintf(stderr, "bigscreen: --files goes with --check.\n");
+        return false;
     }
     if (opt->paths && opt->check) {
         fprintf(stderr, "bigscreen: paths and --check can't be used together.\n");
@@ -173,6 +184,53 @@ static int run_check(bs_startup *startup)
     }
     BS_LOG_I("check", "startup checks: %zu failed, %zu warned", fails, warns);
     return fails ? BS_EXIT_FAILED : BS_EXIT_OK;
+}
+
+/* `--check --files` (ticket 21): one group per reason, each path on its
+ * own line, then a summary. Exit 1 when anything can't be read. */
+static void print_group(const char *label, const char *sentence, const bs_ptr_list *paths)
+{
+    if (!paths->count)
+        return;
+    printf("\n✗ %s: %zu %s. %s\n", label, paths->count, paths->count == 1 ? "file" : "files", sentence);
+    for (size_t i = 0; i < paths->count; i++)
+        printf("  %s\n", (const char *)paths->items[i]);
+}
+
+static int run_check_files(bs_startup *startup)
+{
+    const bs_config *config = startup->config_result ? startup->config_result->config : NULL;
+    if (!bs_startup_ok(startup) || !config) {
+        const bs_check_report *r = &startup->report;
+        for (size_t i = 0; i < r->count; i++)
+            if (r->items[i].status == BS_CHECK_FAIL)
+                printf("✗ %s\n", r->items[i].message);
+        printf("\nFix the config first: the files can't be checked without it.\n");
+        return BS_EXIT_FAILED;
+    }
+    printf("Opening every file Radarr and Sonarr list…\n");
+    fflush(stdout);
+    bs_file_check c;
+    bs_file_check_run(config, bs_posix_fs(), bs_curl_http(), &c);
+    for (size_t i = 0; i < c.source_errors.count; i++)
+        printf("✗ %s\n", (const char *)c.source_errors.items[i]);
+    size_t total = c.movie_files + c.episode_files;
+    printf("Checked %zu %s (%zu Movie, %zu Episode).\n", total, total == 1 ? "file" : "files", c.movie_files,
+           c.episode_files);
+    print_group("Not found", "The Media Share doesn't have these. Check the path mapping, Radarr or Sonarr.",
+                &c.not_found);
+    print_group("Permission denied", "bigscreen isn't allowed to read these. Check their permissions on the NAS.",
+                &c.permission_denied);
+    print_group("Read error", "The Media Share couldn't read these.", &c.read_error);
+    print_group("No path mapping", "No [[path_map]] rule covers these. Run bigscreen paths to add one.", &c.unmapped);
+    size_t bad = bs_file_check_failures(&c) + c.unmapped.count;
+    if (bad)
+        printf("\n%zu of %zu %s can't be played.\n", bad, total, total == 1 ? "file" : "files");
+    else if (!c.source_errors.count)
+        printf("\nEvery file is readable.\n");
+    int rc = bad || c.source_errors.count ? BS_EXIT_FAILED : BS_EXIT_OK;
+    bs_file_check_clear(&c);
+    return rc;
 }
 
 /* A TOML string: literal ('...') when it holds backslashes, so Windows
@@ -627,6 +685,7 @@ int bs_cli_main(int argc, char **argv)
     }
 
     int rc = opt.paths   ? run_paths(&paths, startup, config_path, opt.share_root ? opt.share_root : "/var/mnt")
+             : opt.check && opt.files ? run_check_files(startup)
              : opt.check ? run_check(startup)
                          : run_app(&paths, &startup, config_path, opt.sync_once);
 

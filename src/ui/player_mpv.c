@@ -66,7 +66,41 @@ struct bs_mpv_player {
     bool awaiting_start;   /* loadfile sent, its start-file not seen yet */
     int64_t current_entry; /* its playlist entry; 0 = none (stopped) */
     bool restarted;        /* its first playback-restart was seen */
+    /* Ticket 21. The last error or warning mpv logged since the load, for
+     * classifying a failure (bs_player_event.detail). */
+    char last_error[256];
+    /* A stop whose end-file hasn't come: on a hung Media Share mpv's
+     * demuxer thread sits in a kernel read that `stop` can't interrupt,
+     * and that handle never plays again, and mpv_terminate_destroy would
+     * block until the read returns (found with a FUSE file whose reads
+     * block; a FIFO is cancelled fine). Past STUCK_NS the handle is
+     * abandoned: the next load starts a fresh one, and quitting doesn't
+     * wait for it. */
+    bool stopping;          /* a stop was sent, its end-file not seen yet */
+    int64_t stop_ns;
+    size_t abandoned;
 };
+
+#define STUCK_NS 2000000000LL /* a stop's end-file normally comes in ~0.1 s */
+
+static bool stuck(const bs_mpv_player *p)
+{
+    return p->stopping &&(int64_t)SDL_GetTicksNS() - p->stop_ns > STUCK_NS;
+}
+
+/* Leaves a stuck handle (and its render context) running, unreferenced. */
+static void abandon(bs_mpv_player *p, const char *why)
+{
+    BS_LOG_W("mpv", "the stopped file never ended (a read blocked on the Media Share?): leaving that mpv behind %s",
+             why);
+    mpv_set_wakeup_callback(p->mpv, NULL, NULL);
+    if (p->gl)
+        mpv_render_context_set_update_callback(p->gl, NULL, NULL);
+    p->mpv = NULL;
+    p->gl = NULL;
+    p->stopping = false;
+    p->abandoned++;
+}
 
 /* ---- Setup ---------------------------------------------------------------- */
 
@@ -212,8 +246,11 @@ static void set_display_fps(bs_mpv_player *p, double fps)
 static int port_load(void *self, const bs_player_load *load)
 {
     bs_mpv_player *p = self;
+    if (p->mpv && stuck(p))
+        abandon(p, "and starting a new one");
     if (!start_mpv(p, load))
         return -1;
+    p->last_error[0] = '\0';
     /* display-fps-override comes from the core once the hold is over
      * (core/playback_switch.c), at the rate the display has then. */
     char start[32];
@@ -279,6 +316,10 @@ static void port_stop(void *self)
     p->current_entry = 0;
     const char *args[] = {"stop", NULL};
     command(p, 0, args);
+    if (!p->stopping) {
+        p->stopping = true; /* until its end-file: see stuck() */
+        p->stop_ns = (int64_t)SDL_GetTicksNS();
+    }
 }
 
 static void port_fps(void *self, double fps)
@@ -323,6 +364,20 @@ void bs_mpv_player_attach(bs_mpv_player *p, SDL_Window *window) { p->window = wi
 
 void bs_mpv_player_detach(bs_mpv_player *p)
 {
+    if (p->mpv && (p->current_entry || p->awaiting_start))
+        port_stop(p);
+    /* A stop still unanswered: give it STUCK_NS to end the file, else
+     * leave that mpv behind (mpv_terminate_destroy would wait on the
+     * blocked read, and bigscreen could never quit). */
+    while (p->mpv && p->stopping && !stuck(p)) {
+        mpv_event *ev = mpv_wait_event(p->mpv, 0.1);
+        if (ev->event_id == MPV_EVENT_END_FILE)
+            p->stopping = false;
+    }
+    if (p->mpv && p->stopping)
+        abandon(p, "so bigscreen can quit");
+    if (p->abandoned)
+        BS_LOG_W("mpv", "%zu mpv instance(s) stuck on the Media Share are left to the process exit", p->abandoned);
     if (p->gl) {
         mpv_render_context_free(p->gl); /* needs the GL context current */
         p->gl = NULL;
@@ -403,11 +458,14 @@ static bs_player_end_reason end_reason(mpv_end_file_reason r)
     }
 }
 
-static void log_message(const mpv_event_log_message *m)
+static void log_message(bs_mpv_player *p, const mpv_event_log_message *m)
 {
     size_t n = strlen(m->text);
     while (n && m->text[n - 1] == '\n')
         n--;
+    /* Ticket 21: what a failure is classified by (an end-file's detail). */
+    if (m->log_level <= MPV_LOG_LEVEL_WARN && n)
+        snprintf(p->last_error, sizeof p->last_error, "[%s] %.*s", m->prefix, (int)n, m->text);
     bs_log_level level = m->log_level <= MPV_LOG_LEVEL_ERROR ? BS_LOG_ERROR
                          : m->log_level <= MPV_LOG_LEVEL_WARN ? BS_LOG_WARN
                                                               : BS_LOG_DEBUG;
@@ -513,13 +571,14 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
         bool send = false;
         switch (ev->event_id) {
         case MPV_EVENT_LOG_MESSAGE:
-            log_message(ev->data);
+            log_message(p, ev->data);
             break;
         case MPV_EVENT_COMMAND_REPLY:
             if (ev->reply_userdata == LOAD_REPLY && ev->error < 0 && p->awaiting_start) {
                 p->awaiting_start = false;
                 out = (bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_ERROR,
-                                        .text = mpv_error_string(ev->error)};
+                                        .text = mpv_error_string(ev->error),
+                                        .detail = p->last_error[0] ? p->last_error : NULL};
                 send = true;
             }
             break;
@@ -531,14 +590,16 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             break;
         case MPV_EVENT_END_FILE: {
             mpv_event_end_file *ef = ev->data;
+            p->stopping = false; /* mpv got past the file: not stuck */
             if (!p->current_entry || ef->playlist_entry_id != p->current_entry)
                 break; /* a file the core has already let go of */
             p->current_entry = 0;
             out = (bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = end_reason(ef->reason),
                                     .text = ef->reason == MPV_END_FILE_REASON_ERROR ? mpv_error_string(ef->error)
-                                                                                     : NULL};
-            BS_LOG_I("mpv", "end of file: reason %d%s%s", (int)ef->reason, out.text ? ", " : "",
-                     out.text ? out.text : "");
+                                                                                     : NULL,
+                                    .detail = p->last_error[0] ? p->last_error : NULL};
+            BS_LOG_I("mpv", "end of file: reason %d%s%s%s%s", (int)ef->reason, out.text ? ", " : "",
+                     out.text ? out.text : "", out.detail ? "; last logged: " : "", out.detail ? out.detail : "");
             send = true;
             break;
         }

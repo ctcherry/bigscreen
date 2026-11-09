@@ -29,10 +29,7 @@ const char *bs_home_row_title(bs_home_row_kind row)
 
 bool bs_home_unplayable(sqlite3 *db, bs_subject_kind kind, const char *key)
 {
-    (void)db;
-    (void)kind;
-    (void)key;
-    return false; /* ticket 21 */
+    return bs_library_unplayable(db, kind, key, NULL); /* ticket 21 */
 }
 
 /* ---- The rules ---------------------------------------------------------------- */

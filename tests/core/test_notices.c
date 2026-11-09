@@ -388,6 +388,8 @@ static void test_a_notice_raised_during_playback_toasts_after_it(void)
     press(core, BS_ACTION_SELECT); /* the first Movie's page */
     press(core, BS_ACTION_SELECT); /* Play */
     CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    /* The first frame (a load that never gets there gives up at 60 s, ticket 21). */
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 1080});
 
     fake_http_release(&env->http); /* the sync fails, mid-playback */
     CHECK_INT(model(core)->notices.count, 1);

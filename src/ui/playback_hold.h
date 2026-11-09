@@ -37,4 +37,9 @@ void bs_playback_hold_update(bs_playback_hold *h, const bs_screen_model *m, doub
 void bs_playback_hold_draw(bs_playback_hold *h, bs_paint_ctx *ctx);
 double bs_playback_hold_animations_end(const bs_playback_hold *h, double now_ms);
 
+/* The hold screen's quiet spinner, anywhere (ticket 21's "Waiting for the
+ * Media Share…" over the last frame): centred on cx, cy, turning from
+ * t0_ms. It keeps turning while drawn, so the caller reports an animation. */
+void bs_spinner_draw(float cx, float cy, float radius, double t0_ms, double now_ms);
+
 #endif

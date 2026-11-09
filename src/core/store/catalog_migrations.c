@@ -93,6 +93,21 @@ const bs_migration bs_catalog_migrations[] = {
      "  raw_json TEXT NOT NULL"
      ");"
      "CREATE INDEX episode_file_series ON episode_file (series_key)"},
+    /* Unplayable (ticket 21): why a file failed to play, tied to the file
+     * as it was, so an upgraded file (new size or dateAdded, usually a new
+     * path) starts clean. `path` is the Media Share path (after Path
+     * Mapping); size and date_added_ms are -1 when the source gave none.
+     * `reason` is a bs_failure id (core/failure.h); `detail` the codec for
+     * cant_decode, else NULL. */
+    {4, "unplayable",
+     "CREATE TABLE unplayable ("
+     "  path TEXT NOT NULL,"
+     "  size INTEGER NOT NULL,"
+     "  date_added_ms INTEGER NOT NULL,"
+     "  reason TEXT NOT NULL,"
+     "  detail TEXT,"
+     "  PRIMARY KEY (path, size, date_added_ms)"
+     ")"},
 };
 
 const size_t bs_catalog_migration_count = sizeof bs_catalog_migrations / sizeof bs_catalog_migrations[0];

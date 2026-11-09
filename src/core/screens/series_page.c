@@ -466,7 +466,7 @@ static void add_main_button(const page_state *p, bs_screen_model *model, int sec
     item->disabled = true;
 }
 
-static void add_row(const page_state *p, const row *rw, bs_screen_model *model, int section)
+static void add_row(const bs_core *core, const page_state *p, const row *rw, bs_screen_model *model, int section)
 {
     const bs_library_episode *e = &p->eps.items[rw->first];
     bs_model_item *item = bs_model_add_item(model, section, BS_CARD_TEXT, BS_SUBJECT_EPISODE, e->key);
@@ -501,6 +501,9 @@ static void add_row(const page_state *p, const row *rw, bs_screen_model *model, 
     item->watched = watched;
     item->progress = watched ? 0 : bs_watch_progress(&e->watch, e->runtime_min);
     item->runtime_min = runtime;
+    /* The can't-play mark (ticket 21): the file is the row's. */
+    item->unplayable = e->status == BS_EPISODE_PLAYABLE &&
+                       bs_library_unplayable(bs_core_library_db(core), BS_SUBJECT_EPISODE, e->key, NULL);
 }
 
 static void build_stack_entry(const bs_core *core, const bs_screen *screen, bs_screen_model *model)
@@ -526,6 +529,10 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     bs_model_info_set_image(info, BS_IMAGE_FANART, s->fanart);
     bs_model_info_set_image(info, BS_IMAGE_CLEARLOGO, s->clearlogo);
 
+    /* The reason line above the buttons, for the Episode Play plays (21). */
+    if (!p->gone && p->target >= 0 && p->eps.items[p->target].status == BS_EPISODE_PLAYABLE)
+        bs_library_unplayable(bs_core_library_db(core), BS_SUBJECT_EPISODE, p->eps.items[p->target].key,
+                              &info->unplayable);
     int buttons = bs_model_add_section(model, BS_SECTION_BUTTONS, NULL, 0);
     add_main_button(p, model, buttons);
     int tabs = bs_model_add_section(model, BS_SECTION_TABS, NULL, 0);
@@ -542,7 +549,7 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     int list = bs_model_add_section(model, BS_SECTION_EPISODE_LIST, NULL, 0);
     if (p->tab < p->tab_count)
         for (size_t r = 0; r < p->tabs[p->tab].count; r++)
-            add_row(p, &p->tabs[p->tab].rows[r], model, list);
+            add_row(core, p, &p->tabs[p->tab].rows[r], model, list);
 
     switch (p->area) {
     case AREA_BUTTON:

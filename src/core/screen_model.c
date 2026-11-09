@@ -91,6 +91,7 @@ static void free_info(bs_model_info *info)
     free(info->certification);
     free(info->overview);
     free(info->tag);
+    free(info->unplayable);
     for (int i = 0; i < BS_IMAGE_ROLE_COUNT; i++)
         free(info->images[i]);
 }
@@ -103,6 +104,8 @@ static void free_playback(bs_model_playback *p)
     free(p->chapter_ms);
     free(p->prompt_label);
     free(p->end_title);
+    free(p->heading);
+    free(p->detail);
 }
 
 static void free_notices(bs_model_notices *n)

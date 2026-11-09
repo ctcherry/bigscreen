@@ -37,7 +37,9 @@
  * focus still on the same card. Rows focus isn't in, and Home while it is
  * hidden, simply reload.
  *
- * Not yet: Unplayable marks (21).
+ * Unplayable items (21) carry the can't-play mark (item->unplayable); the
+ * rules already leave them out of Continue Watching and Recently Added,
+ * and a Next Up card keeps its place with the mark.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -327,6 +329,9 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
                 bs_model_item_set_image(item, (bs_image_role)role, c->images[role]);
             item->progress = c->progress;
             item->runtime_min = c->runtime_min;
+            /* The can't-play mark (ticket 21): Next Up keeps its card with it;
+             * Continue Watching and Recently Added leave Unplayable items out. */
+            item->unplayable = bs_library_unplayable(bs_core_library_db(core), c->kind, c->key, NULL);
             if (c->more > 0)
                 item->badge = bs_xasprintf("+%d more", c->more);
         }

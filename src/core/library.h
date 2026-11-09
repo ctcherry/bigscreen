@@ -17,6 +17,8 @@
 
 #include <sqlite3.h>
 
+#include "core/config.h"
+#include "core/screen_model.h"
 #include "core/util.h"
 
 /* Watch State as the screens show it (no row in state.db = all zero). */
@@ -230,5 +232,35 @@ bool bs_library_episode_file(sqlite3 *db, const char *key, char **path);
 char *bs_library_series_key_of(const char *episode_key);
 
 bs_follow_state bs_library_follow_state(sqlite3 *db, const char *series_key);
+
+/* ---- Files and Unplayable (ticket 21) --------------------------------------- */
+
+/* The file a Library Movie or Episode plays, as the catalog has it now. */
+typedef struct bs_library_file {
+    char *source_path;     /* as the Catalog Source reports it (before Path Mapping) */
+    int64_t size;          /* -1 = unknown */
+    int64_t date_added_ms; /* -1 = unknown */
+    bs_source_scope source; /* BS_SOURCE_RADARR for a Movie, BS_SOURCE_SONARR for an Episode */
+    char *title;           /* the Movie's title, or the Series' for an Episode */
+} bs_library_file;
+
+/* False (and `out` zeroed) when it isn't in the Library or has no file. */
+bool bs_library_file_of(sqlite3 *db, bs_subject_kind kind, const char *key, bs_library_file *out);
+void bs_library_file_clear(bs_library_file *file);
+
+/* Gives the connection the SQL function bs_mapped_path(path, source) over
+ * these [[path_map]] rules (copied), so Unplayable marks, which are keyed
+ * on the Media Share path, can be joined to the catalog. The core calls it
+ * once after opening the stores. */
+void bs_library_use_path_map(sqlite3 *db, const bs_path_rule *rules, size_t count);
+
+/* Whether a Movie or Episode is known to be Unplayable: there is a mark
+ * for its file's Media Share path with the size and dateAdded the catalog
+ * has now (so an upgraded file starts clean). When `reason` is not NULL
+ * it gets the reason's sentence (core/failure.h; malloc'd) or NULL. The
+ * marks are read once per change to the connection (a per-connection
+ * cache), so asking for every card is cheap. Without
+ * bs_library_use_path_map nothing is Unplayable. */
+bool bs_library_unplayable(sqlite3 *db, bs_subject_kind kind, const char *key, char **reason);
 
 #endif

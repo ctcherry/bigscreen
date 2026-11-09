@@ -124,6 +124,30 @@ struct bs_playback {
         bool played;            /* some Episode of the chain played: refresh the screens at the end */
         bool continuing;        /* the next Episode follows: keep the display's rate */
     } chain;
+
+    /* -- failures, Unplayable, hung-share watchdog (ticket 21) -- */
+    char *path;              /* the Media Share path being played */
+    char *share_root;        /* its [[path_map]] rule's `to` */
+    int64_t file_size;       /* as the catalog has them, -1 = unknown: */
+    int64_t file_date_ms;    /*   what an Unplayable mark is tied to */
+    bool from_start;
+    uint64_t probe_id;       /* the start check in flight; 0 = none */
+    bool share_wait;         /* another start check on this share is still out */
+    int64_t stall_since_ms;  /* STARTING: when the check or load began; PLAYING: time-pos last moved; -1 = none */
+    bool waiting;            /* "Waiting for the Media Share…" */
+    bool cache_reading;      /* BS_PLAYER_CACHE_STATE said not idle: the demuxer waits on reads */
+    char *heading;           /* MESSAGE: NULL = "Couldn't play <title>" */
+    char *detail;            /* MESSAGE: the line under the reason */
+    /* Start checks still out, which outlive sessions (clear_session keeps
+     * them): a hung mount answers minutes later, and a second Play on the
+     * same share waits for that answer instead of piling up threads. */
+    struct bs_pb_probes {
+        struct bs_pb_probe {
+            uint64_t id;
+            char *share_root;
+        } *items;
+        size_t count;
+    } probes;
 };
 
 int64_t bs_pb_monotonic_now(const bs_core *core);
@@ -213,5 +237,29 @@ void bs_pb_autoplay_next_now(bs_core *core, bs_playback *p);
 void bs_pb_autoplay_build_model(const bs_playback *p, bs_screen_model *model, bs_model_playback *out);
 /* Frees the session's part (not the chain). */
 void bs_pb_autoplay_clear(bs_playback *p);
+
+/* playback_failures.c (ticket 21): the start check, the reasons, Unplayable
+ * marks and the hung-share watchdog. */
+/* The file is found and mapped (takes `path`): check it opens, through the
+ * asynchronous probe, then load it (bs_pb_load). */
+void bs_pb_fail_check(bs_core *core, bs_playback *p, char *path, const char *share_root);
+/* The check passed: load the file paused (playback.c). */
+void bs_pb_load(bs_core *core, bs_playback *p);
+/* The first frame is ready: playing works, so the file's mark goes. */
+void bs_pb_fail_on_loaded(bs_core *core, bs_playback *p);
+/* BS_PLAYER_END_FILE. Before the first frame: classified, shown, marked.
+ * After it, an error, or an early end of file with an error mpv logged:
+ * saved at the last good position, "Playback stopped: <reason>". True
+ * when it handled the end (otherwise the file ended normally). */
+bool bs_pb_fail_on_end(bs_core *core, bs_playback *p, const bs_player_event *e);
+/* time-pos moved, or PLAYING began again (resume, the first frame). */
+bool bs_pb_fail_on_progress(bs_core *core, bs_playback *p);
+void bs_pb_fail_on_cache(bs_playback *p, bool idle);
+int64_t bs_pb_fail_deadline(const bs_playback *p);
+bool bs_pb_fail_tick(bs_core *core, bs_playback *p, int64_t now_ms);
+void bs_pb_fail_build_model(const bs_playback *p, bs_model_playback *out);
+/* Frees the session's part (from clear_session), and the probes list. */
+void bs_pb_fail_clear(bs_playback *p);
+void bs_pb_fail_free_probes(bs_playback *p);
 
 #endif

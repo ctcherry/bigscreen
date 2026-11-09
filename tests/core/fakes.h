@@ -34,6 +34,7 @@ typedef struct fake_fs_failure {
 typedef struct fake_fs_held {
     uint64_t id;
     int error;
+    char *path; /* a hung probe: answered as the path stands at release */
 } fake_fs_held;
 
 typedef struct fake_fs {
@@ -50,6 +51,11 @@ typedef struct fake_fs {
     size_t held_count;
     char **probes;
     size_t probe_count;
+    /* Hung paths (ticket 21; a stuck CIFS mount): probes on them or below
+     * get no answer until fake_fs_release, which answers as the path
+     * stands then (fake_fs_fail it first for an EIO after the hang). */
+    char **hung;
+    size_t hung_count;
 } fake_fs;
 
 void fake_fs_init(fake_fs *fs);
@@ -58,6 +64,10 @@ void fake_fs_free(fake_fs *fs);
 size_t fake_fs_release(fake_fs *fs);
 /* Every call on `path` (or below it) now fails with `error`. */
 void fake_fs_fail(fake_fs *fs, const char *path, int error);
+/* Probes on `path` (or below it) now hang until fake_fs_release. */
+void fake_fs_hang(fake_fs *fs, const char *path);
+/* No path hangs any more (held probes still wait for fake_fs_release). */
+void fake_fs_unhang(fake_fs *fs);
 
 /* ---- Catalog Source HTTP: canned responses by URL ----------------------- */
 

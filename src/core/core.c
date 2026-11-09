@@ -159,6 +159,8 @@ static bool open_stores(bs_core *core, const bs_core_init *init, bs_diags *diags
             free(error);
         }
     }
+    if (ok) /* Unplayable marks are keyed on the Media Share path (ticket 21) */
+        bs_library_use_path_map(core->catalog, init->config->path_map, init->config->path_map_count);
     free(catalog_path);
     free(state_path);
     return ok;
@@ -1094,6 +1096,10 @@ void bs_core_on_http_response(bs_core *core, uint64_t id, bs_http_response *resp
 
 void bs_core_on_fs_result(bs_core *core, uint64_t id, int err)
 {
+    if (bs_playback_on_fs_result(core, core->playback, id, err)) { /* Play's start check (ticket 21) */
+        core->model_dirty = true;
+        return;
+    }
     if (bs_bg_checks_on_fs(core, core->checks, id, err))
         return;
     BS_LOG_D("core", "file probe answer %llu ignored: nothing is waiting for it", (unsigned long long)id);

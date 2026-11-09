@@ -48,4 +48,16 @@ bool bs_catalog_last_full_sweep(sqlite3 *db, const char *source, int64_t *ms);
  * that has a file. */
 void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths);
 
+/* ---- Unplayable (ticket 21) ------------------------------------------------- */
+/* The one write to catalog.db outside Catalog Sync: Play's result for one
+ * file. `path` is the Media Share path; size and date_added_ms as the
+ * catalog has them (-1 when unknown). Set records why the file failed
+ * (a bs_failure id, core/failure.h, and an optional detail); clear forgets
+ * every mark on that path, whatever size or date it was for. Each returns
+ * false and sets *error (free it) on failure; clear sets *cleared when a
+ * mark went away. Reads go through Library Rules (bs_library_unplayable). */
+bool bs_catalog_set_unplayable(sqlite3 *db, const char *path, int64_t size, int64_t date_added_ms, const char *reason,
+                               const char *detail, char **error);
+bool bs_catalog_clear_unplayable(sqlite3 *db, const char *path, bool *cleared, char **error);
+
 #endif
