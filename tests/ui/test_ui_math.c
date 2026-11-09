@@ -153,15 +153,15 @@ static void test_a_page_backdrop_waits_for_its_art_then_fades_in(void)
 {
     bs_backdrop b = {0};
     bs_backdrop_layers l;
-    bs_backdrop_set(&b, "a");
-    bs_backdrop_step(&b, 0, false, &l); /* not on the GPU yet: background only */
+    bs_backdrop_set(&b, "a", NULL);
+    bs_backdrop_step(&b, 0, false, false, &l); /* not on the GPU yet: background only */
     CHECK(l.under == NULL && l.over == NULL);
     CHECK_INT(bs_backdrop_animations_end(&b, 0), -1);
-    bs_backdrop_step(&b, 100, true, &l);
+    bs_backdrop_step(&b, 100, true, false, &l);
     CHECK(l.under == NULL && SAME(l.over, "a"));
     CHECK(NEAR(l.over_alpha, 0));
     CHECK(NEAR(bs_backdrop_animations_end(&b, 100), 100 + BS_BACKDROP_FADE_MS));
-    bs_backdrop_step(&b, 250, true, &l);
+    bs_backdrop_step(&b, 250, true, false, &l);
     CHECK(l.over_alpha > 0.5f && l.over_alpha < 1);
     bs_backdrop_clear(&b);
 }
@@ -171,18 +171,18 @@ static void test_the_outgoing_backdrop_stops_drawing_when_the_fade_ends(void)
 {
     bs_backdrop b = {0};
     bs_backdrop_layers l;
-    bs_backdrop_set(&b, "a");
-    bs_backdrop_step(&b, 0, true, &l);
-    bs_backdrop_step(&b, BS_BACKDROP_FADE_MS, true, &l); /* a settles */
+    bs_backdrop_set(&b, "a", NULL);
+    bs_backdrop_step(&b, 0, true, false, &l);
+    bs_backdrop_step(&b, BS_BACKDROP_FADE_MS, true, false, &l); /* a settles */
     CHECK(SAME(l.under, "a") && l.over == NULL);
-    bs_backdrop_set(&b, "b");
-    bs_backdrop_step(&b, 1000, false, &l); /* b loading: a stays */
+    bs_backdrop_set(&b, "b", NULL);
+    bs_backdrop_step(&b, 1000, false, false, &l); /* b loading: a stays */
     CHECK(SAME(l.under, "a") && l.over == NULL);
-    bs_backdrop_step(&b, 1010, true, &l); /* b fades in over a */
+    bs_backdrop_step(&b, 1010, true, false, &l); /* b fades in over a */
     CHECK(SAME(l.under, "a") && SAME(l.over, "b"));
-    bs_backdrop_step(&b, 1150, true, &l);
+    bs_backdrop_step(&b, 1150, true, false, &l);
     CHECK(SAME(l.under, "a") && SAME(l.over, "b"));
-    bs_backdrop_step(&b, 1010 + BS_BACKDROP_FADE_MS, true, &l);
+    bs_backdrop_step(&b, 1010 + BS_BACKDROP_FADE_MS, true, false, &l);
     CHECK(SAME(l.under, "b") && l.over == NULL); /* only b from here on */
     CHECK_INT(bs_backdrop_animations_end(&b, 1400), -1);
     bs_backdrop_clear(&b);
@@ -192,17 +192,17 @@ static void test_a_new_target_mid_fade_waits_for_the_fade(void)
 {
     bs_backdrop b = {0};
     bs_backdrop_layers l;
-    bs_backdrop_set(&b, "a");
-    bs_backdrop_step(&b, 0, true, &l);
-    bs_backdrop_step(&b, 400, true, &l);
-    bs_backdrop_set(&b, "b");
-    bs_backdrop_step(&b, 500, true, &l);
-    bs_backdrop_set(&b, "c"); /* focus moved on mid-fade */
-    bs_backdrop_step(&b, 600, true, &l);
+    bs_backdrop_set(&b, "a", NULL);
+    bs_backdrop_step(&b, 0, true, false, &l);
+    bs_backdrop_step(&b, 400, true, false, &l);
+    bs_backdrop_set(&b, "b", NULL);
+    bs_backdrop_step(&b, 500, true, false, &l);
+    bs_backdrop_set(&b, "c", NULL); /* focus moved on mid-fade */
+    bs_backdrop_step(&b, 600, true, false, &l);
     CHECK(SAME(l.under, "a") && SAME(l.over, "b")); /* never three images */
-    bs_backdrop_step(&b, 500 + BS_BACKDROP_FADE_MS, true, &l);
+    bs_backdrop_step(&b, 500 + BS_BACKDROP_FADE_MS, true, false, &l);
     CHECK(SAME(l.under, "b") && SAME(l.over, "c"));
-    bs_backdrop_step(&b, 2000, true, &l);
+    bs_backdrop_step(&b, 2000, true, false, &l);
     CHECK(SAME(l.under, "c") && l.over == NULL);
     bs_backdrop_clear(&b);
 }
@@ -211,13 +211,102 @@ static void test_reset_fades_the_next_page_in_from_the_background(void)
 {
     bs_backdrop b = {0};
     bs_backdrop_layers l;
-    bs_backdrop_set(&b, "a");
-    bs_backdrop_step(&b, 0, true, &l);
-    bs_backdrop_step(&b, 1000, true, &l);
+    bs_backdrop_set(&b, "a", NULL);
+    bs_backdrop_step(&b, 0, true, false, &l);
+    bs_backdrop_step(&b, 1000, true, false, &l);
     bs_backdrop_reset(&b);
-    bs_backdrop_set(&b, "b");
-    bs_backdrop_step(&b, 2000, true, &l);
+    bs_backdrop_set(&b, "b", NULL);
+    bs_backdrop_step(&b, 2000, true, false, &l);
     CHECK(l.under == NULL && SAME(l.over, "b"));
+    bs_backdrop_clear(&b);
+}
+
+
+/* ---- The stand-in while the fanart isn't made (ticket 30) ---- */
+
+static void test_the_stand_in_is_the_poster(void)
+{
+    bs_backdrop b = {0};
+    char *with[BS_IMAGE_ROLE_COUNT] = {[BS_IMAGE_POSTER] = "p", [BS_IMAGE_FANART] = "f"};
+    bs_backdrop_set_images(&b, with);
+    CHECK(SAME(b.wanted, "f") && SAME(b.standin, "p"));
+    char *none[BS_IMAGE_ROLE_COUNT] = {0};
+    bs_backdrop_set_images(&b, none); /* no images: keeps the target */
+    CHECK(SAME(b.wanted, "f") && SAME(b.standin, "p"));
+    bs_backdrop_clear(&b);
+}
+
+static void test_missing_fanart_shows_the_stand_in_then_fades_to_the_fanart(void)
+{
+    bs_backdrop b = {0};
+    bs_backdrop_layers l;
+    bs_backdrop_set(&b, "f", "p");
+    bs_backdrop_step(&b, 1000, false, true, &l); /* the fanart may still be loading from disk */
+    CHECK(l.under == NULL && l.over == NULL);
+    /* A frame is wanted when the stand-in is due. */
+    CHECK(NEAR(bs_backdrop_animations_end(&b, 1000), 1000 + BS_BACKDROP_STANDIN_DELAY_MS));
+    bs_backdrop_step(&b, 1000 + BS_BACKDROP_STANDIN_DELAY_MS, false, true, &l);
+    CHECK(l.under == NULL && SAME(l.over, "p") && l.over_standin);
+    bs_backdrop_step(&b, 2000, false, true, &l);
+    CHECK(SAME(l.under, "p") && l.under_standin && l.over == NULL);
+    CHECK_INT(bs_backdrop_animations_end(&b, 2000), -1);
+    bs_backdrop_step(&b, 3000, true, false, &l); /* the fanart is made: it cross-fades in */
+    CHECK(SAME(l.under, "p") && l.under_standin && SAME(l.over, "f") && !l.over_standin);
+    bs_backdrop_step(&b, 3000 + BS_BACKDROP_FADE_MS, true, false, &l);
+    CHECK(SAME(l.under, "f") && !l.under_standin && l.over == NULL);
+    bs_backdrop_clear(&b);
+}
+
+static void test_fanart_that_loads_in_time_never_shows_the_stand_in(void)
+{
+    bs_backdrop b = {0};
+    bs_backdrop_layers l;
+    bs_backdrop_set(&b, "f", "p");
+    bs_backdrop_step(&b, 0, false, true, &l);
+    bs_backdrop_step(&b, 100, true, false, &l);
+    CHECK(l.under == NULL && SAME(l.over, "f") && !l.over_standin);
+    bs_backdrop_step(&b, 1000, true, false, &l);
+    CHECK(SAME(l.under, "f") && l.over == NULL);
+    bs_backdrop_clear(&b);
+}
+
+/* No fanart at all: the target is the poster's blurred backdrop variant,
+ * and the poster card stands in while that's made. */
+static void test_the_stand_in_and_the_poster_backdrop_are_different_images(void)
+{
+    bs_backdrop b = {0};
+    bs_backdrop_layers l;
+    bs_backdrop_set(&b, "p", "p");
+    bs_backdrop_step(&b, 0, false, true, &l);
+    bs_backdrop_step(&b, 1000, false, true, &l);
+    bs_backdrop_step(&b, 2000, false, true, &l);
+    CHECK(SAME(l.under, "p") && l.under_standin);
+    bs_backdrop_step(&b, 3000, true, false, &l);
+    CHECK(SAME(l.under, "p") && l.under_standin && SAME(l.over, "p") && !l.over_standin);
+    bs_backdrop_clear(&b);
+}
+
+/* Moving on from a Title whose fanart is showing: it stays while the next
+ * one's loads, and the next one's stand-in only comes after the wait. */
+static void test_the_previous_backdrop_stays_through_the_stand_in_wait(void)
+{
+    bs_backdrop b = {0};
+    bs_backdrop_layers l;
+    bs_backdrop_set(&b, "a", "pa");
+    bs_backdrop_step(&b, 0, true, false, &l);
+    bs_backdrop_step(&b, 1000, true, false, &l);
+    bs_backdrop_set(&b, "b", "pb");
+    bs_backdrop_step(&b, 2000, false, true, &l);
+    CHECK(SAME(l.under, "a") && l.over == NULL);
+    bs_backdrop_step(&b, 2000 + BS_BACKDROP_STANDIN_DELAY_MS, false, true, &l);
+    CHECK(SAME(l.under, "a") && SAME(l.over, "pb") && l.over_standin);
+    /* A page opening restarts the wait. */
+    bs_backdrop_step(&b, 3000, false, true, &l);
+    bs_backdrop_reset(&b);
+    bs_backdrop_step(&b, 4000, false, true, &l);
+    CHECK(l.under == NULL && l.over == NULL);
+    bs_backdrop_step(&b, 4000 + BS_BACKDROP_STANDIN_DELAY_MS, false, true, &l);
+    CHECK(SAME(l.over, "pb") && l.over_standin);
     bs_backdrop_clear(&b);
 }
 
@@ -260,6 +349,87 @@ static void test_pixels_map_back_to_the_canvas(void)
     CHECK(fabsf(x) < 0.01f && fabsf(y) < 0.01f);
 }
 
+
+/* ---- Full bleed and cover (ticket 30) ---- */
+
+#define RECT(r, X, Y, W, H) (fabsf((r).x - (X)) < 0.01f && fabsf((r).y - (Y)) < 0.01f && fabsf((r).w - (W)) < 0.01f && fabsf((r).h - (H)) < 0.01f)
+
+static void test_a_16_9_image_covers_any_window(void)
+{
+    /* 16:9: exactly the window. */
+    bs_rect r = bs_cover_rect(1920, 1080, (bs_rect){0, 0, 3840, 2160});
+    CHECK(RECT(r, 0, 0, 3840, 2160));
+    /* The dev box's 3840x2015: as wide as the window, cropped top and bottom. */
+    r = bs_cover_rect(1920, 1080, (bs_rect){0, 0, 3840, 2015});
+    CHECK(RECT(r, 0, -72.5f, 3840, 2160));
+    /* Portrait: as tall as the window, cropped left and right. */
+    r = bs_cover_rect(1920, 1080, (bs_rect){0, 0, 1080, 1920});
+    CHECK(RECT(r, (1080 - 3413.333f) / 2, 0, 3413.333f, 1920));
+    /* Ultra-wide 32:9. */
+    r = bs_cover_rect(1920, 1080, (bs_rect){0, 0, 5120, 1440});
+    CHECK(RECT(r, 0, -720, 5120, 2880));
+    /* 4:3, smaller than the image: scaled down. */
+    r = bs_cover_rect(1920, 1080, (bs_rect){0, 0, 1024, 768});
+    CHECK(RECT(r, (1024 - 1365.333f) / 2, 0, 1365.333f, 768));
+}
+
+static void test_a_poster_covers_a_wide_window(void)
+{
+    /* The stand-in: a 2:3 poster card, as wide as the window. */
+    bs_rect r = bs_cover_rect(480, 720, (bs_rect){0, 0, 3840, 2015});
+    CHECK(RECT(r, 0, (2015 - 5760) / 2.0f, 3840, 5760));
+    /* Every pixel covered, the aspect kept. */
+    CHECK(r.x <= 0 && r.y <= 0 && r.x + r.w >= 3840 && r.y + r.h >= 2015);
+    CHECK(fabsf(r.w / r.h - 480.0f / 720.0f) < 1e-4f);
+}
+
+static void test_a_degenerate_cover_gives_the_destination(void)
+{
+    bs_rect d = {10, 20, 300, 200};
+    CHECK(RECT(bs_cover_rect(0, 1080, d), 10, 20, 300, 200));
+    CHECK(RECT(bs_cover_rect(1920, 1080, (bs_rect){0, 0, 0, 0}), 0, 0, 0, 0));
+    /* A destination off the origin stays centred on it. */
+    CHECK(RECT(bs_cover_rect(100, 100, d), 10, -30, 300, 300));
+}
+
+static void test_full_screen_layers_bleed_to_the_window_edges(void)
+{
+    const bs_rect full = {0, 0, BS_CANVAS_W, BS_CANVAS_H};
+    /* 3840x2015: the canvas is 3582.4 wide, 128.8 px bands either side. */
+    bs_view v = bs_view_fit(3840, 2015);
+    CHECK(NEAR(v.off_x, (3840 - 1920 * 2015.0 / 1080) / 2) && NEAR(v.off_y, 0));
+    bs_rect r = bs_view_bleed(v, 3840, 2015, full, 0);
+    CHECK(RECT(r, 0, 0, 3840, 2015));
+    r = bs_view_bleed(v, 3840, 2015, full, 2);
+    CHECK(RECT(r, -2, -2, 3844, 2019));
+    /* Portrait: bands above and below. */
+    v = bs_view_fit(1080, 1920);
+    r = bs_view_bleed(v, 1080, 1920, full, 0);
+    CHECK(RECT(r, 0, 0, 1080, 1920));
+    /* Ultra-wide. */
+    v = bs_view_fit(5120, 1440);
+    r = bs_view_bleed(v, 5120, 1440, full, 0);
+    CHECK(RECT(r, 0, 0, 5120, 1440));
+    /* 16:9: nothing to bleed into. */
+    v = bs_view_fit(3840, 2160);
+    CHECK(RECT(bs_view_bleed(v, 3840, 2160, full, 0), 0, 0, 3840, 2160));
+}
+
+static void test_only_sides_at_the_canvas_edge_bleed(void)
+{
+    bs_view v = bs_view_fit(3840, 2015);
+    float s = v.scale, ox = v.off_x;
+    /* A bottom strip (a scrim under a list): out to the sides and the bottom, not up. */
+    bs_rect r = bs_view_bleed(v, 3840, 2015, (bs_rect){0, 800, BS_CANVAS_W, 280}, 0);
+    CHECK(RECT(r, 0, 800 * s, 3840, 2015 - 800 * s));
+    /* The rail's drawer, from off the left edge: to the window's left edge. */
+    r = bs_view_bleed(v, 3840, 2015, (bs_rect){-40, -20, 400, BS_CANVAS_H + 40}, 0);
+    CHECK(RECT(r, 0, -20 * s, 360 * s + ox, (BS_CANVAS_H + 40) * s));
+    /* Something inside the canvas: where bs_view_fit puts it. */
+    r = bs_view_bleed(v, 3840, 2015, (bs_rect){100, 100, 200, 50}, 2);
+    CHECK(RECT(r, 100 * s + ox, 100 * s, 200 * s, 50 * s));
+}
+
 int main(void)
 {
     RUN(test_the_backdrop_rule_is_fanart_else_poster);
@@ -267,6 +437,16 @@ int main(void)
     RUN(test_the_outgoing_backdrop_stops_drawing_when_the_fade_ends);
     RUN(test_a_new_target_mid_fade_waits_for_the_fade);
     RUN(test_reset_fades_the_next_page_in_from_the_background);
+    RUN(test_the_stand_in_is_the_poster);
+    RUN(test_missing_fanart_shows_the_stand_in_then_fades_to_the_fanart);
+    RUN(test_fanart_that_loads_in_time_never_shows_the_stand_in);
+    RUN(test_the_stand_in_and_the_poster_backdrop_are_different_images);
+    RUN(test_the_previous_backdrop_stays_through_the_stand_in_wait);
+    RUN(test_a_16_9_image_covers_any_window);
+    RUN(test_a_poster_covers_a_wide_window);
+    RUN(test_a_degenerate_cover_gives_the_destination);
+    RUN(test_full_screen_layers_bleed_to_the_window_edges);
+    RUN(test_only_sides_at_the_canvas_edge_bleed);
     RUN(test_ease_out_cubic_ends_and_shape);
     RUN(test_a_tween_runs_for_its_duration_then_rests);
     RUN(test_retargeting_starts_from_the_current_value);

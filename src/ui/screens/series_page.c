@@ -127,7 +127,7 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     if (entered)
         bs_backdrop_reset(&p->backdrop);
     if (m->info.present)
-        bs_backdrop_set(&p->backdrop, bs_backdrop_handle(m->info.images));
+        bs_backdrop_set_images(&p->backdrop, m->info.images);
     sections s = find(m);
     int count = s.list ? (int)s.list->item_count : 0;
     float current = (float)bs_tween_value(&p->scroll, now);
@@ -357,7 +357,9 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
             have_ring = true;
         }
     }
-    /* Rows running off the bottom fade into the background. */
+    /* Rows running off the bottom fade into the background, across the
+     * whole window (full bleed, gfx.h), so out of the list's clip. */
+    bs_gfx_clip(NULL);
     bs_gfx_rrect((bs_rect){0, BS_CANVAS_H - FADE_H, BS_CANVAS_W, FADE_H}, 0, (bs_color){0.035f, 0.035f, 0.043f, 0},
                  (bs_color){0.035f, 0.035f, 0.043f, 1});
     if (count == 0 && s.tabs && s.tabs->item_count == 0)

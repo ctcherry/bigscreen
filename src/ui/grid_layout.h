@@ -27,6 +27,21 @@ typedef struct bs_view {
 
 bs_view bs_view_fit(int fb_w, int fb_h);
 
+/* Full bleed (ticket 30). The canvas is letterboxed, but the window has no
+ * bands: a full-screen layer (the backdrop, a scrim, a dim) runs on to the
+ * window's edges.
+ *
+ * bs_view_bleed: canvas rect r in window pixels, with each side that
+ * reaches the canvas's edge (x <= 0, y <= 0, x + w >= BS_CANVAS_W,
+ * y + h >= BS_CANVAS_H) moved out to `margin` pixels past the window's
+ * edge. The other sides are where bs_view_fit puts them. */
+bs_rect bs_view_bleed(bs_view v, int fb_w, int fb_h, bs_rect r, float margin);
+
+/* An image img_w x img_h scaled, keeping its aspect, to the smallest rect
+ * that covers `dst`, centred on it (what's outside dst is cropped). A
+ * degenerate image or dst gives dst. */
+bs_rect bs_cover_rect(float img_w, float img_h, bs_rect dst);
+
 /* A poster grid. Cells are in content space (scroll 0); the screen position
  * is y - scroll. Rows below the view are drawn partly, as in the visual
  * reference, so the Household can see there is more. */

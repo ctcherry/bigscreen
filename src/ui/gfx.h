@@ -19,6 +19,14 @@
  * texel per pixel. The pass is cut into cells so the coverage is computed
  * only along the layers' edges.
  *
+ * Full bleed (ticket 30): the canvas is letterboxed in a window that
+ * isn't 16:9, but the window has no bands. bs_gfx_backdrop covers the
+ * window, and a radius-0 bs_gfx_rrect or bs_gfx_hgradient (scrims, dims,
+ * the rail's drawer) or the tint's dim runs on past the window's edge on
+ * each side where its rect reaches the canvas's edge (bs_view_bleed); a
+ * gradient keeps its end colours there. Everything else (text, cards,
+ * clip rects) stays on the canvas.
+ *
  * Main thread only, with the GL context current.
  */
 #ifndef BS_UI_GFX_H
@@ -75,6 +83,13 @@ void bs_gfx_soft_rect(bs_rect r, float radius, float soft, bs_color c);
 /* A GL texture (art, from textures.c) filling the rect with rounded
  * corners, at `opacity` (times the screen alpha). */
 void bs_gfx_image(bs_rect r, float radius, unsigned texture, float opacity);
+
+/* The backdrop: a tex_w x tex_h texture covering the whole window (not
+ * just the canvas), scaled to cover and cropped (bs_cover_rect), at
+ * `opacity` (times the screen alpha), its colour times `shade`, sampled at
+ * mip level `lod` (0 = as usual; higher blurs: the stand-in). The blur
+ * needs the base pass; drawn as a quad (after other drawing) it's sharp. */
+void bs_gfx_backdrop(unsigned texture, int tex_w, int tex_h, float opacity, float shade, float lod);
 
 /* The tint: everything drawn after it (until NULL, or the frame's end)
  * comes out darkened exactly as if, once drawn, a black dim at dim_alpha

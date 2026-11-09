@@ -54,7 +54,7 @@ void bs_playback_hold_update(bs_playback_hold *h, const bs_screen_model *m, doub
         h->shown = true;
         h->fade_t0 = -1;
         if (m->info.present) {
-            bs_backdrop_set(&h->backdrop, bs_backdrop_handle(m->info.images));
+            bs_backdrop_set_images(&h->backdrop, m->info.images);
             set_logo(h, m->info.images[BS_IMAGE_CLEARLOGO]);
         }
     } else if (h->shown && (phase == BS_PLAYBACK_PLAYING || phase == BS_PLAYBACK_PAUSED)) {

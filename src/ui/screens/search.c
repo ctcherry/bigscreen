@@ -111,7 +111,7 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     if (entered)
         bs_backdrop_reset(&p->backdrop);
     if (m->info.present)
-        bs_backdrop_set(&p->backdrop, bs_backdrop_handle(m->info.images));
+        bs_backdrop_set_images(&p->backdrop, m->info.images);
     else
         bs_backdrop_clear(&p->backdrop);
 

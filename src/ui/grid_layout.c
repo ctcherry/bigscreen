@@ -15,6 +15,31 @@ bs_view bs_view_fit(int fb_w, int fb_h)
     };
 }
 
+bs_rect bs_view_bleed(bs_view v, int fb_w, int fb_h, bs_rect r, float margin)
+{
+    float x0 = r.x * v.scale + v.off_x, y0 = r.y * v.scale + v.off_y;
+    float x1 = (r.x + r.w) * v.scale + v.off_x, y1 = (r.y + r.h) * v.scale + v.off_y;
+    if (r.x <= 0 && x0 > -margin)
+        x0 = -margin;
+    if (r.y <= 0 && y0 > -margin)
+        y0 = -margin;
+    if (r.x + r.w >= BS_CANVAS_W && x1 < (float)fb_w + margin)
+        x1 = (float)fb_w + margin;
+    if (r.y + r.h >= BS_CANVAS_H && y1 < (float)fb_h + margin)
+        y1 = (float)fb_h + margin;
+    return (bs_rect){x0, y0, x1 - x0, y1 - y0};
+}
+
+bs_rect bs_cover_rect(float img_w, float img_h, bs_rect dst)
+{
+    if (!(img_w > 0) || !(img_h > 0) || !(dst.w > 0) || !(dst.h > 0))
+        return dst;
+    float sx = dst.w / img_w, sy = dst.h / img_h;
+    float s = sx > sy ? sx : sy;
+    float w = img_w * s, h = img_h * s;
+    return (bs_rect){dst.x + (dst.w - w) / 2, dst.y + (dst.h - h) / 2, w, h};
+}
+
 /* Visual reference A-movies-grid: heading top-left, seven 2:3 posters a
  * row, the third row cut by the bottom of the screen. The left edge leaves
  * room for the rail (ticket 07) and the right edge for the letter strip

@@ -76,7 +76,7 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     if (entered)
         bs_backdrop_reset(&p->backdrop); /* a page opening fades in from black, not from the last page */
     if (m->info.present)
-        bs_backdrop_set(&p->backdrop, bs_backdrop_handle(m->info.images));
+        bs_backdrop_set_images(&p->backdrop, m->info.images);
     int focus;
     the_buttons(m, &focus);
     if (entered || p->focus < 0 || focus < 0)

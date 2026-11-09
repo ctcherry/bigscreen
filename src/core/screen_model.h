@@ -170,7 +170,9 @@ typedef struct bs_model_overlay {
 /* The information area: what a page (Movie page, later Series page and
  * Home's focused card) is about. Numbers use 0 / negative for unknown.
  * The backdrop is the fanart handle's backdrop variant, else the poster
- * handle's (the blurred fallback); the clearlogo is drawn over it, or the
+ * handle's (the blurred fallback), with the poster card standing in,
+ * blurred and darkened, until that is made (ui/backdrop.h); it covers the
+ * whole window. The clearlogo is drawn over it, or the
  * title as styled text when there's none. */
 typedef struct bs_model_info {
     bool present;

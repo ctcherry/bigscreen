@@ -60,7 +60,7 @@ void bs_prompt_paint_update(bs_prompt_paint *o, const bs_screen_model *m, double
     if (end && !o->end)
         bs_backdrop_reset(&o->backdrop); /* fades in from black */
     if (end && m->info.present)
-        bs_backdrop_set(&o->backdrop, bs_backdrop_handle(m->info.images));
+        bs_backdrop_set_images(&o->backdrop, m->info.images);
     o->end = end;
 }
 

@@ -56,6 +56,8 @@ static struct {
 typedef struct base_layer {
     float quad[4]; /* x0, y0, x1, y1: the quad, in window pixels */
     float sdf[4];  /* centre and half size of the radius-0 shape */
+    float span[4]; /* x0, y0, x1, y1: where a gradient runs (clamped outside) or the image lies */
+    float lod;     /* image: the mip level sampled (0 = as the GPU picks) */
     float c0[4], c1[4]; /* premultiplied: gradient ends, or (image) the tint */
     int kind;      /* 0 = gradient across, 1 = gradient down, 2 = image */
     int unit;      /* image: which of the base pass's texture units */
@@ -85,7 +87,7 @@ static struct {
 typedef struct base_prog {
     char sig[64];
     GLuint prog;
-    GLint screen, opaque, bg, q, sh, c0, c1, uv, exact, k, tint[6];
+    GLint screen, opaque, bg, q, sh, c0, c1, uv, lod, exact, k, tint[6];
 } base_prog;
 static struct {
     base_prog p[BASE_PROGS];
@@ -205,6 +207,7 @@ static const char *base_fs_head =
     "in vec2 vP; out vec4 o;\n"
     "uniform int uOpaque; uniform vec3 uBg;\n"
     "uniform vec4 uQ[6]; uniform vec4 uS[6]; uniform vec4 uC0[6]; uniform vec4 uC1[6]; uniform vec4 uUV[6];\n"
+    "uniform float uLod[6];\n"
     /* Drawn cell by cell (base_emit): where a layer's coverage is the same
      * over the whole cell it comes in uK, else (uExact) it is worked out. */
     "uniform int uExact; uniform float uK[6];\n"
@@ -353,6 +356,7 @@ void bs_gfx_shutdown(void)
 
 static void base_emit(void);
 static void set_tint_uniforms(const GLint *loc);
+static void bleed(bs_rect r, float margin, float out[4]);
 
 void bs_gfx_flush(void)
 {
@@ -510,8 +514,8 @@ static void append(char *buf, size_t size, const char *fmt, ...)
     va_end(ap);
 }
 
-static const base_prog *base_program(const char *sig, const int *kinds, const int *units, const int *rects, int n,
-                                     int nrects)
+static const base_prog *base_program(const char *sig, const int *kinds, const int *units, const int *rects,
+                                     const bool *lods, int n, int nrects)
 {
     for (int i = 0; i < BP.count; i++)
         if (strcmp(BP.p[i].sig, sig) == 0)
@@ -522,12 +526,16 @@ static const base_prog *base_program(const char *sig, const int *kinds, const in
         append(src, sizeof src, "  float c%d=uExact==1 ? cover(p,uQ[%d],uS[%d]) : uK[%d];\n", r, r, r, r);
     for (int i = 0; i < n; i++) {
         append(src, sizeof src, "  if(uExact==1 || uK[%d]>0.0){\n", rects[i]);
-        if (kinds[i] == 2)
+        if (kinds[i] == 2 && lods[i])
+            append(src, sizeof src,
+                   "  { vec4 t=textureLod(uImg%d,p*uUV[%d].xy+uUV[%d].zw,uLod[%d]); s=vec4(t.rgb*t.a,t.a)*uC0[%d]*c%d; }\n",
+                   units[i], i, i, i, i, rects[i]);
+        else if (kinds[i] == 2)
             append(src, sizeof src,
                    "  { vec4 t=texture(uImg%d,p*uUV[%d].xy+uUV[%d].zw); s=vec4(t.rgb*t.a,t.a)*uC0[%d]*c%d; }\n",
                    units[i], i, i, i, rects[i]);
-        else
-            append(src, sizeof src, "  s=mix(uC0[%d],uC1[%d],p.%c*uUV[%d].%c+uUV[%d].%c)*c%d;\n", i, i,
+        else /* clamped: a full-bleed gradient keeps its end colours past its span */
+            append(src, sizeof src, "  s=mix(uC0[%d],uC1[%d],clamp(p.%c*uUV[%d].%c+uUV[%d].%c,0.0,1.0))*c%d;\n", i, i,
                    kinds[i] == 0 ? 'x' : 'y', i, kinds[i] == 0 ? 'x' : 'y', i, kinds[i] == 0 ? 'z' : 'w', rects[i]);
         append(src, sizeof src, "  acc=s+acc*(1.0-s.a); }\n");
     }
@@ -560,6 +568,7 @@ static const base_prog *base_program(const char *sig, const int *kinds, const in
     bp->c0 = glGetUniformLocation(prog, "uC0");
     bp->c1 = glGetUniformLocation(prog, "uC1");
     bp->uv = glGetUniformLocation(prog, "uUV");
+    bp->lod = glGetUniformLocation(prog, "uLod");
     bp->exact = glGetUniformLocation(prog, "uExact");
     bp->k = glGetUniformLocation(prog, "uK");
     tint_locations(prog, bp->tint);
@@ -582,8 +591,10 @@ static void premix(void)
 {
     for (int i = 0; i + 1 < B.n; i++) {
         base_layer *a = &B.l[i], *b = &B.l[i + 1];
+        /* Only plain images: the mix is at level 0 and keeps only opacity. */
         if (a->kind != 2 || b->kind != 2 || memcmp(a->quad, b->quad, sizeof a->quad) != 0 ||
-            memcmp(a->sdf, b->sdf, sizeof a->sdf) != 0)
+            memcmp(a->sdf, b->sdf, sizeof a->sdf) != 0 || a->lod > 0 || b->lod > 0 || a->c0[0] != a->c0[3] ||
+            b->c0[0] != b->c0[3])
             continue;
         int aw, ah, bw, bh;
         tex_size(a->tex, &aw, &ah);
@@ -750,8 +761,9 @@ static void base_emit(void)
     }
     premix();
     /* Distinct (quad, shape) pairs, and the signature. */
-    float q[BASE_MAX][4], sh[BASE_MAX][4], c0[BASE_MAX][4], c1[BASE_MAX][4], uv[BASE_MAX][4];
+    float q[BASE_MAX][4], sh[BASE_MAX][4], c0[BASE_MAX][4], c1[BASE_MAX][4], uv[BASE_MAX][4], lod[BASE_MAX];
     int kinds[BASE_MAX], units[BASE_MAX], rects[BASE_MAX], nr = 0;
+    bool lods[BASE_MAX];
     char sig[64] = "";
     for (int i = 0; i < B.n; i++) {
         const base_layer *l = &B.l[i];
@@ -769,14 +781,16 @@ static void base_emit(void)
         rects[i] = r;
         memcpy(c0[i], l->c0, sizeof c0[i]);
         memcpy(c1[i], l->c1, sizeof c1[i]);
-        float sx = 1.0f / (l->quad[2] - l->quad[0]), sy = 1.0f / (l->quad[3] - l->quad[1]);
-        uv[i][0] = sx, uv[i][1] = sy, uv[i][2] = -l->quad[0] * sx, uv[i][3] = -l->quad[1] * sy;
+        float sx = 1.0f / (l->span[2] - l->span[0]), sy = 1.0f / (l->span[3] - l->span[1]);
+        uv[i][0] = sx, uv[i][1] = sy, uv[i][2] = -l->span[0] * sx, uv[i][3] = -l->span[1] * sy;
+        lod[i] = l->lod;
+        lods[i] = l->kind == 2 && l->lod > 0;
         if (l->kind == 2)
-            append(sig, sizeof sig, "i%dr%d", l->unit, r);
+            append(sig, sizeof sig, "%c%dr%d", lods[i] ? 'b' : 'i', l->unit, r);
         else
             append(sig, sizeof sig, "%cr%d", l->kind == 0 ? 'h' : 'v', r);
     }
-    const base_prog *bp = base_program(sig, kinds, units, rects, B.n, nr);
+    const base_prog *bp = base_program(sig, kinds, units, rects, lods, B.n, nr);
     if (!bp)
         return;
     glUseProgram(bp->prog);
@@ -789,6 +803,7 @@ static void base_emit(void)
         glUniform4fv(bp->c0, B.n, &c0[0][0]);
         glUniform4fv(bp->c1, B.n, &c1[0][0]);
         glUniform4fv(bp->uv, B.n, &uv[0][0]);
+        glUniform1fv(bp->lod, B.n, lod);
     }
     set_tint_uniforms(bp->tint);
     for (int i = 0; i < B.images; i++) {
@@ -843,10 +858,12 @@ void bs_gfx_set_occluder(const bs_rect *r)
     O.on = false;
     if (!r || !B.pending || !B.opaque)
         return;
-    float s = G.view.scale;
-    /* Pixels whose centre is a pixel or more inside: wholly covered. */
-    O.x0 = (int)ceilf(r->x * s + G.view.off_x + 1), O.y0 = (int)ceilf(r->y * s + G.view.off_y + 1);
-    O.x1 = (int)floorf((r->x + r->w) * s + G.view.off_x - 1), O.y1 = (int)floorf((r->y + r->h) * s + G.view.off_y - 1);
+    /* Pixels whose centre is a pixel or more inside: wholly covered. The
+     * fill bleeds as bs_gfx_rrect's does. */
+    float e[4];
+    bleed(*r, 2, e);
+    O.x0 = (int)ceilf(e[0] + 1), O.y0 = (int)ceilf(e[1] + 1);
+    O.x1 = (int)floorf(e[2] - 1), O.y1 = (int)floorf(e[3] - 1);
     O.x0 = O.x0 < 0 ? 0 : O.x0, O.y0 = O.y0 < 0 ? 0 : O.y0;
     O.x1 = O.x1 > G.fb_w ? G.fb_w : O.x1, O.y1 = O.y1 > G.fb_h ? G.fb_h : O.y1;
     O.on = O.x1 > O.x0 && O.y1 > O.y0;
@@ -861,9 +878,7 @@ void bs_gfx_set_tint(const bs_gfx_tint *t)
     T.on = t != NULL;
     if (t) {
         float s = G.view.scale;
-        bs_rect d = t->dim_rect;
-        float x0 = d.x * s + G.view.off_x, y0 = d.y * s + G.view.off_y;
-        T.dim_quad[0] = x0, T.dim_quad[1] = y0, T.dim_quad[2] = x0 + d.w * s, T.dim_quad[3] = y0 + d.h * s;
+        bleed(t->dim_rect, 2, T.dim_quad); /* a full-screen dim covers the window */
         T.dim_a = t->dim_alpha;
         bs_rect r = t->scrim_rect;
         float w = r.w * s, h = r.h * s, rx = r.x * s + G.view.off_x, ry = r.y * s + G.view.off_y;
@@ -953,21 +968,52 @@ static void push_quad(float x0, float y0, float x1, float y1, float cx, float cy
     push_quad_dir(x0, y0, x1, y1, cx, cy, hx, hy, u0, v0, u1, v1, top, bottom, rad, mode, width, glow, false);
 }
 
+/* A canvas rect in window pixels, its sides at the canvas's edge run on
+ * `margin` pixels past the window's (full bleed, gfx.h). */
+static void bleed(bs_rect r, float margin, float out[4])
+{
+    bs_rect b = bs_view_bleed(G.view, G.fb_w, G.fb_h, r, margin);
+    out[0] = b.x, out[1] = b.y, out[2] = b.x + b.w, out[3] = b.y + b.h;
+}
+
+/* A gradient over quad Q (shape: centre cx, cy, half hx, hy) running from
+ * c0 to c1 over [g0, g1] along x (horizontal) or y, and holding its end
+ * colours outside that span: up to three quads, cut where the span ends,
+ * so a full-bleed scrim keeps its look past the canvas. */
+static void push_gradient(const float Q[4], float cx, float cy, float hx, float hy, float g0, float g1, bs_color c0,
+                          bs_color c1, float rad, bool horizontal)
+{
+    int a = horizontal ? 0 : 1;
+    float cuts[4] = {Q[a], g0, g1, Q[a + 2]};
+    for (int i = 0; i < 3; i++) {
+        float p0 = cuts[i], p1 = cuts[i + 1];
+        if (i != 1 && p1 <= p0)
+            continue; /* no run-on on that side */
+        bs_color e0 = i == 2 ? c1 : c0, e1 = i == 0 ? c0 : c1;
+        float q[4] = {Q[0], Q[1], Q[2], Q[3]};
+        q[a] = p0, q[a + 2] = p1;
+        push_quad_dir(q[0], q[1], q[2], q[3], cx, cy, hx, hy, 0, 0, 0, 0, e0, e1, rad, MODE_RRECT, 0, 0, horizontal);
+    }
+}
+
 void bs_gfx_hgradient(bs_rect r, bs_color left, bs_color right)
 {
     float s = G.view.scale;
     float x0 = r.x * s + G.view.off_x, y0 = r.y * s + G.view.off_y;
     float w = r.w * s, h = r.h * s;
-    base_layer l = {.quad = {x0, y0, x0 + w, y0 + h}, .sdf = {x0 + w / 2, y0 + h / 2, w / 2 + 2, h / 2 + 2}, .kind = 0};
+    float Q[4];
+    bleed(r, 0, Q);
+    float cx = (Q[0] + Q[2]) / 2, cy = (Q[1] + Q[3]) / 2, hx = (Q[2] - Q[0]) / 2 + 2, hy = (Q[3] - Q[1]) / 2 + 2;
+    base_layer l = {.quad = {Q[0], Q[1], Q[2], Q[3]}, .sdf = {cx, cy, hx, hy}, .span = {x0, y0, x0 + w, y0 + h},
+                    .kind = 0};
     premul(left, l.c0);
     premul(right, l.c1);
     if (base_take(&l, 0))
         return;
     prof_tag(BS_GFX_LAYER_SCRIM);
-    /* One quad, interpolated across: no seams. A large "radius-0" box with
-     * no anti-aliasing margin, since it's meant to butt against neighbours. */
-    push_quad_dir(x0, y0, x0 + w, y0 + h, x0 + w / 2, y0 + h / 2, w / 2 + 2, h / 2 + 2, 0, 0, 0, 0, left, right, 0,
-                  MODE_RRECT, 0, 0, true);
+    /* Interpolated across: no seams. A large "radius-0" box with no
+     * anti-aliasing margin, since it's meant to butt against neighbours. */
+    push_gradient(Q, cx, cy, hx, hy, x0, x0 + w, left, right, 0, true);
 }
 
 void bs_gfx_rrect(bs_rect r, float radius, bs_color top, bs_color bottom)
@@ -977,14 +1023,23 @@ void bs_gfx_rrect(bs_rect r, float radius, bs_color top, bs_color bottom)
     float w = r.w * s, h = r.h * s;
     float m = 1; /* so the anti-aliased edge isn't cut off */
     if (radius == 0) {
-        base_layer l = {.quad = {x0 - m, y0 - m, x0 + w + m, y0 + h + m}, .sdf = {x0 + w / 2, y0 + h / 2, w / 2, h / 2},
-                        .kind = 1};
+        /* Full bleed: the shape runs past the window's edge where it
+         * reaches the canvas's; the gradient keeps its span. */
+        float e[4];
+        bleed(r, 2, e);
+        float Q[4] = {e[0] - m, e[1] - m, e[2] + m, e[3] + m};
+        float cx = (e[0] + e[2]) / 2, cy = (e[1] + e[3]) / 2, hx = (e[2] - e[0]) / 2, hy = (e[3] - e[1]) / 2;
+        base_layer l = {.quad = {Q[0], Q[1], Q[2], Q[3]}, .sdf = {cx, cy, hx, hy},
+                        .span = {x0 - m, y0 - m, x0 + w + m, y0 + h + m}, .kind = 1};
         premul(top, l.c0);
         premul(bottom, l.c1);
         if (base_take(&l, 0))
             return;
+        prof_tag(r.w >= BS_CANVAS_W * 0.9f ? BS_GFX_LAYER_SCRIM : BS_GFX_LAYER_CARDS);
+        push_gradient(Q, cx, cy, hx, hy, y0 - m, y0 + h + m, top, bottom, 0, false);
+        return;
     }
-    prof_tag(r.w >= BS_CANVAS_W * 0.9f ? BS_GFX_LAYER_SCRIM : BS_GFX_LAYER_CARDS);
+    prof_tag(BS_GFX_LAYER_CARDS);
     push_quad(x0 - m, y0 - m, x0 + w + m, y0 + h + m, x0 + w / 2, y0 + h / 2, w / 2, h / 2, 0, 0, 0, 0, top, bottom,
               radius * s, MODE_RRECT, 0, 0);
 }
@@ -1089,7 +1144,8 @@ void bs_gfx_image(bs_rect r, float radius, unsigned texture, float opacity)
     /* No anti-aliasing margin here: it would stretch the texture's edge. */
     bs_color white = {1, 1, 1, opacity};
     if (radius == 0) {
-        base_layer l = {.quad = {x0, y0, x0 + w, y0 + h}, .sdf = {x0 + w / 2, y0 + h / 2, w / 2, h / 2}, .kind = 2};
+        base_layer l = {.quad = {x0, y0, x0 + w, y0 + h}, .sdf = {x0 + w / 2, y0 + h / 2, w / 2, h / 2},
+                        .span = {x0, y0, x0 + w, y0 + h}, .kind = 2};
         premul(white, l.c0);
         if (base_take(&l, texture))
             return;
@@ -1098,4 +1154,22 @@ void bs_gfx_image(bs_rect r, float radius, unsigned texture, float opacity)
     use_texture(texture);
     push_quad(x0, y0, x0 + w, y0 + h, x0 + w / 2, y0 + h / 2, w / 2, h / 2, 0, 0, 1, 1, white, white, radius * s,
               MODE_IMAGE, 0, 0);
+}
+
+void bs_gfx_backdrop(unsigned texture, int tex_w, int tex_h, float opacity, float shade, float lod)
+{
+    if (!texture || opacity <= 0)
+        return;
+    bs_rect c = bs_cover_rect((float)tex_w, (float)tex_h, (bs_rect){0, 0, (float)G.fb_w, (float)G.fb_h});
+    float x0 = c.x, y0 = c.y, x1 = c.x + c.w, y1 = c.y + c.h;
+    bs_color col = {shade, shade, shade, opacity};
+    base_layer l = {.quad = {x0, y0, x1, y1}, .sdf = {(x0 + x1) / 2, (y0 + y1) / 2, c.w / 2, c.h / 2},
+                    .span = {x0, y0, x1, y1}, .kind = 2, .lod = lod > 0 ? lod : 0};
+    premul(col, l.c0);
+    if (base_take(&l, texture))
+        return;
+    /* Drawn as a quad (something was drawn before it): not blurred. */
+    prof_tag(BS_GFX_LAYER_BACKDROP);
+    use_texture(texture);
+    push_quad(x0, y0, x1, y1, (x0 + x1) / 2, (y0 + y1) / 2, c.w / 2, c.h / 2, 0, 0, 1, 1, col, col, 0, MODE_IMAGE, 0, 0);
 }
