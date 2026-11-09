@@ -24,7 +24,7 @@
 #include "ui/tween.h"
 
 #define LEFT 192.0f /* content edge, right of the rail */
-#define RIGHT 1860.0f
+#define RIGHT (BS_CANVAS_W - BS_SAFE_X) /* text and list stay inside the safe margin */
 #define LOGO_BOTTOM 196.0f
 #define LOGO_MAX_W 720.0f
 #define LOGO_MAX_H 150.0f
@@ -48,7 +48,7 @@
 #define COL_TITLE 320.0f
 #define COL_DATE 1030.0f
 #define COL_RUNTIME 1420.0f
-#define COL_MARK 1740.0f   /* centre */
+#define COL_MARK 1720.0f   /* centre: a Resume Point bar ends inside the safe margin */
 #define ROW_LEFT 168.0f
 #define RING_GAP 5.0f
 #define RING_RADIUS 16.0f
@@ -315,11 +315,11 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     else
         bs_tween_retarget(&p->tab_scroll, want, ctx->now_ms, BS_FOCUS_SLIDE_MS);
     float tab_shift = (float)bs_tween_value(&p->tab_scroll, ctx->now_ms);
-    bs_gfx_clip(&(bs_rect){LEFT - 30, TABS_BASELINE - 60, RIGHT - LEFT + 60, 90});
+    bs_gfx_clip(&(bs_rect){LEFT - 30, TABS_BASELINE - 60, RIGHT - LEFT + 30, 90});
     for (size_t i = 0; i < tab_count; i++) {
         const bs_model_item *tab = &s.tabs->items[i];
         float at = tx[i] - tab_shift;
-        if (at >= LEFT - 30 && at + tw[i] <= RIGHT + 30) /* inside the tabs' window */
+        if (at >= LEFT - 30 && at + tw[i] <= RIGHT) /* inside the tabs' window */
             bs_hit_item(m, s.tabs, (int)i, (bs_rect){at - 22, TABS_BASELINE - 46, tw[i] + 44, 66});
         bs_text_draw(ctx->text, tab->selected ? BS_FONT_SEMIBOLD : BS_FONT_MEDIUM, TAB_SIZE, at, TABS_BASELINE,
                      tab->lines[0] ? tab->lines[0] : "",

@@ -135,6 +135,94 @@ static void test_only_rows_on_screen_are_visible(void)
     CHECK(last < first);
 }
 
+/* ---- Card rows (ticket 31) ---------------------------------------------------- */
+
+/* Home's poster row: 200 x 300 at the text margin (184). */
+static const bs_row_layout poster_row = {.left = 184, .top = 520, .card_w = 200, .card_h = 300, .gap = 22};
+
+static void test_a_row_rests_at_the_text_margin_and_runs_to_the_screen_edge(void)
+{
+    /* The first two cards don't slide; past them, the focused card stays second. */
+    CHECK(NEAR(bs_row_slide_for_focus(&poster_row, 0), 0));
+    CHECK(NEAR(bs_row_slide_for_focus(&poster_row, 1), 0));
+    for (int f = 2; f < 30; f++) {
+        float s = bs_row_slide_for_focus(&poster_row, f);
+        CHECK(NEAR(bs_row_card(&poster_row, f, s).x, 184 + 222));
+        /* The card before it rests at the text margin, whole. */
+        bs_rect prev = bs_row_card(&poster_row, f - 1, s);
+        CHECK(NEAR(prev.x, 184));
+        CHECK(NEAR(bs_row_card_alpha(prev), 1));
+    }
+    /* At rest the row runs past the safe margin: a card straddles the
+     * canvas's right edge, drawn whole (the screen cuts it), so there's
+     * visibly more. */
+    int straddling = -1;
+    for (int i = 0; i < 12; i++) {
+        bs_rect r = bs_row_card(&poster_row, i, 0);
+        if (r.x < BS_CANVAS_W && r.x + r.w > BS_CANVAS_W)
+            straddling = i;
+    }
+    CHECK(straddling > 0);
+    bs_rect edge = bs_row_card(&poster_row, straddling, 0);
+    CHECK(edge.x + edge.w > BS_CANVAS_W - BS_SAFE_X);
+    CHECK(NEAR(bs_row_card_alpha(edge), 1));
+    CHECK(NEAR(bs_row_visible(edge).x + bs_row_visible(edge).w, BS_CANVAS_W));
+    /* Wholly off the right edge: not drawn. */
+    CHECK(NEAR(bs_row_card_alpha(bs_row_card(&poster_row, straddling + 1, 0)), 0));
+}
+
+static void test_cards_pass_under_the_left_area_and_fade_at_the_rails_edge(void)
+{
+    /* Sliding left past the text margin a card stays whole while half of
+     * it shows right of the rail's edge... */
+    bs_rect r = {BS_ROW_CLIP_LEFT - 100, 520, 200, 300};
+    CHECK(NEAR(bs_row_card_alpha(r), 1));
+    /* ...then fades as it goes under, and is gone before it is a sliver. */
+    r.x = BS_ROW_CLIP_LEFT - 150;
+    float half_gone = bs_row_card_alpha(r);
+    CHECK(half_gone > 0 && half_gone < 1);
+    r.x = BS_ROW_CLIP_LEFT - 185;
+    CHECK(NEAR(bs_row_card_alpha(r), 0));
+    /* Fading never rises as the card goes further left. */
+    float last = 2;
+    for (float x = 400; x > -300; x -= 7) {
+        float a = bs_row_card_alpha((bs_rect){x, 0, 420, 236});
+        CHECK(a <= last + 1e-6f);
+        last = a;
+    }
+    /* At rest, the card before the one at the margin is never drawn
+     * between the rail and the row. */
+    float s = bs_row_slide_for_focus(&poster_row, 5);
+    CHECK(NEAR(bs_row_card_alpha(bs_row_card(&poster_row, 3, s)), 0));
+    /* The rail's edge is clear of the rail and left of the text margin. */
+    CHECK(BS_ROW_CLIP_LEFT > BS_SAFE_X && BS_ROW_CLIP_LEFT < poster_row.left);
+}
+
+static void test_a_rows_window_is_the_rails_edge_to_the_screens_edge(void)
+{
+    bs_rect w = bs_row_visible((bs_rect){0, 300, BS_CANVAS_W, 780});
+    CHECK(NEAR(w.x, BS_ROW_CLIP_LEFT) && NEAR(w.x + w.w, BS_CANVAS_W));
+    CHECK(NEAR(w.y, 300) && NEAR(w.h, 780));
+    /* A card wholly under the rail shows nothing. */
+    CHECK(bs_row_visible((bs_rect){-200, 0, 150, 10}).w <= 0);
+    /* A card past the right edge shows nothing. */
+    CHECK(bs_row_visible((bs_rect){BS_CANVAS_W + 5, 0, 150, 10}).w <= 0);
+}
+
+static void test_the_pointer_finds_a_row_card_only_where_it_shows(void)
+{
+    bs_model_section content[1] = {{0}};
+    bs_screen_model m = {.sections = content, .section_count = 1};
+    bs_hits_begin();
+    /* A card half under the rail's edge, and one cut by the right edge. */
+    bs_hit_item(&m, &content[0], 3, bs_row_visible((bs_rect){BS_ROW_CLIP_LEFT - 90, 500, 200, 300}));
+    bs_hit_item(&m, &content[0], 9, bs_row_visible((bs_rect){1800, 500, 200, 300}));
+    CHECK_INT(bs_hits_find(BS_ROW_CLIP_LEFT + 20, 600, false).item, 3);
+    CHECK_INT(bs_hits_find(BS_ROW_CLIP_LEFT - 20, 600, false).section, BS_TARGET_NONE); /* under the rail */
+    CHECK_INT(bs_hits_find(1900, 600, false).item, 9);
+    CHECK_INT(bs_hits_find(BS_CANVAS_W + 20, 600, false).section, BS_TARGET_NONE);
+}
+
 /* ---- Backdrop cross-fade ---------------------------------------------------- */
 
 #define SAME(a, b) ((a) && (b) && strcmp((a), (b)) == 0)
@@ -456,6 +544,10 @@ int main(void)
     RUN(test_scroll_keeps_the_focused_row_in_view);
     RUN(test_scroll_stops_at_the_last_row);
     RUN(test_only_rows_on_screen_are_visible);
+    RUN(test_a_row_rests_at_the_text_margin_and_runs_to_the_screen_edge);
+    RUN(test_cards_pass_under_the_left_area_and_fade_at_the_rails_edge);
+    RUN(test_a_rows_window_is_the_rails_edge_to_the_screens_edge);
+    RUN(test_the_pointer_finds_a_row_card_only_where_it_shows);
     RUN(test_the_pointer_finds_the_item_drawn_under_it);
     RUN(test_pixels_map_back_to_the_canvas);
     return test_report();

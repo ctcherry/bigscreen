@@ -12,7 +12,9 @@
  * area). Within a row, focus may sit on the first two cards; past that the
  * row slides left so the focused card stays second. The focus ring slides
  * with them (BS_FOCUS_SLIDE_MS). Each row keeps its own slide while
- * bigscreen runs.
+ * bigscreen runs. The rows run to the screen's right edge, past the safe
+ * margin the text keeps, and slide under the left area to the rail's edge
+ * (bs_row_layout, ticket 31).
  *
  * Empty states: the section's sentence centred on the screen, no backdrop.
  */
@@ -28,8 +30,7 @@
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
 
-#define LEFT 184.0f
-#define CLIP_LEFT 150.0f /* cards slide away under the rail's edge */
+#define LEFT 184.0f /* the text margin; each row's first card rests here */
 #define EMPTY_LEFT 640.0f /* right of the rail drawer and its fade */
 #define INFO_SCALE 0.84f
 #define LOGO_BOTTOM 142.0f
@@ -103,9 +104,12 @@ static void row_positions(const bs_screen_model *m, float *title_y)
     }
 }
 
-static float row_slide_for(const bs_model_section *s, int item)
+/* Row `s` with its first card's top at card_y (grid_layout.h: cards run to
+ * the screen's right edge and slide under the left area, clipped at the
+ * rail's edge). */
+static bs_row_layout row_layout(const bs_model_section *s, float card_y)
 {
-    return item <= 1 ? 0 : (float)(item - 1) * (card_w(s) + CARD_GAP);
+    return (bs_row_layout){.left = LEFT, .top = card_y, .card_w = card_w(s), .card_h = card_h(s), .gap = CARD_GAP};
 }
 
 static bool is_empty_state(const bs_screen_model *m)
@@ -128,11 +132,12 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     row_positions(m, title_y);
     const bs_model_section *s = &m->sections[m->focus.section];
     float sy = title_y[m->focus.section] - ROW_TITLE_Y;
-    float sx = row_slide_for(s, m->focus.item);
+    bs_row_layout row = row_layout(s, ROW_TITLE_Y + TITLE_TO_CARD);
+    float sx = bs_row_slide_for_focus(&row, m->focus.item);
     int slot = slot_of(s);
     /* Where the focused card lands once the slides end. */
-    float x = LEFT + (float)m->focus.item * (card_w(s) + CARD_GAP) - sx;
-    float y = ROW_TITLE_Y + TITLE_TO_CARD;
+    bs_rect at = bs_row_card(&row, m->focus.item, sx);
+    float x = at.x, y = at.y;
     bool snap = entered || !p->have_ring;
     if (snap) {
         bs_tween_snap(&p->scroll_y, sy);
@@ -170,7 +175,7 @@ static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m,
                      float title_y)
 {
     float alpha = bs_gfx_alpha();
-    float cw = card_w(s), ch = card_h(s);
+    float ch = card_h(s);
     float card_y = title_y + TITLE_TO_CARD;
     /* A row sliding up under the information area fades out. */
     float fade = (card_y + ch * 0.5f - (ROW_TITLE_Y - 40)) / (ch * 0.5f);
@@ -180,13 +185,12 @@ static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m,
     bs_gfx_set_alpha(alpha * fade);
     bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, ROW_TITLE_SIZE, LEFT, title_y, s->title ? s->title : "", BS_COLOR_TEXT);
     float slide = (float)bs_tween_value(&p->scroll_x[slot_of(s)], ctx->now_ms);
+    bs_row_layout row = row_layout(s, card_y);
     int prefetched = 0;
     for (size_t i = 0; i < s->item_count; i++) {
         const bs_model_item *item = &s->items[i];
-        bs_rect r = {LEFT + (float)i * (cw + CARD_GAP) - slide, card_y, cw, ch};
-        if (r.x + r.w < CLIP_LEFT)
-            continue;
-        if (r.x > BS_CANVAS_W) {
+        bs_rect r = bs_row_card(&row, (int)i, slide);
+        if (r.x >= BS_CANVAS_W) {
             /* Just out of view: load ahead so sliding finds them ready. */
             if (prefetched++ < PREFETCH_CARDS) {
                 bool land = item->card != BS_CARD_POSTER;
@@ -197,14 +201,14 @@ static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m,
             }
             continue;
         }
-        /* A card sliding out past the left edge fades away, so no sliver
-         * is left between the rail and the row. */
-        float out = r.x < LEFT ? 1 - (LEFT - r.x) / (cw * 0.5f) : 1;
+        /* A card sliding under the rail's edge fades away, so no sliver is
+         * left beside the rail. */
+        float out = bs_row_card_alpha(r);
         if (out <= 0)
             continue;
         bs_gfx_set_alpha(alpha * fade * out);
         if (fade >= 0.5f && out >= 0.5f)
-            bs_hit_item(m, s, (int)i, (bs_rect){r.x - CARD_GAP / 2, r.y, r.w + CARD_GAP, r.h});
+            bs_hit_item(m, s, (int)i, bs_row_visible((bs_rect){r.x - CARD_GAP / 2, r.y, r.w + CARD_GAP, r.h}));
         double end = item->card == BS_CARD_POSTER ? bs_card_draw_poster(ctx, item, r)
                                                   : bs_card_draw_landscape(ctx, item, r);
         bs_gfx_set_alpha(alpha * fade);
@@ -245,7 +249,9 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     row_positions(m, title_y);
     float scroll = (float)bs_tween_value(&p->scroll_y, ctx->now_ms);
     float clip_top = ROW_TITLE_Y - ROW_TITLE_SIZE - RING_GAP - RING_GLOW * 2;
-    bs_gfx_clip(&(bs_rect){CLIP_LEFT, clip_top, BS_CANVAS_W - CLIP_LEFT, BS_CANVAS_H - clip_top});
+    /* The rows' window: from the rail's edge to the screen's right edge. */
+    bs_rect window = bs_row_visible((bs_rect){0, clip_top, BS_CANVAS_W, BS_CANVAS_H - clip_top});
+    bs_gfx_clip(&window);
     for (size_t i = 0; i < m->section_count; i++)
         draw_row(p, ctx, m, &m->sections[i], title_y[i] - scroll);
     if (p->have_ring && m->focus.section >= 0) {

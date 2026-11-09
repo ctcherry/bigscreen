@@ -491,7 +491,14 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
 
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     int w = 1920, h = 1080;
-    if (opt->windowed) {
+    bool fixed = opt->window_w > 0 && opt->window_h > 0;
+    if (fixed) {
+        /* Dev (BIGSCREEN_WINDOW_SIZE): not resizable, so the window manager
+         * leaves its size alone. Sized in framebuffer pixels below, once
+         * the window's pixel density is known. */
+        w = opt->window_w;
+        h = opt->window_h;
+    } else if (opt->windowed) {
         flags |= SDL_WINDOW_RESIZABLE;
     } else {
         SDL_Rect bounds;
@@ -513,6 +520,16 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     }
     L.pacer = bs_pacer_create(L.window);
     SDL_SyncWindow(L.window);
+    if (fixed) {
+        /* A HiDPI output (scale 2) doubles the window's pixels: shrink its
+         * logical size so the framebuffer is the size asked for. */
+        float density = SDL_GetWindowPixelDensity(L.window);
+        if (density > 0 && (density < 0.99f || density > 1.01f)) {
+            SDL_SetWindowSize(L.window, (int)lroundf((float)opt->window_w / density),
+                              (int)lroundf((float)opt->window_h / density));
+            SDL_SyncWindow(L.window);
+        }
+    }
     SDL_GetWindowSizeInPixels(L.window, &L.fb_w, &L.fb_h);
     BS_LOG_I("ui", "SDL %d.%d.%d, %s, GL %s (%s), %dx%d pixels", SDL_MAJOR_VERSION, SDL_MINOR_VERSION,
              SDL_MICRO_VERSION, SDL_GetCurrentVideoDriver(), (const char *)glGetString(GL_VERSION),

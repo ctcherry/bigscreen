@@ -32,6 +32,11 @@
 typedef struct bs_ui_options {
     const char *font_dir; /* holds Inter-*.ttf */
     bool windowed;        /* dev: a 1920x1080 window instead of fullscreen */
+    /* Dev (BIGSCREEN_WINDOW_SIZE): a window of exactly this many
+     * framebuffer pixels, not resizable, so the window manager neither
+     * maximises nor tiles it (a true 16:9 frame for screenshots). Implies
+     * windowed. 0 = the default window. */
+    int window_w, window_h;
     bool bench;           /* `--bench` (bench.h): run the scripted tour, report, end; rc 1 if a bar failed */
     /* Dev aids (BIGSCREEN_SCREENSHOT, BIGSCREEN_ACTIONS,
      * BIGSCREEN_SCREENSHOT_DELAY_MS): */

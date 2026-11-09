@@ -10,7 +10,8 @@
 
 #define BS_CANVAS_W 1920.0f
 #define BS_CANVAS_H 1080.0f
-/* 5% overscan-safe margins. */
+/* 5% overscan-safe margins: text, buttons and chrome stay inside them.
+ * Card rows run past the right one to the canvas's edge (ticket 31). */
 #define BS_SAFE_X 96.0f
 #define BS_SAFE_Y 54.0f
 
@@ -68,5 +69,31 @@ float bs_grid_scroll_for_focus(const bs_grid_layout *g, int focus, int count);
 /* Rows [first, last] that touch the canvas at this scroll; last < first
  * when there are none. `pad` widens the window (for the focus glow). */
 void bs_grid_visible_rows(const bs_grid_layout *g, float scroll, int count, float pad, int *first, int *last);
+
+/* A horizontal card row (Home's rows; ticket 31). The first card rests at
+ * the text margin (`left`); the row runs on to the canvas's right edge, so
+ * a card cut by the edge shows there is more. Sliding left, cards pass
+ * under the left area and are clipped at the rail's edge
+ * (BS_ROW_CLIP_LEFT), fading out as the last of them goes under it, so no
+ * sliver is left beside the rail. */
+#define BS_ROW_CLIP_LEFT 156.0f /* clear of the collapsed rail's icons (rail.c) */
+typedef struct bs_row_layout {
+    float left, top; /* the first card's top-left at slide 0 */
+    float card_w, card_h;
+    float gap;
+} bs_row_layout;
+
+/* How far the row slides for `focus`: none for the first two cards, then
+ * enough to keep the focused card second. */
+float bs_row_slide_for_focus(const bs_row_layout *r, int focus);
+/* Card `index` on the canvas at this slide (unclipped). */
+bs_rect bs_row_card(const bs_row_layout *r, int index, float slide);
+/* The card's opacity where it is: 1 while at least half of it shows right
+ * of the rail's edge, fading to 0 as it goes under that edge; 0 once it is
+ * wholly off the canvas. A card cut by the right edge stays whole. */
+float bs_row_card_alpha(bs_rect card);
+/* `r` cut to the row's window across, [BS_ROW_CLIP_LEFT, BS_CANVAS_W] (the
+ * clip, and where the pointer finds a card). w <= 0 when none of it shows. */
+bs_rect bs_row_visible(bs_rect r);
 
 #endif

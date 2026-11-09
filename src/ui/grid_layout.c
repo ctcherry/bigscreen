@@ -116,3 +116,32 @@ void bs_grid_visible_rows(const bs_grid_layout *g, float scroll, int count, floa
     *first = f;
     *last = l;
 }
+
+/* ---- Card rows (ticket 31) ---- */
+
+float bs_row_slide_for_focus(const bs_row_layout *r, int focus)
+{
+    return focus <= 1 ? 0 : (float)(focus - 1) * (r->card_w + r->gap);
+}
+
+bs_rect bs_row_card(const bs_row_layout *r, int index, float slide)
+{
+    return (bs_rect){r->left + (float)index * (r->card_w + r->gap) - slide, r->top, r->card_w, r->card_h};
+}
+
+bs_rect bs_row_visible(bs_rect r)
+{
+    float x0 = r.x > BS_ROW_CLIP_LEFT ? r.x : BS_ROW_CLIP_LEFT;
+    float x1 = r.x + r.w < BS_CANVAS_W ? r.x + r.w : BS_CANVAS_W;
+    return (bs_rect){x0, r.y, x1 - x0, r.h};
+}
+
+float bs_row_card_alpha(bs_rect card)
+{
+    if (!(card.w > 0) || card.x >= BS_CANVAS_W)
+        return 0;
+    /* Gone while a tenth of the card or less shows, whole from a half. */
+    float shown = card.x + card.w - BS_ROW_CLIP_LEFT;
+    float a = (shown - card.w * 0.1f) / (card.w * 0.4f);
+    return a < 0 ? 0 : a > 1 ? 1 : a;
+}
