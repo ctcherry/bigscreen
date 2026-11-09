@@ -20,6 +20,12 @@
  *     (bs_display_restore_marker), and the parent exits with the child's
  *     status (128 + the signal if it was killed). It never restarts the app.
  *
+ *   - "closing": the app tells the parent over a pipe when it is about to
+ *     finish a slow exit (see bs_supervisor_closing). The parent restores the
+ *     marker, unlinks the socket and releases the lock at once, and then
+ *     only waits for the child's status; it skips its exit-time restore and
+ *     unlink, which would by then touch a newer instance's files.
+ *
  * With no usable $XDG_RUNTIME_DIR it still supervises, without the lock.
  * It writes its few lines to stderr and to the log file.
  */
@@ -42,5 +48,13 @@ int bs_supervisor_launch(void);
 
 /* In the child: the listening socket for "raise" requests, or -1. */
 int bs_supervisor_listen_fd(void);
+
+/* In the child, once the app has saved its Resume Point and put the display
+ * back and its raise listener is stopped: tells the Supervisor "closing"
+ * and closes this process's copies of the lock and socket. The Supervisor
+ * then restores any leftover marker, removes the socket and releases the
+ * lock, so a new launch starts fresh while this process finishes a slow
+ * (kernel-blocked) exit. Does nothing when unsupervised; once is enough. */
+void bs_supervisor_closing(void);
 
 #endif

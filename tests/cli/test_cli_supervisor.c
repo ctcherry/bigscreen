@@ -255,6 +255,59 @@ static void test_with_the_parent_killed_the_app_still_answers(void)
     fixture_free(&f);
 }
 
+/* Ticket 28: an app that says "closing" and then hangs in its exit. The
+ * lock and socket are free at once, a second launch starts a fresh
+ * instance (not a raise to the dying one), and the old Supervisor, when
+ * the old app finally exits, passes on its status without touching the
+ * new instance's socket. */
+static void test_a_closing_app_lets_a_new_launch_start_while_it_hangs(void)
+{
+    fixture f;
+    fixture_init(&f);
+    char *sock = bs_path_join(f.env->root, "run/bigscreen.sock");
+    char *lock = bs_path_join(f.env->root, "run/bigscreen.lock");
+    const char *slow[] = {f.log_var, "FAKE_APP_CLOSE_THEN_SLEEP=3000", NULL};
+    cli_proc *old = cli_spawn(f.env, fake_bin(), slow, NULL);
+    CHECK(cli_wait_for(f.app_log, "closing sent", 5000));
+
+    /* The lock frees and the socket goes, with the old process still alive. */
+    bool free_lock = false;
+    for (int i = 0; i < 100 && !free_lock; i++) {
+        int fd = open(lock, O_RDWR | O_CLOEXEC);
+        free_lock = fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0;
+        if (fd >= 0)
+            close(fd);
+        if (!free_lock)
+            usleep(50 * 1000);
+    }
+    CHECK(free_lock);
+    CHECK(access(sock, F_OK) != 0);
+
+    const char *extra[] = {f.log_var, NULL};
+    cli_proc *fresh = cli_spawn(f.env, fake_bin(), extra, NULL);
+    for (int i = 0; i < 100 && (starts(&f) < 2 || access(sock, F_OK) != 0); i++)
+        usleep(50 * 1000);
+    CHECK_INT(starts(&f), 2); /* a fresh instance, not a raise to the dying one */
+    CHECK(access(sock, F_OK) == 0);
+
+    cli_result r = cli_proc_wait(old); /* exits 7 after its sleep */
+    CHECK_INT(r.exit_code, 7);
+    cli_result_free(&r);
+    CHECK(access(sock, F_OK) == 0); /* the new instance's, untouched */
+
+    cli_result again = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    CHECK_INT(again.exit_code, 0); /* raises the fresh one */
+    cli_result_free(&again);
+    CHECK(cli_wait_for(f.app_log, "raise token=", 5000));
+    cli_proc_signal(fresh, SIGTERM);
+    r = cli_proc_wait(fresh);
+    CHECK_INT(r.exit_code, 3);
+    cli_result_free(&r);
+    free(sock);
+    free(lock);
+    fixture_free(&f);
+}
+
 static void test_without_a_runtime_dir_it_runs_unlocked(void)
 {
     fixture f;
@@ -354,6 +407,7 @@ int main(void)
     RUN(test_a_stale_socket_does_not_stop_a_new_start);
     RUN(test_a_launch_while_the_app_is_closing_waits_then_starts);
     RUN(test_with_the_parent_killed_the_app_still_answers);
+    RUN(test_a_closing_app_lets_a_new_launch_start_while_it_hangs);
     RUN(test_without_a_runtime_dir_it_runs_unlocked);
     RUN(test_cli_commands_ignore_a_running_instance);
     RUN(test_bigscreen_launched_twice_raises_the_running_one);

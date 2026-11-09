@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -21,8 +22,27 @@
 
 static volatile sig_atomic_t child_pid;
 static int listen_fd = -1;
+static int lock_fd = -1;   /* the single-instance lock; the child holds a copy */
+static int closing_r = -1; /* the supervisor's end of the "closing" pipe */
+static int closing_w = -1; /* the app's end */
 
 int bs_supervisor_listen_fd(void) { return listen_fd; }
+
+void bs_supervisor_closing(void)
+{
+    /* The raise listener has been stopped (it closed listen_fd's copy) by now. */
+    if (lock_fd >= 0)
+        close(lock_fd);
+    lock_fd = -1;
+    listen_fd = -1;
+    if (closing_w >= 0) {
+        if (write(closing_w, "closing\n", 8) < 0) {
+            /* the supervisor is gone; nobody to tell */
+        }
+        close(closing_w);
+    }
+    closing_w = -1;
+}
 
 bool bs_supervisor_is_launch(int argc, char **argv)
 {
@@ -131,6 +151,7 @@ static int take_instance(struct sockaddr_un *sock)
         }
         nanosleep(&(struct timespec){.tv_nsec = 50 * 1000 * 1000}, NULL);
     }
+    lock_fd = fd;
     unlink(sock->sun_path); /* left by a killed run */
     listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (listen_fd < 0 || bind(listen_fd, (struct sockaddr *)sock, sizeof *sock) != 0 || listen(listen_fd, 4) != 0) {
@@ -172,6 +193,11 @@ int bs_supervisor_launch(void)
     int rc = take_instance(&sock);
     if (rc >= 0)
         return rc;
+    int pipefd[2];
+    if (pipe2(pipefd, O_CLOEXEC) == 0) {
+        closing_r = pipefd[0];
+        closing_w = pipefd[1];
+    }
     sigset_t block, old;
     sigemptyset(&block);
     sigaddset(&block, SIGTERM);
@@ -183,6 +209,11 @@ int bs_supervisor_launch(void)
         if (pid < 0)
             say("warn", "can't start the supervisor (%s); running without it", strerror(errno));
         sigprocmask(SIG_SETMASK, &old, NULL);
+        if (closing_r >= 0)
+            close(closing_r);
+        closing_r = -1;
+        if (pid < 0 && closing_w >= 0)
+            close(closing_w), closing_w = -1;
         return -1;
     }
     bool own_socket = listen_fd >= 0;
@@ -190,12 +221,48 @@ int bs_supervisor_launch(void)
         close(listen_fd); /* the child's now: a dead child refuses connections */
     listen_fd = -1;
     child_pid = pid;
+    if (closing_w >= 0)
+        close(closing_w);
+    closing_w = -1;
     struct sigaction sa = {.sa_handler = forward};
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGHUP, &sa, NULL);
     sigprocmask(SIG_SETMASK, &old, NULL);
+
+    /* "closing": the app has saved and put the display back and let go of
+     * its copies of the lock and socket (ADR 0006's amendment). Put back any
+     * leftover mode, remove the socket and drop the lock while we still
+     * hold it, so a new launch starts fresh; then carry on waiting for the
+     * (maybe kernel-blocked) child. EOF without "closing" is the child
+     * having exited or crashed: nothing to do early. */
+    bool released = false;
+    char word[16];
+    while (closing_r >= 0) {
+        struct pollfd pfd = {.fd = closing_r, .events = POLLIN};
+        if (poll(&pfd, 1, -1) < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        ssize_t n = read(closing_r, word, sizeof word);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n > 0) {
+            restore_leftover_mode();
+            if (own_socket)
+                unlink(sock.sun_path);
+            if (lock_fd >= 0)
+                close(lock_fd);
+            lock_fd = -1;
+            released = true;
+        }
+        break;
+    }
+    if (closing_r >= 0)
+        close(closing_r);
+    closing_r = -1;
 
     /* Wait without reaping, so the pid can't be reused while forward()
      * may still signal it. */
@@ -209,8 +276,10 @@ int bs_supervisor_launch(void)
     rc = WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1;
     if (WIFSIGNALED(status))
         say("warn", "the app was killed by signal %d", WTERMSIG(status));
-    restore_leftover_mode();
-    if (own_socket)
-        unlink(sock.sun_path); /* still under the lock, so still ours */
+    if (!released) { /* after a release, a new instance may own the marker and the socket */
+        restore_leftover_mode();
+        if (own_socket)
+            unlink(sock.sun_path); /* still under the lock, so still ours */
+    }
     return rc;
 }

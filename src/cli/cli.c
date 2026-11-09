@@ -556,8 +556,9 @@ static bs_core *app_restart(void *ctx, bs_core *old)
 }
 
 static int run_app_with(const bs_paths *paths, bs_startup **startup, const char *config_path, bool sync_once,
-                        bs_display_adapter *display, bs_raise_listener *raise)
+                        bs_display_adapter *display, bs_raise_listener **raise_slot)
 {
+    bs_raise_listener *raise = *raise_slot;
     log_report(*startup);
     if (!bs_startup_ok(*startup)) {
         /* The window shows these on the Error page; they also go to the
@@ -611,6 +612,15 @@ static int run_app_with(const bs_paths *paths, bs_startup **startup, const char 
     } else if (a.core) {
         rc = run_window(a.core, font_dir, artwork, art_dir, player, display, raise, app_restart, &a);
     }
+    /* The window is gone and the Resume Point saved. Put the display back,
+     * then tell the Supervisor and let go of the lock and socket before the
+     * teardown below, which can block in the kernel for minutes on a hung
+     * Media Share (ADR 0006's amendment, ticket 28). */
+    bs_display_adapter_settle(display);
+    bs_raise_listener_stop(raise);
+    *raise_slot = NULL;
+    BS_LOG_D("app", "closing: display put back, letting go of the lock and socket");
+    bs_supervisor_closing();
     /* Stops the network thread first (its callbacks reach the artwork
      * workers), then the workers, then the core they were feeding (the one
      * Try again may have replaced). */
@@ -632,8 +642,8 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
         sync_once ? NULL : bs_display_adapter_create(paths->dirs.cache, getenv("BIGSCREEN_OUTPUT"));
     /* Under the Supervisor: second launches ask this window to raise. */
     bs_raise_listener *raise = sync_once ? NULL : bs_raise_listener_start(bs_supervisor_listen_fd());
-    int rc = run_app_with(paths, startup, config_path, sync_once, display, raise);
-    bs_raise_listener_stop(raise);
+    int rc = run_app_with(paths, startup, config_path, sync_once, display, &raise);
+    bs_raise_listener_stop(raise); /* an early return left it running */
     bs_display_adapter_destroy(display); /* waits for a restore in flight */
     return rc;
 }

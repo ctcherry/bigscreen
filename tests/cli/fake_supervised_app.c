@@ -6,6 +6,9 @@
  *   - with FAKE_APP_MARKER=<refresh mHz> writes a display-mode marker for
  *     3840x2160 at that rate (FAKE_APP_MARKER=junk writes an unreadable one);
  *   - FAKE_APP_EXIT=<n>: exits n at once; FAKE_APP_EXIT=kill: SIGKILLs itself;
+ *   - FAKE_APP_CLOSE_THEN_SLEEP=<ms>: stops the raise listener, tells the
+ *     Supervisor "closing", appends "closing sent", sleeps (a kernel-blocked
+ *     exit) and exits 7;
  *   - otherwise runs the raise listener on the Supervisor's socket, appends
  *     "raise token=<token>" for each request, and on SIGTERM or SIGINT
  *     appends "term <signal>" and exits 3.
@@ -94,6 +97,14 @@ int main(void)
     bs_raise_listener *listener = bs_raise_listener_start(bs_supervisor_listen_fd());
     bs_raise_listener_set_wake(listener, wake);
     note("listening %s", listener ? "yes" : "no");
+    const char *slow = getenv("FAKE_APP_CLOSE_THEN_SLEEP");
+    if (slow) {
+        bs_raise_listener_stop(listener);
+        bs_supervisor_closing();
+        note("closing sent");
+        usleep((useconds_t)atoi(slow) * 1000);
+        return 7;
+    }
     while (!term_signal) {
         struct pollfd p = {.fd = wake_pipe[0], .events = POLLIN};
         if (poll(&p, 1, -1) < 0 && errno == EINTR)

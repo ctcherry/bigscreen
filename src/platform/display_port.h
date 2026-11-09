@@ -37,6 +37,10 @@ typedef struct bs_display_adapter bs_display_adapter;
  * current_mode answers false), then restores a leftover marker in
  * `cache_dir`, waiting up to a few seconds for the compositor. */
 bs_display_adapter *bs_display_adapter_create(const char *cache_dir, const char *output);
+/* The first two steps of destroy, repeatable: waits for an answer in
+ * flight and puts back a mode still switched. The quit path calls it before
+ * telling the Supervisor "closing" (ticket 28). */
+void bs_display_adapter_settle(bs_display_adapter *a);
 /* Waits for an answer still in flight, puts back a mode still switched
  * (from the marker), and disconnects. */
 void bs_display_adapter_destroy(bs_display_adapter *a);

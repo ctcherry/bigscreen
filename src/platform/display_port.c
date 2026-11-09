@@ -289,7 +289,7 @@ bs_display_adapter *bs_display_adapter_create(const char *cache_dir, const char 
     return a;
 }
 
-void bs_display_adapter_destroy(bs_display_adapter *a)
+void bs_display_adapter_settle(bs_display_adapter *a)
 {
     if (!a)
         return;
@@ -301,6 +301,13 @@ void bs_display_adapter_destroy(bs_display_adapter *a)
     }
     if (a->d)
         restore_leftover(a, "at exit");
+}
+
+void bs_display_adapter_destroy(bs_display_adapter *a)
+{
+    if (!a)
+        return;
+    bs_display_adapter_settle(a);
     bs_display_disconnect(a->d);
     pthread_cond_destroy(&a->drained);
     pthread_mutex_destroy(&a->lock);
