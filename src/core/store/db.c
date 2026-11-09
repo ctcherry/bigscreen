@@ -79,3 +79,50 @@ sqlite3 *bs_db_open(const char *path, const bs_migration *migrations, size_t cou
     }
     return db;
 }
+
+bool bs_db_attach(sqlite3 *db, const char *path, const char *name, char **error)
+{
+    *error = NULL;
+    sqlite3_stmt *st;
+    int rc = sqlite3_prepare_v2(db, "ATTACH DATABASE ?1 AS ?2", -1, &st, NULL);
+    if (rc == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, path, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 2, name, -1, SQLITE_TRANSIENT);
+        rc = sqlite3_step(st);
+        sqlite3_finalize(st);
+    }
+    if (rc != SQLITE_DONE && rc != SQLITE_OK) {
+        *error = bs_xasprintf("can't attach %s: %s", path, sqlite3_errmsg(db));
+        return false;
+    }
+    return true;
+}
+
+bool bs_db_begin(sqlite3 *db, char **error)
+{
+    *error = NULL;
+    return exec(db, "BEGIN IMMEDIATE", error) == SQLITE_OK;
+}
+
+bool bs_db_commit(sqlite3 *db, char **error)
+{
+    *error = NULL;
+    return exec(db, "COMMIT", error) == SQLITE_OK;
+}
+
+void bs_db_rollback(sqlite3 *db)
+{
+    if (!sqlite3_get_autocommit(db))
+        sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+}
+
+int bs_db_bind_text(sqlite3_stmt *st, int index, const char *text)
+{
+    return text ? sqlite3_bind_text(st, index, text, -1, SQLITE_TRANSIENT) : sqlite3_bind_null(st, index);
+}
+
+char *bs_db_column_dup(sqlite3_stmt *st, int col)
+{
+    const unsigned char *text = sqlite3_column_text(st, col);
+    return text ? bs_xstrdup((const char *)text) : NULL;
+}

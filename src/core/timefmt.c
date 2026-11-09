@@ -1,0 +1,55 @@
+#include "core/timefmt.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <time.h>
+
+bool bs_parse_iso8601_ms(const char *text, int64_t *out)
+{
+    if (!text)
+        return false;
+    int year, mon, day, hour, min, sec, used = 0;
+    if (sscanf(text, "%4d-%2d-%2dT%2d:%2d:%2d%n", &year, &mon, &day, &hour, &min, &sec, &used) != 6 || used != 19)
+        return false;
+    if (mon < 1 || mon > 12 || day < 1 || day > 31 || hour > 23 || min > 59 || sec > 60)
+        return false;
+    const char *p = text + used;
+    int64_t ms = 0;
+    if (*p == '.') {
+        p++;
+        int digits = 0;
+        int64_t scale = 100;
+        while (isdigit((unsigned char)*p)) {
+            if (digits++ < 3) {
+                ms += (*p - '0') * scale;
+                scale /= 10;
+            }
+            p++;
+        }
+        if (!digits)
+            return false;
+    }
+    int64_t offset_s = 0;
+    if (*p == 'Z' || *p == 'z') {
+        p++;
+    } else if (*p == '+' || *p == '-') {
+        int oh, om, n = 0;
+        if (sscanf(p + 1, "%2d:%2d%n", &oh, &om, &n) != 2 || n != 5)
+            return false;
+        offset_s = (oh * 3600 + om * 60) * (*p == '-' ? -1 : 1);
+        p += 6;
+    }
+    if (*p)
+        return false;
+    struct tm tm = {
+        .tm_year = year - 1900,
+        .tm_mon = mon - 1,
+        .tm_mday = day,
+        .tm_hour = hour,
+        .tm_min = min,
+        .tm_sec = sec,
+    };
+    time_t t = timegm(&tm);
+    *out = ((int64_t)t - offset_s) * 1000 + ms;
+    return true;
+}

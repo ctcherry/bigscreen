@@ -235,3 +235,51 @@ void fake_display_free(fake_display *display)
     display->requests = NULL;
     display->request_count = 0;
 }
+
+/* ---- Canned Radarr /movie responses ------------------------------------- */
+
+static char *lowered(const char *s)
+{
+    char *out = bs_xstrdup(s);
+    for (char *p = out; *p; p++)
+        if (*p >= 'A' && *p <= 'Z')
+            *p = (char)(*p - 'A' + 'a');
+    return out;
+}
+
+char *fake_radarr_movies_json(const fake_movie *movies, size_t count)
+{
+    char *json = bs_xstrdup("[");
+    for (size_t i = 0; i < count; i++) {
+        const fake_movie *m = &movies[i];
+        long long id = m->id ? m->id : (long long)i + 1;
+        char *sort = m->sort_title ? bs_xstrdup(m->sort_title) : lowered(m->title);
+        char *file = m->file ? bs_xasprintf(",\"movieFile\":{\"id\":%lld,\"movieId\":%lld,\"path\":\"%s\","
+                                            "\"size\":%lld,\"dateAdded\":\"%s\"}",
+                                            id * 10, id, m->file, m->size, m->date_added ? m->date_added : "")
+                              : bs_xstrdup("");
+        char *imdb = m->imdb ? bs_xasprintf(",\"imdbId\":\"%s\"", m->imdb) : bs_xstrdup("");
+        char *item = bs_xasprintf(
+            "%s{\"id\":%lld,\"title\":\"%s\",\"sortTitle\":\"%s\",\"year\":%d,\"tmdbId\":%lld%s,"
+            "\"hasFile\":%s,\"monitored\":true,\"runtime\":120,\"genres\":[\"Drama\"],"
+            "\"images\":[{\"coverType\":\"poster\",\"url\":\"/MediaCover/%lld/poster.jpg?lastWrite=1\"}]%s}",
+            i ? "," : "", id, m->title, sort, m->year, m->tmdb, imdb, m->file ? "true" : "false", id, file);
+        char *joined = bs_xasprintf("%s%s", json, item);
+        free(json);
+        json = joined;
+        free(item);
+        free(imdb);
+        free(file);
+        free(sort);
+    }
+    char *done = bs_xasprintf("%s]", json);
+    free(json);
+    return done;
+}
+
+void fake_radarr_serve_movies(fake_http *http, const fake_movie *movies, size_t count)
+{
+    char *json = fake_radarr_movies_json(movies, count);
+    fake_http_respond(http, FAKE_RADARR_MOVIES_URL, 200, json);
+    free(json);
+}

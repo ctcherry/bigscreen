@@ -12,6 +12,7 @@
 #ifndef BS_DB_H
 #define BS_DB_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 #include <sqlite3.h>
@@ -31,5 +32,23 @@ extern const size_t bs_state_migration_count;
  * each in its own transaction. On failure returns NULL and sets *error
  * (free it). */
 sqlite3 *bs_db_open(const char *path, const bs_migration *migrations, size_t count, char **error);
+
+/* ATTACHes another database file under `name`. The core attaches state.db
+ * to its catalog.db connection as "state", so Library Rules can join the
+ * two and a sync can write both in one transaction. Table names must
+ * therefore be unique across the two stores (store_info aside), and code
+ * refers to them unqualified. Returns false and sets *error on failure. */
+bool bs_db_attach(sqlite3 *db, const char *path, const char *name, char **error);
+
+/* BEGIN IMMEDIATE / COMMIT / ROLLBACK. begin and commit return false and
+ * set *error (free it) on failure. */
+bool bs_db_begin(sqlite3 *db, char **error);
+bool bs_db_commit(sqlite3 *db, char **error);
+void bs_db_rollback(sqlite3 *db);
+
+/* Binds a C string, or NULL as SQL NULL. */
+int bs_db_bind_text(sqlite3_stmt *st, int index, const char *text);
+/* A column as a fresh copy, or NULL for SQL NULL. */
+char *bs_db_column_dup(sqlite3_stmt *st, int col);
 
 #endif

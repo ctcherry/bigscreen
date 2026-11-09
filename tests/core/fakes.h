@@ -96,4 +96,26 @@ void fake_display_init(fake_display *display);
 void fake_display_free(fake_display *display);
 /* Answers go to the core with bs_core_on_display_result(). */
 
+/* ---- Canned Radarr /movie responses ------------------------------------- */
+
+/* Radarr's /movie URL under test_minimal_config (harness.h). */
+#define FAKE_RADARR_MOVIES_URL "http://radarr.test:7878/api/v3/movie"
+
+typedef struct fake_movie {
+    long long id;   /* Radarr id; 0 = position + 1 */
+    long long tmdb; /* 0 = none */
+    const char *imdb;
+    const char *title;
+    const char *sort_title; /* NULL = lower-cased title */
+    int year;
+    const char *file;       /* movieFile.path; NULL = no file */
+    const char *date_added; /* movieFile.dateAdded (ISO 8601) */
+    long long size;
+} fake_movie;
+
+/* A Radarr-shaped JSON array (title strings are not escaped). */
+char *fake_radarr_movies_json(const fake_movie *movies, size_t count);
+/* Answers FAKE_RADARR_MOVIES_URL with that array (replacing earlier answers). */
+void fake_radarr_serve_movies(fake_http *http, const fake_movie *movies, size_t count);
+
 #endif

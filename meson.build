@@ -24,6 +24,8 @@ add_project_arguments(
 
 sqlite_dep = dependency('sqlite3')
 tomlc17_dep = dependency('tomlc17')
+# System yyjson when present, else the WrapDB subproject.
+yyjson_dep = dependency('yyjson', version: '>= 0.10')
 
 src_inc = include_directories('src')
 

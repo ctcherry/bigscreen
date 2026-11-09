@@ -6,6 +6,11 @@
  * BS_SCREEN(<name>) line to screen_list.h, and add the file to
  * src/core/meson.build. The core dispatches through bs_screen_table[].
  *
+ * A screen reads the stores only through Library Rules (core/library.h),
+ * reaching them with the accessors in core/core_internal.h, keeps its own
+ * focus in screen->state, and describes itself to the renderer only via
+ * build_model. It never draws or touches the ports directly.
+ *
  * The renderer and the data-driven Menu entries are meant to follow the
  * same one-file-per-entry, table-registered pattern.
  */
@@ -15,37 +20,36 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "core/action.h"
+#include "core/screen_model.h"
+#include "core/screens/screen_kind.h"
+
 typedef struct bs_core bs_core;
 
 /* One entry on the screen stack: its kind plus per-screen state. */
 typedef struct bs_screen {
-    int kind;    /* bs_screen_kind */
+    bs_screen_kind kind;
     void *state; /* owned by the screen's ops */
 } bs_screen;
-
-/* Forward declarations for the types later tickets introduce. */
-typedef struct bs_action_event bs_action_event;
-typedef struct bs_screen_model bs_screen_model;
 
 typedef struct bs_screen_ops {
     const char *name;
     /* Called when pushed; allocates screen->state from params. */
     void (*enter)(bs_core *core, bs_screen *screen, const void *params);
+    /* Frees screen->state. */
     void (*leave)(bs_core *core, bs_screen *screen);
-    /* Returns true if the screen consumed the Action. */
+    /* Returns true if the screen consumed the Action (the core then
+     * rebuilds the Screen Model). */
     bool (*on_action)(bs_core *core, bs_screen *screen, const bs_action_event *action);
-    /* Called when the catalog or state changed underneath the screen. */
+    /* Called when the catalog or state changed underneath the screen, for
+     * every screen on the stack. */
     void (*on_data_changed)(bs_core *core, bs_screen *screen);
-    /* Fills the screen's part of the read-only Screen Model. */
+    /* Adds this screen's stack entry with bs_model_push_screen. Called for
+     * every screen on the stack, bottom first. NULL = kind only. */
+    void (*build_stack_entry)(const bs_core *core, const bs_screen *screen, bs_screen_model *model);
+    /* Fills the visible content (sections, items, focus) when on top. */
     void (*build_model)(const bs_core *core, const bs_screen *screen, bs_screen_model *model);
 } bs_screen_ops;
-
-typedef enum bs_screen_kind {
-#define BS_SCREEN(name) BS_SCREEN_##name,
-#include "core/screens/screen_list.h"
-#undef BS_SCREEN
-    BS_SCREEN_KIND_COUNT
-} bs_screen_kind;
 
 /* Indexed by bs_screen_kind; NULL-terminated. */
 extern const bs_screen_ops *const bs_screen_table[];

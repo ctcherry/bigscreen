@@ -1,0 +1,281 @@
+/* The Movies grid in the Screen Model: Library membership, poster cards,
+ * order, and moving focus with direction Actions. */
+#include <stdlib.h>
+
+#include "../test.h"
+#include "core/tunables.h"
+#include "harness.h"
+
+#define COLS BS_POSTER_GRID_COLUMNS
+
+static bs_core *start_and_sync(test_env *env)
+{
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    return core;
+}
+
+/* Serves `count` Movies, all with files, titled "Movie 01", "Movie 02", ...
+ * so A–Z order is the index order, then syncs. */
+static bs_core *start_with_movies(test_env *env, size_t count)
+{
+    fake_movie *movies = bs_xcalloc(count, sizeof *movies);
+    char **titles = bs_xcalloc(count, sizeof *titles);
+    for (size_t i = 0; i < count; i++) {
+        titles[i] = bs_xasprintf("Movie %02zu", i + 1);
+        movies[i] = (fake_movie){.tmdb = 1000 + (long long)i, .title = titles[i], .year = 2000,
+                                 .file = "/m/x.mkv", .date_added = "2026-01-01T00:00:00Z"};
+    }
+    fake_radarr_serve_movies(&env->http, movies, count);
+    for (size_t i = 0; i < count; i++)
+        free(titles[i]);
+    free(titles);
+    free(movies);
+    return start_and_sync(env);
+}
+
+static void press(bs_core *core, bs_action action) { bs_core_on_action(core, &(bs_action_event){.action = action}); }
+
+static const bs_model_section *grid(bs_core *core)
+{
+    return bs_model_find_section(bs_core_model(core), BS_SECTION_GRID);
+}
+
+/* The focused item's position in the grid, or -1. */
+static int focused_index(bs_core *core)
+{
+    const bs_screen_model *m = bs_core_model(core);
+    const bs_model_section *g = bs_model_find_section(m, BS_SECTION_GRID);
+    if (!g || m->focus.section < 0 || &m->sections[m->focus.section] != g)
+        return -1;
+    return m->focus.item;
+}
+
+static const char *focused_title(bs_core *core)
+{
+    const bs_model_item *item = bs_model_focused(bs_core_model(core));
+    return item ? item->lines[0] : NULL;
+}
+
+/* ---- What the grid shows ---------------------------------------------- */
+
+static void test_the_movies_grid_is_on_screen_with_poster_cards(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.id = 7, .tmdb = 603, .title = "The Matrix", .sort_title = "matrix", .year = 1999, .file = "/m/m.mkv",
+         .date_added = "2026-01-01T00:00:00Z"},
+    };
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    bs_core *core = start_and_sync(env);
+    const bs_screen_model *m = bs_core_model(core);
+    CHECK_INT(m->screen_count, 1);
+    CHECK(bs_model_top(m) && bs_model_top(m)->kind == BS_SCREEN_movies_grid);
+    const bs_model_section *g = grid(core);
+    CHECK(g != NULL);
+    if (g && g->item_count == 1) {
+        CHECK_STR(g->title, "Movies");
+        CHECK_INT(g->columns, COLS);
+        const bs_model_item *item = &g->items[0];
+        CHECK_INT(item->card, BS_CARD_POSTER);
+        CHECK_INT(item->subject.kind, BS_SUBJECT_MOVIE);
+        CHECK_STR(item->subject.key, "tmdb:603");
+        CHECK_STR(item->lines[0], "The Matrix");
+        CHECK_STR(item->lines[1], "1999");
+        CHECK(item->images[BS_IMAGE_POSTER] != NULL);
+        CHECK(item->images[BS_IMAGE_CLEARLOGO] == NULL);
+        CHECK(!item->watched && !item->unplayable && !item->disabled && item->progress == 0);
+    } else {
+        CHECK_AT(0, __FILE__, __LINE__, "expected one poster");
+    }
+    test_env_free(env);
+}
+
+static void test_only_movies_with_a_file_are_in_the_library(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.tmdb = 1, .title = "Alien", .file = "/m/a.mkv", .date_added = "2026-01-01T00:00:00Z"},
+        {.tmdb = 2, .title = "Aliens"},
+        {.tmdb = 3, .title = "Alien 3", .file = "/m/c.mkv", .date_added = "2026-01-01T00:00:00Z"},
+    };
+    fake_radarr_serve_movies(&env->http, movies, 3);
+    bs_core *core = start_and_sync(env);
+    const bs_model_section *g = grid(core);
+    CHECK_INT(g ? g->item_count : 0, 2);
+    for (size_t i = 0; g && i < g->item_count; i++)
+        CHECK_NOT_CONTAINS(g->items[i].subject.key, "tmdb:2");
+
+    /* The file arrives: now it is in the Library. */
+    movies[1].file = "/m/b.mkv";
+    movies[1].date_added = "2026-11-08T00:00:00Z";
+    fake_radarr_serve_movies(&env->http, movies, 3);
+    core = start_and_sync(env);
+    CHECK_INT(grid(core) ? grid(core)->item_count : 0, 3);
+    test_env_free(env);
+}
+
+static void test_the_grid_is_a_to_z_by_sort_title(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.tmdb = 1, .title = "Zodiac", .file = "/m/z.mkv", .date_added = "2026-01-01T00:00:00Z"},
+        {.tmdb = 2, .title = "The Abyss", .sort_title = "abyss", .file = "/m/a.mkv",
+         .date_added = "2026-01-01T00:00:00Z"},
+        {.tmdb = 3, .title = "Memento", .file = "/m/m.mkv", .date_added = "2026-01-01T00:00:00Z"},
+    };
+    fake_radarr_serve_movies(&env->http, movies, 3);
+    bs_core *core = start_and_sync(env);
+    const bs_model_section *g = grid(core);
+    if (g && g->item_count == 3) {
+        CHECK_STR(g->items[0].lines[0], "The Abyss");
+        CHECK_STR(g->items[1].lines[0], "Memento");
+        CHECK_STR(g->items[2].lines[0], "Zodiac");
+    } else {
+        CHECK_AT(0, __FILE__, __LINE__, "expected three posters");
+    }
+    test_env_free(env);
+}
+
+static void test_the_grid_shows_the_local_catalog_before_the_sync(void)
+{
+    test_env *env = test_env_new();
+    start_with_movies(env, 3);
+    test_env_stop(env);
+    fake_http_fail(&env->http, FAKE_RADARR_MOVIES_URL, BS_HTTP_CONNECT_FAILED);
+    bs_core *core = test_env_start(env); /* no tick: the sync hasn't run */
+    CHECK_INT(grid(core) ? grid(core)->item_count : 0, 3);
+    CHECK_STR(focused_title(core), "Movie 01");
+    test_env_free(env);
+}
+
+static void test_an_empty_library_has_an_empty_grid_and_no_focus(void)
+{
+    test_env *env = test_env_new();
+    fake_radarr_serve_movies(&env->http, NULL, 0);
+    bs_core *core = start_and_sync(env);
+    CHECK_INT(grid(core) ? grid(core)->item_count : 99, 0);
+    CHECK(bs_model_focused(bs_core_model(core)) == NULL);
+    press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_DOWN);
+    CHECK(bs_model_focused(bs_core_model(core)) == NULL);
+    test_env_free(env);
+}
+
+/* ---- Moving focus ----------------------------------------------------- */
+
+static void test_focus_starts_on_the_first_poster(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 10);
+    CHECK_INT(focused_index(core), 0);
+    CHECK_STR(focused_title(core), "Movie 01");
+    test_env_free(env);
+}
+
+static void test_directions_move_through_the_grid(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 3 * COLS);
+    press(core, BS_ACTION_RIGHT);
+    CHECK_INT(focused_index(core), 1);
+    press(core, BS_ACTION_DOWN);
+    CHECK_INT(focused_index(core), 1 + COLS);
+    press(core, BS_ACTION_DOWN);
+    CHECK_INT(focused_index(core), 1 + 2 * COLS);
+    press(core, BS_ACTION_LEFT);
+    CHECK_INT(focused_index(core), 2 * COLS);
+    press(core, BS_ACTION_UP);
+    CHECK_INT(focused_index(core), COLS);
+    CHECK_STR(focused_title(core), "Movie 08");
+    test_env_free(env);
+}
+
+static void test_focus_never_wraps_at_the_edges(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 2 * COLS);
+
+    press(core, BS_ACTION_LEFT); /* left edge */
+    CHECK_INT(focused_index(core), 0);
+    press(core, BS_ACTION_UP); /* top edge */
+    CHECK_INT(focused_index(core), 0);
+
+    for (int i = 0; i < COLS + 3; i++) /* right edge: never onto the next row */
+        press(core, BS_ACTION_RIGHT);
+    CHECK_INT(focused_index(core), COLS - 1);
+
+    press(core, BS_ACTION_DOWN);
+    CHECK_INT(focused_index(core), 2 * COLS - 1);
+    press(core, BS_ACTION_DOWN); /* bottom edge */
+    CHECK_INT(focused_index(core), 2 * COLS - 1);
+    press(core, BS_ACTION_RIGHT);
+    CHECK_INT(focused_index(core), 2 * COLS - 1);
+
+    press(core, BS_ACTION_UP);
+    press(core, BS_ACTION_LEFT); /* left edge of a later row: never onto the row above */
+    for (int i = 0; i < COLS + 3; i++)
+        press(core, BS_ACTION_LEFT);
+    CHECK_INT(focused_index(core), 0);
+    test_env_free(env);
+}
+
+static void test_down_into_a_short_last_row_lands_on_its_last_poster(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, COLS + 2); /* last row has 2 */
+    for (int i = 0; i < COLS - 1; i++)
+        press(core, BS_ACTION_RIGHT);
+    CHECK_INT(focused_index(core), COLS - 1);
+    press(core, BS_ACTION_DOWN);
+    CHECK_INT(focused_index(core), COLS + 1);
+    press(core, BS_ACTION_RIGHT); /* end of the Library */
+    CHECK_INT(focused_index(core), COLS + 1);
+    press(core, BS_ACTION_UP);
+    CHECK_INT(focused_index(core), 1);
+    test_env_free(env);
+}
+
+static void test_a_single_row_does_not_move_vertically(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 3);
+    press(core, BS_ACTION_DOWN);
+    CHECK_INT(focused_index(core), 0);
+    press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_RIGHT);
+    CHECK_INT(focused_index(core), 2);
+    press(core, BS_ACTION_UP);
+    CHECK_INT(focused_index(core), 2);
+    test_env_free(env);
+}
+
+static void test_other_actions_leave_focus_alone(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 10);
+    press(core, BS_ACTION_RIGHT);
+    for (int a = 0; a < BS_ACTION_COUNT; a++)
+        if (!bs_action_is_direction((bs_action)a))
+            press(core, (bs_action)a);
+    CHECK_INT(focused_index(core), 1);
+    CHECK_INT(bs_core_model(core)->screen_count, 1);
+    test_env_free(env);
+}
+
+int main(void)
+{
+    RUN(test_the_movies_grid_is_on_screen_with_poster_cards);
+    RUN(test_only_movies_with_a_file_are_in_the_library);
+    RUN(test_the_grid_is_a_to_z_by_sort_title);
+    RUN(test_the_grid_shows_the_local_catalog_before_the_sync);
+    RUN(test_an_empty_library_has_an_empty_grid_and_no_focus);
+    RUN(test_focus_starts_on_the_first_poster);
+    RUN(test_directions_move_through_the_grid);
+    RUN(test_focus_never_wraps_at_the_edges);
+    RUN(test_down_into_a_short_last_row_lands_on_its_last_poster);
+    RUN(test_a_single_row_does_not_move_vertically);
+    RUN(test_other_actions_leave_focus_alone);
+    return test_report();
+}

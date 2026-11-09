@@ -1,0 +1,373 @@
+/* Catalog Sync for Radarr: the light sync, what lands in catalog.db, and
+ * Arrival in state.db (seeding, downtime clamping, upgrades). */
+#include <sqlite3.h>
+#include <stdlib.h>
+
+#include "../test.h"
+#include "core/timefmt.h"
+#include "harness.h"
+
+#define NO_ROW (-2) /* arrival_of: state.db has no row for the Movie */
+
+static int64_t ms(const char *iso)
+{
+    int64_t out = 0;
+    if (!bs_parse_iso8601_ms(iso, &out))
+        fprintf(stderr, "bad timestamp in test: %s\n", iso);
+    return out;
+}
+
+/* Starts (or restarts) the core and lets it run its startup light sync. */
+static bs_core *start_and_sync(test_env *env)
+{
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    return core;
+}
+
+/* A column of state.db's or catalog.db's row for `key`, as an integer:
+ * NO_ROW without a row, -1 for NULL. */
+static int64_t store_int(const char *path, const char *sql, const char *key)
+{
+    sqlite3 *db;
+    int64_t out = NO_ROW;
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+        sqlite3_stmt *st;
+        if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(st, 1, key, -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(st) == SQLITE_ROW)
+                out = sqlite3_column_type(st, 0) == SQLITE_NULL ? -1 : sqlite3_column_int64(st, 0);
+            sqlite3_finalize(st);
+        }
+    }
+    sqlite3_close(db);
+    return out;
+}
+
+static int64_t arrival_of(test_env *env, const char *key)
+{
+    char *path = bs_dirs_state_db(&env->dirs);
+    int64_t v = store_int(path, "SELECT arrival_ms FROM movie_arrival WHERE key = ?1", key);
+    free(path);
+    return v;
+}
+
+static char *catalog_text(test_env *env, const char *column, const char *key)
+{
+    char *path = bs_dirs_catalog_db(&env->dirs);
+    char *sql = bs_xasprintf("SELECT %s FROM movie WHERE key = ?1", column);
+    char *out = NULL;
+    sqlite3 *db;
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+        sqlite3_stmt *st;
+        if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(st, 1, key, -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_text(st, 0))
+                out = bs_xstrdup((const char *)sqlite3_column_text(st, 0));
+            sqlite3_finalize(st);
+        }
+    }
+    sqlite3_close(db);
+    free(sql);
+    free(path);
+    return out;
+}
+
+static size_t grid_count(bs_core *core)
+{
+    const bs_model_section *grid = bs_model_find_section(bs_core_model(core), BS_SECTION_GRID);
+    return grid ? grid->item_count : 0;
+}
+
+#define CHECK_COLUMN(env, column, key, expected)                                           \
+    do {                                                                                   \
+        char *v_ = catalog_text((env), (column), (key));                                   \
+        CHECK_STR(v_, (expected));                                                         \
+        free(v_);                                                                          \
+    } while (0)
+
+/* ---- The light sync ----------------------------------------------------- */
+
+static void test_light_sync_fetches_every_movie_in_one_call(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.tmdb = 603, .title = "The Matrix", .year = 1999, .file = "/movies/m.mkv", .date_added = "2026-01-01T00:00:00Z"},
+        {.tmdb = 604, .title = "The Matrix Reloaded", .year = 2003},
+    };
+    fake_radarr_serve_movies(&env->http, movies, 2);
+    start_and_sync(env);
+    CHECK_INT(env->http.call_count, 1);
+    if (env->http.call_count) {
+        CHECK_STR(env->http.calls[0].url, FAKE_RADARR_MOVIES_URL);
+        CHECK_STR(env->http.calls[0].api_key, "radarr-key");
+    }
+    CHECK_COLUMN(env, "title", "tmdb:603", "The Matrix");
+    CHECK_COLUMN(env, "title", "tmdb:604", "The Matrix Reloaded");
+    test_env_free(env);
+}
+
+/* A Radarr v6 /movie entry, trimmed to the fields bigscreen reads plus a
+ * few it doesn't. */
+static const char realistic_movie[] =
+    "[{\"title\":\"Amélie\",\"originalTitle\":\"Le Fabuleux Destin d'Amélie Poulain\","
+    "\"alternateTitles\":[{\"sourceType\":\"tmdb\",\"title\":\"Amelie from Montmartre\"},"
+    "{\"sourceType\":\"tmdb\",\"title\":\"Die fabelhafte Welt der Amélie\"}],"
+    "\"sortTitle\":\"amelie\",\"sizeOnDisk\":123,\"status\":\"released\","
+    "\"overview\":\"A shy waitress decides to change the lives of those around her.\","
+    "\"images\":[{\"coverType\":\"poster\",\"url\":\"/MediaCover/7/poster.jpg?lastWrite=638431234\","
+    "\"remoteUrl\":\"https://image.tmdb.org/p.jpg\"},"
+    "{\"coverType\":\"fanart\",\"url\":\"/MediaCover/7/fanart.jpg?lastWrite=638431999\"}],"
+    "\"year\":2001,\"hasFile\":true,\"monitored\":false,\"runtime\":122,"
+    "\"imdbId\":\"tt0211915\",\"tmdbId\":194,\"certification\":\"R\","
+    "\"genres\":[\"Comedy\",\"Romance\"],"
+    "\"ratings\":{\"imdb\":{\"votes\":800000,\"value\":8.3,\"type\":\"user\"},"
+    "\"tmdb\":{\"votes\":10000,\"value\":7.9,\"type\":\"user\"}},"
+    "\"movieFile\":{\"id\":70,\"movieId\":7,\"relativePath\":\"Amelie.mkv\","
+    "\"path\":\"/data/movies/Amelie (2001)/Amelie.mkv\",\"size\":8123456789,"
+    "\"dateAdded\":\"2025-03-04T05:06:07.1234567Z\",\"mediaInfo\":{\"audioLanguages\":\"French\"}},"
+    "\"id\":7}]";
+
+static void test_light_sync_stores_the_extracted_fields_and_raw_json(void)
+{
+    test_env *env = test_env_new();
+    fake_http_respond(&env->http, FAKE_RADARR_MOVIES_URL, 200, realistic_movie);
+    start_and_sync(env);
+    const char *k = "tmdb:194";
+    CHECK_COLUMN(env, "title", k, "Amélie");
+    CHECK_COLUMN(env, "sort_title", k, "amelie");
+    CHECK_COLUMN(env, "original_title", k, "Le Fabuleux Destin d'Amélie Poulain");
+    CHECK_COLUMN(env, "alternate_titles", k, "[\"Amelie from Montmartre\",\"Die fabelhafte Welt der Amélie\"]");
+    CHECK_COLUMN(env, "year", k, "2001");
+    CHECK_COLUMN(env, "overview", k, "A shy waitress decides to change the lives of those around her.");
+    CHECK_COLUMN(env, "runtime_min", k, "122");
+    CHECK_COLUMN(env, "rating", k, "8.3");
+    CHECK_COLUMN(env, "genres", k, "[\"Comedy\",\"Romance\"]");
+    CHECK_COLUMN(env, "certification", k, "R");
+    CHECK_COLUMN(env, "monitored", k, "0");
+    CHECK_COLUMN(env, "has_file", k, "1");
+    CHECK_COLUMN(env, "file_path", k, "/data/movies/Amelie (2001)/Amelie.mkv");
+    CHECK_COLUMN(env, "file_size", k, "8123456789");
+    char *added = bs_xasprintf("%lld", (long long)ms("2025-03-04T05:06:07.123Z"));
+    CHECK_COLUMN(env, "file_date_added_ms", k, added);
+    free(added);
+    CHECK_COLUMN(env, "poster_token", k, "638431234");
+    CHECK_COLUMN(env, "fanart_token", k, "638431999");
+    CHECK(catalog_text(env, "clearlogo_token", k) == NULL);
+    char *raw = catalog_text(env, "raw_json", k);
+    CHECK_CONTAINS(raw, "\"audioLanguages\":\"French\"");
+    free(raw);
+    test_env_free(env);
+}
+
+static void test_rating_falls_back_to_tmdb(void)
+{
+    test_env *env = test_env_new();
+    fake_http_respond(&env->http, FAKE_RADARR_MOVIES_URL, 200,
+                      "[{\"id\":1,\"tmdbId\":5,\"title\":\"Four Rooms\",\"hasFile\":false,"
+                      "\"ratings\":{\"tmdb\":{\"value\":6.1}}}]");
+    start_and_sync(env);
+    CHECK_COLUMN(env, "rating", "tmdb:5", "6.1");
+    test_env_free(env);
+}
+
+static void test_a_movie_without_tmdb_id_is_keyed_by_imdb_id(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.imdb = "tt0000001", .title = "Obscure", .file = "/m/o.mkv", .date_added = "2026-01-01T00:00:00Z"},
+        {.title = "No Ids At All", .file = "/m/n.mkv", .date_added = "2026-01-01T00:00:00Z"},
+    };
+    fake_radarr_serve_movies(&env->http, movies, 2);
+    bs_core *core = start_and_sync(env);
+    CHECK_COLUMN(env, "title", "imdb:tt0000001", "Obscure");
+    CHECK_INT(arrival_of(env, "imdb:tt0000001"), ms("2026-01-01T00:00:00Z"));
+    CHECK_INT(grid_count(core), 1); /* nothing could be remembered about the other */
+    test_env_free(env);
+}
+
+static void test_a_failed_sync_keeps_the_last_good_catalog(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.tmdb = 1, .title = "Alien", .file = "/m/a.mkv", .date_added = "2026-01-01T00:00:00Z"},
+    };
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    CHECK_INT(grid_count(start_and_sync(env)), 1);
+
+    fake_http_respond(&env->http, FAKE_RADARR_MOVIES_URL, 500, "oops");
+    CHECK_INT(grid_count(start_and_sync(env)), 1);
+    fake_http_respond(&env->http, FAKE_RADARR_MOVIES_URL, 401, "{\"error\":\"Unauthorized\"}");
+    CHECK_INT(grid_count(start_and_sync(env)), 1);
+    fake_http_fail(&env->http, FAKE_RADARR_MOVIES_URL, BS_HTTP_TIMEOUT);
+    CHECK_INT(grid_count(start_and_sync(env)), 1);
+    fake_http_respond(&env->http, FAKE_RADARR_MOVIES_URL, 200, "[{\"id\":1,\"tmdbId\":1,");
+    CHECK_INT(grid_count(start_and_sync(env)), 1);
+    fake_http_respond(&env->http, FAKE_RADARR_MOVIES_URL, 200, "{\"not\":\"a list\"}");
+    CHECK_INT(grid_count(start_and_sync(env)), 1);
+    test_env_free(env);
+}
+
+static void test_removed_movies_leave_the_catalog_but_keep_their_arrival(void)
+{
+    test_env *env = test_env_new();
+    fake_movie both[] = {
+        {.tmdb = 1, .title = "Alien", .file = "/m/a.mkv", .date_added = "2026-01-01T00:00:00Z"},
+        {.tmdb = 2, .title = "Aliens", .file = "/m/b.mkv", .date_added = "2026-02-01T00:00:00Z"},
+    };
+    fake_radarr_serve_movies(&env->http, both, 2);
+    CHECK_INT(grid_count(start_and_sync(env)), 2);
+
+    fake_radarr_serve_movies(&env->http, both, 1);
+    CHECK_INT(grid_count(start_and_sync(env)), 1);
+    CHECK(catalog_text(env, "title", "tmdb:2") == NULL);
+    CHECK_INT(arrival_of(env, "tmdb:2"), ms("2026-02-01T00:00:00Z"));
+
+    /* Re-added later with a new Radarr id: still the same Movie. */
+    fake_clock_advance(&env->clock, 86400000);
+    fake_movie readded[] = {both[0], {.id = 99, .tmdb = 2, .title = "Aliens", .file = "/m/b.mkv",
+                                      .date_added = "2026-02-01T00:00:00Z"}};
+    fake_radarr_serve_movies(&env->http, readded, 2);
+    CHECK_INT(grid_count(start_and_sync(env)), 2);
+    CHECK_INT(arrival_of(env, "tmdb:2"), ms("2026-02-01T00:00:00Z"));
+    test_env_free(env);
+}
+
+/* ---- Arrival ---------------------------------------------------------------- */
+
+static void test_arrival_is_seeded_from_date_added_on_first_sight(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.tmdb = 1, .title = "Alien", .file = "/m/a.mkv", .date_added = "2024-05-06T07:08:09Z"},
+        {.tmdb = 2, .title = "Aliens", .file = "/m/b.mkv", .date_added = "2024-05-06T09:08:09+02:00"},
+        {.tmdb = 3, .title = "Alien 3"},
+    };
+    fake_radarr_serve_movies(&env->http, movies, 3);
+    start_and_sync(env);
+    CHECK_INT(arrival_of(env, "tmdb:1"), ms("2024-05-06T07:08:09Z"));
+    CHECK_INT(arrival_of(env, "tmdb:2"), ms("2024-05-06T07:08:09Z"));
+    CHECK_INT(arrival_of(env, "tmdb:3"), -1); /* known, but not arrived */
+    test_env_free(env);
+}
+
+static void test_a_file_with_no_date_arrives_now(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {{.tmdb = 1, .title = "Alien", .file = "/m/a.mkv", .date_added = "garbage"}};
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    start_and_sync(env);
+    CHECK_INT(arrival_of(env, "tmdb:1"), env->clock.wall_ms);
+    test_env_free(env);
+}
+
+/* bigscreen saw the Movie without a file, then was off for a while; Radarr
+ * reports a dateAdded from before that last sighting. Arrival must not
+ * predate a moment bigscreen knew there was no file. */
+static void test_arrival_after_downtime_is_clamped_to_the_last_sighting_without_a_file(void)
+{
+    test_env *env = test_env_new();
+    fake_movie wanted[] = {{.tmdb = 1, .title = "Alien"}};
+    fake_radarr_serve_movies(&env->http, wanted, 1);
+    start_and_sync(env);
+    int64_t last_seen_without = env->clock.wall_ms; /* 2026-11-09T00:00:00Z */
+    test_env_stop(env);
+
+    fake_clock_advance(&env->clock, 3 * 86400000LL);
+    fake_movie arrived[] = {{.tmdb = 1, .title = "Alien", .file = "/m/a.mkv", .date_added = "2026-11-01T00:00:00Z"}};
+    fake_radarr_serve_movies(&env->http, arrived, 1);
+    start_and_sync(env);
+    CHECK_INT(arrival_of(env, "tmdb:1"), last_seen_without);
+    test_env_free(env);
+}
+
+static void test_arrival_after_downtime_uses_a_later_date_added(void)
+{
+    test_env *env = test_env_new();
+    fake_movie wanted[] = {{.tmdb = 1, .title = "Alien"}};
+    fake_radarr_serve_movies(&env->http, wanted, 1);
+    start_and_sync(env);
+    test_env_stop(env);
+
+    fake_clock_advance(&env->clock, 3 * 86400000LL);
+    fake_movie arrived[] = {{.tmdb = 1, .title = "Alien", .file = "/m/a.mkv", .date_added = "2026-11-10T12:00:00Z"}};
+    fake_radarr_serve_movies(&env->http, arrived, 1);
+    start_and_sync(env);
+    CHECK_INT(arrival_of(env, "tmdb:1"), ms("2026-11-10T12:00:00Z"));
+    test_env_free(env);
+}
+
+static void test_an_upgrade_never_changes_arrival(void)
+{
+    test_env *env = test_env_new();
+    fake_movie first[] = {{.tmdb = 1, .title = "Alien", .file = "/m/Alien.720p.mkv",
+                           .date_added = "2026-01-01T00:00:00Z", .size = 100}};
+    fake_radarr_serve_movies(&env->http, first, 1);
+    start_and_sync(env);
+
+    fake_clock_advance(&env->clock, 86400000);
+    fake_movie upgraded[] = {{.tmdb = 1, .title = "Alien", .file = "/m/Alien.2160p.mkv",
+                              .date_added = "2026-11-09T06:00:00Z", .size = 900}};
+    fake_radarr_serve_movies(&env->http, upgraded, 1);
+    start_and_sync(env);
+    CHECK_INT(arrival_of(env, "tmdb:1"), ms("2026-01-01T00:00:00Z"));
+    CHECK_COLUMN(env, "file_path", "tmdb:1", "/m/Alien.2160p.mkv");
+    test_env_free(env);
+}
+
+/* A file deleted and later replaced is a new Arrival (no file -> file). */
+static void test_a_file_that_comes_back_arrives_again(void)
+{
+    test_env *env = test_env_new();
+    fake_movie with_file[] = {{.tmdb = 1, .title = "Alien", .file = "/m/a.mkv", .date_added = "2026-01-01T00:00:00Z"}};
+    fake_movie without[] = {{.tmdb = 1, .title = "Alien"}};
+    fake_radarr_serve_movies(&env->http, with_file, 1);
+    start_and_sync(env);
+
+    fake_clock_advance(&env->clock, 86400000);
+    fake_radarr_serve_movies(&env->http, without, 1);
+    start_and_sync(env);
+    int64_t gone_at = env->clock.wall_ms;
+    CHECK_INT(arrival_of(env, "tmdb:1"), ms("2026-01-01T00:00:00Z"));
+
+    fake_clock_advance(&env->clock, 86400000);
+    fake_radarr_serve_movies(&env->http, with_file, 1); /* same old dateAdded */
+    start_and_sync(env);
+    CHECK_INT(arrival_of(env, "tmdb:1"), gone_at);
+    test_env_free(env);
+}
+
+static void test_arrival_survives_losing_the_catalog(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {{.tmdb = 1, .title = "Alien", .file = "/m/a.mkv", .date_added = "2026-01-01T00:00:00Z"}};
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    start_and_sync(env);
+    test_env_stop(env);
+    char *catalog = bs_dirs_catalog_db(&env->dirs);
+    remove(catalog);
+    free(catalog);
+
+    fake_clock_advance(&env->clock, 86400000);
+    CHECK_INT(grid_count(start_and_sync(env)), 1);
+    CHECK_INT(arrival_of(env, "tmdb:1"), ms("2026-01-01T00:00:00Z"));
+    test_env_free(env);
+}
+
+int main(void)
+{
+    RUN(test_light_sync_fetches_every_movie_in_one_call);
+    RUN(test_light_sync_stores_the_extracted_fields_and_raw_json);
+    RUN(test_rating_falls_back_to_tmdb);
+    RUN(test_a_movie_without_tmdb_id_is_keyed_by_imdb_id);
+    RUN(test_a_failed_sync_keeps_the_last_good_catalog);
+    RUN(test_removed_movies_leave_the_catalog_but_keep_their_arrival);
+    RUN(test_arrival_is_seeded_from_date_added_on_first_sight);
+    RUN(test_a_file_with_no_date_arrives_now);
+    RUN(test_arrival_after_downtime_is_clamped_to_the_last_sighting_without_a_file);
+    RUN(test_arrival_after_downtime_uses_a_later_date_added);
+    RUN(test_an_upgrade_never_changes_arrival);
+    RUN(test_a_file_that_comes_back_arrives_again);
+    RUN(test_arrival_survives_losing_the_catalog);
+    return test_report();
+}

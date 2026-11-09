@@ -20,8 +20,10 @@ Warnings are errors in the default (dev) build. For a sanitizer run:
 - `src/core/` — the headless core: all product behaviour, no SDL, GL or libmpv (ADR 0008).
   - `ports.h` — the five ports. To extend one, append a member, then update its real adapter in `src/platform/` and its fake in `tests/core/fakes.c`.
   - `tunables.h` — every code-only constant. Config keys live in `config.c` (with a commented line in `config_template.c`).
+  - `core.h` — the seam: `bs_core_on_action`, `bs_core_model`, `bs_core_next_deadline_ms`/`bs_core_tick`. `action.h` lists the 22 Actions; `screen_model.h` is the plain-data Screen Model the renderer and tests read.
+  - `catalog_sync.c` — Catalog Sync (fetch, then one transaction over `catalog.db` + `state.db`). `sources/` — Catalog Source parsing (`radarr_movie.c`). `library.c` — Library Rules, pure queries; screens get their data only from here.
   - `screens/` — one file per screen, `bs_screen_<name>`, registered with one `BS_SCREEN(<name>)` line in `screens/screen_list.h`. The renderer and Menu entries are meant to follow the same pattern.
-  - `store/` — SQLite. Schema changes are new entries at the end of `catalog_migrations.c` or `state_migrations.c`, with the next version number. Never edit one that has shipped.
+  - `store/` — SQLite. Schema changes are new entries at the end of `catalog_migrations.c` or `state_migrations.c`, with the next version number. Never edit one that has shipped. `state.db` is attached to the catalog connection as `state`, so table names must be unique across both. `catalog.c`/`state.c` hold the writes.
 - `src/platform/` — real port adapters. Heavy ones (libcurl, libmpv, Wayland, SDL) get their own static library so core tests never link them.
 - `src/cli/` — the `bigscreen` binary and its subcommands.
 - `tests/core/` — seam 1: the core in-process over the fakes, with real `catalog.db`/`state.db` on temp dirs (`harness.h`). One `test_<area>.c` per area, listed in `tests/meson.build`.

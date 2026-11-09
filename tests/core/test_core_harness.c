@@ -88,11 +88,17 @@ static void test_core_reports_an_unwritable_data_dir(void)
     test_env_free(env);
 }
 
+/* The startup light sync is due at once; after it nothing is scheduled
+ * (quick checks arrive with ticket 17). */
 static void test_core_has_no_deadline_when_idle(void)
 {
     test_env *env = test_env_new();
     bs_core *core = test_env_start(env);
+    CHECK_INT(bs_core_next_deadline_ms(core), env->clock.monotonic_ms);
+    CHECK_INT(bs_core_model(core)->next_deadline_ms, env->clock.monotonic_ms);
+    bs_core_tick(core);
     CHECK_INT(bs_core_next_deadline_ms(core), -1);
+    CHECK_INT(bs_core_model(core)->next_deadline_ms, -1);
     fake_clock_advance(&env->clock, 60000);
     bs_core_tick(core);
     CHECK_INT(bs_core_next_deadline_ms(core), -1);

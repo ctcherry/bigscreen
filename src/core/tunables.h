@@ -34,5 +34,9 @@
 
 /* Catalog Source HTTP */
 #define BS_HTTP_TIMEOUT_MS 10000
+#define BS_HTTP_CATALOG_TIMEOUT_MS 120000 /* whole-catalog fetches (/movie) can be tens of MB */
+
+/* App Core / screens */
+#define BS_POSTER_GRID_COLUMNS 7 /* Movies and Series grids (visual reference: ~7 per row) */
 
 #endif
