@@ -559,6 +559,7 @@ static void test_bad_keys_entries_raise_notices_and_blocking_ones_reach_the_erro
 
 int main(void)
 {
+    test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on the Movies grid */
     RUN(test_keyboard_defaults);
     RUN(test_remote_defaults);
     RUN(test_a_configured_action_replaces_its_defaults);

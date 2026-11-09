@@ -444,6 +444,7 @@ static void test_remembered_off_wins_over_foreign_audio_subtitles(void)
 
 int main(void)
 {
+    test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on the Movies grid */
     RUN(test_the_default_tracks_are_set_before_the_unpause);
     RUN(test_forced_subtitles_come_on_for_household_audio);
     RUN(test_foreign_audio_turns_on_full_subtitles);
