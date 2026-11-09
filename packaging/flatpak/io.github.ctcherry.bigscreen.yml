@@ -1,0 +1,264 @@
+# Dev Flatpak for bigscreen (ticket 26; ticket 25 finishes it).
+# Build with packaging/flatpak/build-bundle.sh, not by hand.
+#
+# The 26.08 runtime already has SDL 3.4, epoxy, HarfBuzz, FreeType, curl,
+# SQLite, libpng, libjpeg-turbo, libwebp and Wayland. This manifest adds only
+# what it lacks: utf8proc, yyjson and tomlc17 (the last two through Meson's
+# wraps, offline), and libmpv with its own FFmpeg. The libmpv modules are
+# trimmed from Flathub's io.mpv.Mpv (github.com/flathub/io.mpv.Mpv, read
+# 2026-11-08 at b510a2d): same versions, minus the mpv player, Lua, yt-dlp,
+# disc, network-share and encoder extras. Hardware decode comes from the
+# runtime's org.freedesktop.Platform.VAAPI.Intel extension (iHD), which
+# flatpak pulls in on Intel machines; the app needs nothing for it here.
+id: io.github.ctcherry.bigscreen
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: bigscreen-flatpak
+
+# The sandbox is exactly spec module 19 / ADR 0006. "XDG state dir for the
+# log" is ~/.local/state/bigscreen: flatpak has no xdg-state keyword.
+#
+# Paths: flatpak sets XDG_{CONFIG,CACHE,DATA}_HOME to ~/.var/app/<id>/..., but
+# for each xdg-*/bigscreen grant it also bind-mounts the host dir at
+# ~/.var/app/<id>/<config|cache|data>/bigscreen (checked on flatpak 1.18), so
+# bigscreen reads and writes the host's ~/.config/bigscreen and friends either
+# way. There is no such mirror for the state dir, and flatpak overrides any
+# XDG_STATE_HOME set here, so the command is a wrapper (bigscreen-flatpak.sh)
+# that points XDG_STATE_HOME at the host's ~/.local/state.
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --socket=pulseaudio
+  - --share=network
+  - --filesystem=/var/mnt:ro
+  - --device=input
+  - --filesystem=xdg-config/bigscreen:create
+  - --filesystem=xdg-cache/bigscreen:create
+  - --filesystem=xdg-data/bigscreen:create
+  - --filesystem=~/.local/state/bigscreen:create
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /lib/cmake
+  - /share/man
+  - /share/doc
+  - '*.la'
+  - '*.a'
+
+modules:
+  # --- bigscreen's own small dependencies -------------------------------
+
+  - name: utf8proc
+    buildsystem: simple
+    build-commands:
+      - make -j${FLATPAK_BUILDER_N_JOBS} prefix=/app libutf8proc.so
+      - make prefix=/app install
+    sources:
+      - type: archive
+        url: https://github.com/JuliaStrings/utf8proc/archive/refs/tags/v2.12.0.tar.gz
+        dest-filename: utf8proc-2.12.0.tar.gz
+        sha256: f564011d38b2888d583d510b08e69ffa15aa117155db1b9b49ef1dfe1fa25111
+
+  # --- libmpv and FFmpeg, from io.mpv.Mpv's recipes ---------------------
+
+  - name: libXpresent
+    buildsystem: autotools
+    config-opts:
+      - --disable-static
+    sources:
+      - type: git
+        url: https://gitlab.freedesktop.org/xorg/lib/libxpresent.git
+        tag: libXpresent-1.0.2
+        commit: 4d92149372461bf575e8a09b1064a2884c38c3aa
+
+  - name: uchardet
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_STATIC=0
+      - -DBUILD_BINARY=OFF
+      - -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    sources:
+      - type: archive
+        url: https://www.freedesktop.org/software/uchardet/releases/uchardet-0.0.8.tar.xz
+        sha256: e97a60cfc00a1c147a674b097bb1422abd9fa78a2d9ce3f3fdcc2e78a34ac5f0
+
+  - name: libass
+    config-opts:
+      - --disable-static
+      - --enable-asm
+      - --enable-harfbuzz
+      - --enable-fontconfig
+    sources:
+      - type: git
+        url: https://github.com/libass/libass.git
+        tag: 0.17.5
+        commit: 4a05d8127f525943ebf45fdc6497c9e665947f0d
+
+  - name: zimg
+    config-opts:
+      - --disable-static
+    sources:
+      - type: archive
+        archive-type: tar
+        url: https://api.github.com/repos/sekrit-twc/zimg/tarball/release-3.0.6
+        sha256: 15140e491c4ce9db5f02a038d8a1eb53e9151b55eeed06a2899425a6ebfef367
+
+  # Decoders only, plus VA-API, DRM, Vulkan and dav1d. Kept from io.mpv.Mpv:
+  # gnutls (https streams), the png encoder (screenshots). Dropped: the
+  # ffmpeg/ffprobe programs and the external encoder/filter libraries.
+  - name: ffmpeg
+    config-opts:
+      - --disable-debug
+      - --disable-doc
+      - --disable-static
+      - --enable-shared
+      - --disable-programs
+      - --enable-gpl
+      - --enable-version3
+      - --enable-gnutls
+      - --enable-encoder=png
+      - --enable-libdav1d
+      - --enable-libdrm
+      - --enable-vaapi
+      - --enable-vulkan
+    cleanup:
+      - /share/ffmpeg
+    sources:
+      - type: archive
+        url: https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
+        sha256: 8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
+
+  - name: libplacebo
+    buildsystem: meson
+    config-opts:
+      - -Dvulkan=enabled
+      - -Dshaderc=enabled
+      - -Ddemos=false
+      - -Dtests=false
+    sources:
+      - type: git
+        url: https://code.videolan.org/videolan/libplacebo.git
+        tag: v7.387.0
+        commit: 275f7dea27924cdd34ab2e6c20e448b6bc4fab65
+
+  # mpv's drm/egl-drm features need libdisplay-info (and it hwdata's pnp.ids).
+  - name: hwdata
+    buildsystem: autotools
+    cleanup:
+      - '*'
+    sources:
+      - type: archive
+        url: https://github.com/vcrhonek/hwdata/archive/refs/tags/v0.394.tar.gz
+        sha256: b7c3fd7214a3b7c49d2661db127a712dc11cffd1799f793947aa1cb20aaf3298
+
+  - name: libdisplay-info
+    buildsystem: meson
+    cleanup:
+      - /bin
+    sources:
+      - type: archive
+        url: https://gitlab.freedesktop.org/emersion/libdisplay-info/-/archive/0.2.0/libdisplay-info-0.2.0.tar.gz
+        sha256: f7331fcaf5527251b84c8fb84238d06cd2f458422ce950c80e86c72927aa8c2b
+
+  # libmpv only (no player binary, no Lua/JS scripting, no discs). The GL
+  # render API with EGL on Wayland and X11, and VA-API on all three paths.
+  - name: mpv
+    buildsystem: meson
+    config-opts:
+      - -Dlibmpv=true
+      - -Dcplayer=false
+      - -Dbuild-date=false
+      - -Dwerror=false
+      - -Dgl=enabled
+      - -Dplain-gl=enabled
+      - -Degl=enabled
+      - -Degl-wayland=enabled
+      - -Degl-x11=enabled
+      - -Degl-drm=enabled
+      - -Dgbm=enabled
+      - -Ddrm=enabled
+      - -Dwayland=enabled
+      - -Dx11=enabled
+      - -Dvaapi=enabled
+      - -Dvaapi-wayland=enabled
+      - -Dvaapi-x11=enabled
+      - -Dvaapi-drm=enabled
+      - -Dvulkan=enabled
+      - -Dpulse=enabled
+      - -Dpipewire=enabled
+      - -Dalsa=enabled
+      - -Dlcms2=enabled
+      - -Dzimg=enabled
+      - -Duchardet=enabled
+      - -Diconv=enabled
+      - -Dzlib=enabled
+      - -Djpeg=enabled
+      - -Dlua=disabled
+      - -Djavascript=disabled
+      - -Dcplugins=disabled
+      - -Dcdda=disabled
+      - -Ddvdnav=disabled
+      - -Dlibbluray=disabled
+      - -Ddvbin=disabled
+      - -Dlibarchive=disabled
+      - -Drubberband=disabled
+      - -Dvapoursynth=disabled
+      - -Dopenal=disabled
+      - -Djack=disabled
+      - -Dcuda-hwaccel=disabled
+      - -Dcuda-interop=disabled
+      - -Dvdpau=disabled
+      - -Dlibavdevice=disabled
+      - -Dmanpage-build=disabled
+      - -Dhtml-build=disabled
+      - -Dpdf-build=disabled
+    sources:
+      - type: git
+        url: https://github.com/mpv-player/mpv.git
+        tag: v0.42.0
+        commit: b0841e8c4d156b8403dc1876c4cbd9011eb583f3
+
+  # --- bigscreen ---------------------------------------------------------
+
+  # The working tree as it is now (uncommitted changes included). yyjson and
+  # tomlc17 come from the repo's wraps; their tarballs are fetched here into
+  # Meson's packagecache because builds have no network.
+  - name: bigscreen
+    buildsystem: meson
+    config-opts:
+      - -Dwerror=false
+      # Link the yyjson wrap in; a shared one wouldn't be installed.
+      - -Dyyjson:default_library=static
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - .claude
+          - .scratch
+          - build
+          - packaging/flatpak/out
+          - subprojects/packagecache
+          - subprojects/tomlc17-R261003
+          - subprojects/yyjson-0.12.0
+      - type: file
+        url: https://github.com/cktan/tomlc17/archive/refs/tags/R261003.tar.gz
+        dest: subprojects/packagecache
+        dest-filename: tomlc17-R261003.tar.gz
+        sha256: 48876f14bd7a123f95f16074dd0d5681f75c397c1bce61f1a52f42201f90eacc
+      - type: file
+        url: https://github.com/ibireme/yyjson/archive/refs/tags/0.12.0.tar.gz
+        dest: subprojects/packagecache
+        dest-filename: yyjson-0.12.0.tar.gz
+        sha256: b16246f617b2a136c78d73e5e2647c6f1de1313e46678062985bdcf1f40bb75d
+      - type: file
+        url: https://wrapdb.mesonbuild.com/v2/yyjson_0.12.0-1/get_patch
+        dest: subprojects/packagecache
+        dest-filename: yyjson_0.12.0-1_patch.zip
+        sha256: 014582b328e13671dea64fcb49a795e70142360216a505212b8045134781b3b5
+    post-install:
+      - install -Dm755 "${FLATPAK_BUILDER_BUILDDIR}/packaging/flatpak/bigscreen-flatpak.sh" /app/bin/bigscreen-flatpak

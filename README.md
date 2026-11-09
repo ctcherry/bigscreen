@@ -34,6 +34,7 @@ Warnings are errors in the default (dev) build. For a sanitizer run:
   - `renderer.c` — screen fade-in and dispatch; presentation tweens (`tween.c`) live here, behavioural timers stay in the core. `gfx.c` — the batch drawer (SDF rounded rects, focus ring, glyphs). `text.c` — shaping and the glyph atlas. `grid_layout.c` — pure layout math on the 1920×1080 canvas. `textures.c` — the art texture cache, keyed by image handle: loader threads decode the cached variants, uploads run at the start of each frame under a budget (2 ms while animating), painters get what they draw and prefetch what's near, and far-off textures are dropped.
   - `screens/` — one painter per core screen, `bs_painter_<name>`, picked up from `core/screens/screen_list.h` (a new core screen doesn't link until it has one).
 - `src/cli/` — the `bigscreen` binary and its subcommands. A plain launch opens the window; `--check`, `paths` and `--sync-once` never start SDL.
+- `packaging/flatpak/` — the dev Flatpak (manifest, `build-bundle.sh`, `serve.sh`) and the exact commands linuxbox runs; see its `README.md`.
 - `assets/fonts/` — Inter (OFL), installed to `<datadir>/bigscreen/fonts`; `BIGSCREEN_DATA_DIR` overrides where it is looked for.
 - `tests/core/` — seam 1: the core in-process over the fakes, with real `catalog.db`/`state.db` on temp dirs (`harness.h`). One `test_<area>.c` per area, listed in `tests/meson.build`.
 - `tests/cli/` — seam 2: the binary run as a subprocess against a temp `HOME` (`cli_harness.h`), with a fake Sonarr/Radarr HTTP server (`fake_source.py`, started by `cli_source_start`).
@@ -51,3 +52,7 @@ build/src/cli/bigscreen --config fixture.toml               # the window
 ```
 
 (`fixture.toml`: `[sonarr]` and `[radarr]` with `url = "http://127.0.0.1:7878"` and any `api_key`.) The window syncs by itself at start-up (asynchronously) and fetches the art; `--sync-once` does the same headless (catalog and art) and exits. The fixture serves art at `/api/v3/mediacover/...`, varied by Movie id so every path shows (title cards, blurred-poster backdrops, a WebP, a failing download); `--slow-art <ms>` delays each image so the fade-in can be watched, and `--copies N` serves N copies of every Movie for big-library runs (`--copies 40` is 2,080 Movies). Dev-only environment variables: `BIGSCREEN_WINDOWED=1`; `BIGSCREEN_SCREENSHOT=out.png` writes the first settled frame and exits; `BIGSCREEN_ACTIONS=down,right,key:Down` sends Actions (or key presses) once the first frame settles, and the screenshot is then of the next settled frame, or of the first frame `BIGSCREEN_SCREENSHOT_DELAY_MS` after them.
+
+## On linuxbox
+
+Builds reach linuxbox only as a Flatpak bundle: `packaging/flatpak/build-bundle.sh` builds it on the dev box and `packaging/flatpak/serve.sh` serves it on port 8787. [`packaging/flatpak/README.md`](packaging/flatpak/README.md) has the download, install, `--check` and launch commands, and explains where the Flatpak keeps its files.
