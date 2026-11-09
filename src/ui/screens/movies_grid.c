@@ -1,5 +1,5 @@
 /*
- * The Movies grid (visual reference A-movies-grid): the "Movies" heading,
+ * The Movies and Series grids (visual reference A-movies-grid): the heading,
  * seven rounded poster cards a row, and the amber focus ring that slides
  * between them. Each card is a title placeholder until its poster is on the
  * GPU, then the poster fades in over it (BS_ART_FADE_MS). Posters are asked
@@ -195,6 +195,17 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
 
 const bs_painter bs_painter_movies_grid = {
     .name = "movies_grid",
+    .create = create,
+    .destroy = destroy,
+    .update = update,
+    .draw = draw,
+    .animations_end = animations_end,
+};
+
+/* The Series grid draws the same way: its section carries the "Series"
+ * heading and "No Series yet". */
+const bs_painter bs_painter_series_grid = {
+    .name = "series_grid",
     .create = create,
     .destroy = destroy,
     .update = update,

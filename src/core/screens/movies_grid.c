@@ -13,6 +13,7 @@
 
 #include "core/core_internal.h"
 #include "core/library.h"
+#include "core/screens/poster_grid.h"
 #include "core/screens/screen.h"
 #include "core/tunables.h"
 #include "core/util.h"
@@ -63,28 +64,6 @@ static void on_data_changed(bs_core *core, bs_screen *screen)
     free(focused);
 }
 
-/* The index focus moves to, or -1 at an edge. */
-static int move(int focus, int count, bs_action action)
-{
-    const int cols = BS_POSTER_GRID_COLUMNS;
-    int col = focus % cols;
-    switch (action) {
-    case BS_ACTION_LEFT:
-        return col > 0 ? focus - 1 : -1;
-    case BS_ACTION_RIGHT:
-        return col < cols - 1 && focus + 1 < count ? focus + 1 : -1;
-    case BS_ACTION_UP:
-        return focus >= cols ? focus - cols : -1;
-    case BS_ACTION_DOWN:
-        if (focus + cols < count)
-            return focus + cols;
-        /* The last row is short: go to its last poster. */
-        return focus / cols < (count - 1) / cols ? count - 1 : -1;
-    default:
-        return -1;
-    }
-}
-
 static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *event)
 {
     grid_state *g = screen->state;
@@ -94,7 +73,7 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
     }
     if (g->focus < 0 || !bs_action_is_direction(event->action))
         return false;
-    int next = move(g->focus, (int)g->movies.count, event->action);
+    int next = bs_poster_grid_move(g->focus, (int)g->movies.count, event->action);
     if (next < 0)
         return false;
     g->focus = next;

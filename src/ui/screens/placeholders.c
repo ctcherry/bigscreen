@@ -1,5 +1,5 @@
 /*
- * Home, Series and Search until their tickets land: each draws just its
+ * Home and Search until their tickets land: each draws just its
  * heading where the grid's heading goes. Their tickets replace these
  * painters (and the matching core files) wholesale.
  */
@@ -31,5 +31,5 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     };
 
 PLACEHOLDER_PAINTER(home)
-PLACEHOLDER_PAINTER(series_grid)
+
 PLACEHOLDER_PAINTER(search)

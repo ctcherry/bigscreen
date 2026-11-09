@@ -6,6 +6,7 @@
 #include "core/artwork.h"
 #include "core/catalog_sync.h"
 #include "core/core_internal.h"
+#include "core/library.h"
 #include "core/log.h"
 #include "core/menu.h"
 #include "core/playback.h"
@@ -42,6 +43,16 @@ struct bs_core {
     uint64_t light_sync_request; /* the /movie request in flight; 0 = none */
 
     bs_playback *playback; /* the Playback Controller (playback.c) */
+
+    /* The Sonarr light sync (ticket 08): the /series request, then one
+     * request per Series whose Episodes are wanted, with the consecutive
+     * ids sonarr_episodes_base .. + sonarr_episodes_count - 1. */
+    uint64_t sonarr_series_request; /* 0 = none */
+    bs_sonarr_sync *sonarr_sync;    /* waiting for Episode answers; NULL = none */
+    uint64_t sonarr_episodes_base;
+    size_t sonarr_episodes_count;
+    size_t sonarr_episodes_answered;
+    int64_t sonarr_parse_ms; /* core-thread time spent parsing this sync's answers */
 };
 
 /* ---- Stores --------------------------------------------------------------- */
@@ -193,6 +204,34 @@ void bs_core_mark_watched(bs_core *core, const char *key, bool watched)
     notify_data_changed(core);
 }
 
+void bs_core_mark_episode_watched(bs_core *core, const char *key, bool watched)
+{
+    bs_ptr_list keys;
+    bs_library_episode_file_keys(core->catalog, key, &keys);
+    char *series = bs_library_series_key_of(key);
+    char *error = NULL;
+    int64_t now = wall_now(core);
+    bool ok = bs_db_begin(core->catalog, &error);
+    for (size_t i = 0; ok && i < keys.count; i++)
+        ok = bs_state_mark_watched(core->catalog, keys.items[i], watched, now, &error);
+    /* Marking watched is watch activity (wayfinder 04); unwatched isn't. */
+    if (ok && watched && series)
+        ok = bs_state_touch_series_activity(core->catalog, series, now, &error);
+    if (ok)
+        ok = bs_db_commit(core->catalog, &error);
+    if (!ok) {
+        bs_db_rollback(core->catalog);
+        BS_LOG_E("core", "%s", error);
+    } else {
+        BS_LOG_I("core", "marked %s %s (%zu Episode%s)", key, watched ? "watched" : "unwatched", keys.count,
+                 keys.count == 1 ? "" : "s");
+        notify_data_changed(core);
+    }
+    free(error);
+    free(series);
+    bs_ptr_list_clear(&keys, free);
+}
+
 void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start)
 {
     bs_playback_play(core, core->playback, subject, from_start);
@@ -237,6 +276,7 @@ void bs_core_close(bs_core *core)
             ops_of(&core->parked[k])->leave(core, &core->parked[k]);
     bs_playback_free(core, core->playback);
     free(core->screens);
+    bs_sync_sonarr_free(core->sonarr_sync);
     bs_model_clear(&core->model);
     sqlite3_close(core->catalog);
     sqlite3_close(core->state);
@@ -365,11 +405,116 @@ static void finish_light_sync(bs_core *core, bs_http_response *response)
     bs_sync_result_clear(&result);
 }
 
+/* ---- The Sonarr light sync ---------------------------------------------------- */
+
+/* Starts /series; its answer starts the Episode requests, and the last
+ * Episode answer commits the lot (catalog_sync.h has the steps). */
+static void start_sonarr_sync(bs_core *core)
+{
+    const bs_http_port *http = core->ports->http;
+    if (!http || !http->start) {
+        BS_LOG_W("sync", "Sonarr sync failed; keeping the last good catalog: there is no network access");
+        return;
+    }
+    char *url = bs_sync_sonarr_series_url(&core->config->sonarr);
+    core->sonarr_series_request = ++core->next_request_id;
+    core->sonarr_parse_ms = 0;
+    http->start(http->self,
+                &(bs_http_request){.url = url, .api_key = core->config->sonarr.api_key,
+                                   .timeout_ms = BS_HTTP_CATALOG_TIMEOUT_MS},
+                core->sonarr_series_request);
+    free(url);
+}
+
+static void finish_sonarr_sync(bs_core *core)
+{
+    bs_sonarr_sync *sync = core->sonarr_sync;
+    core->sonarr_sync = NULL;
+    core->sonarr_episodes_count = 0;
+    int64_t started = monotonic_now(core);
+    bs_ptr_list before;
+    bs_artwork_catalog_handles(core->catalog, &before);
+    bs_sync_result result;
+    bs_sync_sonarr_commit(sync, core->catalog, wall_now(core), &result);
+    if (result.ok) {
+        BS_LOG_I("sync",
+                 "Sonarr: %zu Series, Episodes fetched for %zu (%zu failed), %zu Episodes; %zu changed;"
+                 " parsed in %lld ms, committed in %lld ms",
+                 result.title_count, result.episodes_fetched, result.episodes_failed, result.episode_count,
+                 result.changed.count, (long long)core->sonarr_parse_ms, (long long)(monotonic_now(core) - started));
+        bs_ptr_list after;
+        bs_artwork_catalog_handles(core->catalog, &after);
+        bs_artwork_forget_gone(&before, &after, core->ports->artwork);
+        bs_ptr_list_clear(&after, free);
+        bs_artwork_request_series(core->catalog, &core->config->sonarr, core->ports->artwork);
+        if (result.changed.count)
+            notify_data_changed(core);
+    }
+    bs_ptr_list_clear(&before, free);
+    bs_sync_result_clear(&result);
+    bs_sync_sonarr_free(sync);
+}
+
+static void on_sonarr_series(bs_core *core, bs_http_response *response)
+{
+    int64_t started = monotonic_now(core);
+    bs_sonarr_sync *sync = bs_sync_sonarr_series_apply(core->catalog, &core->config->sonarr, response);
+    core->sonarr_parse_ms += monotonic_now(core) - started;
+    if (!sync)
+        return;
+    size_t wanted = bs_sync_sonarr_wanted(sync);
+    /* Set everything up before the first start: answers may come back
+     * inside it, and the last one finishes (and frees) the sync. */
+    bs_ptr_list urls = {0};
+    for (size_t i = 0; i < wanted; i++)
+        bs_ptr_list_push(&urls, bs_sync_sonarr_episodes_url(sync, i));
+    core->sonarr_sync = sync;
+    core->sonarr_episodes_base = core->next_request_id + 1;
+    core->sonarr_episodes_count = wanted;
+    core->sonarr_episodes_answered = 0;
+    core->next_request_id += wanted;
+    uint64_t base = core->sonarr_episodes_base;
+    if (!wanted)
+        finish_sonarr_sync(core);
+    const bs_http_port *http = core->ports->http;
+    for (size_t i = 0; i < wanted; i++)
+        http->start(http->self,
+                    &(bs_http_request){.url = urls.items[i], .api_key = core->config->sonarr.api_key,
+                                       .timeout_ms = BS_HTTP_CATALOG_TIMEOUT_MS},
+                    base + i);
+    bs_ptr_list_clear(&urls, free);
+}
+
+/* Whether `id` is one of the current Sonarr sync's Episode requests. */
+static bool is_sonarr_episodes(const bs_core *core, uint64_t id)
+{
+    return core->sonarr_sync && id >= core->sonarr_episodes_base &&
+           id < core->sonarr_episodes_base + core->sonarr_episodes_count;
+}
+
+static void on_sonarr_episodes(bs_core *core, uint64_t id, bs_http_response *response)
+{
+    int64_t started = monotonic_now(core);
+    bs_sync_sonarr_episodes_apply(core->sonarr_sync, (size_t)(id - core->sonarr_episodes_base), response);
+    core->sonarr_parse_ms += monotonic_now(core) - started;
+    if (++core->sonarr_episodes_answered == core->sonarr_episodes_count)
+        finish_sonarr_sync(core);
+}
+
 void bs_core_on_http_response(bs_core *core, uint64_t id, bs_http_response *response)
 {
     if (id && id == core->light_sync_request) {
         core->light_sync_request = 0;
         finish_light_sync(core, response);
+        return;
+    }
+    if (id && id == core->sonarr_series_request) {
+        core->sonarr_series_request = 0;
+        on_sonarr_series(core, response);
+        return;
+    }
+    if (id && is_sonarr_episodes(core, id)) {
+        on_sonarr_episodes(core, id, response);
         return;
     }
     BS_LOG_D("core", "HTTP answer %llu ignored: nothing is waiting for it", (unsigned long long)id);
@@ -385,6 +530,8 @@ void bs_core_tick(bs_core *core)
         core->model_dirty = true;
         if (!core->light_sync_request)
             start_light_sync(core);
+        if (!core->sonarr_series_request && !core->sonarr_sync)
+            start_sonarr_sync(core);
     }
     if (bs_playback_tick(core, core->playback, now))
         core->model_dirty = true;
@@ -437,3 +584,12 @@ const bs_screen_model *bs_core_model(bs_core *core)
 sqlite3 *bs_core_library_db(const bs_core *core) { return core->catalog; }
 const bs_config *bs_core_config(const bs_core *core) { return core->config; }
 const bs_ports *bs_core_ports(const bs_core *core) { return core->ports; }
+int64_t bs_core_wall_ms(const bs_core *core) { return wall_now(core); }
+
+const bs_screen *bs_core_content_screen(const bs_core *core)
+{
+    for (size_t i = core->screen_count; i-- > 0;)
+        if (!ops_of(&core->screens[i])->overlay)
+            return &core->screens[i];
+    return NULL;
+}

@@ -1,9 +1,12 @@
 #include "core/store/state.h"
 
+#include <stdlib.h>
+#include <string.h>
+
 #include "core/store/db.h"
 #include "core/util.h"
 
-/* What state.db knows about one Movie; -1 stands for NULL. */
+/* What state.db knows about one Movie or Episode; -1 stands for NULL. */
 typedef struct arrival_row {
     bool known;
     bool has_file;
@@ -16,12 +19,13 @@ static int64_t column_or(sqlite3_stmt *st, int col, int64_t fallback)
     return sqlite3_column_type(st, col) == SQLITE_NULL ? fallback : sqlite3_column_int64(st, col);
 }
 
-/* The Arrival rules, as a pure step from the previous row to the next. */
-static arrival_row after_sighting(arrival_row prev, const bs_movie *m, int64_t now_ms)
+/* The Arrival rules, as a pure step from the previous row to the next.
+ * `date_added_ms` is the file's dateAdded (-1 = unknown). */
+static arrival_row after_sighting(arrival_row prev, bool has_file, int64_t date_added_ms, int64_t now_ms)
 {
     arrival_row next = prev.known ? prev : (arrival_row){.arrival_ms = -1, .last_seen_without_file_ms = -1};
     next.known = true;
-    if (!m->has_file) {
+    if (!has_file) {
         next.has_file = false;
         next.last_seen_without_file_ms = now_ms;
         return next;
@@ -29,7 +33,7 @@ static arrival_row after_sighting(arrival_row prev, const bs_movie *m, int64_t n
     next.has_file = true;
     if (prev.known && prev.has_file && prev.arrival_ms >= 0)
         return next; /* an upgrade, or nothing new: Arrival stays */
-    int64_t added = m->file_date_added_ms >= 0 ? m->file_date_added_ms : now_ms;
+    int64_t added = date_added_ms >= 0 ? date_added_ms : now_ms;
     if (prev.known && prev.last_seen_without_file_ms > added)
         added = prev.last_seen_without_file_ms;
     next.arrival_ms = added;
@@ -44,46 +48,111 @@ static void bind_or_null(sqlite3_stmt *st, int index, int64_t value)
         sqlite3_bind_null(st, index);
 }
 
+/* The two statements that read and write one arrival table. */
+typedef struct arrival_table {
+    sqlite3_stmt *get, *put;
+} arrival_table;
+
+static bool arrival_open(sqlite3 *db, const char *table, arrival_table *t)
+{
+    *t = (arrival_table){0};
+    char *get = bs_xasprintf("SELECT has_file, arrival_ms, last_seen_without_file_ms FROM %s WHERE key = ?1", table);
+    char *put = bs_xasprintf("INSERT OR REPLACE INTO %s (key, has_file, arrival_ms, last_seen_without_file_ms)"
+                             " VALUES (?1, ?2, ?3, ?4)",
+                             table);
+    bool ok = sqlite3_prepare_v2(db, get, -1, &t->get, NULL) == SQLITE_OK &&
+              sqlite3_prepare_v2(db, put, -1, &t->put, NULL) == SQLITE_OK;
+    free(get);
+    free(put);
+    return ok;
+}
+
+static void arrival_close(arrival_table *t)
+{
+    sqlite3_finalize(t->get);
+    sqlite3_finalize(t->put);
+}
+
+static bool arrival_record(arrival_table *t, const char *key, bool has_file, int64_t date_added_ms, int64_t now_ms)
+{
+    arrival_row prev = {0};
+    bs_db_bind_text(t->get, 1, key);
+    int rc = sqlite3_step(t->get);
+    if (rc == SQLITE_ROW)
+        prev = (arrival_row){
+            .known = true,
+            .has_file = sqlite3_column_int(t->get, 0) != 0,
+            .arrival_ms = column_or(t->get, 1, -1),
+            .last_seen_without_file_ms = column_or(t->get, 2, -1),
+        };
+    sqlite3_reset(t->get);
+    if (rc != SQLITE_ROW && rc != SQLITE_DONE)
+        return false;
+    arrival_row next = after_sighting(prev, has_file, date_added_ms, now_ms);
+    bs_db_bind_text(t->put, 1, key);
+    sqlite3_bind_int(t->put, 2, next.has_file);
+    bind_or_null(t->put, 3, next.arrival_ms);
+    bind_or_null(t->put, 4, next.last_seen_without_file_ms);
+    bool ok = sqlite3_step(t->put) == SQLITE_DONE;
+    sqlite3_reset(t->put);
+    return ok;
+}
+
 bool bs_state_record_movie_sightings(sqlite3 *db, const bs_movie_list *movies, int64_t now_ms, char **error)
 {
     *error = NULL;
-    sqlite3_stmt *get = NULL, *put = NULL;
-    bool ok = sqlite3_prepare_v2(db,
-                                 "SELECT has_file, arrival_ms, last_seen_without_file_ms FROM movie_arrival"
-                                 " WHERE key = ?1",
-                                 -1, &get, NULL) == SQLITE_OK &&
-              sqlite3_prepare_v2(db,
-                                 "INSERT OR REPLACE INTO movie_arrival"
-                                 " (key, has_file, arrival_ms, last_seen_without_file_ms) VALUES (?1, ?2, ?3, ?4)",
-                                 -1, &put, NULL) == SQLITE_OK;
+    arrival_table t;
+    bool ok = arrival_open(db, "movie_arrival", &t);
     for (size_t i = 0; ok && i < movies->count; i++) {
         const bs_movie *m = &movies->items[i];
-        arrival_row prev = {0};
-        bs_db_bind_text(get, 1, m->key);
-        int rc = sqlite3_step(get);
-        if (rc == SQLITE_ROW)
-            prev = (arrival_row){
-                .known = true,
-                .has_file = sqlite3_column_int(get, 0) != 0,
-                .arrival_ms = column_or(get, 1, -1),
-                .last_seen_without_file_ms = column_or(get, 2, -1),
-            };
-        ok = rc == SQLITE_ROW || rc == SQLITE_DONE;
-        sqlite3_reset(get);
-        if (!ok)
-            break;
-        arrival_row next = after_sighting(prev, m, now_ms);
-        bs_db_bind_text(put, 1, m->key);
-        sqlite3_bind_int(put, 2, next.has_file);
-        bind_or_null(put, 3, next.arrival_ms);
-        bind_or_null(put, 4, next.last_seen_without_file_ms);
-        ok = sqlite3_step(put) == SQLITE_DONE;
-        sqlite3_reset(put);
+        ok = arrival_record(&t, m->key, m->has_file, m->file_date_added_ms, now_ms);
     }
     if (!ok)
         *error = bs_xasprintf("state.db: recording Arrival: %s", sqlite3_errmsg(db));
-    sqlite3_finalize(get);
-    sqlite3_finalize(put);
+    arrival_close(&t);
+    return ok;
+}
+
+/* The tables whose rows an Episode's fallback key hands over to its tvdb
+ * key. Ticket 13's track choices are per Series, so they never need it. */
+static const char *const episode_keyed_tables[] = {"watch_state", "episode_arrival"};
+
+bool bs_state_record_episode_sightings(sqlite3 *db, const bs_episode_list *episodes, int64_t now_ms, char **error)
+{
+    *error = NULL;
+    enum { TABLES = sizeof episode_keyed_tables / sizeof episode_keyed_tables[0] };
+    sqlite3_stmt *move[TABLES] = {0};
+    bool ok = true;
+    for (size_t k = 0; ok && k < TABLES; k++) {
+        /* OR IGNORE: if the tvdb key already has a row, it wins and the old
+         * row stays where it is. */
+        char *sql = bs_xasprintf("UPDATE OR IGNORE %s SET key = ?1 WHERE key = ?2", episode_keyed_tables[k]);
+        ok = sqlite3_prepare_v2(db, sql, -1, &move[k], NULL) == SQLITE_OK;
+        free(sql);
+    }
+    for (size_t i = 0; ok && i < episodes->count; i++) {
+        const bs_episode *e = &episodes->items[i];
+        if (strcmp(e->key, e->fallback_key) == 0)
+            continue;
+        for (size_t k = 0; ok && k < TABLES; k++) {
+            bs_db_bind_text(move[k], 1, e->key);
+            bs_db_bind_text(move[k], 2, e->fallback_key);
+            ok = sqlite3_step(move[k]) == SQLITE_DONE;
+            sqlite3_reset(move[k]);
+        }
+    }
+    for (size_t k = 0; k < TABLES; k++)
+        sqlite3_finalize(move[k]);
+    arrival_table t = {0};
+    ok = ok && arrival_open(db, "episode_arrival", &t);
+    for (size_t i = 0; ok && i < episodes->count; i++) {
+        const bs_episode *e = &episodes->items[i];
+        const bs_episode_file *f = bs_episode_list_file(episodes, e->file_id);
+        ok = arrival_record(&t, e->key, f != NULL, f ? f->date_added_ms : -1, now_ms);
+    }
+    arrival_close(&t);
+    if (!ok)
+        *error = bs_xasprintf("state.db: recording Episode Arrival: %s", sqlite3_errmsg(db));
     return ok;
 }
 
@@ -130,6 +199,25 @@ bool bs_state_save_playback(sqlite3 *db, const char *key, int64_t resume_ms, int
     }
     if (!ok)
         *error = bs_xasprintf("state.db: saving the Resume Point of %s: %s", key, sqlite3_errmsg(db));
+    sqlite3_finalize(st);
+    return ok;
+}
+
+bool bs_state_touch_series_activity(sqlite3 *db, const char *series_key, int64_t now_ms, char **error)
+{
+    *error = NULL;
+    sqlite3_stmt *st = NULL;
+    bool ok = sqlite3_prepare_v2(db,
+                                 "INSERT INTO series_state (key, last_activity_ms) VALUES (?1, ?2)"
+                                 " ON CONFLICT (key) DO UPDATE SET last_activity_ms = excluded.last_activity_ms",
+                                 -1, &st, NULL) == SQLITE_OK;
+    if (ok) {
+        bs_db_bind_text(st, 1, series_key);
+        sqlite3_bind_int64(st, 2, now_ms);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+    }
+    if (!ok)
+        *error = bs_xasprintf("state.db: recording watch activity on %s: %s", series_key, sqlite3_errmsg(db));
     sqlite3_finalize(st);
     return ok;
 }

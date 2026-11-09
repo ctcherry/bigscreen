@@ -22,6 +22,8 @@ core_tests = [
   'test_path_map',
   'test_playback',
   'test_rail',
+  'test_series_page',
+  'test_series_sync',
   'test_source_checks',
 ]
 

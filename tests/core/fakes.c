@@ -1,6 +1,7 @@
 /* Fakes for the six ports; see fakes.h. */
 #include "fakes.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -140,7 +141,7 @@ static void http_start(void *self, const bs_http_request *request, uint64_t id)
     answer(http, request, &res);
     if (http->hold || !http->core || !*http->core) {
         http->held = bs_xrealloc(http->held, (http->held_count + 1) * sizeof *http->held);
-        http->held[http->held_count++] = (fake_http_held){.id = id, .response = res};
+        http->held[http->held_count++] = (fake_http_held){.id = id, .url = bs_xstrdup(request->url), .response = res};
         return;
     }
     bs_core_on_http_response(*http->core, id, &res);
@@ -156,9 +157,26 @@ size_t fake_http_release(fake_http *http)
         if (http->core && *http->core)
             bs_core_on_http_response(*http->core, h.id, &h.response);
         bs_http_response_clear(&h.response);
+        free(h.url);
         n++;
     }
     return n;
+}
+
+bool fake_http_release_one(fake_http *http, const char *prefix)
+{
+    for (size_t i = 0; i < http->held_count; i++) {
+        if (strncmp(http->held[i].url, prefix, strlen(prefix)) != 0)
+            continue;
+        fake_http_held h = http->held[i];
+        memmove(http->held + i, http->held + i + 1, (--http->held_count - i) * sizeof *http->held);
+        if (http->core && *http->core)
+            bs_core_on_http_response(*http->core, h.id, &h.response);
+        bs_http_response_clear(&h.response);
+        free(h.url);
+        return true;
+    }
+    return false;
 }
 
 void fake_http_init(fake_http *http)
@@ -194,8 +212,10 @@ void fake_http_free(fake_http *http)
         free(http->calls[i].url);
         free(http->calls[i].api_key);
     }
-    for (size_t i = 0; i < http->held_count; i++)
+    for (size_t i = 0; i < http->held_count; i++) {
         bs_http_response_clear(&http->held[i].response);
+        free(http->held[i].url);
+    }
     free(http->held);
     free(http->routes);
     free(http->calls);
@@ -419,4 +439,136 @@ void fake_radarr_serve_movies(fake_http *http, const fake_movie *movies, size_t 
     char *json = fake_radarr_movies_json(movies, count);
     fake_http_respond(http, FAKE_RADARR_MOVIES_URL, 200, json);
     free(json);
+}
+
+size_t fake_http_calls_to(const fake_http *http, const char *prefix)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < http->call_count; i++)
+        n += strncmp(http->calls[i].url, prefix, strlen(prefix)) == 0;
+    return n;
+}
+
+size_t fake_http_held_to(const fake_http *http, const char *prefix)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < http->held_count; i++)
+        n += strncmp(http->held[i].url, prefix, strlen(prefix)) == 0;
+    return n;
+}
+
+/* ---- Canned Sonarr responses ---------------------------------------------- */
+
+/* Appends a formatted piece to *json. */
+static void appendf(char **json, const char *fmt, ...) BS_PRINTF(2, 3);
+static void appendf(char **json, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    char *piece = bs_xvasprintf(fmt, ap);
+    va_end(ap);
+    char *joined = bs_xasprintf("%s%s", *json, piece);
+    free(*json);
+    free(piece);
+    *json = joined;
+}
+
+static long long series_id_of(const fake_series *s, size_t index) { return s->id ? s->id : (long long)index + 1; }
+
+char *fake_sonarr_series_json(const fake_series *series, size_t count)
+{
+    char *json = bs_xstrdup("[");
+    for (size_t i = 0; i < count; i++) {
+        const fake_series *s = &series[i];
+        long long id = series_id_of(s, i);
+        char *sort = s->sort_title ? bs_xstrdup(s->sort_title) : lowered(s->title);
+        int files = 0, max_season = 0;
+        for (size_t e = 0; e < s->episode_count; e++) {
+            files += s->episodes[e].file != 0;
+            if (s->episodes[e].season > max_season)
+                max_season = s->episodes[e].season;
+        }
+        appendf(&json,
+                "%s{\"id\":%lld,\"title\":\"%s\",\"sortTitle\":\"%s\",\"year\":%d,\"tvdbId\":%lld,"
+                "\"overview\":\"About %s.\",\"runtime\":45,\"certification\":\"TV-14\",\"genres\":[\"Drama\"],"
+                "\"network\":\"Fake TV\",\"status\":\"continuing\",\"monitored\":true,"
+                "\"ratings\":{\"votes\":10,\"value\":8.1},\"images\":[",
+                i ? "," : "", id, s->title, sort, s->year, s->tvdb, s->title);
+        const char *types[] = {"poster", "fanart", "clearlogo"};
+        const char *tokens[] = {s->no_poster ? NULL : s->poster ? s->poster : "1", s->fanart, s->clearlogo};
+        bool first = true;
+        for (int t = 0; t < 3; t++) {
+            if (!tokens[t])
+                continue;
+            appendf(&json, "%s{\"coverType\":\"%s\",\"url\":\"/MediaCover/%lld/%s.%s?lastWrite=%s\"}",
+                    first ? "" : ",", types[t], id, types[t], t == 2 ? "png" : "jpg", tokens[t]);
+            first = false;
+        }
+        appendf(&json,
+                "],\"statistics\":{\"seasonCount\":%d,\"episodeFileCount\":%d,\"episodeCount\":%zu,"
+                "\"totalEpisodeCount\":%zu,\"sizeOnDisk\":%d,\"extra\":\"%s\"},\"seasons\":[",
+                max_season, files, s->episode_count, s->episode_count, files * 1000, s->stats ? s->stats : "");
+        for (int season = 0; season <= max_season; season++) {
+            int season_files = 0;
+            for (size_t e = 0; e < s->episode_count; e++)
+                season_files += s->episodes[e].season == season && s->episodes[e].file;
+            appendf(&json, "%s{\"seasonNumber\":%d,\"monitored\":true,\"statistics\":{\"episodeFileCount\":%d}}",
+                    season ? "," : "", season, season_files);
+        }
+        appendf(&json, "]}");
+        free(sort);
+    }
+    appendf(&json, "]");
+    return json;
+}
+
+char *fake_sonarr_episodes_json(const fake_series *series, size_t index)
+{
+    const fake_series *s = &series[index];
+    long long id = series_id_of(s, index);
+    char *json = bs_xstrdup("[");
+    for (size_t i = 0; i < s->episode_count; i++) {
+        const fake_episode *e = &s->episodes[i];
+        char air[64] = "";
+        if (e->air)
+            snprintf(air, sizeof air, ",\"airDate\":\"%.10s\",\"airDateUtc\":\"%s\"", e->air, e->air);
+        appendf(&json,
+                "%s{\"seriesId\":%lld,\"tvdbId\":%lld,\"episodeFileId\":%lld,\"seasonNumber\":%d,"
+                "\"episodeNumber\":%d,\"title\":\"",
+                i ? "," : "", id, e->tvdb, e->file, e->season, e->number);
+        if (e->title)
+            appendf(&json, "%s", e->title);
+        else
+            appendf(&json, "Episode %d", e->number);
+        appendf(&json, "\"%s,\"runtime\":%d,\"hasFile\":%s,\"monitored\":true,\"id\":%lld", air,
+                e->runtime ? e->runtime : 45, e->file ? "true" : "false", id * 10000 + (long long)i + 1);
+        if (e->file)
+            appendf(&json,
+                    ",\"episodeFile\":{\"id\":%lld,\"seriesId\":%lld,\"seasonNumber\":%d,"
+                    "\"path\":\"/tv/%s/S%02dE%02d.mkv\",\"size\":1000,\"dateAdded\":\"%s\"}",
+                    e->file, id, e->season, s->title, e->season, e->number,
+                    e->date_added ? e->date_added : "2026-01-01T00:00:00Z");
+        appendf(&json, "}");
+    }
+    appendf(&json, "]");
+    return json;
+}
+
+char *fake_sonarr_episodes_url(long long series_id)
+{
+    return bs_xasprintf(FAKE_SONARR_EPISODES_URL "seriesId=%lld&includeEpisodeFile=true", series_id);
+}
+
+void fake_sonarr_serve(fake_http *http, const fake_series *series, size_t count)
+{
+    char *json = fake_sonarr_series_json(series, count);
+    fake_http_respond(http, FAKE_SONARR_SERIES_URL, 200, json);
+    free(json);
+    for (size_t i = 0; i < count; i++) {
+        char *url = fake_sonarr_episodes_url(series_id_of(&series[i], i));
+        char *body = fake_sonarr_episodes_json(series, i);
+        fake_http_respond(http, url, 200, body);
+        free(body);
+        free(url);
+    }
 }

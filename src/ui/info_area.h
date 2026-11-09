@@ -3,7 +3,8 @@
  * and the Series page's take the same parts): the clearlogo, or the title
  * as styled text when there's none (the text also stands in until the logo
  * is on the GPU, then the logo fades in over BS_ART_FADE_MS); one details
- * line ("2001 · 2h 2m · R · ★ 8.3"); and the overview.
+ * line ("2001 · 2h 2m · R · ★ 8.3", or "2025 · 3 Seasons · TV-14 · ★ 8.1"
+ * for a Series), the Follow State tag when there is one; and the overview.
  *
  * Painters own the layout around it and pass where it goes. Reads only
  * bs_model_info.

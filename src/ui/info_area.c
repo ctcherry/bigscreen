@@ -13,6 +13,8 @@
 #define OVERVIEW_SIZE 36.0f
 #define OVERVIEW_LINE 52.0f
 #define OVERVIEW_GAP 74.0f /* details baseline to the first overview baseline */
+#define TAG_SIZE 28.0f
+#define TAG_PAD 18.0f
 
 static void append(char *buf, size_t size, const char *part)
 {
@@ -39,6 +41,10 @@ void bs_info_details_line(const bs_model_info *info, char *buf, size_t size)
             snprintf(part, sizeof part, "%dh", h);
         else
             snprintf(part, sizeof part, "%dm", m);
+        append(buf, size, part);
+    }
+    if (info->season_count > 0) {
+        snprintf(part, sizeof part, "%d Season%s", info->season_count, info->season_count == 1 ? "" : "s");
         append(buf, size, part);
     }
     if (info->certification && info->certification[0])
@@ -88,9 +94,20 @@ float bs_info_area_draw(const bs_model_info *info, const bs_info_layout *L, bs_p
     float y = L->logo_bottom + DETAILS_GAP;
     char details[256];
     bs_info_details_line(info, details, sizeof details);
-    if (details[0])
+    float tag_x = L->x;
+    if (details[0]) {
         bs_text_draw(ctx->text, BS_FONT_MEDIUM, DETAILS_SIZE, L->x, y, details, BS_COLOR_TEXT);
-    else
+        tag_x += bs_text_width(ctx->text, BS_FONT_MEDIUM, DETAILS_SIZE, details) + 28;
+    }
+    /* The Follow State tag: a quiet outlined pill after the details. */
+    if (info->tag && info->tag[0]) {
+        float tw = bs_text_width(ctx->text, BS_FONT_MEDIUM, TAG_SIZE, info->tag);
+        bs_rect pill = {tag_x, y - DETAILS_SIZE + 2, tw + 2 * TAG_PAD, DETAILS_SIZE + 12};
+        bs_color edge = {0.94f, 0.92f, 0.88f, 0.55f};
+        bs_gfx_ring(pill, pill.h / 2, 2, 0, edge);
+        bs_text_draw(ctx->text, BS_FONT_MEDIUM, TAG_SIZE, tag_x + TAG_PAD, y - 1, info->tag, BS_COLOR_TEXT);
+    }
+    if (!details[0] && !(info->tag && info->tag[0]))
         y -= DETAILS_GAP / 2;
     if (info->overview && info->overview[0] && L->overview_lines > 0) {
         y += OVERVIEW_GAP;

@@ -89,6 +89,7 @@ static void free_info(bs_model_info *info)
     free(info->title);
     free(info->certification);
     free(info->overview);
+    free(info->tag);
     for (int i = 0; i < BS_IMAGE_ROLE_COUNT; i++)
         free(info->images[i]);
 }

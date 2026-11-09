@@ -12,14 +12,26 @@ and, shared by all Movies:
     fanart-small.jpg    1280x720 JPEG (smaller than the backdrop: never upscaled)
     poster-webp.webp    a WebP poster (exercises the WebP decoder)
     clearlogo-<n>.png   PNG with alpha
+
+and tests/fixtures/sonarr/art/ for the Series in sonarr_fixture.py:
+    poster-<id>.jpg     600x900 JPEG per Series
+    fanart-<n>.jpg      3840x2160 JPEG, snowy ridges under a dark sun and
+                        two other landscapes, shared round-robin
+    clearlogo-<id>.png  PNG with alpha, the Series' title, for those with one
+
+    python3 tests/fixtures/make_art.py --sonarr-only   # just the Series' art
 """
 
 import json
 import os
 import subprocess
+import sys
+
+import sonarr_fixture
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "radarr", "art")
+SONARR_OUT = os.path.join(HERE, "sonarr", "art")
 FONT = os.path.join(HERE, "..", "..", "assets", "fonts", "Inter-SemiBold.ttf")
 
 PALETTE = [
@@ -66,14 +78,61 @@ def fanart(path, i, size):
     )
 
 
-def clearlogo(path, text):
+def clearlogo(path, text, kerning=0, fill="#f4efe6"):
     magick(
-        "-size", "800x310", "xc:none", "-fill", "#f4efe6", "-font", FONT, "-pointsize", "110",
-        "-gravity", "center", "-annotate", "+0+0", text, "-trim", "+repage", path,
+        "-size", "%dx310" % (800 + kerning * len(text) * 2), "xc:none", "-fill", fill, "-font", FONT,
+        "-pointsize", "110", "-kerning", str(kerning), "-gravity", "center", "-annotate", "+0+0", text,
+        "-trim", "+repage", path,
     )
 
 
+def landscape(path, i):
+    """A 4K stand-in fanart: a gradient sky, a soft dark sun, and ridges of
+    jagged 'mountains' in front, so backdrops look like scenes."""
+    skies = [("#26324a", "#090c14", "#e8eef8"), ("#3a2440", "#0c0810", "#f2c9a0"), ("#1d3a3a", "#061010", "#cfe8d8")]
+    top, bottom, snow = skies[i % len(skies)]
+    w, h = 3840, 2160
+    args = ["-size", "%dx%d" % (w, h), "gradient:%s-%s" % (top, bottom),
+            "(", "-size", "%dx%d" % (w, h), "xc:none", "-fill", "#f6d9a0",
+            "-draw", "circle %d,%d %d,%d" % (w * 3 // 4, h // 5, w * 3 // 4, h // 5 - 230), "-blur", "0x60", ")",
+            "-composite",
+            "-fill", "#05070b", "-draw", "circle %d,%d %d,%d" % (w * 3 // 4, h // 5, w * 3 // 4, h // 5 - 190)]
+    for layer, (base, shade) in enumerate([(0.62, "#2a3346"), (0.72, "#161c28"), (0.84, "#0a0d14")]):
+        pts = []
+        x, step = -100, 260 - layer * 50
+        k = i * 7 + layer * 13
+        while x <= w + 300:
+            peak = int(h * base - ((k * 37 + x * 13) % 360) - (250 if (x // step + k) % 3 == 0 else 0))
+            pts.append("%d,%d" % (x, peak))
+            x += step
+            pts.append("%d,%d" % (x, int(h * base + ((k + x) % 140))))
+            x += step // 2
+            k += 1
+        pts += ["%d,%d" % (w + 300, h), "-100,%d" % h]
+        args += ["-fill", shade, "-draw", "polygon " + " ".join(pts)]
+    args += ["-fill", snow + "18", "-draw", "rectangle 0,%d %d,%d" % (h - 120, w, h),
+             "-quality", "72", path]
+    magick(*args)
+
+
+def make_sonarr():
+    os.makedirs(SONARR_OUT, exist_ok=True)
+    series, _ = sonarr_fixture.build()
+    for i, s in enumerate(series):
+        poster(os.path.join(SONARR_OUT, "poster-%d.jpg" % s["id"]), s["title"], s["year"], i + 3)
+        if any(img["coverType"] == "clearlogo" for img in s["images"]):
+            # Spaced capitals in a warm white, so a logo is told apart from
+            # the styled title that stands in for it.
+            clearlogo(os.path.join(SONARR_OUT, "clearlogo-%d.png" % s["id"]), s["title"].upper(), 14, "#ece3d0")
+    for n in range(3):
+        landscape(os.path.join(SONARR_OUT, "fanart-%d.jpg" % n), n)
+
+
 def main():
+    if "--sonarr-only" in sys.argv:
+        make_sonarr()
+        return
+    make_sonarr()
     os.makedirs(OUT, exist_ok=True)
     with open(os.path.join(HERE, "radarr", "movie.json")) as f:
         movies = json.load(f)

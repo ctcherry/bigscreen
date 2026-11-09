@@ -1,9 +1,11 @@
 #include "core/catalog_sync.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "core/log.h"
 #include "core/sources/radarr.h"
+#include "core/sources/sonarr.h"
 #include "core/store/catalog.h"
 #include "core/store/db.h"
 #include "core/store/state.h"
@@ -50,4 +52,137 @@ done:
     bs_movie_list_clear(&movies);
     if (!out->ok)
         BS_LOG_W("sync", "Radarr sync failed; keeping the last good catalog: %s", out->error);
+}
+
+/* ---- Sonarr --------------------------------------------------------------- */
+
+/* One Series whose Episodes are being fetched. */
+typedef struct wanted_series {
+    size_t series; /* index into bs_sonarr_sync.series */
+    char *old_stats; /* what the catalog had; NULL = none */
+    bool answered;
+    bool ok;
+    bs_episode_list episodes;
+} wanted_series;
+
+struct bs_sonarr_sync {
+    bs_source_client client;
+    bs_series_list series;
+    wanted_series *wanted;
+    size_t wanted_count;
+};
+
+char *bs_sync_sonarr_series_url(const bs_source_config *sonarr)
+{
+    bs_source_client client = bs_sonarr_client(NULL, sonarr);
+    return bs_sonarr_series_url(&client);
+}
+
+bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config *sonarr, bs_http_response *response)
+{
+    bs_sonarr_sync *sync = bs_xcalloc(1, sizeof *sync);
+    sync->client = bs_sonarr_client(NULL, sonarr);
+    bs_source_reply reply;
+    bool fetched = bs_sonarr_series_from_response(&sync->client, response, &sync->series, &reply);
+    if (!fetched) {
+        BS_LOG_W("sync", "Sonarr sync failed; keeping the last good catalog: %s",
+                 reply.message ? reply.message : "Sonarr's Series couldn't be fetched");
+        bs_source_reply_clear(&reply);
+        bs_sync_sonarr_free(sync);
+        return NULL;
+    }
+    bs_source_reply_clear(&reply);
+    /* Only Series whose statistics moved since their Episodes were last
+     * fetched (every Series on the first sync, or after the cache was
+     * deleted). This reads catalog.db, which only decides what to fetch;
+     * nothing written to state.db depends on it (ADR 0009). */
+    sync->wanted = bs_xcalloc(sync->series.count + 1, sizeof *sync->wanted);
+    for (size_t i = 0; i < sync->series.count; i++) {
+        const bs_series *s = &sync->series.items[i];
+        char *old = bs_catalog_series_stats(db, s->key);
+        if (old && strcmp(old, s->stats) == 0) {
+            free(old);
+            continue;
+        }
+        sync->wanted[sync->wanted_count++] = (wanted_series){.series = i, .old_stats = old};
+    }
+    return sync;
+}
+
+size_t bs_sync_sonarr_wanted(const bs_sonarr_sync *sync) { return sync->wanted_count; }
+
+char *bs_sync_sonarr_episodes_url(const bs_sonarr_sync *sync, size_t i)
+{
+    return bs_sonarr_episodes_url(&sync->client, sync->series.items[sync->wanted[i].series].sonarr_id);
+}
+
+void bs_sync_sonarr_episodes_apply(bs_sonarr_sync *sync, size_t i, bs_http_response *response)
+{
+    if (i >= sync->wanted_count || sync->wanted[i].answered)
+        return;
+    wanted_series *w = &sync->wanted[i];
+    const bs_series *s = &sync->series.items[w->series];
+    w->answered = true;
+    bs_source_reply reply;
+    w->ok = bs_sonarr_episodes_from_response(&sync->client, s->sonarr_id, s->key, response, &w->episodes, &reply);
+    if (!w->ok)
+        BS_LOG_W("sync", "Sonarr: \"%s\" keeps its last good Episodes: %s", s->title,
+                 reply.message ? reply.message : "its Episodes couldn't be fetched");
+    bs_source_reply_clear(&reply);
+}
+
+void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs_sync_result *out)
+{
+    *out = (bs_sync_result){.title_count = sync->series.count};
+    /* A Series whose Episodes couldn't be fetched keeps its old statistics,
+     * so the next light sync asks again. */
+    for (size_t i = 0; i < sync->wanted_count; i++) {
+        wanted_series *w = &sync->wanted[i];
+        if (w->ok) {
+            out->episodes_fetched++;
+            out->episode_count += w->episodes.count;
+            continue;
+        }
+        out->episodes_failed++;
+        bs_series *s = &sync->series.items[w->series];
+        free(s->stats);
+        s->stats = w->old_stats;
+        w->old_stats = NULL;
+    }
+    /* One transaction over catalog.db and the attached state.db (ADR 0009:
+     * the state.db half is worked out from state.db and the fetched data). */
+    if (!bs_db_begin(db, &out->error))
+        goto done;
+    bool ok = bs_catalog_replace_series(db, &sync->series, &out->changed, &out->error);
+    for (size_t i = 0; ok && i < sync->wanted_count; i++) {
+        const wanted_series *w = &sync->wanted[i];
+        if (!w->ok)
+            continue;
+        ok = bs_catalog_replace_episodes(db, &w->episodes, &out->error) &&
+             bs_state_record_episode_sightings(db, &w->episodes, now_ms, &out->error);
+        if (ok)
+            bs_ptr_list_push(&out->changed, bs_xstrdup(w->episodes.series_key));
+    }
+    if (!ok || !bs_db_commit(db, &out->error)) {
+        bs_db_rollback(db);
+        bs_ptr_list_clear(&out->changed, free);
+        goto done;
+    }
+    out->ok = true;
+done:
+    if (!out->ok)
+        BS_LOG_W("sync", "Sonarr sync failed; keeping the last good catalog: %s", out->error);
+}
+
+void bs_sync_sonarr_free(bs_sonarr_sync *sync)
+{
+    if (!sync)
+        return;
+    for (size_t i = 0; i < sync->wanted_count; i++) {
+        free(sync->wanted[i].old_stats);
+        bs_episode_list_clear(&sync->wanted[i].episodes);
+    }
+    free(sync->wanted);
+    bs_series_list_clear(&sync->series);
+    free(sync);
 }

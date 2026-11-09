@@ -39,6 +39,60 @@ const bs_migration bs_catalog_migrations[] = {
      "  raw_json TEXT NOT NULL"
      ");"
      "CREATE INDEX movie_library ON movie (has_file, sort_title COLLATE NOCASE)"},
+    /* Series, their Episodes and the files those are on, from Sonarr. Keys
+     * are outside ids ('tvdb:81189'; Episodes 'tvdb:81189:ep:349232', else
+     * 'tvdb:81189:s01e02'). Episodes sharing an episode_file_id are one
+     * multi-episode file. `stats` is what the light sync compares to decide
+     * whether a Series' Episodes need fetching again. */
+    {3, "series",
+     "CREATE TABLE series ("
+     "  key TEXT PRIMARY KEY,"
+     "  sonarr_id INTEGER NOT NULL,"
+     "  tvdb_id INTEGER NOT NULL,"
+     "  title TEXT NOT NULL,"
+     "  sort_title TEXT NOT NULL,"
+     "  alternate_titles TEXT NOT NULL DEFAULT '[]',"
+     "  year INTEGER,"
+     "  overview TEXT,"
+     "  runtime_min INTEGER,"
+     "  rating REAL,"                     /* Sonarr's; NULL = none */
+     "  genres TEXT NOT NULL DEFAULT '[]',"
+     "  certification TEXT,"
+     "  network TEXT,"
+     "  status TEXT,"
+     "  monitored INTEGER NOT NULL,"
+     "  stats TEXT,"                      /* NULL = Episodes never fetched */
+     "  poster_token TEXT,"               /* NULL = no such image */
+     "  fanart_token TEXT,"
+     "  clearlogo_token TEXT,"
+     "  raw_json TEXT NOT NULL"
+     ");"
+     "CREATE TABLE episode ("
+     "  key TEXT PRIMARY KEY,"
+     "  series_key TEXT NOT NULL,"
+     "  sonarr_id INTEGER NOT NULL,"
+     "  tvdb_id INTEGER,"
+     "  season INTEGER NOT NULL,"         /* 0 = specials */
+     "  number INTEGER NOT NULL,"
+     "  title TEXT,"
+     "  air_date TEXT,"                   /* '2025-01-10', the network's date */
+     "  air_ms INTEGER,"                  /* airDateUtc; NULL = unknown */
+     "  runtime_min INTEGER,"
+     "  overview TEXT,"
+     "  monitored INTEGER NOT NULL,"
+     "  episode_file_id INTEGER,"         /* NULL = no file */
+     "  raw_json TEXT NOT NULL"
+     ");"
+     "CREATE INDEX episode_series ON episode (series_key, season, number);"
+     "CREATE TABLE episode_file ("
+     "  sonarr_id INTEGER PRIMARY KEY,"
+     "  series_key TEXT NOT NULL,"
+     "  path TEXT,"                       /* as Sonarr reports it */
+     "  size INTEGER,"
+     "  date_added_ms INTEGER,"
+     "  raw_json TEXT NOT NULL"
+     ");"
+     "CREATE INDEX episode_file_series ON episode_file (series_key)"},
 };
 
 const size_t bs_catalog_migration_count = sizeof bs_catalog_migrations / sizeof bs_catalog_migrations[0];

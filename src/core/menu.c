@@ -1,7 +1,10 @@
 #include "core/menu.h"
 
+#include <stdlib.h>
+
 #include "core/core_internal.h"
 #include "core/library.h"
+#include "core/screens/series_page.h"
 
 static bs_watch_state watch_of(const bs_core *core, const bs_subject *s)
 {
@@ -16,13 +19,55 @@ static void mark_watched(bs_core *core, const bs_subject *s) { bs_core_mark_watc
 static void mark_unwatched(bs_core *core, const bs_subject *s) { bs_core_mark_watched(core, s->key, false); }
 static void play_from_start(bs_core *core, const bs_subject *s) { bs_core_play(core, s, true); }
 
-/* Later tickets append rows: Episodes, Seasons and Series for the marks,
- * Go to Series, Follow / Ignore / Back to automatic, Refresh catalog, the
- * sort/filter hint, Dismiss. */
+/* Episodes: a row may stand for a multi-episode file, which counts as
+ * Watched only when every Episode on it is, and is marked as one. */
+static bool episode_row_watched(const bs_core *core, const bs_subject *s)
+{
+    sqlite3 *db = bs_core_library_db(core);
+    bs_ptr_list keys;
+    bs_library_episode_file_keys(db, s->key, &keys);
+    bool watched = keys.count > 0;
+    for (size_t i = 0; i < keys.count; i++)
+        watched &= bs_library_watch_state(db, keys.items[i]).watched;
+    bs_ptr_list_clear(&keys, free);
+    return watched;
+}
+
+static bool episode_unwatched(const bs_core *core, const bs_subject *s) { return !episode_row_watched(core, s); }
+static void mark_episode_watched(bs_core *core, const bs_subject *s) { bs_core_mark_episode_watched(core, s->key, true); }
+static void mark_episode_unwatched(bs_core *core, const bs_subject *s)
+{
+    bs_core_mark_episode_watched(core, s->key, false);
+}
+
+/* Go to Series: offered unless that Series' page is what the Menu is over. */
+static bool not_on_its_series_page(const bs_core *core, const bs_subject *s)
+{
+    char *series = bs_library_series_key_of(s->key);
+    bool offered = series && !bs_series_page_is_for(bs_core_content_screen(core), series);
+    free(series);
+    return offered;
+}
+
+static void go_to_series(bs_core *core, const bs_subject *s)
+{
+    char *series = bs_library_series_key_of(s->key);
+    if (series)
+        bs_core_push_screen(core, BS_SCREEN_series_page,
+                            &(bs_series_page_params){.series_key = series, .episode_key = s->key});
+    free(series);
+}
+
+/* Later tickets append rows: Seasons and Series for the marks, Follow /
+ * Ignore / Back to automatic (16), Refresh catalog, the sort/filter hint,
+ * Dismiss. */
 static const bs_menu_entry table[] = {
     {"Mark watched", BS_MENU_ON(BS_SUBJECT_MOVIE), is_unwatched, mark_watched},
     {"Mark unwatched", BS_MENU_ON(BS_SUBJECT_MOVIE), is_watched, mark_unwatched},
     {"Play from start", BS_MENU_ON(BS_SUBJECT_MOVIE), has_resume_point, play_from_start},
+    {"Mark watched", BS_MENU_ON(BS_SUBJECT_EPISODE), episode_unwatched, mark_episode_watched},
+    {"Mark unwatched", BS_MENU_ON(BS_SUBJECT_EPISODE), episode_row_watched, mark_episode_unwatched},
+    {"Go to Series", BS_MENU_ON(BS_SUBJECT_EPISODE), not_on_its_series_page, go_to_series},
 };
 
 size_t bs_menu_entries_for(const bs_core *core, const bs_subject *subject, const bs_menu_entry **out, size_t max)

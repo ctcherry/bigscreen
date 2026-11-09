@@ -3,9 +3,10 @@
  * (one connection: catalog.db with state.db attached) and, where a rule
  * needs it, the time passed in. Nothing here writes or reads the Clock.
  *
- * So far: Library membership, the Movies in the Library, one Movie's page
- * details, and reading Watch State. Home rows and the Series page main
- * button join here. (Manual marks are written by store/state.c.)
+ * So far: Library membership, the Movies and Series in the Library, one
+ * Movie's or Series' page details, a Series' Episodes with their status,
+ * Next Up, reading Watch State and Follow State. Home rows join here.
+ * (Manual marks are written by store/state.c.)
  */
 #ifndef BS_LIBRARY_H
 #define BS_LIBRARY_H
@@ -15,6 +16,8 @@
 #include <stdint.h>
 
 #include <sqlite3.h>
+
+#include "core/util.h"
 
 /* Watch State as the screens show it (no row in state.db = all zero). */
 typedef struct bs_watch_state {
@@ -70,5 +73,109 @@ bool bs_library_movie_get(sqlite3 *db, const char *key, bs_library_movie *movie,
 
 /* The Watch State of a Movie or Episode by outside id. */
 bs_watch_state bs_library_watch_state(sqlite3 *db, const char *key);
+
+/* ---- Series and Episodes --------------------------------------------------- */
+
+/* Follow State (glossary): Automatic unless the Household chose otherwise
+ * (setting it is ticket 16). */
+typedef enum bs_follow_state {
+    BS_FOLLOW_AUTOMATIC,
+    BS_FOLLOW_FOLLOWING,
+    BS_FOLLOW_IGNORED,
+} bs_follow_state;
+
+/* A Series as the browsing screens show it. A Series is in the Library
+ * when at least one of its Episodes has a file. */
+typedef struct bs_library_series {
+    char *key;    /* "tvdb:<id>" */
+    char *title;
+    int year;     /* 0 = unknown */
+    int64_t sonarr_id;
+    char *poster; /* image handle: Sonarr's poster, else a generated title card */
+    char *fanart;    /* NULL = none */
+    char *clearlogo; /* NULL = none */
+    /* Every regular Episode (Season 1 on) that has a file is Watched. */
+    bool watched;
+} bs_library_series;
+
+/* What a Series page adds to that. */
+typedef struct bs_library_series_details {
+    char *overview;      /* NULL = none */
+    double rating;       /* Sonarr's; < 0 = none */
+    char *certification; /* NULL = none */
+    int season_count;    /* regular Seasons with at least one Episode */
+    bs_follow_state follow;
+} bs_library_series_details;
+
+typedef struct bs_library_series_list {
+    bs_library_series *items;
+    size_t count;
+} bs_library_series_list;
+
+void bs_library_series_free(bs_library_series *series);
+void bs_library_series_details_clear(bs_library_series_details *details);
+void bs_library_series_list_clear(bs_library_series_list *list);
+
+/* Every Series in the Library, A–Z by sort title. Returns false (and an
+ * empty list) if the query failed. */
+bool bs_library_series_az(sqlite3 *db, bs_library_series_list *out);
+/* Every Series in the catalog, in the Library or not (for keeping art
+ * while Sonarr still knows the Series). Same shape and order. */
+bool bs_catalog_series_az(sqlite3 *db, bs_library_series_list *out);
+/* One Series in the Library by outside id, with its page details. Returns
+ * false (both zeroed) when it isn't in the Library. */
+bool bs_library_series_get(sqlite3 *db, const char *key, bs_library_series *series,
+                           bs_library_series_details *details);
+
+/* An Episode as the Series page sees it at a given time. */
+typedef enum bs_episode_status {
+    BS_EPISODE_PLAYABLE, /* it has a file */
+    BS_EPISODE_MISSING,  /* aired (airDateUtc has passed), no file */
+    BS_EPISODE_UNAIRED,  /* no file, and not aired yet or no air date known */
+} bs_episode_status;
+
+typedef struct bs_library_episode {
+    char *key;
+    int season; /* 0 = specials */
+    int number;
+    char *title;    /* NULL = none */
+    char *air_date; /* "2025-01-10"; NULL = unknown */
+    int64_t air_ms; /* -1 = unknown */
+    int runtime_min; /* 0 = unknown */
+    int64_t file_id; /* 0 = no file; Episodes with the same id share one multi-episode file */
+    bs_episode_status status;
+    bs_watch_state watch;
+} bs_library_episode;
+
+typedef struct bs_library_episodes {
+    bs_library_episode *items;
+    size_t count;
+} bs_library_episodes;
+
+void bs_library_episodes_clear(bs_library_episodes *episodes);
+
+/* Every Episode of a Series, by Season then episode number (Season 0
+ * first, as numbered), with its status at wall time `now_ms`. */
+bool bs_library_series_episodes(sqlite3 *db, const char *series_key, int64_t now_ms, bs_library_episodes *out);
+
+/* Next Up (wayfinder 04), over one Series' Episodes in that order: the
+ * index of the first regular Episode after the furthest-along Watched one
+ * (the highest Season and episode number). It never skips ahead: an
+ * Episode without a file is still the answer. Season 0 is ignored
+ * entirely. With nothing Watched it is the first regular Episode (S1·E1).
+ * -1 when the furthest-along Watched Episode is the last regular one, or
+ * there are no regular Episodes. Pure; Home's Next Up row (15) uses it. */
+int bs_next_up_index(const bs_library_episode *episodes, size_t count);
+
+/* The outside ids (char *, owned) of every Episode on the same file as
+ * `key`, itself included, in episode order; just `key` when it has no file
+ * (or isn't known). */
+void bs_library_episode_file_keys(sqlite3 *db, const char *key, bs_ptr_list *out);
+
+/* The Series an Episode key belongs to ("tvdb:81189:ep:349232" ->
+ * "tvdb:81189"), malloc'd; NULL if it isn't an Episode key. */
+char *bs_library_series_key_of(const char *episode_key);
+
+bs_follow_state bs_library_follow_state(sqlite3 *db, const char *series_key);
 
 #endif

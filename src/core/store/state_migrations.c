@@ -33,6 +33,23 @@ const bs_migration bs_state_migrations[] = {
      "  last_played_ms INTEGER," /* when playback last stopped; NULL = never */
      "  watched_at_ms INTEGER"   /* when it became Watched; NULL = not Watched */
      ")"},
+    /* Arrival per Episode, as movie_arrival is per Movie, keyed by the
+     * Episode's outside id ('tvdb:81189:ep:349232', else 'tvdb:81189:s01e02').
+     * Follow State and the last watch activity per Series ('tvdb:81189'):
+     * no row means Automatic with no activity recorded. */
+    {4, "episode arrival and series state",
+     "CREATE TABLE episode_arrival ("
+     "  key TEXT PRIMARY KEY,"
+     "  has_file INTEGER NOT NULL,"
+     "  arrival_ms INTEGER,"
+     "  last_seen_without_file_ms INTEGER"
+     ");"
+     "CREATE TABLE series_state ("
+     "  key TEXT PRIMARY KEY,"
+     "  follow_state TEXT NOT NULL DEFAULT 'automatic'" /* or 'following', 'ignored' */
+     "    CHECK (follow_state IN ('automatic', 'following', 'ignored')),"
+     "  last_activity_ms INTEGER"            /* NULL = none recorded */
+     ")"},
 };
 
 const size_t bs_state_migration_count = sizeof bs_state_migrations / sizeof bs_state_migrations[0];

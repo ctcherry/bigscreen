@@ -1,0 +1,374 @@
+/*
+ * The Series page (visual reference A-series-detail): the backdrop full
+ * screen (backdrop.h, as the Movie page), the information area top left
+ * (clearlogo or styled title, then "2025 · 3 Seasons · TV-14 · ★ 8.1" and
+ * the Follow State tag), the main button (filled amber when it can play,
+ * dark and dimmed when it names a missing or unaired Episode), the Season
+ * tabs with an amber bar under the selected one, and the text-first Episode
+ * list: number, title, air date (or "Missing" / "Airs 14 Nov", dimmed),
+ * runtime, and an amber tick, an amber Resume Point bar, or an empty circle.
+ *
+ * One amber focus ring slides between the button, the tabs and the rows;
+ * the list scrolls to keep the focused row in view.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ui/backdrop.h"
+#include "ui/gfx.h"
+#include "ui/info_area.h"
+#include "ui/screens/painter.h"
+#include "ui/tween.h"
+
+#define LEFT 192.0f /* content edge, right of the rail */
+#define RIGHT 1860.0f
+#define LOGO_BOTTOM 196.0f
+#define LOGO_MAX_W 720.0f
+#define LOGO_MAX_H 150.0f
+#define TEXT_W 1100.0f
+#define BTN_Y 300.0f
+#define BTN_H 86.0f
+#define BTN_PAD 44.0f
+#define BTN_MIN_W 220.0f
+#define BTN_RADIUS 16.0f
+#define BTN_LABEL 36.0f
+#define TABS_BASELINE 474.0f
+#define TAB_SIZE 38.0f
+#define TAB_GAP 76.0f
+#define TAB_BAR_Y 498.0f
+#define LIST_TOP 520.0f   /* the divider under the tabs */
+#define LIST_BOTTOM 1050.0f
+#define ROW_H 82.0f
+#define ROW_TEXT 36.0f
+#define ROW_DIM_TEXT 33.0f
+#define COL_NUMBER 214.0f
+#define COL_TITLE 320.0f
+#define COL_DATE 1030.0f
+#define COL_RUNTIME 1420.0f
+#define COL_MARK 1740.0f   /* centre */
+#define ROW_LEFT 168.0f
+#define RING_GAP 5.0f
+#define RING_RADIUS 16.0f
+#define MAX_TABS 64
+#define FADE_H 70.0f /* the list fades out over this at the bottom edge */
+
+typedef struct page_paint {
+    bs_backdrop backdrop;
+    bool snap;
+    bs_tween ring_x, ring_y, ring_w, ring_h;
+    bs_tween scroll;     /* list scroll, in rows' canvas units */
+    bs_tween tab_scroll; /* how far the tabs have slid left */
+    double fade_end;
+    bool has_ring;
+} page_paint;
+
+static void *create(void)
+{
+    page_paint *p = calloc(1, sizeof(page_paint));
+    if (p)
+        p->fade_end = -1;
+    return p;
+}
+
+static void destroy(void *state)
+{
+    page_paint *p = state;
+    if (p)
+        bs_backdrop_clear(&p->backdrop);
+    free(p);
+}
+
+typedef struct sections {
+    const bs_model_section *buttons, *tabs, *list;
+    int focus_kind; /* -1, or the bs_section_kind focused */
+    int focus_item;
+} sections;
+
+static sections find(const bs_screen_model *m)
+{
+    sections s = {
+        .buttons = bs_model_find_section(m, BS_SECTION_BUTTONS),
+        .tabs = bs_model_find_section(m, BS_SECTION_TABS),
+        .list = bs_model_find_section(m, BS_SECTION_EPISODE_LIST),
+        .focus_kind = -1,
+        .focus_item = -1,
+    };
+    if (m->focus.section >= 0 && (size_t)m->focus.section < m->section_count) {
+        s.focus_kind = (int)m->sections[m->focus.section].kind;
+        s.focus_item = m->focus.item;
+    }
+    return s;
+}
+
+static int visible_rows(void) { return (int)((LIST_BOTTOM - LIST_TOP) / ROW_H); }
+
+/* The scroll (in canvas units) that keeps row `focus` in view, given the
+ * current one: rows move only when focus would leave the visible window,
+ * and focus stays one row clear of the edge when there is more. */
+static float scroll_for(float current, int focus, int count)
+{
+    int rows = visible_rows();
+    float max = count > rows ? (float)(count - rows) * ROW_H : 0;
+    int first = (int)(current / ROW_H + 0.5f);
+    if (focus < first + 1)
+        first = focus - 1;
+    if (focus > first + rows - 2)
+        first = focus - rows + 2;
+    float s = (float)first * ROW_H;
+    return s < 0 ? 0 : s > max ? max : s;
+}
+
+static void update(void *state, const bs_screen_model *m, double now, bool entered)
+{
+    page_paint *p = state;
+    if (entered)
+        bs_backdrop_reset(&p->backdrop);
+    if (m->info.present)
+        bs_backdrop_set(&p->backdrop, bs_backdrop_handle(m->info.images));
+    sections s = find(m);
+    int count = s.list ? (int)s.list->item_count : 0;
+    float current = (float)bs_tween_value(&p->scroll, now);
+    float target = s.focus_kind == BS_SECTION_EPISODE_LIST ? scroll_for(current, s.focus_item, count)
+                   : s.focus_kind == BS_SECTION_TABS || entered ? 0
+                                                                : current;
+    if (entered) {
+        /* Opening on a row (e.g. a missing main button): start with it in view. */
+        target = s.focus_kind == BS_SECTION_EPISODE_LIST ? scroll_for(0, s.focus_item, count) : 0;
+        bs_tween_snap(&p->scroll, target);
+        p->snap = true;
+    } else if (target != (float)p->scroll.to) {
+        bs_tween_retarget(&p->scroll, target, now, BS_FOCUS_SLIDE_MS);
+    }
+    if (!p->has_ring)
+        p->snap = true;
+}
+
+static double animations_end(const void *state, double now)
+{
+    const page_paint *p = state;
+    double end = bs_backdrop_animations_end(&p->backdrop, now);
+    if (p->fade_end > now && p->fade_end > end)
+        end = p->fade_end;
+    const bs_tween *tw[] = {&p->ring_x, &p->ring_y, &p->ring_w, &p->ring_h, &p->scroll, &p->tab_scroll};
+    for (size_t i = 0; i < sizeof tw / sizeof tw[0]; i++)
+        if (bs_tween_active(tw[i], now) && bs_tween_end_ms(tw[i]) > end)
+            end = bs_tween_end_ms(tw[i]);
+    return end;
+}
+
+/* "S1·E1–E2" -> "1–2", "S2·E5" -> "5". */
+static void episode_number(const char *code, char *buf, size_t size)
+{
+    const char *e = code ? strstr(code, "·E") : NULL;
+    buf[0] = 0;
+    if (!e)
+        return;
+    e += strlen("·E");
+    size_t n = 0;
+    while (*e && n + 1 < size) {
+        if (*e == 'E' && n >= 3 && strncmp(buf + n - 3, "–", 3) == 0) {
+            e++;
+            continue;
+        }
+        buf[n++] = *e++;
+    }
+    buf[n] = 0;
+}
+
+static void draw_mark(const bs_model_item *item, float cy)
+{
+    if (item->disabled)
+        return;
+    if (item->watched) {
+        float cx = COL_MARK;
+        bs_gfx_line(cx - 16, cy + 1, cx - 5, cy + 12, 4.5f, BS_COLOR_AMBER);
+        bs_gfx_line(cx - 5, cy + 12, cx + 17, cy - 13, 4.5f, BS_COLOR_AMBER);
+    } else if (item->progress > 0) {
+        float w = 180, h = 10, x = COL_MARK - w / 2;
+        float f = item->progress > 1 ? 1 : (float)item->progress;
+        bs_color track = {0.94f, 0.92f, 0.88f, 0.22f};
+        bs_gfx_rrect((bs_rect){x, cy - h / 2, w, h}, h / 2, track, track);
+        float fw = w * f < h ? h : w * f;
+        bs_gfx_rrect((bs_rect){x, cy - h / 2, fw, h}, h / 2, BS_COLOR_AMBER, BS_COLOR_AMBER);
+    } else {
+        float d = 30;
+        bs_gfx_ring((bs_rect){COL_MARK - d / 2, cy - d / 2, d, d}, d / 2, 3, 0, BS_COLOR_TEXT);
+    }
+}
+
+static void draw_row(bs_paint_ctx *ctx, const bs_model_item *item, float top)
+{
+    float base = top + ROW_H / 2 + 13;
+    bs_color text = item->disabled ? BS_COLOR_TEXT_DIM : BS_COLOR_TEXT;
+    char number[32];
+    episode_number(item->lines[0], number, sizeof number);
+    bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, ROW_TEXT, COL_NUMBER, base, number, text);
+    if (item->lines[1])
+        bs_text_draw_wrapped(ctx->text, BS_FONT_SEMIBOLD, ROW_TEXT, COL_TITLE, base, COL_DATE - COL_TITLE - 40,
+                             ROW_H, 1, BS_ALIGN_LEFT, item->lines[1], text);
+    if (item->lines[2])
+        bs_text_draw(ctx->text, BS_FONT_MEDIUM, ROW_DIM_TEXT, COL_DATE, base, item->lines[2],
+                     item->disabled ? BS_COLOR_TEXT_DIM : BS_COLOR_TEXT);
+    if (item->runtime_min > 0) {
+        char rt[32];
+        snprintf(rt, sizeof rt, "%d min", item->runtime_min);
+        bs_text_draw(ctx->text, BS_FONT_MEDIUM, ROW_DIM_TEXT, COL_RUNTIME, base, rt, text);
+    }
+    draw_mark(item, top + ROW_H / 2);
+}
+
+/* Moves (or snaps) the focus ring to `r`. */
+static void ring_to(page_paint *p, bs_rect r, double now)
+{
+    bs_tween *tw[] = {&p->ring_x, &p->ring_y, &p->ring_w, &p->ring_h};
+    float v[] = {r.x, r.y, r.w, r.h};
+    for (int i = 0; i < 4; i++) {
+        if (p->snap)
+            bs_tween_snap(tw[i], v[i]);
+        else
+            bs_tween_retarget(tw[i], v[i], now, BS_FOCUS_SLIDE_MS);
+    }
+    p->snap = false;
+}
+
+static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
+{
+    page_paint *p = state;
+    bs_backdrop_draw(&p->backdrop, ctx->textures, ctx->now_ms);
+    /* A soft shade behind the list, so rows read over bright fanart. */
+    bs_gfx_rrect((bs_rect){0, LIST_TOP - 140, BS_CANVAS_W, BS_CANVAS_H - LIST_TOP + 140}, 0,
+                 (bs_color){0.035f, 0.035f, 0.043f, 0}, (bs_color){0.035f, 0.035f, 0.043f, 0.85f});
+
+    p->fade_end = -1;
+    bs_info_layout layout = {
+        .x = LEFT,
+        .logo_bottom = LOGO_BOTTOM,
+        .logo_max_w = LOGO_MAX_W,
+        .logo_max_h = LOGO_MAX_H,
+        .width = TEXT_W,
+        .overview_lines = 0, /* the reference shows none: the list is the page */
+    };
+    bs_info_area_draw(&m->info, &layout, ctx, &p->fade_end);
+
+    sections s = find(m);
+    bool have_ring = false;
+    bs_rect ring = {0};
+
+    /* The main button. */
+    if (s.buttons && s.buttons->item_count) {
+        const bs_model_item *item = &s.buttons->items[0];
+        const char *label = item->lines[0] ? item->lines[0] : "";
+        float lw = bs_text_width(ctx->text, BS_FONT_MEDIUM, BTN_LABEL, label);
+        float w = lw + 2 * BTN_PAD;
+        if (w < BTN_MIN_W)
+            w = BTN_MIN_W;
+        bs_rect r = {LEFT, BTN_Y, w, BTN_H};
+        bs_color text = BS_COLOR_TEXT;
+        if (item->primary && !item->disabled) {
+            bs_gfx_rrect(r, BTN_RADIUS, BS_COLOR_AMBER, (bs_color){0.95f, 0.66f, 0.30f, 1});
+            text = BS_COLOR_BG;
+        } else {
+            bs_gfx_rrect(r, BTN_RADIUS, (bs_color){0.16f, 0.16f, 0.18f, 0.88f}, (bs_color){0.09f, 0.09f, 0.10f, 0.88f});
+            if (item->disabled)
+                text = BS_COLOR_TEXT_DIM;
+        }
+        bs_text_draw(ctx->text, BS_FONT_MEDIUM, BTN_LABEL, LEFT + (w - lw) / 2, BTN_Y + BTN_H / 2 + 13, label, text);
+        if (s.focus_kind == BS_SECTION_BUTTONS && !item->disabled) {
+            ring = r;
+            have_ring = true;
+        }
+    }
+
+    /* The Season tabs: a long run (20 Seasons) slides sideways to keep the
+     * selected tab in view. */
+    size_t tab_count = s.tabs ? s.tabs->item_count : 0;
+    if (tab_count > MAX_TABS)
+        tab_count = MAX_TABS;
+    float tx[MAX_TABS], tw[MAX_TABS];
+    float x = LEFT, sel_l = LEFT, sel_r = LEFT;
+    for (size_t i = 0; i < tab_count; i++) {
+        const bs_model_item *tab = &s.tabs->items[i];
+        tw[i] = bs_text_width(ctx->text, tab->selected ? BS_FONT_SEMIBOLD : BS_FONT_MEDIUM, TAB_SIZE,
+                              tab->lines[0] ? tab->lines[0] : "");
+        tx[i] = x;
+        if (tab->selected) {
+            sel_l = x;
+            sel_r = x + tw[i];
+        }
+        x += tw[i] + TAB_GAP;
+    }
+    float want = (float)p->tab_scroll.to;
+    if (sel_r - want > RIGHT - 60)
+        want = sel_r - (RIGHT - 60);
+    if (sel_l - want < LEFT)
+        want = sel_l - LEFT;
+    if (p->snap)
+        bs_tween_snap(&p->tab_scroll, want);
+    else
+        bs_tween_retarget(&p->tab_scroll, want, ctx->now_ms, BS_FOCUS_SLIDE_MS);
+    float tab_shift = (float)bs_tween_value(&p->tab_scroll, ctx->now_ms);
+    bs_gfx_clip(&(bs_rect){LEFT - 30, TABS_BASELINE - 60, RIGHT - LEFT + 60, 90});
+    for (size_t i = 0; i < tab_count; i++) {
+        const bs_model_item *tab = &s.tabs->items[i];
+        float at = tx[i] - tab_shift;
+        bs_text_draw(ctx->text, tab->selected ? BS_FONT_SEMIBOLD : BS_FONT_MEDIUM, TAB_SIZE, at, TABS_BASELINE,
+                     tab->lines[0] ? tab->lines[0] : "",
+                     tab->selected ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.72f});
+        if (tab->selected)
+            bs_gfx_rrect((bs_rect){at - 10, TAB_BAR_Y, tw[i] + 20, 6}, 3, BS_COLOR_AMBER, BS_COLOR_AMBER);
+        if (s.focus_kind == BS_SECTION_TABS && (int)i == s.focus_item) {
+            ring = (bs_rect){tx[i] - want - 22, TABS_BASELINE - 46, tw[i] + 44, 66};
+            have_ring = true;
+        }
+    }
+    bs_gfx_clip(NULL);
+    bs_color divider = {0.94f, 0.92f, 0.88f, 0.12f};
+    bs_gfx_rrect((bs_rect){ROW_LEFT, LIST_TOP, RIGHT - ROW_LEFT, 2}, 0, divider, divider);
+
+    /* The Episode list, scrolled, clipped under the divider. */
+    float scroll = (float)bs_tween_value(&p->scroll, ctx->now_ms);
+    float list_y = LIST_TOP + 12;
+    bs_gfx_clip(&(bs_rect){0, LIST_TOP + 2, BS_CANVAS_W, BS_CANVAS_H - LIST_TOP - 2});
+    int count = s.list ? (int)s.list->item_count : 0;
+    for (int i = 0; i < count; i++) {
+        float top = list_y + (float)i * ROW_H - scroll;
+        if (top + ROW_H < LIST_TOP || top > BS_CANVAS_H)
+            continue;
+        draw_row(ctx, &s.list->items[i], top);
+        if (i + 1 < count)
+            bs_gfx_rrect((bs_rect){ROW_LEFT, top + ROW_H - 1, RIGHT - ROW_LEFT, 1.5f}, 0, divider, divider);
+        if (s.focus_kind == BS_SECTION_EPISODE_LIST && i == s.focus_item) {
+            /* Where the row will be once the scroll settles, so the ring
+             * and the list arrive together. */
+            ring = (bs_rect){ROW_LEFT, list_y + (float)i * ROW_H + 4 - (float)p->scroll.to, RIGHT - ROW_LEFT,
+                             ROW_H - 8};
+            have_ring = true;
+        }
+    }
+    /* Rows running off the bottom fade into the background. */
+    bs_gfx_rrect((bs_rect){0, BS_CANVAS_H - FADE_H, BS_CANVAS_W, FADE_H}, 0, (bs_color){0.035f, 0.035f, 0.043f, 0},
+                 (bs_color){0.035f, 0.035f, 0.043f, 1});
+    if (count == 0 && s.tabs && s.tabs->item_count == 0)
+        bs_text_draw(ctx->text, BS_FONT_REGULAR, 34, LEFT, LIST_TOP + 70, "No Episodes yet", BS_COLOR_TEXT_DIM);
+
+    p->has_ring = have_ring;
+    if (have_ring) {
+        ring_to(p, ring, ctx->now_ms);
+        bs_rect r = {(float)bs_tween_value(&p->ring_x, ctx->now_ms), (float)bs_tween_value(&p->ring_y, ctx->now_ms),
+                     (float)bs_tween_value(&p->ring_w, ctx->now_ms), (float)bs_tween_value(&p->ring_h, ctx->now_ms)};
+        bs_gfx_clip(NULL);
+        bs_gfx_ring((bs_rect){r.x - RING_GAP, r.y - RING_GAP, r.w + 2 * RING_GAP, r.h + 2 * RING_GAP},
+                    RING_RADIUS + RING_GAP, 4, 10, BS_COLOR_AMBER);
+    }
+    bs_gfx_clip(NULL);
+}
+
+const bs_painter bs_painter_series_page = {
+    .name = "series_page",
+    .create = create,
+    .destroy = destroy,
+    .update = update,
+    .draw = draw,
+    .animations_end = animations_end,
+};

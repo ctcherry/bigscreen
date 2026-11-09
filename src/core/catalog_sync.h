@@ -4,9 +4,10 @@
  * both in one transaction. Sources sync independently; a failed sync
  * leaves the last good copy untouched.
  *
- * So far: the light sync for Radarr (all Movies in one /movie call). The
- * Sonarr light sync, quick checks and full sweeps join this module with
- * their tickets.
+ * So far: the light syncs. Radarr: all Movies in one /movie call. Sonarr:
+ * /series, then one /episode call per Series whose statistics changed (all
+ * of them on the first sync), parsed as each answer arrives and committed
+ * together. Quick checks and full sweeps join this module with ticket 17.
  */
 #ifndef BS_CATALOG_SYNC_H
 #define BS_CATALOG_SYNC_H
@@ -25,6 +26,11 @@ typedef struct bs_sync_result {
     char *error;          /* one sentence when !ok */
     size_t title_count;   /* Titles the source reported */
     bs_ptr_list changed;  /* char * outside ids of new, changed and removed Titles */
+    /* Sonarr only: Series whose Episodes were fetched, and how many of
+     * those fetches failed (each keeps its old Episodes); Episodes written. */
+    size_t episodes_fetched;
+    size_t episodes_failed;
+    size_t episode_count;
 } bs_sync_result;
 
 void bs_sync_result_clear(bs_sync_result *result);
@@ -37,5 +43,32 @@ void bs_sync_result_clear(bs_sync_result *result);
 char *bs_sync_radarr_light_url(const bs_source_config *radarr);
 void bs_sync_radarr_light_apply(sqlite3 *db, const bs_source_config *radarr, bs_http_response *response,
                                 int64_t now_ms, bs_sync_result *out);
+
+/* Light sync of Sonarr, in steps around the asynchronous HTTP port (every
+ * request fetched with the Sonarr API key and BS_HTTP_CATALOG_TIMEOUT_MS):
+ *
+ *   1. bs_sync_sonarr_series_url: the /series request to start.
+ *   2. bs_sync_sonarr_series_apply: its answer parsed. It compares each
+ *      Series' statistics with what the catalog recorded and returns a sync
+ *      in progress (NULL, logged, when the fetch or parse failed).
+ *      bs_sync_sonarr_wanted Series need their Episodes:
+ *      bs_sync_sonarr_episodes_url(sync, i) for i < wanted.
+ *   3. bs_sync_sonarr_episodes_apply(sync, i, answer) for each answer, in
+ *      any order: parsed into memory at once. A failed fetch is logged and
+ *      that Series keeps its old Episodes (and its old statistics, so the
+ *      next sync tries again); it doesn't fail the sync.
+ *   4. bs_sync_sonarr_commit once every answer is in: the Series list and
+ *      the fetched Episodes, with Arrival, in one transaction.
+ *
+ * Nothing is written before step 4, and a failure there writes nothing. */
+typedef struct bs_sonarr_sync bs_sonarr_sync;
+
+char *bs_sync_sonarr_series_url(const bs_source_config *sonarr);
+bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config *sonarr, bs_http_response *response);
+size_t bs_sync_sonarr_wanted(const bs_sonarr_sync *sync);
+char *bs_sync_sonarr_episodes_url(const bs_sonarr_sync *sync, size_t i);
+void bs_sync_sonarr_episodes_apply(bs_sonarr_sync *sync, size_t i, bs_http_response *response);
+void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs_sync_result *out);
+void bs_sync_sonarr_free(bs_sonarr_sync *sync);
 
 #endif

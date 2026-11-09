@@ -38,6 +38,17 @@ void bs_core_request_quit(bs_core *core);
  * state.db at once (store/state.c) and refreshes every screen, so ticks and
  * bars change everywhere. */
 void bs_core_mark_watched(bs_core *core, const char *key, bool watched);
+/* A manual mark on an Episode (an Episode row, or the Menu on one): marks
+ * every Episode on the same file (a multi-episode file is marked as one),
+ * counts as the Series' watch activity when marking watched, writes in one
+ * transaction and refreshes every screen. */
+void bs_core_mark_episode_watched(bs_core *core, const char *key, bool watched);
+/* Wall-clock ms from the Clock port, for screens that show times relative
+ * to now ("Airs 14 Nov", Missing vs not yet aired). */
+int64_t bs_core_wall_ms(const bs_core *core);
+/* The topmost screen that isn't an overlay (what's shown under the Menu),
+ * or NULL. */
+const struct bs_screen *bs_core_content_screen(const bs_core *core);
 /* Play / Resume (from_start = false) or Play from start: hands over to the
  * Playback Controller (core/playback.h). */
 void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start);

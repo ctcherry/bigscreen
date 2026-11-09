@@ -6,6 +6,7 @@
 #include <yyjson.h>
 
 #include "core/log.h"
+#include "core/sources/record_json.h"
 #include "core/timefmt.h"
 #include "core/tunables.h"
 #include "core/util.h"
@@ -36,51 +37,6 @@ void bs_movie_list_clear(bs_movie_list *list)
     *list = (bs_movie_list){0};
 }
 
-/* ---- Field helpers ------------------------------------------------------ */
-
-static const char *str_of(yyjson_val *obj, const char *key)
-{
-    yyjson_val *v = yyjson_obj_get(obj, key);
-    return yyjson_is_str(v) ? yyjson_get_str(v) : NULL;
-}
-
-/* A copy of a non-empty string field, or NULL. */
-static char *dup_nonempty(yyjson_val *obj, const char *key)
-{
-    const char *s = str_of(obj, key);
-    return s && *s ? bs_xstrdup(s) : NULL;
-}
-
-static int64_t int_of(yyjson_val *obj, const char *key)
-{
-    yyjson_val *v = yyjson_obj_get(obj, key);
-    return yyjson_is_num(v) ? (int64_t)yyjson_get_num(v) : 0;
-}
-
-static bool bool_of(yyjson_val *obj, const char *key) { return yyjson_get_bool(yyjson_obj_get(obj, key)); }
-
-/* A JSON array of the strings in `arr` (or of each element's `field` when
- * the elements are objects). */
-static char *string_array_json(yyjson_val *arr, const char *field)
-{
-    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
-    yyjson_mut_val *out = yyjson_mut_arr(doc);
-    yyjson_mut_doc_set_root(doc, out);
-    size_t i, n;
-    yyjson_val *el;
-    yyjson_arr_foreach(arr, i, n, el)
-    {
-        const char *s = field ? str_of(el, field) : (yyjson_is_str(el) ? yyjson_get_str(el) : NULL);
-        if (s && *s)
-            yyjson_mut_arr_add_strcpy(doc, out, s);
-    }
-    char *json = yyjson_mut_write(doc, 0, NULL);
-    yyjson_mut_doc_free(doc);
-    char *copy = bs_xstrdup(json ? json : "[]");
-    free(json);
-    return copy;
-}
-
 static double rating_of(yyjson_val *movie)
 {
     yyjson_val *ratings = yyjson_obj_get(movie, "ratings");
@@ -94,53 +50,17 @@ static double rating_of(yyjson_val *movie)
     return -1;
 }
 
-/* "/MediaCover/1/poster.jpg?lastWrite=638431" -> "638431". */
-static char *image_token(const char *url)
-{
-    const char *q = url ? strchr(url, '?') : NULL;
-    if (!q)
-        return bs_xstrdup("");
-    q++;
-    static const char *const names[] = {"lastWrite=", "h="};
-    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
-        for (const char *p = q; p && *p; p = strchr(p, '&') ? strchr(p, '&') + 1 : NULL) {
-            size_t n = strlen(names[i]);
-            if (strncmp(p, names[i], n) == 0)
-                return bs_xstrndup(p + n, strcspn(p + n, "&"));
-        }
-    }
-    return bs_xstrdup(q);
-}
-
-static void read_images(yyjson_val *movie, bs_movie *m)
-{
-    size_t i, n;
-    yyjson_val *img;
-    yyjson_arr_foreach(yyjson_obj_get(movie, "images"), i, n, img)
-    {
-        const char *type = str_of(img, "coverType");
-        if (!type)
-            continue;
-        char **slot = strcmp(type, "poster") == 0                                     ? &m->poster_token
-                      : strcmp(type, "fanart") == 0                                   ? &m->fanart_token
-                      : strcmp(type, "clearlogo") == 0 || strcmp(type, "logo") == 0 ? &m->clearlogo_token
-                                                                                      : NULL;
-        if (slot && !*slot)
-            *slot = image_token(str_of(img, "url"));
-    }
-}
-
 static void read_file(yyjson_val *movie, bs_movie *m)
 {
     m->file_date_added_ms = -1;
-    m->has_file = bool_of(movie, "hasFile");
+    m->has_file = bs_json_bool(movie, "hasFile");
     yyjson_val *file = yyjson_obj_get(movie, "movieFile");
     if (!m->has_file || !yyjson_is_obj(file))
         return;
-    m->file_path = dup_nonempty(file, "path");
-    m->file_size = int_of(file, "size");
+    m->file_path = bs_json_dup_nonempty(file, "path");
+    m->file_size = bs_json_int(file, "size");
     int64_t ms;
-    if (bs_parse_iso8601_ms(str_of(file, "dateAdded"), &ms))
+    if (bs_parse_iso8601_ms(bs_json_str(file, "dateAdded"), &ms))
         m->file_date_added_ms = ms;
 }
 
@@ -156,11 +76,11 @@ static char *movie_key(int64_t tmdb_id, const char *imdb_id)
 static bool read_movie(yyjson_val *movie, bs_movie *m)
 {
     *m = (bs_movie){0};
-    m->tmdb_id = int_of(movie, "tmdbId");
-    m->imdb_id = dup_nonempty(movie, "imdbId");
+    m->tmdb_id = bs_json_int(movie, "tmdbId");
+    m->imdb_id = bs_json_dup_nonempty(movie, "imdbId");
     m->key = movie_key(m->tmdb_id, m->imdb_id);
-    m->radarr_id = int_of(movie, "id");
-    const char *title = str_of(movie, "title");
+    m->radarr_id = bs_json_int(movie, "id");
+    const char *title = bs_json_str(movie, "title");
     if (!m->key || !title || !*title) {
         BS_LOG_W("radarr", "skipping Radarr movie %lld (\"%s\"): it has no tmdbId or imdbId, or no title",
                  (long long)m->radarr_id, title ? title : "");
@@ -168,24 +88,21 @@ static bool read_movie(yyjson_val *movie, bs_movie *m)
         return false;
     }
     m->title = bs_xstrdup(title);
-    m->sort_title = dup_nonempty(movie, "sortTitle");
+    m->sort_title = bs_json_dup_nonempty(movie, "sortTitle");
     if (!m->sort_title)
         m->sort_title = bs_xstrdup(title);
-    m->original_title = dup_nonempty(movie, "originalTitle");
-    m->alternate_titles_json = string_array_json(yyjson_obj_get(movie, "alternateTitles"), "title");
-    m->year = (int)int_of(movie, "year");
-    m->overview = dup_nonempty(movie, "overview");
-    m->runtime_min = (int)int_of(movie, "runtime");
+    m->original_title = bs_json_dup_nonempty(movie, "originalTitle");
+    m->alternate_titles_json = bs_json_string_array(yyjson_obj_get(movie, "alternateTitles"), "title");
+    m->year = (int)bs_json_int(movie, "year");
+    m->overview = bs_json_dup_nonempty(movie, "overview");
+    m->runtime_min = (int)bs_json_int(movie, "runtime");
     m->rating = rating_of(movie);
-    m->genres_json = string_array_json(yyjson_obj_get(movie, "genres"), NULL);
-    m->certification = dup_nonempty(movie, "certification");
-    m->monitored = bool_of(movie, "monitored");
+    m->genres_json = bs_json_string_array(yyjson_obj_get(movie, "genres"), NULL);
+    m->certification = bs_json_dup_nonempty(movie, "certification");
+    m->monitored = bs_json_bool(movie, "monitored");
     read_file(movie, m);
-    read_images(movie, m);
-    size_t len;
-    char *raw = yyjson_val_write(movie, 0, &len);
-    m->raw_json = bs_xstrdup(raw ? raw : "{}");
-    free(raw);
+    bs_json_image_tokens(yyjson_obj_get(movie, "images"), &m->poster_token, &m->fanart_token, &m->clearlogo_token);
+    m->raw_json = bs_json_write(movie);
     return true;
 }
 

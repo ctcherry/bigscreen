@@ -120,11 +120,12 @@ static void test_light_sync_fetches_every_movie_in_one_call(void)
     };
     fake_radarr_serve_movies(&env->http, movies, 2);
     bs_core *core = start_and_sync(env);
-    CHECK_INT(env->http.call_count, 1);
-    if (env->http.call_count) {
-        CHECK_STR(env->http.calls[0].url, FAKE_RADARR_MOVIES_URL);
-        CHECK_STR(env->http.calls[0].api_key, "radarr-key");
-    }
+    CHECK_INT(fake_http_calls_to(&env->http, "http://radarr.test"), 1);
+    for (size_t i = 0; i < env->http.call_count; i++)
+        if (strncmp(env->http.calls[i].url, "http://radarr.test", 18) == 0) {
+            CHECK_STR(env->http.calls[i].url, FAKE_RADARR_MOVIES_URL);
+            CHECK_STR(env->http.calls[i].api_key, "radarr-key");
+        }
     CHECK_STR(grid_title(core, "tmdb:603"), "The Matrix");
     CHECK_STR(grid_title(core, "tmdb:604"), "The Matrix Reloaded");
     test_env_free(env);
@@ -143,8 +144,8 @@ static void test_light_sync_commits_when_the_answer_arrives(void)
     env->http.hold = true;
     bs_core *core = test_env_start(env);
     bs_core_tick(core);
-    CHECK_INT(env->http.call_count, 1);
-    CHECK_INT(env->http.held_count, 1);
+    CHECK_INT(fake_http_calls_to(&env->http, FAKE_RADARR_MOVIES_URL), 1);
+    CHECK_INT(fake_http_held_to(&env->http, FAKE_RADARR_MOVIES_URL), 1);
     CHECK_INT(grid_count(core), 0);
     CHECK_INT(bs_core_next_deadline_ms(core), -1); /* nothing to tick while waiting */
     /* Actions are handled while the request is out. */
@@ -154,8 +155,8 @@ static void test_light_sync_commits_when_the_answer_arrives(void)
     /* Another tick doesn't start a second fetch. */
     fake_clock_advance(&env->clock, 1000);
     bs_core_tick(core);
-    CHECK_INT(env->http.call_count, 1);
-    CHECK_INT(fake_http_release(&env->http), 1);
+    CHECK_INT(fake_http_calls_to(&env->http, FAKE_RADARR_MOVIES_URL), 1);
+    CHECK_INT(fake_http_release(&env->http), 2); /* /movie and Sonarr's /series */
     CHECK_INT(grid_count(core), 2);
     CHECK_STR(grid_title(core, "tmdb:605"), "Heat");
     test_env_free(env);
@@ -189,7 +190,8 @@ static void test_a_failed_answer_keeps_the_last_good_catalog(void)
     fake_http_fail(&env->http, FAKE_RADARR_MOVIES_URL, BS_HTTP_TIMEOUT);
     env->http.hold = true;
     bs_core *core = start_and_sync(env);
-    CHECK_INT(fake_http_release(&env->http), 1);
+    CHECK_INT(fake_http_held_to(&env->http, FAKE_RADARR_MOVIES_URL), 1);
+    fake_http_release(&env->http);
     CHECK_INT(grid_count(core), 1);
     CHECK_STR(grid_title(core, "tmdb:603"), "The Matrix");
     test_env_free(env);

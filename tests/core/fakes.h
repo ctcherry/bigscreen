@@ -59,6 +59,7 @@ typedef struct fake_http_call {
 
 typedef struct fake_http_held {
     uint64_t id;
+    char *url;
     bs_http_response response;
 } fake_http_held;
 
@@ -86,6 +87,12 @@ void fake_http_fail(fake_http *http, const char *url, bs_http_outcome outcome);
 /* Unrouted URLs answer 404. */
 /* Delivers every held answer to the core, oldest first; returns how many. */
 size_t fake_http_release(fake_http *http);
+/* Delivers only the oldest held answer whose URL starts with `prefix`;
+ * returns whether there was one. */
+bool fake_http_release_one(fake_http *http, const char *prefix);
+/* How many requests (calls / held answers) have a URL starting with `prefix`. */
+size_t fake_http_calls_to(const fake_http *http, const char *prefix);
+size_t fake_http_held_to(const fake_http *http, const char *prefix);
 
 /* ---- Player: records commands, scripts events --------------------------- */
 
@@ -171,5 +178,48 @@ typedef struct fake_movie {
 char *fake_radarr_movies_json(const fake_movie *movies, size_t count);
 /* Answers FAKE_RADARR_MOVIES_URL with that array (replacing earlier answers). */
 void fake_radarr_serve_movies(fake_http *http, const fake_movie *movies, size_t count);
+
+/* ---- Canned Sonarr /series and /episode responses ------------------------ */
+
+/* Sonarr's URLs under test_minimal_config (harness.h). */
+#define FAKE_SONARR_URL "http://sonarr.test:8989/api/v3/"
+#define FAKE_SONARR_SERIES_URL FAKE_SONARR_URL "series"
+#define FAKE_SONARR_EPISODES_URL FAKE_SONARR_URL "episode?" /* a prefix */
+
+typedef struct fake_episode {
+    int season, number;
+    long long tvdb;         /* Episode tvdbId; 0 = none */
+    const char *title;      /* NULL = "Episode <number>" */
+    const char *air;        /* airDateUtc (ISO 8601); airDate is its first 10 characters; NULL = none */
+    long long file;         /* episodeFileId; 0 = no file. Episodes with the same id share the file. */
+    const char *date_added; /* the file's dateAdded; NULL = "2026-01-01T00:00:00Z" */
+    int runtime;            /* minutes; 0 = 45 */
+} fake_episode;
+
+typedef struct fake_series {
+    long long id;   /* Sonarr id; 0 = position + 1 */
+    long long tvdb; /* 0 = none */
+    const char *title;
+    const char *sort_title; /* NULL = lower-cased title */
+    int year;
+    /* Image tokens, as fake_movie's. */
+    const char *poster;
+    bool no_poster;
+    const char *fanart;
+    const char *clearlogo;
+    const fake_episode *episodes;
+    size_t episode_count;
+    /* Extra text folded into the statistics, to make them change without
+     * changing the Episodes (Sonarr's sizeOnDisk after an upgrade). */
+    const char *stats;
+} fake_series;
+
+char *fake_sonarr_series_json(const fake_series *series, size_t count);
+char *fake_sonarr_episodes_json(const fake_series *series, size_t index);
+/* The /episode URL for one Series id. malloc'd. */
+char *fake_sonarr_episodes_url(long long series_id);
+/* Answers /series with that array and each Series' /episode call with its
+ * Episodes (replacing earlier answers). */
+void fake_sonarr_serve(fake_http *http, const fake_series *series, size_t count);
 
 #endif

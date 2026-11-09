@@ -2,9 +2,10 @@
  * State Store (state.db, precious): what bigscreen itself remembers, keyed
  * by outside ids only, outliving removal from the catalog.
  *
- * So far: Arrival and last-seen-without-file per Movie, and Watch State
- * (watched, Resume Point) per Movie. Library Rules read them
- * (bs_library_watch_state); the writes live here.
+ * So far: Arrival and last-seen-without-file per Movie and Episode, Watch
+ * State (watched, Resume Point) per Movie and Episode, and the last watch
+ * activity per Series (series_state, which also holds the Follow State that
+ * ticket 16 sets). Library Rules read them; the writes live here.
  *
  * ADR 0009: what is written here is worked out from state.db and the
  * Action or fetched data only, never from catalog.db's rows.
@@ -18,6 +19,7 @@
 #include <sqlite3.h>
 
 #include "core/sources/radarr_movie.h"
+#include "core/sources/sonarr_series.h"
 
 /* Records that Catalog Sync saw `movies` at wall time `now_ms`, updating
  * each Movie's Arrival:
@@ -30,6 +32,18 @@
  * in the list are left alone. Must run inside the sync's transaction, on a
  * connection that can see state.db's tables. */
 bool bs_state_record_movie_sightings(sqlite3 *db, const bs_movie_list *movies, int64_t now_ms, char **error);
+
+/* The same for one Series' freshly fetched Episodes (episode_arrival), by
+ * the same rules, with the Episode's file's dateAdded. First, for every
+ * Episode that has a tvdbId, any Watch State or Arrival row still stored
+ * under its fallback key (Season and episode number, from before Sonarr
+ * knew the tvdbId) moves to its tvdb key, unless that key has a row of its
+ * own already. Must run inside the sync's transaction. */
+bool bs_state_record_episode_sightings(sqlite3 *db, const bs_episode_list *episodes, int64_t now_ms, char **error);
+
+/* A Series' last watch activity (wayfinder 04: an Episode becoming Watched
+ * or getting a Resume Point) is now `now_ms`. */
+bool bs_state_touch_series_activity(sqlite3 *db, const char *series_key, int64_t now_ms, char **error);
 
 /* A manual mark (the Menu, or the page's Mark button) on the Movie or
  * Episode `key` at wall time `now_ms`:

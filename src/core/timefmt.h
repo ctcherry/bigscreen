@@ -1,4 +1,5 @@
-/* Parsing the timestamps Catalog Sources send. Pure: no clock involved. */
+/* Parsing the timestamps Catalog Sources send, and formatting dates for
+ * display. Pure: no clock involved (now is passed in). */
 #ifndef BS_TIMEFMT_H
 #define BS_TIMEFMT_H
 
@@ -14,5 +15,12 @@ bool bs_parse_iso8601_ms(const char *text, int64_t *out);
 /* A position as a clock: "1:12:40", or "12:40" under an hour (seconds
  * rounded down). */
 void bs_format_position(int64_t ms, char *buf, size_t size);
+
+/* An air date as Sonarr writes it ("2025-01-10", the network's date), for
+ * an Episode row: "Jan 10, 2025". False (buf untouched) if it isn't one. */
+bool bs_format_air_date(const char *ymd, char *buf, size_t size);
+/* The same as "14 Nov" (for "Airs 14 Nov"), with the year added
+ * ("14 Nov 2027") when it isn't the year of `now_ms` (wall clock, UTC). */
+bool bs_format_day_month(const char *ymd, int64_t now_ms, char *buf, size_t size);
 
 #endif

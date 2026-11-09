@@ -62,3 +62,38 @@ void bs_format_position(int64_t ms, char *buf, size_t size)
     else
         snprintf(buf, size, "%lld:%02lld", s / 60, s % 60);
 }
+
+/* A date as Sonarr writes it ("2025-01-10"). */
+static bool parse_ymd(const char *ymd, int *year, int *mon, int *day)
+{
+    int used = 0;
+    if (!ymd || sscanf(ymd, "%4d-%2d-%2d%n", year, mon, day, &used) != 3 || used != 10)
+        return false;
+    return *mon >= 1 && *mon <= 12 && *day >= 1 && *day <= 31;
+}
+
+static const char *const month_names[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+
+bool bs_format_air_date(const char *ymd, char *buf, size_t size)
+{
+    int year, mon, day;
+    if (!parse_ymd(ymd, &year, &mon, &day))
+        return false;
+    snprintf(buf, size, "%s %d, %d", month_names[mon - 1], day, year);
+    return true;
+}
+
+bool bs_format_day_month(const char *ymd, int64_t now_ms, char *buf, size_t size)
+{
+    int year, mon, day;
+    if (!parse_ymd(ymd, &year, &mon, &day))
+        return false;
+    time_t now = (time_t)(now_ms / 1000);
+    struct tm tm;
+    if (gmtime_r(&now, &tm) && tm.tm_year + 1900 == year)
+        snprintf(buf, size, "%d %s", day, month_names[mon - 1]);
+    else
+        snprintf(buf, size, "%d %s %d", day, month_names[mon - 1], year);
+    return true;
+}

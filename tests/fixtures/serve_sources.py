@@ -3,8 +3,11 @@ real-looking data (not used by the test suites).
 
     python3 tests/fixtures/serve_sources.py [--port 7878]
 
-Serves radarr/movie.json (52 Movies, 50 with a file) at /api/v3/movie plus
-the system/status and rootfolder calls, and an empty Sonarr, for any
+Serves radarr/movie.json (52 Movies, 50 with a file) at /api/v3/movie, the
+16 Series of sonarr_fixture.py at /api/v3/series and
+/api/v3/episode?seriesId=N&includeEpisodeFile=true (air dates around
+today: Missing, unaired and multi-episode Episodes, specials, Episodes
+without tvdbIds), plus the system/status and rootfolder calls, for any
 X-Api-Key. Then, with a config pointing both sources at it:
 
     [sonarr]
@@ -26,7 +29,10 @@ varied by id: every 9th Movie has no poster (a title card stands in), every
 5th no fanart (the backdrop falls back to the blurred poster), every 4th a
 clearlogo, Movie 3's poster is a WebP, Movie 7's fanart is smaller than the
 backdrop, and Movie 11's poster download fails (HTTP 500: the card keeps
-its placeholder). --slow-art <ms> delays each image, to watch posters fade in.
+its placeholder). Series (Sonarr ids 101 and up) get sonarr/art/: their own
+poster (Borrowed Time has none, and Echo Valley's fails with HTTP 500), one
+of three landscape fanarts, and a clearlogo for four of them.
+--slow-art <ms> delays each image, to watch posters fade in.
 """
 
 import argparse
@@ -34,7 +40,10 @@ import json
 import os
 import re
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import sonarr_fixture
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -75,6 +84,19 @@ def main():
         m["images"] = images
     movies = json.dumps(catalog).encode()
     art = os.path.join(HERE, "radarr", "art")
+    sonarr_art = os.path.join(HERE, "sonarr", "art")
+    series, episodes = sonarr_fixture.build()
+    episode_bodies = {sid: json.dumps(eps).encode() for sid, eps in episodes.items()}
+
+    def series_art_file(series_id, kind):
+        """(directory, file) for a Series image, or None to fail."""
+        if kind == "poster":
+            if series_id == 115:  # Echo Valley
+                return None
+            return sonarr_art, "poster-%d.jpg" % series_id
+        if kind == "fanart":
+            return sonarr_art, "fanart-%d.jpg" % (series_id % 3)
+        return sonarr_art, "clearlogo-%d.png" % series_id
 
     def art_file(movie_id, kind):
         if kind == "poster":
@@ -91,7 +113,7 @@ def main():
         "/api/v3/movie": movies,
         "/api/v3/system/status": json.dumps({"appName": "Radarr", "version": "6.4.4.1"}).encode(),
         "/api/v3/rootfolder": json.dumps([{"id": 1, "path": "/movies/", "accessible": True}]).encode(),
-        "/api/v3/series": b"[]",
+        "/api/v3/series": json.dumps(series).encode(),
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -110,15 +132,25 @@ def main():
                     return self.send(401, b"Unauthorized", "text/plain")
                 if args.slow_art:
                     time.sleep(args.slow_art / 1000)
-                name = art_file(int(cover.group(1)), cover.group(2))
+                cover_id = int(cover.group(1))
+                if cover_id >= sonarr_fixture.FIRST_ID:
+                    found = series_art_file(cover_id, cover.group(2))
+                    folder, name = found if found else (None, None)
+                else:
+                    folder, name = art, art_file(cover_id, cover.group(2))
                 if name is None:
                     return self.send(500, b"fixture: this download fails on purpose", "text/plain")
                 try:
-                    with open(os.path.join(art, name), "rb") as f:
+                    with open(os.path.join(folder, name), "rb") as f:
                         data = f.read()
                 except OSError:
                     return self.send(404, b"Not Found", "text/plain")
                 return self.send(200, data, "image/png" if name.endswith(".png") else "image/jpeg")
+            if path == "/api/v3/episode":
+                query = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+                sid = int(query.get("seriesId", ["0"])[0] or 0)
+                body = episode_bodies.get(sid, b"[]")
+                return self.send(200, body, "application/json")
             body = routes.get(path)
             status = 200 if body is not None else 404
             body = body if body is not None else b'{"message":"NotFound"}'

@@ -69,38 +69,39 @@ static bool fail(sqlite3 *db, char **error, const char *what)
     return false;
 }
 
-static bool delete_removed(sqlite3 *db, const bs_movie_list *movies, bs_ptr_list *changed, char **error)
+/* Runs each `deletes` statement (bound to ?1 = key) for every key the
+ * `select` lists that isn't in `keys`, and pushes those keys onto
+ * `changed`. */
+static bool delete_removed(sqlite3 *db, const char **keys, size_t count, const char *select,
+                           const char *const *deletes, size_t delete_count, const char *what, bs_ptr_list *changed,
+                           char **error)
 {
-    const char **keys = bs_xcalloc(movies->count, sizeof *keys);
-    for (size_t i = 0; i < movies->count; i++)
-        keys[i] = movies->items[i].key;
-    qsort(keys, movies->count, sizeof *keys, compare_keys);
-
+    qsort(keys, count, sizeof *keys, compare_keys);
     bs_ptr_list removed = {0};
     sqlite3_stmt *st;
-    bool ok = sqlite3_prepare_v2(db, "SELECT key FROM movie", -1, &st, NULL) == SQLITE_OK;
+    bool ok = sqlite3_prepare_v2(db, select, -1, &st, NULL) == SQLITE_OK;
     while (ok && sqlite3_step(st) == SQLITE_ROW) {
         const char *key = (const char *)sqlite3_column_text(st, 0);
-        if (!bsearch(&key, keys, movies->count, sizeof *keys, compare_keys))
+        if (!bsearch(&key, keys, count, sizeof *keys, compare_keys))
             bs_ptr_list_push(&removed, bs_xstrdup(key));
     }
     sqlite3_finalize(st);
-    free(keys);
     if (!ok) {
         bs_ptr_list_clear(&removed, free);
-        return fail(db, error, "reading movies");
+        return fail(db, error, what);
     }
-
-    ok = sqlite3_prepare_v2(db, "DELETE FROM movie WHERE key = ?1", -1, &st, NULL) == SQLITE_OK;
-    for (size_t i = 0; ok && i < removed.count; i++) {
-        bs_db_bind_text(st, 1, removed.items[i]);
-        ok = sqlite3_step(st) == SQLITE_DONE;
-        sqlite3_reset(st);
+    for (size_t d = 0; ok && d < delete_count; d++) {
+        ok = sqlite3_prepare_v2(db, deletes[d], -1, &st, NULL) == SQLITE_OK;
+        for (size_t i = 0; ok && i < removed.count; i++) {
+            bs_db_bind_text(st, 1, removed.items[i]);
+            ok = sqlite3_step(st) == SQLITE_DONE;
+            sqlite3_reset(st);
+        }
+        sqlite3_finalize(st);
     }
-    sqlite3_finalize(st);
     if (!ok) {
         bs_ptr_list_clear(&removed, free);
-        return fail(db, error, "removing movies");
+        return fail(db, error, what);
     }
     for (size_t i = 0; i < removed.count; i++)
         bs_ptr_list_push(changed, removed.items[i]);
@@ -108,10 +109,22 @@ static bool delete_removed(sqlite3 *db, const bs_movie_list *movies, bs_ptr_list
     return true;
 }
 
+static bool delete_removed_movies(sqlite3 *db, const bs_movie_list *movies, bs_ptr_list *changed, char **error)
+{
+    const char **keys = bs_xcalloc(movies->count + 1, sizeof *keys);
+    for (size_t i = 0; i < movies->count; i++)
+        keys[i] = movies->items[i].key;
+    static const char *const deletes[] = {"DELETE FROM movie WHERE key = ?1"};
+    bool ok = delete_removed(db, keys, movies->count, "SELECT key FROM movie", deletes, 1, "removing movies", changed,
+                             error);
+    free(keys);
+    return ok;
+}
+
 bool bs_catalog_replace_movies(sqlite3 *db, const bs_movie_list *movies, bs_ptr_list *changed, char **error)
 {
     *error = NULL;
-    if (!delete_removed(db, movies, changed, error))
+    if (!delete_removed_movies(db, movies, changed, error))
         return false;
     sqlite3_stmt *st;
     if (sqlite3_prepare_v2(db, upsert_sql, -1, &st, NULL) != SQLITE_OK)
@@ -129,4 +142,159 @@ bool bs_catalog_replace_movies(sqlite3 *db, const bs_movie_list *movies, bs_ptr_
     }
     sqlite3_finalize(st);
     return true;
+}
+
+/* ---- Series --------------------------------------------------------------- */
+
+static const char series_upsert_sql[] =
+    "INSERT INTO series (key, sonarr_id, tvdb_id, title, sort_title, alternate_titles, year, overview,"
+    " runtime_min, rating, genres, certification, network, status, monitored, stats, poster_token, fanart_token,"
+    " clearlogo_token, raw_json)"
+    " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
+    " ON CONFLICT (key) DO UPDATE SET sonarr_id = excluded.sonarr_id, tvdb_id = excluded.tvdb_id,"
+    " title = excluded.title, sort_title = excluded.sort_title, alternate_titles = excluded.alternate_titles,"
+    " year = excluded.year, overview = excluded.overview, runtime_min = excluded.runtime_min,"
+    " rating = excluded.rating, genres = excluded.genres, certification = excluded.certification,"
+    " network = excluded.network, status = excluded.status, monitored = excluded.monitored,"
+    " stats = excluded.stats, poster_token = excluded.poster_token, fanart_token = excluded.fanart_token,"
+    " clearlogo_token = excluded.clearlogo_token, raw_json = excluded.raw_json"
+    " WHERE series.raw_json IS NOT excluded.raw_json OR series.stats IS NOT excluded.stats";
+
+static void bind_series(sqlite3_stmt *st, const bs_series *s)
+{
+    bs_db_bind_text(st, 1, s->key);
+    sqlite3_bind_int64(st, 2, s->sonarr_id);
+    sqlite3_bind_int64(st, 3, s->tvdb_id);
+    bs_db_bind_text(st, 4, s->title);
+    bs_db_bind_text(st, 5, s->sort_title);
+    bs_db_bind_text(st, 6, s->alternate_titles_json);
+    bind_optional_int(st, 7, s->year, s->year > 0);
+    bs_db_bind_text(st, 8, s->overview);
+    bind_optional_int(st, 9, s->runtime_min, s->runtime_min > 0);
+    if (s->rating >= 0)
+        sqlite3_bind_double(st, 10, s->rating);
+    else
+        sqlite3_bind_null(st, 10);
+    bs_db_bind_text(st, 11, s->genres_json);
+    bs_db_bind_text(st, 12, s->certification);
+    bs_db_bind_text(st, 13, s->network);
+    bs_db_bind_text(st, 14, s->status);
+    sqlite3_bind_int(st, 15, s->monitored);
+    bs_db_bind_text(st, 16, s->stats);
+    bs_db_bind_text(st, 17, s->poster_token);
+    bs_db_bind_text(st, 18, s->fanart_token);
+    bs_db_bind_text(st, 19, s->clearlogo_token);
+    bs_db_bind_text(st, 20, s->raw_json);
+}
+
+bool bs_catalog_replace_series(sqlite3 *db, const bs_series_list *series, bs_ptr_list *changed, char **error)
+{
+    *error = NULL;
+    const char **keys = bs_xcalloc(series->count + 1, sizeof *keys);
+    for (size_t i = 0; i < series->count; i++)
+        keys[i] = series->items[i].key;
+    static const char *const deletes[] = {
+        "DELETE FROM episode WHERE series_key = ?1",
+        "DELETE FROM episode_file WHERE series_key = ?1",
+        "DELETE FROM series WHERE key = ?1",
+    };
+    bool ok = delete_removed(db, keys, series->count, "SELECT key FROM series", deletes, 3, "removing series",
+                             changed, error);
+    free(keys);
+    if (!ok)
+        return false;
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, series_upsert_sql, -1, &st, NULL) != SQLITE_OK)
+        return fail(db, error, "preparing the series upsert");
+    for (size_t i = 0; i < series->count; i++) {
+        bind_series(st, &series->items[i]);
+        if (sqlite3_step(st) != SQLITE_DONE) {
+            sqlite3_finalize(st);
+            return fail(db, error, "writing a series");
+        }
+        if (sqlite3_changes(db) > 0)
+            bs_ptr_list_push(changed, bs_xstrdup(series->items[i].key));
+        sqlite3_reset(st);
+        sqlite3_clear_bindings(st);
+    }
+    sqlite3_finalize(st);
+    return true;
+}
+
+static bool run_keyed(sqlite3 *db, const char *sql, const char *key)
+{
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK)
+        return false;
+    bs_db_bind_text(st, 1, key);
+    bool ok = sqlite3_step(st) == SQLITE_DONE;
+    sqlite3_finalize(st);
+    return ok;
+}
+
+bool bs_catalog_replace_episodes(sqlite3 *db, const bs_episode_list *list, char **error)
+{
+    *error = NULL;
+    if (!run_keyed(db, "DELETE FROM episode WHERE series_key = ?1", list->series_key) ||
+        !run_keyed(db, "DELETE FROM episode_file WHERE series_key = ?1", list->series_key))
+        return fail(db, error, "clearing a series' episodes");
+    sqlite3_stmt *ep = NULL, *file = NULL;
+    bool ok =
+        sqlite3_prepare_v2(db,
+                           "INSERT OR REPLACE INTO episode (key, series_key, sonarr_id, tvdb_id, season, number, title,"
+                           " air_date, air_ms, runtime_min, overview, monitored, episode_file_id, raw_json)"
+                           " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                           -1, &ep, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(db,
+                           "INSERT OR REPLACE INTO episode_file (sonarr_id, series_key, path, size, date_added_ms,"
+                           " raw_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                           -1, &file, NULL) == SQLITE_OK;
+    for (size_t i = 0; ok && i < list->count; i++) {
+        const bs_episode *e = &list->items[i];
+        bs_db_bind_text(ep, 1, e->key);
+        bs_db_bind_text(ep, 2, list->series_key);
+        sqlite3_bind_int64(ep, 3, e->sonarr_id);
+        bind_optional_int(ep, 4, e->tvdb_id, e->tvdb_id > 0);
+        sqlite3_bind_int(ep, 5, e->season);
+        sqlite3_bind_int(ep, 6, e->number);
+        bs_db_bind_text(ep, 7, e->title);
+        bs_db_bind_text(ep, 8, e->air_date);
+        bind_optional_int(ep, 9, e->air_ms, e->air_ms >= 0);
+        bind_optional_int(ep, 10, e->runtime_min, e->runtime_min > 0);
+        bs_db_bind_text(ep, 11, e->overview);
+        sqlite3_bind_int(ep, 12, e->monitored);
+        bind_optional_int(ep, 13, e->file_id, e->file_id > 0);
+        bs_db_bind_text(ep, 14, e->raw_json);
+        ok = sqlite3_step(ep) == SQLITE_DONE;
+        sqlite3_reset(ep);
+        sqlite3_clear_bindings(ep);
+    }
+    for (size_t i = 0; ok && i < list->file_count; i++) {
+        const bs_episode_file *f = &list->files[i];
+        sqlite3_bind_int64(file, 1, f->sonarr_id);
+        bs_db_bind_text(file, 2, list->series_key);
+        bs_db_bind_text(file, 3, f->path);
+        sqlite3_bind_int64(file, 4, f->size);
+        bind_optional_int(file, 5, f->date_added_ms, f->date_added_ms >= 0);
+        bs_db_bind_text(file, 6, f->raw_json);
+        ok = sqlite3_step(file) == SQLITE_DONE;
+        sqlite3_reset(file);
+        sqlite3_clear_bindings(file);
+    }
+    if (!ok)
+        fail(db, error, "writing episodes");
+    sqlite3_finalize(ep);
+    sqlite3_finalize(file);
+    return ok;
+}
+
+char *bs_catalog_series_stats(sqlite3 *db, const char *key)
+{
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "SELECT stats FROM series WHERE key = ?1", -1, &st, NULL) != SQLITE_OK)
+        return NULL;
+    bs_db_bind_text(st, 1, key);
+    char *out = sqlite3_step(st) == SQLITE_ROW ? bs_db_column_dup(st, 0) : NULL;
+    sqlite3_finalize(st);
+    return out;
 }

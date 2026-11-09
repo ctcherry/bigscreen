@@ -89,6 +89,11 @@ typedef struct bs_model_item {
     /* Appended by ticket 06: the primary action (Play / Resume / "Play
      * S2·E5"), drawn filled amber even when not focused. */
     bool primary;
+    /* Appended by ticket 08. `selected`: the chosen tab of a TABS section
+     * (the Season whose Episodes are listed), whether or not it has focus.
+     * `runtime_min`: an Episode row's runtime (0 = unknown). */
+    bool selected;
+    int runtime_min;
 } bs_model_item;
 
 typedef enum bs_section_kind {
@@ -97,6 +102,9 @@ typedef enum bs_section_kind {
     BS_SECTION_EPISODE_LIST,
     BS_SECTION_KEYBOARD,
     BS_SECTION_BUTTONS,
+    /* Appended by ticket 08: a row of tabs (the Series page's Seasons);
+     * one item is `selected`. */
+    BS_SECTION_TABS,
 } bs_section_kind;
 
 typedef struct bs_model_section {
@@ -167,6 +175,11 @@ typedef struct bs_model_info {
     char *certification; /* "PG-13"; NULL = none */
     char *overview;      /* full text; NULL = none */
     char *images[BS_IMAGE_ROLE_COUNT];
+    /* Appended by ticket 08, for a Series: regular Seasons (0 = not a
+     * Series), and the Follow State tag ("Following" / "Ignored"; NULL when
+     * Automatic). */
+    int season_count;
+    char *tag;
 } bs_model_info;
 
 /* Playback (appended by ticket 09): what the playback screen shows. It is
