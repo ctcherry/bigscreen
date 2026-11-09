@@ -60,7 +60,9 @@ bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_even
             rail->cursor++;
         return true;
     case BS_ACTION_RIGHT:
-        rail->focused = false;
+        /* Nothing to the right on an empty Home: the rail keeps focus. */
+        if (bs_core_root_has_focus_target(core))
+            rail->focused = false;
         return true;
     case BS_ACTION_SELECT:
         rail->focused = false;

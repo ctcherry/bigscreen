@@ -516,6 +516,7 @@ static void test_the_delay_by_direction(void)
 
 int main(void)
 {
+    test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on Movies */
     RUN(test_a_film_switches_holds_5_5_s_from_applied_then_starts_at_the_new_rate);
     RUN(test_no_answer_in_10_s_plays_at_the_current_rate);
     RUN(test_seeking_works_after_the_hold_and_not_during_it);

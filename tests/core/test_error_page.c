@@ -172,6 +172,7 @@ static void test_an_unwritable_cache_dir_is_a_blocking_failure(void)
 
 int main(void)
 {
+    test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
     RUN(test_first_launch_shows_the_needs_setting_up_page_and_writes_the_template);
     RUN(test_a_config_that_does_not_parse_lists_each_problem);
     RUN(test_a_good_config_goes_straight_to_the_grid);

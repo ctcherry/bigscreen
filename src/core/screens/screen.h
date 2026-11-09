@@ -61,6 +61,11 @@ typedef struct bs_screen_ops {
     bool wants_releases;
     /* Typed text for the content screen (Search); NULL = it takes none. */
     bool (*on_text)(bs_core *core, bs_screen *screen, const char *utf8);
+    /* Appended by ticket 15. A section root with nothing to focus (empty
+     * Home) returns false: the rail then holds focus beside it (when the
+     * core opens, when the section is shown, after data changes) and
+     * Right on the rail stays there. NULL = always true. */
+    bool (*has_focus_target)(const bs_core *core, const bs_screen *screen);
 } bs_screen_ops;
 
 /* Indexed by bs_screen_kind; NULL-terminated. */

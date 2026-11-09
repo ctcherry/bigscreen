@@ -258,6 +258,7 @@ static void test_no_artwork_port_is_fine(void)
 
 int main(void)
 {
+    test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
     RUN(test_a_sync_asks_for_each_movies_art_through_mediacover);
     RUN(test_posters_are_asked_for_first);
     RUN(test_no_fanart_asks_for_a_backdrop_from_the_poster);

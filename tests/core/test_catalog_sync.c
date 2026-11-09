@@ -449,6 +449,7 @@ static void test_arrival_survives_losing_the_catalog(void)
 
 int main(void)
 {
+    test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
     RUN(test_light_sync_fetches_every_movie_in_one_call);
     RUN(test_light_sync_commits_when_the_answer_arrives);
     RUN(test_an_unexpected_answer_is_ignored);

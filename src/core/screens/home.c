@@ -1,16 +1,240 @@
 /*
- * Home: a placeholder until its ticket lands. It is a registered screen with
- * a heading and nothing to focus, so Left and Back reach the rail; the real
- * screen replaces this file wholesale.
+ * Home (visual reference home-A-cinematic), the start screen: up to four
+ * ROW sections in this order, each titled, empty rows left out
+ * (home_rules.h has what goes in them):
+ *
+ *   Continue Watching        landscape cards; Select resumes at once
+ *   Next Up                  landscape cards; Select plays at once
+ *   Recently Added Episodes  landscape cards with "+N more"; Select opens
+ *                            the Series page with that Episode focused
+ *   Recently Added Movies    poster cards; Select opens the Movie page
+ *
+ * Landscape card lines: [0] the Series' (or Movie's) title, [1] "S2·E5 ·
+ * Title" for an Episode. Poster cards: [0] title, [1] year.
+ *
+ * Focus starts on the first card of the first row. Left/Right move along a
+ * row and Up/Down between rows, never wrapping; each row remembers its own
+ * position. Left at the first card goes to the rail (the core routes it).
+ * The information area follows focus: the focused card's Title, its
+ * details and overview, and its art for the backdrop.
+ *
+ * Empty states (wayfinder 18), one section with no items and the sentence
+ * as its empty text, and the rail holding focus (has_focus_target):
+ *   - nothing in the Library: "Nothing to watch yet. ..."
+ *   - all four rows empty: "Pick something from Movies or Series ..."
+ *
+ * Not yet: rows not reordering under focus while it sits on them (17), the
+ * Missing card and Follow State Menu rows (16), Unplayable marks (21).
  */
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/core_internal.h"
+#include "core/home_rules.h"
+#include "core/log.h"
 #include "core/screens/screen.h"
+#include "core/screens/series_page.h"
+#include "core/util.h"
+
+#define EMPTY_LIBRARY "Nothing to watch yet. Movies and Series appear here once Radarr and Sonarr have files."
+#define EMPTY_ROWS "Pick something from Movies or Series to get started."
+
+typedef struct home_state {
+    bs_home_rows rows;
+    int row;                    /* the focused row (bs_home_row_kind); -1 = nothing to focus */
+    size_t col[BS_HOME_ROW_COUNT]; /* each row's position */
+} home_state;
+
+static size_t row_len(const home_state *h, int row) { return h->rows.rows[row].count; }
+
+static const bs_home_card *focused_card(const home_state *h)
+{
+    return h->row >= 0 ? &h->rows.rows[h->row].cards[h->col[h->row]] : NULL;
+}
+
+static int first_row(const home_state *h)
+{
+    for (int r = 0; r < BS_HOME_ROW_COUNT; r++)
+        if (row_len(h, r))
+            return r;
+    return -1;
+}
+
+static void load(bs_core *core, home_state *h)
+{
+    const bs_clock_port *clock = bs_core_ports(core)->clock;
+    int64_t started = clock->monotonic_ms(clock->self);
+    bs_home_rows_clear(&h->rows);
+    bs_home_rows_load(bs_core_library_db(core), bs_core_wall_ms(core), &h->rows);
+    BS_LOG_D("home", "rows %zu/%zu/%zu/%zu in %lld ms", h->rows.rows[0].count, h->rows.rows[1].count,
+             h->rows.rows[2].count, h->rows.rows[3].count, (long long)(clock->monotonic_ms(clock->self) - started));
+}
+
+static void enter(bs_core *core, bs_screen *screen, const void *params)
+{
+    (void)params;
+    home_state *h = bs_xcalloc(1, sizeof *h);
+    load(core, h);
+    h->row = first_row(h);
+    screen->state = h;
+}
+
+static void leave(bs_core *core, bs_screen *screen)
+{
+    home_state *h = screen->state;
+    bs_home_rows_clear(&h->rows);
+    free(h);
+    screen->state = NULL;
+}
+
+/* Keeps focus on the same card if it is still in the same row, else on the
+ * same position in that row, else on the nearest row that has cards. */
+static void on_data_changed(bs_core *core, bs_screen *screen)
+{
+    home_state *h = screen->state;
+    char *keys[BS_HOME_ROW_COUNT] = {0};
+    for (int r = 0; r < BS_HOME_ROW_COUNT; r++)
+        if (row_len(h, r))
+            keys[r] = bs_xstrdup(h->rows.rows[r].cards[h->col[r]].key);
+    int old_row = h->row;
+    load(core, h);
+    for (int r = 0; r < BS_HOME_ROW_COUNT; r++) {
+        size_t n = row_len(h, r);
+        if (h->col[r] >= n)
+            h->col[r] = n ? n - 1 : 0;
+        for (size_t i = 0; keys[r] && i < n; i++)
+            if (strcmp(h->rows.rows[r].cards[i].key, keys[r]) == 0)
+                h->col[r] = i;
+        free(keys[r]);
+    }
+    if (old_row < 0 || row_len(h, old_row) == 0) {
+        h->row = -1;
+        /* The nearest row with cards, preferring the ones below. */
+        for (int d = 0; old_row >= 0 && h->row < 0 && d < BS_HOME_ROW_COUNT; d++) {
+            if (old_row + d < BS_HOME_ROW_COUNT && row_len(h, old_row + d))
+                h->row = old_row + d;
+            else if (old_row - d >= 0 && row_len(h, old_row - d))
+                h->row = old_row - d;
+        }
+        if (h->row < 0)
+            h->row = first_row(h);
+    }
+}
+
+static bool select_card(bs_core *core, const home_state *h)
+{
+    const bs_home_card *c = focused_card(h);
+    switch (h->row) {
+    case BS_HOME_CONTINUE:
+    case BS_HOME_NEXT_UP:
+        bs_core_play(core, &(bs_subject){c->kind, c->key}, false);
+        return true;
+    case BS_HOME_RECENT_EPISODES:
+        bs_core_push_screen(core, BS_SCREEN_series_page,
+                            &(bs_series_page_params){.series_key = c->series_key, .episode_key = c->key});
+        return true;
+    case BS_HOME_RECENT_MOVIES:
+        bs_core_push_screen(core, BS_SCREEN_movie_page, c->key);
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *event)
+{
+    home_state *h = screen->state;
+    if (h->row < 0)
+        return false;
+    switch (event->action) {
+    case BS_ACTION_SELECT:
+        return select_card(core, h);
+    case BS_ACTION_LEFT:
+        if (h->col[h->row] == 0)
+            return false; /* to the rail */
+        h->col[h->row]--;
+        return true;
+    case BS_ACTION_RIGHT:
+        if (h->col[h->row] + 1 < row_len(h, h->row))
+            h->col[h->row]++;
+        return true;
+    case BS_ACTION_UP:
+    case BS_ACTION_DOWN: {
+        int step = event->action == BS_ACTION_UP ? -1 : 1;
+        for (int r = h->row + step; r >= 0 && r < BS_HOME_ROW_COUNT; r += step)
+            if (row_len(h, r)) {
+                h->row = r;
+                break;
+            }
+        return true; /* never wraps */
+    }
+    default:
+        return false;
+    }
+}
+
+static void build_info(bs_screen_model *model, const bs_home_card *c)
+{
+    bs_model_info *info = bs_model_set_info(model, c->kind, c->key, c->title);
+    info->year = c->year;
+    info->runtime_min = c->runtime_min;
+    info->rating = c->rating;
+    bs_model_info_set_text(&info->certification, c->certification);
+    bs_model_info_set_text(&info->overview, c->overview);
+    for (int r = 0; r < BS_IMAGE_ROLE_COUNT; r++)
+        bs_model_info_set_image(info, (bs_image_role)r, c->images[r]);
+}
 
 static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_model *model)
 {
-    bs_model_add_section(model, BS_SECTION_ROW, "Home", 0);
+    (void)core;
+    const home_state *h = screen->state;
+    model->focus = (bs_focus){-1, -1};
+    if (h->row < 0) {
+        int s = bs_model_add_section(model, BS_SECTION_ROW, NULL, 0);
+        bs_model_section_set_empty_text(model, s, h->rows.library_empty ? EMPTY_LIBRARY : EMPTY_ROWS);
+        return;
+    }
+    for (int r = 0; r < BS_HOME_ROW_COUNT; r++) {
+        const bs_home_row *row = &h->rows.rows[r];
+        if (!row->count)
+            continue;
+        int s = bs_model_add_section(model, BS_SECTION_ROW, bs_home_row_title((bs_home_row_kind)r), 0);
+        bool posters = r == BS_HOME_RECENT_MOVIES;
+        for (size_t i = 0; i < row->count; i++) {
+            const bs_home_card *c = &row->cards[i];
+            bs_model_item *item =
+                bs_model_add_item(model, s, posters ? BS_CARD_POSTER : BS_CARD_LANDSCAPE, c->kind, c->key);
+            bs_model_item_set_line(item, 0, "%s", c->title);
+            if (c->label)
+                bs_model_item_set_line(item, 1, "%s", c->label);
+            else if (posters && c->year > 0)
+                bs_model_item_set_line(item, 1, "%d", c->year);
+            for (int role = 0; role < BS_IMAGE_ROLE_COUNT; role++)
+                bs_model_item_set_image(item, (bs_image_role)role, c->images[role]);
+            item->progress = c->progress;
+            item->runtime_min = c->runtime_min;
+            if (c->more > 0)
+                item->badge = bs_xasprintf("+%d more", c->more);
+        }
+        if (r == h->row)
+            model->focus = (bs_focus){s, (int)h->col[r]};
+    }
+    build_info(model, focused_card(h));
+}
+
+static bool has_focus_target(const bs_core *core, const bs_screen *screen)
+{
+    (void)core;
+    return ((const home_state *)screen->state)->row >= 0;
 }
 
 const bs_screen_ops bs_screen_home = {
     .name = "home",
+    .enter = enter,
+    .leave = leave,
+    .on_action = on_action,
+    .on_data_changed = on_data_changed,
     .build_model = build_model,
+    .has_focus_target = has_focus_target,
 };

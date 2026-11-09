@@ -34,6 +34,7 @@ struct bs_core {
 
     bs_input_mapper *mapper; /* keys and held buttons -> Actions (input_mapper.c) */
     bs_rail rail;
+    bool rail_auto; /* the rail holds focus only because the root had nothing to focus */
     bool quit_requested;
     /* Section roots set aside by bs_core_switch_section, so a section keeps
      * its state (grid position, Search query) while bigscreen runs. */
@@ -131,6 +132,35 @@ static void pop_screen(bs_core *core);
 void bs_core_push_screen(bs_core *core, bs_screen_kind kind, const void *params) { push_screen(core, kind, params); }
 void bs_core_pop_screen(bs_core *core) { pop_screen(core); }
 size_t bs_core_screen_depth(const bs_core *core) { return core->screen_count; }
+
+bool bs_core_root_has_focus_target(const bs_core *core)
+{
+    if (core->screen_count != 1)
+        return true;
+    const bs_screen *root = &core->screens[0];
+    return !ops_of(root)->has_focus_target || ops_of(root)->has_focus_target(core, root);
+}
+
+/* A section root with nothing to focus (empty Home): the rail holds it.
+ * When the rail took focus that way and nobody has touched it since, focus
+ * goes back to the content as soon as it has something (Home filling in
+ * after the first sync). */
+static void rail_if_nothing_to_focus(bs_core *core)
+{
+    bool target = bs_core_root_has_focus_target(core);
+    if (core->rail_auto && core->rail.focused && target) {
+        core->rail.focused = false;
+        core->rail_auto = false;
+        core->model_dirty = true;
+        return;
+    }
+    if (core->rail.focused || target)
+        return;
+    core->rail.focused = true;
+    core->rail_auto = true;
+    core->rail.cursor = core->rail.current;
+    core->model_dirty = true;
+}
 bs_screen_kind bs_core_top_kind(const bs_core *core) { return core->screens[core->screen_count - 1].kind; }
 
 bool bs_core_overlay_on_top(const bs_core *core)
@@ -193,6 +223,7 @@ void bs_core_switch_section(bs_core *core, bs_screen_kind kind)
     } else {
         push_screen(core, kind, NULL);
     }
+    rail_if_nothing_to_focus(core);
 }
 
 static void notify_data_changed(bs_core *core)
@@ -204,6 +235,7 @@ static void notify_data_changed(bs_core *core)
         if (core->is_parked[k] && ops_of(&core->parked[k])->on_data_changed)
             ops_of(&core->parked[k])->on_data_changed(core, &core->parked[k]);
     core->model_dirty = true;
+    rail_if_nothing_to_focus(core);
 }
 
 /* ---- Watch State and playback --------------------------------------------- */
@@ -299,11 +331,11 @@ bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags)
         return NULL;
     }
     core->checks_due = init->run_background_checks;
-    /* Until Home and the rail exist (tickets 07, 15), the Movies grid is
-     * the root screen. It shows the local catalog at once; the startup
-     * light sync then brings it up to date. */
-    core->rail.current = BS_RAIL_MOVIES;
-    push_screen(core, BS_SCREEN_movies_grid, NULL);
+    /* Home is the start screen. It shows the local catalog at once; the
+     * startup light sync then brings it up to date. */
+    core->rail.current = BS_RAIL_HOME;
+    push_screen(core, BS_SCREEN_home, NULL);
+    rail_if_nothing_to_focus(core);
     core->light_sync_due_ms = monotonic_now(core);
     BS_LOG_D("core", "opened with %d registered screens", (int)BS_SCREEN_KIND_COUNT);
     return core;
@@ -408,6 +440,7 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event)
             core->model_dirty = true;
         return;
     }
+    core->rail_auto = false; /* the Household is driving now */
     if (bs_rail_on_action_before(core, &core->rail, event)) {
         core->model_dirty = true;
         return;

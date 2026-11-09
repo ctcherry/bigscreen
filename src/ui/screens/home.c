@@ -1,0 +1,264 @@
+/*
+ * Home (visual reference home-A-cinematic): the focused Title's fanart full
+ * screen behind everything (backdrop.h, cross-fading as focus moves), the
+ * information area top left (info_area.h at a smaller scale: clearlogo or
+ * styled title, details line, two-line overview), then the rows: a heading
+ * and a line of cards each, landscape cards (cards.h) for Continue
+ * Watching, Next Up and Recently Added Episodes, poster cards for Recently
+ * Added Movies.
+ *
+ * The focused row always sits first under the information area: moving
+ * down slides the rows up (rows above fade out under the information
+ * area). Within a row, focus may sit on the first two cards; past that the
+ * row slides left so the focused card stays second. The focus ring slides
+ * with them (BS_FOCUS_SLIDE_MS). Each row keeps its own slide while
+ * bigscreen runs.
+ *
+ * Empty states: the section's sentence centred on the screen, no backdrop.
+ */
+#include <stdlib.h>
+#include <string.h>
+
+#include "ui/backdrop.h"
+#include "ui/cards.h"
+#include "ui/gfx.h"
+#include "ui/grid_layout.h"
+#include "ui/info_area.h"
+#include "ui/screens/painter.h"
+#include "ui/tween.h"
+
+#define LEFT 184.0f
+#define CLIP_LEFT 150.0f /* cards slide away under the rail's edge */
+#define EMPTY_LEFT 640.0f /* right of the rail drawer and its fade */
+#define INFO_SCALE 0.84f
+#define LOGO_BOTTOM 142.0f
+#define LOGO_MAX_W 620.0f
+#define LOGO_MAX_H 118.0f
+#define INFO_W 1150.0f
+#define ROW_TITLE_Y 390.0f /* the focused row's heading baseline */
+#define ROW_TITLE_SIZE 40.0f
+#define TITLE_TO_CARD 30.0f
+#define CARD_TO_TITLE 72.0f /* a card's foot to the next heading's baseline */
+#define LAND_W 420.0f
+#define LAND_H 236.0f
+#define POSTER_W 200.0f
+#define POSTER_H 300.0f
+#define CARD_GAP 22.0f
+#define RING_GAP 5.0f
+#define RING_WIDTH 4.0f
+#define RING_GLOW 10.0f
+#define MAX_ROWS 4
+#define PREFETCH_CARDS 3
+
+typedef struct home_paint {
+    bs_backdrop backdrop;
+    bs_tween scroll_y;               /* how far the rows have slid up */
+    bs_tween scroll_x[MAX_ROWS];     /* each row's slide, by row slot */
+    bs_tween ring_x, ring_y, ring_w, ring_h;
+    bool have_ring;
+    double fade_end;
+} home_paint;
+
+static void *create(void)
+{
+    home_paint *p = calloc(1, sizeof(home_paint));
+    if (p)
+        p->fade_end = -1;
+    return p;
+}
+
+static void destroy(void *state)
+{
+    home_paint *p = state;
+    if (p)
+        bs_backdrop_clear(&p->backdrop);
+    free(p);
+}
+
+/* A row's slot by its heading, so each keeps its own slide when rows come
+ * and go. */
+static int slot_of(const bs_model_section *s)
+{
+    static const char *const titles[MAX_ROWS] = {"Continue Watching", "Next Up", "Recently Added Episodes",
+                                                 "Recently Added Movies"};
+    for (int i = 0; s->title && i < MAX_ROWS; i++)
+        if (strcmp(s->title, titles[i]) == 0)
+            return i;
+    return 0;
+}
+
+static bool posters(const bs_model_section *s) { return s->item_count && s->items[0].card == BS_CARD_POSTER; }
+static float card_w(const bs_model_section *s) { return posters(s) ? POSTER_W : LAND_W; }
+static float card_h(const bs_model_section *s) { return posters(s) ? POSTER_H : LAND_H; }
+
+/* Content-space heading baselines: row i's is title_y[i] (row 0 at
+ * ROW_TITLE_Y). */
+static void row_positions(const bs_screen_model *m, float *title_y)
+{
+    float y = ROW_TITLE_Y;
+    for (size_t i = 0; i < m->section_count; i++) {
+        title_y[i] = y;
+        y += TITLE_TO_CARD + card_h(&m->sections[i]) + CARD_TO_TITLE;
+    }
+}
+
+static float row_slide_for(const bs_model_section *s, int item)
+{
+    return item <= 1 ? 0 : (float)(item - 1) * (card_w(s) + CARD_GAP);
+}
+
+static bool is_empty_state(const bs_screen_model *m)
+{
+    return m->section_count == 1 && m->sections[0].item_count == 0;
+}
+
+static void update(void *state, const bs_screen_model *m, double now, bool entered)
+{
+    home_paint *p = state;
+    if (entered)
+        bs_backdrop_reset(&p->backdrop);
+    if (m->info.present)
+        bs_backdrop_set(&p->backdrop, bs_backdrop_handle(m->info.images));
+    if (m->section_count > 8 || is_empty_state(m) || m->focus.section < 0) {
+        p->have_ring = false;
+        return;
+    }
+    float title_y[8];
+    row_positions(m, title_y);
+    const bs_model_section *s = &m->sections[m->focus.section];
+    float sy = title_y[m->focus.section] - ROW_TITLE_Y;
+    float sx = row_slide_for(s, m->focus.item);
+    int slot = slot_of(s);
+    /* Where the focused card lands once the slides end. */
+    float x = LEFT + (float)m->focus.item * (card_w(s) + CARD_GAP) - sx;
+    float y = ROW_TITLE_Y + TITLE_TO_CARD;
+    bool snap = entered || !p->have_ring;
+    if (snap) {
+        bs_tween_snap(&p->scroll_y, sy);
+        bs_tween_snap(&p->scroll_x[slot], sx);
+        bs_tween_snap(&p->ring_x, x);
+        bs_tween_snap(&p->ring_y, y);
+        bs_tween_snap(&p->ring_w, card_w(s));
+        bs_tween_snap(&p->ring_h, card_h(s));
+    } else {
+        bs_tween_retarget(&p->scroll_y, sy, now, BS_FOCUS_SLIDE_MS);
+        bs_tween_retarget(&p->scroll_x[slot], sx, now, BS_FOCUS_SLIDE_MS);
+        bs_tween_retarget(&p->ring_x, x, now, BS_FOCUS_SLIDE_MS);
+        bs_tween_retarget(&p->ring_y, y, now, BS_FOCUS_SLIDE_MS);
+        bs_tween_retarget(&p->ring_w, card_w(s), now, BS_FOCUS_SLIDE_MS);
+        bs_tween_retarget(&p->ring_h, card_h(s), now, BS_FOCUS_SLIDE_MS);
+    }
+    p->have_ring = true;
+}
+
+static double animations_end(const void *state, double now)
+{
+    const home_paint *p = state;
+    double end = bs_backdrop_animations_end(&p->backdrop, now);
+    if (p->fade_end > now && p->fade_end > end)
+        end = p->fade_end;
+    const bs_tween *tw[] = {&p->scroll_y, &p->ring_x, &p->ring_y, &p->ring_w, &p->ring_h,
+                            &p->scroll_x[0], &p->scroll_x[1], &p->scroll_x[2], &p->scroll_x[3]};
+    for (size_t i = 0; i < sizeof tw / sizeof tw[0]; i++)
+        if (bs_tween_active(tw[i], now) && bs_tween_end_ms(tw[i]) > end)
+            end = bs_tween_end_ms(tw[i]);
+    return end;
+}
+
+static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_model_section *s, float title_y)
+{
+    float alpha = bs_gfx_alpha();
+    float cw = card_w(s), ch = card_h(s);
+    float card_y = title_y + TITLE_TO_CARD;
+    /* A row sliding up under the information area fades out. */
+    float fade = (card_y + ch * 0.5f - (ROW_TITLE_Y - 40)) / (ch * 0.5f);
+    fade = fade < 0 ? 0 : fade > 1 ? 1 : fade;
+    if (fade <= 0 || title_y - ROW_TITLE_SIZE > BS_CANVAS_H)
+        return;
+    bs_gfx_set_alpha(alpha * fade);
+    bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, ROW_TITLE_SIZE, LEFT, title_y, s->title ? s->title : "", BS_COLOR_TEXT);
+    float slide = (float)bs_tween_value(&p->scroll_x[slot_of(s)], ctx->now_ms);
+    int prefetched = 0;
+    for (size_t i = 0; i < s->item_count; i++) {
+        const bs_model_item *item = &s->items[i];
+        bs_rect r = {LEFT + (float)i * (cw + CARD_GAP) - slide, card_y, cw, ch};
+        if (r.x + r.w < CLIP_LEFT)
+            continue;
+        if (r.x > BS_CANVAS_W) {
+            /* Just out of view: load ahead so sliding finds them ready. */
+            if (prefetched++ < PREFETCH_CARDS) {
+                bool land = item->card != BS_CARD_POSTER;
+                const char *h = land && item->images[BS_IMAGE_FANART] ? item->images[BS_IMAGE_FANART]
+                                                                       : item->images[BS_IMAGE_POSTER];
+                bs_textures_prefetch(ctx->textures, h,
+                                     land && !item->images[BS_IMAGE_FANART] ? BS_ART_BACKDROP : BS_ART_CARD);
+            }
+            continue;
+        }
+        /* A card sliding out past the left edge fades away, so no sliver
+         * is left between the rail and the row. */
+        float out = r.x < LEFT ? 1 - (LEFT - r.x) / (cw * 0.5f) : 1;
+        if (out <= 0)
+            continue;
+        bs_gfx_set_alpha(alpha * fade * out);
+        double end = item->card == BS_CARD_POSTER ? bs_card_draw_poster(ctx, item, r)
+                                                  : bs_card_draw_landscape(ctx, item, r);
+        bs_gfx_set_alpha(alpha * fade);
+        if (end > p->fade_end)
+            p->fade_end = end;
+    }
+    bs_gfx_set_alpha(alpha);
+}
+
+static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
+{
+    home_paint *p = state;
+    p->fade_end = -1;
+    if (is_empty_state(m)) {
+        const char *text = m->sections[0].empty_text ? m->sections[0].empty_text : "";
+        /* Centred in the space right of the rail's open drawer (the rail
+         * holds focus in both empty states), wrapped into short lines. */
+        float x = EMPTY_LEFT, w = BS_CANVAS_W - BS_SAFE_X - EMPTY_LEFT;
+        bs_text_draw_wrapped(ctx->text, BS_FONT_REGULAR, 42, x, BS_CANVAS_H / 2 - 30, w, 60, 3, BS_ALIGN_CENTER, text,
+                             BS_COLOR_TEXT_DIM);
+        return;
+    }
+    bs_backdrop_draw(&p->backdrop, ctx->textures, ctx->now_ms);
+    bs_info_layout layout = {
+        .x = LEFT,
+        .logo_bottom = LOGO_BOTTOM,
+        .logo_max_w = LOGO_MAX_W,
+        .logo_max_h = LOGO_MAX_H,
+        .width = INFO_W,
+        .overview_lines = 2,
+        .scale = INFO_SCALE,
+    };
+    bs_info_area_draw(&m->info, &layout, ctx, &p->fade_end);
+    if (m->section_count > 8)
+        return;
+
+    float title_y[8];
+    row_positions(m, title_y);
+    float scroll = (float)bs_tween_value(&p->scroll_y, ctx->now_ms);
+    float clip_top = ROW_TITLE_Y - ROW_TITLE_SIZE - RING_GAP - RING_GLOW * 2;
+    bs_gfx_clip(&(bs_rect){CLIP_LEFT, clip_top, BS_CANVAS_W - CLIP_LEFT, BS_CANVAS_H - clip_top});
+    for (size_t i = 0; i < m->section_count; i++)
+        draw_row(p, ctx, &m->sections[i], title_y[i] - scroll);
+    if (p->have_ring && m->focus.section >= 0) {
+        bs_rect r = {(float)bs_tween_value(&p->ring_x, ctx->now_ms) - RING_GAP,
+                     (float)bs_tween_value(&p->ring_y, ctx->now_ms) - RING_GAP,
+                     (float)bs_tween_value(&p->ring_w, ctx->now_ms) + 2 * RING_GAP,
+                     (float)bs_tween_value(&p->ring_h, ctx->now_ms) + 2 * RING_GAP};
+        bs_gfx_ring(r, BS_CARD_RADIUS + RING_GAP, RING_WIDTH, RING_GLOW, BS_COLOR_AMBER);
+    }
+    bs_gfx_clip(NULL);
+}
+
+const bs_painter bs_painter_home = {
+    .name = "home",
+    .create = create,
+    .destroy = destroy,
+    .update = update,
+    .draw = draw,
+    .animations_end = animations_end,
+};

@@ -583,6 +583,7 @@ static void test_the_exit_confirm_is_an_overlay_over_the_section(void)
 
 int main(void)
 {
+    test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
     RUN(test_select_on_a_poster_opens_its_movie_page);
     RUN(test_the_information_area_has_the_movies_details_and_art);
     RUN(test_rating_falls_back_to_tmdb_and_missing_details_are_empty);

@@ -143,6 +143,29 @@ const bs_config_result *test_env_load_config(test_env *env, const char *toml)
     return env->config_result;
 }
 
+int test_start_section = -1;
+
+void test_open_section(bs_core *core, bs_rail_section section)
+{
+    const bs_screen_model *m = bs_core_model(core);
+    if (!m->screen_count || m->screen_count != 1 || bs_model_top(m)->kind == BS_SCREEN_error_page)
+        return;
+    for (int guard = 0; guard < 64 && !bs_core_model(core)->rail.focused; guard++)
+        bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_LEFT});
+    for (int guard = 0; guard < 8 && bs_core_model(core)->rail.focus_entry > (int)section; guard++)
+        bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_UP});
+    for (int guard = 0; guard < 8 && bs_core_model(core)->rail.focus_entry < (int)section; guard++)
+        bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_DOWN});
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_SELECT});
+}
+
+static bs_core *opened(bs_core *core)
+{
+    if (core && test_start_section >= 0)
+        test_open_section(core, (bs_rail_section)test_start_section);
+    return core;
+}
+
 bs_core *test_env_start(test_env *env)
 {
     if (!env->config_result)
@@ -161,7 +184,7 @@ bs_core *test_env_start(test_env *env)
     for (size_t i = 0; i < diags.count; i++)
         fprintf(stderr, "core: %s\n", diags.items[i].message);
     bs_diags_clear(&diags);
-    return env->core;
+    return opened(env->core);
 }
 
 bs_core *test_env_launch(test_env *env)
@@ -171,7 +194,7 @@ bs_core *test_env_launch(test_env *env)
     bs_paths paths = {.config_file = env->config_path, .dirs = env->dirs};
     env->startup = bs_startup_run_blocking(&env->fs.port, &paths, env->config_path);
     env->core = bs_core_open_for_startup(env->startup, &env->ports, &env->dirs, env->run_background_checks);
-    return env->core;
+    return opened(env->core);
 }
 
 void test_env_stop(test_env *env)

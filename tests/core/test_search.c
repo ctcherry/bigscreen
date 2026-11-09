@@ -570,6 +570,7 @@ static void test_the_index_follows_the_catalog(void)
 
 int main(void)
 {
+    test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on Movies */
     RUN(test_every_query_word_must_start_a_word_of_the_title);
     RUN(test_punctuation_case_and_accents_do_not_matter);
     RUN(test_ampersand_and_and_are_the_same_word);

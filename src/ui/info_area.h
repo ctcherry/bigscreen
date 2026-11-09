@@ -21,6 +21,9 @@ typedef struct bs_info_layout {
     float logo_max_w, logo_max_h;
     float width;         /* details and overview wrap at this width */
     int overview_lines;  /* at most; the last ends in "…" if cut */
+    /* Appended by ticket 15: scales the type and spacing (Home's smaller
+     * information area); 0 = 1. */
+    float scale;
 } bs_info_layout;
 
 /* Returns the canvas y just below what it drew (the overview's last line).

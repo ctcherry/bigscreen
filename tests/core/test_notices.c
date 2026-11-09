@@ -576,6 +576,7 @@ static void test_the_sample_probe_is_asynchronous(void)
 
 int main(void)
 {
+    test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
     RUN(test_a_raised_notice_toasts_for_8_seconds_then_stays_listed);
     RUN(test_raising_the_same_notice_again_does_not_toast_again);
     RUN(test_toasts_come_one_at_a_time);

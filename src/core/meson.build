@@ -11,6 +11,7 @@ core_sources = files(
   'diag.c',
   'display_rules.c',
   'duration.c',
+  'home_rules.c',
   'library.c',
   'log.c',
   'menu.c',

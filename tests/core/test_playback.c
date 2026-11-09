@@ -714,6 +714,7 @@ static void test_the_model_carries_the_position_in_whole_seconds(void)
 
 int main(void)
 {
+    test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
     RUN(test_play_loads_the_path_mapped_file_paused_from_the_start);
     RUN(test_the_first_frame_unpauses_it);
     RUN(test_mpv_overrides_from_the_config_go_with_the_load);

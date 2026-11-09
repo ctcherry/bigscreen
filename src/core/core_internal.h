@@ -29,6 +29,9 @@ void bs_core_pop_screen(bs_core *core);
  * else pushes a fresh one. */
 void bs_core_switch_section(bs_core *core, bs_screen_kind kind);
 size_t bs_core_screen_depth(const bs_core *core);
+/* Whether the section root (alone on the stack) has something to focus
+ * (bs_screen_ops.has_focus_target); true when deeper. */
+bool bs_core_root_has_focus_target(const bs_core *core);
 /* The top screen's kind; the stack must not be empty. */
 bs_screen_kind bs_core_top_kind(const bs_core *core);
 /* Whether the top screen is an overlay (Menu, Exit confirm). */

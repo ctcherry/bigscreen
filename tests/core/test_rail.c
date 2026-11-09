@@ -198,7 +198,10 @@ static void test_select_opens_a_section_and_hands_focus_to_it(void)
     press(core, BS_ACTION_SELECT);
     CHECK_INT(top_kind(core), BS_SCREEN_home);
     CHECK_INT(model(core)->rail.current, BS_RAIL_HOME);
-    CHECK_STR(model(core)->sections[0].title, "Home");
+    /* These Movies arrived long ago and nothing is watched: Home's rows are
+     * all empty, so it says so and the rail keeps focus (test_home.c). */
+    CHECK_STR(model(core)->sections[0].empty_text, "Pick something from Movies or Series to get started.");
+    CHECK(model(core)->rail.focused);
     test_env_free(env);
 }
 
@@ -243,10 +246,11 @@ static void test_placeholder_sections_hand_left_and_back_to_the_rail(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start_with_movies(env, 20);
-    /* Search has a keyboard to focus: see test_search.c. */
-    bs_screen_kind kinds[] = {BS_SCREEN_home, BS_SCREEN_series_grid};
-    int entries[] = {BS_RAIL_HOME, BS_RAIL_SERIES};
-    for (int i = 0; i < 2; i++) {
+    /* Search has a keyboard to focus: see test_search.c. Home is no longer
+     * a placeholder: test_home.c. */
+    bs_screen_kind kinds[] = {BS_SCREEN_series_grid};
+    int entries[] = {BS_RAIL_SERIES};
+    for (int i = 0; i < 1; i++) {
         to_rail(core);
         press_n(core, BS_ACTION_UP, 3);
         press_n(core, BS_ACTION_DOWN, entries[i]);
@@ -423,6 +427,7 @@ static void test_an_empty_library_still_reaches_the_rail(void)
 
 int main(void)
 {
+    test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
     RUN(test_the_rail_is_in_the_model_collapsed_with_movies_current);
     RUN(test_left_from_the_leftmost_column_moves_focus_to_the_rail);
     RUN(test_left_in_a_later_column_moves_within_the_grid_not_to_the_rail);

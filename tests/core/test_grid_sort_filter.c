@@ -514,6 +514,7 @@ static void test_letter_jump_index_is_pure_and_total(void)
 
 int main(void)
 {
+    test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on Movies */
     RUN(test_movies_sort_a_to_z_by_default_with_a_header);
     RUN(test_movies_sort_by_recently_added_year_and_rating);
     RUN(test_the_letter_strip_is_only_for_a_to_z);

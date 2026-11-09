@@ -297,6 +297,7 @@ static void test_the_revision_moves_only_when_the_model_changes(void)
 
 int main(void)
 {
+    test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
     RUN(test_the_movies_grid_is_on_screen_with_poster_cards);
     RUN(test_only_movies_with_a_file_are_in_the_library);
     RUN(test_the_grid_is_a_to_z_by_sort_title);

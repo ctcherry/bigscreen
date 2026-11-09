@@ -6,15 +6,18 @@
 #include "ui/gfx.h"
 #include "ui/tween.h"
 
-#define TITLE_SIZE 96.0f
-#define TITLE_LINE 100.0f
-#define DETAILS_SIZE 34.0f
-#define DETAILS_GAP 64.0f /* logo bottom to the details baseline */
-#define OVERVIEW_SIZE 36.0f
-#define OVERVIEW_LINE 52.0f
-#define OVERVIEW_GAP 74.0f /* details baseline to the first overview baseline */
-#define TAG_SIZE 28.0f
-#define TAG_PAD 18.0f
+/* At scale 1 (bs_info_layout.scale). */
+#define TITLE_SIZE (96.0f * S)
+#define TITLE_LINE (100.0f * S)
+#define DETAILS_SIZE (34.0f * S)
+#define DETAILS_GAP (64.0f * S) /* logo bottom to the details baseline */
+#define OVERVIEW_SIZE (36.0f * S)
+#define OVERVIEW_LINE (52.0f * S)
+#define OVERVIEW_GAP (74.0f * S) /* details baseline to the first overview baseline */
+#define TAG_SIZE (28.0f * S)
+#define TAG_PAD (18.0f * S)
+
+static float scale_of(const bs_info_layout *L) { return L->scale > 0 ? L->scale : 1.0f; }
 
 static void append(char *buf, size_t size, const char *part)
 {
@@ -59,19 +62,21 @@ void bs_info_details_line(const bs_model_info *info, char *buf, size_t size)
  * doesn't fit. */
 static void draw_title(const char *title, const bs_info_layout *L, bs_paint_ctx *ctx, float alpha)
 {
+    float S = scale_of(L);
     if (!title || alpha <= 0)
         return;
     bs_color c = BS_COLOR_TEXT;
     c.a *= alpha;
     float w = L->logo_max_w + 240; /* text may run a little wider than a logo */
     bool two = bs_text_width(ctx->text, BS_FONT_SEMIBOLD, TITLE_SIZE, title) > w;
-    float baseline = L->logo_bottom - 24 - (two ? TITLE_LINE : 0);
+    float baseline = L->logo_bottom - 24 * S - (two ? TITLE_LINE : 0);
     bs_text_draw_wrapped(ctx->text, BS_FONT_SEMIBOLD, TITLE_SIZE, L->x, baseline, w, TITLE_LINE, 2, BS_ALIGN_LEFT,
                          title, c);
 }
 
 float bs_info_area_draw(const bs_model_info *info, const bs_info_layout *L, bs_paint_ctx *ctx, double *fade_end)
 {
+    float S = scale_of(L);
     if (!info->present)
         return L->logo_bottom;
     const char *logo_handle = info->images[BS_IMAGE_CLEARLOGO];
@@ -97,15 +102,15 @@ float bs_info_area_draw(const bs_model_info *info, const bs_info_layout *L, bs_p
     float tag_x = L->x;
     if (details[0]) {
         bs_text_draw(ctx->text, BS_FONT_MEDIUM, DETAILS_SIZE, L->x, y, details, BS_COLOR_TEXT);
-        tag_x += bs_text_width(ctx->text, BS_FONT_MEDIUM, DETAILS_SIZE, details) + 28;
+        tag_x += bs_text_width(ctx->text, BS_FONT_MEDIUM, DETAILS_SIZE, details) + 28 * S;
     }
     /* The Follow State tag: a quiet outlined pill after the details. */
     if (info->tag && info->tag[0]) {
         float tw = bs_text_width(ctx->text, BS_FONT_MEDIUM, TAG_SIZE, info->tag);
-        bs_rect pill = {tag_x, y - DETAILS_SIZE + 2, tw + 2 * TAG_PAD, DETAILS_SIZE + 12};
+        bs_rect pill = {tag_x, y - DETAILS_SIZE + 2 * S, tw + 2 * TAG_PAD, DETAILS_SIZE + 12 * S};
         bs_color edge = {0.94f, 0.92f, 0.88f, 0.55f};
         bs_gfx_ring(pill, pill.h / 2, 2, 0, edge);
-        bs_text_draw(ctx->text, BS_FONT_MEDIUM, TAG_SIZE, tag_x + TAG_PAD, y - 1, info->tag, BS_COLOR_TEXT);
+        bs_text_draw(ctx->text, BS_FONT_MEDIUM, TAG_SIZE, tag_x + TAG_PAD, y - 1 * S, info->tag, BS_COLOR_TEXT);
     }
     if (!details[0] && !(info->tag && info->tag[0]))
         y -= DETAILS_GAP / 2;

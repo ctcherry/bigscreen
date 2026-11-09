@@ -57,6 +57,15 @@ extern const char test_minimal_config[];
 /* Loads test_minimal_config (unless a config was loaded already) and
  * starts the core. Fails the test run if the config has errors. */
 bs_core *test_env_start(test_env *env);
+
+/* Home is the start screen (ticket 15). From the section root, through the
+ * rail as the Household would: focus the rail, move to `section`, Select. */
+void test_open_section(bs_core *core, bs_rail_section section);
+/* Set once in a test file's main() for files whose tests are about another
+ * section (the Movies grid, the Movie page, playback): test_env_start and
+ * test_env_launch then open it right after the core starts (as
+ * test_open_section). -1 (the default) stays on Home. */
+extern int test_start_section;
 void test_env_stop(test_env *env);
 
 /* What the CLI does at launch and again for Try again: run the blocking

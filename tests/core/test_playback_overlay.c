@@ -718,6 +718,7 @@ static void test_the_release_of_the_key_that_started_playback_does_nothing(void)
 
 int main(void)
 {
+    test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on Movies */
     RUN(test_the_overlay_starts_hidden);
     RUN(test_ok_pauses_and_shows_the_overlay_on_the_bar);
     RUN(test_ok_while_paused_resumes_and_hides_it);
