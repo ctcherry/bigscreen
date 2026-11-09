@@ -7,7 +7,9 @@
  * Select opens the focused Series' page. A poster carries the Watched tick
  * when every regular Episode with a file is Watched.
  *
- * Still to come: sort/filter/letter strip and first/last/page (19).
+ * Above the grid: the Sort and Unwatched-only header (Up from the top row);
+ * beside it, for A–Z, the letter strip (Right from the last column). Both,
+ * and their prefs, live in core/screens/poster_grid.c. First/last/page: later.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -21,21 +23,34 @@
 #include "core/util.h"
 
 typedef struct grid_state {
+    bs_poster_grid pg; /* first: bs_poster_grid_letter_step reaches it through the screen */
     bs_library_series_list series;
-    int focus; /* index into series, -1 when empty */
 } grid_state;
 
-static void load(bs_core *core, grid_state *g)
+/* Loads the Seriess as the remembered sort and filter list them. Focus goes
+ * to `keep` (a key) if it is still listed, else stays on the nearest index. */
+static void load(bs_core *core, grid_state *g, const char *keep)
 {
+    int old = g->pg.focus;
     bs_library_series_list_clear(&g->series);
-    bs_library_series_az(bs_core_library_db(core), &g->series);
+    bs_library_series_query(bs_core_library_db(core), g->pg.prefs, &g->series);
+    int count = (int)g->series.count;
+    char *letters = count ? bs_xmalloc((size_t)count) : NULL;
+    int focus = old;
+    for (int i = 0; i < count; i++) {
+        letters[i] = g->series.items[i].letter;
+        if (keep && strcmp(g->series.items[i].key, keep) == 0)
+            focus = i;
+    }
+    bs_poster_grid_set_items(&g->pg, letters, count, focus);
+    free(letters);
 }
 
 static void enter(bs_core *core, bs_screen *screen, const void *params)
 {
     grid_state *g = bs_xcalloc(1, sizeof *g);
-    load(core, g);
-    g->focus = g->series.count ? 0 : -1;
+    bs_poster_grid_init(core, &g->pg, "series");
+    load(core, g, NULL);
     screen->state = g;
 }
 
@@ -43,8 +58,14 @@ static void leave(bs_core *core, bs_screen *screen)
 {
     grid_state *g = screen->state;
     bs_library_series_list_clear(&g->series);
+    bs_poster_grid_free(&g->pg);
     free(g);
     screen->state = NULL;
+}
+
+static char *focused_key(const grid_state *g)
+{
+    return g->pg.focus >= 0 ? bs_xstrdup(g->series.items[g->pg.focus].key) : NULL;
 }
 
 /* Keeps focus on the same Series if it is still there, else on the nearest
@@ -52,43 +73,34 @@ static void leave(bs_core *core, bs_screen *screen)
 static void on_data_changed(bs_core *core, bs_screen *screen)
 {
     grid_state *g = screen->state;
-    char *focused = g->focus >= 0 ? bs_xstrdup(g->series.items[g->focus].key) : NULL;
-    int old = g->focus;
-    load(core, g);
-    int count = (int)g->series.count;
-    g->focus = count == 0 ? -1 : old < 0 ? 0 : old < count ? old : count - 1;
-    for (int i = 0; focused && i < count; i++) {
-        if (strcmp(g->series.items[i].key, focused) == 0) {
-            g->focus = i;
-            break;
-        }
-    }
-    free(focused);
+    char *keep = focused_key(g);
+    load(core, g, keep);
+    free(keep);
 }
 
 static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *event)
 {
     grid_state *g = screen->state;
-    if (g->focus >= 0 && event->action == BS_ACTION_SELECT) {
+    if (g->pg.zone == BS_GRID_ZONE_GRID && g->pg.focus >= 0 && event->action == BS_ACTION_SELECT) {
         bs_core_push_screen(core, BS_SCREEN_series_page,
-                            &(bs_series_page_params){.series_key = g->series.items[g->focus].key});
+                            &(bs_series_page_params){.series_key = g->series.items[g->pg.focus].key});
         return true;
     }
-    if (g->focus < 0 || !bs_action_is_direction(event->action))
-        return false;
-    int next = bs_poster_grid_move(g->focus, (int)g->series.count, event->action);
-    if (next < 0)
-        return false;
-    g->focus = next;
-    return true;
+    char *keep = focused_key(g);
+    bs_grid_result result = bs_poster_grid_on_action(core, &g->pg, event->action);
+    if (result == BS_GRID_PREFS_CHANGED)
+        load(core, g, keep); /* the same Series stays focused if it is still listed */
+    free(keep);
+    return result != BS_GRID_IGNORED;
 }
 
 static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_model *model)
 {
     const grid_state *g = screen->state;
+    int header = bs_poster_grid_model_header(model, &g->pg);
     int section = bs_model_add_section(model, BS_SECTION_GRID, "Series", BS_POSTER_GRID_COLUMNS);
-    /* Wayfinder 18's empty-grid sentence; the Unwatched-filter variant comes with ticket 19. */
-    bs_model_section_set_empty_text(model, section, "No Series yet");
+    /* Wayfinder 18's empty-grid sentences. */
+    bs_poster_grid_model_empty(model, section, &g->pg, "Series", "No Series yet");
     for (size_t i = 0; i < g->series.count; i++) {
         const bs_library_series *s = &g->series.items[i];
         bs_model_item *item = bs_model_add_item(model, section, BS_CARD_POSTER, BS_SUBJECT_SERIES, s->key);
@@ -100,7 +112,8 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
         bs_model_item_set_image(item, BS_IMAGE_CLEARLOGO, s->clearlogo);
         item->watched = s->watched;
     }
-    model->focus = g->focus >= 0 ? (bs_focus){section, g->focus} : (bs_focus){-1, -1};
+    int strip = bs_poster_grid_model_strip(model, &g->pg);
+    bs_poster_grid_model_focus(model, &g->pg, header, section, strip);
 }
 
 const bs_screen_ops bs_screen_series_grid = {

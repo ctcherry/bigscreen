@@ -105,6 +105,11 @@ typedef enum bs_section_kind {
     /* Appended by ticket 08: a row of tabs (the Series page's Seasons);
      * one item is `selected`. */
     BS_SECTION_TABS,
+    /* Appended by ticket 19: a grid's letter strip (one text item per slot,
+     * '#' then A–Z; `disabled` = no Titles under that letter, `selected` =
+     * the focused poster's letter), and its sort/filter header (a BUTTONS
+     * section: "Sort" and "Unwatched only"; `selected` = the filter is on). */
+    BS_SECTION_LETTER_STRIP,
 } bs_section_kind;
 
 typedef struct bs_model_section {
@@ -115,6 +120,7 @@ typedef struct bs_model_section {
     bs_model_item *items;
     size_t item_count;
     size_t item_cap;
+    char *empty_hint; /* appended by ticket 19: a second, smaller line under empty_text; may be NULL */
 } bs_model_section;
 
 typedef struct bs_model_screen {
@@ -301,6 +307,7 @@ void bs_model_push_screen(bs_screen_model *model, bs_screen_kind kind, bs_subjec
 int bs_model_add_section(bs_screen_model *model, bs_section_kind kind, const char *title, int columns);
 /* Sets the sentence shown when the section has no items. */
 void bs_model_section_set_empty_text(bs_screen_model *model, int section, const char *text);
+void bs_model_section_set_empty_hint(bs_screen_model *model, int section, const char *text);
 /* Adds a blank item to a section; the pointer is valid until the next add. */
 bs_model_item *bs_model_add_item(bs_screen_model *model, int section, bs_card_kind card,
                                  bs_subject_kind subject_kind, const char *subject_key);

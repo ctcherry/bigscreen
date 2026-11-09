@@ -149,6 +149,9 @@ static bs_core *restart_with_watch_state(test_env *env, const char *key, bool wa
 
 /* ---- Opening the page ------------------------------------------------------ */
 
+/* The grids' sort/filter hint, last in the Menu on a poster. */
+#define HINT "Sort and filter (header above the grid)"
+
 static void test_select_on_a_poster_opens_its_movie_page(void)
 {
     test_env *env = test_env_new();
@@ -338,7 +341,7 @@ static void test_menu_on_a_poster_opens_the_overlay_for_that_movie(void)
     CHECK(m->overlay.active);
     CHECK_INT(m->overlay.kind, BS_SCREEN_menu);
     CHECK_STR(m->overlay.title, "Movie 04");
-    CHECK_LABELS(menu_entries(core), "Mark watched");
+    CHECK_LABELS(menu_entries(core), "Mark watched | " HINT);
     CHECK_STR(overlay_focused_line(core), "Mark watched");
     /* The grid is still the content, drawn beneath, with no focus of its own. */
     CHECK(bs_model_content(m) && bs_model_content(m)->kind == BS_SCREEN_movies_grid);
@@ -355,11 +358,11 @@ static void test_the_menu_offers_unwatched_and_play_from_start_by_watch_state(vo
     restart_with_watch_state(env, "tmdb:1001", true, 0, 2 * HOUR_MS);
     bs_core *core = restart_with_watch_state(env, "tmdb:1002", false, RESUME_1_12_40, 2 * HOUR_MS);
     press(core, BS_ACTION_MENU);
-    CHECK_LABELS(menu_entries(core), "Mark unwatched");
+    CHECK_LABELS(menu_entries(core), "Mark unwatched | " HINT);
     press(core, BS_ACTION_BACK);
     press(core, BS_ACTION_RIGHT);
     press(core, BS_ACTION_MENU);
-    CHECK_LABELS(menu_entries(core), "Mark watched | Play from start");
+    CHECK_LABELS(menu_entries(core), "Mark watched | Play from start | " HINT);
     test_env_free(env);
 }
 
@@ -390,7 +393,7 @@ static void test_the_overlay_has_the_focus_while_it_is_up(void)
     press(core, BS_ACTION_DOWN);
     CHECK_STR(overlay_focused_line(core), "Play from start");
     press_n(core, BS_ACTION_DOWN, 3); /* never wraps */
-    CHECK_STR(overlay_focused_line(core), "Play from start");
+    CHECK_STR(overlay_focused_line(core), HINT);
     press_n(core, BS_ACTION_LEFT, 3); /* the grid beneath doesn't move */
     press_n(core, BS_ACTION_UP, 3);
     CHECK_STR(overlay_focused_line(core), "Mark watched");
@@ -458,7 +461,7 @@ static void test_mark_unwatched_clears_watched_and_the_resume_point(void)
     bs_core *core = restart_with_watch_state(env, "tmdb:1001", true, 30 * 60000, 2 * HOUR_MS);
     CHECK(poster(core, 0)->watched);
     press(core, BS_ACTION_MENU);
-    CHECK_LABELS(menu_entries(core), "Mark unwatched | Play from start");
+    CHECK_LABELS(menu_entries(core), "Mark unwatched | Play from start | " HINT);
     press(core, BS_ACTION_SELECT);
     CHECK(!poster(core, 0)->watched);
     CHECK(poster(core, 0)->progress == 0);

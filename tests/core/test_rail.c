@@ -219,7 +219,7 @@ static void test_opening_movies_again_returns_to_where_the_grid_was_left(void)
     /* to_rail walked Left to the row's first poster before reaching the rail. */
     CHECK_INT(focused_index(core), COLS);
     CHECK_STR(focused_line(core), "Movie 08");
-    CHECK_INT(model(core)->sections[0].item_count, 20);
+    CHECK_INT(bs_model_find_section(model(core), BS_SECTION_GRID)->item_count, 20);
     CHECK_INT(model(core)->screen_count, 1);
     test_env_free(env);
 }
@@ -393,13 +393,18 @@ static void test_focus_never_wraps_from_the_grid_to_the_rail_except_with_left_an
 {
     test_env *env = test_env_new();
     bs_core *core = start_with_movies(env, 4 * COLS);
-    press_n(core, BS_ACTION_UP, 3); /* top row */
-    press_n(core, BS_ACTION_RIGHT, COLS + 2); /* right edge */
+    press_n(core, BS_ACTION_RIGHT, COLS - 1); /* right edge */
     CHECK(!model(core)->rail.focused);
+    CHECK_INT(focused_index(core), COLS - 1);
+    press_n(core, BS_ACTION_RIGHT, 3); /* the letter strip, the end of the screen */
+    CHECK(!model(core)->rail.focused);
+    press(core, BS_ACTION_LEFT);
     CHECK_INT(focused_index(core), COLS - 1);
     press_n(core, BS_ACTION_DOWN, 5);
     CHECK(!model(core)->rail.focused);
-    press_n(core, BS_ACTION_UP, 5);
+    press_n(core, BS_ACTION_UP, 5); /* the header, the top of the screen */
+    CHECK(!model(core)->rail.focused);
+    press(core, BS_ACTION_DOWN);
     CHECK_INT(focused_index(core), COLS - 1);
     test_env_free(env);
 }

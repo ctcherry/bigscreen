@@ -203,6 +203,7 @@ typedef struct fake_movie {
      * list of alternateTitles. */
     const char *original_title;
     const char *const *alternates;
+    double rating; /* IMDb rating; 0 = none */
 } fake_movie;
 
 /* A Radarr-shaped JSON array (title strings are not escaped). */
@@ -238,6 +239,7 @@ typedef struct fake_series {
     bool no_poster;
     const char *fanart;
     const char *clearlogo;
+    double rating; /* Sonarr's rating; 0 = 8.1 */
     const fake_episode *episodes;
     size_t episode_count;
     /* Extra text folded into the statistics, to make them change without

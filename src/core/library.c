@@ -63,7 +63,7 @@ static char *movie_image_handle(int64_t radarr_id, const char *role, sqlite3_stm
 #define MOVIE_COLUMNS                                                                      \
     "m.key, m.title, m.year, m.radarr_id, m.poster_token, m.fanart_token, m.clearlogo_token,"   \
     " m.runtime_min, w.watched, w.resume_ms, w.duration_ms,"                               \
-    " m.overview, m.rating, m.certification"
+    " m.overview, m.rating, m.certification, m.sort_title"
 #define MOVIE_FROM " FROM movie m LEFT JOIN watch_state w ON w.key = m.key"
 
 static void read_movie(sqlite3_stmt *st, bs_library_movie *m)
@@ -83,19 +83,38 @@ static void read_movie(sqlite3_stmt *st, bs_library_movie *m)
             .resume_ms = column_int_or_zero(st, 9),
             .duration_ms = column_int_or_zero(st, 10),
         },
+        .letter = bs_library_letter_of((const char *)sqlite3_column_text(st, 14)),
     };
     /* No poster: a generated title card stands in for it. */
     if (!m->poster)
         m->poster = bs_artwork_title_card_handle(m->key, m->title, m->year);
 }
 
-static bool query_movies(sqlite3 *db, const char *where, bs_library_movies *out)
+/* The A–Z order, which also breaks ties in the others. */
+#define MOVIE_AZ "m.sort_title COLLATE NOCASE, m.title COLLATE NOCASE, m.key"
+
+static const char *movie_order(bs_grid_sort sort)
+{
+    switch (sort) {
+    case BS_SORT_RECENT:
+        return "coalesce(ma.arrival_ms, 0) DESC, " MOVIE_AZ;
+    case BS_SORT_YEAR:
+        return "coalesce(m.year, 0) DESC, " MOVIE_AZ;
+    case BS_SORT_RATING:
+        return "m.rating IS NULL, m.rating DESC, " MOVIE_AZ;
+    case BS_SORT_AZ:
+    default:
+        return MOVIE_AZ;
+    }
+}
+
+static bool query_movies(sqlite3 *db, const char *where, bs_grid_sort sort, bs_library_movies *out)
 {
     *out = (bs_library_movies){0};
     sqlite3_stmt *st;
-    char *sql = bs_xasprintf("SELECT " MOVIE_COLUMNS MOVIE_FROM " WHERE %s"
-                             " ORDER BY m.sort_title COLLATE NOCASE, m.title COLLATE NOCASE, m.key",
-                             where);
+    char *sql = bs_xasprintf("SELECT " MOVIE_COLUMNS MOVIE_FROM " LEFT JOIN movie_arrival ma ON ma.key = m.key"
+                             " WHERE %s ORDER BY %s",
+                             where, movie_order(sort));
     int rc = sqlite3_prepare_v2(db, sql, -1, &st, NULL);
     free(sql);
     if (rc != SQLITE_OK) {
@@ -156,9 +175,66 @@ bs_watch_state bs_library_watch_state(sqlite3 *db, const char *key)
     return ws;
 }
 
-bool bs_library_movies_az(sqlite3 *db, bs_library_movies *out) { return query_movies(db, "m." MOVIE_IN_LIBRARY, out); }
+bool bs_library_movies_az(sqlite3 *db, bs_library_movies *out)
+{
+    return query_movies(db, "m." MOVIE_IN_LIBRARY, BS_SORT_AZ, out);
+}
 
-bool bs_catalog_movies_az(sqlite3 *db, bs_library_movies *out) { return query_movies(db, "1", out); }
+bool bs_library_movies_query(sqlite3 *db, bs_grid_prefs prefs, bs_library_movies *out)
+{
+    return query_movies(db, prefs.unwatched_only ? "m." MOVIE_IN_LIBRARY " AND coalesce(w.watched, 0) = 0"
+                                                 : "m." MOVIE_IN_LIBRARY,
+                        prefs.sort, out);
+}
+
+bool bs_catalog_movies_az(sqlite3 *db, bs_library_movies *out) { return query_movies(db, "1", BS_SORT_AZ, out); }
+
+/* ---- Grid sort and filter preferences -------------------------------------- */
+
+static const struct {
+    const char *id, *label;
+} sort_names[BS_SORT_COUNT] = {
+    [BS_SORT_AZ] = {"az", "A–Z"},
+    [BS_SORT_RECENT] = {"recent", "Recently Added"},
+    [BS_SORT_YEAR] = {"year", "Year"},
+    [BS_SORT_RATING] = {"rating", "Rating"},
+};
+
+const char *bs_grid_sort_label(bs_grid_sort sort)
+{
+    return sort_names[sort >= 0 && sort < BS_SORT_COUNT ? sort : 0].label;
+}
+
+const char *bs_grid_sort_id(bs_grid_sort sort) { return sort_names[sort >= 0 && sort < BS_SORT_COUNT ? sort : 0].id; }
+
+bs_grid_prefs bs_library_grid_prefs(sqlite3 *db, const char *grid)
+{
+    bs_grid_prefs prefs = {0};
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "SELECT sort, unwatched_only FROM grid_prefs WHERE grid = ?1", -1, &st, NULL) !=
+        SQLITE_OK) {
+        BS_LOG_E("library", "grid preferences query failed: %s", sqlite3_errmsg(db));
+        return prefs;
+    }
+    bs_db_bind_text(st, 1, grid);
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        const char *id = (const char *)sqlite3_column_text(st, 0);
+        for (int s = 0; id && s < BS_SORT_COUNT; s++)
+            if (strcmp(id, sort_names[s].id) == 0)
+                prefs.sort = (bs_grid_sort)s;
+        prefs.unwatched_only = sqlite3_column_int(st, 1) != 0;
+    }
+    sqlite3_finalize(st);
+    return prefs;
+}
+
+char bs_library_letter_of(const char *sort_title)
+{
+    char c = sort_title ? sort_title[0] : 0;
+    if (c >= 'a' && c <= 'z')
+        return (char)(c - 'a' + 'A');
+    return c >= 'A' && c <= 'Z' ? c : '#';
+}
 
 /* ---- Series and Episodes --------------------------------------------------- */
 
@@ -210,14 +286,19 @@ static char *series_image_handle(int64_t sonarr_id, const char *role, sqlite3_st
 
 /* The columns every Series query starts with (read by read_series), then
  * the page details. */
+/* Every regular Episode that has a file is Watched (the poster's tick, and
+ * what the Unwatched filter leaves out). */
+#define SERIES_WATCHED                                                                     \
+    "NOT EXISTS (SELECT 1 FROM episode e LEFT JOIN watch_state w ON w.key = e.key"         \
+    "   WHERE e.series_key = s.key AND e.season > 0 AND e.episode_file_id IS NOT NULL"     \
+    "   AND coalesce(w.watched, 0) = 0)"
 #define SERIES_COLUMNS                                                                     \
     "s.key, s.title, s.year, s.sonarr_id, s.poster_token, s.fanart_token, s.clearlogo_token,"   \
-    " NOT EXISTS (SELECT 1 FROM episode e LEFT JOIN watch_state w ON w.key = e.key"         \
-    "   WHERE e.series_key = s.key AND e.season > 0 AND e.episode_file_id IS NOT NULL"     \
-    "   AND coalesce(w.watched, 0) = 0),"                                                  \
+    " " SERIES_WATCHED ","                                                                 \
     " s.overview, s.rating, s.certification,"                                              \
     " (SELECT count(DISTINCT e.season) FROM episode e WHERE e.series_key = s.key AND e.season > 0)," \
-    " (SELECT f.follow_state FROM series_state f WHERE f.key = s.key)"
+    " (SELECT f.follow_state FROM series_state f WHERE f.key = s.key),"                    \
+    " s.sort_title"
 #define SERIES_FROM " FROM series s"
 
 static void read_series(sqlite3_stmt *st, bs_library_series *s)
@@ -232,6 +313,7 @@ static void read_series(sqlite3_stmt *st, bs_library_series *s)
         .fanart = series_image_handle(sonarr_id, "fanart", st, 5),
         .clearlogo = series_image_handle(sonarr_id, "clearlogo", st, 6),
         .watched = sqlite3_column_int(st, 7) != 0,
+        .letter = bs_library_letter_of((const char *)sqlite3_column_text(st, 13)),
     };
     if (!s->poster)
         s->poster = bs_artwork_title_card_handle(s->key, s->title, s->year);
@@ -248,13 +330,33 @@ static bs_follow_state follow_of(const unsigned char *text)
     return BS_FOLLOW_AUTOMATIC;
 }
 
-static bool query_series(sqlite3 *db, const char *where, bs_library_series_list *out)
+#define SERIES_AZ "s.sort_title COLLATE NOCASE, s.title COLLATE NOCASE, s.key"
+
+/* A Series' Arrival is that of its newest Episode (with a file). */
+#define SERIES_ARRIVAL                                                                     \
+    "coalesce((SELECT max(ea.arrival_ms) FROM episode e JOIN episode_arrival ea ON ea.key = e.key" \
+    "   WHERE e.series_key = s.key AND e.episode_file_id IS NOT NULL), 0)"
+
+static const char *series_order(bs_grid_sort sort)
+{
+    switch (sort) {
+    case BS_SORT_RECENT:
+        return SERIES_ARRIVAL " DESC, " SERIES_AZ;
+    case BS_SORT_YEAR:
+        return "coalesce(s.year, 0) DESC, " SERIES_AZ;
+    case BS_SORT_RATING:
+        return "s.rating IS NULL, s.rating DESC, " SERIES_AZ;
+    case BS_SORT_AZ:
+    default:
+        return SERIES_AZ;
+    }
+}
+
+static bool query_series(sqlite3 *db, const char *where, bs_grid_sort sort, bs_library_series_list *out)
 {
     *out = (bs_library_series_list){0};
     sqlite3_stmt *st;
-    char *sql = bs_xasprintf("SELECT " SERIES_COLUMNS SERIES_FROM " WHERE %s"
-                             " ORDER BY s.sort_title COLLATE NOCASE, s.title COLLATE NOCASE, s.key",
-                             where);
+    char *sql = bs_xasprintf("SELECT " SERIES_COLUMNS SERIES_FROM " WHERE %s ORDER BY %s", where, series_order(sort));
     int rc = sqlite3_prepare_v2(db, sql, -1, &st, NULL);
     free(sql);
     if (rc != SQLITE_OK) {
@@ -273,9 +375,18 @@ static bool query_series(sqlite3 *db, const char *where, bs_library_series_list 
     return true;
 }
 
-bool bs_library_series_az(sqlite3 *db, bs_library_series_list *out) { return query_series(db, SERIES_IN_LIBRARY, out); }
+bool bs_library_series_az(sqlite3 *db, bs_library_series_list *out)
+{
+    return query_series(db, SERIES_IN_LIBRARY, BS_SORT_AZ, out);
+}
 
-bool bs_catalog_series_az(sqlite3 *db, bs_library_series_list *out) { return query_series(db, "1", out); }
+bool bs_library_series_query(sqlite3 *db, bs_grid_prefs prefs, bs_library_series_list *out)
+{
+    return query_series(db, prefs.unwatched_only ? SERIES_IN_LIBRARY " AND NOT " SERIES_WATCHED : SERIES_IN_LIBRARY,
+                        prefs.sort, out);
+}
+
+bool bs_catalog_series_az(sqlite3 *db, bs_library_series_list *out) { return query_series(db, "1", BS_SORT_AZ, out); }
 
 bool bs_library_series_get(sqlite3 *db, const char *key, bs_library_series *series,
                            bs_library_series_details *details)

@@ -50,6 +50,14 @@ const bs_migration bs_state_migrations[] = {
      "    CHECK (follow_state IN ('automatic', 'following', 'ignored')),"
      "  last_activity_ms INTEGER"            /* NULL = none recorded */
      ")"},
+    /* The Movies and Series grids' sort and Unwatched filter, one row per
+     * grid ('movies', 'series'): sort is 'az', 'recent', 'year' or 'rating'. */
+    {5, "grid preferences",
+     "CREATE TABLE grid_prefs ("
+     "  grid TEXT PRIMARY KEY,"
+     "  sort TEXT NOT NULL,"
+     "  unwatched_only INTEGER NOT NULL"
+     ")"},
 };
 
 const size_t bs_state_migration_count = sizeof bs_state_migrations / sizeof bs_state_migrations[0];

@@ -19,6 +19,7 @@ core_tests = [
   'test_core_harness',
   'test_error_page',
   'test_display_switch',
+  'test_grid_sort_filter',
   'test_movie_page',
   'test_movies_grid',
   'test_notices',

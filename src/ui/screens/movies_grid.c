@@ -6,6 +6,12 @@
  * for only for the rows drawn, plus PREFETCH_ROWS either side. Watch marks
  * sit on top: a small tick for Watched, a thin amber bar for a Resume
  * Point.
+ *
+ * Above the grid, right-aligned beside the heading: the Sort and Unwatched
+ * only buttons (Up from the top row). Down the right edge: the letter strip,
+ * '#' and A-Z at 3 m reading size (the reference's is too small, wayfinder
+ * 06), letters with no Titles dimmed, the focused poster's letter in amber
+ * and the strip's own cursor a filled amber pill.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,9 +26,19 @@
 #define RING_GLOW 10.0f
 #define PREFETCH_ROWS 2
 
+#define HEADER_BASELINE 128.0f
+#define HEADER_H 60.0f
+#define HEADER_PAD 26.0f
+#define HEADER_SIZE 30.0f
+#define STRIP_TOP 58.0f
+#define STRIP_BOTTOM (BS_CANVAS_H - BS_SAFE_Y + 8.0f)
+#define STRIP_SIZE 31.0f
+#define STRIP_PILL_W 76.0f
+
 typedef struct grid_paint {
     bs_grid_layout layout;
     int focus;     /* -1 = none */
+    int last_focus; /* the last poster focused: keeps the scroll while focus is elsewhere */
     bs_tween ring_x, ring_y; /* content space, top-left of the focused card */
     bs_tween scroll;
     double fade_end; /* when the last poster fade drawn ends; -1 = none */
@@ -51,9 +67,13 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     grid_paint *p = state;
     int focus;
     const bs_model_section *g = the_grid(m, &focus);
-    p->layout = bs_grid_layout_posters(g && g->columns > 0 ? g->columns : 7);
+    p->layout = bs_grid_layout_posters_with_strip(g && g->columns > 0 ? g->columns : 7);
     int count = g ? (int)g->item_count : 0;
-    float scroll = bs_grid_scroll_for_focus(&p->layout, focus, count);
+    if (focus >= 0)
+        p->last_focus = focus;
+    else if (entered || p->last_focus >= count)
+        p->last_focus = count > 0 ? (entered ? 0 : count - 1) : 0;
+    float scroll = bs_grid_scroll_for_focus(&p->layout, focus >= 0 ? focus : p->last_focus, count);
     bs_rect cell = bs_grid_cell(&p->layout, focus < 0 ? 0 : focus);
     bool snap = entered || p->focus < 0 || focus < 0;
     p->focus = focus;
@@ -86,6 +106,81 @@ static void draw_card(grid_paint *p, bs_paint_ctx *ctx, const bs_model_item *ite
         p->fade_end = end;
 }
 
+/* Whether the Screen Model's focus is in this section. */
+static bool focus_in(const bs_screen_model *m, const bs_model_section *s, int *item)
+{
+    if (!s || m->focus.section < 0 || &m->sections[m->focus.section] != s)
+        return false;
+    *item = m->focus.item;
+    return true;
+}
+
+/* Sort and Unwatched only, right-aligned to the grid's right edge, on the
+ * heading's line. Each is a rounded button: dim label, bright value. */
+static void draw_header(bs_paint_ctx *ctx, const bs_screen_model *m, const bs_grid_layout *L)
+{
+    const bs_model_section *h = bs_model_find_section(m, BS_SECTION_BUTTONS);
+    if (!h || h->item_count == 0)
+        return;
+    int focus = -1;
+    focus_in(m, h, &focus);
+    float right = L->left + (float)L->columns * L->card_w + (float)(L->columns - 1) * L->gap_x;
+    float widths[4] = {0};
+    size_t n = h->item_count < 4 ? h->item_count : 4;
+    for (size_t i = 0; i < n; i++) {
+        const bs_model_item *b = &h->items[i];
+        widths[i] = 2 * HEADER_PAD + bs_text_width(ctx->text, BS_FONT_MEDIUM, HEADER_SIZE, b->lines[0]) + 16 +
+                    bs_text_width(ctx->text, BS_FONT_SEMIBOLD, HEADER_SIZE, b->lines[1] ? b->lines[1] : "");
+    }
+    float x = right;
+    for (size_t k = n; k-- > 0;) {
+        const bs_model_item *b = &h->items[k];
+        x -= widths[k];
+        bs_rect r = {x, HEADER_BASELINE - 42, widths[k], HEADER_H};
+        bool focused = (int)k == focus;
+        bs_color fill = focused ? (bs_color){0.94f, 0.92f, 0.88f, 0.20f}
+                                : b->selected ? (bs_color){1.0f, 0.74f, 0.36f, 0.22f}
+                                              : (bs_color){0.94f, 0.92f, 0.88f, 0.09f};
+        bs_gfx_rrect(r, HEADER_H / 2, fill, fill);
+        float tx = x + HEADER_PAD;
+        bs_text_draw(ctx->text, BS_FONT_MEDIUM, HEADER_SIZE, tx, HEADER_BASELINE, b->lines[0], BS_COLOR_TEXT_DIM);
+        tx += bs_text_width(ctx->text, BS_FONT_MEDIUM, HEADER_SIZE, b->lines[0]) + 16;
+        bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, HEADER_SIZE, tx, HEADER_BASELINE, b->lines[1] ? b->lines[1] : "",
+                     b->selected ? BS_COLOR_AMBER : BS_COLOR_TEXT);
+        if (focused)
+            bs_gfx_ring((bs_rect){r.x - 4, r.y - 4, r.w + 8, r.h + 8}, HEADER_H / 2 + 4, RING_WIDTH, RING_GLOW,
+                        BS_COLOR_AMBER);
+        x -= 18;
+    }
+}
+
+/* The letter strip: '#' and A-Z down the right edge, evenly spaced from the
+ * top of the screen to the bottom of its safe area. */
+static void draw_strip(bs_paint_ctx *ctx, const bs_screen_model *m)
+{
+    const bs_model_section *s = bs_model_find_section(m, BS_SECTION_LETTER_STRIP);
+    if (!s || s->item_count == 0)
+        return;
+    int focus = -1;
+    bool has_focus = focus_in(m, s, &focus);
+    float pitch = (STRIP_BOTTOM - STRIP_TOP) / (float)s->item_count;
+    float cx = BS_CANVAS_W - BS_SAFE_X - BS_GRID_STRIP_W / 2 + 8;
+    for (size_t i = 0; i < s->item_count; i++) {
+        const bs_model_item *it = &s->items[i];
+        float cy = STRIP_TOP + (float)i * pitch + pitch / 2;
+        const char *letter = it->lines[0] ? it->lines[0] : "";
+        bool here = has_focus && (int)i == focus;
+        bs_color color = here ? BS_COLOR_BG : it->disabled ? (bs_color){0.94f, 0.92f, 0.88f, 0.28f}
+                         : it->selected ? BS_COLOR_AMBER : BS_COLOR_TEXT;
+        if (here)
+            bs_gfx_rrect((bs_rect){cx - STRIP_PILL_W / 2, cy - pitch / 2 + 1, STRIP_PILL_W, pitch - 2}, pitch / 2,
+                         BS_COLOR_AMBER, BS_COLOR_AMBER);
+        float w = bs_text_width(ctx->text, BS_FONT_SEMIBOLD, STRIP_SIZE, letter);
+        bs_text_draw(ctx->text, here || it->selected ? BS_FONT_SEMIBOLD : BS_FONT_MEDIUM, STRIP_SIZE, cx - w / 2,
+                     cy + STRIP_SIZE * 0.36f, letter, color);
+    }
+}
+
 static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
 {
     grid_paint *p = state;
@@ -94,11 +189,14 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     const bs_model_section *g = the_grid(m, &focus);
     const char *title = g && g->title ? g->title : "Movies";
     bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, 64, L->title_x, L->title_baseline, title, BS_COLOR_TEXT);
+    draw_header(ctx, m, L);
 
     int count = g ? (int)g->item_count : 0;
     if (count == 0) {
         if (g && g->empty_text)
-            bs_text_draw(ctx->text, BS_FONT_REGULAR, 34, L->left, L->top + 60, g->empty_text, BS_COLOR_TEXT_DIM);
+            bs_text_draw(ctx->text, BS_FONT_REGULAR, 40, L->left, L->top + 70, g->empty_text, BS_COLOR_TEXT);
+        if (g && g->empty_hint)
+            bs_text_draw(ctx->text, BS_FONT_REGULAR, 30, L->left, L->top + 130, g->empty_hint, BS_COLOR_TEXT_DIM);
         return;
     }
 
@@ -148,6 +246,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         bs_gfx_ring(r, BS_CARD_RADIUS + RING_GAP, RING_WIDTH, RING_GLOW, BS_COLOR_AMBER);
     }
     bs_gfx_clip(NULL);
+    draw_strip(ctx, m);
 }
 
 const bs_painter bs_painter_movies_grid = {

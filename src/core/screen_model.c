@@ -79,6 +79,7 @@ static void free_sections(bs_model_section *sections, size_t count)
         free(s->items);
         free(s->title);
         free(s->empty_text);
+        free(s->empty_hint);
     }
     free(sections);
 }
@@ -275,6 +276,13 @@ void bs_model_item_set_image(bs_model_item *item, bs_image_role role, const char
 {
     free(item->images[role]);
     item->images[role] = handle ? bs_xstrdup(handle) : NULL;
+}
+
+void bs_model_section_set_empty_hint(bs_screen_model *model, int section, const char *text)
+{
+    bs_model_section *s = &model->sections[section];
+    free(s->empty_hint);
+    s->empty_hint = text ? bs_xstrdup(text) : NULL;
 }
 
 void bs_model_section_set_empty_text(bs_screen_model *model, int section, const char *text)

@@ -30,6 +30,40 @@ typedef struct bs_watch_state {
  * 0 when there's none or no length is known; at most 1. */
 double bs_watch_progress(const bs_watch_state *ws, int runtime_min);
 
+/* ---- Grid sort and filter (Movies and Series grids) --------------------------- */
+
+/* How a grid is sorted. Every order breaks ties A–Z, so it is stable:
+ *   A–Z            by sort title ("The Abyss" under A);
+ *   Recently Added newest Arrival first (a Series: its newest Episode
+ *                  Arrival); never-arrived last;
+ *   Year           newest first, unknown years last;
+ *   Rating         highest first, unrated last. */
+typedef enum bs_grid_sort {
+    BS_SORT_AZ,
+    BS_SORT_RECENT,
+    BS_SORT_YEAR,
+    BS_SORT_RATING,
+    BS_SORT_COUNT
+} bs_grid_sort;
+
+/* What the Household chose for one grid: the sort, and whether to show only
+ * Unwatched Titles (a Movie not Watched; a Series that is not fully
+ * Watched, by the same rule as its poster's tick). */
+typedef struct bs_grid_prefs {
+    bs_grid_sort sort;
+    bool unwatched_only;
+} bs_grid_prefs;
+
+const char *bs_grid_sort_label(bs_grid_sort sort); /* "A–Z", "Recently Added", "Year", "Rating" */
+const char *bs_grid_sort_id(bs_grid_sort sort);    /* what state.db stores */
+/* The remembered prefs of "movies" or "series"; A–Z and unfiltered when
+ * nothing (or nothing readable) is stored. */
+bs_grid_prefs bs_library_grid_prefs(sqlite3 *db, const char *grid);
+
+/* The letter a Title is filed under on the letter strip: its sort title's
+ * first character if A–Z (any case), else '#'. */
+char bs_library_letter_of(const char *sort_title);
+
 /* A Movie as the browsing screens show it. */
 typedef struct bs_library_movie {
     char *key;    /* outside id */
@@ -41,6 +75,7 @@ typedef struct bs_library_movie {
     char *clearlogo; /* NULL = none */
     int runtime_min; /* 0 = unknown */
     bs_watch_state watch;
+    char letter;     /* 'A'..'Z' or '#': its place on the grid's letter strip */
 } bs_library_movie;
 
 /* What a Movie page adds to that. */
@@ -63,6 +98,8 @@ void bs_library_movies_clear(bs_library_movies *movies);
 /* Every Movie in the Library (it has a file), A–Z by sort title. Returns
  * false (and an empty list) if the query failed. */
 bool bs_library_movies_az(sqlite3 *db, bs_library_movies *out);
+/* The same, sorted and filtered as a grid shows them (ticket 19). */
+bool bs_library_movies_query(sqlite3 *db, bs_grid_prefs prefs, bs_library_movies *out);
 /* Every Movie in the catalog, with or without a file (for keeping art while
  * a Title is still known to Radarr). Same shape and order. */
 bool bs_catalog_movies_az(sqlite3 *db, bs_library_movies *out);
@@ -102,6 +139,7 @@ typedef struct bs_library_series {
     char *clearlogo; /* NULL = none */
     /* Every regular Episode (Season 1 on) that has a file is Watched. */
     bool watched;
+    char letter;     /* 'A'..'Z' or '#' */
 } bs_library_series;
 
 /* What a Series page adds to that. */
@@ -125,6 +163,8 @@ void bs_library_series_list_clear(bs_library_series_list *list);
 /* Every Series in the Library, A–Z by sort title. Returns false (and an
  * empty list) if the query failed. */
 bool bs_library_series_az(sqlite3 *db, bs_library_series_list *out);
+/* The same, sorted and filtered as the Series grid shows them. */
+bool bs_library_series_query(sqlite3 *db, bs_grid_prefs prefs, bs_library_series_list *out);
 /* Every Series in the catalog, in the Library or not (for keeping art
  * while Sonarr still knows the Series). Same shape and order. */
 bool bs_catalog_series_az(sqlite3 *db, bs_library_series_list *out);

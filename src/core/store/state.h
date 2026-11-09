@@ -18,6 +18,7 @@
 
 #include <sqlite3.h>
 
+#include "core/library.h"
 #include "core/sources/radarr_movie.h"
 #include "core/sources/sonarr_series.h"
 
@@ -59,5 +60,9 @@ bool bs_state_mark_watched(sqlite3 *db, const char *key, bool watched, int64_t n
  * left as it is. The rules for what to save are in core/watch_rules.h. */
 bool bs_state_save_playback(sqlite3 *db, const char *key, int64_t resume_ms, int64_t duration_ms, int64_t now_ms,
                             char **error);
+
+/* Remembers a grid's sort and Unwatched filter ("movies" or "series"); read
+ * back with bs_library_grid_prefs. Written from the Action alone (ADR 0009). */
+bool bs_state_save_grid_prefs(sqlite3 *db, const char *grid, bs_grid_prefs prefs, char **error);
 
 #endif

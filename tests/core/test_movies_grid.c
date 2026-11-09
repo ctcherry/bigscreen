@@ -201,18 +201,23 @@ static void test_focus_never_wraps_at_the_edges(void)
     CHECK_INT(focused_index(core), -1);
     press(core, BS_ACTION_RIGHT);
     CHECK_INT(focused_index(core), 0);
-    press(core, BS_ACTION_UP); /* top edge */
+    press(core, BS_ACTION_UP); /* top edge: the header above */
+    CHECK_INT(focused_index(core), -1);
+    press(core, BS_ACTION_DOWN);
     CHECK_INT(focused_index(core), 0);
 
-    for (int i = 0; i < COLS + 3; i++) /* right edge: never onto the next row */
+    for (int i = 0; i < COLS + 3; i++) /* right edge: never onto the next row (then the letter strip) */
         press(core, BS_ACTION_RIGHT);
+    CHECK_INT(focused_index(core), -1);
+    press(core, BS_ACTION_LEFT);
     CHECK_INT(focused_index(core), COLS - 1);
 
     press(core, BS_ACTION_DOWN);
     CHECK_INT(focused_index(core), 2 * COLS - 1);
     press(core, BS_ACTION_DOWN); /* bottom edge */
     CHECK_INT(focused_index(core), 2 * COLS - 1);
-    press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_RIGHT); /* the letter strip */
+    press(core, BS_ACTION_LEFT);
     CHECK_INT(focused_index(core), 2 * COLS - 1);
 
     press(core, BS_ACTION_UP);
@@ -234,7 +239,8 @@ static void test_down_into_a_short_last_row_lands_on_its_last_poster(void)
     CHECK_INT(focused_index(core), COLS - 1);
     press(core, BS_ACTION_DOWN);
     CHECK_INT(focused_index(core), COLS + 1);
-    press(core, BS_ACTION_RIGHT); /* end of the Library */
+    press(core, BS_ACTION_RIGHT); /* end of the Library: the letter strip */
+    press(core, BS_ACTION_LEFT);
     CHECK_INT(focused_index(core), COLS + 1);
     press(core, BS_ACTION_UP);
     CHECK_INT(focused_index(core), 1);
@@ -249,9 +255,8 @@ static void test_a_single_row_does_not_move_vertically(void)
     CHECK_INT(focused_index(core), 0);
     press(core, BS_ACTION_RIGHT);
     press(core, BS_ACTION_RIGHT);
-    press(core, BS_ACTION_RIGHT);
     CHECK_INT(focused_index(core), 2);
-    press(core, BS_ACTION_UP);
+    press(core, BS_ACTION_DOWN); /* a single row: nowhere down */
     CHECK_INT(focused_index(core), 2);
     test_env_free(env);
 }
@@ -285,7 +290,7 @@ static void test_the_revision_moves_only_when_the_model_changes(void)
     press(core, BS_ACTION_RIGHT);
     uint64_t r1 = bs_core_model(core)->revision;
     CHECK(r1 != r0);
-    press(core, BS_ACTION_UP); /* top row: focus stays */
+    press(core, BS_ACTION_PAGE_UP); /* not the grid's yet: nothing changes */
     CHECK(bs_core_model(core)->revision == r1);
     test_env_free(env);
 }

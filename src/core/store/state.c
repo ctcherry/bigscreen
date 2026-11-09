@@ -221,3 +221,23 @@ bool bs_state_touch_series_activity(sqlite3 *db, const char *series_key, int64_t
     sqlite3_finalize(st);
     return ok;
 }
+
+bool bs_state_save_grid_prefs(sqlite3 *db, const char *grid, bs_grid_prefs prefs, char **error)
+{
+    *error = NULL;
+    sqlite3_stmt *st = NULL;
+    bool ok = sqlite3_prepare_v2(db,
+                                 "INSERT INTO grid_prefs (grid, sort, unwatched_only) VALUES (?1, ?2, ?3)"
+                                 " ON CONFLICT (grid) DO UPDATE SET sort = ?2, unwatched_only = ?3",
+                                 -1, &st, NULL) == SQLITE_OK;
+    if (ok) {
+        bs_db_bind_text(st, 1, grid);
+        bs_db_bind_text(st, 2, bs_grid_sort_id(prefs.sort));
+        sqlite3_bind_int(st, 3, prefs.unwatched_only);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+    }
+    if (!ok)
+        *error = bs_xasprintf("state.db: saving the %s grid's sort and filter: %s", grid, sqlite3_errmsg(db));
+    sqlite3_finalize(st);
+    return ok;
+}

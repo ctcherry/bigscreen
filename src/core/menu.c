@@ -4,6 +4,7 @@
 
 #include "core/core_internal.h"
 #include "core/library.h"
+#include "core/screens/poster_grid.h"
 #include "core/screens/series_page.h"
 
 static bs_watch_state watch_of(const bs_core *core, const bs_subject *s)
@@ -61,6 +62,10 @@ static void go_to_series(bs_core *core, const bs_subject *s)
     free(series);
 }
 
+/* The grids' hint: sort and filter live in the header above the grid. */
+static bool on_a_grid(const bs_core *core, const bs_subject *s) { return bs_poster_grid_content_is_grid(core); }
+static void go_to_grid_header(bs_core *core, const bs_subject *s) { bs_poster_grid_focus_header(core); }
+
 /* Later tickets append rows: Seasons and Series for the marks, Follow /
  * Ignore / Back to automatic (16), Refresh catalog, the sort/filter hint. */
 static const bs_menu_entry table[] = {
@@ -73,6 +78,8 @@ static const bs_menu_entry table[] = {
     {"Mark watched", BS_MENU_ON(BS_SUBJECT_EPISODE), episode_unwatched, mark_episode_watched},
     {"Mark unwatched", BS_MENU_ON(BS_SUBJECT_EPISODE), episode_row_watched, mark_episode_unwatched},
     {"Go to Series", BS_MENU_ON(BS_SUBJECT_EPISODE), not_on_its_series_page, go_to_series},
+    {"Sort and filter (header above the grid)", BS_MENU_ON(BS_SUBJECT_MOVIE) | BS_MENU_ON(BS_SUBJECT_SERIES),
+     on_a_grid, go_to_grid_header},
 };
 
 size_t bs_menu_entries_for(const bs_core *core, const bs_subject *subject, const bs_menu_entry **out, size_t max)

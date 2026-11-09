@@ -40,6 +40,10 @@ typedef struct bs_grid_layout {
 } bs_grid_layout;
 
 bs_grid_layout bs_grid_layout_posters(int columns);
+/* The same, narrowed to leave BS_GRID_STRIP_W on the right for the grids'
+ * enlarged letter strip (ticket 19). */
+bs_grid_layout bs_grid_layout_posters_with_strip(int columns);
+#define BS_GRID_STRIP_W 112.0f
 bs_rect bs_grid_cell(const bs_grid_layout *g, int index);
 float bs_grid_row_pitch(const bs_grid_layout *g);
 /* The scroll that keeps `focus` in view: the focused row is the second

@@ -23,7 +23,7 @@ bs_view bs_view_fit(int fb_w, int fb_h)
 #define GRID_RIGHT (BS_CANVAS_W - BS_SAFE_X - 48.0f)
 #define GRID_TOP 184.0f
 
-bs_grid_layout bs_grid_layout_posters(int columns)
+static bs_grid_layout posters(int columns, float right)
 {
     if (columns < 1)
         columns = 1;
@@ -37,9 +37,16 @@ bs_grid_layout bs_grid_layout_posters(int columns)
         .title_x = GRID_LEFT,
         .title_baseline = 136.0f,
     };
-    g.card_w = (GRID_RIGHT - GRID_LEFT - g.gap_x * (float)(columns - 1)) / (float)columns;
+    g.card_w = (right - GRID_LEFT - g.gap_x * (float)(columns - 1)) / (float)columns;
     g.card_h = g.card_w * 1.5f;
     return g;
+}
+
+bs_grid_layout bs_grid_layout_posters(int columns) { return posters(columns, GRID_RIGHT); }
+
+bs_grid_layout bs_grid_layout_posters_with_strip(int columns)
+{
+    return posters(columns, BS_CANVAS_W - BS_SAFE_X - BS_GRID_STRIP_W - 24.0f);
 }
 
 float bs_grid_row_pitch(const bs_grid_layout *g) { return g->card_h + g->gap_y; }

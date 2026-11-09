@@ -506,13 +506,16 @@ char *fake_radarr_movies_json(const fake_movie *movies, size_t count)
         }
         char *imdb = m->imdb ? bs_xasprintf(",\"imdbId\":\"%s\"", m->imdb) : bs_xstrdup("");
         char *names = original_and_alternates_json(m->original_title, m->alternates);
+        char *rating = m->rating > 0 ? bs_xasprintf(",\"ratings\":{\"imdb\":{\"value\":%g}}", m->rating)
+                                     : bs_xstrdup("");
         char *item = bs_xasprintf(
             "%s{\"id\":%lld,\"title\":\"%s\",\"sortTitle\":\"%s\",\"year\":%d,\"tmdbId\":%lld%s%s,"
             "\"hasFile\":%s,\"monitored\":true,\"runtime\":120,\"genres\":[\"Drama\"],"
-            "\"images\":[%s]%s}",
+            "\"images\":[%s]%s%s}",
             i ? "," : "", id, m->title, sort, m->year, m->tmdb, imdb, names, m->file ? "true" : "false", images,
-            file);
+            rating, file);
         free(names);
+        free(rating);
         char *joined = bs_xasprintf("%s%s", json, item);
         free(json);
         json = joined;
@@ -586,8 +589,8 @@ char *fake_sonarr_series_json(const fake_series *series, size_t count)
                 "%s{\"id\":%lld,\"title\":\"%s\",\"sortTitle\":\"%s\",\"year\":%d,\"tvdbId\":%lld,"
                 "\"overview\":\"About %s.\",\"runtime\":45,\"certification\":\"TV-14\",\"genres\":[\"Drama\"],"
                 "\"network\":\"Fake TV\",\"status\":\"continuing\",\"monitored\":true,"
-                "\"ratings\":{\"votes\":10,\"value\":8.1}%s,\"images\":[",
-                i ? "," : "", id, s->title, sort, s->year, s->tvdb, s->title, alt_json);
+                "\"ratings\":{\"votes\":10,\"value\":%g}%s,\"images\":[",
+                i ? "," : "", id, s->title, sort, s->year, s->tvdb, s->title, s->rating > 0 ? s->rating : 8.1, alt_json);
         free(alt_json);
         const char *types[] = {"poster", "fanart", "clearlogo"};
         const char *tokens[] = {s->no_poster ? NULL : s->poster ? s->poster : "1", s->fanart, s->clearlogo};
