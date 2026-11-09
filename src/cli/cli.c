@@ -20,6 +20,8 @@
 #include "platform/display_port.h"
 #include "platform/http_curl.h"
 #include "platform/platform.h"
+#include "ui/keys.h"
+#include "ui/keys_viewer.h"
 #include "ui/player_mpv.h"
 #include "ui/ui.h"
 
@@ -31,6 +33,7 @@ typedef struct cli_options {
     const char *share_root; /* paths --share-root; default /var/mnt */
     bool sync_once;         /* dev: fetch the catalog headless, then exit */
     bool display_modes;     /* the `display-modes` subcommand */
+    bool keys;              /* the `keys` subcommand */
 } cli_options;
 
 static const char usage_text[] =
@@ -38,6 +41,7 @@ static const char usage_text[] =
     "       bigscreen --check [--config <path>]\n"
     "       bigscreen paths [--share-root <dir>] [--config <path>]\n"
     "       bigscreen display-modes\n"
+    "       bigscreen keys [--config <path>]\n"
     "\n"
     "  --config <path>  use this config file instead of\n"
     "                   $XDG_CONFIG_HOME/bigscreen/config.toml\n"
@@ -45,6 +49,9 @@ static const char usage_text[] =
     "  paths            suggest [[path_map]] rules for every Sonarr and Radarr\n"
     "                   root folder; never changes the config\n"
     "  --share-root <dir>  where the Media Share is mounted (default /var/mnt)\n"
+    "  keys             show each key press at TV size with its kernel code, the\n"
+    "                   Action it maps to and a [keys] line to paste; close the\n"
+    "                   window to quit (no key does)\n"
     "  display-modes    list the outputs and modes bigscreen can switch between,\n"
     "                   and any display-mode marker left over; changes nothing\n"
     "  --sync-once      fetch the Radarr catalog into the local catalog, then\n"
@@ -74,6 +81,8 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
             opt->paths = true;
         } else if (strcmp(a, "display-modes") == 0 && i == 1) {
             opt->display_modes = true;
+        } else if (strcmp(a, "keys") == 0 && i == 1) {
+            opt->keys = true;
         } else if (strcmp(a, "--share-root") == 0 && opt->paths) {
             if (i + 1 >= argc || !argv[i + 1][0]) {
                 fprintf(stderr, "bigscreen: --share-root needs a folder.\n");
@@ -89,6 +98,10 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
     }
     if (opt->paths && opt->check) {
         fprintf(stderr, "bigscreen: paths and --check can't be used together.\n");
+        return false;
+    }
+    if (opt->keys && (opt->check || opt->paths || opt->sync_once)) {
+        fprintf(stderr, "bigscreen: keys takes only --config.\n");
         return false;
     }
     if (opt->display_modes && argc > 2) {
@@ -336,6 +349,38 @@ static char *find_font_dir(void)
     return found;
 }
 
+/* `keys`: a plain window that shows every press, so a remote can be mapped.
+ * Needs no config, takes no lock and starts no supervisor. */
+static int run_keys(const char *config_path)
+{
+    const bs_config_result *cr = NULL;
+    bs_config_result *loaded = NULL;
+    bs_fs_stat st;
+    if (bs_posix_fs()->stat(bs_posix_fs()->self, config_path, &st) == 0) {
+        loaded = bs_config_load(bs_posix_fs(), NULL, config_path);
+        cr = loaded;
+    }
+    const bs_config *config = cr ? cr->config : NULL;
+    if (cr && !config)
+        fprintf(stderr, "bigscreen: the config has errors, so the Actions shown are the defaults.\n");
+    bs_input_mapper *mapper = bs_input_mapper_new(config, bs_keys_name_known, NULL);
+    char *font_dir = find_font_dir();
+    char *error = NULL;
+    int rc = BS_EXIT_OK;
+    if (!font_dir) {
+        fprintf(stderr, "bigscreen: can't find its font (Inter-Regular.ttf).\n");
+        rc = BS_EXIT_FAILED;
+    } else if (bs_keys_viewer_run(mapper, font_dir, &error) != 0) {
+        fprintf(stderr, "%s\n", error ? error : "bigscreen keys failed.");
+        rc = BS_EXIT_FAILED;
+    }
+    free(error);
+    free(font_dir);
+    bs_input_mapper_free(mapper);
+    bs_config_result_free(loaded);
+    return rc;
+}
+
 /* The window and its loop. Dev aids come from the environment:
  * BIGSCREEN_WINDOWED=1, BIGSCREEN_SCREENSHOT=<file.png>,
  * BIGSCREEN_ACTIONS=<down,right,...>, BIGSCREEN_SCREENSHOT_DELAY_MS=<ms>. */
@@ -526,6 +571,7 @@ int bs_cli_main(int argc, char **argv)
         fputs(usage_text, stdout);
         return BS_EXIT_OK;
     }
+    bs_input_set_key_name_known(bs_keys_name_known); /* [keys] validation asks SDL's tables; no video needed */
 
     bs_log_file_sink sink = {0};
     bs_log_file_sink_install(&sink);
@@ -536,6 +582,13 @@ int bs_cli_main(int argc, char **argv)
         return BS_EXIT_FAILED;
     }
     const char *config_path = opt.config_path ? opt.config_path : paths.config_file;
+    if (opt.keys) {
+        /* Needs no config, no lock, no supervisor. */
+        int rc = run_keys(config_path);
+        bs_paths_free(&paths);
+        bs_log_set_sink(NULL, NULL);
+        return rc;
+    }
     if (opt.display_modes) {
         /* Needs no config. */
         int rc = run_display_modes(&paths);

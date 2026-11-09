@@ -8,6 +8,7 @@
 #include "core/background_checks.h"
 #include "core/catalog_sync.h"
 #include "core/core_internal.h"
+#include "core/input_mapper.h"
 #include "core/library.h"
 #include "core/log.h"
 #include "core/menu.h"
@@ -31,6 +32,7 @@ struct bs_core {
     size_t screen_count;
     size_t screen_cap;
 
+    bs_input_mapper *mapper; /* keys and held buttons -> Actions (input_mapper.c) */
     bs_rail rail;
     bool quit_requested;
     /* Section roots set aside by bs_core_switch_section, so a section keeps
@@ -261,6 +263,18 @@ bs_playback *bs_core_playback(const bs_core *core) { return core->playback; }
 static int64_t monotonic_now(const bs_core *core) { return core->ports->clock->monotonic_ms(core->ports->clock->self); }
 static int64_t wall_now(const bs_core *core) { return core->ports->clock->wall_ms(core->ports->clock->self); }
 
+/* The Input Mapper over [keys]; skipped entries become Notices. */
+static bs_input_mapper *make_mapper(bs_core *core, const bs_core_init *init)
+{
+    bs_check_report problems = {0};
+    bs_input_mapper *m = bs_input_mapper_new(init->config, init->key_name_known, &problems);
+    for (size_t i = 0; i < problems.count; i++)
+        bs_core_notice_raise(core, problems.items[i].key[0] ? problems.items[i].key : "keys", "%s",
+                             problems.items[i].message);
+    bs_check_report_clear(&problems);
+    return m;
+}
+
 bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags)
 {
     bs_core *core = bs_xcalloc(1, sizeof *core);
@@ -271,6 +285,7 @@ bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags)
     core->checks = bs_bg_checks_new();
     core->light_sync_due_ms = -1;
     bs_model_clear(&core->model);
+    core->mapper = make_mapper(core, init);
     if (!init->config) {
         /* Error mode: nothing to browse, so no stores and no sync; the
          * Error page lists what's wrong. */
@@ -335,6 +350,7 @@ void bs_core_close(bs_core *core)
         if (core->is_parked[k] && ops_of(&core->parked[k])->leave)
             ops_of(&core->parked[k])->leave(core, &core->parked[k]);
     bs_playback_free(core, core->playback);
+    bs_input_mapper_free(core->mapper);
     bs_notices_free(core->notices);
     bs_bg_checks_free(core->checks);
     free(core->screens);
@@ -423,6 +439,31 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event)
     BS_LOG_D("core", "action %s not handled", bs_action_name(event->action));
 }
 
+/* ---- Raw input -------------------------------------------------------------- */
+
+static void emit_to_core(void *user, const bs_action_event *event) { bs_core_on_action(user, event); }
+
+static bs_input_context input_context(bs_core *core)
+{
+    bs_input_context ctx = {.text_mode = bs_core_model(core)->wants_text,
+                            .error_page = core->screen_count && bs_core_top_kind(core) == BS_SCREEN_error_page};
+    const bs_screen *content = bs_core_content_screen(core);
+    ctx.fast_repeat = content && (content->kind == BS_SCREEN_movies_grid || content->kind == BS_SCREEN_series_grid ||
+                                  content->kind == BS_SCREEN_series_page);
+    return ctx;
+}
+
+void bs_core_on_key(bs_core *core, const bs_raw_key *key)
+{
+    bs_input_context ctx = input_context(core);
+    bs_input_mapper_on_key(core->mapper, key, monotonic_now(core), &ctx, emit_to_core, core);
+}
+
+void bs_core_on_held_action(bs_core *core, const char *source, bs_action action, bool down)
+{
+    bs_input_mapper_on_held(core->mapper, source, action, down, monotonic_now(core), emit_to_core, core);
+}
+
 void bs_core_on_text(bs_core *core, const char *utf8)
 {
     const bs_screen *content = bs_core_content_screen(core);
@@ -452,6 +493,7 @@ int64_t bs_core_next_deadline_ms(const bs_core *core)
 {
     int64_t next = earliest(core->light_sync_due_ms, bs_playback_next_deadline_ms(core->playback));
     next = earliest(next, bs_notices_next_deadline_ms(core->notices));
+    next = earliest(next, bs_input_mapper_next_deadline_ms(core->mapper));
     return core->checks_due ? monotonic_now(core) : next;
 }
 
@@ -705,6 +747,10 @@ void bs_core_tick(bs_core *core)
         bs_bg_checks_start(core, core->checks);
     }
     notices_sync(core);
+    if (bs_input_mapper_next_deadline_ms(core->mapper) >= 0) {
+        bs_input_context ctx = input_context(core);
+        bs_input_mapper_tick(core->mapper, now, &ctx, emit_to_core, core);
+    }
     if (core->light_sync_due_ms >= 0 && now >= core->light_sync_due_ms) {
         /* No retry is scheduled on failure: the quick check (ticket 17) is
          * the retry. */

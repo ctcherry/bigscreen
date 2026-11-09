@@ -49,8 +49,13 @@ static void make_dirs(const char *path)
     }
 }
 
+/* The stand-in for SDL_GetKeyFromName: every name is known except those
+ * containing "bogus". */
+static bool fake_key_name_known(const char *name) { return !strstr(name, "bogus"); }
+
 test_env *test_env_new(void)
 {
+    bs_input_set_key_name_known(fake_key_name_known);
     test_env *env = bs_xcalloc(1, sizeof *env);
     env->root = make_temp_root();
     env->config_path = bs_path_join(env->root, "config/bigscreen/config.toml");

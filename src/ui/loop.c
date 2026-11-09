@@ -88,17 +88,23 @@ static void sync_text_input(loop *L, const bs_screen_model *model)
         SDL_StopTextInput(L->window);
 }
 
-static void send_action(loop *L, bs_action a, bs_action_phase phase)
+/* After anything was fed to the core: follow the model. */
+static void after_input(loop *L)
 {
-    if (!L->core)
-        return;
-    bs_core_on_action(L->core, &(bs_action_event){.action = a, .phase = phase});
     const bs_screen_model *m = bs_core_model(L->core);
     sync_text_input(L, m);
     if (m->quit_requested)
         L->quit = true;
     else if (m->retry_requested)
         restart_core(L);
+}
+
+static void send_action(loop *L, bs_action a, bs_action_phase phase)
+{
+    if (!L->core)
+        return;
+    bs_core_on_action(L->core, &(bs_action_event){.action = a, .phase = phase});
+    after_input(L);
 }
 
 /* Playback: the screensaver and lock are inhibited for the whole session
@@ -138,23 +144,16 @@ static void handle_event(loop *L, const SDL_Event *e)
     case SDL_EVENT_QUIT:
         L->quit = true;
         break;
-    case SDL_EVENT_KEY_DOWN: {
-        bs_action a;
-        if (!L->core)
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP: {
+        /* The core's Input Mapper turns raw keys into Actions (bindings,
+         * repeat, long-press). OS key repeat is ignored. */
+        if (!L->core || (e->type == SDL_EVENT_KEY_DOWN && e->key.repeat))
             break;
         sync_text_input(L, bs_core_model(L->core));
-        /* OS key repeat is ignored; repeat becomes the Input Mapper's job
-         * (ticket 22). */
-        if (!e->key.repeat && bs_key_to_action(e->key.key, L->text_input, &a))
-            send_action(L, a, BS_ACTION_PRESS);
-        break;
-    }
-    case SDL_EVENT_KEY_UP: {
-        /* Only the playback screen acts on releases (hold-to-scrub, Shift);
-         * the core keeps them from every other screen. */
-        bs_action a;
-        if (bs_key_to_action(e->key.key, L->text_input, &a))
-            send_action(L, a, BS_ACTION_RELEASE);
+        bs_raw_key key = bs_keys_raw(&e->key);
+        bs_core_on_key(L->core, &key);
+        after_input(L);
         break;
     }
     case SDL_EVENT_TEXT_INPUT:
@@ -192,7 +191,7 @@ static void handle_event(loop *L, const SDL_Event *e)
     }
 }
 
-/* A synthetic key event through the key table; false for an unknown name. */
+/* A synthetic key event through the Input Mapper; false for an unknown name. */
 static bool dev_key(loop *L, const char *name, bool down)
 {
     SDL_Event e;
@@ -200,6 +199,7 @@ static bool dev_key(loop *L, const char *name, bool down)
     e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
     e.key.key = SDL_GetKeyFromName(name);
     e.key.down = down;
+    e.key.raw = 0;
     if (e.key.key == SDLK_UNKNOWN)
         return false;
     handle_event(L, &e);
@@ -332,6 +332,7 @@ static void run(loop *L)
         int64_t dl = bs_core_next_deadline_ms(L->core);
         if (dl >= 0 && now >= (double)dl)
             bs_core_tick(L->core);
+        after_input(L);
         const bs_screen_model *model = bs_core_model(L->core);
         follow_playback(L, model);
         sync_text_input(L, model);

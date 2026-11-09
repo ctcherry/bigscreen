@@ -1,4 +1,5 @@
 #include "core/startup.h"
+#include "core/input_mapper.h"
 
 #include <errno.h>
 #include <stdarg.h>
@@ -126,6 +127,8 @@ bs_startup *bs_startup_run_blocking(const bs_fs_port *fs, const bs_paths *paths,
     check_config(s, fs, paths, config_path);
     if (s->config_result->config)
         check_path_map(s, fs, s->config_result->config);
+    if (s->config_result->config)
+        bs_input_check_keys(s->config_result->config, NULL, &s->report); /* [keys]: skipped entries warn, conflicts block */
     check_dir(s, fs, paths, "dirs.cache", "cache", paths->dirs.cache);
     check_dir(s, fs, paths, "dirs.data", "data", paths->dirs.data);
     check_dir(s, fs, paths, "dirs.state", "state and log", paths->dirs.state);

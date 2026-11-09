@@ -1,0 +1,537 @@
+#include "core/input_mapper.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "core/tunables.h"
+#include "core/util.h"
+
+/* ---- Key identities ------------------------------------------------------------ */
+
+/* A key is its normalized name (lower case, without spaces, underscores and
+ * hyphens) or a kernel code, written "#N". */
+static char *normalize(const char *name)
+{
+    size_t n = strlen(name);
+    char *out = bs_xcalloc(n + 1, 1);
+    size_t j = 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = name[i];
+        if (c == ' ' || c == '_' || c == '-')
+            continue;
+        out[j++] = (char)tolower((unsigned char)c);
+    }
+    if (j == 0) /* "-" alone is the minus key */
+        for (size_t i = 0; i < n && j < n; i++)
+            out[j++] = name[i];
+    return out;
+}
+
+/* X11-style and common names -> SDL's name. Keyed by the normalized form. */
+static const struct {
+    const char *norm;
+    const char *sdl;
+} aliases[] = {
+    {"kpenter", "Keypad Enter"},
+    {"enter", "Return"},
+    {"backspace", "Backspace"},
+    {"esc", "Escape"},
+    {"prior", "PageUp"},
+    {"next", "PageDown"},
+    {"shiftl", "Left Shift"},
+    {"shiftr", "Right Shift"},
+    {"controll", "Left Ctrl"},
+    {"controlr", "Right Ctrl"},
+    {"altl", "Left Alt"},
+    {"altr", "Right Alt"},
+    {"slash", "/"},
+    {"menu", "Menu"},
+    {"del", "Delete"},
+    {"ins", "Insert"},
+    {"kpplus", "Keypad +"},
+    {"kpminus", "Keypad -"},
+    {"audioplay", "MediaPlayPause"},
+    {"audiostop", "MediaStop"},
+    {"audionext", "MediaTrackNext"},
+    {"audioprev", "MediaTrackPrevious"},
+    {"audioforward", "MediaFastForward"},
+    {"audiorewind", "MediaRewind"},
+};
+
+/* The name to ask SDL about: the alias for it, else the name as written. */
+static const char *canonical(const char *name, char **scratch)
+{
+    char *norm = normalize(name);
+    const char *found = name;
+    for (size_t i = 0; i < sizeof aliases / sizeof aliases[0]; i++)
+        if (strcmp(aliases[i].norm, norm) == 0)
+            found = aliases[i].sdl;
+    free(norm);
+    *scratch = NULL;
+    return found;
+}
+
+/* "scancode:N" -> N (> 0), else -1. */
+static int parse_scancode(const char *s)
+{
+    if (strncmp(s, "scancode:", 9) != 0)
+        return -1;
+    const char *p = s + 9;
+    if (!*p)
+        return -1;
+    long v = 0;
+    for (; *p; p++) {
+        if (*p < '0' || *p > '9' || v > 100000)
+            return -1;
+        v = v * 10 + (*p - '0');
+    }
+    return v > 0 ? (int)v : -1;
+}
+
+/* The identity of a configured key string; NULL (with *why) when it must be
+ * skipped. */
+static char *identity(const char *key, bs_key_name_known_fn known, const char **why)
+{
+    if (strncmp(key, "scancode:", 9) == 0) {
+        int code = parse_scancode(key);
+        if (code < 0) {
+            *why = "isn't a kernel code (write scancode:N with N a number)";
+            return NULL;
+        }
+        return bs_xasprintf("#%d", code);
+    }
+    char *scratch;
+    const char *name = canonical(key, &scratch);
+    if (!name[0] || (known && !known(name))) {
+        *why = "isn't an SDL key name";
+        return NULL;
+    }
+    return normalize(name);
+}
+
+/* ---- Defaults (wayfinder ticket 19, verbatim) ------------------------------------ */
+
+static const struct {
+    bs_action action;
+    const char *key;
+} defaults[] = {
+    /* keyboard */
+    {BS_ACTION_UP, "Up"},
+    {BS_ACTION_DOWN, "Down"},
+    {BS_ACTION_LEFT, "Left"},
+    {BS_ACTION_RIGHT, "Right"},
+    {BS_ACTION_SELECT, "Return"},
+    {BS_ACTION_SELECT, "Keypad Enter"},
+    {BS_ACTION_SELECT, "Space"},
+    {BS_ACTION_BACK, "Escape"},
+    {BS_ACTION_BACK, "Backspace"},
+    {BS_ACTION_MENU, "M"},
+    {BS_ACTION_MENU, "Application"},
+    {BS_ACTION_SEARCH, "/"},
+    {BS_ACTION_FIRST, "Home"},
+    {BS_ACTION_LAST, "End"},
+    {BS_ACTION_PAGE_UP, "PageUp"},
+    {BS_ACTION_PAGE_DOWN, "PageDown"},
+    {BS_ACTION_FAST_MODIFIER, "Left Shift"},
+    {BS_ACTION_FAST_MODIFIER, "Right Shift"},
+    /* remote */
+    {BS_ACTION_BACK, "AC Back"},
+    {BS_ACTION_BACK, "AC Exit"},
+    {BS_ACTION_MENU, "Menu"},
+    {BS_ACTION_MENU, "scancode:358"}, /* Info */
+    {BS_ACTION_SELECT, "Select"},
+    {BS_ACTION_SELECT, "scancode:352"}, /* OK */
+    {BS_ACTION_HOME, "AC Home"},
+    {BS_ACTION_SEARCH, "AC Search"},
+    {BS_ACTION_PLAY_PAUSE, "MediaPlayPause"},
+    {BS_ACTION_PLAY_PAUSE, "MediaPlay"},
+    {BS_ACTION_PLAY_PAUSE, "MediaPause"},
+    {BS_ACTION_STOP, "MediaStop"},
+    {BS_ACTION_STOP, "Cancel"},
+    {BS_ACTION_FAST_FORWARD, "MediaFastForward"},
+    {BS_ACTION_REWIND, "MediaRewind"},
+    {BS_ACTION_NEXT_CHAPTER, "MediaTrackNext"},
+    {BS_ACTION_PREV_CHAPTER, "MediaTrackPrevious"},
+    {BS_ACTION_PAGE_UP, "ChannelUp"},
+    {BS_ACTION_PAGE_DOWN, "ChannelDown"},
+};
+
+/* ---- The key map ------------------------------------------------------------------ */
+
+typedef struct entry {
+    char *id; /* identity */
+    bs_action action;
+} entry;
+
+typedef struct keymap {
+    entry *items;
+    size_t count;
+    size_t cap;
+} keymap;
+
+static void keymap_add(keymap *k, const char *id, bs_action action)
+{
+    if (k->count == k->cap) {
+        k->cap = k->cap ? k->cap * 2 : 64;
+        k->items = bs_xrealloc(k->items, k->cap * sizeof *k->items);
+    }
+    k->items[k->count++] = (entry){bs_xstrdup(id), action};
+}
+
+static void keymap_free(keymap *k)
+{
+    for (size_t i = 0; i < k->count; i++)
+        free(k->items[i].id);
+    free(k->items);
+    *k = (keymap){0};
+}
+
+static const entry *keymap_find(const keymap *k, const char *id)
+{
+    for (size_t i = 0; i < k->count; i++)
+        if (strcmp(k->items[i].id, id) == 0)
+            return &k->items[i];
+    return NULL;
+}
+
+static bool must_have_key(bs_action a)
+{
+    return a == BS_ACTION_SELECT || a == BS_ACTION_BACK || bs_action_is_direction(a);
+}
+
+static bs_key_name_known_fn known_hook;
+
+void bs_input_set_key_name_known(bs_key_name_known_fn fn) { known_hook = fn; }
+bs_key_name_known_fn bs_input_key_name_known(void) { return known_hook; }
+
+/* Builds the map; problems go to `report` (may be NULL). */
+static void build(keymap *k, const bs_config *config, bs_key_name_known_fn known, bs_check_report *report)
+{
+    if (!known)
+        known = known_hook;
+    bool configured[BS_ACTION_COUNT] = {0};
+    keymap mine = {0}; /* the configured keys, valid and unique */
+
+    for (size_t i = 0; config && i < config->key_count; i++) {
+        const bs_key_binding *b = &config->keys[i];
+        bs_action action;
+        if (!bs_action_from_name(b->action, &action)) {
+            if (report)
+                bs_check_report_add(report, BS_CHECK_WARN, "keys", "[keys] has no action called \"%s\", so that line is skipped.",
+                                    b->action);
+            continue;
+        }
+        configured[action] = true;
+        for (size_t j = 0; j < b->key_count; j++) {
+            const char *why = NULL;
+            char *id = identity(b->keys[j], known, &why);
+            if (!id) {
+                if (report) {
+                    char *key = bs_xasprintf("keys.%s", b->action);
+                    bs_check_report_add(report, BS_CHECK_WARN, key, "[keys] %s: \"%s\" %s, so it is skipped.",
+                                        b->action, b->keys[j], why);
+                    free(key);
+                }
+                continue;
+            }
+            const entry *dup = keymap_find(&mine, id);
+            if (dup && dup->action == action) {
+                free(id);
+                continue;
+            }
+            if (dup) {
+                if (report) {
+                    char *key = bs_xasprintf("keys.%s", b->action);
+                    bs_check_report_add(report, BS_CHECK_FAIL, key,
+                                        "[keys] binds \"%s\" to both %s and %s. Give it to one of them.", b->keys[j],
+                                        bs_action_name(dup->action), b->action);
+                    free(key);
+                }
+                free(id);
+                continue;
+            }
+            keymap_add(&mine, id, action);
+            free(id);
+        }
+    }
+
+    /* Configured keys first, then the defaults of the Actions that weren't
+     * configured, minus any key that was given to another Action. */
+    for (size_t i = 0; i < mine.count; i++)
+        keymap_add(k, mine.items[i].id, mine.items[i].action);
+    for (size_t i = 0; i < sizeof defaults / sizeof defaults[0]; i++) {
+        if (configured[defaults[i].action])
+            continue;
+        const char *why;
+        char *id = identity(defaults[i].key, NULL, &why);
+        if (!id)
+            continue;
+        if (!keymap_find(&mine, id))
+            keymap_add(k, id, defaults[i].action);
+        free(id);
+    }
+    keymap_free(&mine);
+
+    if (report) {
+        for (int a = 0; a < BS_ACTION_COUNT; a++) {
+            if (!must_have_key((bs_action)a))
+                continue;
+            bool has = false;
+            for (size_t i = 0; i < k->count; i++)
+                has = has || k->items[i].action == (bs_action)a;
+            if (!has) {
+                char *key = bs_xasprintf("keys.%s", bs_action_name((bs_action)a));
+                bs_check_report_add(report, BS_CHECK_FAIL, key,
+                                    "[keys] leaves %s with no key, so bigscreen couldn't be used. Give %s at least one key.",
+                                    bs_action_name((bs_action)a), bs_action_name((bs_action)a));
+                free(key);
+            }
+        }
+    }
+}
+
+void bs_input_check_keys(const bs_config *config, bs_key_name_known_fn known, bs_check_report *report)
+{
+    keymap k = {0};
+    build(&k, config, known, report);
+    keymap_free(&k);
+}
+
+/* ---- The mapper ------------------------------------------------------------------- */
+
+#define MAX_SLOTS 24
+#define REPEAT_CATCH_UP 4
+
+typedef struct slot {
+    bool used;
+    char id[96];
+    bs_action action;
+    bool long_press;   /* select from a key: waits for the release */
+    bool consumed;     /* the long-press fired */
+    int64_t pressed_ms;
+    int64_t repeat_next_us; /* -1 = does not repeat */
+} slot;
+
+struct bs_input_mapper {
+    keymap map;
+    bs_key_name_known_fn known;
+    slot slots[MAX_SLOTS];
+};
+
+bs_input_mapper *bs_input_mapper_new(const bs_config *config, bs_key_name_known_fn known, bs_check_report *problems)
+{
+    bs_input_mapper *m = bs_xcalloc(1, sizeof *m);
+    bs_check_report scratch = {0};
+    build(&m->map, config, known, &scratch);
+    for (size_t i = 0; i < scratch.count; i++) {
+        if (scratch.items[i].status == BS_CHECK_WARN) {
+            BS_LOG_W("keys", "%s", scratch.items[i].message);
+            if (problems)
+                bs_check_report_add(problems, BS_CHECK_WARN, scratch.items[i].key, "%s", scratch.items[i].message);
+        }
+    }
+    bs_check_report_clear(&scratch);
+    return m;
+}
+
+void bs_input_mapper_free(bs_input_mapper *m)
+{
+    if (!m)
+        return;
+    keymap_free(&m->map);
+    free(m);
+}
+
+static bool lookup_id(const bs_input_mapper *m, const char *name, int kernel_code, bs_action *out)
+{
+    if (name && name[0]) {
+        char *norm = normalize(name);
+        const entry *e = keymap_find(&m->map, norm);
+        free(norm);
+        if (e) {
+            *out = e->action;
+            return true;
+        }
+    }
+    if (kernel_code > 0) {
+        char id[24];
+        snprintf(id, sizeof id, "#%d", kernel_code);
+        const entry *e = keymap_find(&m->map, id);
+        if (e) {
+            *out = e->action;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool bs_input_mapper_lookup(const bs_input_mapper *m, const char *name, int kernel_code, bs_action *out)
+{
+    return lookup_id(m, name, kernel_code, out);
+}
+
+/* The Error page's way out, whatever [keys] says. */
+static bool error_page_key(const char *name, bs_action *out)
+{
+    static const struct {
+        const char *norm;
+        bs_action action;
+    } table[] = {
+        {"return", BS_ACTION_SELECT}, {"keypadenter", BS_ACTION_SELECT}, {"escape", BS_ACTION_BACK},
+        {"up", BS_ACTION_UP},         {"down", BS_ACTION_DOWN},          {"left", BS_ACTION_LEFT},
+        {"right", BS_ACTION_RIGHT},
+    };
+    char *norm = normalize(name);
+    bool found = false;
+    for (size_t i = 0; i < sizeof table / sizeof table[0] && !found; i++) {
+        if (strcmp(table[i].norm, norm) == 0) {
+            *out = table[i].action;
+            found = true;
+        }
+    }
+    free(norm);
+    return found;
+}
+
+/* Letters, digits and Space type in text mode. */
+static bool types_text(const char *name)
+{
+    if (strcmp(name, "Space") == 0)
+        return true;
+    return name[0] && !name[1] && isalnum((unsigned char)name[0]);
+}
+
+static bool repeats(bs_action a) { return bs_action_is_direction(a) || a == BS_ACTION_PAGE_UP || a == BS_ACTION_PAGE_DOWN; }
+
+static slot *find_slot(bs_input_mapper *m, const char *id)
+{
+    for (int i = 0; i < MAX_SLOTS; i++)
+        if (m->slots[i].used && strcmp(m->slots[i].id, id) == 0)
+            return &m->slots[i];
+    return NULL;
+}
+
+static void emit_one(bs_input_emit_fn emit, void *user, bs_action action, bs_action_phase phase)
+{
+    emit(user, &(bs_action_event){.action = action, .phase = phase});
+}
+
+static void slot_down(bs_input_mapper *m, const char *id, bs_action action, bool long_press_ok, int64_t now_ms,
+                      bs_input_emit_fn emit, void *user)
+{
+    if (find_slot(m, id))
+        return;
+    slot *s = NULL;
+    for (int i = 0; i < MAX_SLOTS && !s; i++)
+        if (!m->slots[i].used)
+            s = &m->slots[i];
+    if (!s)
+        return; /* a keyboard with 24 keys down at once is not a keyboard */
+    *s = (slot){.used = true, .action = action, .pressed_ms = now_ms, .repeat_next_us = -1};
+    snprintf(s->id, sizeof s->id, "%s", id);
+    if (long_press_ok && action == BS_ACTION_SELECT) {
+        s->long_press = true;
+        return;
+    }
+    if (repeats(action))
+        s->repeat_next_us = (now_ms + BS_REPEAT_DELAY_MS) * 1000;
+    emit_one(emit, user, action, BS_ACTION_PRESS);
+}
+
+static void slot_up(bs_input_mapper *m, const char *id, bs_input_emit_fn emit, void *user)
+{
+    slot *s = find_slot(m, id);
+    if (!s)
+        return;
+    slot done = *s;
+    s->used = false;
+    if (done.long_press) {
+        if (!done.consumed) {
+            emit_one(emit, user, done.action, BS_ACTION_PRESS);
+            emit_one(emit, user, done.action, BS_ACTION_RELEASE);
+        }
+        return;
+    }
+    emit_one(emit, user, done.action, BS_ACTION_RELEASE);
+}
+
+void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t now_ms, const bs_input_context *ctx,
+                            bs_input_emit_fn emit, void *user)
+{
+    const char *name = key->name ? key->name : "";
+    char id[96];
+    snprintf(id, sizeof id, "%s|%d", name, key->kernel_code);
+    if (!key->down) {
+        slot_up(m, id, emit, user);
+        return;
+    }
+    bs_action action;
+    bool mapped = false;
+    if (ctx->error_page && error_page_key(name, &action))
+        mapped = true;
+    else if (ctx->text_mode && types_text(name))
+        return;
+    else
+        mapped = lookup_id(m, name, key->kernel_code, &action);
+    if (!mapped)
+        return;
+    slot_down(m, id, action, !ctx->error_page, now_ms, emit, user);
+}
+
+void bs_input_mapper_on_held(bs_input_mapper *m, const char *source, bs_action action, bool down, int64_t now_ms,
+                             bs_input_emit_fn emit, void *user)
+{
+    char id[96];
+    snprintf(id, sizeof id, "held:%s", source);
+    if (down)
+        slot_down(m, id, action, false, now_ms, emit, user);
+    else
+        slot_up(m, id, emit, user);
+}
+
+void bs_input_mapper_tick(bs_input_mapper *m, int64_t now_ms, const bs_input_context *ctx, bs_input_emit_fn emit,
+                          void *user)
+{
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        slot *s = &m->slots[i];
+        if (!s->used)
+            continue;
+        if (s->long_press && !s->consumed && now_ms - s->pressed_ms >= BS_LONG_PRESS_MS) {
+            s->consumed = true;
+            emit_one(emit, user, BS_ACTION_MENU, BS_ACTION_PRESS);
+            emit_one(emit, user, BS_ACTION_MENU, BS_ACTION_RELEASE);
+            continue;
+        }
+        int steps = 0;
+        while (s->used && s->repeat_next_us >= 0 && s->repeat_next_us <= now_ms * 1000) {
+            if (steps++ == REPEAT_CATCH_UP) { /* a long stall: don't flood, carry on from now */
+                s->repeat_next_us = now_ms * 1000 + 1000000 / BS_REPEAT_RATE_HZ;
+                break;
+            }
+            bool fast = ctx->fast_repeat && now_ms - s->pressed_ms >= BS_REPEAT_FAST_AFTER_MS;
+            s->repeat_next_us += 1000000 / (fast ? BS_REPEAT_FAST_RATE_HZ : BS_REPEAT_RATE_HZ);
+            emit_one(emit, user, s->action, BS_ACTION_REPEAT);
+        }
+    }
+}
+
+int64_t bs_input_mapper_next_deadline_ms(const bs_input_mapper *m)
+{
+    int64_t next = -1;
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        const slot *s = &m->slots[i];
+        if (!s->used)
+            continue;
+        int64_t due = -1;
+        if (s->long_press && !s->consumed)
+            due = s->pressed_ms + BS_LONG_PRESS_MS;
+        else if (s->repeat_next_us >= 0)
+            due = (s->repeat_next_us + 999) / 1000;
+        if (due >= 0 && (next < 0 || due < next))
+            next = due;
+    }
+    return next;
+}

@@ -186,6 +186,23 @@ static void test_config_flag_is_honoured(void)
     cli_env_free(env);
 }
 
+static void test_keys_problems_are_reported(void)
+{
+    cli_env *env = cli_env_new();
+    char *src = sources(env);
+    char *toml = bs_xasprintf("%s[keys]\nsearch = [\"F3\"]\nhome = [\"F3\"]\nselect = []\nmenu = [\"NoSuchKeyName\", \"F4\"]\n", src);
+    free(src);
+    cli_env_write_config(env, toml, 0600);
+    cli_result r = cli_run(env, "--check", NULL);
+    CHECK_INT(r.exit_code, 1);
+    CHECK_CONTAINS(r.out, "✗ [keys] binds \"F3\" to both search and home.");
+    CHECK_CONTAINS(r.out, "✗ [keys] leaves select with no key");
+    CHECK_CONTAINS(r.out, "! [keys] menu: \"NoSuchKeyName\" isn't an SDL key name, so it is skipped.");
+    free(toml);
+    cli_result_free(&r);
+    cli_env_free(env);
+}
+
 static void test_bad_usage_exits_2(void)
 {
     cli_env *env = cli_env_new();
@@ -215,6 +232,7 @@ int main(void)
     RUN(test_toml_syntax_error_fails);
     RUN(test_unwritable_cache_dir_fails);
     RUN(test_config_flag_is_honoured);
+    RUN(test_keys_problems_are_reported);
     RUN(test_bad_usage_exits_2);
     return test_report();
 }

@@ -15,6 +15,7 @@
 #include "core/action.h"
 #include "core/config.h"
 #include "core/diag.h"
+#include "core/input_mapper.h"
 #include "core/paths.h"
 #include "core/ports.h"
 #include "core/screen_model.h"
@@ -34,6 +35,9 @@ typedef struct bs_core_init {
     /* The blocking startup report (startup.h) the Error page lists. Only
      * read when `config` is NULL. */
     const bs_check_report *startup_report;
+    /* Appended by ticket 22: whether SDL knows a key name, for [keys]
+     * validation. NULL = the hook set with bs_input_set_key_name_known. */
+    bs_key_name_known_fn key_name_known;
 } bs_core_init;
 
 /* Opens catalog.db (cache dir) and state.db (data dir), creating the dirs
@@ -56,6 +60,15 @@ void bs_core_close(bs_core *core);
 
 /* An Action from the Input Mapper (see action.h). */
 void bs_core_on_action(bs_core *core, const bs_action_event *event);
+
+/* A raw key edge from a keyboard or remote (OS repeat excluded): the Input
+ * Mapper turns it into Actions, with repeat and long-press on the core's
+ * deadlines. Time is the Clock port's. */
+void bs_core_on_key(bs_core *core, const bs_raw_key *key);
+/* A held button from a source that has no key name (the pad, ticket 23):
+ * PRESS now, REPEAT while held, RELEASE on up. `source` identifies the
+ * button ("pad0:dpad_up"). Not for pad A, which sends a PRESS Action. */
+void bs_core_on_held_action(bs_core *core, const char *source, bs_action action, bool down);
 
 /* Typed text (UTF-8) from a physical keyboard, while the model's
  * `wants_text` is set; otherwise ignored. */

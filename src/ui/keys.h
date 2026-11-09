@@ -1,9 +1,8 @@
 /*
- * A minimal keyboard -> Action table so the app can be driven: arrows,
- * Return/keypad Enter/Space, Escape, M, and for playback Shift, PageUp/
- * PageDown and the media keys. The loop sends a key's press and its
- * release (playback scrubs on hold). The Input Mapper (ticket 22) replaces
- * it with [keys] bindings, remotes and repeat.
+ * The platform's half of the Input Mapper (core/input_mapper.h): turning an
+ * SDL key event into the raw key the core maps. SDL's key name comes from
+ * SDL_GetKeyName; the kernel code from SDL3's event.key.raw, converted per
+ * backend (Wayland already sends evdev codes, X11 adds 8).
  */
 #ifndef BS_UI_KEYS_H
 #define BS_UI_KEYS_H
@@ -11,11 +10,13 @@
 #include <SDL3/SDL.h>
 #include <stdbool.h>
 
-#include "core/action.h"
+#include "core/input_mapper.h"
 
-/* false for a key with no Action. In `text_mode` (the Screen Model's
- * wants_text: Search) letters, digits and Space type instead of acting, so
- * they map to nothing; Backspace is Back (Search turns it into a delete). */
-bool bs_key_to_action(SDL_Keycode key, bool text_mode, bs_action *out);
+/* The raw key for an SDL key event. `name` points into SDL's name buffer
+ * and is valid until the next SDL_GetKeyName call. */
+bs_raw_key bs_keys_raw(const SDL_KeyboardEvent *e);
+
+/* Whether SDL knows a key name (for [keys] validation; needs no video). */
+bool bs_keys_name_known(const char *name);
 
 #endif

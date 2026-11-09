@@ -31,6 +31,7 @@ core_sources = files(
   'util.c',
   'watch_rules.c',
   'background_checks.c',
+  'input_mapper.c',
   'notices.c',
   'screens/error_page.c',
   'screens/notices_page.c',

@@ -1,0 +1,80 @@
+/*
+ * The Input Mapper (spec module 3): raw device events in, Actions out.
+ *
+ * Keyboards and remotes arrive as raw keys (SDL's key name plus the Linux
+ * kernel code); the pad (ticket 23) arrives as held Actions. The mapper owns
+ * the bindings ([keys] over the defaults of wayfinder ticket 19), bigscreen's
+ * own repeat (OS repeat is ignored upstream) and the long-press on select.
+ * It has no ports: time and the screen context are passed in, and Actions
+ * come back through an emit callback. The core owns one (core.c).
+ *
+ * Repeat: a held direction or page_* key emits PRESS, then REPEAT after
+ * BS_REPEAT_DELAY_MS, at BS_REPEAT_RATE_HZ, or BS_REPEAT_FAST_RATE_HZ once
+ * held BS_REPEAT_FAST_AFTER_MS when `fast_repeat` (a grid or Episode list is
+ * showing). Long-press: a keyboard or remote select is delayed to its
+ * release (PRESS then RELEASE) if held under BS_LONG_PRESS_MS; at that
+ * mark menu fires at once (PRESS, RELEASE) and the release does nothing.
+ */
+#ifndef BS_INPUT_MAPPER_H
+#define BS_INPUT_MAPPER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "core/action.h"
+#include "core/config.h"
+#include "core/startup.h"
+
+/* One key edge from a device. OS key repeat is not passed in. */
+typedef struct bs_raw_key {
+    const char *name; /* SDL_GetKeyName: "Return", "AC Back", "" when SDL has none */
+    int kernel_code;  /* Linux KEY_*; 0 = unknown */
+    bool down;
+} bs_raw_key;
+
+/* Whether SDL knows a key name (SDL_GetKeyFromName != SDLK_UNKNOWN); the
+ * binary supplies it, tests fake it. Unset: every name is accepted. */
+typedef bool (*bs_key_name_known_fn)(const char *name);
+void bs_input_set_key_name_known(bs_key_name_known_fn fn);
+bs_key_name_known_fn bs_input_key_name_known(void);
+
+/* The [keys] rules, as a pure check over the config: a BS_CHECK_WARN item
+ * for each entry that is skipped (unknown Action or key name), a
+ * BS_CHECK_FAIL for each blocking problem (the same key under two Actions;
+ * select, back or a direction left with no key). `known` NULL = the hook
+ * above. Items are keyed "keys.<action>". */
+void bs_input_check_keys(const bs_config *config, bs_key_name_known_fn known, bs_check_report *report);
+
+typedef struct bs_input_mapper bs_input_mapper;
+
+typedef struct bs_input_context {
+    bool text_mode;   /* the model's wants_text: letters, digits and Space type */
+    bool error_page;  /* Enter, Escape and the arrows always map */
+    bool fast_repeat; /* a grid or Episode list is the content screen */
+} bs_input_context;
+
+typedef void (*bs_input_emit_fn)(void *user, const bs_action_event *event);
+
+/* `config` NULL = the defaults alone. Skipped [keys] entries are added to
+ * `problems` (if non-NULL) as BS_CHECK_WARN. */
+bs_input_mapper *bs_input_mapper_new(const bs_config *config, bs_key_name_known_fn known,
+                                     bs_check_report *problems);
+void bs_input_mapper_free(bs_input_mapper *m);
+
+/* What a key maps to now (no state); false for none. For `bigscreen keys`. */
+bool bs_input_mapper_lookup(const bs_input_mapper *m, const char *name, int kernel_code, bs_action *out);
+
+void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t now_ms, const bs_input_context *ctx,
+                            bs_input_emit_fn emit, void *user);
+/* A held Action from a source with no key name (a pad's d-pad or stick,
+ * `source` any stable string): PRESS now, REPEAT while held, RELEASE on up.
+ * No long-press. */
+void bs_input_mapper_on_held(bs_input_mapper *m, const char *source, bs_action action, bool down, int64_t now_ms,
+                             bs_input_emit_fn emit, void *user);
+/* Emits whatever repeat or long-press is due at `now_ms`. */
+void bs_input_mapper_tick(bs_input_mapper *m, int64_t now_ms, const bs_input_context *ctx, bs_input_emit_fn emit,
+                          void *user);
+/* Monotonic ms of the next repeat or long-press, or -1. */
+int64_t bs_input_mapper_next_deadline_ms(const bs_input_mapper *m);
+
+#endif

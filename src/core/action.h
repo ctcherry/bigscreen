@@ -47,7 +47,9 @@ typedef enum bs_action {
  * so `{.action = a}` is a press. The loop sends RELEASE when a mapped key
  * comes up; only screens that ask for releases (bs_screen_ops
  * .wants_releases) see them, so every other screen acts on presses alone.
- * REPEAT is reserved for the Input Mapper's own repeat (ticket 22). */
+ * REPEAT is the Input Mapper's own repeat of a held direction or page_*
+ * (ticket 22); it reaches every screen like PRESS, except that the playback
+ * screen ignores it. */
 typedef enum bs_action_phase {
     BS_ACTION_PRESS,
     BS_ACTION_RELEASE,
