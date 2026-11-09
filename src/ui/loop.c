@@ -421,7 +421,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     setlocale(LC_TIME, ""); /* "Ends at" follows the Household's 12/24-hour clock */
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1"); /* let the TV sleep */
     SDL_SetHint(SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME, "Playing a video"); /* the inhibit, while playing */
-    SDL_SetHint(SDL_HINT_APP_ID, "bigscreen");
+    SDL_SetHint(SDL_HINT_APP_ID, "io.github.ctcherry.bigscreen");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         *error = bs_xasprintf("bigscreen couldn't open its window (%s). Start it from a desktop session.",
                               SDL_GetError());

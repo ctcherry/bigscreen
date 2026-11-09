@@ -4,6 +4,8 @@
 
 Created in [T3 Code](https://t3.codes).
 
+Household admin: [installing on linuxbox](docs/install.md).
+
 ## Building and testing
 
 ```sh
@@ -41,7 +43,8 @@ Warnings are errors in the default (dev) build. For a sanitizer run:
   - `backdrop.c` — the page backdrop's cross-fade (fanart, else the blurred poster), a pure state machine unit-tested in `tests/ui/`; `backdrop_draw.c` draws it. `info_area.c` — the clearlogo-or-title, details line and overview, for any page that shows a Title's information area.
 - `src/cli/` — the `bigscreen` binary and its subcommands. A plain launch opens the window; `--check`, `paths`, `keys` (a window that shows each press: key name, kernel code, Action, a `[keys]` line to paste; takes no lock; media keys and the Search key may be grabbed by Plasma and never reach bigscreen there, so OK, Space and `/` cover them), `display-modes` (the outputs and modes the switcher sees, and any leftover marker; read-only) and `--sync-once` never start SDL.
   - `supervisor.c` — the Supervisor (ADR 0006), libc and `src/display/` only. A plain launch runs it from `main.c` before anything initialises SDL, GL or libmpv. It takes the single-instance lock (`$XDG_RUNTIME_DIR/bigscreen.lock`, or `$XDG_RUNTIME_DIR/app/$FLATPAK_ID/` in the Flatpak) and opens `bigscreen.sock` beside it, or hands a second launch's raise (and its `XDG_ACTIVATION_TOKEN`) to the running app and exits 0. Then it forks: the child is the app, the parent forwards SIGTERM/SIGINT/SIGHUP, waits, puts back a leftover display-mode marker, and exits with the child's status. The CLI commands never fork or lock. The app side is `platform/raise_listener.c` (accepts on the socket, wakes the loop) and `ui/raise.c` (xdg-activation with the token, then `SDL_RaiseWindow`).
-- `packaging/flatpak/` — the dev Flatpak (manifest, `build-bundle.sh`, `serve.sh`) and the exact commands linuxbox runs; see its `README.md`.
+- `docs/install.md` — the admin's guide: build, install, alias, autostart, overrides, cage/gamescope.
+- `packaging/flatpak/` — the Flatpak (manifest, `.desktop` entry, icon, `build-bundle.sh`, `serve.sh`) and the exact commands linuxbox runs; see its `README.md`.
 - `assets/fonts/` — Inter (OFL), installed to `<datadir>/bigscreen/fonts`; `BIGSCREEN_DATA_DIR` overrides where it is looked for.
 - `tests/core/` — seam 1: the core in-process over the fakes, with real `catalog.db`/`state.db` on temp dirs (`harness.h`). One `test_<area>.c` per area, listed in `tests/meson.build`.
 - `tests/cli/` — seam 2: the binary run as a subprocess against a temp `HOME` and `XDG_RUNTIME_DIR` (`cli_harness.h`), with a fake Sonarr/Radarr HTTP server (`fake_source.py`, started by `cli_source_start`). `test_cli_supervisor.c` runs the real Supervisor around a fake app (`fake_supervised_app.c`) in the background (`cli_spawn`).

@@ -26,6 +26,8 @@ bool bs_paths_from_env(const char *(*lookup)(const char *name), bs_paths *out)
     if (home && home[0] != '/')
         home = NULL;
     out->home = home ? bs_xstrdup(home) : NULL;
+    const char *flatpak_id = lookup("FLATPAK_ID");
+    out->flatpak_id = flatpak_id && flatpak_id[0] ? bs_xstrdup(flatpak_id) : NULL;
     char *config_dir = base_dir(lookup, "XDG_CONFIG_HOME", home, ".config");
     out->dirs.cache = base_dir(lookup, "XDG_CACHE_HOME", home, ".cache");
     out->dirs.data = base_dir(lookup, "XDG_DATA_HOME", home, ".local/share");
@@ -45,6 +47,7 @@ bool bs_paths_from_env(const char *(*lookup)(const char *name), bs_paths *out)
 void bs_paths_free(bs_paths *paths)
 {
     free(paths->home);
+    free(paths->flatpak_id);
     free(paths->config_file);
     free(paths->dirs.cache);
     free(paths->dirs.data);
@@ -53,14 +56,40 @@ void bs_paths_free(bs_paths *paths)
     *paths = (bs_paths){0};
 }
 
+/* Inside the Flatpak, ~/.var/app/<id>/<kind>/bigscreen is the host's
+ * <host>/bigscreen bind-mounted. Returns the host spelling of `path`, or
+ * NULL if `path` isn't under one of them. */
+static char *host_name_of_sandbox_path(const bs_paths *paths, size_t home_len, const char *path)
+{
+    static const struct {
+        const char *kind, *host;
+    } mounts[] = {{"config", ".config"}, {"cache", ".cache"}, {"data", ".local/share"}};
+    for (size_t i = 0; i < sizeof mounts / sizeof mounts[0]; i++) {
+        char *prefix = bs_xasprintf("%.*s/.var/app/%s/%s/bigscreen", (int)home_len, paths->home,
+                                    paths->flatpak_id, mounts[i].kind);
+        size_t n = strlen(prefix);
+        bool under = strncmp(path, prefix, n) == 0 && (path[n] == '/' || path[n] == '\0');
+        free(prefix);
+        if (under)
+            return bs_xasprintf("~/%s/bigscreen%s", mounts[i].host, path + n);
+    }
+    return NULL;
+}
+
 char *bs_paths_display(const bs_paths *paths, const char *path)
 {
     if (paths->home) {
         size_t n = strlen(paths->home);
         while (n > 1 && paths->home[n - 1] == '/')
             n--;
-        if (strncmp(path, paths->home, n) == 0 && path[n] == '/')
+        if (strncmp(path, paths->home, n) == 0 && path[n] == '/') {
+            if (paths->flatpak_id) {
+                char *host = host_name_of_sandbox_path(paths, n, path);
+                if (host)
+                    return host;
+            }
             return bs_xasprintf("~%s", path + n);
+        }
     }
     return bs_xstrdup(path);
 }

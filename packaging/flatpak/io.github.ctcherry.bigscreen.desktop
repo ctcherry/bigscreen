@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=bigscreen
+GenericName=Media browser
+Comment=Browse and play the Household's Sonarr and Radarr library on the TV
+Exec=bigscreen-flatpak
+Icon=io.github.ctcherry.bigscreen
+Terminal=false
+Categories=AudioVideo;Video;Player;
+# SDL sets the window's app id to the Flatpak id (src/ui/loop.c), so KDE's
+# menu, taskbar and "one entry, one window" matching line up.
+StartupWMClass=io.github.ctcherry.bigscreen
+StartupNotify=false

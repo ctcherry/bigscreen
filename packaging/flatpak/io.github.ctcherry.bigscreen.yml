@@ -1,4 +1,4 @@
-# Dev Flatpak for bigscreen (ticket 26; ticket 25 finishes it).
+# Flatpak for bigscreen (tickets 26 and 25).
 # Build with packaging/flatpak/build-bundle.sh, not by hand.
 #
 # The 26.08 runtime already has SDL 3.4, epoxy, HarfBuzz, FreeType, curl,
@@ -262,3 +262,5 @@ modules:
         sha256: 014582b328e13671dea64fcb49a795e70142360216a505212b8045134781b3b5
     post-install:
       - install -Dm755 "${FLATPAK_BUILDER_BUILDDIR}/packaging/flatpak/bigscreen-flatpak.sh" /app/bin/bigscreen-flatpak
+      - install -Dm644 "${FLATPAK_BUILDER_BUILDDIR}/packaging/flatpak/io.github.ctcherry.bigscreen.desktop" /app/share/applications/io.github.ctcherry.bigscreen.desktop
+      - install -Dm644 "${FLATPAK_BUILDER_BUILDDIR}/packaging/flatpak/io.github.ctcherry.bigscreen.svg" /app/share/icons/hicolor/scalable/apps/io.github.ctcherry.bigscreen.svg

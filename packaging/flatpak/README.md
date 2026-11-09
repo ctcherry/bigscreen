@@ -1,6 +1,6 @@
 # Dev Flatpak bundle
 
-Everything is built on the dev box. linuxbox (Bazzite) never compiles anything: it downloads a `.flatpak` bundle from a temporary HTTP server on the dev box and installs it `--user`. This is ticket 26; ticket 25 adds the `.desktop` entry, icon, autostart and cage/gamescope docs.
+Everything is built on the dev box. linuxbox (Bazzite) never compiles anything: it downloads a `.flatpak` bundle from a temporary HTTP server on the dev box and installs it `--user`. This is ticket 26; the admin-facing guide is `docs/install.md`. The manifest installs `io.github.ctcherry.bigscreen.desktop` (Multimedia; `StartupWMClass` is the Flatpak id, which is also SDL's window app id) and the icon `io.github.ctcherry.bigscreen.svg` (the `B` of `assets/icon.svg` drawn as a path, because Flatpak's icon validator has no fonts).
 
 Files here:
 
@@ -84,7 +84,7 @@ The sandbox grants exactly `xdg-config/bigscreen`, `xdg-cache/bigscreen`, `xdg-d
 | `state.db` (watch state) | `~/.local/share/bigscreen/` |
 | `bigscreen.log` | `~/.local/state/bigscreen/` |
 
-How that works (checked with flatpak 1.18.4 on the dev box): inside the sandbox Flatpak sets `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_DATA_HOME` to `~/.var/app/io.github.ctcherry.bigscreen/{config,cache,data}`. For each `xdg-*/bigscreen` grant it also bind-mounts the host directory at `~/.var/app/io.github.ctcherry.bigscreen/<config|cache|data>/bigscreen`. So `--check` and the log print paths like `~/.var/app/io.github.ctcherry.bigscreen/config/bigscreen/config.toml`, but that path *is* the host's `~/.config/bigscreen/config.toml`. Edit the host file. Flatpak sets `XDG_STATE_HOME` the same way but doesn't mirror the state grant, and a manifest can't override that variable. So `bigscreen-flatpak.sh` points `XDG_STATE_HOME` at `~/.local/state`, and `--check` shows `~/.local/state/bigscreen` for the log.
+How that works (checked with flatpak 1.18.4 on the dev box): inside the sandbox Flatpak sets `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_DATA_HOME` to `~/.var/app/io.github.ctcherry.bigscreen/{config,cache,data}`. For each `xdg-*/bigscreen` grant it also bind-mounts the host directory at `~/.var/app/io.github.ctcherry.bigscreen/<config|cache|data>/bigscreen`. `--check` and `paths` map those back and print the host names (`~/.config/bigscreen/config.toml`), since `FLATPAK_ID` is set. Flatpak sets `XDG_STATE_HOME` the same way but doesn't mirror the state grant, and a manifest can't override that variable. So `bigscreen-flatpak.sh` points `XDG_STATE_HOME` at `~/.local/state`, and `--check` shows `~/.local/state/bigscreen` for the log.
 
 Limits that follow from the sandbox:
 

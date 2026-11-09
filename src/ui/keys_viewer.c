@@ -117,7 +117,7 @@ static void inject(const char *list)
 
 int bs_keys_viewer_run(const bs_input_mapper *mapper, const char *font_dir, char **error)
 {
-    SDL_SetHint(SDL_HINT_APP_ID, "bigscreen");
+    SDL_SetHint(SDL_HINT_APP_ID, "io.github.ctcherry.bigscreen");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         *error = bs_xasprintf("bigscreen couldn't open its window (%s). Start it from a desktop session.",
                               SDL_GetError());

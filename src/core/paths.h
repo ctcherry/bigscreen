@@ -20,6 +20,7 @@ typedef struct bs_dirs {
 
 typedef struct bs_paths {
     char *home;        /* for showing paths as ~/...; may be NULL */
+    char *flatpak_id;  /* $FLATPAK_ID when sandboxed, else NULL */
     char *config_file;
     bs_dirs dirs;
     char *log_file;
@@ -30,7 +31,11 @@ typedef struct bs_paths {
 bool bs_paths_from_env(const char *(*lookup)(const char *name), bs_paths *out);
 void bs_paths_free(bs_paths *paths);
 
-/* "~/.config/bigscreen/config.toml" for paths under home; a copy otherwise. */
+/* "~/.config/bigscreen/config.toml" for paths under home; a copy otherwise.
+ * In a Flatpak (FLATPAK_ID set) the bind-mounted
+ * ~/.var/app/<id>/{config,cache,data}/bigscreen show under their host names
+ * (~/.config/bigscreen, ~/.cache/bigscreen, ~/.local/share/bigscreen): same
+ * directory, the one the admin edits (ADR 0006). */
 char *bs_paths_display(const bs_paths *paths, const char *path);
 
 char *bs_dirs_catalog_db(const bs_dirs *dirs);
