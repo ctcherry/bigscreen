@@ -93,8 +93,8 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
 
     int count = g ? (int)g->item_count : 0;
     if (count == 0) {
-        bs_text_draw(ctx->text, BS_FONT_REGULAR, 34, L->left, L->top + 60,
-                     "There are no Movies with a file in Radarr yet.", BS_COLOR_TEXT_DIM);
+        if (g && g->empty_text)
+            bs_text_draw(ctx->text, BS_FONT_REGULAR, 34, L->left, L->top + 60, g->empty_text, BS_COLOR_TEXT_DIM);
         return;
     }
 

@@ -99,6 +99,8 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
 {
     const grid_state *g = screen->state;
     int section = bs_model_add_section(model, BS_SECTION_GRID, "Movies", BS_POSTER_GRID_COLUMNS);
+    /* Wayfinder 18's empty-grid sentence; the Unwatched-filter variant comes with ticket 19. */
+    bs_model_section_set_empty_text(model, section, "No Movies yet");
     for (size_t i = 0; i < g->movies.count; i++) {
         const bs_library_movie *m = &g->movies.items[i];
         bs_model_item *item = bs_model_add_item(model, section, BS_CARD_POSTER, BS_SUBJECT_MOVIE, m->key);

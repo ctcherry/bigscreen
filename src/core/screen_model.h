@@ -90,6 +90,7 @@ typedef struct bs_model_section {
     bs_section_kind kind;
     char *title;    /* "Movies", "Continue Watching", ...; may be NULL */
     int columns;    /* grids: items per row; 0 otherwise */
+    char *empty_text; /* the one-sentence empty state shown when there are no items; may be NULL */
     bs_model_item *items;
     size_t item_count;
     size_t item_cap;
@@ -135,6 +136,8 @@ void bs_model_push_screen(bs_screen_model *model, bs_screen_kind kind, bs_subjec
                           const char *subject_key);
 /* Returns the new section's index. */
 int bs_model_add_section(bs_screen_model *model, bs_section_kind kind, const char *title, int columns);
+/* Sets the sentence shown when the section has no items. */
+void bs_model_section_set_empty_text(bs_screen_model *model, int section, const char *text);
 /* Adds a blank item to a section; the pointer is valid until the next add. */
 bs_model_item *bs_model_add_item(bs_screen_model *model, int section, bs_card_kind card,
                                  bs_subject_kind subject_kind, const char *subject_key);

@@ -155,6 +155,7 @@ static void test_an_empty_library_has_an_empty_grid_and_no_focus(void)
     fake_radarr_serve_movies(&env->http, NULL, 0);
     bs_core *core = start_and_sync(env);
     CHECK_INT(grid(core) ? grid(core)->item_count : 99, 0);
+    CHECK_STR(grid(core) ? grid(core)->empty_text : NULL, "No Movies yet");
     CHECK(bs_model_focused(bs_core_model(core)) == NULL);
     press(core, BS_ACTION_RIGHT);
     press(core, BS_ACTION_DOWN);
