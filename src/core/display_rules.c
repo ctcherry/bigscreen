@@ -1,11 +1,13 @@
 /* Refresh-rate rules; see display_rules.h. */
 #include "core/display_rules.h"
 
+#include "core/tunables.h"
+
 #include <math.h>
 
-#define STRICT 0.0005 /* 0.05%: tells 23.976 from 24 and 59.94 from 60 */
-#define LOOSE 0.005   /* 0.5%: an estimated frame rate */
-#define MAX_MULTIPLE 5
+#define STRICT BS_DISPLAY_RATE_STRICT
+#define LOOSE BS_DISPLAY_RATE_LOOSE
+#define MAX_MULTIPLE BS_DISPLAY_RATE_MAX_MULTIPLE
 
 static const double rates[] = {24000.0 / 1001.0, 24.0, 25.0, 30000.0 / 1001.0, 50.0, 60000.0 / 1001.0, 60.0};
 

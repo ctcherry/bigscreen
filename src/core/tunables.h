@@ -22,6 +22,12 @@
 #define BS_SHARE_STALL_SPINNER_MS 5000
 #define BS_SHARE_STALL_STOP_MS 60000
 
+/* Display Mode Switcher (the re-lock delays are config) */
+#define BS_DISPLAY_RATE_STRICT 0.0005    /* 0.05%: tells 23.976 from 24 and 59.94 from 60 */
+#define BS_DISPLAY_RATE_LOOSE 0.005      /* 0.5%: an estimated frame rate */
+#define BS_DISPLAY_RATE_MAX_MULTIPLE 5   /* a display rate up to 5x the frame rate matches */
+#define BS_DISPLAY_ANSWER_TIMEOUT_MS 10000 /* no applied()/failed() by then: play at the current rate */
+
 /* Input Mapper */
 #define BS_REPEAT_DELAY_MS 400
 #define BS_REPEAT_RATE_HZ 8

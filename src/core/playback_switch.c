@@ -18,6 +18,7 @@
 #include "core/log.h"
 #include "core/playback.h"
 #include "core/playback_internal.h"
+#include "core/tunables.h"
 #include "core/util.h"
 
 static const bs_display_port *display_port(const bs_core *core) { return bs_core_ports(core)->display; }
@@ -88,11 +89,14 @@ static void hold_until(bs_core *core, bs_playback *p, int64_t due_ms)
     p->hold_due_ms = due_ms;
 }
 
-static void hold_waiting(bs_playback *p)
+/* Holds until the compositor answers. A compositor that never answers
+ * mustn't hold forever: after BS_DISPLAY_ANSWER_TIMEOUT_MS bigscreen plays
+ * at the current rate (hold_due_ms is that safety deadline while waiting). */
+static void hold_waiting(bs_core *core, bs_playback *p)
 {
     p->phase = BS_PLAYBACK_HOLD;
     p->hold_waiting = true;
-    p->hold_due_ms = -1;
+    p->hold_due_ms = bs_pb_monotonic_now(core) + BS_DISPLAY_ANSWER_TIMEOUT_MS;
 }
 
 /* No switch: start now, or once the TV/AVR has settled after our last
@@ -116,7 +120,7 @@ static void decide(bs_core *core, bs_playback *p)
     struct bs_pb_display *d = &p->display;
     if (d->pending != BS_PB_DISPLAY_IDLE) {
         /* The last session's restore is still being answered. */
-        hold_waiting(p);
+        hold_waiting(core, p);
         return;
     }
     const bs_config *config = bs_core_config(core);
@@ -159,7 +163,7 @@ static void decide(bs_core *core, bs_playback *p)
     d->pending = BS_PB_DISPLAY_SWITCHING;
     d->from = cur;
     d->to = want;
-    hold_waiting(p);
+    hold_waiting(core, p);
 }
 
 void bs_pb_switch_on_loaded(bs_core *core, bs_playback *p, double fps)
@@ -217,8 +221,15 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
                 ask_restore(core, p);
             return false;
         }
-        if (!waiting)
+        if (!waiting) {
+            /* A late answer after the safety timeout: the film is already
+             * playing, so tell mpv the rate it now runs at. */
+            const bs_player_port *player = bs_core_ports(core)->player;
+            if (applied && p->active && (p->phase == BS_PLAYBACK_PLAYING || p->phase == BS_PLAYBACK_PAUSED) &&
+                player->set_display_fps_override)
+                player->set_display_fps_override(player->self, d->to.refresh_hz);
             return false;
+        }
         if (applied)
             hold_until(core, p, d->settled_ms);
         else
@@ -248,9 +259,16 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
 
 bool bs_pb_switch_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 {
-    if (!p->active || p->phase != BS_PLAYBACK_HOLD || p->hold_waiting || p->hold_due_ms < 0 ||
-        now_ms < p->hold_due_ms)
+    if (!p->active || p->phase != BS_PLAYBACK_HOLD || p->hold_due_ms < 0 || now_ms < p->hold_due_ms)
         return false;
+    if (p->hold_waiting) {
+        /* No answer: play at the rate the display has. A late answer is
+         * still handled (the display state outlives the hold). */
+        BS_LOG_W("display", "no answer from the compositor in %d ms: playing at the current rate",
+                 BS_DISPLAY_ANSWER_TIMEOUT_MS);
+        start_playing(core, p);
+        return true;
+    }
     BS_LOG_I("display", "the hold is over: audio and video start");
     start_playing(core, p);
     return true;
@@ -258,7 +276,7 @@ bool bs_pb_switch_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 
 int64_t bs_pb_switch_deadline(const bs_playback *p)
 {
-    if (!p->active || p->phase != BS_PLAYBACK_HOLD || p->hold_waiting)
+    if (!p->active || p->phase != BS_PLAYBACK_HOLD)
         return -1;
     return p->hold_due_ms;
 }

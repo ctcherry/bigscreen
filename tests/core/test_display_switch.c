@@ -94,8 +94,8 @@ static void test_a_film_switches_holds_5_5_s_from_applied_then_starts_at_the_new
     CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
     CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
     CHECK(model(core)->playback.video);
-    /* Waiting for applied(): no time limit runs yet. */
-    advance(env, 20000);
+    /* Waiting for applied(): only the 10 s safety limit runs. */
+    advance(env, 9000);
     CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
     CHECK_INT(unpaused(env), 0);
     answer(env, true);
@@ -112,6 +112,25 @@ static void test_a_film_switches_holds_5_5_s_from_applied_then_starts_at_the_new
     CHECK_STR(env->player.commands.items[n - 2], "display-fps-override 23.976");
     CHECK_STR(env->player.commands.items[n - 1], "pause no");
     CHECK_INT(fake_display_count(&env->display, ""), 1);
+    test_env_free(env);
+}
+
+/* A compositor that never answers doesn't hold the Household forever. */
+static void test_no_answer_in_10_s_plays_at_the_current_rate(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 9999);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(unpaused(env), 1);
+    answer(env, true); /* a late answer: mpv is told the new rate */
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(env->player.commands.items[env->player.commands.count - 1], "display-fps-override 23.976");
     test_env_free(env);
 }
 
@@ -477,6 +496,7 @@ static void test_the_delay_by_direction(void)
 int main(void)
 {
     RUN(test_a_film_switches_holds_5_5_s_from_applied_then_starts_at_the_new_rate);
+    RUN(test_no_answer_in_10_s_plays_at_the_current_rate);
     RUN(test_back_to_60_holds_4_5_s);
     RUN(test_between_59_94_and_60_holds_4_s);
     RUN(test_the_delays_come_from_the_config);
