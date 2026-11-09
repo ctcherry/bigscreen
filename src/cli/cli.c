@@ -605,7 +605,11 @@ int bs_cli_main(int argc, char **argv)
 
     bs_startup *startup = bs_startup_run_blocking(bs_posix_fs(), &paths, config_path);
     open_log(&sink, &paths, startup);
-    BS_LOG_I("startup", "bigscreen %s, config %s", BS_VERSION, config_path);
+    {
+        char *shown = bs_paths_display(&paths, config_path); /* host names in the Flatpak (ticket 25) */
+        BS_LOG_I("startup", "bigscreen %s, config %s", BS_VERSION, shown);
+        free(shown);
+    }
 
     int rc = opt.paths   ? run_paths(&paths, startup, config_path, opt.share_root ? opt.share_root : "/var/mnt")
              : opt.check ? run_check(startup)

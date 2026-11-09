@@ -184,6 +184,9 @@ static void test_flatpak_shows_host_names(void)
     CHECK_CONTAINS(r.out, "The cache folder ~/.cache/bigscreen is writable.");
     CHECK_CONTAINS(r.out, "The data folder ~/.local/share/bigscreen is writable.");
     CHECK_NOT_CONTAINS(r.out, ".var/app");
+    /* The startup log line too (stderr), not just the check lines. */
+    CHECK_CONTAINS(r.err, "config ~/.config/bigscreen/config.toml");
+    CHECK_NOT_CONTAINS(r.err, ".var/app");
     cli_result_free(&r);
 
     /* Without FLATPAK_ID the same variables show as they are. */
