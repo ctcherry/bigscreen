@@ -15,6 +15,7 @@
 #include "core/input_mapper.h"
 #include "core/log.h"
 #include "core/util.h"
+#include "ui/gfx.h"
 #include "ui/mono.h"
 
 #define COLD_START_BAR_MS 1000.0
@@ -92,6 +93,7 @@ typedef struct phase {
     tid_sw snap[MAX_TIDS];
     int snap_n;
     dv sw_int, cb_int, cpu, gpu, tot, lat;
+    dv layer[BS_GFX_LAYER_COUNT]; /* GPU ms per frame by layer (BIGSCREEN_BENCH_LAYERS) */
     long frames, late_frames, slots, missed, cb_slots, cont_n, wakes;
     double cont_ms; /* sum of the back-to-back swap intervals */
     double wake_max_ms;
@@ -111,7 +113,18 @@ typedef struct qslot {
     bool busy;
     int phase;
     double cpu;
+    long frame; /* index into the trace, or -1 */
 } qslot;
+
+/* BIGSCREEN_BENCH_TRACE: one line per frame drawn, for finding what a
+ * missed vsync coincided with. */
+typedef struct trace_rec {
+    int phase;
+    double begin, cpu, swap, gpu; /* ms since the bench started; cpu/gpu durations */
+    double interval;              /* swap to swap when back to back, else -1 */
+    double w0, w1;                /* waiting for the frame callback before it */
+    float layer[BS_GFX_LAYER_COUNT]; /* with BIGSCREEN_BENCH_LAYERS */
+} trace_rec;
 
 struct bs_bench {
     SDL_Window *win;
@@ -129,6 +142,11 @@ struct bs_bench {
     uint64_t seen_rev;
     double rev_changed_at;
     bool timer_queries;
+    bool layers; /* BIGSCREEN_BENCH_LAYERS: per-layer GPU timestamps */
+    char *trace_path; /* BIGSCREEN_BENCH_TRACE */
+    double w0, w1;    /* the last wait for a frame callback */
+    trace_rec *trace;
+    size_t trace_n, trace_cap;
 
     step *steps;
     size_t nsteps, cap, next;
@@ -511,6 +529,13 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames)
     if (b->timer_queries)
         for (int i = 0; i < QRING; i++)
             glGenQueries(1, &b->q[i].id);
+    e = getenv("BIGSCREEN_BENCH_LAYERS");
+    b->layers = b->timer_queries && e && e[0] && strcmp(e, "0") != 0;
+    if (b->layers)
+        bs_gfx_prof_enable();
+    e = getenv("BIGSCREEN_BENCH_TRACE");
+    if (e && e[0])
+        b->trace_path = bs_xstrdup(e);
 
     b->t_create = bs_mono_ms();
     double start_s = 0;
@@ -536,8 +561,12 @@ void bs_bench_destroy(bs_bench *b)
         free(b->ph[i].gpu.v);
         free(b->ph[i].tot.v);
         free(b->ph[i].lat.v);
+        for (int l = 0; l < BS_GFX_LAYER_COUNT; l++)
+            free(b->ph[i].layer[l].v);
     }
     free(b->steps);
+    free(b->trace);
+    free(b->trace_path);
     free(b->json_path);
     free(b);
 }
@@ -549,6 +578,8 @@ void bs_bench_frame_begin(bs_bench *b)
     b->cb_at_begin = b->cb_last;
     b->cb_begin_valid = b->cb_valid;
     b->q_active = false;
+    if (b->layers)
+        bs_gfx_prof_frame_begin(b->cur < 0 ? -1 : b->cur + P_COUNT * (int)b->trace_n); /* phase, trace index */
     if (b->timer_queries && !b->q[b->qi].busy) {
         glBeginQuery(GL_TIME_ELAPSED, b->q[b->qi].id);
         b->q_active = true;
@@ -558,18 +589,45 @@ void bs_bench_frame_begin(bs_bench *b)
 void bs_bench_frame_end(bs_bench *b)
 {
     b->fr_cpu = bs_mono_ms() - b->fr_t0;
+    if (b->layers)
+        bs_gfx_prof_frame_end();
     if (b->q_active) {
         glEndQuery(GL_TIME_ELAPSED);
         b->q[b->qi].busy = true;
         b->q[b->qi].phase = b->fr_phase;
         b->q[b->qi].cpu = b->fr_cpu;
+        b->q[b->qi].frame = b->trace_path ? (long)b->trace_n : -1;
         b->qi = (b->qi + 1) % QRING;
         b->q_active = false;
     }
 }
 
+static void layer_result(void *ctx, int tag, const double ms[BS_GFX_LAYER_COUNT])
+{
+    bs_bench *b = ctx;
+    if (tag < 0)
+        return;
+    int ph = tag % P_COUNT;
+    size_t frame = (size_t)(tag / P_COUNT);
+    for (int l = 0; l < BS_GFX_LAYER_COUNT; l++) {
+        dv_push(&b->ph[ph].layer[l], ms[l]);
+        if (b->trace_path && frame < b->trace_n)
+            b->trace[frame].layer[l] = (float)ms[l];
+    }
+}
+
+static double mean(const dv *d)
+{
+    double sum = 0;
+    for (size_t k = 0; k < d->n; k++)
+        sum += d->v[k];
+    return d->n ? sum / (double)d->n : NAN;
+}
+
 static void poll_queries(bs_bench *b)
 {
+    if (b->layers)
+        bs_gfx_prof_poll(layer_result, b);
     for (int i = 0; i < QRING; i++) {
         qslot *s = &b->q[i];
         if (!s->busy)
@@ -581,6 +639,8 @@ static void poll_queries(bs_bench *b)
         GLuint64 ns = 0;
         glGetQueryObjectui64v(s->id, GL_QUERY_RESULT, &ns);
         s->busy = false;
+        if (s->frame >= 0 && (size_t)s->frame < b->trace_n)
+            b->trace[s->frame].gpu = (double)ns / 1e6;
         if (s->phase >= 0) {
             phase *p = &b->ph[s->phase];
             dv_push(&p->gpu, (double)ns / 1e6);
@@ -652,6 +712,15 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
         if (b->pending_input >= 0)
             dv_push(&p->lat, now - b->pending_input);
     }
+    if (b->trace_path) {
+        if (b->trace_n == b->trace_cap) {
+            b->trace_cap = b->trace_cap ? b->trace_cap * 2 : 1024;
+            b->trace = bs_xrealloc(b->trace, b->trace_cap * sizeof *b->trace);
+        }
+        b->trace[b->trace_n++] = (trace_rec){.phase = b->cur, .begin = b->fr_t0 - b->t_create, .cpu = b->fr_cpu,
+                                             .swap = now - b->t_create, .gpu = -1,
+                                             .interval = b->have_prev && !b->slept ? now - b->last_swap : -1, .w0 = b->w0 - b->t_create, .w1 = b->w1 - b->t_create};
+    }
     b->pending_input = -1;
     b->prev_continuous = b->have_prev && !b->slept;
     b->have_prev = true;
@@ -662,6 +731,11 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
 }
 
 void bs_bench_slept(bs_bench *b) { b->slept = true; }
+void bs_bench_waited(bs_bench *b, double t0, double t1)
+{
+    b->w0 = t0;
+    b->w1 = t1;
+}
 
 void bs_bench_wake(bs_bench *b, double t0, double t1)
 {
@@ -805,7 +879,18 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             json_num(jf, "wake_drain_max_ms", p->wake_max_ms, false);
             fprintf(jf, "\"ctx_switches\": %ld, \"main_thread_ctx_switches\": %ld, ", p->sw_all, p->sw_main);
             json_num(jf, "ctx_switches_per_s", sw_s, false);
-            json_num(jf, "process_cpu_pct", cpu_pct, true);
+            json_num(jf, "process_cpu_pct", cpu_pct, !b->layers);
+            if (b->layers) {
+                fprintf(jf, "\"gpu_layers_ms\": {");
+                for (int l = 0; l < BS_GFX_LAYER_COUNT; l++) {
+                    dv *ld = &p->layer[l];
+                    fprintf(jf, "%s\"%s\": {", l ? ", " : "", bs_gfx_layer_names[l]);
+                    json_num(jf, "mean", mean(ld), false);
+                    json_num(jf, "p95", pct(ld, 95), true);
+                    fprintf(jf, "}");
+                }
+                fprintf(jf, "}");
+            }
             fprintf(jf, "}");
         }
     }
@@ -817,6 +902,22 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
            "cpu/gpu/c+g = frame CPU, GPU (GL_TIME_ELAPSED) and their sum, ms; lat = input to swap, ms;\n"
            "cpu%% = process CPU as a share of one core; sw/s, mainsw = voluntary context switches (all threads per\n"
            "second, main thread total); late = frames swapped 600 ms or more into the phase (standby: BIGSCREEN_BENCH_STANDBY_GRACE_S).\n");
+    if (b->layers) {
+        printf("\nGPU ms per frame by layer (mean/p95):\n%-12s", "phase");
+        for (int l = 0; l < BS_GFX_LAYER_COUNT; l++)
+            printf(" %11s", bs_gfx_layer_names[l]);
+        printf("\n");
+        for (int i = 0; i < P_COUNT; i++) {
+            if (!b->ph[i].ran || !b->ph[i].layer[0].n)
+                continue;
+            printf("%-12s", defs[i].name);
+            for (int l = 0; l < BS_GFX_LAYER_COUNT; l++) {
+                dv *d = &b->ph[i].layer[l];
+                printf(" %5.2f/%5.2f", mean(d), pct(d, 95));
+            }
+            printf("\n");
+        }
+    }
     printf("\nwake events and the longest drain (workers into the core, on the loop thread):\n");
     for (int i = 0; i < P_COUNT; i++)
         if (b->ph[i].ran && b->ph[i].wakes)
@@ -833,6 +934,21 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         add_bar(bars, &nb, "standby", "frames drawn in standby", NAN, 0, "", V_SKIP,
                 "not run: set BIGSCREEN_BENCH_STANDBY_S on the machine with the TV");
 
+    if (b->trace_path) {
+        FILE *tf = fopen(b->trace_path, "w");
+        if (tf) {
+            fprintf(tf, "phase begin_ms cpu_ms gpu_ms swap_ms interval_ms wait_from_ms wait_to_ms\n");
+            for (size_t i = 0; i < b->trace_n; i++) {
+                const trace_rec *t = &b->trace[i];
+                fprintf(tf, "%s %.2f %.2f %.2f %.2f %.2f %.2f %.2f", t->phase >= 0 ? defs[t->phase].name : "-", t->begin,
+                        t->cpu, t->gpu, t->swap, t->interval, t->w0, t->w1);
+                for (int l = 0; b->layers && l < BS_GFX_LAYER_COUNT; l++)
+                    fprintf(tf, " %s=%.2f", bs_gfx_layer_names[l], t->layer[l]);
+                fprintf(tf, "\n");
+            }
+            fclose(tf);
+        }
+    }
     bool all = true;
     printf("\nbars:\n");
     if (jf)

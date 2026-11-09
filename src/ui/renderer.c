@@ -136,27 +136,46 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
     else
         bs_gfx_begin(fb_w, fb_h, bs_view_fit(fb_w, fb_h), BS_COLOR_BG);
     bs_paint_ctx ctx = {.text = r->text, .now_ms = now_ms, .textures = r->textures};
+    bool rail = !playback && r->top_kind != BS_SCREEN_error_page && r->top_kind != BS_SCREEN_library_wait;
+    /* The rail's open drawer hides what's under its solid panel: the
+     * backdrop needn't be drawn there. */
+    bs_rect panel;
+    if (rail && bs_rail_paint_panel(r->rail, now_ms, &panel))
+        bs_gfx_set_occluder(&panel);
+    /* An overlay: everything beneath comes out dimmed (and darkened by the
+     * overlay's scrim), as if both were drawn over it, without the two
+     * full-screen passes (gfx.h). */
+    float overlay_a = r->overlay_kind >= 0 ? (float)bs_tween_value(&r->overlay_fade, now_ms) : 0;
+    if (r->overlay_kind >= 0) {
+        bs_gfx_tint tint = {.dim_rect = {0, 0, BS_CANVAS_W, BS_CANVAS_H}, .dim_alpha = OVERLAY_DIM * overlay_a};
+        const bs_painter *op = bs_painter_for((bs_screen_kind)r->overlay_kind);
+        float scrim_alpha = 0;
+        if (op->scrim && op->scrim(model, &tint.scrim_rect, &tint.scrim_radius, &tint.scrim_soft, &scrim_alpha))
+            tint.scrim_alpha = scrim_alpha * overlay_a;
+        bs_gfx_set_tint(&tint);
+    }
     if (r->top_kind >= 0) {
         bs_gfx_set_alpha((float)bs_tween_value(&r->fade, now_ms));
         bs_painter_for((bs_screen_kind)r->top_kind)->draw(r->state[r->top_kind], model, &ctx);
     }
     /* Chrome: the rail sits over every screen and does not fade with them. */
     bs_gfx_set_alpha(1);
-    if (!playback && r->top_kind != BS_SCREEN_error_page && r->top_kind != BS_SCREEN_library_wait)
+    bs_gfx_prof_layer(BS_GFX_LAYER_RAIL);
+    if (rail)
         bs_rail_paint_draw(r->rail, model, r->text, now_ms);
     /* The Notice toast is chrome too, and never over a film. */
     /* Nor over "Getting your library…", whose failed variant already lists
      * the same reasons in full. */
     if (!playback && r->top_kind != BS_SCREEN_library_wait)
         bs_toast_draw(r->text, model);
-    /* An overlay: everything beneath dimmed, then the overlay, fading in
-     * together. */
+    bs_gfx_prof_layer(BS_GFX_LAYER_AUTO);
+    /* Then the overlay over the dimmed screen, fading in with the dim. */
     if (r->overlay_kind >= 0) {
-        float a = (float)bs_tween_value(&r->overlay_fade, now_ms);
-        bs_gfx_set_alpha(a);
-        bs_color dim = {0, 0, 0, OVERLAY_DIM};
-        bs_gfx_hgradient((bs_rect){0, 0, BS_CANVAS_W, BS_CANVAS_H}, dim, dim);
+        bs_gfx_set_tint(NULL);
+        bs_gfx_set_alpha(overlay_a);
+        bs_gfx_prof_layer(BS_GFX_LAYER_OVERLAY);
         bs_painter_for((bs_screen_kind)r->overlay_kind)->draw(r->state[r->overlay_kind], model, &ctx);
+        bs_gfx_prof_layer(BS_GFX_LAYER_AUTO);
         bs_gfx_set_alpha(1);
     }
     bs_gfx_end();

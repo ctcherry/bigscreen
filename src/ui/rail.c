@@ -157,11 +157,31 @@ static bs_color with_alpha(bs_color c, float a)
     return c;
 }
 
+static float expanded(const bs_rail_paint *p, double now_ms)
+{
+    float t = (float)bs_tween_value(&p->expand, now_ms);
+    return t < 0 ? 0 : t > 1 ? 1 : t;
+}
+
+static bs_rect panel_rect(float t)
+{
+    float x = -(DRAWER_W + DRAWER_FADE_W) * (1 - t);
+    return (bs_rect){x - 40, -20, DRAWER_W + 40, BS_CANVAS_H + 40};
+}
+
+bool bs_rail_paint_panel(const bs_rail_paint *p, double now_ms, bs_rect *panel)
+{
+    float t = expanded(p, now_ms);
+    if (t <= 0.001f)
+        return false;
+    *panel = panel_rect(t);
+    return true;
+}
+
 void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text *text, double now_ms)
 {
     const bs_model_rail *r = &model->rail;
-    float t = (float)bs_tween_value(&p->expand, now_ms);
-    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    float t = expanded(p, now_ms);
 
     /* The drawer slides out from the left edge over the content. */
     if (t > 0.001f) {
@@ -169,7 +189,7 @@ void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text 
          * content rather than a hard edge across the cards. */
         float x = -(DRAWER_W + DRAWER_FADE_W) * (1 - t);
         bs_color shade = {0.03f, 0.03f, 0.036f, 1};
-        bs_gfx_rrect((bs_rect){x - 40, -20, DRAWER_W + 40, BS_CANVAS_H + 40}, 0, shade, shade);
+        bs_gfx_rrect(panel_rect(t), 0, shade, shade);
         bs_gfx_hgradient((bs_rect){x + DRAWER_W - 2, -20, DRAWER_FADE_W + 2, BS_CANVAS_H + 40}, shade,
                          with_alpha(shade, 0));
     }

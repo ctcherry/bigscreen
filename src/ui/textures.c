@@ -1,6 +1,8 @@
 /* The renderer's texture cache; see textures.h. */
 #include "ui/textures.h"
 
+#include <SDL3/SDL.h>
+#include <epoxy/egl.h>
 #include <epoxy/gl.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -60,6 +62,18 @@ struct bs_textures {
     pthread_t threads[LOADERS];
     int thread_count;
     bool results_waiting; /* mirror of results != NULL, read without the lock by the loop */
+    /* The upload thread, with a GL context sharing the loop's: decoded art
+     * goes from the loaders to it (upq) and on to `results` once it is on
+     * the GPU, so the loop thread never pays for an upload (ticket 27:
+     * iris spends 1.5-5 ms creating a texture's storage and 3-10 ms
+     * allocating a 1080p pixel buffer). Without the shared context, the
+     * loop uploads under the frame budget as before. */
+    bool gl_thread;
+    pthread_t up_thread;
+    pthread_cond_t up_work;
+    entry *upq;
+    EGLDisplay egl_dpy;
+    EGLContext egl_ctx;
 };
 
 static unsigned hash(const char *handle, bs_art_variant v)
@@ -124,6 +138,12 @@ static void *loader_main(void *arg)
         free(error);
         free(path);
         pthread_mutex_lock(&tc->lock);
+        if (tc->gl_thread && e->pixels.px) {
+            e->job_next = tc->upq;
+            tc->upq = e;
+            pthread_cond_signal(&tc->up_work);
+            continue;
+        }
         e->job_next = tc->results;
         tc->results = e;
         __atomic_store_n(&tc->results_waiting, true, __ATOMIC_RELEASE);
@@ -135,13 +155,18 @@ static void *loader_main(void *arg)
     return NULL;
 }
 
+static bool start_upload_thread(bs_textures *tc);
+
 bs_textures *bs_textures_create(const char *art_dir)
 {
     bs_textures *tc = bs_xcalloc(1, sizeof *tc);
     pthread_mutex_init(&tc->lock, NULL);
     pthread_cond_init(&tc->work, NULL);
+    pthread_cond_init(&tc->up_work, NULL);
     if (art_dir) {
         tc->art_dir = bs_xstrdup(art_dir);
+        if (start_upload_thread(tc))
+            BS_LOG_I("ui", "art uploads on their own thread (a shared GL context)");
         for (int i = 0; i < LOADERS; i++)
             if (pthread_create(&tc->threads[tc->thread_count], NULL, loader_main, tc) == 0)
                 tc->thread_count++;
@@ -152,9 +177,14 @@ bs_textures *bs_textures_create(const char *art_dir)
 static void drop_texture(bs_textures *tc, entry *e, bool keep)
 {
     if (e->tex.id) {
-        if (keep && tc->pool_count < POOL) {
+        if (tc->gl_thread)
+            pthread_mutex_lock(&tc->lock);
+        bool pooled = keep && tc->pool_count < POOL;
+        if (pooled)
             tc->pool[tc->pool_count++] = e->tex;
-        } else {
+        if (tc->gl_thread)
+            pthread_mutex_unlock(&tc->lock);
+        if (!pooled) {
             GLuint id = e->tex.id;
             glDeleteTextures(1, &id);
         }
@@ -168,14 +198,21 @@ void bs_textures_destroy(bs_textures *tc)
     if (!tc)
         return;
     if (tc->uploads)
-        BS_LOG_I("ui", "art textures: %zu uploads (with mipmaps), %.2f ms mean, %.2f ms max; %zu dropped", tc->uploads,
+        BS_LOG_I("ui", "art textures: %zu uploads (with mipmaps) %s, %.2f ms mean, %.2f ms max; %zu dropped", tc->uploads,
+                 tc->gl_thread ? "on the upload thread, each waited out on the GPU" : "on the loop thread",
                  tc->upload_ms_total / tc->uploads, tc->upload_ms_max, tc->evictions);
     pthread_mutex_lock(&tc->lock);
     tc->stop = true;
     pthread_cond_broadcast(&tc->work);
+    pthread_cond_broadcast(&tc->up_work);
     pthread_mutex_unlock(&tc->lock);
     for (int i = 0; i < tc->thread_count; i++)
         pthread_join(tc->threads[i], NULL);
+    if (tc->gl_thread) {
+        pthread_join(tc->up_thread, NULL);
+        tc->gl_thread = false; /* the pool is the loop's alone again */
+        eglDestroyContext(tc->egl_dpy, tc->egl_ctx);
+    }
     for (size_t i = 0; i < BUCKETS; i++) {
         for (entry *e = tc->buckets[i], *next; e; e = next) {
             next = e->next;
@@ -193,6 +230,7 @@ void bs_textures_destroy(bs_textures *tc)
     bs_ptr_list_clear(&tc->want_soon, NULL);
     pthread_mutex_destroy(&tc->lock);
     pthread_cond_destroy(&tc->work);
+    pthread_cond_destroy(&tc->up_work);
     free(tc->art_dir);
     free(tc);
 }
@@ -236,12 +274,14 @@ void bs_textures_art_ready(bs_textures *tc, const char *handle)
 
 /* ---- Each frame ----------------------------------------------------------------- */
 
-static void upload(bs_textures *tc, entry *e, double now_ms)
+/* The GL work of an upload: a texture with the image and its mipmaps. On
+ * the upload thread (pool under the lock) or the loop's. */
+static GLuint gl_upload(bs_textures *tc, const bs_image *img)
 {
-    double t0 = bs_mono_ms();
-    bs_image *img = &e->pixels;
     bool storage = epoxy_gl_version() >= 42 || epoxy_has_gl_extension("GL_ARB_texture_storage");
     GLuint id = 0;
+    if (tc->gl_thread)
+        pthread_mutex_lock(&tc->lock);
     for (int i = 0; storage && i < tc->pool_count; i++) {
         if (tc->pool[i].w == img->w && tc->pool[i].h == img->h) {
             id = tc->pool[i].id;
@@ -249,6 +289,8 @@ static void upload(bs_textures *tc, entry *e, double now_ms)
             break;
         }
     }
+    if (tc->gl_thread)
+        pthread_mutex_unlock(&tc->lock);
     bool reused = id != 0;
     if (!reused)
         glGenTextures(1, &id);
@@ -280,16 +322,99 @@ static void upload(bs_textures *tc, entry *e, double now_ms)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return id;
+}
+
+static void count_upload(bs_textures *tc, double took)
+{
+    tc->uploads++;
+    tc->upload_ms_total += took;
+    if (took > tc->upload_ms_max)
+        tc->upload_ms_max = took;
+}
+
+/* On the loop thread, without the upload thread. */
+static void upload(bs_textures *tc, entry *e, double now_ms)
+{
+    double t0 = bs_mono_ms();
+    bs_image *img = &e->pixels;
+    GLuint id = gl_upload(tc, img);
     e->tex = (bs_texture){.id = id, .w = img->w, .h = img->h, .ready_ms = now_ms};
     e->state = E_READY;
     bs_image_free(img);
     tc->resident++;
     tc->decoded--;
-    double took = bs_mono_ms() - t0;
-    tc->uploads++;
-    tc->upload_ms_total += took;
-    if (took > tc->upload_ms_max)
-        tc->upload_ms_max = took;
+    count_upload(tc, bs_mono_ms() - t0);
+}
+
+static void *upload_main(void *arg)
+{
+    bs_textures *tc = arg;
+    eglBindAPI(EGL_OPENGL_API);
+    if (!eglMakeCurrent(tc->egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, tc->egl_ctx))
+        BS_LOG_E("ui", "the upload thread's GL context can't be made current (EGL error 0x%x)", eglGetError());
+    pthread_mutex_lock(&tc->lock);
+    while (!tc->stop) {
+        entry *e = tc->upq;
+        if (!e) {
+            pthread_cond_wait(&tc->up_work, &tc->lock);
+            continue;
+        }
+        tc->upq = e->job_next;
+        pthread_mutex_unlock(&tc->lock);
+        double t0 = bs_mono_ms();
+        GLuint id = gl_upload(tc, &e->pixels);
+        /* On the GPU before the loop may draw it. */
+        GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+        glDeleteSync(fence);
+        e->tex = (bs_texture){.id = id, .w = e->pixels.w, .h = e->pixels.h};
+        bs_image_free(&e->pixels);
+        double took = bs_mono_ms() - t0;
+        pthread_mutex_lock(&tc->lock);
+        count_upload(tc, took);
+        e->job_next = tc->results;
+        tc->results = e;
+        __atomic_store_n(&tc->results_waiting, true, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&tc->lock);
+        bs_ui_wake();
+        pthread_mutex_lock(&tc->lock);
+    }
+    pthread_mutex_unlock(&tc->lock);
+    eglMakeCurrent(tc->egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglReleaseThread();
+    return NULL;
+}
+
+/* A context sharing the current one, for the upload thread; false = none
+ * (no surfaceless EGL contexts, or not EGL). */
+static bool start_upload_thread(bs_textures *tc)
+{
+    if (getenv("BIGSCREEN_UPLOAD_THREAD") && strcmp(getenv("BIGSCREEN_UPLOAD_THREAD"), "0") == 0)
+        return false;
+    EGLDisplay dpy = (EGLDisplay)SDL_EGL_GetCurrentDisplay();
+    EGLConfig cfg = (EGLConfig)SDL_EGL_GetCurrentConfig();
+    EGLContext share = eglGetCurrentContext();
+    if (!dpy || share == EGL_NO_CONTEXT || !epoxy_has_egl_extension(dpy, "EGL_KHR_surfaceless_context"))
+        return false;
+    const EGLint attrs[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
+                            EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE};
+    eglBindAPI(EGL_OPENGL_API);
+    EGLContext ctx = eglCreateContext(dpy, cfg, share, attrs);
+    if (ctx == EGL_NO_CONTEXT) {
+        BS_LOG_W("ui", "no shared GL context for uploads (EGL error 0x%x): uploading on the loop thread",
+                 eglGetError());
+        return false;
+    }
+    tc->egl_dpy = dpy;
+    tc->egl_ctx = ctx;
+    tc->gl_thread = true;
+    if (pthread_create(&tc->up_thread, NULL, upload_main, tc) != 0) {
+        tc->gl_thread = false;
+        eglDestroyContext(dpy, ctx);
+        return false;
+    }
+    return true;
 }
 
 static int cmp_last_wanted(const void *a, const void *b)
@@ -346,7 +471,11 @@ void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms)
     for (entry *e = done, *next; e; e = next) {
         next = e->job_next;
         tc->queued--;
-        if (e->pixels.px) {
+        if (e->tex.id) { /* uploaded on the upload thread */
+            e->tex.ready_ms = now_ms;
+            e->state = E_READY;
+            tc->resident++;
+        } else if (e->pixels.px) {
             e->state = E_DECODED;
             tc->decoded++;
         } else {

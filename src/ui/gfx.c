@@ -3,8 +3,13 @@
 
 #include <epoxy/gl.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
+#include "core/log.h"
 #include "core/util.h"
 
 enum { MODE_RRECT = 0, MODE_GLYPH = 1, MODE_RING = 2, MODE_IMAGE = 3, MODE_SOFT = 4 };
@@ -31,7 +36,109 @@ static struct {
     int fb_w, fb_h;
     bs_view view;
     float alpha;
+    bool clip;     /* a scissor rect is set */
+    long draws, frames, draws_max, frame_draws; /* draw calls, for the exit log */
+    GLint u_tint[6]; /* on, dim quad, dim alpha, scrim shape, scrim params, scrim quad */
 } G;
+
+/* ---- The base pass --------------------------------------------------------
+ * The full-canvas layers a screen starts with (the backdrop's one or two
+ * images, a scrim or gradient across it, the hold screen's black and dim)
+ * are not drawn as blended quads one over another: they are collected
+ * while nothing else has been drawn, and composited in one fragment pass
+ * over the clear colour (blending off: every pixel written once) or, over
+ * the video, in one blended pass. The pass evaluates exactly what the
+ * quads would have (their coverage, their interpolated colour or texture
+ * coordinate), in float instead of rounding to 8 bits between layers. */
+#define BASE_MAX 6
+#define BASE_IMAGES 4
+
+typedef struct base_layer {
+    float quad[4]; /* x0, y0, x1, y1: the quad, in window pixels */
+    float sdf[4];  /* centre and half size of the radius-0 shape */
+    float c0[4], c1[4]; /* premultiplied: gradient ends, or (image) the tint */
+    int kind;      /* 0 = gradient across, 1 = gradient down, 2 = image */
+    int unit;      /* image: which of the base pass's texture units */
+    GLuint tex;    /* image */
+} base_layer;
+
+/* A cross-fade's two images mixed at their own size (premix): the 4K pass
+ * then fetches one texel instead of two. */
+static struct {
+    GLuint prog, fbo, tex;
+    GLint a1, a2;
+    int w, h;
+} M;
+
+static struct {
+    bool pending;  /* bs_gfx_begin ran and nothing has been drawn yet */
+    bool opaque;   /* over the clear colour (else over what's there) */
+    float bg[3];
+    base_layer l[BASE_MAX];
+    int n, images;
+    GLuint tex[BASE_IMAGES];
+} B;
+
+/* The base programs, by layer list ("i0r0" = image on unit 0 covering by
+ * rect 0, "hr1"/"vr1" = gradient across/down by rect 1). */
+#define BASE_PROGS 24
+typedef struct base_prog {
+    char sig[64];
+    GLuint prog;
+    GLint screen, opaque, bg, q, sh, c0, c1, uv, exact, k, tint[6];
+} base_prog;
+static struct {
+    base_prog p[BASE_PROGS];
+    int count;
+} BP;
+
+/* bs_gfx_set_occluder: pixels [x0, x1) x [y0, y1) an opaque shape will
+ * cover later this frame, so the base pass leaves them out. */
+static struct {
+    bool on;
+    int x0, y0, x1, y1;
+} O;
+
+/* The tint (bs_gfx_set_tint): what lies under an overlay, darkened as the
+ * overlay's dim and soft scrim would have darkened it. */
+static struct {
+    bool on;
+    float dim_quad[4], dim_a;
+    float scrim_shape[4]; /* centre, half size */
+    float scrim_p[4];     /* radius, soft, alpha, - */
+    float scrim_quad[4];
+} T;
+
+/* ---- Per-layer GPU time (gfx.h) ---- */
+
+const char *const bs_gfx_layer_names[BS_GFX_LAYER_COUNT] = {
+    "upload", "clear", "backdrop", "scrim", "cards", "text", "ring", "rail", "premix", "overlay",
+};
+
+#define PROF_FRAMES 6
+#define PROF_MAX 1024
+
+static struct {
+    bool on;
+    GLuint q[PROF_FRAMES][PROF_MAX + 1];
+    unsigned char layer[PROF_FRAMES][PROF_MAX];
+    int n[PROF_FRAMES], tag[PROF_FRAMES];
+    bool busy[PROF_FRAMES];
+    int cur, next;  /* this frame's slot (-1 = not timing it); the next one to use */
+    int forced;     /* the layer the renderer named, or -1 */
+    int queued;     /* the layer of the queued quads, or -1 */
+} P = {.cur = -1, .forced = -1, .queued = -1};
+
+static void prof_mark(int layer)
+{
+    int s = P.cur;
+    if (s < 0 || P.n[s] >= PROF_MAX)
+        return;
+    glQueryCounter(P.q[s][P.n[s] + 1], GL_TIMESTAMP);
+    P.layer[s][P.n[s]++] = (unsigned char)layer;
+}
+
+static void prof_tag(int auto_layer);
 
 static const char *vs_src =
     "#version 330 core\n"
@@ -42,25 +149,90 @@ static const char *vs_src =
     "void main(){ vUV=aUV; vCol=aCol; vLocal=aLH.xy; vHalf=aLH.zw; vRM=aRM;\n"
     "  gl_Position=vec4(aPos.x/uScreen.x*2.0-1.0, 1.0-aPos.y/uScreen.y*2.0, 0.0, 1.0); }\n";
 
+/* Shared by both fragment shaders: the SDF, and the tint. p is the pixel
+ * centre in window pixels from the top left, as the quads' corners are. */
+#define FS_COMMON \
+    "#version 330 core\n" \
+    "uniform vec2 uScreen;\n" \
+    "uniform int uTintOn; uniform vec4 uDimQ; uniform float uDimA; uniform vec4 uScrimS; uniform vec4 uScrimP;\n" \
+    "uniform vec4 uScrimQ;\n" \
+    "float sdrr(vec2 p, vec2 b, float r){ vec2 q=abs(p)-b+vec2(r);\n" \
+    "  return length(max(q,0.0))+min(max(q.x,q.y),0.0)-r; }\n" \
+    "bool inq(vec2 p, vec4 q){ return p.x>=q.x && p.x<q.z && p.y>=q.y && p.y<q.w; }\n" \
+    "vec2 pix(){ return vec2(gl_FragCoord.x, uScreen.y-gl_FragCoord.y); }\n" \
+    /* The dim: black at uDimA over its quad. The scrim: a soft rect, black \
+     * at uScrimP.z, fading over uScrimP.y either side of its edge. */ \
+    "float tint(vec2 p){ float k=1.0;\n" \
+    "  if(uDimA>0.0 && inq(p,uDimQ)) k*=1.0-uDimA;\n" \
+    "  if(uScrimP.z>0.0 && inq(p,uScrimQ)){ float d=sdrr(p-uScrimS.xy,uScrimS.zw,uScrimP.x);\n" \
+    "    k*=1.0-uScrimP.z*(1.0-smoothstep(-uScrimP.y,uScrimP.y,d)); }\n" \
+    "  return k; }\n"
+
 static const char *fs_src =
-    "#version 330 core\n"
+    FS_COMMON
     "in vec2 vUV; in vec4 vCol; in vec2 vLocal; in vec2 vHalf; in vec4 vRM;\n"
     "uniform sampler2D uTex; out vec4 o;\n"
-    "float sdrr(vec2 p, vec2 b, float r){ vec2 q=abs(p)-b+vec2(r);\n"
-    "  return length(max(q,0.0))+min(max(q.x,q.y),0.0)-r; }\n"
-    "void main(){ int m=int(vRM.y+0.5);\n"
-    "  if(m==1){ o=vCol*texture(uTex,vUV).r; return; }\n"
+    "vec4 shade(){ int m=int(vRM.y+0.5);\n"
+    "  if(m==1) return vCol*texture(uTex,vUV).r;\n"
     "  float d=sdrr(vLocal,vHalf,vRM.x);\n"
-    "  if(m==0){ o=vCol*clamp(0.5-d,0.0,1.0); return; }\n"
+    "  if(m==0) return vCol*clamp(0.5-d,0.0,1.0);\n"
     /* Art: straight-alpha RGBA, premultiplied here, masked to the rounded rect. */
-    "  if(m==3){ vec4 t=texture(uTex,vUV); o=vec4(t.rgb*t.a,t.a)*vCol*clamp(0.5-d,0.0,1.0); return; }\n"
+    "  if(m==3){ vec4 t=texture(uTex,vUV); return vec4(t.rgb*t.a,t.a)*vCol*clamp(0.5-d,0.0,1.0); }\n"
     /* A soft-edged fill: full inside, fading over vRM.z either side of the edge. */
-    "  if(m==4){ o=vCol*(1.0-smoothstep(-vRM.z,vRM.z,d)); return; }\n"
+    "  if(m==4) return vCol*(1.0-smoothstep(-vRM.z,vRM.z,d));\n"
     "  float w=vRM.z; float ring=clamp(d+0.5,0.0,1.0)*clamp(w-d+0.5,0.0,1.0);\n"
     "  float gl=max(vRM.w,1.0);\n"
     /* Fades fully out by 3 glow widths, where the quad ends. */
     "  float g=(d>w)?exp(-(d-w)/gl)*0.55*(1.0-smoothstep(w+1.5*gl,w+3.0*gl,d)):0.0;\n"
-    "  o=vCol*max(ring,g); }\n";
+    "  return vCol*max(ring,g); }\n"
+    "void main(){ o=shade(); if(uTintOn==1) o.rgb*=tint(pix()); }\n";
+
+/* The base pass: one full-screen triangle, vP the pixel centre (window
+ * pixels from the top left). */
+static const char *base_vs_src =
+    "#version 330 core\n"
+    "uniform vec2 uScreen; out vec2 vP;\n"
+    "void main(){ vec2 c=vec2(float((gl_VertexID<<1)&2), float(gl_VertexID&2));\n"
+    "  vP=vec2(c.x, 1.0-c.y)*uScreen;\n"
+    "  gl_Position=vec4(c*2.0-1.0, 0.0, 1.0); }\n";
+
+/* Its fragment shader is generated for each list of layers (a program per
+ * list, cached), so a frame with one image pays for one texture fetch and
+ * nothing else: no loop, no branch on the kind. Coverage is worked out once
+ * per distinct quad and shape (the layers mostly share the canvas). */
+static const char *base_fs_head =
+    FS_COMMON
+    "in vec2 vP; out vec4 o;\n"
+    "uniform int uOpaque; uniform vec3 uBg;\n"
+    "uniform vec4 uQ[6]; uniform vec4 uS[6]; uniform vec4 uC0[6]; uniform vec4 uC1[6]; uniform vec4 uUV[6];\n"
+    /* Drawn cell by cell (base_emit): where a layer's coverage is the same
+     * over the whole cell it comes in uK, else (uExact) it is worked out. */
+    "uniform int uExact; uniform float uK[6];\n"
+    "uniform sampler2D uImg0; uniform sampler2D uImg1; uniform sampler2D uImg2; uniform sampler2D uImg3;\n"
+    /* The quad's coverage of the pixel centre, as the rasteriser and the
+     * radius-0 SDF of the quad shader give it: Q the quad's edges, S the
+     * shape's. */
+    "float cover(vec2 p, vec4 Q, vec4 S){ vec4 e=vec4(p-Q.xy, Q.zw-p);\n"
+    "  if(e.x<0.0||e.y<0.0||e.z<=0.0||e.w<=0.0) return 0.0;\n"
+    "  vec4 f=vec4(p-S.xy, S.zw-p); vec2 q=-min(f.xy,f.zw);\n"
+    "  return clamp(0.5-(length(max(q,0.0))+min(max(q.x,q.y),0.0)),0.0,1.0); }\n"
+    "void main(){ vec2 p=vP; vec4 s;\n"
+    "  vec4 acc=uOpaque==1 ? vec4(uBg,1.0) : vec4(0.0);\n";
+
+static const char *premix_fs_src =
+    "#version 330 core\n"
+    "uniform sampler2D uA; uniform sampler2D uB; uniform float uA1; uniform float uA2; out vec4 o;\n"
+    "void main(){ ivec2 p=ivec2(gl_FragCoord.xy);\n"
+    "  vec4 a=texelFetch(uA,p,0), b=texelFetch(uB,p,0);\n"
+    "  vec4 x=vec4(a.rgb*a.a,a.a)*uA1, y=vec4(b.rgb*b.a,b.a)*uA2; vec4 m=y+x*(1.0-y.a);\n"
+    /* Stored straight, as the art is. */
+    "  o=m.a>0.0 ? vec4(m.rgb/m.a,m.a) : vec4(0.0); }\n";
+
+/* Over the video the tint has to darken what is there too: the
+ * destination keeps k times its share. */
+static const char *base_fs_tail =
+    "  float k=uTintOn==1 ? tint(p) : 1.0;\n"
+    "  o=vec4(acc.rgb*k, 1.0-(1.0-acc.a)*k); }\n";
 
 static GLuint compile(GLenum type, const char *src, char **error)
 {
@@ -79,31 +251,59 @@ static GLuint compile(GLenum type, const char *src, char **error)
     return s;
 }
 
-bool bs_gfx_init(char **error)
+static GLuint link(const char *vsrc, const char *fsrc, char **error)
 {
-    GLuint vs = compile(GL_VERTEX_SHADER, vs_src, error);
+    GLuint vs = compile(GL_VERTEX_SHADER, vsrc, error);
     if (!vs)
-        return false;
-    GLuint fs = compile(GL_FRAGMENT_SHADER, fs_src, error);
+        return 0;
+    GLuint fs = compile(GL_FRAGMENT_SHADER, fsrc, error);
     if (!fs) {
         glDeleteShader(vs);
-        return false;
+        return 0;
     }
-    G.prog = glCreateProgram();
-    glAttachShader(G.prog, vs);
-    glAttachShader(G.prog, fs);
-    glLinkProgram(G.prog);
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glLinkProgram(prog);
     glDeleteShader(vs);
     glDeleteShader(fs);
     GLint ok = 0;
-    glGetProgramiv(G.prog, GL_LINK_STATUS, &ok);
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
     if (!ok) {
         *error = bs_xstrdup("the UI shader didn't link");
+        glDeleteProgram(prog);
+        return 0;
+    }
+    return prog;
+}
+
+static void tint_locations(GLuint prog, GLint loc[6])
+{
+    static const char *const names[6] = {"uTintOn", "uDimQ", "uDimA", "uScrimS", "uScrimP", "uScrimQ"};
+    for (int i = 0; i < 6; i++)
+        loc[i] = glGetUniformLocation(prog, names[i]);
+}
+
+bool bs_gfx_init(char **error)
+{
+    G.prog = link(vs_src, fs_src, error);
+    if (!G.prog)
+        return false;
+    M.prog = link(base_vs_src, premix_fs_src, error);
+    if (!M.prog) {
+        glDeleteProgram(G.prog);
+        G.prog = 0;
         return false;
     }
+    glUseProgram(M.prog);
+    glUniform1i(glGetUniformLocation(M.prog, "uA"), 1);
+    glUniform1i(glGetUniformLocation(M.prog, "uB"), 2);
+    M.a1 = glGetUniformLocation(M.prog, "uA1");
+    M.a2 = glGetUniformLocation(M.prog, "uA2");
     glUseProgram(G.prog);
     glUniform1i(glGetUniformLocation(G.prog, "uTex"), 0);
     G.u_screen = glGetUniformLocation(G.prog, "uScreen");
+    tint_locations(G.prog, G.u_tint);
 
     glGenVertexArrays(1, &G.vao);
     glBindVertexArray(G.vao);
@@ -129,24 +329,120 @@ bool bs_gfx_init(char **error)
 
 void bs_gfx_shutdown(void)
 {
+    if (G.frames)
+        BS_LOG_I("ui", "draw calls: %.1f a frame on average, %ld at most, over %ld frames", (double)G.draws / (double)G.frames,
+                 G.draws_max, G.frames);
     if (G.vbo)
         glDeleteBuffers(1, &G.vbo);
     if (G.vao)
         glDeleteVertexArrays(1, &G.vao);
     if (G.prog)
         glDeleteProgram(G.prog);
+    for (int i = 0; i < BP.count; i++)
+        glDeleteProgram(BP.p[i].prog);
+    if (M.prog)
+        glDeleteProgram(M.prog);
+    if (M.fbo)
+        glDeleteFramebuffers(1, &M.fbo);
+    if (M.tex)
+        glDeleteTextures(1, &M.tex);
+    memset(&M, 0, sizeof M);
+    BP.count = 0;
     G.vbo = G.vao = G.prog = 0;
 }
 
+static void base_emit(void);
+static void set_tint_uniforms(const GLint *loc);
+
 void bs_gfx_flush(void)
 {
+    if (B.pending)
+        base_emit();
     if (!G.nv)
         return;
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, G.bound);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(vtx) * (size_t)G.nv), G.verts, GL_STREAM_DRAW);
     glDrawArrays(GL_TRIANGLES, 0, G.nv);
+    G.frame_draws++;
     G.nv = 0;
+    if (P.on)
+        prof_mark(P.queued < 0 ? BS_GFX_LAYER_CARDS : P.queued);
+}
+
+static void prof_tag(int auto_layer)
+{
+    if (!P.on)
+        return;
+    int l = P.forced >= 0 ? P.forced : auto_layer;
+    if (l != P.queued) {
+        bs_gfx_flush();
+        P.queued = l;
+    }
+}
+
+void bs_gfx_prof_enable(void)
+{
+    if (P.on)
+        return;
+    for (int i = 0; i < PROF_FRAMES; i++)
+        glGenQueries(PROF_MAX + 1, P.q[i]);
+    P.on = true;
+}
+
+bool bs_gfx_prof_enabled(void) { return P.on; }
+
+void bs_gfx_prof_layer(bs_gfx_layer layer)
+{
+    if (P.on)
+        P.forced = (int)layer;
+}
+
+void bs_gfx_prof_frame_begin(int tag)
+{
+    P.cur = -1;
+    if (!P.on || P.busy[P.next])
+        return;
+    P.cur = P.next;
+    P.n[P.cur] = 0;
+    P.tag[P.cur] = tag;
+    glQueryCounter(P.q[P.cur][0], GL_TIMESTAMP);
+}
+
+void bs_gfx_prof_frame_end(void)
+{
+    if (P.cur < 0)
+        return;
+    P.busy[P.cur] = true;
+    P.next = (P.next + 1) % PROF_FRAMES;
+    P.cur = -1;
+}
+
+void bs_gfx_prof_poll(void (*cb)(void *ctx, int tag, const double ms[BS_GFX_LAYER_COUNT]), void *ctx)
+{
+    if (!P.on)
+        return;
+    /* Oldest first: the slot after the next one to use. */
+    for (int k = 0; k < PROF_FRAMES; k++) {
+        int s = (P.next + k) % PROF_FRAMES;
+        if (!P.busy[s])
+            continue;
+        GLint ready = 0;
+        glGetQueryObjectiv(P.q[s][P.n[s]], GL_QUERY_RESULT_AVAILABLE, &ready);
+        if (!ready)
+            break;
+        double ms[BS_GFX_LAYER_COUNT] = {0};
+        GLuint64 prev = 0;
+        glGetQueryObjectui64v(P.q[s][0], GL_QUERY_RESULT, &prev);
+        for (int i = 0; i < P.n[s]; i++) {
+            GLuint64 t = 0;
+            glGetQueryObjectui64v(P.q[s][i + 1], GL_QUERY_RESULT, &t);
+            ms[P.layer[s][i]] += (double)(t - prev) / 1e6;
+            prev = t;
+        }
+        P.busy[s] = false;
+        cb(ctx, P.tag[s], ms);
+    }
 }
 
 static void begin(int fb_w, int fb_h, bs_view view)
@@ -169,21 +465,432 @@ static void begin(int fb_w, int fb_h, bs_view view)
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glActiveTexture(GL_TEXTURE0);
+    P.queued = -1;
+    P.forced = -1;
+    prof_mark(BS_GFX_LAYER_UPLOAD); /* since the frame began: the art uploads */
+    B.pending = true;
+    B.n = B.images = 0;
+    O.on = false;
+    G.clip = false;
+    T.on = false;
+    set_tint_uniforms(G.u_tint);
 }
 
 void bs_gfx_begin(int fb_w, int fb_h, bs_view view, bs_color clear)
 {
     begin(fb_w, fb_h, view);
-    glClearColor(clear.r, clear.g, clear.b, 1);
-    glClear(GL_COLOR_BUFFER_BIT);
+    B.opaque = true;
+    B.bg[0] = clear.r, B.bg[1] = clear.g, B.bg[2] = clear.b;
 }
 
-void bs_gfx_begin_over(int fb_w, int fb_h, bs_view view) { begin(fb_w, fb_h, view); }
+void bs_gfx_begin_over(int fb_w, int fb_h, bs_view view)
+{
+    begin(fb_w, fb_h, view);
+    B.opaque = false;
+}
+
+static void set_tint_uniforms(const GLint *loc)
+{
+    glUniform1i(loc[0], T.on);
+    glUniform4fv(loc[1], 1, T.dim_quad);
+    glUniform1f(loc[2], T.on ? T.dim_a : 0);
+    glUniform4fv(loc[3], 1, T.scrim_shape);
+    float p[4] = {T.scrim_p[0], T.scrim_p[1], T.on ? T.scrim_p[2] : 0, 0};
+    glUniform4fv(loc[4], 1, p);
+    glUniform4fv(loc[5], 1, T.scrim_quad);
+}
+
+static void append(char *buf, size_t size, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static void append(char *buf, size_t size, const char *fmt, ...)
+{
+    size_t len = strlen(buf);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf + len, size - len, fmt, ap);
+    va_end(ap);
+}
+
+static const base_prog *base_program(const char *sig, const int *kinds, const int *units, const int *rects, int n,
+                                     int nrects)
+{
+    for (int i = 0; i < BP.count; i++)
+        if (strcmp(BP.p[i].sig, sig) == 0)
+            return &BP.p[i];
+    char src[8192];
+    snprintf(src, sizeof src, "%s", base_fs_head);
+    for (int r = 0; r < nrects; r++)
+        append(src, sizeof src, "  float c%d=uExact==1 ? cover(p,uQ[%d],uS[%d]) : uK[%d];\n", r, r, r, r);
+    for (int i = 0; i < n; i++) {
+        append(src, sizeof src, "  if(uExact==1 || uK[%d]>0.0){\n", rects[i]);
+        if (kinds[i] == 2)
+            append(src, sizeof src,
+                   "  { vec4 t=texture(uImg%d,p*uUV[%d].xy+uUV[%d].zw); s=vec4(t.rgb*t.a,t.a)*uC0[%d]*c%d; }\n",
+                   units[i], i, i, i, rects[i]);
+        else
+            append(src, sizeof src, "  s=mix(uC0[%d],uC1[%d],p.%c*uUV[%d].%c+uUV[%d].%c)*c%d;\n", i, i,
+                   kinds[i] == 0 ? 'x' : 'y', i, kinds[i] == 0 ? 'x' : 'y', i, kinds[i] == 0 ? 'z' : 'w', rects[i]);
+        append(src, sizeof src, "  acc=s+acc*(1.0-s.a); }\n");
+    }
+    append(src, sizeof src, "%s", base_fs_tail);
+    char *error = NULL;
+    GLuint prog = link(base_vs_src, src, &error);
+    if (!prog) {
+        BS_LOG_E("ui", "%s", error);
+        free(error);
+        return NULL;
+    }
+    base_prog *bp;
+    if (BP.count < BASE_PROGS) {
+        bp = &BP.p[BP.count++];
+    } else { /* many lists: start over (not expected) */
+        bp = &BP.p[BASE_PROGS - 1];
+        glDeleteProgram(bp->prog);
+    }
+    snprintf(bp->sig, sizeof bp->sig, "%s", sig);
+    bp->prog = prog;
+    glUseProgram(prog);
+    static const char *const units_n[BASE_IMAGES] = {"uImg0", "uImg1", "uImg2", "uImg3"};
+    for (int i = 0; i < BASE_IMAGES; i++)
+        glUniform1i(glGetUniformLocation(prog, units_n[i]), 1 + i);
+    bp->screen = glGetUniformLocation(prog, "uScreen");
+    bp->opaque = glGetUniformLocation(prog, "uOpaque");
+    bp->bg = glGetUniformLocation(prog, "uBg");
+    bp->q = glGetUniformLocation(prog, "uQ");
+    bp->sh = glGetUniformLocation(prog, "uS");
+    bp->c0 = glGetUniformLocation(prog, "uC0");
+    bp->c1 = glGetUniformLocation(prog, "uC1");
+    bp->uv = glGetUniformLocation(prog, "uUV");
+    bp->exact = glGetUniformLocation(prog, "uExact");
+    bp->k = glGetUniformLocation(prog, "uK");
+    tint_locations(prog, bp->tint);
+    return bp;
+}
+
+static void tex_size(GLuint t, int *w, int *h)
+{
+    glBindTexture(GL_TEXTURE_2D, t);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, w);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, h);
+}
+
+/* Two images in a row over the same quad (a cross-fade), the same size and
+ * magnified (so only level 0 is sampled): mixed into M at that size, they
+ * become one layer. Bilinear filtering is linear, so filtering the mix is
+ * mixing the filtered images: the same picture, rounded to 8 bits once
+ * more. Then the texture units are handed out again. */
+static void premix(void)
+{
+    for (int i = 0; i + 1 < B.n; i++) {
+        base_layer *a = &B.l[i], *b = &B.l[i + 1];
+        if (a->kind != 2 || b->kind != 2 || memcmp(a->quad, b->quad, sizeof a->quad) != 0 ||
+            memcmp(a->sdf, b->sdf, sizeof a->sdf) != 0)
+            continue;
+        int aw, ah, bw, bh;
+        tex_size(a->tex, &aw, &ah);
+        tex_size(b->tex, &bw, &bh);
+        if (aw != bw || ah != bh || aw <= 0 || ah <= 0 || a->quad[2] - a->quad[0] < (float)aw ||
+            a->quad[3] - a->quad[1] < (float)ah)
+            continue;
+        if (!M.fbo)
+            glGenFramebuffers(1, &M.fbo);
+        if (!M.tex || M.w != aw || M.h != ah) {
+            if (M.tex)
+                glDeleteTextures(1, &M.tex);
+            glGenTextures(1, &M.tex);
+            glBindTexture(GL_TEXTURE_2D, M.tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, aw, ah, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glBindFramebuffer(GL_FRAMEBUFFER, M.fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, M.tex, 0);
+            M.w = aw, M.h = ah;
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, M.fbo);
+        glViewport(0, 0, aw, ah);
+        glUseProgram(M.prog);
+        glUniform1f(M.a1, a->c0[3]);
+        glUniform1f(M.a2, b->c0[3]);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, a->tex);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, b->tex);
+        glActiveTexture(GL_TEXTURE0);
+        glDisable(GL_BLEND);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glEnable(GL_BLEND);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, G.fb_w, G.fb_h);
+        glUseProgram(G.prog);
+        prof_mark(BS_GFX_LAYER_PREMIX);
+        /* One layer at full strength: the opacities are in M. */
+        a->tex = M.tex;
+        a->c0[0] = a->c0[1] = a->c0[2] = a->c0[3] = 1;
+        for (int j = i + 1; j + 1 < B.n; j++)
+            B.l[j] = B.l[j + 1];
+        B.n--;
+        break; /* at most one cross-fade */
+    }
+    B.images = 0;
+    for (int i = 0; i < B.n; i++) {
+        if (B.l[i].kind != 2)
+            continue;
+        int u = 0;
+        while (u < B.images && B.tex[u] != B.l[i].tex)
+            u++;
+        if (u == B.images)
+            B.tex[B.images++] = B.l[i].tex;
+        B.l[i].unit = u;
+    }
+}
+
+/* Pixel columns (or rows) [*in0, *in1) are fully covered by a quad edge
+ * pair q0..q1 with shape edges s0..s1, and outside [*out0, *out1) nothing
+ * is; conservative by a pixel. */
+static void cover_span(float q0, float q1, float s0, float s1, int size, int *in0, int *in1, int *out0, int *out1)
+{
+    float a = q0 > s0 + 0.5f ? q0 : s0 + 0.5f, b = q1 < s1 - 0.5f ? q1 : s1 - 0.5f;
+    *in0 = (int)ceilf(a - 0.5f) + 1;
+    *in1 = (int)floorf(b - 0.5f) - 1;
+    *out0 = (int)floorf(q0 - 0.5f) - 1;
+    *out1 = (int)ceilf(q1 - 0.5f) + 2;
+    int *v[4] = {in0, in1, out0, out1};
+    for (int i = 0; i < 4; i++)
+        *v[i] = *v[i] < 0 ? 0 : *v[i] > size ? size : *v[i];
+    if (*in1 < *in0)
+        *in1 = *in0;
+}
+
+static int add_cut(int *cuts, int n, int c)
+{
+    for (int i = 0; i < n; i++)
+        if (cuts[i] == c)
+            return n;
+    cuts[n] = c;
+    return n + 1;
+}
+
+static int cmp_int(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+
+/* The base pass, cell by cell: the screen cut at every edge where some
+ * layer's coverage changes, so the coverage is worked out per pixel only in
+ * the thin bands along the layers' edges, and is a constant elsewhere. */
+static void draw_cells(const base_prog *bp, float q[][4], float sh[][4], int nr)
+{
+    int in[BASE_MAX][4], out[BASE_MAX][4]; /* x0, x1, y0, y1 */
+    int xs[4 * BASE_MAX + 4], ys[4 * BASE_MAX + 4], nx = 0, ny = 0;
+    nx = add_cut(xs, nx, 0);
+    nx = add_cut(xs, nx, G.fb_w);
+    ny = add_cut(ys, ny, 0);
+    ny = add_cut(ys, ny, G.fb_h);
+    for (int r = 0; r < nr; r++) {
+        cover_span(q[r][0], q[r][2], sh[r][0], sh[r][2], G.fb_w, &in[r][0], &in[r][1], &out[r][0], &out[r][1]);
+        cover_span(q[r][1], q[r][3], sh[r][1], sh[r][3], G.fb_h, &in[r][2], &in[r][3], &out[r][2], &out[r][3]);
+        nx = add_cut(xs, nx, in[r][0]);
+        nx = add_cut(xs, nx, in[r][1]);
+        nx = add_cut(xs, nx, out[r][0]);
+        nx = add_cut(xs, nx, out[r][1]);
+        ny = add_cut(ys, ny, in[r][2]);
+        ny = add_cut(ys, ny, in[r][3]);
+        ny = add_cut(ys, ny, out[r][2]);
+        ny = add_cut(ys, ny, out[r][3]);
+    }
+    if (O.on) {
+        nx = add_cut(xs, nx, O.x0);
+        nx = add_cut(xs, nx, O.x1);
+        ny = add_cut(ys, ny, O.y0);
+        ny = add_cut(ys, ny, O.y1);
+    }
+    qsort(xs, (size_t)nx, sizeof *xs, cmp_int);
+    qsort(ys, (size_t)ny, sizeof *ys, cmp_int);
+    glEnable(GL_SCISSOR_TEST);
+    for (int j = 0; j + 1 < ny; j++) {
+        int y0 = ys[j], y1 = ys[j + 1];
+        if (y1 <= y0)
+            continue;
+        for (int i = 0; i + 1 < nx; i++) {
+            int x0 = xs[i], x1 = xs[i + 1];
+            if (x1 <= x0)
+                continue;
+            if (O.on && x0 >= O.x0 && x1 <= O.x1 && y0 >= O.y0 && y1 <= O.y1)
+                continue; /* drawn over opaquely later */
+            float k[BASE_MAX];
+            bool exact = false;
+            for (int r = 0; r < nr; r++) {
+                bool inside = x0 >= in[r][0] && x1 <= in[r][1] && y0 >= in[r][2] && y1 <= in[r][3];
+                bool outside = x1 <= out[r][0] || x0 >= out[r][1] || y1 <= out[r][2] || y0 >= out[r][3];
+                k[r] = inside ? 1.0f : 0.0f;
+                if (!inside && !outside)
+                    exact = true;
+            }
+            glUniform1i(bp->exact, exact);
+            if (nr)
+                glUniform1fv(bp->k, nr, k);
+            glScissor(x0, G.fb_h - y1, x1 - x0, y1 - y0); /* GL's origin is bottom-left */
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            G.frame_draws++;
+        }
+    }
+    glDisable(GL_SCISSOR_TEST);
+}
+
+/* Draws what bs_gfx_begin's base collected: glClear when that's only the
+ * clear colour, else the one pass. */
+static void base_emit(void)
+{
+    B.pending = false;
+    if (B.n == 0 && !T.on) {
+        if (B.opaque) {
+            glClearColor(B.bg[0], B.bg[1], B.bg[2], 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            prof_mark(BS_GFX_LAYER_CLEAR);
+        }
+        return;
+    }
+    premix();
+    /* Distinct (quad, shape) pairs, and the signature. */
+    float q[BASE_MAX][4], sh[BASE_MAX][4], c0[BASE_MAX][4], c1[BASE_MAX][4], uv[BASE_MAX][4];
+    int kinds[BASE_MAX], units[BASE_MAX], rects[BASE_MAX], nr = 0;
+    char sig[64] = "";
+    for (int i = 0; i < B.n; i++) {
+        const base_layer *l = &B.l[i];
+        float e[4] = {l->sdf[0] - l->sdf[2], l->sdf[1] - l->sdf[3], l->sdf[0] + l->sdf[2], l->sdf[1] + l->sdf[3]};
+        int r = 0;
+        while (r < nr && (memcmp(q[r], l->quad, sizeof q[r]) != 0 || memcmp(sh[r], e, sizeof e) != 0))
+            r++;
+        if (r == nr) {
+            memcpy(q[nr], l->quad, sizeof q[nr]);
+            memcpy(sh[nr], e, sizeof e);
+            nr++;
+        }
+        kinds[i] = l->kind;
+        units[i] = l->unit;
+        rects[i] = r;
+        memcpy(c0[i], l->c0, sizeof c0[i]);
+        memcpy(c1[i], l->c1, sizeof c1[i]);
+        float sx = 1.0f / (l->quad[2] - l->quad[0]), sy = 1.0f / (l->quad[3] - l->quad[1]);
+        uv[i][0] = sx, uv[i][1] = sy, uv[i][2] = -l->quad[0] * sx, uv[i][3] = -l->quad[1] * sy;
+        if (l->kind == 2)
+            append(sig, sizeof sig, "i%dr%d", l->unit, r);
+        else
+            append(sig, sizeof sig, "%cr%d", l->kind == 0 ? 'h' : 'v', r);
+    }
+    const base_prog *bp = base_program(sig, kinds, units, rects, B.n, nr);
+    if (!bp)
+        return;
+    glUseProgram(bp->prog);
+    glUniform2f(bp->screen, (float)G.fb_w, (float)G.fb_h);
+    glUniform1i(bp->opaque, B.opaque);
+    glUniform3fv(bp->bg, 1, B.bg);
+    if (B.n) {
+        glUniform4fv(bp->q, nr, &q[0][0]);
+        glUniform4fv(bp->sh, nr, &sh[0][0]);
+        glUniform4fv(bp->c0, B.n, &c0[0][0]);
+        glUniform4fv(bp->c1, B.n, &c1[0][0]);
+        glUniform4fv(bp->uv, B.n, &uv[0][0]);
+    }
+    set_tint_uniforms(bp->tint);
+    for (int i = 0; i < B.images; i++) {
+        glActiveTexture(GL_TEXTURE1 + (GLenum)i);
+        glBindTexture(GL_TEXTURE_2D, B.tex[i]);
+    }
+    glActiveTexture(GL_TEXTURE0);
+    /* Over the clear colour every pixel is written once: no blending, and
+     * no clear needed. */
+    if (B.opaque)
+        glDisable(GL_BLEND);
+    draw_cells(bp, q, sh, nr);
+    if (B.opaque)
+        glEnable(GL_BLEND);
+    glUseProgram(G.prog);
+    prof_mark(BS_GFX_LAYER_BACKDROP);
+}
+
+/* Takes a full-width radius-0 shape into the base pass if nothing has been
+ * drawn yet; false = draw it as a quad. */
+static bool base_take(const base_layer *l, GLuint texture)
+{
+    if (!B.pending || G.clip || B.n == BASE_MAX)
+        return false;
+    if (l->quad[2] - l->quad[0] < BS_CANVAS_W * G.view.scale - 0.5f)
+        return false;
+    base_layer *d = &B.l[B.n];
+    *d = *l;
+    if (l->kind == 2) {
+        int u = 0;
+        while (u < B.images && B.tex[u] != texture)
+            u++;
+        if (u == BASE_IMAGES)
+            return false;
+        if (u == B.images)
+            B.tex[B.images++] = texture;
+        d->unit = u;
+        d->tex = texture;
+    }
+    B.n++;
+    return true;
+}
+
+static void premul(bs_color c, float out[4])
+{
+    float a = c.a * G.alpha;
+    out[0] = c.r * a, out[1] = c.g * a, out[2] = c.b * a, out[3] = a;
+}
+
+void bs_gfx_set_occluder(const bs_rect *r)
+{
+    O.on = false;
+    if (!r || !B.pending || !B.opaque)
+        return;
+    float s = G.view.scale;
+    /* Pixels whose centre is a pixel or more inside: wholly covered. */
+    O.x0 = (int)ceilf(r->x * s + G.view.off_x + 1), O.y0 = (int)ceilf(r->y * s + G.view.off_y + 1);
+    O.x1 = (int)floorf((r->x + r->w) * s + G.view.off_x - 1), O.y1 = (int)floorf((r->y + r->h) * s + G.view.off_y - 1);
+    O.x0 = O.x0 < 0 ? 0 : O.x0, O.y0 = O.y0 < 0 ? 0 : O.y0;
+    O.x1 = O.x1 > G.fb_w ? G.fb_w : O.x1, O.y1 = O.y1 > G.fb_h ? G.fb_h : O.y1;
+    O.on = O.x1 > O.x0 && O.y1 > O.y0;
+}
+
+void bs_gfx_set_tint(const bs_gfx_tint *t)
+{
+    /* What's queued was drawn under the old tint. Nothing drawn yet: the
+     * base pass still collects, and takes the tint when it is drawn. */
+    if (!B.pending)
+        bs_gfx_flush();
+    T.on = t != NULL;
+    if (t) {
+        float s = G.view.scale;
+        bs_rect d = t->dim_rect;
+        float x0 = d.x * s + G.view.off_x, y0 = d.y * s + G.view.off_y;
+        T.dim_quad[0] = x0, T.dim_quad[1] = y0, T.dim_quad[2] = x0 + d.w * s, T.dim_quad[3] = y0 + d.h * s;
+        T.dim_a = t->dim_alpha;
+        bs_rect r = t->scrim_rect;
+        float w = r.w * s, h = r.h * s, rx = r.x * s + G.view.off_x, ry = r.y * s + G.view.off_y;
+        float m = t->scrim_soft * s + 1;
+        T.scrim_shape[0] = rx + w / 2, T.scrim_shape[1] = ry + h / 2, T.scrim_shape[2] = w / 2,
+        T.scrim_shape[3] = h / 2;
+        T.scrim_p[0] = t->scrim_radius * s, T.scrim_p[1] = t->scrim_soft * s, T.scrim_p[2] = t->scrim_alpha;
+        T.scrim_quad[0] = rx - m, T.scrim_quad[1] = ry - m, T.scrim_quad[2] = rx + w + m,
+        T.scrim_quad[3] = ry + h + m;
+    }
+    set_tint_uniforms(G.u_tint);
+}
 
 void bs_gfx_end(void)
 {
     bs_gfx_flush();
+    G.draws += G.frame_draws;
+    G.frames++;
+    if (G.frame_draws > G.draws_max)
+        G.draws_max = G.frame_draws;
+    G.frame_draws = 0;
     glDisable(GL_SCISSOR_TEST);
+    G.clip = false;
+    if (T.on) {
+        T.on = false;
+        set_tint_uniforms(G.u_tint);
+    }
 }
 
 bs_view bs_gfx_view(void) { return G.view; }
@@ -194,6 +901,7 @@ float bs_gfx_alpha(void) { return G.alpha; }
 void bs_gfx_clip(const bs_rect *r)
 {
     bs_gfx_flush();
+    G.clip = r != NULL;
     if (!r) {
         glDisable(GL_SCISSOR_TEST);
         return;
@@ -209,6 +917,8 @@ static void push_quad_dir(float x0, float y0, float x1, float y1, float cx, floa
                           float v0, float u1, float v1, bs_color top, bs_color bottom, float rad, int mode, float width,
                           float glow, bool horizontal)
 {
+    if (B.pending)
+        base_emit();
     if (G.nv + 6 > MAX_VERTS)
         bs_gfx_flush();
     float at = top.a * G.alpha, ab = bottom.a * G.alpha;
@@ -248,6 +958,12 @@ void bs_gfx_hgradient(bs_rect r, bs_color left, bs_color right)
     float s = G.view.scale;
     float x0 = r.x * s + G.view.off_x, y0 = r.y * s + G.view.off_y;
     float w = r.w * s, h = r.h * s;
+    base_layer l = {.quad = {x0, y0, x0 + w, y0 + h}, .sdf = {x0 + w / 2, y0 + h / 2, w / 2 + 2, h / 2 + 2}, .kind = 0};
+    premul(left, l.c0);
+    premul(right, l.c1);
+    if (base_take(&l, 0))
+        return;
+    prof_tag(BS_GFX_LAYER_SCRIM);
     /* One quad, interpolated across: no seams. A large "radius-0" box with
      * no anti-aliasing margin, since it's meant to butt against neighbours. */
     push_quad_dir(x0, y0, x0 + w, y0 + h, x0 + w / 2, y0 + h / 2, w / 2 + 2, h / 2 + 2, 0, 0, 0, 0, left, right, 0,
@@ -260,6 +976,15 @@ void bs_gfx_rrect(bs_rect r, float radius, bs_color top, bs_color bottom)
     float x0 = r.x * s + G.view.off_x, y0 = r.y * s + G.view.off_y;
     float w = r.w * s, h = r.h * s;
     float m = 1; /* so the anti-aliased edge isn't cut off */
+    if (radius == 0) {
+        base_layer l = {.quad = {x0 - m, y0 - m, x0 + w + m, y0 + h + m}, .sdf = {x0 + w / 2, y0 + h / 2, w / 2, h / 2},
+                        .kind = 1};
+        premul(top, l.c0);
+        premul(bottom, l.c1);
+        if (base_take(&l, 0))
+            return;
+    }
+    prof_tag(r.w >= BS_CANVAS_W * 0.9f ? BS_GFX_LAYER_SCRIM : BS_GFX_LAYER_CARDS);
     push_quad(x0 - m, y0 - m, x0 + w + m, y0 + h + m, x0 + w / 2, y0 + h / 2, w / 2, h / 2, 0, 0, 0, 0, top, bottom,
               radius * s, MODE_RRECT, 0, 0);
 }
@@ -275,6 +1000,9 @@ void bs_gfx_line(float x0, float y0, float x1, float y1, float width, bs_color c
     float hx = len / 2 + w / 2, hy = w / 2; /* the capsule's half size */
     float mx = hx + 1, my = hy + 1;         /* so the anti-aliased edge isn't cut off */
     float cx = (ax + bx) / 2, cy = (ay + by) / 2;
+    prof_tag(BS_GFX_LAYER_CARDS);
+    if (B.pending)
+        base_emit();
     if (G.nv + 6 > MAX_VERTS)
         bs_gfx_flush();
     float a = c.a * G.alpha;
@@ -299,8 +1027,21 @@ void bs_gfx_ring(bs_rect r, float radius, float width, float glow, bs_color c)
     float x0 = r.x * s + G.view.off_x, y0 = r.y * s + G.view.off_y;
     float w = r.w * s, h = r.h * s;
     float m = (width + glow * 3) * s + 1;
-    push_quad(x0 - m, y0 - m, x0 + w + m, y0 + h + m, x0 + w / 2, y0 + h / 2, w / 2, h / 2, 0, 0, 0, 0, c, c,
-              radius * s, MODE_RING, width * s, glow * s);
+    prof_tag(BS_GFX_LAYER_RING);
+    float X0 = x0 - m, Y0 = y0 - m, X1 = x0 + w + m, Y1 = y0 + h + m, cx = x0 + w / 2, cy = y0 + h / 2;
+    /* Inside the rect, inset by the corner radius and a pixel, the ring and
+     * its glow are zero: leave that hole out and draw the four strips
+     * around it (no fragments for most of a card). */
+    float in = radius * s + 1;
+    float hx0 = x0 + in, hy0 = y0 + in, hx1 = x0 + w - in, hy1 = y0 + h - in;
+    if (hx1 - hx0 < 8 || hy1 - hy0 < 8) {
+        push_quad(X0, Y0, X1, Y1, cx, cy, w / 2, h / 2, 0, 0, 0, 0, c, c, radius * s, MODE_RING, width * s, glow * s);
+        return;
+    }
+    const float strips[4][4] = {{X0, Y0, X1, hy0}, {X0, hy1, X1, Y1}, {X0, hy0, hx0, hy1}, {hx1, hy0, X1, hy1}};
+    for (int i = 0; i < 4; i++)
+        push_quad(strips[i][0], strips[i][1], strips[i][2], strips[i][3], cx, cy, w / 2, h / 2, 0, 0, 0, 0, c, c,
+                  radius * s, MODE_RING, width * s, glow * s);
 }
 
 void bs_gfx_soft_rect(bs_rect r, float radius, float soft, bs_color c)
@@ -309,6 +1050,7 @@ void bs_gfx_soft_rect(bs_rect r, float radius, float soft, bs_color c)
     float x0 = r.x * s + G.view.off_x, y0 = r.y * s + G.view.off_y;
     float w = r.w * s, h = r.h * s;
     float m = soft * s + 1;
+    prof_tag(BS_GFX_LAYER_SCRIM);
     push_quad(x0 - m, y0 - m, x0 + w + m, y0 + h + m, x0 + w / 2, y0 + h / 2, w / 2, h / 2, 0, 0, 0, 0, c, c,
               radius * s, MODE_SOFT, soft * s, 0);
 }
@@ -332,6 +1074,7 @@ void bs_gfx_set_atlas(unsigned texture, int atlas_size)
 
 void bs_gfx_glyph(float px, float py, float pw, float ph, float u0, float v0, float u1, float v1, bs_color c)
 {
+    prof_tag(BS_GFX_LAYER_TEXT);
     use_texture(G.atlas);
     push_quad(px, py, px + pw, py + ph, 0, 0, 0, 0, u0, v0, u1, v1, c, c, 0, MODE_GLYPH, 0, 0);
 }
@@ -340,12 +1083,19 @@ void bs_gfx_image(bs_rect r, float radius, unsigned texture, float opacity)
 {
     if (!texture || opacity <= 0)
         return;
-    use_texture(texture);
     float s = G.view.scale;
     float x0 = r.x * s + G.view.off_x, y0 = r.y * s + G.view.off_y;
     float w = r.w * s, h = r.h * s;
     /* No anti-aliasing margin here: it would stretch the texture's edge. */
     bs_color white = {1, 1, 1, opacity};
+    if (radius == 0) {
+        base_layer l = {.quad = {x0, y0, x0 + w, y0 + h}, .sdf = {x0 + w / 2, y0 + h / 2, w / 2, h / 2}, .kind = 2};
+        premul(white, l.c0);
+        if (base_take(&l, texture))
+            return;
+    }
+    prof_tag(r.w >= BS_CANVAS_W && r.h >= BS_CANVAS_H ? BS_GFX_LAYER_BACKDROP : BS_GFX_LAYER_CARDS);
+    use_texture(texture);
     push_quad(x0, y0, x0 + w, y0 + h, x0 + w / 2, y0 + h / 2, w / 2, h / 2, 0, 0, 1, 1, white, white, radius * s,
               MODE_IMAGE, 0, 0);
 }

@@ -60,6 +60,25 @@ static double animations_end(const void *state, double now)
     return bs_tween_active(&p->ring_y, now) ? bs_tween_end_ms(&p->ring_y) : -1;
 }
 
+/* The soft scrim behind the title and entries; the renderer darkens the
+ * screen beneath with it (painter.h). It reaches full strength SCRIM_SOFT
+ * inside its edge. */
+static bool scrim(const bs_screen_model *m, bs_rect *rect, float *radius, float *soft, float *alpha)
+{
+    const bs_model_section *s = entries(m);
+    size_t count = s ? s->item_count : 0;
+    float x = (BS_CANVAS_W - ENTRY_W) / 2;
+    float top = first_top(count);
+    float bottom = entry_y(count, (int)count) - ENTRY_GAP;
+    float title_top = top - TITLE_GAP - 50;
+    *rect = (bs_rect){x - 160 - SCRIM_SOFT, title_top - SCRIM_SOFT, ENTRY_W + 2 * (160 + SCRIM_SOFT),
+                      bottom - title_top + 2 * SCRIM_SOFT};
+    *radius = SCRIM_SOFT * 2;
+    *soft = SCRIM_SOFT;
+    *alpha = 0.85f;
+    return true;
+}
+
 static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
 {
     menu_paint *p = state;
@@ -67,12 +86,6 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     size_t count = s ? s->item_count : 0;
     float x = (BS_CANVAS_W - ENTRY_W) / 2;
     float top = first_top(count);
-    float bottom = entry_y(count, (int)count) - ENTRY_GAP;
-    /* The scrim reaches full strength SCRIM_SOFT inside its edge. */
-    float title_top = top - TITLE_GAP - 50;
-    bs_gfx_soft_rect((bs_rect){x - 160 - SCRIM_SOFT, title_top - SCRIM_SOFT, ENTRY_W + 2 * (160 + SCRIM_SOFT),
-                               bottom - title_top + 2 * SCRIM_SOFT},
-                     SCRIM_SOFT * 2, SCRIM_SOFT, (bs_color){0, 0, 0, 0.85f});
     if (m->overlay.title) {
         bs_text_draw_wrapped(ctx->text, BS_FONT_SEMIBOLD, TITLE, x - 200, top - TITLE_GAP + 4, ENTRY_W + 400, 60, 1,
                              BS_ALIGN_CENTER, m->overlay.title, BS_COLOR_TEXT);
@@ -99,4 +112,5 @@ const bs_painter bs_painter_menu = {
     .update = update,
     .draw = draw,
     .animations_end = animations_end,
+    .scrim = scrim,
 };

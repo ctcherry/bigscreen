@@ -29,6 +29,9 @@
  *   BIGSCREEN_BENCH_DPMS=1        run `kscreen-doctor --dpms off` at the start of the
  *                                 standby phase and `--dpms on` at its end
  *   BIGSCREEN_BENCH_SHORT=1       a quarter-length script, for mechanics checks
+ *   BIGSCREEN_BENCH_LAYERS=1      GPU time per layer (gfx.h's timestamps) in the report and JSON
+ *   BIGSCREEN_BENCH_TRACE=<file>  one line per frame: phase, CPU/GPU ms, swap interval, the wait
+ *                                 for the frame callback (and the layers, with the above)
  */
 #ifndef BS_UI_BENCH_H
 #define BS_UI_BENCH_H
@@ -64,4 +67,6 @@ void bs_bench_slept(bs_bench *b);
 void bs_bench_wake(bs_bench *b, double t0_ms, double t1_ms);
 /* A frame callback was answered; `time_ms` is the compositor's timestamp. */
 void bs_bench_frame_callback(void *b, uint32_t time_ms);
+/* The loop waited for the frame callback from t0 to t1 (for the trace). */
+void bs_bench_waited(bs_bench *b, double t0_ms, double t1_ms);
 #endif

@@ -41,6 +41,11 @@ typedef struct bs_painter {
     void (*draw)(void *state, const bs_screen_model *model, bs_paint_ctx *ctx);
     /* Monotonic ms when its running animations end, or -1 if none run. */
     double (*animations_end)(const void *state, double now_ms);
+    /* Overlays only, optional: the soft scrim the overlay sits on (as
+     * bs_gfx_soft_rect, black at *alpha before the overlay's fade). The
+     * renderer darkens the screen beneath with it (bs_gfx_set_tint) rather
+     * than the painter drawing it. false = none. */
+    bool (*scrim)(const bs_screen_model *model, bs_rect *rect, float *radius, float *soft, float *alpha);
 } bs_painter;
 
 #define BS_SCREEN(name) extern const bs_painter bs_painter_##name;

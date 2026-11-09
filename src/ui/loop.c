@@ -399,6 +399,7 @@ static void run(loop *L)
             handle_event(L, &e);
         if (L->quit)
             break;
+        double wait_t0 = bs_mono_ms();
         if (bs_pacer_pending(L->pacer)) {
             if (!bs_pacer_wait(L->pacer, bs_pacer_requested_ms(L->pacer) + BS_PACE_STALL_MS)) {
                 BS_LOG_I("ui", "no frame callback for %.0f ms: the output isn't presenting, so drawing stops",
@@ -407,6 +408,8 @@ static void run(loop *L)
                 continue;
             }
         }
+        if (L->bench)
+            bs_bench_waited(L->bench, wait_t0, bs_mono_ms());
         /* Events may have changed the model; draw the latest. */
         now = bs_mono_ms();
         model = bs_core_model(L->core);
@@ -482,6 +485,9 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+    /* No alpha channel: the compositor then knows the window is opaque, so
+     * it neither blends it nor draws what is behind it (ticket 27). */
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
 
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     int w = 1920, h = 1080;

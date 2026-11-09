@@ -8,6 +8,17 @@
  * are scaled by the bs_view given to bs_gfx_begin. Glyph quads come in
  * window pixels so text stays pixel-aligned.
  *
+ * The base pass (ticket 27): full-width, radius-0 images, gradients and
+ * rects drawn after bs_gfx_begin and before anything else (a page's
+ * backdrop and its scrims) aren't queued as blended quads. They are
+ * composited in one pass, opaque over the clear colour (no clear, every
+ * pixel written once), by a fragment shader generated for that list of
+ * layers. That pass computes the same coverage and interpolation the quads
+ * would, so the picture is the same to within 8-bit rounding. A cross-fade's
+ * two images are first mixed at their own size, so the 4K pass fetches one
+ * texel per pixel. The pass is cut into cells so the coverage is computed
+ * only along the layers' edges.
+ *
  * Main thread only, with the GL context current.
  */
 #ifndef BS_UI_GFX_H
@@ -65,10 +76,68 @@ void bs_gfx_soft_rect(bs_rect r, float radius, float soft, bs_color c);
  * corners, at `opacity` (times the screen alpha). */
 void bs_gfx_image(bs_rect r, float radius, unsigned texture, float opacity);
 
+/* The tint: everything drawn after it (until NULL, or the frame's end)
+ * comes out darkened exactly as if, once drawn, a black dim at dim_alpha
+ * over dim_rect, then a soft scrim (as bs_gfx_soft_rect: scrim_rect,
+ * scrim_radius, scrim_soft, black at scrim_alpha) were drawn over it. The
+ * renderer puts an overlay's dim and scrim on the screen beneath this way,
+ * so neither costs a full-screen pass. Alphas are final (the screen alpha
+ * isn't applied); scrim_alpha 0 = no scrim. */
+typedef struct bs_gfx_tint {
+    bs_rect dim_rect;
+    float dim_alpha;
+    bs_rect scrim_rect;
+    float scrim_radius, scrim_soft, scrim_alpha;
+} bs_gfx_tint;
+void bs_gfx_set_tint(const bs_gfx_tint *tint);
+
+/* Right after bs_gfx_begin: a canvas rect that an opaque fill (alpha 1)
+ * will cover later this frame (the rail's open drawer), so the base pass
+ * doesn't draw what nobody will see. NULL = none. */
+void bs_gfx_set_occluder(const bs_rect *canvas_rect);
+
 /* For text.c: the atlas texture and one glyph quad in window pixels. */
 void bs_gfx_set_atlas(unsigned texture, int atlas_size);
 void bs_gfx_glyph(float px, float py, float pw, float ph, float u0, float v0, float u1, float v1, bs_color c);
 /* Draws what is queued now (before the atlas is rewritten). */
 void bs_gfx_flush(void);
+
+/* ---- Per-layer GPU time (dev only: `--bench` with BIGSCREEN_BENCH_LAYERS=1) ----
+ * GL timestamp queries after every draw, each draw attributed to a layer:
+ * worked out from what is drawn (a full-canvas image is the backdrop, a
+ * gradient or soft rect a scrim, glyphs text, the focus ring the ring,
+ * other shapes and art the cards), unless the renderer names the layer
+ * (the rail, the overlay). While profiling, a layer change
+ * flushes, so the batching is a little finer than without. */
+typedef enum bs_gfx_layer {
+    BS_GFX_LAYER_UPLOAD,   /* art uploads before drawing */
+    BS_GFX_LAYER_CLEAR,
+    BS_GFX_LAYER_BACKDROP,
+    BS_GFX_LAYER_SCRIM,    /* full-screen gradients and scrims */
+    BS_GFX_LAYER_CARDS,    /* shapes and art */
+    BS_GFX_LAYER_TEXT,
+    BS_GFX_LAYER_RING,
+    BS_GFX_LAYER_RAIL,     /* the rail and the toast */
+    BS_GFX_LAYER_PREMIX,   /* a cross-fade mixed at the images' size (base pass) */
+    BS_GFX_LAYER_OVERLAY,
+    BS_GFX_LAYER_COUNT,
+    BS_GFX_LAYER_AUTO = -1,
+} bs_gfx_layer;
+
+extern const char *const bs_gfx_layer_names[BS_GFX_LAYER_COUNT];
+
+/* Turns the timestamps on (bench.c, at start-up). */
+void bs_gfx_prof_enable(void);
+bool bs_gfx_prof_enabled(void);
+/* Names the layer of what is drawn next; BS_GFX_LAYER_AUTO goes back to
+ * working it out. No-op unless profiling. */
+void bs_gfx_prof_layer(bs_gfx_layer layer);
+/* Around a frame (bench.c's frame hooks); `tag` comes back with the
+ * results. */
+void bs_gfx_prof_frame_begin(int tag);
+void bs_gfx_prof_frame_end(void);
+/* Calls `cb` for every finished frame whose results are in, with its tag
+ * and the GPU ms per layer. */
+void bs_gfx_prof_poll(void (*cb)(void *ctx, int tag, const double ms[BS_GFX_LAYER_COUNT]), void *ctx);
 
 #endif
