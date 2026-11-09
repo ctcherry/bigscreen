@@ -218,6 +218,11 @@ int bs_next_up_index(const bs_library_episode *episodes, size_t count);
  * (or isn't known). */
 void bs_library_episode_file_keys(sqlite3 *db, const char *key, bs_ptr_list *out);
 
+/* The file an Episode plays (ticket 14): its episode_file path as Sonarr
+ * reports it, before Path Mapping. False (NULL) when it has no file. A
+ * multi-episode file is the same path for every Episode on it. */
+bool bs_library_episode_file(sqlite3 *db, const char *key, char **path);
+
 /* The Series an Episode key belongs to ("tvdb:81189:ep:349232" ->
  * "tvdb:81189"), malloc'd; NULL if it isn't an Episode key. */
 char *bs_library_series_key_of(const char *episode_key);

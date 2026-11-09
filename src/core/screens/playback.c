@@ -9,6 +9,8 @@
  *
  * While a start-failure message shows, OK and Back both return to the page.
  * During the display-switch hold only Back and stop apply (ticket 10).
+ * Auto-play's end screens and the Next Episode prompt take their OK and
+ * Back before anything else (ticket 14, bs_playback_autoplay_input).
  */
 #include "core/core_internal.h"
 #include "core/playback.h"
@@ -23,6 +25,10 @@ static void leave(bs_core *core, bs_screen *screen)
 static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *event)
 {
     bs_playback *p = bs_core_playback(core);
+    /* Auto-play first (ticket 14): any press resets the "Still watching?"
+     * count; the end screens and the Next Episode prompt take OK and Back. */
+    if (bs_playback_autoplay_input(core, p, event))
+        return true;
     if (bs_playback_holding(p)) {
         /* The hold (ticket 10): Back or stop ends it and puts the display
          * back; nothing else applies until audio and video start. */

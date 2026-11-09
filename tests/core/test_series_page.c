@@ -243,16 +243,23 @@ static void test_with_everything_watched_the_button_offers_the_start_again(void)
     test_env_free(env);
 }
 
-static void test_select_on_the_main_button_or_a_row_stays_on_the_page(void)
+static void test_select_on_the_main_button_or_a_row_plays_that_episode(void)
 {
-    /* Playback is ticket 09: Select reaches bs_core_play and the page stays. */
+    /* Playback is ticket 14's (test_autoplay.c); here, Select reaches it
+     * with the right Episode, and Back comes back to the page. */
     test_env *env = test_env_new();
     bs_core *core = start(env);
     CHECK(open_series(core, "tvdb:100"));
     press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_STR(model(core)->playback.subject.key, "tvdb:100:ep:1101");
+    press(core, BS_ACTION_BACK);
     CHECK_INT(top_kind(core), BS_SCREEN_series_page);
     CHECK(focus_row(core, "Season 1", S(1, 2)));
     press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_STR(model(core)->playback.subject.key, "tvdb:100:ep:1102");
+    press(core, BS_ACTION_BACK);
     CHECK_INT(top_kind(core), BS_SCREEN_series_page);
     CHECK_STR(focused_line(core), S(1, 2));
     test_env_free(env);
@@ -411,7 +418,7 @@ int main(void)
     RUN(test_a_missing_s1e1_with_nothing_watched);
     RUN(test_an_unaired_next_up_names_its_air_date);
     RUN(test_with_everything_watched_the_button_offers_the_start_again);
-    RUN(test_select_on_the_main_button_or_a_row_stays_on_the_page);
+    RUN(test_select_on_the_main_button_or_a_row_plays_that_episode);
     RUN(test_a_multi_episode_file_is_one_row_labelled_with_its_range);
     RUN(test_marking_a_multi_episode_row_marks_every_episode_on_the_file);
     RUN(test_a_partly_watched_multi_episode_file);

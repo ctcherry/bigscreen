@@ -3,6 +3,7 @@
 #include "core/playback_internal.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,10 +39,35 @@ static void clear_session(bs_playback *p)
     bs_pb_overlay_free(p);
     bs_pb_tracks_free(p);
     bs_pb_switch_clear(p);
-    /* The display outlives the session (ticket 10). */
+    bs_pb_autoplay_clear(p);
+    /* The display outlives the session (ticket 10), and Auto-play's chain
+     * runs from one Episode to the next (ticket 14). */
     struct bs_pb_display display = p->display;
+    struct bs_pb_chain chain = p->chain;
     *p = (bs_playback){0};
     p->display = display;
+    p->chain = chain;
+}
+
+/* The keys Watch State is saved under: every Episode on the file (ticket
+ * 14), or the Movie. */
+static size_t watch_key_count(const bs_playback *p) { return p->covered.count ? p->covered.count : 1; }
+static const char *watch_key(const bs_playback *p, size_t i)
+{
+    return p->covered.count ? (const char *)p->covered.items[i] : p->key;
+}
+
+/* An Episode getting a Resume Point or becoming Watched is its Series'
+ * watch activity (wayfinder 04). */
+static void touch_activity(bs_core *core, const bs_playback *p, int64_t now)
+{
+    if (!p->series_key)
+        return;
+    char *error = NULL;
+    if (!bs_state_touch_series_activity(bs_core_library_db(core), p->series_key, now, &error)) {
+        BS_LOG_E("playback", "%s", error);
+        free(error);
+    }
 }
 
 static void set_art_paused(bs_core *core, bs_playback *p, bool paused)
@@ -65,11 +91,16 @@ void bs_pb_save(bs_core *core, bs_playback *p, const char *why)
     if (!p->watched && bs_watch_keeps_resume_point(p->position_ms, p->duration_ms))
         resume = p->position_ms;
     char *error = NULL;
-    if (!bs_state_save_playback(bs_core_library_db(core), p->key, resume, p->duration_ms, wall_now(core), &error)) {
-        BS_LOG_E("playback", "%s", error);
-        free(error);
-        return;
+    int64_t now = wall_now(core);
+    for (size_t i = 0; i < watch_key_count(p); i++) {
+        if (!bs_state_save_playback(bs_core_library_db(core), watch_key(p, i), resume, p->duration_ms, now, &error)) {
+            BS_LOG_E("playback", "%s", error);
+            free(error);
+            return;
+        }
     }
+    if (resume > 0)
+        touch_activity(core, p, now);
     if (resume > 0)
         BS_LOG_D("playback", "%s: Resume Point of %s saved at %lld ms", why, p->key, (long long)resume);
     else
@@ -84,14 +115,27 @@ static void check_threshold(bs_core *core, bs_playback *p)
     double threshold = bs_core_config(core)->watched_threshold;
     if (!bs_watch_passed_threshold(p->position_ms, p->duration_ms, p->percent, threshold))
         return;
-    char *error = NULL;
-    if (!bs_state_mark_watched(bs_core_library_db(core), p->key, true, wall_now(core), &error)) {
-        BS_LOG_E("playback", "%s", error);
-        free(error);
+    char why[48];
+    snprintf(why, sizeof why, "passed %g%%", threshold);
+    bs_pb_mark_watched(core, p, why);
+}
+
+void bs_pb_mark_watched(bs_core *core, bs_playback *p, const char *why)
+{
+    if (p->watched)
         return;
+    char *error = NULL;
+    int64_t now = wall_now(core);
+    for (size_t i = 0; i < watch_key_count(p); i++) {
+        if (!bs_state_mark_watched(bs_core_library_db(core), watch_key(p, i), true, now, &error)) {
+            BS_LOG_E("playback", "%s", error);
+            free(error);
+            return;
+        }
     }
+    touch_activity(core, p, now);
     p->watched = true;
-    BS_LOG_I("playback", "%s passed %g%%: marked Watched", p->key, threshold);
+    BS_LOG_I("playback", "%s %s: marked Watched (%zu)", p->key, why, watch_key_count(p));
 }
 
 /* ---- Starting --------------------------------------------------------------- */
@@ -128,28 +172,48 @@ void bs_playback_play(bs_core *core, bs_playback *p, const bs_subject *subject, 
         BS_LOG_D("playback", "Play ignored: already playing %s", p->key);
         return;
     }
-    if (!subject || subject->kind != BS_SUBJECT_MOVIE || !subject->key) {
-        BS_LOG_W("playback", "Play: only Movies can be played so far");
+    if (!subject || (subject->kind != BS_SUBJECT_MOVIE && subject->kind != BS_SUBJECT_EPISODE) || !subject->key) {
+        BS_LOG_W("playback", "Play: only Movies and Episodes play");
         return;
     }
+    clear_session(p);
+    p->chain = (struct bs_pb_chain){0}; /* a fresh start (ticket 14) */
+    p->active = true;
+    bs_core_push_screen(core, BS_SCREEN_playback, NULL);
+    bs_pb_start(core, p, subject, from_start);
+}
+
+void bs_pb_start(bs_core *core, bs_playback *p, const bs_subject *subject, bool from_start)
+{
     const bs_ports *ports = bs_core_ports(core);
     const bs_config *config = bs_core_config(core);
+    char *key = bs_xstrdup(subject->key);
     clear_session(p);
     p->active = true;
-    p->key = bs_xstrdup(subject->key);
+    p->kind = subject->kind;
+    p->key = key;
     p->position_ms = p->duration_ms = -1;
     p->percent = -1;
     p->save_due_ms = -1;
+    p->credits_ms = p->countdown_due_ms = -1; /* ticket 14 */
     p->phase = BS_PLAYBACK_STARTING;
-    bs_core_push_screen(core, BS_SCREEN_playback, NULL);
 
     char *source_path = NULL;
-    if (!bs_library_movie_file(bs_core_library_db(core), p->key, &source_path, &p->title)) {
+    bool episode = p->kind == BS_SUBJECT_EPISODE;
+    if (episode) {
+        /* Ticket 14: the Episode's file through Library Rules. */
+        if (!bs_pb_autoplay_on_start(core, p) ||
+            !bs_library_episode_file(bs_core_library_db(core), p->key, &source_path)) {
+            bs_pb_show_failure(core, p, bs_xstrdup("This Episode has no file to play."));
+            return;
+        }
+    } else if (!bs_library_movie_file(bs_core_library_db(core), p->key, &source_path, &p->title)) {
         bs_pb_show_failure(core, p, bs_xstrdup("This Movie has no file to play."));
         return;
     }
     bs_pb_switch_on_play(core, p);
-    char *path = bs_path_map(config->path_map, config->path_map_count, BS_SOURCE_RADARR, source_path, NULL);
+    char *path = bs_path_map(config->path_map, config->path_map_count, episode ? BS_SOURCE_SONARR : BS_SOURCE_RADARR,
+                             source_path, NULL);
     if (!path) {
         bs_pb_show_failure(core, p, bs_xasprintf("No [[path_map]] rule covers %s. Run bigscreen paths to add one.",
                                            source_path));
@@ -196,10 +260,12 @@ void bs_pb_set_paused(bs_core *core, bs_playback *p, bool paused)
         p->save_due_ms = -1;
         bs_pb_save(core, p, "paused");
         bs_pb_overlay_paused_changed(core, p);
+        bs_pb_autoplay_paused_changed(core, p);
     } else if (!paused && p->phase == BS_PLAYBACK_PAUSED) {
         p->phase = BS_PLAYBACK_PLAYING;
         bs_pb_start_saving(core, p);
         bs_pb_overlay_paused_changed(core, p);
+        bs_pb_autoplay_paused_changed(core, p);
     }
 }
 
@@ -223,12 +289,22 @@ void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, con
     if (stop_player && p->player_loaded && player && player->stop)
         player->stop(player->self);
     set_art_paused(core, p, false);
+    p->chain.played |= p->played;
     bool changed = p->played;
     BS_LOG_I("playback", "%s: %s ended", why, p->key);
-    bs_pb_switch_restore(core, p); /* the original display mode (ticket 10) */
+    /* The original display mode (ticket 10), unless the next Episode
+     * follows at once (ticket 14): it finds the rate matching. */
+    bool continuing = p->chain.continuing;
+    if (!continuing) {
+        bs_pb_switch_restore(core, p);
+        changed |= p->chain.played; /* the page refreshes once Auto-play is over */
+        p->chain = (struct bs_pb_chain){0};
+    }
     clear_session(p);
-    if (pop)
-        bs_pb_tracks_close_picker(core); /* a picker open when the file ended (ticket 13) */
+    /* A picker open when the file ended (ticket 13), also when the next
+     * Episode or an end screen follows (ticket 14). */
+    if (pop || continuing)
+        bs_pb_tracks_close_picker(core);
     if (pop && bs_core_screen_depth(core) && bs_core_top_kind(core) == BS_SCREEN_playback)
         bs_core_pop_screen(core);
     if (changed)
@@ -254,11 +330,13 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
         if (p->phase == BS_PLAYBACK_PLAYING)
             p->played = true;
         check_threshold(core, p);
-        return p->position_ms / 1000 != old_s;
+        bool prompt = bs_pb_autoplay_on_position(core, p); /* the Next Episode prompt (ticket 14) */
+        return prompt || p->position_ms / 1000 != old_s;
     }
     case BS_PLAYER_DURATION:
         p->duration_ms = e->number > 0 ? (int64_t)(e->number * 1000.0) : -1;
         check_threshold(core, p);
+        bs_pb_autoplay_on_position(core, p);
         return true;
     case BS_PLAYER_PERCENT_POS:
         p->percent = e->number;
@@ -267,8 +345,11 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
     case BS_PLAYER_PAUSE:
         bs_pb_set_paused(core, p, e->flag);
         return true;
-    case BS_PLAYER_CHAPTER_LIST:
-        return bs_pb_overlay_set_chapters(p, e);
+    case BS_PLAYER_CHAPTER_LIST: {
+        bool changed = bs_pb_overlay_set_chapters(p, e);
+        p->credits_ms = -1; /* found again from the new list (ticket 14) */
+        return bs_pb_autoplay_on_position(core, p) || changed;
+    }
     case BS_PLAYER_TRACK_LIST:
         return bs_pb_tracks_on_list(core, p, e);
     case BS_PLAYER_END_FILE:
@@ -281,6 +362,8 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
             return true;
         }
         p->player_loaded = false; /* the Player is done with it */
+        if (e->end_reason == BS_PLAYER_END_EOF && bs_pb_autoplay_on_eof(core, p))
+            return true; /* the next Episode, or an end screen (ticket 14) */
         bs_pb_finish(core, p, false, true,
                e->end_reason == BS_PLAYER_END_EOF     ? "end of file"
                : e->end_reason == BS_PLAYER_END_ERROR ? "playback failed"
@@ -309,6 +392,7 @@ int64_t bs_playback_next_deadline_ms(const bs_playback *p)
      * (10: the hold; 12: overlay hide, scrub, burn-in). */
     due = bs_pb_min_deadline(due, bs_pb_switch_deadline(p));
     due = bs_pb_min_deadline(due, bs_pb_overlay_next_deadline_ms(p));
+    due = bs_pb_min_deadline(due, bs_pb_autoplay_next_deadline_ms(p));
     return due;
 }
 
@@ -316,6 +400,7 @@ bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 {
     bool changed = bs_pb_switch_tick(core, p, now_ms); /* the hold ending (ticket 10) */
     changed |= bs_pb_overlay_tick(core, p, now_ms);    /* may end the session (ticket 12) */
+    changed |= bs_pb_autoplay_tick(core, p, now_ms);   /* the countdown; may start the next Episode (ticket 14) */
     if (!p->active || p->phase != BS_PLAYBACK_PLAYING || p->save_due_ms < 0 || now_ms < p->save_due_ms)
         return changed;
     bs_pb_save(core, p, "periodic");
@@ -363,11 +448,13 @@ void bs_playback_build_model(const bs_playback *p, bs_screen_model *model)
 {
     if (!p->active)
         return;
-    bs_model_playback *out = bs_model_set_playback(model, p->phase, BS_SUBJECT_MOVIE, p->key, p->title);
-    out->video = p->phase != BS_PLAYBACK_MESSAGE;
+    bs_model_playback *out = bs_model_set_playback(model, p->phase, p->kind ? p->kind : BS_SUBJECT_MOVIE, p->key,
+                                                   p->title);
+    out->video = p->phase != BS_PLAYBACK_MESSAGE && p->phase != BS_PLAYBACK_END;
     out->position_ms = p->position_ms >= 0 ? p->position_ms / 1000 * 1000 : -1;
     out->duration_ms = p->duration_ms;
     bs_model_info_set_text(&out->message, p->message);
     bs_pb_switch_build_model(p, model); /* the hold screen's art (ticket 10) */
     bs_pb_overlay_build_model(p, model, out);
+    bs_pb_autoplay_build_model(p, model, out); /* the prompt and the end screens (ticket 14) */
 }

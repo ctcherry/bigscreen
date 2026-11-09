@@ -14,6 +14,7 @@ test_support_core = static_library('test_support_core',
 core_tests = [
   'test_actions',
   'test_artwork',
+  'test_autoplay',
   'test_catalog_sync',
   'test_config',
   'test_core_harness',

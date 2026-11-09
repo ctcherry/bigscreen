@@ -1,0 +1,873 @@
+/* Episode playback and Auto-play (ticket 14): Episodes play from the Series
+ * page through Path Mapping with an "S1·E1 · Title" heading; a
+ * multi-episode file saves and marks every Episode it covers; the Next
+ * Episode prompt at a credits chapter, else for the last credits_fallback,
+ * with its 10 s countdown, OK and Back; Auto-play to the next regular
+ * Episode by number (after a multi-episode file's last one); the
+ * end-of-Season screen, the missing screen, specials, "Still watching?"
+ * and its reset; the mid-Episode Next Episode button; no display restore
+ * between Auto-played Episodes; auto_play = false; and where focus lands
+ * on the Series page afterwards. Actions, scripted Player events and Clock
+ * advances in; the Player's and the display's commands, the Screen Model
+ * and state.db out. */
+#include "series_helpers.h"
+
+#define FILM (24000.0 / 1001.0)
+#define DURATION 2700.0 /* 45 min */
+
+/* Tall Pines (tvdb 500):
+ *   S1·E1–E3   files (E3 ends Season 1)
+ *   S2·E1      file
+ *   S2·E2–E3   one multi-episode file
+ *   S2·E4      file
+ *   S2·E5      aired, no file (Missing)
+ *   S2·E6      file (ends Season 2)
+ *   S3·E1      aired, no file: no playable next Season
+ *   S0·E1      a special with a file */
+static const fake_episode pines_eps[] = {
+    {0, 1, 5901, "Making Of", "2025-01-01T02:00:00Z", 91, NULL, 20},
+    {1, 1, 5101, "Arrival", "2025-01-01T02:00:00Z", 51, NULL, 45},
+    {1, 2, 5102, "Second Growth", "2025-01-08T02:00:00Z", 52, NULL, 45},
+    {1, 3, 5103, "First Frost", "2025-01-15T02:00:00Z", 53, NULL, 45},
+    {2, 1, 5201, "Thaw", "2026-01-01T02:00:00Z", 61, NULL, 45},
+    {2, 2, 5202, "Two Rivers I", "2026-01-08T02:00:00Z", 62, NULL, 45},
+    {2, 3, 5203, "Two Rivers II", "2026-01-08T02:00:00Z", 62, NULL, 45},
+    {2, 4, 5204, "Smoke", "2026-01-15T02:00:00Z", 64, NULL, 45},
+    {2, 5, 5205, "Lost Trail", "2026-01-22T02:00:00Z", 0, NULL, 45},
+    {2, 6, 5206, "Clearing", "2026-01-29T02:00:00Z", 66, NULL, 45},
+    {3, 1, 5301, "New Growth", "2026-10-20T02:00:00Z", 0, NULL, 45},
+};
+
+/* Long Haul (tvdb 600): S1·E1–E6, all with files. */
+static const fake_episode haul_eps[] = {
+    {1, 1, 6101, "One", "2025-03-01T02:00:00Z", 71, NULL, 45},
+    {1, 2, 6102, "Two", "2025-03-08T02:00:00Z", 72, NULL, 45},
+    {1, 3, 6103, "Three", "2025-03-15T02:00:00Z", 73, NULL, 45},
+    {1, 4, 6104, "Four", "2025-03-22T02:00:00Z", 74, NULL, 45},
+    {1, 5, 6105, "Five", "2025-03-29T02:00:00Z", 75, NULL, 45},
+    {1, 6, 6106, "Six", "2025-04-05T02:00:00Z", 76, NULL, 45},
+};
+
+static fake_series library[] = {
+    {.id = 1, .tvdb = 500, .title = "Tall Pines", .year = 2025, .poster = "p", .fanart = "f", .clearlogo = "c",
+     .episodes = pines_eps, .episode_count = sizeof pines_eps / sizeof pines_eps[0]},
+    {.id = 2, .tvdb = 600, .title = "Long Haul", .year = 2025, .episodes = haul_eps,
+     .episode_count = sizeof haul_eps / sizeof haul_eps[0]},
+};
+
+#define PINES "tvdb:500"
+#define HAUL "tvdb:600"
+#define EP(tvdb) "tvdb:500:ep:" #tvdb
+#define HAUL_EP(tvdb) "tvdb:600:ep:" #tvdb
+
+/* ---- Driving it ------------------------------------------------------------ */
+
+/* The minimal config with Sonarr's /tv mapped to the stand-in share, and
+ * `playback` lines in [playback]. Every file the fixture names is on it. */
+static bs_core *start(test_env *env, const char *playback)
+{
+    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/tv\"\nto = \"%s\"\n[playback]\n%s\n", test_minimal_config,
+                              env->share_dir, playback ? playback : "");
+    const bs_config_result *r = test_env_load_config(env, toml);
+    CHECK(r->config != NULL);
+    free(toml);
+    for (size_t s = 0; s < 2; s++)
+        for (size_t i = 0; i < library[s].episode_count; i++) {
+            const fake_episode *e = &library[s].episodes[i];
+            if (!e->file)
+                continue;
+            char *rel = bs_xasprintf("share/%s/S%02dE%02d.mkv", library[s].title, e->season, e->number);
+            test_env_write(env, rel, "not really a video", 0644);
+            free(rel);
+        }
+    return start_with_series(env, library, 2);
+}
+
+static const bs_model_playback *pb(bs_core *core) { return &model(core)->playback; }
+
+static void event(bs_core *core, bs_player_event_kind kind, double number)
+{
+    bs_core_on_player_event(core, &(bs_player_event){.kind = kind, .number = number});
+}
+
+/* What mpv sends once a file is open: its chapters (credits_at > 0 adds an
+ * "End Credits" chapter there, after "Opening Credits" at 0 and "Story" at
+ * 60 s), its duration, then the first frame. */
+static void loaded_full(bs_core *core, double credits_at, double fps)
+{
+    if (credits_at > 0) {
+        bs_player_chapter list[] = {{0, "Opening Credits"}, {60, "Story"}, {credits_at, "End Credits"}};
+        bs_core_on_player_event(core,
+                                &(bs_player_event){.kind = BS_PLAYER_CHAPTER_LIST, .chapters = list, .chapter_count = 3});
+    }
+    event(core, BS_PLAYER_DURATION, DURATION);
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 1080, .fps = fps});
+}
+
+static void loaded(bs_core *core, double credits_at) { loaded_full(core, credits_at, 0); }
+
+static void play_to(bs_core *core, double s)
+{
+    event(core, BS_PLAYER_TIME_POS, s);
+    event(core, BS_PLAYER_PERCENT_POS, s * 100.0 / DURATION);
+}
+
+static void eof(bs_core *core)
+{
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_EOF});
+}
+
+static void advance(test_env *env, int64_t ms)
+{
+    fake_clock_advance(&env->clock, ms);
+    int64_t due = bs_core_next_deadline_ms(env->core);
+    if (due >= 0 && env->clock.monotonic_ms >= due)
+        bs_core_tick(env->core);
+}
+
+/* One second at a time, so every deadline on the way runs. */
+static void advance_s(test_env *env, int seconds)
+{
+    for (int i = 0; i < seconds; i++)
+        advance(env, 1000);
+}
+
+/* The path the Player was last asked to load, from the share on. */
+static const char *loaded_file(test_env *env)
+{
+    const char *load = fake_player_last(&env->player, "load ");
+    const char *at = load ? strstr(load, env->share_dir) : NULL;
+    return at ? at + strlen(env->share_dir) : load;
+}
+
+/* Opens a Series page and presses its main button. */
+static void play_main(bs_core *core, const char *series)
+{
+    CHECK(open_series(core, series));
+    CHECK(focused_section(core) == BS_SECTION_BUTTONS);
+    press(core, BS_ACTION_SELECT);
+}
+
+static void play_row(bs_core *core, const char *series, const char *tab, const char *code)
+{
+    CHECK(open_series(core, series));
+    CHECK(focus_row(core, tab, code));
+    press(core, BS_ACTION_SELECT);
+}
+
+static int64_t resume_of(test_env *env, const char *key)
+{
+    return state_int(env, "SELECT resume_ms FROM watch_state WHERE key = ?1", key);
+}
+
+static int64_t activity_of(test_env *env, const char *key)
+{
+    return state_int(env, "SELECT last_activity_ms FROM series_state WHERE key = ?1", key);
+}
+
+/* The playback screen's BUTTONS section (the overlay's, or an end screen's). */
+static const bs_model_section *buttons(bs_core *core) { return bs_model_find_section(model(core), BS_SECTION_BUTTONS); }
+
+/* Shows the overlay on the buttons and moves to the last one. */
+static const char *focus_last_overlay_button(bs_core *core)
+{
+    press(core, BS_ACTION_DOWN);
+    for (int i = 0; i < 6; i++)
+        press(core, BS_ACTION_RIGHT);
+    return focused_line(core);
+}
+
+/* ---- Episodes play --------------------------------------------------------------- */
+
+static void test_an_episode_plays_through_path_mapping_with_its_heading(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S01E01.mkv start=0 paused");
+    CHECK_INT(pb(core)->subject.kind, BS_SUBJECT_EPISODE);
+    CHECK_STR(pb(core)->subject.key, EP(5101));
+    CHECK_STR(pb(core)->title, "S1·E1 · Arrival");
+    /* The hold screen carries the Series' art. */
+    CHECK(model(core)->info.images[BS_IMAGE_FANART] != NULL);
+    loaded(core, 0);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    test_env_free(env);
+}
+
+static void test_an_episode_resumes_and_marks_watched_at_the_threshold(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, 0);
+    play_to(core, 600);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(resume_of(env, EP(5101)), 600000);
+    CHECK(activity_of(env, PINES) > 0);
+    CHECK_STR(main_label(core), "Play S1·E1");
+    press(core, BS_ACTION_SELECT);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S01E01.mkv start=595 paused");
+    loaded(core, 0);
+    play_to(core, 2500); /* past 90% */
+    CHECK_INT(watched_of(env, EP(5101)), 1);
+    test_env_free(env);
+}
+
+static void test_a_multi_episode_file_plays_once_and_tracks_every_episode(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Season 2", "S2·E2–E3");
+    CHECK_STR(pb(core)->title, "S2·E2–E3 · Two Rivers I");
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    loaded(core, 0);
+    play_to(core, 900);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(resume_of(env, EP(5202)), 900000);
+    CHECK_INT(resume_of(env, EP(5203)), 900000);
+    CHECK(focus_row(core, "Season 2", "S2·E2–E3"));
+    press(core, BS_ACTION_SELECT);
+    loaded(core, 0);
+    play_to(core, 2500);
+    CHECK_INT(watched_of(env, EP(5202)), 1);
+    CHECK_INT(watched_of(env, EP(5203)), 1);
+    CHECK(activity_of(env, PINES) > 0);
+    test_env_free(env);
+}
+
+/* ---- The Next Episode prompt --------------------------------------------------- */
+
+static void test_the_prompt_comes_at_the_credits_chapter_and_counts_down_to_auto_play(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, 2400);
+    play_to(core, 30); /* "Opening Credits" never prompts */
+    CHECK(!pb(core)->prompt);
+    play_to(core, 2399);
+    CHECK(!pb(core)->prompt);
+    play_to(core, 2400);
+    CHECK(pb(core)->prompt);
+    CHECK_STR(pb(core)->prompt_label, "Next episode · S1·E2 · Second Growth");
+    CHECK_INT(pb(core)->countdown_s, 10);
+    advance(env, 1000);
+    CHECK_INT(pb(core)->countdown_s, 9);
+    advance_s(env, 8);
+    CHECK_INT(pb(core)->countdown_s, 1);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    advance(env, 1000);
+    /* Auto-play: the current Episode is done, the next one loads. */
+    CHECK_INT(fake_player_count(&env->player, "stop"), 1);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S01E02.mkv start=0 paused");
+    CHECK_INT(watched_of(env, EP(5101)), 1);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_STARTING);
+    CHECK_STR(pb(core)->title, "S1·E2 · Second Growth");
+    CHECK(!pb(core)->prompt);
+    test_env_free(env);
+}
+
+static void test_without_a_credits_chapter_the_prompt_takes_the_last_30_s(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, 0);
+    play_to(core, DURATION - 31);
+    CHECK(!pb(core)->prompt);
+    play_to(core, DURATION - 30);
+    CHECK(pb(core)->prompt);
+    test_env_free(env);
+}
+
+static void test_the_credits_fallback_comes_from_the_config(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, "credits_fallback = \"2m\"");
+    play_main(core, PINES);
+    loaded(core, 0);
+    play_to(core, DURATION - 121);
+    CHECK(!pb(core)->prompt);
+    play_to(core, DURATION - 120);
+    CHECK(pb(core)->prompt);
+    test_env_free(env);
+}
+
+static void test_ok_on_the_prompt_plays_the_next_episode_now(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, 2400);
+    play_to(core, 2410);
+    CHECK(pb(core)->prompt);
+    press(core, BS_ACTION_SELECT);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S01E02.mkv start=0 paused");
+    CHECK_INT(watched_of(env, EP(5101)), 1);
+    CHECK(!fake_player_last(&env->player, "pause yes")); /* OK didn't pause first */
+    test_env_free(env);
+}
+
+static void test_back_dismisses_the_prompt_and_the_file_ends_to_the_series_page(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, 2400);
+    play_to(core, 2410);
+    press(core, BS_ACTION_BACK);
+    CHECK(!pb(core)->prompt);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback); /* still playing the credits */
+    advance_s(env, 15);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    play_to(core, DURATION - 1);
+    eof(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    test_env_free(env);
+}
+
+static void test_the_countdown_holds_while_paused(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, 2400);
+    play_to(core, 2400);
+    advance_s(env, 3);
+    CHECK_INT(pb(core)->countdown_s, 7);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    advance_s(env, 30);
+    CHECK_INT(pb(core)->countdown_s, 7);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    advance_s(env, 7);
+    CHECK_INT(fake_player_count(&env->player, "load "), 2);
+    test_env_free(env);
+}
+
+static void test_the_end_of_the_file_during_the_countdown_auto_plays_at_once(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, 0);
+    play_to(core, DURATION - 5);
+    CHECK(pb(core)->prompt);
+    eof(core);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S01E02.mkv start=0 paused");
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    test_env_free(env);
+}
+
+static void test_after_a_multi_episode_file_auto_play_continues_after_its_last_episode(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Season 2", "S2·E2–E3");
+    loaded(core, 0);
+    play_to(core, DURATION - 20);
+    CHECK_STR(pb(core)->prompt_label, "Next episode · S2·E4 · Smoke");
+    advance_s(env, 10);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S02E04.mkv start=0 paused");
+    CHECK_INT(watched_of(env, EP(5202)), 1);
+    CHECK_INT(watched_of(env, EP(5203)), 1);
+    test_env_free(env);
+}
+
+static void test_an_auto_played_episode_resumes_from_its_resume_point(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Season 1", "S1·E2");
+    loaded(core, 0);
+    play_to(core, 600);
+    press(core, BS_ACTION_BACK);
+    CHECK(focus_row(core, "Season 1", "S1·E1"));
+    press(core, BS_ACTION_SELECT);
+    loaded(core, 0);
+    play_to(core, DURATION - 2);
+    eof(core);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S01E02.mkv start=595 paused");
+    test_env_free(env);
+}
+
+/* ---- Where Auto-play stops -------------------------------------------------- */
+
+static void test_a_season_boundary_offers_the_next_season_without_crossing(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Season 1", "S1·E3");
+    loaded(core, 2400);
+    play_to(core, 2500);
+    CHECK(!pb(core)->prompt); /* no countdown across a Season */
+    play_to(core, DURATION - 1);
+    eof(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_END);
+    CHECK_INT(pb(core)->end, BS_PLAYBACK_END_SEASON);
+    CHECK_STR(pb(core)->end_title, "End of Season 1");
+    CHECK(!pb(core)->video);
+    CHECK(model(core)->info.images[BS_IMAGE_FANART] != NULL); /* over the dimmed fanart */
+    CHECK_LABELS(buttons(core), "Play S2·E1");
+    CHECK_STR(focused_line(core), "Play S2·E1");
+    CHECK_INT(pb(core)->countdown_s, 0);
+    advance_s(env, 60);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_END);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    press(core, BS_ACTION_SELECT);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S02E01.mkv start=0 paused");
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_STARTING);
+    test_env_free(env);
+}
+
+static void test_back_on_the_end_of_season_screen_returns_to_the_series_page(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Season 1", "S1·E3");
+    loaded(core, 0);
+    play_to(core, DURATION - 1);
+    eof(core);
+    CHECK_INT(pb(core)->end, BS_PLAYBACK_END_SEASON);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_OFF);
+    test_env_free(env);
+}
+
+static void test_with_no_playable_next_season_the_end_returns_to_the_series_page(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Season 2", "S2·E6");
+    loaded(core, 0);
+    play_to(core, DURATION - 5);
+    CHECK(!pb(core)->prompt);
+    eof(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    test_env_free(env);
+}
+
+static void test_a_missing_next_episode_ends_on_the_missing_screen(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Season 2", "S2·E4");
+    loaded(core, 0);
+    play_to(core, DURATION - 5);
+    CHECK(!pb(core)->prompt);
+    eof(core);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_END);
+    CHECK_INT(pb(core)->end, BS_PLAYBACK_END_MISSING);
+    CHECK_STR(pb(core)->end_title, "S2·E5 missing");
+    CHECK(!buttons(core) || buttons(core)->item_count == 0);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    test_env_free(env);
+}
+
+static void test_specials_never_auto_play(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Specials", "S0·E1");
+    CHECK_STR(pb(core)->title, "S0·E1 · Making Of");
+    loaded(core, 0);
+    play_to(core, DURATION - 5);
+    CHECK(!pb(core)->prompt);
+    /* No Next Episode button after a special either. */
+    CHECK_STR(focus_last_overlay_button(core), "Subtitles");
+    eof(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    test_env_free(env);
+}
+
+static void test_auto_play_off_turns_it_all_off(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, "auto_play = false");
+    play_row(core, PINES, "Season 1", "S1·E3");
+    loaded(core, 0);
+    play_to(core, DURATION - 1);
+    eof(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page); /* no end-of-Season screen */
+    play_row(core, PINES, "Season 1", "S1·E1");
+    loaded(core, 2400);
+    play_to(core, 2500);
+    CHECK(!pb(core)->prompt);
+    eof(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_INT(fake_player_count(&env->player, "load "), 2);
+    test_env_free(env);
+}
+
+/* ---- "Still watching?" --------------------------------------------------------- */
+
+/* Plays the current Episode to its end with no input. */
+static void watch_to_the_end(bs_core *core)
+{
+    loaded(core, 0);
+    play_to(core, DURATION - 1);
+    eof(core);
+}
+
+static void test_still_watching_after_three_auto_plays_with_no_input(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, HAUL);
+    watch_to_the_end(core); /* E1, chosen */
+    watch_to_the_end(core); /* E2, Auto-play 1 */
+    watch_to_the_end(core); /* E3, Auto-play 2 */
+    CHECK_STR(pb(core)->title, "S1·E4 · Four"); /* Auto-play 3 */
+    loaded(core, 0);
+    play_to(core, DURATION - 5);
+    CHECK(!pb(core)->prompt); /* no countdown: it waits */
+    eof(core);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_END);
+    CHECK_INT(pb(core)->end, BS_PLAYBACK_END_STILL_WATCHING);
+    CHECK_STR(pb(core)->end_title, "Still watching?");
+    CHECK_STR(focused_line(core), "Play S1·E5");
+    advance_s(env, 60);
+    CHECK_INT(fake_player_count(&env->player, "load "), 4);
+    press(core, BS_ACTION_SELECT);
+    CHECK_STR(loaded_file(env), "/Long Haul/S01E05.mkv start=0 paused");
+    /* The Play was input: the count starts again, so E5 prompts as usual. */
+    loaded(core, 0);
+    play_to(core, DURATION - 5);
+    CHECK(pb(core)->prompt);
+    test_env_free(env);
+}
+
+static void test_any_input_resets_the_still_watching_count(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, HAUL);
+    watch_to_the_end(core); /* E1 */
+    watch_to_the_end(core); /* E2: 1 */
+    loaded(core, 0);        /* E3: 2 */
+    press(core, BS_ACTION_UP); /* someone's there */
+    play_to(core, DURATION - 1);
+    eof(core);
+    watch_to_the_end(core); /* E4: 1 */
+    loaded(core, 0);        /* E5: 2 */
+    play_to(core, DURATION - 5);
+    CHECK(pb(core)->prompt);
+    test_env_free(env);
+}
+
+static void test_still_watching_can_be_set_and_turned_off(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, "still_watching_after = 1");
+    play_main(core, HAUL);
+    watch_to_the_end(core); /* E1 */
+    watch_to_the_end(core); /* E2: Auto-play 1 */
+    CHECK_INT(pb(core)->end, BS_PLAYBACK_END_STILL_WATCHING);
+    CHECK_STR(focused_line(core), "Play S1·E3");
+    test_env_free(env);
+
+    env = test_env_new();
+    core = start(env, "still_watching_after = 0");
+    play_main(core, HAUL);
+    for (int i = 0; i < 5; i++)
+        watch_to_the_end(core);
+    CHECK_STR(pb(core)->title, "S1·E6 · Six");
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_STARTING);
+    test_env_free(env);
+}
+
+/* ---- The Next Episode button --------------------------------------------------- */
+
+static void test_the_next_episode_button_jumps_ahead_without_marking_watched(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, 0);
+    play_to(core, 1200);
+    CHECK_STR(focus_last_overlay_button(core), "Next Episode");
+    press(core, BS_ACTION_SELECT);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S01E02.mkv start=0 paused");
+    CHECK_INT(watched_of(env, EP(5101)), 0);
+    CHECK_INT(resume_of(env, EP(5101)), 1200000);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    test_env_free(env);
+}
+
+static void test_on_a_seasons_last_episode_the_button_reads_the_next_seasons_first(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Season 1", "S1·E3");
+    loaded(core, 0);
+    play_to(core, 600);
+    CHECK_STR(focus_last_overlay_button(core), "S2·E1");
+    press(core, BS_ACTION_SELECT);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S02E01.mkv start=0 paused");
+    test_env_free(env);
+}
+
+static void test_the_next_episode_button_is_hidden_when_the_next_one_cannot_play(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Season 2", "S2·E4"); /* S2·E5 is missing */
+    loaded(core, 0);
+    play_to(core, 600);
+    CHECK_STR(focus_last_overlay_button(core), "Subtitles");
+    press(core, BS_ACTION_BACK);
+    press(core, BS_ACTION_BACK);
+    play_row(core, PINES, "Season 2", "S2·E6"); /* S3·E1 is missing */
+    loaded(core, 0);
+    play_to(core, 600);
+    CHECK_STR(focus_last_overlay_button(core), "Subtitles");
+    test_env_free(env);
+}
+
+/* ---- The display between Episodes ---------------------------------------------- */
+
+static void test_no_display_restore_between_auto_played_episodes_and_one_at_the_end(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded_full(core, 0, FILM);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    fake_display_answer(&env->display, core, true);
+    advance(env, 5500);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    play_to(core, DURATION - 1);
+    eof(core);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    /* The next Episode finds the rate matching: no switch, no hold. */
+    loaded_full(core, 0, FILM);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    CHECK_INT(fake_display_count(&env->display, ""), 1);
+    play_to(core, 600);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 1);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
+static void test_the_display_is_restored_when_an_end_screen_returns_to_the_page(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Season 1", "S1·E3");
+    loaded_full(core, 0, FILM);
+    fake_display_answer(&env->display, core, true);
+    advance(env, 5500);
+    play_to(core, DURATION - 1);
+    eof(core);
+    CHECK_INT(pb(core)->end, BS_PLAYBACK_END_SEASON);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 1);
+    test_env_free(env);
+}
+
+/* ---- Focus after playback ------------------------------------------------------- */
+
+static void test_focus_returns_to_the_main_button_which_names_the_next_episode(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, 2400);
+    play_to(core, 2410);
+    press(core, BS_ACTION_BACK); /* dismiss the prompt */
+    play_to(core, DURATION - 1);
+    eof(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_INT(focused_section(core), BS_SECTION_BUTTONS);
+    CHECK_STR(focused_line(core), "Play S1·E2");
+    test_env_free(env);
+}
+
+static void test_focus_returns_to_the_row_started_from(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Season 1", "S1·E3"); /* not Next Up: the button stays on S1·E1 */
+    loaded(core, 0);
+    play_to(core, 600);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(focused_section(core), BS_SECTION_EPISODE_LIST);
+    CHECK_STR(focused_line(core), "S1·E3");
+    test_env_free(env);
+}
+
+static void test_focus_moves_to_the_main_button_when_it_moved_on(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Season 1", "S1·E1"); /* the Next Up Episode, from its row */
+    loaded(core, 0);
+    play_to(core, DURATION - 5);
+    eof(core); /* Auto-plays S1·E2 */
+    loaded(core, 0);
+    play_to(core, 600);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_INT(focused_section(core), BS_SECTION_BUTTONS);
+    CHECK_STR(focused_line(core), "Play S1·E2");
+    test_env_free(env);
+}
+
+static void test_after_an_end_screen_focus_is_on_the_next_episode(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    /* S1·E1 and E2 Watched first, so S1·E3 is Next Up. */
+    CHECK(open_series(core, PINES));
+    CHECK(mark_row(core, "Season 1", "S1·E1"));
+    CHECK(mark_row(core, "Season 1", "S1·E2"));
+    CHECK(focus_row(core, "Season 1", "S1·E3"));
+    press(core, BS_ACTION_SELECT);
+    loaded(core, 0);
+    play_to(core, DURATION - 1);
+    eof(core);
+    CHECK_INT(pb(core)->end, BS_PLAYBACK_END_SEASON);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(focused_section(core), BS_SECTION_BUTTONS);
+    CHECK_STR(focused_line(core), "Play S2·E1");
+    test_env_free(env);
+}
+
+/* A Menu mark isn't playback: focus stays where it was. */
+static void test_a_menu_mark_does_not_move_focus_to_the_main_button(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Season 1", "S1·E3");
+    loaded(core, 0);
+    play_to(core, 600);
+    press(core, BS_ACTION_BACK);
+    CHECK(mark_row(core, "Season 1", "S1·E1"));
+    CHECK_INT(focused_section(core), BS_SECTION_EPISODE_LIST);
+    CHECK_STR(focused_line(core), "S1·E1");
+    test_env_free(env);
+}
+
+/* ---- Tracks (ticket 13) across Episodes ---------------------------------------- */
+
+static const bs_player_track two_audio[] = {
+    {.id = 1, .audio = true, .lang = "eng", .codec = "ac3", .channels = 6, .is_default = true},
+    {.id = 2, .audio = true, .lang = "jpn", .codec = "ac3", .channels = 6},
+};
+
+static void loaded_with_tracks(bs_core *core)
+{
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_TRACK_LIST, .tracks = two_audio,
+                                                     .track_count = 2});
+    loaded(core, 0);
+}
+
+static bool picker_open(bs_core *core)
+{
+    return model(core)->overlay.active && model(core)->overlay.kind == BS_SCREEN_track_picker;
+}
+
+static void test_an_audio_choice_on_one_episode_carries_to_the_next(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded_with_tracks(core);
+    play_to(core, 60);
+    press(core, BS_ACTION_DOWN); /* the overlay's buttons: Audio is the second */
+    press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_SELECT);
+    CHECK(picker_open(core));
+    press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_SELECT); /* More languages… */
+    press(core, BS_ACTION_SELECT); /* Japanese */
+    CHECK_STR(fake_player_last(&env->player, "aid"), "aid 2");
+    CHECK(!picker_open(core));
+    play_to(core, DURATION - 1);
+    eof(core); /* Auto-plays S1·E2 */
+    CHECK_STR(loaded_file(env), "/Tall Pines/S01E02.mkv start=0 paused");
+    bs_ptr_list_clear(&env->player.commands, free);
+    loaded_with_tracks(core);
+    CHECK_STR(fake_player_last(&env->player, "aid"), "aid 2"); /* remembered for the Series */
+    test_env_free(env);
+}
+
+static void test_a_picker_left_open_closes_when_auto_play_moves_on(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded_with_tracks(core);
+    play_to(core, DURATION - 20);
+    CHECK(pb(core)->prompt);
+    press(core, BS_ACTION_MENU);
+    CHECK(picker_open(core));
+    advance_s(env, 10); /* the countdown runs out under it */
+    CHECK(!picker_open(core));
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_STR(pb(core)->title, "S1·E2 · Second Growth");
+    test_env_free(env);
+
+    env = test_env_new();
+    core = start(env, NULL);
+    play_row(core, PINES, "Season 1", "S1·E3");
+    loaded_with_tracks(core);
+    play_to(core, DURATION - 1);
+    press(core, BS_ACTION_MENU);
+    eof(core);
+    CHECK(!picker_open(core));
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_INT(pb(core)->end, BS_PLAYBACK_END_SEASON);
+    CHECK_STR(focused_line(core), "Play S2·E1");
+    test_env_free(env);
+}
+
+int main(void)
+{
+    RUN(test_an_audio_choice_on_one_episode_carries_to_the_next);
+    RUN(test_a_picker_left_open_closes_when_auto_play_moves_on);
+    RUN(test_an_episode_plays_through_path_mapping_with_its_heading);
+    RUN(test_an_episode_resumes_and_marks_watched_at_the_threshold);
+    RUN(test_a_multi_episode_file_plays_once_and_tracks_every_episode);
+    RUN(test_the_prompt_comes_at_the_credits_chapter_and_counts_down_to_auto_play);
+    RUN(test_without_a_credits_chapter_the_prompt_takes_the_last_30_s);
+    RUN(test_the_credits_fallback_comes_from_the_config);
+    RUN(test_ok_on_the_prompt_plays_the_next_episode_now);
+    RUN(test_back_dismisses_the_prompt_and_the_file_ends_to_the_series_page);
+    RUN(test_the_countdown_holds_while_paused);
+    RUN(test_the_end_of_the_file_during_the_countdown_auto_plays_at_once);
+    RUN(test_after_a_multi_episode_file_auto_play_continues_after_its_last_episode);
+    RUN(test_an_auto_played_episode_resumes_from_its_resume_point);
+    RUN(test_a_season_boundary_offers_the_next_season_without_crossing);
+    RUN(test_back_on_the_end_of_season_screen_returns_to_the_series_page);
+    RUN(test_with_no_playable_next_season_the_end_returns_to_the_series_page);
+    RUN(test_a_missing_next_episode_ends_on_the_missing_screen);
+    RUN(test_specials_never_auto_play);
+    RUN(test_auto_play_off_turns_it_all_off);
+    RUN(test_still_watching_after_three_auto_plays_with_no_input);
+    RUN(test_any_input_resets_the_still_watching_count);
+    RUN(test_still_watching_can_be_set_and_turned_off);
+    RUN(test_the_next_episode_button_jumps_ahead_without_marking_watched);
+    RUN(test_on_a_seasons_last_episode_the_button_reads_the_next_seasons_first);
+    RUN(test_the_next_episode_button_is_hidden_when_the_next_one_cannot_play);
+    RUN(test_no_display_restore_between_auto_played_episodes_and_one_at_the_end);
+    RUN(test_the_display_is_restored_when_an_end_screen_returns_to_the_page);
+    RUN(test_focus_returns_to_the_main_button_which_names_the_next_episode);
+    RUN(test_focus_returns_to_the_row_started_from);
+    RUN(test_focus_moves_to_the_main_button_when_it_moved_on);
+    RUN(test_after_an_end_screen_focus_is_on_the_next_episode);
+    RUN(test_a_menu_mark_does_not_move_focus_to_the_main_button);
+    return test_report();
+}

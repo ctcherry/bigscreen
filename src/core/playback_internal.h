@@ -4,6 +4,7 @@
  * and, as they land, one file per concern, e.g.
  *   playback_switch.c   display mode switch and hold (ticket 10)
  *   playback_overlay.c  Playback Overlay, seeking, burn-in (ticket 12)
+ *   playback_autoplay.c Episodes, Auto-play, Next Episode prompt (ticket 14)
  * Each ticket keeps its fields in its own block of struct bs_playback and
  * its logic in its own file, calling the shared helpers below.
  */
@@ -12,6 +13,7 @@
 
 #include "core/action.h"
 #include "core/playback.h"
+#include "core/util.h"
 
 /* Resume Points are saved this often while playing (spec: "about every
  * 10 s"). */
@@ -91,6 +93,37 @@ struct bs_playback {
     int64_t cur_subtitles;
 
     /* -- Episodes, Auto-play, Next Episode prompt (ticket 14) -- */
+    bs_subject_kind kind;       /* MOVIE or EPISODE */
+    /* Episodes, from bs_pb_autoplay_on_start: */
+    char *series_key;
+    bs_ptr_list covered;        /* char *: every Episode on the file, p->key among them */
+    int season;                 /* the file's last Episode's Season (0 = a special) */
+    /* The regular Episode after the file's last one, by number. */
+    struct bs_pb_next {
+        enum { BS_PB_NEXT_NONE, BS_PB_NEXT_PLAYABLE, BS_PB_NEXT_MISSING, BS_PB_NEXT_UNPLAYABLE } status;
+        bool new_season;        /* it opens the next Season */
+        char *key;
+        char *code;             /* "S2·E6" */
+        char *heading;          /* "S2·E6 · Title" */
+    } next;
+    /* The Next Episode prompt. */
+    int64_t credits_ms;         /* when it comes; -1 = not known yet */
+    bool prompt_up;
+    bool prompt_dismissed;      /* Back: the file ends to the page */
+    int64_t countdown_due_ms;   /* playing: when Auto-play starts; -1 = paused or none */
+    int64_t countdown_left_ms;  /* what's left of it */
+    int64_t countdown_step_ms;  /* playing: when the shown seconds next change */
+    /* BS_PLAYBACK_END: the stop screen; next.key is what its Play plays. */
+    bs_playback_end end;
+    char *end_title;
+    /* Survives from one Episode to the next while Auto-play carries on
+     * (clear_session keeps it; a fresh Play and the session's end clear
+     * it). */
+    struct bs_pb_chain {
+        int autoplays;          /* consecutive Auto-plays with no input */
+        bool played;            /* some Episode of the chain played: refresh the screens at the end */
+        bool continuing;        /* the next Episode follows: keep the display's rate */
+    } chain;
 };
 
 int64_t bs_pb_monotonic_now(const bs_core *core);
@@ -151,5 +184,34 @@ int64_t bs_pb_overlay_next_deadline_ms(const bs_playback *p);
 /* May end the session (30 min paused). */
 bool bs_pb_overlay_tick(bs_core *core, bs_playback *p, int64_t now_ms);
 void bs_pb_overlay_build_model(const bs_playback *p, bs_screen_model *model, bs_model_playback *out);
+
+/* Starts the file of `subject` in the session (the playback screen is on
+ * the stack already): what Play does after pushing it, and what Auto-play
+ * does for the next Episode. The chain and the display stay. */
+void bs_pb_start(bs_core *core, bs_playback *p, const bs_subject *subject, bool from_start);
+/* Marks every Episode on the file (or the Movie) Watched, now. */
+void bs_pb_mark_watched(bs_core *core, bs_playback *p, const char *why);
+
+/* playback_autoplay.c (ticket 14), called from playback.c and
+ * playback_overlay.c: */
+/* An Episode starts: its Series, the Episodes on its file, its heading
+ * (p->title) and the Episode after it. False if it isn't known. */
+bool bs_pb_autoplay_on_start(bs_core *core, bs_playback *p);
+/* time-pos, duration or chapters moved: the prompt comes or goes. */
+bool bs_pb_autoplay_on_position(bs_core *core, bs_playback *p);
+/* The session's phase went PLAYING <-> PAUSED: the countdown holds. */
+void bs_pb_autoplay_paused_changed(bs_core *core, bs_playback *p);
+/* The file played to its end (the Player is done with it): true when
+ * Auto-play took over (the next Episode, or an end screen). */
+bool bs_pb_autoplay_on_eof(bs_core *core, bs_playback *p);
+int64_t bs_pb_autoplay_next_deadline_ms(const bs_playback *p);
+bool bs_pb_autoplay_tick(bs_core *core, bs_playback *p, int64_t now_ms);
+/* The overlay's Next Episode button: its label ("Next Episode", or
+ * "S3·E1" on a Season's last Episode), NULL when hidden; and its press. */
+const char *bs_pb_autoplay_button_label(const bs_playback *p);
+void bs_pb_autoplay_next_now(bs_core *core, bs_playback *p);
+void bs_pb_autoplay_build_model(const bs_playback *p, bs_screen_model *model, bs_model_playback *out);
+/* Frees the session's part (not the chain). */
+void bs_pb_autoplay_clear(bs_playback *p);
 
 #endif

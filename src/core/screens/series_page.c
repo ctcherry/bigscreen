@@ -71,6 +71,10 @@ typedef struct page_state {
     size_t tab;           /* the selected tab */
     size_t row;           /* the focused row in it */
     int64_t now_ms;       /* the wall time the statuses were worked out at */
+    /* Ticket 14: Play was pressed here and playback hasn't come back yet;
+     * the main button's Episode when it was. */
+    bool playing;
+    char *played_target;
 } page_state;
 
 /* ---- Building the rows ------------------------------------------------------ */
@@ -266,6 +270,7 @@ static void leave(bs_core *core, bs_screen *screen)
 {
     page_state *p = screen->state;
     free(p->key);
+    free(p->played_target);
     bs_library_series_free(&p->series);
     bs_library_series_details_clear(&p->details);
     bs_library_episodes_clear(&p->eps);
@@ -308,12 +313,24 @@ static void on_data_changed(bs_core *core, bs_screen *screen)
         p->row = p->tabs[p->tab].count ? p->tabs[p->tab].count - 1 : 0;
     if (p->area == AREA_BUTTON && !button_enabled(p))
         p->area = p->tab_count ? AREA_TABS : AREA_BUTTON;
+    /* Back from playback (ticket 14, story 69): focus stays on the item
+     * played from, unless the main button moved on to a next Episode. */
+    if (p->playing && bs_core_top_kind(core) == BS_SCREEN_series_page) {
+        const char *now_target = p->target >= 0 ? p->eps.items[p->target].key : NULL;
+        bool moved = now_target && (!p->played_target || strcmp(now_target, p->played_target) != 0);
+        if (moved && button_enabled(p))
+            p->area = AREA_BUTTON;
+        p->playing = false;
+    }
 }
 
 /* ---- Actions --------------------------------------------------------------------- */
 
-static void play(bs_core *core, const page_state *p, size_t ep)
+static void play(bs_core *core, page_state *p, size_t ep)
 {
+    free(p->played_target);
+    p->played_target = p->target >= 0 ? bs_xstrdup(p->eps.items[p->target].key) : NULL;
+    p->playing = true;
     bs_subject subject = {.kind = BS_SUBJECT_EPISODE, .key = p->eps.items[ep].key};
     bs_core_play(core, &subject, false);
 }
@@ -321,6 +338,7 @@ static void play(bs_core *core, const page_state *p, size_t ep)
 static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *event)
 {
     page_state *p = screen->state;
+    p->playing = false; /* any input here: playback is over */
     const season_tab *tab = p->tab < p->tab_count ? &p->tabs[p->tab] : NULL;
     bs_action a = event->action;
     switch (p->area) {

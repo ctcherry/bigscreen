@@ -201,7 +201,23 @@ typedef enum bs_playback_phase {
      * and the TV/AVR re-locks; the hold screen shows, audio and video start
      * together when it ends. */
     BS_PLAYBACK_HOLD,
+    /* Appended by ticket 14: an Episode ended and Auto-play stopped on a
+     * screen over the Series' dimmed fanart (`end` says which). The Player
+     * holds nothing; `video` is off. */
+    BS_PLAYBACK_END,
 } bs_playback_phase;
+
+/* Which stop screen BS_PLAYBACK_END shows (ticket 14). The screen's
+ * sections hold one BUTTONS section with the focused, primary "Play
+ * S3·E1" / "Play S2·E8" for SEASON and STILL_WATCHING; MISSING and
+ * UNPLAYABLE have no button (OK and Back return to the page). */
+typedef enum bs_playback_end {
+    BS_PLAYBACK_END_NONE,
+    BS_PLAYBACK_END_SEASON,         /* "End of Season 2" + "Play S3·E1" */
+    BS_PLAYBACK_END_MISSING,        /* "S2·E6 missing" */
+    BS_PLAYBACK_END_UNPLAYABLE,     /* "S2·E6 can't be played" (ticket 21 decides which) */
+    BS_PLAYBACK_END_STILL_WATCHING, /* "Still watching?" + "Play S2·E8" */
+} bs_playback_end;
 
 typedef struct bs_model_playback {
     bs_playback_phase phase;
@@ -230,6 +246,16 @@ typedef struct bs_model_playback {
     int64_t ends_at_wall_ms; /* Clock wall ms the file ends at this rate; -1 = unknown */
     int64_t *chapter_ms;     /* chapter starts, ascending (ticks on the bar) */
     size_t chapter_count;
+    /* Appended by ticket 14. `title` is "S2·E5 · Title" for an Episode
+     * (subject kind EPISODE). The Next Episode prompt (PLAYING / PAUSED):
+     * `prompt_label` "Next episode · S2·E6 · Title" and the countdown's
+     * whole seconds left (frozen while paused). END: which stop screen and
+     * its heading. */
+    bool prompt;
+    char *prompt_label;
+    int countdown_s;
+    bs_playback_end end;
+    char *end_title;
 } bs_model_playback;
 
 /* Notices (appended by ticket 20; core/notices.h). `items` are the active,

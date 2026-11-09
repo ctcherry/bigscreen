@@ -41,6 +41,10 @@
 #define BS_SEEK_END_MARGIN_MS 1000         /* seeks stop this short of the end */
 #define BS_CHAPTER_BACK_GRACE_MS 3000      /* prev_chapter past this into a chapter goes to its start */
 #define BS_BURN_IN_DIM_OPACITY 0.3         /* the picture is drawn at ~30% when dimmed */
+/* Auto-play (ticket 14). The credits fallback and "Still watching?" count
+ * are config. */
+#define BS_AUTOPLAY_COUNTDOWN_MS 10000     /* the Next Episode prompt's countdown */
+#define BS_CREDITS_MIN_FRACTION 0.5        /* a credits chapter, or the fallback, never before half the file */
 
 /* Input Mapper */
 #define BS_REPEAT_DELAY_MS 400

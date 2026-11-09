@@ -547,3 +547,23 @@ char *bs_library_episode_heading(sqlite3 *db, const char *key)
     sqlite3_finalize(st);
     return out;
 }
+
+/* ---- Episode playback (ticket 14) ------------------------------------------ */
+
+bool bs_library_episode_file(sqlite3 *db, const char *key, char **path)
+{
+    *path = NULL;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+                           "SELECT f.path FROM episode e JOIN episode_file f ON f.sonarr_id = e.episode_file_id"
+                           " WHERE e.key = ?1 AND f.path IS NOT NULL",
+                           -1, &st, NULL) != SQLITE_OK) {
+        BS_LOG_E("library", "Episode file query failed: %s", sqlite3_errmsg(db));
+        return false;
+    }
+    bs_db_bind_text(st, 1, key);
+    if (sqlite3_step(st) == SQLITE_ROW)
+        *path = bs_db_column_dup(st, 0);
+    sqlite3_finalize(st);
+    return *path != NULL;
+}

@@ -33,6 +33,21 @@ static bool current_mode(const bs_core *core, bs_display_mode *out)
 
 void bs_pb_switch_on_play(bs_core *core, bs_playback *p)
 {
+    if (p->kind == BS_SUBJECT_EPISODE) {
+        /* An Episode holds (and ends, ticket 14) over its Series' art. */
+        bs_library_series series = {0};
+        bs_library_series_details details = {0};
+        char *series_key = bs_library_series_key_of(p->key);
+        if (series_key && bs_library_series_get(bs_core_library_db(core), series_key, &series, &details)) {
+            p->hold_images[BS_IMAGE_POSTER] = series.poster ? bs_xstrdup(series.poster) : NULL;
+            p->hold_images[BS_IMAGE_FANART] = series.fanart ? bs_xstrdup(series.fanart) : NULL;
+            p->hold_images[BS_IMAGE_CLEARLOGO] = series.clearlogo ? bs_xstrdup(series.clearlogo) : NULL;
+        }
+        free(series_key);
+        bs_library_series_free(&series);
+        bs_library_series_details_clear(&details);
+        return;
+    }
     bs_library_movie movie = {0};
     bs_library_movie_details details = {0};
     if (bs_library_movie_get(bs_core_library_db(core), p->key, &movie, &details)) {
@@ -58,7 +73,7 @@ void bs_pb_switch_build_model(const bs_playback *p, bs_screen_model *model)
         return;
     /* The information area carries the art the hold screen draws (and the
      * fade from it into the video). */
-    bs_model_info *info = bs_model_set_info(model, BS_SUBJECT_MOVIE, p->key, p->title);
+    bs_model_info *info = bs_model_set_info(model, p->kind ? p->kind : BS_SUBJECT_MOVIE, p->key, p->title);
     for (int i = 0; i < BS_IMAGE_ROLE_COUNT; i++)
         bs_model_info_set_image(info, (bs_image_role)i, p->hold_images[i]);
 }

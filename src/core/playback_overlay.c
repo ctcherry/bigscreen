@@ -45,12 +45,8 @@ static bool running(const bs_playback *p)
 }
 
 /* Ticket 14: Episodes with a next playable Episode get the Next Episode
- * button. Only Movies play so far. */
-static bool has_next_episode(const bs_playback *p)
-{
-    (void)p;
-    return false;
-}
+ * button (playback_autoplay.c). */
+static bool has_next_episode(const bs_playback *p) { return bs_pb_autoplay_button_label(p) != NULL; }
 
 static int button_count(const bs_playback *p) { return has_next_episode(p) ? 4 : 3; }
 
@@ -354,7 +350,7 @@ static void press_button(bs_core *core, bs_playback *p)
         bs_playback_open_track_picker(core, p, BS_PICKER_SUBTITLES);
         break;
     case BTN_NEXT_EPISODE:
-        BS_LOG_D("playback", "Next Episode comes with ticket 14");
+        bs_pb_autoplay_next_now(core, p); /* ticket 14 */
         break;
     }
 }
@@ -573,6 +569,8 @@ void bs_pb_overlay_build_model(const bs_playback *p, bs_screen_model *model, bs_
         if (i == BTN_PLAY_PAUSE) {
             bs_model_item_set_line(item, 0, "%s", p->phase == BS_PLAYBACK_PAUSED ? "Play" : "Pause");
             item->primary = true;
+        } else if (i == BTN_NEXT_EPISODE) {
+            bs_model_item_set_line(item, 0, "%s", bs_pb_autoplay_button_label(p)); /* or "S3·E1" (ticket 14) */
         } else {
             bs_model_item_set_line(item, 0, "%s", labels[i]);
         }

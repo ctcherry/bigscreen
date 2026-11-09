@@ -687,16 +687,19 @@ static void test_select_on_continue_watching_resumes_at_once(void)
 
 static void test_select_on_an_episode_card_hands_it_to_playback(void)
 {
-    /* Episode playback is ticket 14: today the Playback Controller turns
-     * Episodes down (logged), so Home stays and the Player gets nothing. */
+    /* Episode playback is ticket 14's (test_autoplay.c): Select hands the
+     * Next Up Episode to the Playback Controller, and Back comes home. */
     test_env *env = test_env_new();
     fake_series series[] = {a_series(10, "Show", 3, OLD)};
     start(env, NULL, 0, series, 1);
     bs_core *core = seed_all(env, sql_of(watched_row(ep_key(10, 1), DAY), NULL));
     CHECK_STR(focused_row_title(core), "Next Up");
     press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_STR(bs_core_model(core)->playback.subject.key, ep_key(10, 2));
+    press(core, BS_ACTION_BACK);
     CHECK_INT(top_kind(core), BS_SCREEN_home);
-    CHECK_INT(fake_player_count(&env->player, "load "), 0);
+    CHECK_STR(focused_row_title(core), "Next Up");
     test_env_free(env);
 }
 

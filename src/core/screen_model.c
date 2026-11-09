@@ -101,6 +101,8 @@ static void free_playback(bs_model_playback *p)
     free(p->title);
     free(p->message);
     free(p->chapter_ms);
+    free(p->prompt_label);
+    free(p->end_title);
 }
 
 static void free_notices(bs_model_notices *n)

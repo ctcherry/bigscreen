@@ -6,7 +6,9 @@
  *   - the hold screen while the file loads and the display switches, and
  *     its fade into the video (ui/playback_hold.c, ticket 10);
  *   - the Playback Overlay, the mini progress bar and the burn-in dim
- *     (ui/playback_overlay.c, ticket 12).
+ *     (ui/playback_overlay.c, ticket 12);
+ *   - Auto-play's Next Episode prompt over the video and its end screens
+ *     over the Series' dimmed fanart (ui/playback_prompt.c, ticket 14).
  * A start failure shows its one sentence centred on the background, with
  * how to go back.
  */
@@ -16,11 +18,13 @@
 #include "ui/grid_layout.h"
 #include "ui/playback_hold.h"
 #include "ui/playback_overlay.h"
+#include "ui/playback_prompt.h"
 #include "ui/screens/painter.h"
 
 typedef struct playback_paint {
     bs_playback_hold hold;      /* ticket 10 */
     bs_overlay_paint overlay;   /* ticket 12 */
+    bs_prompt_paint prompt;     /* ticket 14 */
 } playback_paint;
 
 static void *create(void)
@@ -29,6 +33,7 @@ static void *create(void)
     if (p) {
         bs_playback_hold_init(&p->hold);
         bs_overlay_paint_reset(&p->overlay);
+        bs_prompt_paint_init(&p->prompt);
     }
     return p;
 }
@@ -36,8 +41,10 @@ static void *create(void)
 static void destroy(void *state)
 {
     playback_paint *p = state;
-    if (p)
+    if (p) {
         bs_playback_hold_clear(&p->hold);
+        bs_prompt_paint_clear(&p->prompt);
+    }
     free(p);
 }
 
@@ -48,6 +55,7 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     if (entered)
         bs_overlay_paint_reset(&p->overlay);
     bs_overlay_paint_update(&p->overlay, m, now);
+    bs_prompt_paint_update(&p->prompt, m, now);
 }
 
 static double animations_end(const void *state, double now)
@@ -55,7 +63,9 @@ static double animations_end(const void *state, double now)
     const playback_paint *p = state;
     double hold_end = bs_playback_hold_animations_end(&p->hold, now);
     double overlay_end = bs_overlay_paint_animations_end(&p->overlay, now);
-    return hold_end > overlay_end ? hold_end : overlay_end;
+    double prompt_end = bs_prompt_paint_animations_end(&p->prompt, now);
+    double end = hold_end > overlay_end ? hold_end : overlay_end;
+    return prompt_end > end ? prompt_end : end;
 }
 
 static void draw_message(const bs_model_playback *p, bs_paint_ctx *ctx)
@@ -79,8 +89,13 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         draw_message(&m->playback, ctx);
         return;
     }
+    if (m->playback.phase == BS_PLAYBACK_END) {
+        bs_prompt_paint_draw(&p->prompt, m, ctx); /* an end screen (ticket 14) */
+        return;
+    }
     bs_playback_hold_draw(&p->hold, ctx);
     bs_overlay_paint_draw(&p->overlay, m, ctx);
+    bs_prompt_paint_draw(&p->prompt, m, ctx);
 }
 
 const bs_painter bs_painter_playback = {

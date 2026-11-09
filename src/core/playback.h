@@ -36,6 +36,16 @@
  * save, stop the Player, release the Artwork downloads, pop the playback
  * screen so focus is back on the page's button, and refresh every screen.
  *
+ * Episodes and Auto-play (playback_autoplay.c, ticket 14): an Episode's
+ * file comes from Library Rules (bs_library_episode_file) through Sonarr's
+ * Path Mapping; a multi-episode file plays once and its Resume Point and
+ * Watched go to every Episode on it. Near the end the Next Episode prompt
+ * counts down to Auto-play of the next regular Episode in the Season; at a
+ * Season's end, a missing next Episode or after "Still watching?" many
+ * Auto-plays it stops on an end screen (BS_PLAYBACK_END) instead. Between
+ * Auto-played Episodes the playback screen stays, and the display keeps
+ * its rate; the original mode comes back when the session ends.
+ *
  * The core owns one bs_playback and routes to it (core.c); the playback
  * screen reaches it with bs_core_playback (core_internal.h).
  */
@@ -94,6 +104,14 @@ void bs_playback_stop(bs_core *core, bs_playback *p);
  * LB/RB (page_up/page_down) and FF/RW take 60 s taps and ~5% scrub steps.
  * REPEAT events are ignored. */
 void bs_playback_on_input(bs_core *core, bs_playback *p, const bs_action_event *event);
+/* Auto-play's part of the input (playback_autoplay.c, ticket 14), before
+ * bs_playback_on_input: every press counts as someone being there (the
+ * "Still watching?" count starts again). On an end screen OK plays its
+ * Episode, or returns to the page when there's none, and Back / stop
+ * return. With the Next Episode prompt up and the overlay hidden, OK plays
+ * the next Episode now and Back dismisses the prompt (the file then ends
+ * to the page). True when the event was taken. */
+bool bs_playback_autoplay_input(bs_core *core, bs_playback *p, const bs_action_event *event);
 /* The screen is leaving the stack some other way (the core closing). */
 void bs_playback_abandon(bs_core *core, bs_playback *p);
 void bs_playback_build_model(const bs_playback *p, bs_screen_model *model);
