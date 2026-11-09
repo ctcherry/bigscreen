@@ -44,14 +44,18 @@ typedef struct bs_key_binding {
     int line;
 } bs_key_binding;
 
+/* A list of strings, such as language codes. */
+typedef struct bs_string_list {
+    char **items;
+    size_t count;
+} bs_string_list;
+
 typedef struct bs_playback_config {
     bool auto_play;
     int still_watching_after;   /* Auto-played Episodes before asking; 0 = never */
     int64_t credits_fallback_ms;
-    char **audio_languages;
-    size_t audio_language_count;
-    char **subtitle_languages;
-    size_t subtitle_language_count;
+    bs_string_list audio_languages;
+    bs_string_list subtitle_languages;
     bool refresh_rate_switching;
     int64_t relock_delay_film_ms;  /* into 23.976/24/25 */
     int64_t relock_delay_60_ms;    /* back to 60/59.94 */
@@ -81,9 +85,10 @@ typedef struct bs_config_result {
     bs_diags diags;
 } bs_config_result;
 
-/* Reads and validates the file through the fs port. Also warns when it, or
- * an api_key_file, is group- or world-readable. Never returns NULL. */
-bs_config_result *bs_config_load(const bs_fs_port *fs, const char *path);
+/* Reads and validates the file through the fs port. `home` (may be NULL)
+ * expands a leading "~/" in api_key_file. Also warns when the file, or an
+ * api_key_file, is group- or world-readable. Never returns NULL. */
+bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const char *path);
 void bs_config_result_free(bs_config_result *result);
 
 /* The fully commented first-launch template. */

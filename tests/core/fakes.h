@@ -24,7 +24,7 @@ typedef struct fake_clock {
 void fake_clock_init(fake_clock *clock);
 void fake_clock_advance(fake_clock *clock, int64_t ms); /* moves both clocks */
 
-/* ---- Media Share filesystem: real temp dirs plus injected errno --------- */
+/* ---- Filesystem (Media Share and local files): temp dirs plus injected errno */
 
 typedef struct fake_fs_failure {
     char *path; /* the path itself, and everything under it */

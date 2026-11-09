@@ -77,10 +77,10 @@ static void test_minimal_config_is_fully_defaulted(void)
         CHECK(c->playback.auto_play);
         CHECK_INT(c->playback.still_watching_after, 3);
         CHECK_INT(c->playback.credits_fallback_ms, 30000);
-        CHECK_INT(c->playback.audio_language_count, 0);
-        CHECK_INT(c->playback.subtitle_language_count, 1);
-        if (c->playback.subtitle_language_count == 1)
-            CHECK_STR(c->playback.subtitle_languages[0], "en");
+        CHECK_INT(c->playback.audio_languages.count, 0);
+        CHECK_INT(c->playback.subtitle_languages.count, 1);
+        if (c->playback.subtitle_languages.count == 1)
+            CHECK_STR(c->playback.subtitle_languages.items[0], "en");
         CHECK(c->playback.refresh_rate_switching);
         CHECK_INT(c->playback.relock_delay_film_ms, 5500);
         CHECK_INT(c->playback.relock_delay_60_ms, 4500);
@@ -151,12 +151,12 @@ static void test_every_key_can_be_set(void)
     CHECK(!c->playback.auto_play);
     CHECK_INT(c->playback.still_watching_after, 0);
     CHECK_INT(c->playback.credits_fallback_ms, 45000);
-    CHECK_INT(c->playback.audio_language_count, 2);
-    if (c->playback.audio_language_count == 2) {
-        CHECK_STR(c->playback.audio_languages[0], "ja");
-        CHECK_STR(c->playback.audio_languages[1], "en");
+    CHECK_INT(c->playback.audio_languages.count, 2);
+    if (c->playback.audio_languages.count == 2) {
+        CHECK_STR(c->playback.audio_languages.items[0], "ja");
+        CHECK_STR(c->playback.audio_languages.items[1], "en");
     }
-    CHECK_INT(c->playback.subtitle_language_count, 2);
+    CHECK_INT(c->playback.subtitle_languages.count, 2);
     CHECK(!c->playback.refresh_rate_switching);
     CHECK_INT(c->playback.relock_delay_film_ms, 6000);
     CHECK_INT(c->playback.relock_delay_60_ms, 4250);
@@ -300,7 +300,7 @@ static void test_readable_config_warns_but_loads(void)
 {
     test_env *env = test_env_new();
     const char *path = test_env_write(env, "config/bigscreen/config.toml", SOURCES, 0644);
-    bs_config_result *r = bs_config_load(&env->fs.port, path);
+    bs_config_result *r = bs_config_load(&env->fs.port, NULL, path);
     EXPECT_OK(r);
     char *fix = bs_xasprintf("is readable by other users, who can see your API keys. Run chmod 600 %s", path);
     EXPECT_DIAG(r, BS_WARNING, "", fix);
@@ -592,7 +592,7 @@ static void test_missing_config_file_is_an_error(void)
 {
     test_env *env = test_env_new();
     char *path = bs_path_join(env->root, "absent.toml");
-    bs_config_result *r = bs_config_load(&env->fs.port, path);
+    bs_config_result *r = bs_config_load(&env->fs.port, NULL, path);
     CHECK(r->config == NULL);
     EXPECT_DIAG(r, BS_ERROR, "", "can't be read (No such file or directory)");
     bs_config_result_free(r);

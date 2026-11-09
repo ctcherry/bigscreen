@@ -124,7 +124,7 @@ const bs_config_result *test_env_load_config(test_env *env, const char *toml)
 {
     test_env_write(env, "config/bigscreen/config.toml", toml, 0600);
     bs_config_result_free(env->config_result);
-    env->config_result = bs_config_load(&env->fs.port, env->config_path);
+    env->config_result = bs_config_load(&env->fs.port, NULL, env->config_path);
     return env->config_result;
 }
 

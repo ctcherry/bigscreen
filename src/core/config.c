@@ -34,6 +34,7 @@
 
 typedef struct parser {
     const bs_fs_port *fs;
+    const char *home;
     const char *path;
     char *config_dir;
     bs_config *config;
@@ -64,12 +65,6 @@ typedef struct key_spec {
 } key_spec;
 
 #define AT(field) offsetof(bs_config, field)
-
-/* KEY_LANGUAGES stores a (char **, size_t) pair that must sit side by side. */
-_Static_assert(AT(playback.audio_language_count) == AT(playback.audio_languages) + sizeof(char **),
-               "audio_languages and its count must be adjacent");
-_Static_assert(AT(playback.subtitle_language_count) == AT(playback.subtitle_languages) + sizeof(char **),
-               "subtitle_languages and its count must be adjacent");
 
 static const key_spec top_keys[] = {
     {"watched_threshold", KEY_PERCENT, AT(watched_threshold), 50, 100, "90", "Set it to a percentage such as 90."},
@@ -203,11 +198,9 @@ static void apply_typed_key(parser *p, const key_spec *spec, const char *key, to
             ERR(p, key, d, "%s must be a list of language codes, such as [\"en\"].", key);
             return;
         }
-        char ***list = (char ***)base;
-        size_t *list_count = (size_t *)(base + sizeof(char **));
-        free_strings(*list, *list_count);
-        *list = items;
-        *list_count = count;
+        bs_string_list *list = (bs_string_list *)base;
+        free_strings(list->items, list->count);
+        *list = (bs_string_list){.items = items, .count = count};
         return;
     }
     }
@@ -271,9 +264,8 @@ static char *resolve_path(parser *p, const char *path)
     if (path[0] == '/')
         return bs_xstrdup(path);
     if (path[0] == '~' && path[1] == '/') {
-        const char *home = getenv("HOME");
-        if (home && *home)
-            return bs_path_join(home, path + 2);
+        if (p->home && *p->home)
+            return bs_path_join(p->home, path + 2);
     }
     return bs_path_join(p->config_dir, path);
 }
@@ -603,9 +595,9 @@ static void set_defaults(bs_config *c)
     c->playback.auto_play = DEFAULT_AUTO_PLAY;
     c->playback.still_watching_after = DEFAULT_STILL_WATCHING_AFTER;
     c->playback.credits_fallback_ms = DEFAULT_CREDITS_FALLBACK_MS;
-    c->playback.subtitle_languages = bs_xcalloc(1, sizeof(char *));
-    c->playback.subtitle_languages[0] = bs_xstrdup(DEFAULT_SUBTITLE_LANGUAGE);
-    c->playback.subtitle_language_count = 1;
+    c->playback.subtitle_languages.items = bs_xcalloc(1, sizeof(char *));
+    c->playback.subtitle_languages.items[0] = bs_xstrdup(DEFAULT_SUBTITLE_LANGUAGE);
+    c->playback.subtitle_languages.count = 1;
     c->playback.refresh_rate_switching = DEFAULT_REFRESH_RATE_SWITCHING;
     c->playback.relock_delay_film_ms = DEFAULT_RELOCK_FILM_MS;
     c->playback.relock_delay_60_ms = DEFAULT_RELOCK_60_MS;
@@ -626,8 +618,8 @@ static void config_free(bs_config *c)
     free(c->path);
     free_source(&c->sonarr);
     free_source(&c->radarr);
-    free_strings(c->playback.audio_languages, c->playback.audio_language_count);
-    free_strings(c->playback.subtitle_languages, c->playback.subtitle_language_count);
+    free_strings(c->playback.audio_languages.items, c->playback.audio_languages.count);
+    free_strings(c->playback.subtitle_languages.items, c->playback.subtitle_languages.count);
     for (size_t i = 0; i < c->mpv_count; i++) {
         free((char *)c->mpv[i].name);
         free((char *)c->mpv[i].value);
@@ -646,7 +638,7 @@ static void config_free(bs_config *c)
     free(c);
 }
 
-bs_config_result *bs_config_load(const bs_fs_port *fs, const char *path)
+bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const char *path)
 {
     bs_config_result *result = bs_xcalloc(1, sizeof *result);
     bs_fs_stat st;
@@ -685,6 +677,7 @@ bs_config_result *bs_config_load(const bs_fs_port *fs, const char *path)
     set_defaults(config);
     parser p = {
         .fs = fs,
+        .home = home,
         .path = path,
         .config_dir = bs_path_dirname(path),
         .config = config,

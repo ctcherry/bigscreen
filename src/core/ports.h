@@ -33,10 +33,11 @@ typedef struct bs_clock_port {
     int64_t (*wall_ms)(void *self);
 } bs_clock_port;
 
-/* ---- Media Share filesystem ---------------------------------------------- */
+/* ---- Filesystem ------------------------------------------------------------ */
 /*
  * Every file the core looks at: the Media Share, plus the config file, the
- * API key files and the XDG dirs. Functions return 0 or an errno value, so
+ * API key files and the XDG dirs (the spec's "Media Share filesystem" port,
+ * widened to all files; ADR 0008). Functions return 0 or an errno value, so
  * failures can be classified (ENOENT, EACCES, EIO, ...). A fake can also
  * "hang" a path to stand in for a stuck CIFS mount.
  */
