@@ -1,2 +1,4 @@
 [tools]
+meson = "1.12.1"
 node = "lts"
+uv = "latest"
