@@ -158,13 +158,8 @@ void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text 
         float x = -(DRAWER_W + DRAWER_FADE_W) * (1 - t);
         bs_color shade = {0.03f, 0.03f, 0.036f, 1};
         bs_gfx_rrect((bs_rect){x - 40, -20, DRAWER_W + 40, BS_CANVAS_H + 40}, 0, shade, shade);
-        const int strips = 32;
-        float w = DRAWER_FADE_W / strips;
-        for (int i = 0; i < strips; i++) {
-            float f = 1.0f - (i + 0.5f) / strips;
-            bs_color c = with_alpha(shade, f * f);
-            bs_gfx_rrect((bs_rect){x + DRAWER_W + i * w, -20, w + 0.5f, BS_CANVAS_H + 40}, 0, c, c);
-        }
+        bs_gfx_hgradient((bs_rect){x + DRAWER_W - 2, -20, DRAWER_FADE_W + 2, BS_CANVAS_H + 40}, shade,
+                         with_alpha(shade, 0));
     }
 
     /* The amber bar marks the current section whether collapsed or open. */

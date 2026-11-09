@@ -196,6 +196,26 @@ static void test_a_removed_movie_has_its_art_forgotten(void)
     test_env_free(env);
 }
 
+/* Wayfinder 08: art is deleted only when its Title is removed or the image
+ * replaced. A Movie that loses its file keeps its art (and isn't asked for
+ * while it has none), so a file coming back costs no re-download. */
+static void test_a_movie_that_loses_its_file_keeps_its_art(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.id = 7, .tmdb = 603, .title = "The Matrix", .file = "/m/m.mkv", .poster = "1", .fanart = "2"},
+    };
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    start_and_sync(env);
+    movies[0].file = NULL;
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    fake_artwork_reset(&env->artwork);
+    start_and_sync(env);
+    CHECK_INT(fake_artwork_count(&env->artwork, "forget"), 0);
+    CHECK_INT(fake_artwork_count(&env->artwork, "request"), 0);
+    test_env_free(env);
+}
+
 /* A failed sync changes nothing, so nothing is asked for or forgotten. */
 static void test_a_failed_sync_neither_asks_nor_forgets(void)
 {
@@ -246,6 +266,7 @@ int main(void)
     RUN(test_movies_without_a_file_get_no_art);
     RUN(test_a_changed_token_refetches_and_forgets_the_old_image);
     RUN(test_a_removed_movie_has_its_art_forgotten);
+    RUN(test_a_movie_that_loses_its_file_keeps_its_art);
     RUN(test_a_failed_sync_neither_asks_nor_forgets);
     RUN(test_art_waits_for_the_sync_answer);
     RUN(test_no_artwork_port_is_fine);

@@ -43,6 +43,8 @@ float bs_gfx_alpha(void);
 /* Restricts drawing to a canvas rectangle; NULL lifts it. */
 void bs_gfx_clip(const bs_rect *canvas_rect);
 
+/* A plain rectangle with a horizontal gradient (left -> right). */
+void bs_gfx_hgradient(bs_rect r, bs_color left, bs_color right);
 /* Filled rounded rectangle with a vertical gradient (top -> bottom). */
 void bs_gfx_rrect(bs_rect r, float radius, bs_color top, bs_color bottom);
 /* A line segment `width` wide with round ends, in canvas units; icons are

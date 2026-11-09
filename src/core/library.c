@@ -32,15 +32,17 @@ static char *movie_image_handle(int64_t radarr_id, const char *role, sqlite3_stm
     return token ? bs_artwork_radarr_handle(radarr_id, role, (const char *)token) : NULL;
 }
 
-bool bs_library_movies_az(sqlite3 *db, bs_library_movies *out)
+static bool query_movies(sqlite3 *db, const char *where, bs_library_movies *out)
 {
     *out = (bs_library_movies){0};
     sqlite3_stmt *st;
-    if (sqlite3_prepare_v2(db,
-                           "SELECT key, title, year, radarr_id, poster_token, fanart_token, clearlogo_token"
-                           " FROM movie WHERE " MOVIE_IN_LIBRARY
-                           " ORDER BY sort_title COLLATE NOCASE, title COLLATE NOCASE, key",
-                           -1, &st, NULL) != SQLITE_OK) {
+    char *sql = bs_xasprintf("SELECT key, title, year, radarr_id, poster_token, fanart_token, clearlogo_token"
+                             " FROM movie WHERE %s"
+                             " ORDER BY sort_title COLLATE NOCASE, title COLLATE NOCASE, key",
+                             where);
+    int rc = sqlite3_prepare_v2(db, sql, -1, &st, NULL);
+    free(sql);
+    if (rc != SQLITE_OK) {
         BS_LOG_E("library", "Movies query failed: %s", sqlite3_errmsg(db));
         return false;
     }
@@ -68,3 +70,7 @@ bool bs_library_movies_az(sqlite3 *db, bs_library_movies *out)
     sqlite3_finalize(st);
     return true;
 }
+
+bool bs_library_movies_az(sqlite3 *db, bs_library_movies *out) { return query_movies(db, MOVIE_IN_LIBRARY, out); }
+
+bool bs_catalog_movies_az(sqlite3 *db, bs_library_movies *out) { return query_movies(db, "1", out); }

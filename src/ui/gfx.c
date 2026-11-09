@@ -189,9 +189,9 @@ void bs_gfx_clip(const bs_rect *r)
     glScissor(x0, G.fb_h - y1, x1 - x0, y1 - y0); /* GL's origin is bottom-left */
 }
 
-static void push_quad(float x0, float y0, float x1, float y1, float cx, float cy, float hx, float hy, float u0,
-                      float v0, float u1, float v1, bs_color top, bs_color bottom, float rad, int mode, float width,
-                      float glow)
+static void push_quad_dir(float x0, float y0, float x1, float y1, float cx, float cy, float hx, float hy, float u0,
+                          float v0, float u1, float v1, bs_color top, bs_color bottom, float rad, int mode, float width,
+                          float glow, bool horizontal)
 {
     if (G.nv + 6 > MAX_VERTS)
         bs_gfx_flush();
@@ -205,8 +205,9 @@ static void push_quad(float x0, float y0, float x1, float y1, float cx, float cy
         c[i].y = low ? y1 : y0;
         c[i].u = right ? u1 : u0;
         c[i].v = low ? v1 : v0;
-        bs_color col = low ? bottom : top;
-        float a = low ? ab : at;
+        bool second = horizontal ? right : low; /* `bottom` is the right-hand colour when horizontal */
+        bs_color col = second ? bottom : top;
+        float a = second ? ab : at;
         c[i].r = col.r * a;
         c[i].g = col.g * a;
         c[i].b = col.b * a;
@@ -217,6 +218,24 @@ static void push_quad(float x0, float y0, float x1, float y1, float cx, float cy
     vtx *v = &G.verts[G.nv];
     v[0] = c[0], v[1] = c[1], v[2] = c[2], v[3] = c[0], v[4] = c[2], v[5] = c[3];
     G.nv += 6;
+}
+
+static void push_quad(float x0, float y0, float x1, float y1, float cx, float cy, float hx, float hy, float u0,
+                      float v0, float u1, float v1, bs_color top, bs_color bottom, float rad, int mode, float width,
+                      float glow)
+{
+    push_quad_dir(x0, y0, x1, y1, cx, cy, hx, hy, u0, v0, u1, v1, top, bottom, rad, mode, width, glow, false);
+}
+
+void bs_gfx_hgradient(bs_rect r, bs_color left, bs_color right)
+{
+    float s = G.view.scale;
+    float x0 = r.x * s + G.view.off_x, y0 = r.y * s + G.view.off_y;
+    float w = r.w * s, h = r.h * s;
+    /* One quad, interpolated across: no seams. A large "radius-0" box with
+     * no anti-aliasing margin, since it's meant to butt against neighbours. */
+    push_quad_dir(x0, y0, x0 + w, y0 + h, x0 + w / 2, y0 + h / 2, w / 2 + 2, h / 2 + 2, 0, 0, 0, 0, left, right, 0,
+                  MODE_RRECT, 0, 0, true);
 }
 
 void bs_gfx_rrect(bs_rect r, float radius, bs_color top, bs_color bottom)

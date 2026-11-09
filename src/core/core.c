@@ -265,14 +265,14 @@ static void finish_light_sync(bs_core *core, bs_http_response *response)
 {
     int64_t started = monotonic_now(core);
     bs_ptr_list before;
-    bs_artwork_library_handles(core->catalog, &before);
+    bs_artwork_catalog_handles(core->catalog, &before);
     bs_sync_result result;
     bs_sync_radarr_light_apply(core->catalog, &core->config->radarr, response, wall_now(core), &result);
     if (result.ok) {
         BS_LOG_I("sync", "Radarr: %zu Movies, %zu changed; parsed and committed in %lld ms", result.title_count,
                  result.changed.count, (long long)(monotonic_now(core) - started));
         bs_ptr_list after;
-        bs_artwork_library_handles(core->catalog, &after);
+        bs_artwork_catalog_handles(core->catalog, &after);
         bs_artwork_forget_gone(&before, &after, core->ports->artwork);
         bs_ptr_list_clear(&after, free);
         bs_artwork_request_library(core->catalog, &core->config->radarr, core->ports->artwork);

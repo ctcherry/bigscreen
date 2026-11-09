@@ -30,11 +30,11 @@ static bool is_title_card(const char *handle)
     return strncmp(handle, TITLE_CARD_PREFIX, strlen(TITLE_CARD_PREFIX)) == 0;
 }
 
-void bs_artwork_library_handles(sqlite3 *db, bs_ptr_list *out)
+void bs_artwork_catalog_handles(sqlite3 *db, bs_ptr_list *out)
 {
     *out = (bs_ptr_list){0};
     bs_library_movies movies;
-    if (!bs_library_movies_az(db, &movies))
+    if (!bs_catalog_movies_az(db, &movies))
         return;
     for (size_t i = 0; i < movies.count; i++) {
         char *h[] = {movies.items[i].poster, movies.items[i].fanart, movies.items[i].clearlogo};
@@ -111,5 +111,5 @@ void bs_artwork_forget_gone(const bs_ptr_list *before, const bs_ptr_list *after,
     }
     free(sorted);
     if (forgotten)
-        BS_LOG_I("artwork", "forgot %zu images no longer in the Library", forgotten);
+        BS_LOG_I("artwork", "forgot %zu images of removed Titles or replaced images", forgotten);
 }
