@@ -262,9 +262,10 @@ static void test_other_actions_leave_focus_alone(void)
     bs_core *core = start_with_movies(env, 10);
     press(core, BS_ACTION_RIGHT);
     for (int a = 0; a < BS_ACTION_COUNT; a++)
-        /* Back goes to the rail, Select to the Movie page, Menu opens the Menu. */
+        /* Back goes to the rail, Select to the Movie page, Menu opens the Menu,
+         * Search (`/`) opens Search. */
         if (!bs_action_is_direction((bs_action)a) && a != BS_ACTION_BACK && a != BS_ACTION_SELECT &&
-            a != BS_ACTION_MENU)
+            a != BS_ACTION_MENU && a != BS_ACTION_SEARCH)
             press(core, (bs_action)a);
     CHECK_INT(focused_index(core), 1);
     CHECK_INT(bs_core_model(core)->screen_count, 1);
@@ -278,7 +279,7 @@ static void test_the_revision_moves_only_when_the_model_changes(void)
     bs_core *core = start_with_movies(env, 10);
     uint64_t r0 = bs_core_model(core)->revision;
     CHECK(bs_core_model(core)->revision == r0); /* reading again is no change */
-    press(core, BS_ACTION_SEARCH);              /* no Search yet */
+    press(core, BS_ACTION_FAST_MODIFIER);       /* nothing wants it */
     bs_core_tick(core);                         /* nothing due */
     CHECK(bs_core_model(core)->revision == r0);
     press(core, BS_ACTION_RIGHT);

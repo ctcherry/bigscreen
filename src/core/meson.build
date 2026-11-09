@@ -23,6 +23,7 @@ core_sources = files(
   'ports.c',
   'rail.c',
   'screen_model.c',
+  'search_index.c',
   'startup.c',
   'timefmt.c',
   'util.c',

@@ -456,6 +456,31 @@ static char *lowered(const char *s)
     return out;
 }
 
+/* `,"originalTitle":"..","alternateTitles":[{"sourceType":"tmdb","title":".."},...]` or "". */
+static char *original_and_alternates_json(const char *original, const char *const *alternates)
+{
+    char *json = bs_xstrdup("");
+    if (original) {
+        char *more = bs_xasprintf(",\"originalTitle\":\"%s\"", original);
+        free(json);
+        json = more;
+    }
+    if (alternates) {
+        char *list = bs_xstrdup("");
+        for (size_t i = 0; alternates[i]; i++) {
+            char *more = bs_xasprintf("%s%s{\"sourceType\":\"tmdb\",\"title\":\"%s\"}", list, i ? "," : "",
+                                      alternates[i]);
+            free(list);
+            list = more;
+        }
+        char *more = bs_xasprintf("%s,\"alternateTitles\":[%s]", json, list);
+        free(list);
+        free(json);
+        json = more;
+    }
+    return json;
+}
+
 char *fake_radarr_movies_json(const fake_movie *movies, size_t count)
 {
     char *json = bs_xstrdup("[");
@@ -480,11 +505,14 @@ char *fake_radarr_movies_json(const fake_movie *movies, size_t count)
             images = more;
         }
         char *imdb = m->imdb ? bs_xasprintf(",\"imdbId\":\"%s\"", m->imdb) : bs_xstrdup("");
+        char *names = original_and_alternates_json(m->original_title, m->alternates);
         char *item = bs_xasprintf(
-            "%s{\"id\":%lld,\"title\":\"%s\",\"sortTitle\":\"%s\",\"year\":%d,\"tmdbId\":%lld%s,"
+            "%s{\"id\":%lld,\"title\":\"%s\",\"sortTitle\":\"%s\",\"year\":%d,\"tmdbId\":%lld%s%s,"
             "\"hasFile\":%s,\"monitored\":true,\"runtime\":120,\"genres\":[\"Drama\"],"
             "\"images\":[%s]%s}",
-            i ? "," : "", id, m->title, sort, m->year, m->tmdb, imdb, m->file ? "true" : "false", images, file);
+            i ? "," : "", id, m->title, sort, m->year, m->tmdb, imdb, names, m->file ? "true" : "false", images,
+            file);
+        free(names);
         char *joined = bs_xasprintf("%s%s", json, item);
         free(json);
         json = joined;
@@ -547,6 +575,7 @@ char *fake_sonarr_series_json(const fake_series *series, size_t count)
         const fake_series *s = &series[i];
         long long id = series_id_of(s, i);
         char *sort = s->sort_title ? bs_xstrdup(s->sort_title) : lowered(s->title);
+        char *alt_json = original_and_alternates_json(NULL, s->alternates);
         int files = 0, max_season = 0;
         for (size_t e = 0; e < s->episode_count; e++) {
             files += s->episodes[e].file != 0;
@@ -557,8 +586,9 @@ char *fake_sonarr_series_json(const fake_series *series, size_t count)
                 "%s{\"id\":%lld,\"title\":\"%s\",\"sortTitle\":\"%s\",\"year\":%d,\"tvdbId\":%lld,"
                 "\"overview\":\"About %s.\",\"runtime\":45,\"certification\":\"TV-14\",\"genres\":[\"Drama\"],"
                 "\"network\":\"Fake TV\",\"status\":\"continuing\",\"monitored\":true,"
-                "\"ratings\":{\"votes\":10,\"value\":8.1},\"images\":[",
-                i ? "," : "", id, s->title, sort, s->year, s->tvdb, s->title);
+                "\"ratings\":{\"votes\":10,\"value\":8.1}%s,\"images\":[",
+                i ? "," : "", id, s->title, sort, s->year, s->tvdb, s->title, alt_json);
+        free(alt_json);
         const char *types[] = {"poster", "fanart", "clearlogo"};
         const char *tokens[] = {s->no_poster ? NULL : s->poster ? s->poster : "1", s->fanart, s->clearlogo};
         bool first = true;

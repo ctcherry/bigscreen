@@ -48,6 +48,7 @@ typedef struct loop {
     bs_renderer *renderer;
     int fb_w, fb_h;
     bool quit, dirty, visible, stalled;
+    bool text_input; /* SDL text input is on: the model's wants_text */
     long frames;
     dev_phase dev;
     double actions_at_ms;
@@ -73,12 +74,27 @@ static void restart_core(loop *L)
     L->dirty = true;
 }
 
+/* Text input follows the model's wants_text (Search), so the on-screen
+ * keyboard of a desktop never pops up elsewhere and letters reach the
+ * key table as keys. */
+static void sync_text_input(loop *L, const bs_screen_model *model)
+{
+    if (model->wants_text == L->text_input)
+        return;
+    L->text_input = model->wants_text;
+    if (L->text_input)
+        SDL_StartTextInput(L->window);
+    else
+        SDL_StopTextInput(L->window);
+}
+
 static void send_action(loop *L, bs_action a, bs_action_phase phase)
 {
     if (!L->core)
         return;
     bs_core_on_action(L->core, &(bs_action_event){.action = a, .phase = phase});
     const bs_screen_model *m = bs_core_model(L->core);
+    sync_text_input(L, m);
     if (m->quit_requested)
         L->quit = true;
     else if (m->retry_requested)
@@ -124,9 +140,12 @@ static void handle_event(loop *L, const SDL_Event *e)
         break;
     case SDL_EVENT_KEY_DOWN: {
         bs_action a;
+        if (!L->core)
+            break;
+        sync_text_input(L, bs_core_model(L->core));
         /* OS key repeat is ignored; repeat becomes the Input Mapper's job
          * (ticket 22). */
-        if (!e->key.repeat && bs_key_to_action(e->key.key, &a))
+        if (!e->key.repeat && bs_key_to_action(e->key.key, L->text_input, &a))
             send_action(L, a, BS_ACTION_PRESS);
         break;
     }
@@ -134,10 +153,15 @@ static void handle_event(loop *L, const SDL_Event *e)
         /* Only the playback screen acts on releases (hold-to-scrub, Shift);
          * the core keeps them from every other screen. */
         bs_action a;
-        if (bs_key_to_action(e->key.key, &a))
+        if (bs_key_to_action(e->key.key, L->text_input, &a))
             send_action(L, a, BS_ACTION_RELEASE);
         break;
     }
+    case SDL_EVENT_TEXT_INPUT:
+        if (L->core)
+            bs_core_on_text(L->core, e->text.text);
+        L->dirty = true;
+        break;
     case SDL_EVENT_WINDOW_HIDDEN:
     case SDL_EVENT_WINDOW_MINIMIZED:
     case SDL_EVENT_WINDOW_OCCLUDED:
@@ -200,6 +224,11 @@ static bool send_dev_actions(loop *L, double now)
         if (strncmp(tok, "wait:", 5) == 0) {
             L->dev_resume_ms = now + atof(tok + 5);
             return false;
+        } else if (strncmp(tok, "text:", 5) == 0) {
+            /* "text:sta": typed text, as the text-input events would send it. */
+            sync_text_input(L, bs_core_model(L->core));
+            bs_core_on_text(L->core, tok + 5);
+            L->dirty = true;
         } else if (strncmp(tok, "key:", 4) == 0) {
             ok = dev_key(L, tok + 4, true) && dev_key(L, tok + 4, false);
         } else if (strncmp(tok, "keydown:", 8) == 0) {
@@ -305,6 +334,7 @@ static void run(loop *L)
             bs_core_tick(L->core);
         const bs_screen_model *model = bs_core_model(L->core);
         follow_playback(L, model);
+        sync_text_input(L, model);
         if (bs_renderer_update(L->renderer, model, now))
             L->dirty = true;
         /* Video: a frame every vsync while playing (mpv's display-resample

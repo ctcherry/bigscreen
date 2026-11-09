@@ -59,6 +59,8 @@ typedef struct bs_screen_ops {
      * (the playback screen, for hold-to-scrub and Shift). Releases reach
      * no other screen, nor the rail, Back or Menu handling. */
     bool wants_releases;
+    /* Typed text for the content screen (Search); NULL = it takes none. */
+    bool (*on_text)(bs_core *core, bs_screen *screen, const char *utf8);
 } bs_screen_ops;
 
 /* Indexed by bs_screen_kind; NULL-terminated. */

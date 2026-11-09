@@ -1,0 +1,575 @@
+/* Search through the core: the Search Index's matching and ranking (read
+ * from the results in the Screen Model), original and alternate titles,
+ * the on-screen keyboard's edges, typed text and Backspace, `/`, the empty
+ * texts, and the query surviving a visit to a Title. */
+#include <stdlib.h>
+#include <string.h>
+
+#include "../test.h"
+#include <sqlite3.h>
+
+#include "core/core_internal.h"
+#include "core/search_index.h"
+#include "harness.h"
+
+#define MV(n, ...) {.tmdb = (n), .file = "/m/x.mkv", .date_added = "2026-01-01T00:00:00Z", __VA_ARGS__}
+
+static const char *const amelie_alts[] = {"Amelie from Montmartre", NULL};
+static const char *const name_alts[] = {"Kimi no Na wa", NULL};
+static const char *const blazers_alts[] = {"Space Battleship Yamato", NULL};
+
+static const fake_movie movies[] = {
+    MV(1, .title = "Star Wars", .year = 1977, .fanart = "f1"),
+    MV(2, .title = "Star Trek", .year = 2009),
+    MV(3, .title = "Lone Star", .year = 1996),
+    MV(4, .title = "Wars of Stars", .year = 2001),
+    MV(5, .title = "Spider-Man", .year = 2002),
+    MV(6, .title = "Amélie", .year = 2001, .original_title = "Le Fabuleux Destin d'Amélie Poulain",
+       .alternates = amelie_alts),
+    MV(7, .title = "Tom & Jerry", .year = 2021),
+    MV(8, .title = "Fast and Furious", .year = 2009),
+    MV(9, .title = "Spirited Away", .year = 2001, .original_title = "Sen to Chihiro no Kamikakushi"),
+    MV(10, .title = "Your Name.", .year = 2016, .alternates = name_alts),
+    {.tmdb = 11, .title = "Star Ghost", .year = 2000}, /* no file: not in the Library */
+};
+
+static const fake_episode blazer_eps[] = {{1, 1, 5001, "One", "2025-01-01T00:00:00Z", 51, NULL, 45}};
+static const fake_episode empty_eps[] = {{1, 1, 6001, "One", "2025-01-01T00:00:00Z", 0, NULL, 45}};
+
+static const fake_series series[] = {
+    {.id = 1, .tvdb = 500, .title = "Star Blazers", .year = 1974, .episodes = blazer_eps, .episode_count = 1,
+     .alternates = blazers_alts},
+    {.id = 2, .tvdb = 600, .title = "Star Empty", .year = 2020, .episodes = empty_eps, .episode_count = 1},
+};
+
+static bs_core *start(test_env *env)
+{
+    fake_radarr_serve_movies(&env->http, movies, sizeof movies / sizeof movies[0]);
+    fake_sonarr_serve(&env->http, series, sizeof series / sizeof series[0]);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    return core;
+}
+
+static void press(bs_core *core, bs_action action) { bs_core_on_action(core, &(bs_action_event){.action = action}); }
+static void press_n(bs_core *core, bs_action action, int n)
+{
+    while (n-- > 0)
+        press(core, action);
+}
+static const bs_screen_model *model(bs_core *core) { return bs_core_model(core); }
+static bs_screen_kind top_kind(bs_core *core) { return bs_model_top(model(core))->kind; }
+
+static bs_core *start_in_search(test_env *env)
+{
+    bs_core *core = start(env);
+    press(core, BS_ACTION_SEARCH);
+    return core;
+}
+
+static void type(bs_core *core, const char *text) { bs_core_on_text(core, text); }
+
+static const bs_model_section *results(bs_core *core) { return bs_model_find_section(model(core), BS_SECTION_GRID); }
+
+static const char *query(bs_core *core)
+{
+    const bs_model_section *row = bs_model_find_section(model(core), BS_SECTION_ROW);
+    return row && row->item_count ? row->items[0].lines[0] : NULL;
+}
+
+static const char *focused_line(bs_core *core)
+{
+    const bs_model_item *item = bs_model_focused(model(core));
+    return item ? item->lines[0] : NULL;
+}
+
+/* The results' titles, best first, joined with "|". */
+static char *titles(bs_core *core)
+{
+    const bs_model_section *g = results(core);
+    char *out = bs_xstrdup("");
+    for (size_t i = 0; g && i < g->item_count; i++) {
+        char *more = bs_xasprintf("%s%s%s", out, i ? "|" : "", g->items[i].lines[0]);
+        free(out);
+        out = more;
+    }
+    return out;
+}
+
+/* A fresh Search with `typed` entered; the caller frees the core's env. */
+static char *search_for(bs_core *core, const char *typed)
+{
+    press(core, BS_ACTION_SEARCH);
+    /* Clear whatever is there. */
+    while (query(core))
+        press(core, BS_ACTION_BACK);
+    type(core, typed);
+    return titles(core);
+}
+
+#define CHECK_SEARCH(core, typed, expected)                                                                 \
+    do {                                                                                                    \
+        char *got_ = search_for((core), (typed));                                                           \
+        CHECK_AT(strcmp(got_, (expected)) == 0, __FILE__, __LINE__, "\"%s\" found [%s], expected [%s]",    \
+                 (typed), got_, (expected));                                                                \
+        free(got_);                                                                                         \
+    } while (0)
+
+/* ---- Matching ---------------------------------------------------------------------- */
+
+static void test_every_query_word_must_start_a_word_of_the_title(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    CHECK_SEARCH(core, "sta wa", "Star Wars|Wars of Stars");
+    CHECK_SEARCH(core, "sta war", "Star Wars|Wars of Stars");
+    CHECK_SEARCH(core, "star wars", "Star Wars|Wars of Stars");
+    CHECK_SEARCH(core, "wars of", "Wars of Stars");
+    CHECK_SEARCH(core, "wars star", "Star Wars|Wars of Stars");
+    CHECK_SEARCH(core, "tar", "");
+    CHECK_SEARCH(core, "star wars x", "");
+    test_env_free(env);
+}
+
+static void test_punctuation_case_and_accents_do_not_matter(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    CHECK_SEARCH(core, "spiderman", "Spider-Man");
+    CHECK_SEARCH(core, "spider man", "Spider-Man");
+    CHECK_SEARCH(core, "Spider-Man", "Spider-Man");
+    CHECK_SEARCH(core, "SPIDER", "Spider-Man");
+    CHECK_SEARCH(core, "amelie", "Amélie");
+    CHECK_SEARCH(core, "AMÉLIE", "Amélie");
+    CHECK_SEARCH(core, "fabuleux destin", "Amélie");
+    test_env_free(env);
+}
+
+static void test_ampersand_and_and_are_the_same_word(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    CHECK_SEARCH(core, "tom and", "Tom & Jerry");
+    CHECK_SEARCH(core, "tom &", "Tom & Jerry");
+    CHECK_SEARCH(core, "fast & furious", "Fast and Furious");
+    CHECK_SEARCH(core, "tom&jerry", "Tom & Jerry");
+    test_env_free(env);
+}
+
+static void test_a_title_is_found_by_its_original_or_an_alternate_title(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    CHECK_SEARCH(core, "chihiro", "Spirited Away");        /* original title */
+    CHECK_SEARCH(core, "kimi na", "Your Name.");           /* alternate title */
+    CHECK_SEARCH(core, "montmartre", "Amélie");            /* alternate title with a main title elsewhere */
+    CHECK_SEARCH(core, "yamato", "Star Blazers");          /* a Series' alternate title */
+    CHECK_SEARCH(core, "away chihiro", "");                /* words come from one name, not two */
+    test_env_free(env);
+}
+
+static void test_only_titles_with_something_to_play_are_searchable(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    CHECK_SEARCH(core, "ghost", "");
+    CHECK_SEARCH(core, "star empty", "");
+    test_env_free(env);
+}
+
+/* ---- Ranking ------------------------------------------------------------------------ */
+
+static void test_starts_with_comes_first_then_word_matches_each_a_to_z(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    CHECK_SEARCH(core, "star", "Star Blazers|Star Trek|Star Wars|Lone Star|Wars of Stars");
+    CHECK_SEARCH(core, "wars", "Wars of Stars|Star Wars"); /* "Wars of Stars" starts with it */
+    test_env_free(env);
+}
+
+static void test_results_are_labelled_movie_or_series_with_the_year(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "star");
+    const bs_model_section *g = results(core);
+    CHECK(g != NULL);
+    if (g && g->item_count == 5) {
+        CHECK_INT(g->items[0].subject.kind, BS_SUBJECT_SERIES);
+        CHECK_STR(g->items[0].subject.key, "tvdb:500");
+        CHECK_STR(g->items[0].badge, "Series");
+        CHECK_STR(g->items[0].lines[1], "1974");
+        CHECK_INT(g->items[1].subject.kind, BS_SUBJECT_MOVIE);
+        CHECK_STR(g->items[1].badge, "Movie");
+        CHECK_STR(g->items[1].lines[1], "2009");
+        CHECK_INT(g->items[1].card, BS_CARD_POSTER);
+    }
+    test_env_free(env);
+}
+
+static void test_the_normal_form_drops_punctuation_inside_words_and_keeps_and(void)
+{
+    char *a = bs_search_normalise("Spider-Man");
+    char *b = bs_search_normalise("  Tom & Jerry!  ");
+    char *c = bs_search_normalise("Ocean's Eleven: Café");
+    CHECK_STR(a, "spiderman");
+    CHECK_STR(b, "tom and jerry");
+    CHECK_STR(c, "oceans eleven cafe");
+    free(a);
+    free(b);
+    free(c);
+}
+
+/* ---- The screen and its keyboard ------------------------------------------------------ */
+
+static void test_search_opens_with_the_hint_and_focus_on_a(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    CHECK_INT(top_kind(core), BS_SCREEN_search);
+    CHECK_INT(model(core)->rail.current, BS_RAIL_SEARCH);
+    CHECK(!model(core)->rail.focused);
+    const bs_model_section *kb = bs_model_find_section(model(core), BS_SECTION_KEYBOARD);
+    CHECK(kb != NULL);
+    if (kb) {
+        CHECK_INT(kb->columns, 6);
+        CHECK_INT(kb->item_count, 39);
+        CHECK_STR(kb->items[0].lines[0], "A");
+        CHECK_STR(kb->items[25].lines[0], "Z");
+        CHECK_STR(kb->items[26].lines[0], "0");
+        CHECK_STR(kb->items[35].lines[0], "9");
+        CHECK_STR(kb->items[36].lines[0], "Space");
+        CHECK_STR(kb->items[37].lines[0], "Delete");
+        CHECK_STR(kb->items[38].lines[0], "Clear");
+    }
+    CHECK_STR(focused_line(core), "A");
+    CHECK_STR(results(core)->empty_text, "Search Movies and Series");
+    CHECK_INT(results(core)->item_count, 0);
+    CHECK(!model(core)->info.present);
+    test_env_free(env);
+}
+
+static void test_the_keyboard_moves_in_six_columns_and_never_wraps(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    press(core, BS_ACTION_UP);
+    press(core, BS_ACTION_RIGHT);
+    CHECK_STR(focused_line(core), "B");
+    press_n(core, BS_ACTION_RIGHT, 4);
+    CHECK_STR(focused_line(core), "F");
+    press(core, BS_ACTION_RIGHT); /* no results: nowhere to go */
+    CHECK_STR(focused_line(core), "F");
+    CHECK_INT(model(core)->focus.section, 1);
+    press(core, BS_ACTION_DOWN);
+    CHECK_STR(focused_line(core), "L");
+    press_n(core, BS_ACTION_DOWN, 4); /* rows: G..L, M..R, S..X, Y Z 0 1 2 3, 4..9 */
+    CHECK_STR(focused_line(core), "9");
+    press(core, BS_ACTION_DOWN); /* 9 is in the right third of the wide row */
+    CHECK_STR(focused_line(core), "Clear");
+    press(core, BS_ACTION_DOWN);
+    CHECK_STR(focused_line(core), "Clear");
+    press(core, BS_ACTION_RIGHT);
+    CHECK_STR(focused_line(core), "Clear");
+    press(core, BS_ACTION_LEFT);
+    CHECK_STR(focused_line(core), "Delete");
+    press(core, BS_ACTION_LEFT);
+    CHECK_STR(focused_line(core), "Space");
+    press(core, BS_ACTION_UP);
+    CHECK_STR(focused_line(core), "4"); /* the key above its left half */
+    press(core, BS_ACTION_LEFT); /* the keyboard's left edge is the rail's */
+    CHECK(model(core)->rail.focused);
+    test_env_free(env);
+}
+
+static void test_left_from_the_first_column_reaches_the_rail(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    press(core, BS_ACTION_LEFT);
+    CHECK(model(core)->rail.focused);
+    press(core, BS_ACTION_RIGHT);
+    CHECK(!model(core)->rail.focused);
+    CHECK_STR(focused_line(core), "A");
+    test_env_free(env);
+}
+
+static void test_the_on_screen_keys_type_space_delete_and_clear(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    press(core, BS_ACTION_SELECT); /* A */
+    press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_SELECT); /* B */
+    CHECK_STR(query(core), "ab");
+    press_n(core, BS_ACTION_DOWN, 5);
+    press(core, BS_ACTION_DOWN); /* the wide row, under B (column 1): Space */
+    CHECK_STR(focused_line(core), "Space");
+    press(core, BS_ACTION_SELECT);
+    CHECK_STR(query(core), "ab ");
+    press(core, BS_ACTION_SELECT); /* a second Space adds nothing */
+    CHECK_STR(query(core), "ab ");
+    press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_SELECT); /* Delete */
+    CHECK_STR(query(core), "ab");
+    press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_SELECT); /* Clear */
+    CHECK(query(core) == NULL);
+    press_n(core, BS_ACTION_LEFT, 2);
+    press(core, BS_ACTION_SELECT); /* Space on an empty query adds nothing */
+    CHECK(query(core) == NULL);
+    test_env_free(env);
+}
+
+static void test_results_update_as_the_keyboard_types_and_the_top_hit_drives_the_information_area(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "sta");
+    CHECK_INT(results(core)->item_count, 5);
+    const bs_screen_model *m = model(core);
+    CHECK(m->info.present);
+    CHECK_STR(m->info.title, "Star Blazers");
+    CHECK_INT(m->info.subject.kind, BS_SUBJECT_SERIES);
+    CHECK_STR(focused_line(core), "A"); /* focus is still on the keyboard */
+    test_env_free(env);
+}
+
+static void test_right_from_the_last_column_enters_the_results_and_left_comes_back(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "star");
+    press_n(core, BS_ACTION_RIGHT, 5);
+    CHECK_STR(focused_line(core), "F");
+    press(core, BS_ACTION_RIGHT);
+    CHECK_INT(model(core)->focus.section, 2);
+    CHECK_INT(model(core)->focus.item, 0);
+    CHECK_STR(focused_line(core), "Star Blazers");
+    press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_RIGHT);
+    CHECK_STR(focused_line(core), "Lone Star"); /* 4 columns, so index 3 */
+    press(core, BS_ACTION_RIGHT);
+    CHECK_STR(focused_line(core), "Lone Star");
+    CHECK_STR(model(core)->info.title, "Lone Star"); /* the focused result drives the information area */
+    press(core, BS_ACTION_DOWN);
+    CHECK_STR(focused_line(core), "Wars of Stars"); /* the short last row's only poster */
+    press(core, BS_ACTION_DOWN);
+    CHECK_STR(focused_line(core), "Wars of Stars");
+    press(core, BS_ACTION_LEFT); /* column 0 of row 1: back to the keyboard, on the key we left */
+    CHECK_INT(model(core)->focus.section, 1);
+    CHECK_STR(focused_line(core), "F");
+    press(core, BS_ACTION_RIGHT); /* the results remember their focus */
+    CHECK_STR(focused_line(core), "Wars of Stars");
+    press(core, BS_ACTION_UP);
+    CHECK_STR(focused_line(core), "Star Blazers");
+    press(core, BS_ACTION_LEFT);
+    CHECK_INT(model(core)->focus.section, 1);
+    CHECK_STR(focused_line(core), "F");
+    test_env_free(env);
+}
+
+static void test_no_matches_says_so_and_focus_stays_on_the_keyboard(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "xyz");
+    CHECK_INT(results(core)->item_count, 0);
+    CHECK_STR(results(core)->empty_text, "No Movies or Series match \"xyz\"");
+    CHECK_INT(model(core)->focus.section, 1);
+    press_n(core, BS_ACTION_RIGHT, 5);
+    press(core, BS_ACTION_RIGHT);
+    CHECK_INT(model(core)->focus.section, 1);
+    CHECK(!model(core)->info.present);
+    test_env_free(env);
+}
+
+/* ---- Typed text and Back ---------------------------------------------------------------- */
+
+static void test_back_and_backspace_delete_until_the_query_is_empty_then_go_back(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "ab");
+    press(core, BS_ACTION_BACK);
+    CHECK_STR(query(core), "a");
+    CHECK(!model(core)->rail.focused);
+    press(core, BS_ACTION_BACK);
+    CHECK(query(core) == NULL);
+    CHECK(!model(core)->rail.focused);
+    press(core, BS_ACTION_BACK); /* empty: Back as usual (to the rail) */
+    CHECK(model(core)->rail.focused);
+    test_env_free(env);
+}
+
+static void test_typing_deletes_whole_characters_and_ignores_controls_and_the_search_key(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "am\xc3\xa9"); /* "amé" */
+    CHECK_STR(query(core), "am\xc3\xa9");
+    press(core, BS_ACTION_BACK);
+    CHECK_STR(query(core), "am");
+    type(core, "/\n\t");
+    CHECK_STR(query(core), "am");
+    type(core, " li");
+    CHECK_STR(query(core), "am li");
+    test_env_free(env);
+}
+
+static void test_wants_text_while_search_has_the_screen_and_no_overlay(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    CHECK(!model(core)->wants_text);
+    type(core, "star"); /* nobody wants it */
+    press(core, BS_ACTION_SEARCH);
+    CHECK(model(core)->wants_text);
+    CHECK(query(core) == NULL);
+    type(core, "star");
+    press_n(core, BS_ACTION_RIGHT, 7); /* into the results, on the second: a Movie */
+    press(core, BS_ACTION_MENU); /* the Menu over the focused result */
+    CHECK(model(core)->overlay.active);
+    CHECK(!model(core)->wants_text);
+    type(core, "x");
+    press(core, BS_ACTION_BACK);
+    CHECK(model(core)->wants_text);
+    CHECK_STR(query(core), "star");
+    press(core, BS_ACTION_SELECT); /* open the Title */
+    CHECK(!model(core)->wants_text);
+    test_env_free(env);
+}
+
+/* ---- Opening Search and keeping its state -------------------------------------------------- */
+
+static void test_slash_opens_search_from_a_page_and_not_from_the_menu(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    press(core, BS_ACTION_SELECT); /* a Movie page from the Movies grid */
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    press(core, BS_ACTION_SEARCH);
+    CHECK_INT(top_kind(core), BS_SCREEN_search);
+    CHECK_INT(model(core)->screen_count, 1);
+    CHECK_INT(model(core)->rail.current, BS_RAIL_SEARCH);
+
+    press(core, BS_ACTION_LEFT); /* the rail has focus; `/` takes it away */
+    press(core, BS_ACTION_SEARCH);
+    CHECK(!model(core)->rail.focused);
+
+    press(core, BS_ACTION_LEFT);
+    press_n(core, BS_ACTION_UP, 2);
+    press(core, BS_ACTION_SELECT); /* Movies */
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    press(core, BS_ACTION_MENU);
+    CHECK(model(core)->overlay.active);
+    press(core, BS_ACTION_SEARCH);
+    CHECK_INT(top_kind(core), BS_SCREEN_menu); /* an open Menu keeps the input */
+    test_env_free(env);
+}
+
+static void test_the_query_results_and_focus_are_kept_after_visiting_a_title(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "star");
+    press_n(core, BS_ACTION_RIGHT, 6);
+    press_n(core, BS_ACTION_RIGHT, 2);
+    CHECK_STR(focused_line(core), "Star Wars");
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_STR(model(core)->info.title, "Star Wars");
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_search);
+    CHECK_STR(query(core), "star");
+    CHECK_STR(focused_line(core), "Star Wars");
+    CHECK_INT(results(core)->item_count, 5);
+
+    /* A Series result opens its page the same way. */
+    press_n(core, BS_ACTION_LEFT, 2);
+    CHECK_STR(focused_line(core), "Star Blazers");
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    press(core, BS_ACTION_BACK);
+    CHECK_STR(focused_line(core), "Star Blazers");
+    test_env_free(env);
+}
+
+static void test_the_query_survives_a_visit_to_another_section(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "spider");
+    press(core, BS_ACTION_LEFT);
+    press_n(core, BS_ACTION_UP, 2);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    press(core, BS_ACTION_SEARCH);
+    CHECK_STR(query(core), "spider");
+    char *found = titles(core);
+    CHECK_STR(found, "Spider-Man");
+    free(found);
+    test_env_free(env);
+}
+
+static void rename_movie(test_env *env, const char *key, const char *title)
+{
+    char *path = bs_dirs_catalog_db(&env->dirs);
+    sqlite3 *db;
+    if (sqlite3_open(path, &db) == SQLITE_OK) {
+        sqlite3_stmt *st;
+        if (sqlite3_prepare_v2(db, "UPDATE movie SET title = ?1, sort_title = lower(?1) WHERE key = ?2", -1, &st,
+                               NULL) == SQLITE_OK) {
+            sqlite3_bind_text(st, 1, title, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 2, key, -1, SQLITE_TRANSIENT);
+            sqlite3_step(st);
+            sqlite3_finalize(st);
+        }
+    }
+    sqlite3_close(db);
+    free(path);
+}
+
+static void test_the_index_follows_the_catalog(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "new");
+    CHECK_INT(results(core)->item_count, 0);
+    rename_movie(env, "tmdb:3", "New Hope");
+    bs_core_data_changed(core); /* what a sync that changed something does */
+    char *found = titles(core);
+    CHECK_STR(found, "New Hope");
+    free(found);
+    CHECK_STR(model(core)->info.title, "New Hope");
+    test_env_free(env);
+}
+
+int main(void)
+{
+    RUN(test_every_query_word_must_start_a_word_of_the_title);
+    RUN(test_punctuation_case_and_accents_do_not_matter);
+    RUN(test_ampersand_and_and_are_the_same_word);
+    RUN(test_a_title_is_found_by_its_original_or_an_alternate_title);
+    RUN(test_only_titles_with_something_to_play_are_searchable);
+    RUN(test_starts_with_comes_first_then_word_matches_each_a_to_z);
+    RUN(test_results_are_labelled_movie_or_series_with_the_year);
+    RUN(test_the_normal_form_drops_punctuation_inside_words_and_keeps_and);
+    RUN(test_search_opens_with_the_hint_and_focus_on_a);
+    RUN(test_the_keyboard_moves_in_six_columns_and_never_wraps);
+    RUN(test_left_from_the_first_column_reaches_the_rail);
+    RUN(test_the_on_screen_keys_type_space_delete_and_clear);
+    RUN(test_results_update_as_the_keyboard_types_and_the_top_hit_drives_the_information_area);
+    RUN(test_right_from_the_last_column_enters_the_results_and_left_comes_back);
+    RUN(test_no_matches_says_so_and_focus_stays_on_the_keyboard);
+    RUN(test_back_and_backspace_delete_until_the_query_is_empty_then_go_back);
+    RUN(test_typing_deletes_whole_characters_and_ignores_controls_and_the_search_key);
+    RUN(test_wants_text_while_search_has_the_screen_and_no_overlay);
+    RUN(test_slash_opens_search_from_a_page_and_not_from_the_menu);
+    RUN(test_the_query_results_and_focus_are_kept_after_visiting_a_title);
+    RUN(test_the_query_survives_a_visit_to_another_section);
+    RUN(test_the_index_follows_the_catalog);
+    return test_report();
+}

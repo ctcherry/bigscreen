@@ -243,9 +243,10 @@ static void test_placeholder_sections_hand_left_and_back_to_the_rail(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start_with_movies(env, 20);
-    bs_screen_kind kinds[] = {BS_SCREEN_home, BS_SCREEN_series_grid, BS_SCREEN_search};
-    int entries[] = {BS_RAIL_HOME, BS_RAIL_SERIES, BS_RAIL_SEARCH};
-    for (int i = 0; i < 3; i++) {
+    /* Search has a keyboard to focus: see test_search.c. */
+    bs_screen_kind kinds[] = {BS_SCREEN_home, BS_SCREEN_series_grid};
+    int entries[] = {BS_RAIL_HOME, BS_RAIL_SERIES};
+    for (int i = 0; i < 2; i++) {
         to_rail(core);
         press_n(core, BS_ACTION_UP, 3);
         press_n(core, BS_ACTION_DOWN, entries[i]);

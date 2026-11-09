@@ -57,6 +57,10 @@ void bs_core_close(bs_core *core);
 /* An Action from the Input Mapper (see action.h). */
 void bs_core_on_action(bs_core *core, const bs_action_event *event);
 
+/* Typed text (UTF-8) from a physical keyboard, while the model's
+ * `wants_text` is set; otherwise ignored. */
+void bs_core_on_text(bs_core *core, const char *utf8);
+
 /* Answers from asynchronous ports, delivered on the core's thread. */
 void bs_core_on_player_event(bs_core *core, const bs_player_event *event);
 void bs_core_on_display_result(bs_core *core, bool applied);

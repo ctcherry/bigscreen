@@ -270,6 +270,11 @@ typedef struct bs_screen_model {
     /* Set when Try again was chosen on the Error page; the loop then asks
      * the CLI to start over (bs_ui_options.restart) and swaps the core. */
     bool retry_requested;
+    /* Appended by ticket 18: true while the content screen takes typed text
+     * (Search, with no overlay up). The loop then asks SDL for text input and
+     * hands it to bs_core_on_text; the key table stops mapping letters,
+     * digits and Space to Actions. */
+    bool wants_text;
 } bs_screen_model;
 
 /* ---- Reading ------------------------------------------------------------ */

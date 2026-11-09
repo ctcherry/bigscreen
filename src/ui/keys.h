@@ -13,7 +13,9 @@
 
 #include "core/action.h"
 
-/* false for a key with no Action. */
-bool bs_key_to_action(SDL_Keycode key, bs_action *out);
+/* false for a key with no Action. In `text_mode` (the Screen Model's
+ * wants_text: Search) letters, digits and Space type instead of acting, so
+ * they map to nothing; Backspace is Back (Search turns it into a delete). */
+bool bs_key_to_action(SDL_Keycode key, bool text_mode, bs_action *out);
 
 #endif

@@ -31,5 +31,3 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     };
 
 PLACEHOLDER_PAINTER(home)
-
-PLACEHOLDER_PAINTER(search)

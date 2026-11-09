@@ -32,6 +32,15 @@ static int entry_count(const bs_core *core)
     return BS_RAIL_ENTRY_COUNT + (bs_notices_count(bs_core_notices(core)) > 0 ? 1 : 0);
 }
 
+void bs_rail_select(bs_core *core, bs_rail *rail, bs_rail_section section)
+{
+    rail->focused = false;
+    if ((int)section != rail->current || bs_core_screen_depth(core) != 1) {
+        rail->current = (int)section;
+        bs_core_switch_section(core, bs_rail_screen_for(section));
+    }
+}
+
 /* An overlay (Exit confirm, Menu) has the input; the rail waits beneath. */
 static bool confirm_on_top(const bs_core *core) { return bs_core_overlay_on_top(core); }
 

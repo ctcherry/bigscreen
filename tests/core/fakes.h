@@ -199,6 +199,10 @@ typedef struct fake_movie {
     bool no_poster;
     const char *fanart;
     const char *clearlogo;
+    /* Other names (ticket 18): Radarr's originalTitle, and a NULL-terminated
+     * list of alternateTitles. */
+    const char *original_title;
+    const char *const *alternates;
 } fake_movie;
 
 /* A Radarr-shaped JSON array (title strings are not escaped). */
@@ -239,6 +243,8 @@ typedef struct fake_series {
     /* Extra text folded into the statistics, to make them change without
      * changing the Episodes (Sonarr's sizeOnDisk after an upgrade). */
     const char *stats;
+    /* A NULL-terminated list of alternateTitles. */
+    const char *const *alternates;
 } fake_series;
 
 char *fake_sonarr_series_json(const fake_series *series, size_t count);

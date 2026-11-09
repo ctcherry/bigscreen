@@ -26,6 +26,7 @@ core_tests = [
   'test_playback',
   'test_playback_overlay',
   'test_rail',
+  'test_search',
   'test_series_page',
   'test_series_sync',
   'test_source_checks',

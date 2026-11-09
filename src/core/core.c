@@ -413,7 +413,23 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event)
         core->model_dirty = true;
         return;
     }
+    /* "/" from anywhere: no screen wanted it (playback and overlays do), so
+     * open the Search section. */
+    if (event->action == BS_ACTION_SEARCH && !bs_core_overlay_on_top(core)) {
+        bs_rail_select(core, &core->rail, BS_RAIL_SEARCH);
+        core->model_dirty = true;
+        return;
+    }
     BS_LOG_D("core", "action %s not handled", bs_action_name(event->action));
+}
+
+void bs_core_on_text(bs_core *core, const char *utf8)
+{
+    const bs_screen *content = bs_core_content_screen(core);
+    if (!content || bs_core_overlay_on_top(core) || !ops_of(content)->on_text)
+        return;
+    if (ops_of(content)->on_text(core, (bs_screen *)content, utf8))
+        core->model_dirty = true;
 }
 
 void bs_core_on_player_event(bs_core *core, const bs_player_event *event)
@@ -744,6 +760,10 @@ const bs_screen_model *bs_core_model(bs_core *core)
     for (size_t i = 0; i < bs_notices_count(core->notices); i++)
         bs_model_add_notice(&core->model, bs_notices_key_at(core->notices, i), bs_notices_sentence_at(core->notices, i));
     bs_model_set_toast(&core->model, bs_notices_toast(core->notices));
+    {
+        const bs_screen *content_screen = bs_core_content_screen(core);
+        core->model.wants_text = content_screen && ops_of(content_screen)->on_text && !bs_core_overlay_on_top(core);
+    }
     core->model.next_deadline_ms = bs_core_next_deadline_ms(core);
     core->model.revision = ++model_revision;
     core->model_dirty = false;

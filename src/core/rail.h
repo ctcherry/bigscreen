@@ -34,6 +34,10 @@ typedef struct bs_rail {
 /* The root screen of a section. */
 bs_screen_kind bs_rail_screen_for(bs_rail_section section);
 
+/* Opens a section from anywhere (the `/` Action): leaves the rail, pops
+ * back to the section's root and shows it with its state kept. */
+void bs_rail_select(bs_core *core, bs_rail *rail, bs_rail_section section);
+
 /* Before the top screen sees the Action. True = the rail consumed it. */
 bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_event *event);
 /* After the top screen declined it (Left at the edge, Back at top level). */

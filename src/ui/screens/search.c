@@ -1,0 +1,284 @@
+/*
+ * Search (visual reference: direction A, as the grids and pages): the
+ * focused result's backdrop and information area across the top right, the
+ * "Search" heading with the query on the left over the on-screen keyboard
+ * (six columns, then the wide Space / Delete / Clear row), and the results
+ * as poster cards with a "Movie" / "Series" label beneath the information
+ * area. One amber ring slides between keys and cards; the results scroll
+ * to keep their focus in view.
+ */
+#include <stdlib.h>
+#include <string.h>
+
+#include "ui/backdrop.h"
+#include "ui/cards.h"
+#include "ui/gfx.h"
+#include "ui/grid_layout.h"
+#include "ui/info_area.h"
+#include "ui/screens/painter.h"
+#include "ui/tween.h"
+
+#define LEFT 192.0f /* right of the rail */
+#define HEADING_BASELINE 120.0f
+#define FIELD_Y 156.0f
+#define FIELD_H 84.0f
+#define KEY_SIZE 76.0f
+#define KEY_GAP 10.0f
+#define KEY_TOP 268.0f
+#define KEY_RADIUS 14.0f
+#define KEY_COLUMNS 6
+#define KEYS_W (KEY_COLUMNS * KEY_SIZE + (KEY_COLUMNS - 1) * KEY_GAP)
+#define RESULTS_LEFT 780.0f
+#define RESULTS_TOP 400.0f
+#define RESULT_GAP_X 24.0f
+#define RESULT_GAP_Y 26.0f
+#define RESULT_W 224.0f
+#define RING_GAP 5.0f
+#define RING_WIDTH 4.0f
+#define RING_GLOW 10.0f
+#define PREFETCH_ROWS 1
+
+typedef struct search_paint {
+    bs_backdrop backdrop;
+    bs_grid_layout layout;
+    int result_focus;  /* the results' last focused index */
+    bool had_focus;
+    bs_tween ring_x, ring_y, ring_w, ring_h, scroll;
+    double fade_end; /* a poster or logo fade still running; -1 = none */
+} search_paint;
+
+static void *create(void)
+{
+    search_paint *p = calloc(1, sizeof *p);
+    if (p) {
+        p->fade_end = -1;
+        p->layout = (bs_grid_layout){
+            .columns = 4,
+            .left = RESULTS_LEFT,
+            .top = RESULTS_TOP,
+            .card_w = RESULT_W,
+            .card_h = RESULT_W * 1.5f,
+            .gap_x = RESULT_GAP_X,
+            .gap_y = RESULT_GAP_Y,
+            .view_bottom = BS_CANVAS_H - BS_SAFE_Y,
+        };
+    }
+    return p;
+}
+
+static void destroy(void *state)
+{
+    search_paint *p = state;
+    if (p)
+        bs_backdrop_clear(&p->backdrop);
+    free(p);
+}
+
+static const bs_model_section *section_of(const bs_screen_model *m, bs_section_kind kind)
+{
+    return bs_model_find_section(m, kind);
+}
+
+/* The rectangle of key `i` (the three wide keys of the last row span two columns). */
+static bs_rect key_rect(int i)
+{
+    if (i >= 36) {
+        float w = 2 * KEY_SIZE + KEY_GAP;
+        return (bs_rect){LEFT + (float)(i - 36) * (w + KEY_GAP), KEY_TOP + 6 * (KEY_SIZE + KEY_GAP), w, KEY_SIZE};
+    }
+    return (bs_rect){LEFT + (float)(i % KEY_COLUMNS) * (KEY_SIZE + KEY_GAP),
+                     KEY_TOP + (float)(i / KEY_COLUMNS) * (KEY_SIZE + KEY_GAP), KEY_SIZE, KEY_SIZE};
+}
+
+static bool focus_in(const bs_screen_model *m, const bs_model_section *sec)
+{
+    return sec && m->focus.section >= 0 && &m->sections[m->focus.section] == sec;
+}
+
+static void update(void *state, const bs_screen_model *m, double now, bool entered)
+{
+    search_paint *p = state;
+    const bs_model_section *g = section_of(m, BS_SECTION_GRID);
+    const bs_model_section *kb = section_of(m, BS_SECTION_KEYBOARD);
+    int count = g ? (int)g->item_count : 0;
+    if (focus_in(m, g))
+        p->result_focus = m->focus.item;
+    if (p->result_focus >= count)
+        p->result_focus = count ? count - 1 : 0;
+    float scroll_to = bs_grid_scroll_for_focus(&p->layout, count ? p->result_focus : -1, count);
+
+    if (entered)
+        bs_backdrop_reset(&p->backdrop);
+    if (m->info.present)
+        bs_backdrop_set(&p->backdrop, bs_backdrop_handle(m->info.images));
+    else
+        bs_backdrop_clear(&p->backdrop);
+
+    bs_rect target = {0};
+    bool has_focus = m->focus.section >= 0 && m->focus.item >= 0;
+    if (has_focus && focus_in(m, kb)) {
+        target = key_rect(m->focus.item);
+    } else if (has_focus && focus_in(m, g)) {
+        target = bs_grid_cell(&p->layout, m->focus.item);
+        target.y -= scroll_to;
+    }
+    bool snap = entered || !p->had_focus || !has_focus;
+    p->had_focus = has_focus;
+    if (snap) {
+        bs_tween_snap(&p->scroll, scroll_to);
+        bs_tween_snap(&p->ring_x, target.x);
+        bs_tween_snap(&p->ring_y, target.y);
+        bs_tween_snap(&p->ring_w, target.w);
+        bs_tween_snap(&p->ring_h, target.h);
+        return;
+    }
+    bs_tween_retarget(&p->scroll, scroll_to, now, BS_FOCUS_SLIDE_MS);
+    bs_tween_retarget(&p->ring_x, target.x, now, BS_FOCUS_SLIDE_MS);
+    bs_tween_retarget(&p->ring_y, target.y, now, BS_FOCUS_SLIDE_MS);
+    bs_tween_retarget(&p->ring_w, target.w, now, BS_FOCUS_SLIDE_MS);
+    bs_tween_retarget(&p->ring_h, target.h, now, BS_FOCUS_SLIDE_MS);
+}
+
+static double animations_end(const void *state, double now)
+{
+    const search_paint *p = state;
+    double end = bs_backdrop_animations_end(&p->backdrop, now);
+    if (p->fade_end > now && p->fade_end > end)
+        end = p->fade_end;
+    const bs_tween *tw[] = {&p->ring_x, &p->ring_y, &p->ring_w, &p->ring_h, &p->scroll};
+    for (size_t i = 0; i < sizeof tw / sizeof tw[0]; i++)
+        if (bs_tween_active(tw[i], now) && bs_tween_end_ms(tw[i]) > end)
+            end = bs_tween_end_ms(tw[i]);
+    return end;
+}
+
+static void draw_query(bs_paint_ctx *ctx, const bs_screen_model *m)
+{
+    bs_rect r = {LEFT, FIELD_Y, KEYS_W, FIELD_H};
+    bs_gfx_rrect(r, KEY_RADIUS, (bs_color){0.12f, 0.12f, 0.14f, 0.9f}, (bs_color){0.07f, 0.07f, 0.08f, 0.9f});
+    const bs_model_section *row = section_of(m, BS_SECTION_ROW);
+    const char *q = row && row->item_count ? row->items[0].lines[0] : NULL;
+    float x = r.x + 26, baseline = r.y + r.h / 2 + 14;
+    if (q) {
+        bs_text_draw(ctx->text, BS_FONT_MEDIUM, 42, x, baseline, q, BS_COLOR_TEXT);
+        x += bs_text_width(ctx->text, BS_FONT_MEDIUM, 42, q) + 4;
+    }
+    bs_gfx_rrect((bs_rect){x, r.y + 18, 4, r.h - 36}, 2, BS_COLOR_AMBER, BS_COLOR_AMBER); /* the caret */
+}
+
+static void draw_keyboard(bs_paint_ctx *ctx, const bs_model_section *kb)
+{
+    for (size_t i = 0; i < kb->item_count; i++) {
+        bs_rect r = key_rect((int)i);
+        bs_gfx_rrect(r, KEY_RADIUS, (bs_color){0.16f, 0.16f, 0.18f, 0.88f}, (bs_color){0.09f, 0.09f, 0.10f, 0.88f});
+        const char *label = kb->items[i].lines[0] ? kb->items[i].lines[0] : "";
+        bool word = i >= 36;
+        float size = word ? 30.0f : 36.0f;
+        float w = bs_text_width(ctx->text, BS_FONT_MEDIUM, size, label);
+        bs_text_draw(ctx->text, BS_FONT_MEDIUM, size, r.x + (r.w - w) / 2, r.y + r.h / 2 + size * 0.36f, label,
+                     word ? BS_COLOR_TEXT_DIM : BS_COLOR_TEXT);
+    }
+}
+
+static void draw_label(bs_paint_ctx *ctx, const bs_model_item *item, bs_rect r)
+{
+    if (!item->badge)
+        return;
+    float size = 22, w = bs_text_width(ctx->text, BS_FONT_MEDIUM, size, item->badge) + 24;
+    bs_color back = {0.04f, 0.04f, 0.05f, 0.82f};
+    bs_gfx_rrect((bs_rect){r.x + 10, r.y + 10, w, 34}, 17, back, back);
+    bs_text_draw(ctx->text, BS_FONT_MEDIUM, size, r.x + 22, r.y + 34, item->badge, BS_COLOR_TEXT);
+}
+
+static void draw_results(search_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m, const bs_model_section *g)
+{
+    const bs_grid_layout *L = &p->layout;
+    int count = (int)g->item_count;
+    if (count == 0) {
+        if (g->empty_text) {
+            bs_text_draw_wrapped(ctx->text, BS_FONT_REGULAR, 36, RESULTS_LEFT, RESULTS_TOP + 60, 968, 48, 3,
+                                 BS_ALIGN_LEFT, g->empty_text, BS_COLOR_TEXT_DIM);
+        }
+        return;
+    }
+    float clip_top = L->top - RING_GAP - RING_WIDTH - RING_GLOW * 3;
+    bs_gfx_clip(&(bs_rect){0, clip_top, BS_CANVAS_W, BS_CANVAS_H - clip_top});
+    float scroll = (float)bs_tween_value(&p->scroll, ctx->now_ms);
+    int first, last;
+    bs_grid_visible_rows(L, scroll, count, RING_GLOW, &first, &last);
+    int rows = (count + L->columns - 1) / L->columns;
+    for (int row = first - PREFETCH_ROWS; row <= last + PREFETCH_ROWS; row++)
+        if (row >= 0 && row < rows && (row < first || row > last))
+            for (int i = row * L->columns; i < (row + 1) * L->columns && i < count; i++)
+                bs_textures_prefetch(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD);
+    float alpha = bs_gfx_alpha();
+    for (int row = first; row <= last; row++) {
+        float row_bottom = bs_grid_cell(L, row * L->columns).y + L->card_h - scroll;
+        float fade = (row_bottom - L->top) / (L->card_h * 0.6f);
+        fade = fade < 0 ? 0 : fade > 1 ? 1 : fade;
+        if (fade <= 0)
+            continue;
+        bs_gfx_set_alpha(alpha * fade);
+        for (int col = 0; col < L->columns && row * L->columns + col < count; col++) {
+            int i = row * L->columns + col;
+            bs_rect r = bs_grid_cell(L, i);
+            r.y -= scroll;
+            double end = bs_card_draw_poster(ctx, &g->items[i], r);
+            if (end > p->fade_end)
+                p->fade_end = end;
+            draw_label(ctx, &g->items[i], r);
+        }
+    }
+    bs_gfx_set_alpha(alpha);
+    bs_gfx_clip(NULL);
+    (void)m;
+}
+
+static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
+{
+    search_paint *p = state;
+    bs_backdrop_draw(&p->backdrop, ctx->textures, ctx->now_ms);
+    /* A scrim, heavier on the left where the keyboard sits, keeps it legible over any fanart. */
+    bs_gfx_hgradient((bs_rect){0, 0, BS_CANVAS_W, BS_CANVAS_H}, (bs_color){0.03f, 0.03f, 0.04f, 0.82f},
+                     (bs_color){0.03f, 0.03f, 0.04f, 0.5f});
+
+    p->fade_end = -1;
+    bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, 64, LEFT, HEADING_BASELINE, "Search", BS_COLOR_TEXT);
+    draw_query(ctx, m);
+    const bs_model_section *kb = section_of(m, BS_SECTION_KEYBOARD);
+    if (kb)
+        draw_keyboard(ctx, kb);
+
+    if (m->info.present) {
+        bs_info_layout layout = {
+            .x = RESULTS_LEFT,
+            .logo_bottom = 210,
+            .logo_max_w = 560,
+            .logo_max_h = 110,
+            .width = 968,
+            .overview_lines = 2,
+        };
+        bs_info_area_draw(&m->info, &layout, ctx, &p->fade_end);
+    }
+    const bs_model_section *g = section_of(m, BS_SECTION_GRID);
+    if (g)
+        draw_results(p, ctx, m, g);
+
+    if (m->focus.section >= 0 && m->focus.item >= 0) {
+        float gap = RING_GAP;
+        bs_rect r = {(float)bs_tween_value(&p->ring_x, ctx->now_ms) - gap,
+                     (float)bs_tween_value(&p->ring_y, ctx->now_ms) - gap,
+                     (float)bs_tween_value(&p->ring_w, ctx->now_ms) + 2 * gap,
+                     (float)bs_tween_value(&p->ring_h, ctx->now_ms) + 2 * gap};
+        bs_gfx_ring(r, (focus_in(m, g) ? BS_CARD_RADIUS : KEY_RADIUS) + gap, RING_WIDTH, RING_GLOW, BS_COLOR_AMBER);
+    }
+}
+
+const bs_painter bs_painter_search = {
+    .name = "search",
+    .create = create,
+    .destroy = destroy,
+    .update = update,
+    .draw = draw,
+    .animations_end = animations_end,
+};
