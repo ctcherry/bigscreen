@@ -520,6 +520,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     L.renderer = bs_renderer_create(opt->font_dir, opt->art_dir, error);
     if (!L.renderer)
         goto out;
+    bs_renderer_set_artwork(L.renderer, opt->artwork);
     if (opt->player)
         bs_mpv_player_attach(opt->player, L.window);
     bs_workers_start(opt);

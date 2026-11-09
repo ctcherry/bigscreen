@@ -610,6 +610,42 @@ static void test_a_held_row_reorders_when_home_is_shown_again(void)
     test_env_free(env);
 }
 
+/* The card labelled `label` in a row, or NULL. */
+static const bs_model_item *row_card(const bs_model_section *row, const char *label)
+{
+    for (size_t i = 0; row && i < row->item_count; i++)
+        if (row->items[i].lines[0] && strcmp(row->items[i].lines[0], label) == 0)
+            return &row->items[i];
+    return NULL;
+}
+
+/* Ticket 29: the held row keeps its order, never its old cards: a poster
+ * replaced in the same sync shows its new handle at once, and the
+ * Artwork port is asked for it and forgets the old one. */
+static void test_a_held_row_shows_new_art_at_once(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_home(env);
+    press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_RIGHT);
+    const bs_model_item *b = row_card(home_row(core, MOVIES_ROW), "B");
+    CHECK(b && b->images[BS_IMAGE_POSTER] && strcmp(b->images[BS_IMAGE_POSTER], "radarr:2:poster:1") == 0);
+    fake_artwork_reset(&env->artwork);
+    fake_movie more[] = {abc[0], abc[1], abc[2], movie(4, "D", 0)};
+    more[1].poster = "2"; /* Radarr's nightly refresh rewrote B's poster */
+    fake_radarr_serve_movies(&env->http, more, 4);
+    quick_check_with_news(env, false);
+    CHECK_LABELS(home_row(core, MOVIES_ROW), "A | B | C | D"); /* held */
+    CHECK_STR(focused_line(core), "B");
+    b = row_card(home_row(core, MOVIES_ROW), "B");
+    CHECK(b != NULL);
+    if (b)
+        CHECK_STR(b->images[BS_IMAGE_POSTER], "radarr:2:poster:2");
+    CHECK(fake_artwork_has(&env->artwork, "forget radarr:2:poster:1"));
+    CHECK_INT(fake_artwork_count(&env->artwork, "request poster radarr:2:poster:2 "), 1);
+    test_env_free(env);
+}
+
 static void test_rows_focus_is_not_in_take_their_new_order_at_once(void)
 {
     test_env *env = test_env_new();
@@ -821,6 +857,7 @@ int main(void)
     RUN(test_deleting_the_cache_costs_only_a_refetch_and_keeps_state_db);
     RUN(test_a_sync_never_reorders_the_home_row_focus_is_in);
     RUN(test_a_held_row_reorders_when_home_is_shown_again);
+    RUN(test_a_held_row_shows_new_art_at_once);
     RUN(test_rows_focus_is_not_in_take_their_new_order_at_once);
     RUN(test_a_removed_home_card_moves_focus_to_its_nearest_neighbour);
     RUN(test_the_movies_grid_keeps_focus_on_the_same_movie);

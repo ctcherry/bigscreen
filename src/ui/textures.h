@@ -13,7 +13,8 @@
  *     uploads them, with mipmaps, under a time budget (2 ms while
  *     animating). Each finished load wakes the loop (bs_ui_wake).
  *   - A file that isn't there yet (still downloading, or the download
- *     failed) leaves the card's placeholder; bs_textures_art_ready, called
+ *     failed) leaves the card's placeholder and, if it's on screen, asks
+ *     the Artwork Pipeline to make it first; bs_textures_art_ready, called
  *     when the Artwork Pipeline finishes a handle, makes it look again.
  *   - Textures not wanted lately are dropped once more than
  *     BS_TEXTURES_MAX are resident (the files stay on disk).
@@ -53,6 +54,12 @@ void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms);
 void bs_textures_end_frame(bs_textures *tc);
 /* Loads finished but not uploaded yet: the loop should draw again. */
 bool bs_textures_uploads_pending(bs_textures *tc);
+/* The Artwork Pipeline (may be NULL): a texture bs_textures_get finds
+ * missing (on screen, its file not made yet) asks it to hurry that handle
+ * (bs_artwork_hurry), at most once a second each, so on a cold cache the
+ * art on screen comes before the hundreds of off-screen jobs a sync queues
+ * (ticket 29). Prefetched textures don't hurry. */
+void bs_textures_set_artwork(bs_textures *tc, bs_artwork *artwork);
 /* The Artwork Pipeline wrote this handle's files. */
 void bs_textures_art_ready(bs_textures *tc, const char *handle);
 

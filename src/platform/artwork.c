@@ -24,6 +24,7 @@
 #define BACKDROP_DIM 0.62f       /* fanart backdrop, before the left/bottom gradient */
 #define FALLBACK_DIM 0.45f       /* the blurred poster is darker still */
 #define FALLBACK_BLUR 6          /* box radius at 480x270, three passes */
+#define MAX_EARLY 64             /* handles hurried before they were asked for */
 
 /* ---- Names ---------------------------------------------------------------------- */
 
@@ -137,6 +138,7 @@ typedef struct op {
     char *url, *api_key, *title;
     int year;
     bool fallback;
+    bool urgent; /* hurried: ahead of the rest in its queue */
     char *body; /* OP_DECODE: the original */
     size_t body_len;
     struct op *next;
@@ -154,6 +156,43 @@ static void push(opq *q, op *o)
     else
         q->head = o;
     q->tail = o;
+}
+
+/* Puts an urgent op after the urgent ones already at the front (so hurried
+ * ops keep the order they were hurried in) and before everything else. */
+static void push_urgent(opq *q, op *o)
+{
+    o->urgent = true;
+    op **at = &q->head;
+    while (*at && (*at)->urgent)
+        at = &(*at)->next;
+    o->next = *at;
+    *at = o;
+    if (!o->next)
+        q->tail = o;
+}
+
+/* Moves the request (not a forget) for `handle` in `q` to the urgent ones
+ * at the front, unless it's there already. False if it isn't in `q`. */
+static bool hurry_in(opq *q, const char *handle)
+{
+    op *prev = NULL;
+    for (op *o = q->head; o; prev = o, o = o->next) {
+        if (o->kind == OP_FORGET || o->kind == OP_SCAN || strcmp(o->handle, handle) != 0)
+            continue;
+        if (o->urgent)
+            return true;
+        if (prev)
+            prev->next = o->next;
+        else
+            q->head = o->next;
+        if (q->tail == o)
+            q->tail = prev;
+        o->next = NULL;
+        push_urgent(q, o);
+        return true;
+    }
+    return false;
 }
 
 static op *pop(opq *q)
@@ -198,6 +237,12 @@ struct bs_artwork {
     int busy;            /* items a worker is on */
     bool paused, stop;
     strset active;       /* handles queued or in progress */
+    /* Handles hurried while not waiting in a queue (not asked for yet, or
+     * between queues): the next request or download of one is urgent.
+     * char *, oldest first, at most MAX_EARLY. */
+    bs_ptr_list early;
+    bs_artwork_fetch_fn fetch; /* NULL = bs_net_submit */
+    void *fetch_ctx;
     bs_ptr_list ready;   /* char *, finished handles not yet drained */
     void (*wake)(void);
     pthread_t *threads;
@@ -231,9 +276,26 @@ static void submit_fetches(op *o)
     for (op *next; o; o = next) {
         next = o->next;
         o->next = NULL;
-        bs_net_submit(&(bs_http_request){.url = o->url, .api_key = o->api_key, .timeout_ms = FETCH_TIMEOUT_MS},
-                      "image/*", on_fetched, o);
+        const bs_http_request request = {.url = o->url, .api_key = o->api_key, .timeout_ms = FETCH_TIMEOUT_MS};
+        if (o->art->fetch)
+            o->art->fetch(o->art->fetch_ctx, &request, on_fetched, o);
+        else
+            bs_net_submit(&request, "image/*", on_fetched, o);
     }
+}
+
+/* Under the lock: takes `handle` off the early list; true if it was on it. */
+static bool take_early(bs_artwork *a, const char *handle)
+{
+    for (size_t i = 0; i < a->early.count; i++) {
+        if (strcmp(a->early.items[i], handle) == 0) {
+            free(a->early.items[i]);
+            memmove(&a->early.items[i], &a->early.items[i + 1], (a->early.count - i - 1) * sizeof *a->early.items);
+            a->early.count--;
+            return true;
+        }
+    }
+    return false;
 }
 
 /* A handle is done (written or not). */
@@ -241,6 +303,7 @@ static void finish(bs_artwork *a, const char *handle, bool wrote)
 {
     pthread_mutex_lock(&a->lock);
     set_remove(&a->active, handle);
+    take_early(a, handle);
     if (wrote) {
         bs_ptr_list_push(&a->ready, bs_xstrdup(handle));
         a->made++;
@@ -281,7 +344,10 @@ static void on_fetched(void *ctx, bs_http_response *response)
         o->body = response->body;
         o->body_len = response->body_len;
         response->body = NULL;
-        push(&a->decode, o);
+        if (o->urgent)
+            push_urgent(&a->decode, o);
+        else
+            push(&a->decode, o);
         o = NULL;
     }
     op *more = take_fetches(a);
@@ -425,7 +491,10 @@ static bool do_request(bs_artwork *a, op *o)
         return false;
     }
     pthread_mutex_lock(&a->lock);
-    push(&a->fetch_wait, o);
+    if (o->urgent || take_early(a, o->handle))
+        push_urgent(&a->fetch_wait, o);
+    else
+        push(&a->fetch_wait, o);
     op *now = take_fetches(a);
     pthread_mutex_unlock(&a->lock);
     submit_fetches(now);
@@ -475,7 +544,14 @@ static void *worker_main(void *arg)
     bs_artwork *a = arg;
     pthread_mutex_lock(&a->lock);
     while (!a->stop) {
-        op *o = pop(&a->decode);
+        /* Hurried requests first: downloads finish faster than they
+         * decode, so with decodes first a later sync's art (even the art
+         * on screen) waits for every download of the one before. Then
+         * decodes (their downloads are done; finishing them frees the
+         * memory), then the rest. */
+        op *o = a->requests.head && a->requests.head->urgent ? pop(&a->requests) : NULL;
+        if (!o)
+            o = pop(&a->decode);
         if (!o)
             o = pop(&a->requests);
         if (!o) {
@@ -533,8 +609,31 @@ static void port_request(void *self, const bs_artwork_job *job)
             .year = job->year,
             .fallback = job->backdrop_fallback,
         };
-        push(&a->requests, o);
+        if (take_early(a, job->handle))
+            push_urgent(&a->requests, o);
+        else
+            push(&a->requests, o);
         pthread_cond_signal(&a->work);
+    }
+    pthread_mutex_unlock(&a->lock);
+}
+
+void bs_artwork_hurry(bs_artwork *a, const char *handle)
+{
+    if (!a || !handle)
+        return;
+    pthread_mutex_lock(&a->lock);
+    if (!hurry_in(&a->decode, handle) && !hurry_in(&a->fetch_wait, handle) && !hurry_in(&a->requests, handle)) {
+        /* Not asked for yet, or on a worker between the queues, or
+         * downloading or decoding already (finish takes it off again). */
+        bool listed = false;
+        for (size_t i = 0; i < a->early.count && !listed; i++)
+            listed = strcmp(a->early.items[i], handle) == 0;
+        if (!listed) {
+            if (a->early.count == MAX_EARLY)
+                take_early(a, a->early.items[0]);
+            bs_ptr_list_push(&a->early, bs_xstrdup(handle));
+        }
     }
     pthread_mutex_unlock(&a->lock);
 }
@@ -574,6 +673,8 @@ bs_artwork *bs_artwork_create(const bs_artwork_options *opt)
         .self = a, .request = port_request, .forget = port_forget, .set_paused = port_set_paused};
     a->dir = bs_xstrdup(opt->art_dir);
     a->font = opt->font_path ? bs_xstrdup(opt->font_path) : NULL;
+    a->fetch = opt->fetch;
+    a->fetch_ctx = opt->fetch_ctx;
     pthread_mutex_init(&a->lock, NULL);
     pthread_cond_init(&a->work, NULL);
     pthread_cond_init(&a->idle, NULL);
@@ -610,6 +711,7 @@ void bs_artwork_destroy(bs_artwork *a)
     free_queue(&a->requests);
     free_queue(&a->fetch_wait);
     set_clear(&a->active);
+    bs_ptr_list_clear(&a->early, free);
     bs_ptr_list_clear(&a->ready, free);
     pthread_mutex_destroy(&a->lock);
     pthread_cond_destroy(&a->work);

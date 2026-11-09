@@ -25,6 +25,10 @@
  * cache size is logged at start and after each burst of work. A failed
  * download is logged and nothing else: the card keeps its placeholder.
  *
+ * The queue works in the order asked (a sync asks for every Title's art),
+ * except that the renderer hurries the art on screen that isn't made yet
+ * (bs_artwork_hurry, ticket 29), which goes first.
+ *
  * Each finished handle is queued for the loop (bs_artwork_drain_ready),
  * which tells the renderer to look again; the wake function is called.
  */
@@ -59,10 +63,18 @@ char *bs_art_variant_path(const char *art_dir, const char *handle, bs_art_varian
 
 typedef struct bs_artwork bs_artwork;
 
+/* Starts a download, like bs_net_submit (net_curl.h): `done` is called
+ * exactly once, on any thread, with the response (which it then owns). */
+typedef void (*bs_artwork_fetch_fn)(void *ctx, const bs_http_request *request,
+                                    void (*done)(void *done_ctx, bs_http_response *response), void *done_ctx);
+
 typedef struct bs_artwork_options {
     const char *art_dir;   /* created if missing */
     const char *font_path; /* Inter SemiBold, for title cards; may be NULL */
     int workers;           /* decode threads; 0 = 2 */
+    /* Downloads; NULL = the network thread. Tests pass their own. */
+    bs_artwork_fetch_fn fetch;
+    void *fetch_ctx;
 } bs_artwork_options;
 
 /* Starts the worker threads. NULL if the art folder can't be made. */
@@ -78,6 +90,15 @@ void bs_artwork_set_wake(bs_artwork *art, void (*wake)(void));
 /* Hands each handle finished since the last call to fn, on the caller's
  * thread. Returns how many. */
 size_t bs_artwork_drain_ready(bs_artwork *art, void (*fn)(void *ctx, const char *handle), void *ctx);
+/* The renderer's call (ticket 29), not the core's: art on screen now is
+ * still missing, so `handle` jumps the queue. Waiting for a worker to
+ * check the cache, for a download or for decoding, it moves ahead of
+ * everything not hurried (hurried ones keep their order), and the workers
+ * check hurried requests before decoding anything; a handle not asked for
+ * yet (the sync hasn't run) is remembered, the last 64 of them, and its
+ * request is hurried when it comes. Up to 4 downloads run at once, so a
+ * hurried one starts as soon as one of those finishes. Any thread. */
+void bs_artwork_hurry(bs_artwork *art, const char *handle);
 /* Blocks until every queued job is done (for tests and headless runs). */
 void bs_artwork_wait_idle(bs_artwork *art);
 

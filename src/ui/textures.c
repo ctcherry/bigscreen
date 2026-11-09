@@ -19,6 +19,7 @@
 #define LOADERS 2
 #define MAX_QUEUED 6 /* loads handed to the loaders at once */
 #define POOL 16      /* dropped textures kept for reuse by the next of the same size */
+#define HURRY_EVERY_MS 1000.0 /* a missing texture on screen asks the Artwork Pipeline again after this */
 
 typedef enum entry_state {
     E_WANTED,  /* not loaded; load when asked for */
@@ -37,12 +38,14 @@ typedef struct entry {
     uint64_t last_wanted;   /* frame number */
     uint64_t listed;        /* frame number + 1 it went on a want list; 0 = never */
     bool recheck;           /* art_ready came while queued: a miss isn't final */
+    double hurried_ms;      /* monotonic ms it last asked the pipeline to hurry; 0 = never */
     struct entry *next;     /* bucket chain */
     struct entry *job_next; /* loader queue / results */
 } entry;
 
 struct bs_textures {
     char *art_dir;
+    bs_artwork *artwork; /* to hurry art on screen that isn't made yet; may be NULL */
     entry *buckets[BUCKETS];
     uint64_t frame;
     size_t resident;
@@ -267,8 +270,20 @@ static entry *want(bs_textures *tc, const char *handle, bs_art_variant v, bs_ptr
 const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_variant v)
 {
     entry *e = want(tc, handle, v, &tc->want_now);
+    if (e && e->state == E_MISSING && tc->artwork) {
+        /* On screen and not made yet: ahead of the off-screen art. Again
+         * now and then, in case the pipeline wasn't asked for it yet or
+         * its download failed and a later sync asks again. */
+        double now = bs_mono_ms();
+        if (!e->hurried_ms || now - e->hurried_ms >= HURRY_EVERY_MS) {
+            e->hurried_ms = now;
+            bs_artwork_hurry(tc->artwork, handle);
+        }
+    }
     return e && e->state == E_READY ? &e->tex : NULL;
 }
+
+void bs_textures_set_artwork(bs_textures *tc, bs_artwork *artwork) { tc->artwork = artwork; }
 
 void bs_textures_prefetch(bs_textures *tc, const char *handle, bs_art_variant v)
 {

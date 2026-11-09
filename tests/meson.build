@@ -125,6 +125,17 @@ foreach name : platform_tests
   test(name, exe, suite: 'platform')
 endforeach
 
+# tests/platform/: the real Artwork port's queue (ticket 29), with its own
+# download function in place of the network thread; no network or codecs
+# (every download answers 404).
+test('test_artwork_queue',
+  executable('test_artwork_queue', files('platform/test_artwork_queue.c'),
+    include_directories: src_inc,
+    dependencies: artwork_dep,
+  ),
+  suite: 'platform',
+)
+
 # tests/platform/: the display library's marker and mode picking
 # (src/display/); no compositor needed.
 test('test_display',

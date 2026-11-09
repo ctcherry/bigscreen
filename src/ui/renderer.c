@@ -192,3 +192,5 @@ double bs_renderer_animations_end(const bs_renderer *r, double now_ms)
 }
 
 void bs_renderer_art_ready(bs_renderer *r, const char *handle) { bs_textures_art_ready(r->textures, handle); }
+
+void bs_renderer_set_artwork(bs_renderer *r, struct bs_artwork *artwork) { bs_textures_set_artwork(r->textures, artwork); }

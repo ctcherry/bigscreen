@@ -26,6 +26,7 @@
 #define BS_UPLOAD_BUDGET_IDLE_MS 8.0
 
 typedef struct bs_renderer bs_renderer;
+struct bs_artwork;
 
 /* Needs the GL context current. art_dir (the Artwork Pipeline's cache, may
  * be NULL) is where the texture cache finds art. NULL + *error on failure. */
@@ -40,6 +41,9 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
 /* Monotonic ms when the last running animation ends, or -1 if none. Art
  * waiting to upload counts as an animation ending next millisecond. */
 double bs_renderer_animations_end(const bs_renderer *r, double now_ms);
+/* The Artwork Pipeline (may be NULL), which art on screen and not made yet
+ * asks to hurry (textures.h). */
+void bs_renderer_set_artwork(bs_renderer *r, struct bs_artwork *artwork);
 /* The Artwork Pipeline finished this handle: look for its files again. */
 void bs_renderer_art_ready(bs_renderer *r, const char *handle);
 
