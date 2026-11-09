@@ -1,0 +1,66 @@
+/*
+ * The Playback Controller (spec module 12), part of the core, over the
+ * Player port. So far: Starting, Resume and Watch State (ticket 09).
+ *
+ * Starting: Play on a Movie page (bs_core_play) looks up the Movie's file,
+ * rewrites its path through Path Mapping, checks it opens through the fs
+ * port, loads it paused 5 s before the Resume Point (0 for Play from
+ * start), holds the Artwork downloads, and pushes the playback screen
+ * (screens/playback.c) over the page. When the Player says the first frame
+ * is ready (BS_PLAYER_LOADED) it unpauses. A start that fails (no path
+ * mapping, the file doesn't open, the Player can't play it) leaves Watch
+ * State untouched and shows a one-sentence message on the playback screen
+ * until Back or OK returns to the page. (Ticket 21 classifies the reasons.)
+ *
+ * Watch State, from the Player's time-pos / duration / percent-pos: the
+ * Resume Point is saved about every 10 s (a Clock deadline) while playing,
+ * and on pause and stop, by core/watch_rules.h's rules. Passing the
+ * watched threshold marks the Movie Watched (clearing the Resume Point);
+ * after that, saves keep it cleared. Nothing is saved before playback
+ * actually ran.
+ *
+ * Stopping (Back, the stop Action, the end of the file, the core closing):
+ * save, stop the Player, release the Artwork downloads, pop the playback
+ * screen so focus is back on the page's button, and refresh every screen.
+ *
+ * The core owns one bs_playback and routes to it (core.c); the playback
+ * screen reaches it with bs_core_playback (core_internal.h).
+ */
+#ifndef BS_PLAYBACK_H
+#define BS_PLAYBACK_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "core/ports.h"
+#include "core/screen_model.h"
+
+typedef struct bs_core bs_core;
+typedef struct bs_playback bs_playback;
+
+bs_playback *bs_playback_new(void);
+/* Ends a session still running (saving its Resume Point), then frees. */
+void bs_playback_free(bs_core *core, bs_playback *p);
+
+/* Play / Resume (from_start = false) or Play from start. Does nothing while
+ * a session runs. */
+void bs_playback_play(bs_core *core, bs_playback *p, const bs_subject *subject, bool from_start);
+/* A Player event; true when the Screen Model changed. */
+bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_event *event);
+/* Clock monotonic ms of the next Resume Point save, or -1. */
+int64_t bs_playback_next_deadline_ms(const bs_playback *p);
+/* Runs what is due at `now_ms`; true when the Screen Model changed. */
+bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms);
+
+/* For the playback screen. */
+bool bs_playback_active(const bs_playback *p);
+/* OK / Space / play_pause. */
+void bs_playback_toggle_pause(bs_core *core, bs_playback *p);
+/* Back / stop: stops at once and returns to the page (also dismisses a
+ * start-failure message). */
+void bs_playback_stop(bs_core *core, bs_playback *p);
+/* The screen is leaving the stack some other way (the core closing). */
+void bs_playback_abandon(bs_core *core, bs_playback *p);
+void bs_playback_build_model(const bs_playback *p, bs_screen_model *model);
+
+#endif

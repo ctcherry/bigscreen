@@ -299,19 +299,6 @@ static void test_buttons_move_left_and_right_without_wrapping(void)
     test_env_free(env);
 }
 
-/* Play isn't wired until ticket 09: Select on it changes nothing. */
-static void test_play_does_nothing_yet(void)
-{
-    test_env *env = test_env_new();
-    bs_core *core = start_with_movies(env, 3);
-    press(core, BS_ACTION_SELECT);
-    press(core, BS_ACTION_SELECT);
-    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
-    CHECK_INT(watch_column(env, "watched", "tmdb:1001"), NO_ROW);
-    CHECK_STR(focused_line(core), "Play");
-    test_env_free(env);
-}
-
 /* ---- Back ---------------------------------------------------------------------- */
 
 static void test_back_returns_to_the_grid_on_the_same_poster(void)
@@ -601,7 +588,6 @@ int main(void)
     RUN(test_a_short_resume_point_reads_minutes_and_seconds);
     RUN(test_a_watched_movie_offers_play_and_mark_unwatched);
     RUN(test_buttons_move_left_and_right_without_wrapping);
-    RUN(test_play_does_nothing_yet);
     RUN(test_back_returns_to_the_grid_on_the_same_poster);
     RUN(test_menu_on_a_poster_opens_the_overlay_for_that_movie);
     RUN(test_the_menu_offers_unwatched_and_play_from_start_by_watch_state);

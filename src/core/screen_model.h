@@ -169,6 +169,27 @@ typedef struct bs_model_info {
     char *images[BS_IMAGE_ROLE_COUNT];
 } bs_model_info;
 
+/* Playback (appended by ticket 09): what the playback screen shows. It is
+ * a screen, not an overlay, pushed over the page Play was pressed on; the
+ * video is drawn beneath the UI while `video` is set. */
+typedef enum bs_playback_phase {
+    BS_PLAYBACK_OFF,      /* no playback screen is the content screen */
+    BS_PLAYBACK_STARTING, /* loading, paused, until the first frame is ready */
+    BS_PLAYBACK_PLAYING,
+    BS_PLAYBACK_PAUSED,
+    BS_PLAYBACK_MESSAGE,  /* it couldn't start: `message` until Back or OK */
+} bs_playback_phase;
+
+typedef struct bs_model_playback {
+    bs_playback_phase phase;
+    bool video;          /* draw the Player's picture under the UI */
+    bs_subject subject;  /* the Movie (later Episode) playing */
+    char *title;
+    int64_t position_ms; /* whole seconds; -1 = unknown */
+    int64_t duration_ms; /* -1 = unknown */
+    char *message;       /* one sentence, MESSAGE only */
+} bs_model_playback;
+
 typedef struct bs_screen_model {
     bs_model_screen *screens;
     size_t screen_count;
@@ -189,6 +210,8 @@ typedef struct bs_screen_model {
     int content_screen; /* index into screens, -1 = none */
     bs_model_overlay overlay;
     bs_model_info info;
+    /* Appended by ticket 09. */
+    bs_model_playback playback;
 } bs_screen_model;
 
 /* ---- Reading ------------------------------------------------------------ */
@@ -227,6 +250,10 @@ void bs_model_set_overlay_title(bs_screen_model *model, const char *fmt, ...) BS
 bs_model_info *bs_model_set_info(bs_screen_model *model, bs_subject_kind kind, const char *key, const char *title);
 void bs_model_info_set_text(char **field, const char *text); /* &info->overview, &info->certification */
 void bs_model_info_set_image(bs_model_info *info, bs_image_role role, const char *handle);
+/* Starts the playback part for the content screen (phase, subject, title);
+ * fill the numbers directly and the message with bs_model_info_set_text. */
+bs_model_playback *bs_model_set_playback(bs_screen_model *model, bs_playback_phase phase, bs_subject_kind kind,
+                                         const char *key, const char *title);
 /* For the core: moves `from`'s sections, focus and overlay title into
  * `to`'s overlay part (an overlay screen builds into a scratch model). */
 void bs_model_take_overlay(bs_screen_model *to, bs_screen_model *from, bs_screen_kind kind);

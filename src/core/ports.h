@@ -124,6 +124,20 @@ typedef struct bs_player_load {
     size_t option_count;
 } bs_player_load;
 
+/*
+ * The Player (spec module 13): the libmpv adapter (src/ui/player_mpv.c) or
+ * the test fake. Commands return at once; what happens comes back later as
+ * bs_player_events through bs_core_on_player_event, on the core's thread.
+ *
+ * A load opens the file paused at start_s and answers with BS_PLAYER_LOADED
+ * once the first frame is ready (or BS_PLAYER_END_FILE with
+ * BS_PLAYER_END_ERROR when it can't be played); the core then unpauses.
+ * `load` returns 0, or -1 when the command itself was refused (no window,
+ * mpv failed to start). After `stop` no more events arrive for that file.
+ * `options` are the config's [mpv] overrides: the adapter applies them
+ * after its own defaults, and never overrides them with its own per-file
+ * settings (video-sync, the 2160p HDR clip settings, display-fps-override).
+ */
 typedef struct bs_player_port {
     void *self;
     int (*load)(void *self, const bs_player_load *load);
@@ -145,14 +159,26 @@ typedef enum bs_player_event_kind {
     BS_PLAYER_CHAPTER_LIST,
     BS_PLAYER_DISPLAY_FPS,
     BS_PLAYER_END_FILE,
-    BS_PLAYER_RENDER_UPDATE,
+    BS_PLAYER_RENDER_UPDATE, /* kept in the loop by the libmpv adapter; never sent */
+    /* Appended by ticket 09: the loaded file's first frame is ready (still
+     * paused). number = the video height in pixels, 0 if unknown. */
+    BS_PLAYER_LOADED,
 } bs_player_event_kind;
+
+/* Why a file ended (BS_PLAYER_END_FILE). */
+typedef enum bs_player_end_reason {
+    BS_PLAYER_END_EOF,   /* played to the end */
+    BS_PLAYER_END_STOP,  /* stopped by a command */
+    BS_PLAYER_END_ERROR, /* couldn't open, demux or decode it; see text */
+    BS_PLAYER_END_OTHER, /* quit, redirect, ... */
+} bs_player_end_reason;
 
 typedef struct bs_player_event {
     bs_player_event_kind kind;
-    double number;      /* time-pos, duration, percent-pos, display-fps */
+    double number;      /* time-pos, duration, percent-pos, display-fps; LOADED: height */
     bool flag;          /* pause; cache idle */
-    const char *text;   /* end-file reason / error, raw JSON for lists */
+    const char *text;   /* end-file error, raw JSON for lists */
+    bs_player_end_reason end_reason; /* END_FILE (appended by ticket 09) */
 } bs_player_event;
 
 /* ---- Display Mode Switcher ------------------------------------------------- */

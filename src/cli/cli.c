@@ -16,6 +16,7 @@
 #include "platform/artwork.h"
 #include "platform/http_curl.h"
 #include "platform/platform.h"
+#include "ui/player_mpv.h"
 #include "ui/ui.h"
 
 typedef struct cli_options {
@@ -252,7 +253,8 @@ static char *find_font_dir(void)
 /* The window and its loop. Dev aids come from the environment:
  * BIGSCREEN_WINDOWED=1, BIGSCREEN_SCREENSHOT=<file.png>,
  * BIGSCREEN_ACTIONS=<down,right,...>, BIGSCREEN_SCREENSHOT_DELAY_MS=<ms>. */
-static int run_window(bs_core *core, const char *font_dir, bs_artwork *artwork, const char *art_dir)
+static int run_window(bs_core *core, const char *font_dir, bs_artwork *artwork, const char *art_dir,
+                      bs_mpv_player *player)
 {
     const char *windowed = getenv("BIGSCREEN_WINDOWED");
     const char *delay = getenv("BIGSCREEN_SCREENSHOT_DELAY_MS");
@@ -264,6 +266,7 @@ static int run_window(bs_core *core, const char *font_dir, bs_artwork *artwork, 
         .screenshot_delay_ms = delay && delay[0] ? atof(delay) : -1,
         .artwork = artwork,
         .art_dir = art_dir,
+        .player = player,
     };
     if (ui.screenshot_path && !ui.screenshot_path[0])
         ui.screenshot_path = NULL;
@@ -326,6 +329,8 @@ static int run_app(const bs_paths *paths, const bs_startup *startup, bool sync_o
     char *art_dir = bs_path_join(paths->dirs.cache, "art");
     char *title_font = font_dir ? bs_path_join(font_dir, "Inter-SemiBold.ttf") : NULL;
     bs_artwork *artwork = bs_artwork_create(&(bs_artwork_options){.art_dir = art_dir, .font_path = title_font});
+    /* libmpv starts on the first Play, inside the window (player_mpv.h). */
+    bs_mpv_player *player = sync_once ? NULL : bs_mpv_player_create(font_dir);
 
     /* HTTP is asynchronous (the network thread; answers are drained into
      * the core by the loop, or by sync_headless). */
@@ -334,7 +339,8 @@ static int run_app(const bs_paths *paths, const bs_startup *startup, bool sync_o
         .fs = bs_posix_fs(),
         .http = bs_curl_http(),
         .artwork = artwork ? bs_artwork_port_of(artwork) : NULL,
-        /* player and display adapters arrive with their tickets. */
+        .player = player ? bs_mpv_player_port(player) : NULL,
+        /* the display adapter arrives with ticket 10. */
     };
     bs_diags diags = {0};
     bs_core *core = bs_core_open(
@@ -349,12 +355,13 @@ static int run_app(const bs_paths *paths, const bs_startup *startup, bool sync_o
         BS_LOG_I("app", "--sync-once: catalog and art synced, exiting");
         rc = BS_EXIT_OK;
     } else if (core) {
-        rc = run_window(core, font_dir, artwork, art_dir);
+        rc = run_window(core, font_dir, artwork, art_dir, player);
     }
     /* Stops the network thread first (its callbacks reach the artwork
      * workers), then the workers, then the core they were feeding. */
     bs_artwork_destroy(artwork);
     bs_core_close(core);
+    bs_mpv_player_destroy(player);
     free(title_font);
     free(art_dir);
     free(font_dir);

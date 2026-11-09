@@ -5,7 +5,9 @@
  *
  * It paints the content screen (the topmost non-overlay one), then the
  * rail, then, when an overlay is up, a dim over both and the overlay's
- * painter on top.
+ * painter on top. During playback the loop renders the video into the
+ * framebuffer first (model->playback.video); the renderer then draws over
+ * it without clearing, and without the rail.
  *
  * Animation ownership: presentation-only tweens live here (focus slide,
  * scroll, screen fade-in, art fade-ins); the core keeps behavioural

@@ -149,7 +149,7 @@ void bs_gfx_flush(void)
     G.nv = 0;
 }
 
-void bs_gfx_begin(int fb_w, int fb_h, bs_view view, bs_color clear)
+static void begin(int fb_w, int fb_h, bs_view view)
 {
     G.fb_w = fb_w;
     G.fb_h = fb_h;
@@ -162,9 +162,23 @@ void bs_gfx_begin(int fb_w, int fb_h, bs_view view, bs_color clear)
     glUniform2f(G.u_screen, (float)fb_w, (float)fb_h);
     glViewport(0, 0, fb_w, fb_h);
     glDisable(GL_SCISSOR_TEST);
+    /* libmpv's render may have left other state behind. */
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glActiveTexture(GL_TEXTURE0);
+}
+
+void bs_gfx_begin(int fb_w, int fb_h, bs_view view, bs_color clear)
+{
+    begin(fb_w, fb_h, view);
     glClearColor(clear.r, clear.g, clear.b, 1);
     glClear(GL_COLOR_BUFFER_BIT);
 }
+
+void bs_gfx_begin_over(int fb_w, int fb_h, bs_view view) { begin(fb_w, fb_h, view); }
 
 void bs_gfx_end(void)
 {

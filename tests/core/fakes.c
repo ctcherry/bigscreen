@@ -1,6 +1,7 @@
 /* Fakes for the six ports; see fakes.h. */
 #include "fakes.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -207,8 +208,12 @@ static void record(fake_player *p, char *command) { bs_ptr_list_push(&p->command
 
 static int player_load(void *self, const bs_player_load *load)
 {
-    record(self, bs_xasprintf("load %s start=%g%s", load->path, load->start_s, load->paused ? " paused" : ""));
-    return 0;
+    fake_player *p = self;
+    char options[32] = "";
+    if (load->option_count)
+        snprintf(options, sizeof options, " options=%zu", load->option_count);
+    record(p, bs_xasprintf("load %s start=%g%s%s", load->path, load->start_s, load->paused ? " paused" : "", options));
+    return p->load_result;
 }
 static void player_set_pause(void *self, bool paused) { record(self, bs_xasprintf("pause %s", paused ? "yes" : "no")); }
 static void player_seek(void *self, double pos, bool exact)
@@ -241,6 +246,23 @@ void fake_player_init(fake_player *player)
 }
 
 void fake_player_free(fake_player *player) { bs_ptr_list_clear(&player->commands, free); }
+
+size_t fake_player_count(const fake_player *player, const char *prefix)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < player->commands.count; i++)
+        if (strncmp(player->commands.items[i], prefix, strlen(prefix)) == 0)
+            n++;
+    return n;
+}
+
+const char *fake_player_last(const fake_player *player, const char *prefix)
+{
+    for (size_t i = player->commands.count; i-- > 0;)
+        if (strncmp(player->commands.items[i], prefix, strlen(prefix)) == 0)
+            return player->commands.items[i];
+    return NULL;
+}
 
 /* ---- Display Mode Switcher ---------------------------------------------- */
 

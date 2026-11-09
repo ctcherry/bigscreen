@@ -1,0 +1,62 @@
+/*
+ * The Player port over libmpv's OpenGL render API (spec module 13, ADR
+ * 0005). It lives beside the loop because it needs the window's GL context
+ * and Wayland display; only the binary links it (the core never sees mpv).
+ *
+ * mpv starts on the first load (vo=libmpv), with:
+ *   - OSC, mpv's input bindings and its terminal off: bigscreen owns input;
+ *   - profile=fast as the base, hwdec=vaapi, MPV_RENDER_PARAM_WL_DISPLAY
+ *     (X11_DISPLAY under X11) so VA-API decodes zero-copy;
+ *   - SRT (and other unstyled text subtitles) in Inter with a soft shadow,
+ *     from the shipped font dir; ASS and PGS keep their own look;
+ *   - then the config's [mpv] overrides (the load's options), applied last.
+ * Per file, unless [mpv] set them: display-fps-override from SDL's current
+ * display mode at load (ticket 10 moves it behind the core), and once the
+ * first frame is decoded (still paused) video-sync=display-resample up to
+ * 1080p and audio above, and for 2160p HDR vf=format:dolbyvision=no,
+ * tone-mapping=clip and gamut-mapping-mode=clip. Then it reports
+ * BS_PLAYER_LOADED and the core unpauses.
+ *
+ * Threads: mpv's wakeup and render-update callbacks only call the wake
+ * function (bs_ui_wake). On wake the loop drains mpv's events into the core
+ * (bs_mpv_player_drain, from workers.c). While the playback screen shows
+ * video the loop renders a frame into the default framebuffer every vsync
+ * (paused: only when mpv has a new one), draws the UI over it, swaps and
+ * reports the swap. Every command is asynchronous, so a slow Media Share
+ * never blocks the loop.
+ */
+#ifndef BS_UI_PLAYER_MPV_H
+#define BS_UI_PLAYER_MPV_H
+
+#include <SDL3/SDL.h>
+#include <stdbool.h>
+
+#include "core/ports.h"
+
+typedef struct bs_mpv_player bs_mpv_player;
+
+/* `font_dir` holds Inter-*.ttf (for subtitles). Starts nothing yet. */
+bs_mpv_player *bs_mpv_player_create(const char *font_dir);
+void bs_mpv_player_destroy(bs_mpv_player *p);
+const bs_player_port *bs_mpv_player_port(bs_mpv_player *p);
+
+/* The loop's window, its GL context current on this thread from now until
+ * detach. Loads before attach (or after detach) are refused. */
+void bs_mpv_player_attach(bs_mpv_player *p, SDL_Window *window);
+/* Frees the render context (GL context still current) and mpv. */
+void bs_mpv_player_detach(bs_mpv_player *p);
+/* Called from mpv's threads when there are events or a new frame; NULL
+ * unhooks it. */
+void bs_mpv_player_set_wake(bs_mpv_player *p, void (*wake)(void));
+
+/* Delivers every pending event, in order. Returns how many. */
+size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs_player_event *event), void *ctx);
+/* mpv has a new frame to show (consumes the render-update flag). */
+bool bs_mpv_player_frame_ready(bs_mpv_player *p);
+/* Renders the current frame into the default framebuffer, without
+ * waiting for its target time. */
+void bs_mpv_player_render(bs_mpv_player *p, int fb_w, int fb_h);
+/* Right after the swap that showed it. */
+void bs_mpv_player_report_swap(bs_mpv_player *p);
+
+#endif

@@ -125,7 +125,13 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
      * moves, so an upload never costs a vsync. */
     bool animating = tweens_end(r, now_ms) > now_ms;
     bs_textures_begin_frame(r->textures, now_ms, animating ? BS_UPLOAD_BUDGET_ANIMATING_MS : BS_UPLOAD_BUDGET_IDLE_MS);
-    bs_gfx_begin(fb_w, fb_h, bs_view_fit(fb_w, fb_h), BS_COLOR_BG);
+    /* Playback: the loop has rendered the video into the framebuffer, so
+     * the UI goes over it, and the rail stays away. */
+    bool playback = r->top_kind == BS_SCREEN_playback;
+    if (playback && model->playback.video)
+        bs_gfx_begin_over(fb_w, fb_h, bs_view_fit(fb_w, fb_h));
+    else
+        bs_gfx_begin(fb_w, fb_h, bs_view_fit(fb_w, fb_h), BS_COLOR_BG);
     bs_paint_ctx ctx = {.text = r->text, .now_ms = now_ms, .textures = r->textures};
     if (r->top_kind >= 0) {
         bs_gfx_set_alpha((float)bs_tween_value(&r->fade, now_ms));
@@ -133,7 +139,8 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
     }
     /* Chrome: the rail sits over every screen and does not fade with them. */
     bs_gfx_set_alpha(1);
-    bs_rail_paint_draw(r->rail, model, r->text, now_ms);
+    if (!playback)
+        bs_rail_paint_draw(r->rail, model, r->text, now_ms);
     /* An overlay: everything beneath dimmed, then the overlay, fading in
      * together. */
     if (r->overlay_kind >= 0) {

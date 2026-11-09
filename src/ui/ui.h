@@ -10,7 +10,9 @@
  *   - draws only while the Screen Model changed (its revision moved) or a
  *     renderer animation runs, and never while hidden, minimised or occluded;
  *   - paces frames with bs_pacer (Wayland frame callback, else swap
- *     interval 1).
+ *     interval 1);
+ *   - while the playback screen shows video, renders the Player's frame
+ *     (player_mpv.h) every vsync under the UI, and reports each swap.
  *
  * Waking the loop from another thread: call bs_ui_wake(). It pushes one SDL
  * user event (registered at start-up; coalesced, so a burst of calls costs
@@ -41,6 +43,9 @@ typedef struct bs_ui_options {
      * on wake, and the renderer's texture cache reads art_dir. */
     struct bs_artwork *artwork;
     const char *art_dir;
+    /* The libmpv Player (may be NULL): attached to the window here, its
+     * events drained on wake, its frames drawn under the playback screen. */
+    struct bs_mpv_player *player;
 } bs_ui_options;
 
 /* Runs until the window is closed. 0, or 1 with *error set to a sentence. */

@@ -1,0 +1,517 @@
+/* The libmpv Player adapter; see player_mpv.h. */
+#include "ui/player_mpv.h"
+
+#include <mpv/client.h>
+#include <mpv/render_gl.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "core/util.h"
+
+/* Observed properties, by reply id. */
+enum {
+    OBS_TIME_POS = 1,
+    OBS_DURATION,
+    OBS_PERCENT_POS,
+    OBS_PAUSE,
+    OBS_CACHE_IDLE,
+    OBS_DISPLAY_FPS,
+    OBS_HWDEC,
+};
+
+/* The reply id of an asynchronous loadfile. */
+#define LOAD_REPLY 100
+
+/* Subtitles: text subtitles (SRT) in Inter at 10-foot size with a soft
+ * shadow. The size is mpv's, in units of a 720-line screen. */
+static const bs_player_option defaults[] = {
+    {"vo", "libmpv"},
+    {"profile", "fast"},
+    {"hwdec", "vaapi"},
+    {"osc", "no"},
+    {"input-default-bindings", "no"},
+    {"input-vo-keyboard", "no"},
+    {"terminal", "no"},
+    {"idle", "yes"},
+    {"keep-open", "no"},
+    {"video-sync", "audio"}, /* until the first frame shows the resolution */
+    {"sub-font", "Inter"},
+    {"sub-font-size", "44"},
+    {"sub-border-size", "1.6"},
+    {"sub-border-color", "#B0000000"},
+    {"sub-shadow-offset", "2.5"},
+    {"sub-shadow-color", "#70000000"},
+    {"sub-blur", "0.6"},
+    {"sub-margin-y", "40"},
+};
+
+struct bs_mpv_player {
+    bs_player_port port;
+    char *font_dir;
+    SDL_Window *window;
+    mpv_handle *mpv;
+    mpv_render_context *gl;
+    bool failed;          /* mpv wouldn't start: refuse loads */
+    void (*_Atomic wake)(void);
+    atomic_bool frame_flag; /* the render-update callback fired */
+    /* The [mpv] overrides' names: never overridden per file. */
+    char **user;
+    size_t user_count;
+    /* The file the core is playing. */
+    bool awaiting_start;   /* loadfile sent, its start-file not seen yet */
+    int64_t current_entry; /* its playlist entry; 0 = none (stopped) */
+    bool restarted;        /* its first playback-restart was seen */
+};
+
+/* ---- Setup ---------------------------------------------------------------- */
+
+static bool user_set(const bs_mpv_player *p, const char *name)
+{
+    for (size_t i = 0; i < p->user_count; i++)
+        if (strcmp(p->user[i], name) == 0)
+            return true;
+    return false;
+}
+
+static void set_option(bs_mpv_player *p, const char *name, const char *value, const char *what)
+{
+    int rc = mpv_set_option_string(p->mpv, name, value);
+    /* A libmpv built without Lua (the Flatpak's) has no OSC to turn off. */
+    if (rc == MPV_ERROR_OPTION_NOT_FOUND && strcmp(name, "osc") == 0)
+        BS_LOG_D("mpv", "no osc option: built without the OSC");
+    else if (rc < 0)
+        BS_LOG_W("mpv", "%s %s=%s was refused: %s", what, name, value, mpv_error_string(rc));
+}
+
+/* A per-file setting, unless [mpv] chose it. */
+static void set_property(bs_mpv_player *p, const char *name, const char *value)
+{
+    if (user_set(p, name))
+        return;
+    mpv_set_property_async(p->mpv, 0, name, MPV_FORMAT_STRING, &value);
+}
+
+static void on_wakeup(void *ctx)
+{
+    bs_mpv_player *p = ctx;
+    void (*wake)(void) = atomic_load(&p->wake);
+    if (wake)
+        wake();
+}
+
+static void on_update(void *ctx)
+{
+    bs_mpv_player *p = ctx;
+    atomic_store(&p->frame_flag, true);
+    on_wakeup(ctx);
+}
+
+static void *get_proc_address(void *ctx, const char *name)
+{
+    (void)ctx;
+    return (void *)SDL_GL_GetProcAddress(name);
+}
+
+static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
+{
+    if (p->mpv)
+        return true;
+    if (p->failed || !p->window)
+        return false;
+    int64_t t0 = (int64_t)SDL_GetTicksNS();
+    p->mpv = mpv_create();
+    if (!p->mpv) {
+        BS_LOG_E("mpv", "mpv_create failed");
+        p->failed = true;
+        return false;
+    }
+    for (size_t i = 0; i < sizeof defaults / sizeof defaults[0]; i++)
+        set_option(p, defaults[i].name, defaults[i].value, "default");
+    if (p->font_dir)
+        set_option(p, "sub-fonts-dir", p->font_dir, "default");
+    /* The config's [mpv] overrides, last. They are the same for every load
+     * (the config is read once), so they are applied once, here. */
+    for (size_t i = 0; i < load->option_count; i++) {
+        set_option(p, load->options[i].name, load->options[i].value, "[mpv]");
+        p->user = bs_xrealloc(p->user, (p->user_count + 1) * sizeof *p->user);
+        p->user[p->user_count++] = bs_xstrdup(load->options[i].name);
+    }
+    mpv_request_log_messages(p->mpv, bs_log_enabled(BS_LOG_DEBUG) ? "v" : "info");
+    int rc = mpv_initialize(p->mpv);
+    if (rc < 0) {
+        BS_LOG_E("mpv", "mpv_initialize failed: %s", mpv_error_string(rc));
+        mpv_terminate_destroy(p->mpv);
+        p->mpv = NULL;
+        p->failed = true;
+        return false;
+    }
+
+    SDL_PropertiesID props = SDL_GetWindowProperties(p->window);
+    void *wl = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL);
+    void *x11 = wl ? NULL : SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+    mpv_opengl_init_params gl_init = {.get_proc_address = get_proc_address};
+    int advanced = 1;
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_API_TYPE, (void *)MPV_RENDER_API_TYPE_OPENGL},
+        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl_init},
+        {MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced},
+        {wl ? MPV_RENDER_PARAM_WL_DISPLAY : x11 ? MPV_RENDER_PARAM_X11_DISPLAY : MPV_RENDER_PARAM_INVALID,
+         wl ? wl : x11},
+        {MPV_RENDER_PARAM_INVALID, NULL},
+    };
+    rc = mpv_render_context_create(&p->gl, p->mpv, params);
+    if (rc < 0) {
+        BS_LOG_E("mpv", "mpv_render_context_create failed: %s", mpv_error_string(rc));
+        mpv_terminate_destroy(p->mpv);
+        p->mpv = NULL;
+        p->gl = NULL;
+        p->failed = true;
+        return false;
+    }
+    mpv_set_wakeup_callback(p->mpv, on_wakeup, p);
+    mpv_render_context_set_update_callback(p->gl, on_update, p);
+    mpv_observe_property(p->mpv, OBS_TIME_POS, "time-pos", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(p->mpv, OBS_DURATION, "duration", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(p->mpv, OBS_PERCENT_POS, "percent-pos", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(p->mpv, OBS_PAUSE, "pause", MPV_FORMAT_FLAG);
+    mpv_observe_property(p->mpv, OBS_CACHE_IDLE, "demuxer-cache-idle", MPV_FORMAT_FLAG);
+    mpv_observe_property(p->mpv, OBS_DISPLAY_FPS, "display-fps", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(p->mpv, OBS_HWDEC, "hwdec-current", MPV_FORMAT_STRING);
+    char *version = mpv_get_property_string(p->mpv, "mpv-version");
+    unsigned long api = mpv_client_api_version();
+    BS_LOG_I("mpv", "libmpv %lu.%lu (%s) started in %.1f ms, render API on %s", api >> 16, api & 0xffff,
+             version ? version : "?", (double)((int64_t)SDL_GetTicksNS() - t0) / 1e6,
+             wl ? "Wayland" : x11 ? "X11" : "an unknown display");
+    mpv_free(version);
+    return true;
+}
+
+/* ---- Port ------------------------------------------------------------------- */
+
+static void command(bs_mpv_player *p, uint64_t reply, const char **args)
+{
+    int rc = mpv_command_async(p->mpv, reply, args);
+    if (rc < 0)
+        BS_LOG_W("mpv", "%s refused: %s", args[0], mpv_error_string(rc));
+}
+
+static void set_display_fps(bs_mpv_player *p, double fps)
+{
+    if (fps <= 0 || user_set(p, "display-fps-override"))
+        return;
+    mpv_set_property_async(p->mpv, 0, "display-fps-override", MPV_FORMAT_DOUBLE, &fps);
+}
+
+static int port_load(void *self, const bs_player_load *load)
+{
+    bs_mpv_player *p = self;
+    if (!start_mpv(p, load))
+        return -1;
+    /* The display's rate (ticket 10 moves this behind the core). */
+    const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(p->window));
+    if (mode) {
+        double hz = mode->refresh_rate_numerator > 0 && mode->refresh_rate_denominator > 0
+                        ? (double)mode->refresh_rate_numerator / (double)mode->refresh_rate_denominator
+                        : (double)mode->refresh_rate;
+        set_display_fps(p, hz);
+    }
+    char start[32];
+    snprintf(start, sizeof start, "%.3f", load->start_s > 0 ? load->start_s : 0.0);
+    const char *pause = load->paused ? "yes" : "no";
+    /* Requests are handled in order, so these hold for the loadfile. */
+    mpv_set_property_async(p->mpv, 0, "pause", MPV_FORMAT_STRING, &pause);
+    mpv_set_property_async(p->mpv, 0, "start", MPV_FORMAT_STRING, &(const char *){start});
+    const char *args[] = {"loadfile", load->path, "replace", NULL};
+    int rc = mpv_command_async(p->mpv, LOAD_REPLY, args);
+    if (rc < 0) {
+        BS_LOG_E("mpv", "loadfile refused: %s", mpv_error_string(rc));
+        return -1;
+    }
+    p->awaiting_start = true;
+    p->current_entry = 0;
+    p->restarted = false;
+    return 0;
+}
+
+static void port_set_pause(void *self, bool paused)
+{
+    bs_mpv_player *p = self;
+    if (!p->mpv)
+        return;
+    const char *v = paused ? "yes" : "no";
+    mpv_set_property_async(p->mpv, 0, "pause", MPV_FORMAT_STRING, &v);
+}
+
+static void port_seek(void *self, double position_s, bool exact)
+{
+    bs_mpv_player *p = self;
+    if (!p->mpv)
+        return;
+    char pos[32];
+    snprintf(pos, sizeof pos, "%.3f", position_s);
+    const char *args[] = {"seek", pos, exact ? "absolute+exact" : "absolute+keyframes", NULL};
+    command(p, 0, args);
+}
+
+static void set_track(bs_mpv_player *p, const char *name, int64_t id)
+{
+    if (!p->mpv)
+        return;
+    char v[32];
+    if (id > 0)
+        snprintf(v, sizeof v, "%lld", (long long)id);
+    else
+        snprintf(v, sizeof v, "no");
+    mpv_set_property_async(p->mpv, 0, name, MPV_FORMAT_STRING, &(const char *){v});
+}
+
+static void port_set_audio(void *self, int64_t id) { set_track(self, "aid", id); }
+static void port_set_sub(void *self, int64_t id) { set_track(self, "sid", id); }
+
+static void port_stop(void *self)
+{
+    bs_mpv_player *p = self;
+    if (!p->mpv)
+        return;
+    /* Nothing more of this file reaches the core. */
+    p->awaiting_start = false;
+    p->current_entry = 0;
+    const char *args[] = {"stop", NULL};
+    command(p, 0, args);
+}
+
+static void port_fps(void *self, double fps)
+{
+    bs_mpv_player *p = self;
+    if (p->mpv)
+        set_display_fps(p, fps);
+}
+
+bs_mpv_player *bs_mpv_player_create(const char *font_dir)
+{
+    bs_mpv_player *p = bs_xcalloc(1, sizeof *p);
+    p->font_dir = font_dir ? bs_xstrdup(font_dir) : NULL;
+    p->port = (bs_player_port){
+        .self = p,
+        .load = port_load,
+        .set_pause = port_set_pause,
+        .seek = port_seek,
+        .set_audio_track = port_set_audio,
+        .set_subtitle_track = port_set_sub,
+        .stop = port_stop,
+        .set_display_fps_override = port_fps,
+    };
+    return p;
+}
+
+void bs_mpv_player_destroy(bs_mpv_player *p)
+{
+    if (!p)
+        return;
+    bs_mpv_player_detach(p);
+    for (size_t i = 0; i < p->user_count; i++)
+        free(p->user[i]);
+    free(p->user);
+    free(p->font_dir);
+    free(p);
+}
+
+const bs_player_port *bs_mpv_player_port(bs_mpv_player *p) { return &p->port; }
+
+void bs_mpv_player_attach(bs_mpv_player *p, SDL_Window *window) { p->window = window; }
+
+void bs_mpv_player_detach(bs_mpv_player *p)
+{
+    if (p->gl) {
+        mpv_render_context_free(p->gl); /* needs the GL context current */
+        p->gl = NULL;
+    }
+    if (p->mpv) {
+        mpv_terminate_destroy(p->mpv);
+        p->mpv = NULL;
+    }
+    p->window = NULL;
+    p->awaiting_start = false;
+    p->current_entry = 0;
+}
+
+void bs_mpv_player_set_wake(bs_mpv_player *p, void (*wake)(void)) { atomic_store(&p->wake, wake); }
+
+/* ---- The loop's side ---------------------------------------------------------- */
+
+/* Once the first frame is decoded (still paused): the per-file settings
+ * that depend on the video. */
+static int configure_for_video(bs_mpv_player *p)
+{
+    int64_t height = 0;
+    mpv_get_property(p->mpv, "video-params/h", MPV_FORMAT_INT64, &height);
+    char *gamma = mpv_get_property_string(p->mpv, "video-params/gamma");
+    bool hdr = gamma && (strcmp(gamma, "pq") == 0 || strcmp(gamma, "hlg") == 0);
+    bool uhd = height > 1080;
+    /* Smooth at 60 Hz on linuxbox: resample up to 1080p, audio above
+     * (wayfinder 07). */
+    set_property(p, "video-sync", uhd ? "audio" : "display-resample");
+    /* 2160p HDR on an SDR output: the cheap clip tone mapping. Reset for
+     * everything else, since the last file may have been HDR. */
+    bool clip = uhd && hdr;
+    set_property(p, "vf", clip ? "format:dolbyvision=no" : "");
+    set_property(p, "tone-mapping", clip ? "clip" : "auto");
+    set_property(p, "gamut-mapping-mode", clip ? "clip" : "auto");
+    char *hwdec = mpv_get_property_string(p->mpv, "hwdec-current");
+    BS_LOG_I("mpv", "first frame: %lldp, transfer %s, hwdec-current=%s, video-sync=%s%s", (long long)height,
+             gamma ? gamma : "?", hwdec ? hwdec : "?", uhd ? "audio" : "display-resample",
+             clip ? ", HDR clipped to SDR" : "");
+    mpv_free(hwdec);
+    mpv_free(gamma);
+    return (int)height;
+}
+
+static bs_player_end_reason end_reason(mpv_end_file_reason r)
+{
+    switch (r) {
+    case MPV_END_FILE_REASON_EOF:
+        return BS_PLAYER_END_EOF;
+    case MPV_END_FILE_REASON_STOP:
+        return BS_PLAYER_END_STOP;
+    case MPV_END_FILE_REASON_ERROR:
+        return BS_PLAYER_END_ERROR;
+    default:
+        return BS_PLAYER_END_OTHER;
+    }
+}
+
+static void log_message(const mpv_event_log_message *m)
+{
+    size_t n = strlen(m->text);
+    while (n && m->text[n - 1] == '\n')
+        n--;
+    bs_log_level level = m->log_level <= MPV_LOG_LEVEL_ERROR ? BS_LOG_ERROR
+                         : m->log_level <= MPV_LOG_LEVEL_WARN ? BS_LOG_WARN
+                                                              : BS_LOG_DEBUG;
+    bs_log(level, "mpv", "[%s] %.*s", m->prefix, (int)n, m->text);
+}
+
+size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs_player_event *event), void *ctx)
+{
+    size_t delivered = 0;
+    while (p->mpv) {
+        mpv_event *ev = mpv_wait_event(p->mpv, 0);
+        if (ev->event_id == MPV_EVENT_NONE)
+            break;
+        bs_player_event out = {0};
+        bool send = false;
+        switch (ev->event_id) {
+        case MPV_EVENT_LOG_MESSAGE:
+            log_message(ev->data);
+            break;
+        case MPV_EVENT_COMMAND_REPLY:
+            if (ev->reply_userdata == LOAD_REPLY && ev->error < 0 && p->awaiting_start) {
+                p->awaiting_start = false;
+                out = (bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_ERROR,
+                                        .text = mpv_error_string(ev->error)};
+                send = true;
+            }
+            break;
+        case MPV_EVENT_START_FILE:
+            if (p->awaiting_start) {
+                p->awaiting_start = false;
+                p->current_entry = ((mpv_event_start_file *)ev->data)->playlist_entry_id;
+            }
+            break;
+        case MPV_EVENT_END_FILE: {
+            mpv_event_end_file *ef = ev->data;
+            if (!p->current_entry || ef->playlist_entry_id != p->current_entry)
+                break; /* a file the core has already let go of */
+            p->current_entry = 0;
+            out = (bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = end_reason(ef->reason),
+                                    .text = ef->reason == MPV_END_FILE_REASON_ERROR ? mpv_error_string(ef->error)
+                                                                                     : NULL};
+            BS_LOG_I("mpv", "end of file: reason %d%s%s", (int)ef->reason, out.text ? ", " : "",
+                     out.text ? out.text : "");
+            send = true;
+            break;
+        }
+        case MPV_EVENT_PLAYBACK_RESTART:
+            if (p->current_entry && !p->restarted) {
+                p->restarted = true;
+                out = (bs_player_event){.kind = BS_PLAYER_LOADED, .number = configure_for_video(p)};
+                send = true;
+            }
+            break;
+        case MPV_EVENT_PROPERTY_CHANGE: {
+            mpv_event_property *prop = ev->data;
+            if (ev->reply_userdata == OBS_HWDEC) {
+                if (prop->format == MPV_FORMAT_STRING)
+                    BS_LOG_I("mpv", "hwdec-current = %s", *(char **)prop->data);
+                break;
+            }
+            if (!p->current_entry || prop->format == MPV_FORMAT_NONE)
+                break;
+            switch (ev->reply_userdata) {
+            case OBS_TIME_POS:
+                out = (bs_player_event){.kind = BS_PLAYER_TIME_POS, .number = *(double *)prop->data};
+                break;
+            case OBS_DURATION:
+                out = (bs_player_event){.kind = BS_PLAYER_DURATION, .number = *(double *)prop->data};
+                break;
+            case OBS_PERCENT_POS:
+                out = (bs_player_event){.kind = BS_PLAYER_PERCENT_POS, .number = *(double *)prop->data};
+                break;
+            case OBS_DISPLAY_FPS:
+                out = (bs_player_event){.kind = BS_PLAYER_DISPLAY_FPS, .number = *(double *)prop->data};
+                break;
+            case OBS_PAUSE:
+                out = (bs_player_event){.kind = BS_PLAYER_PAUSE, .flag = *(int *)prop->data != 0};
+                break;
+            case OBS_CACHE_IDLE:
+                out = (bs_player_event){.kind = BS_PLAYER_CACHE_STATE, .flag = *(int *)prop->data != 0};
+                break;
+            default:
+                continue;
+            }
+            send = true;
+            break;
+        }
+        default:
+            break;
+        }
+        if (send) {
+            deliver(ctx, &out);
+            delivered++;
+        }
+    }
+    return delivered;
+}
+
+bool bs_mpv_player_frame_ready(bs_mpv_player *p)
+{
+    if (!p->gl || !atomic_exchange(&p->frame_flag, false))
+        return false;
+    return (mpv_render_context_update(p->gl) & MPV_RENDER_UPDATE_FRAME) != 0;
+}
+
+void bs_mpv_player_render(bs_mpv_player *p, int fb_w, int fb_h)
+{
+    if (!p->gl)
+        return;
+    if (atomic_exchange(&p->frame_flag, false))
+        mpv_render_context_update(p->gl);
+    mpv_opengl_fbo fbo = {.fbo = 0, .w = fb_w, .h = fb_h};
+    int flip = 1, block = 0;
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
+        {MPV_RENDER_PARAM_FLIP_Y, &flip},
+        {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block},
+        {MPV_RENDER_PARAM_INVALID, NULL},
+    };
+    mpv_render_context_render(p->gl, params);
+}
+
+void bs_mpv_player_report_swap(bs_mpv_player *p)
+{
+    if (p->gl)
+        mpv_render_context_report_swap(p->gl);
+}

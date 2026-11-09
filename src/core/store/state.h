@@ -39,4 +39,11 @@ bool bs_state_record_movie_sightings(sqlite3 *db, const bs_movie_list *movies, i
  * The last-played time and duration are kept. */
 bool bs_state_mark_watched(sqlite3 *db, const char *key, bool watched, int64_t now_ms, char **error);
 
+/* What playback measured, saved about every 10 s and on pause and stop
+ * (ticket 09): the Resume Point (`resume_ms` <= 0 clears it), the duration
+ * (<= 0 keeps the one known) and the last-played time `now_ms`. Watched is
+ * left as it is. The rules for what to save are in core/watch_rules.h. */
+bool bs_state_save_playback(sqlite3 *db, const char *key, int64_t resume_ms, int64_t duration_ms, int64_t now_ms,
+                            char **error);
+
 #endif

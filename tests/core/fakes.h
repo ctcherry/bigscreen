@@ -91,12 +91,22 @@ size_t fake_http_release(fake_http *http);
 
 typedef struct fake_player {
     bs_player_port port;
-    bs_ptr_list commands; /* char *, e.g. "load /x.mkv start=0 paused" */
+    /* char *, in call order:
+     *   "load <path> start=<seconds>[ paused][ options=<n>]"
+     *   "pause yes|no", "seek <s> exact|keyframe", "aid <id>", "sid <id>|no",
+     *   "stop", "display-fps-override <fps>" */
+    bs_ptr_list commands;
+    int load_result; /* what load returns; 0 by default */
 } fake_player;
 
 void fake_player_init(fake_player *player);
 void fake_player_free(fake_player *player);
-/* Events go to the core with bs_core_on_player_event(). */
+/* How many recorded commands start with `prefix`. */
+size_t fake_player_count(const fake_player *player, const char *prefix);
+/* The last command starting with `prefix`, or NULL. */
+const char *fake_player_last(const fake_player *player, const char *prefix);
+/* Events go to the core with bs_core_on_player_event() (scripted by the
+ * test, as mpv would send them). */
 
 /* ---- Display Mode Switcher: records requests --------------------------- */
 

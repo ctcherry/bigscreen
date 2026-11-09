@@ -35,6 +35,9 @@ epoxy_dep = dependency('epoxy')
 harfbuzz_dep = dependency('harfbuzz')
 freetype_dep = dependency('freetype2')
 wayland_client_dep = dependency('wayland-client')
+# The Player (src/ui/player_mpv.c): libmpv's client and render API. 2.5 is
+# the dev box's, the Flatpak ships 2.6; use nothing newer than 2.5.
+mpv_dep = dependency('mpv', version: '>= 2.5')
 png_dep = dependency('libpng')
 # The Artwork Pipeline (src/platform/artwork*.c).
 jpeg_dep = dependency('libjpeg')

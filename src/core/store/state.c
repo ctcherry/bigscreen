@@ -109,3 +109,27 @@ bool bs_state_mark_watched(sqlite3 *db, const char *key, bool watched, int64_t n
     sqlite3_finalize(st);
     return ok;
 }
+
+bool bs_state_save_playback(sqlite3 *db, const char *key, int64_t resume_ms, int64_t duration_ms, int64_t now_ms,
+                            char **error)
+{
+    *error = NULL;
+    sqlite3_stmt *st = NULL;
+    bool ok = sqlite3_prepare_v2(db,
+                                 "INSERT INTO watch_state (key, resume_ms, duration_ms, last_played_ms)"
+                                 " VALUES (?1, ?2, ?3, ?4)"
+                                 " ON CONFLICT (key) DO UPDATE SET resume_ms = ?2,"
+                                 " duration_ms = coalesce(?3, duration_ms), last_played_ms = ?4",
+                                 -1, &st, NULL) == SQLITE_OK;
+    if (ok) {
+        bs_db_bind_text(st, 1, key);
+        bind_or_null(st, 2, resume_ms > 0 ? resume_ms : -1);
+        bind_or_null(st, 3, duration_ms > 0 ? duration_ms : -1);
+        sqlite3_bind_int64(st, 4, now_ms);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+    }
+    if (!ok)
+        *error = bs_xasprintf("state.db: saving the Resume Point of %s: %s", key, sqlite3_errmsg(db));
+    sqlite3_finalize(st);
+    return ok;
+}

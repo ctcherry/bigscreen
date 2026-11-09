@@ -11,6 +11,7 @@
 #include "ui/keys.h"
 #include "ui/mono.h"
 #include "ui/pacer.h"
+#include "ui/player_mpv.h"
 #include "ui/renderer.h"
 #include "ui/screenshot.h"
 #include "ui/ui.h"
@@ -154,12 +155,23 @@ static bool dev_after_draw(loop *L, double now, bool settled)
     return true;
 }
 
+/* The screenshot dev aid's delayed shot: when it is due, or -1. */
+static double dev_shot_due_ms(const loop *L)
+{
+    if (L->dev != DEV_WAIT_SHOT || L->opt->screenshot_delay_ms < 0 || L->actions_at_ms <= 0)
+        return -1;
+    return L->actions_at_ms + L->opt->screenshot_delay_ms;
+}
+
 static void sleep_until_needed(loop *L, double now)
 {
     double wake = -1;
     int64_t dl = bs_core_next_deadline_ms(L->core);
     if (dl >= 0)
         wake = (double)dl;
+    double shot = dev_shot_due_ms(L);
+    if (shot >= 0 && (wake < 0 || shot < wake))
+        wake = shot;
     if (L->stalled && (wake < 0 || now + BS_PACE_STALLED_POLL_MS < wake))
         wake = now + BS_PACE_STALLED_POLL_MS;
     SDL_Event e;
@@ -174,6 +186,12 @@ static void sleep_until_needed(loop *L, double now)
         handle_event(L, &e);
 }
 
+/* The playback screen shows the Player's picture. */
+static bool showing_video(const loop *L, const bs_screen_model *model)
+{
+    return L->opt->player && model->playback.video;
+}
+
 static void run(loop *L)
 {
     while (!L->quit) {
@@ -184,6 +202,16 @@ static void run(loop *L)
         const bs_screen_model *model = bs_core_model(L->core);
         if (bs_renderer_update(L->renderer, model, now))
             L->dirty = true;
+        /* Video: a frame every vsync while playing (mpv's display-resample
+         * wants every one, ADR 0005); paused or starting, only when mpv has
+         * a new frame. */
+        bool video = showing_video(L, model);
+        bool every_vsync = video && model->playback.phase == BS_PLAYBACK_PLAYING;
+        if (video && bs_mpv_player_frame_ready(L->opt->player))
+            L->dirty = true;
+        double shot = dev_shot_due_ms(L);
+        if (shot >= 0 && now >= shot)
+            L->dirty = true; /* draw the frame to shoot even if nothing moves */
         if (L->stalled && bs_pacer_wait(L->pacer, now)) {
             BS_LOG_I("ui", "frame callback answered: the output is presenting again");
             L->stalled = false;
@@ -191,7 +219,7 @@ static void run(loop *L)
         }
 
         bool animating = bs_renderer_animations_end(L->renderer, now) > now;
-        if (!(L->dirty || animating) || !L->visible || L->stalled) {
+        if (!(L->dirty || animating || every_vsync) || !L->visible || L->stalled) {
             sleep_until_needed(L, now);
             SDL_Event e;
             while (!L->quit && SDL_PollEvent(&e))
@@ -216,6 +244,11 @@ static void run(loop *L)
         now = bs_mono_ms();
         model = bs_core_model(L->core);
         bs_renderer_update(L->renderer, model, now);
+        video = showing_video(L, model);
+        /* The video first, into the default framebuffer, without waiting
+         * for its target time; the UI goes on top (renderer.h). */
+        if (video)
+            bs_mpv_player_render(L->opt->player, L->fb_w, L->fb_h);
         bs_renderer_draw(L->renderer, model, L->fb_w, L->fb_h, now);
         /* A frame drawn mid-animation is followed by one more, so the last
          * frame shows the exact end state even if it falls between vsyncs. */
@@ -230,7 +263,13 @@ static void run(loop *L)
         }
         bs_pacer_before_swap(L->pacer, bs_mono_ms());
         SDL_GL_SwapWindow(L->window);
+        if (video)
+            bs_mpv_player_report_swap(L->opt->player);
     }
+    /* Closing mid-film: stop it as Back would (the Resume Point is saved),
+     * while the Player can still take the command. */
+    if (bs_core_model(L->core)->playback.phase != BS_PLAYBACK_OFF)
+        bs_core_on_action(L->core, &(bs_action_event){.action = BS_ACTION_STOP});
 }
 
 int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
@@ -288,6 +327,8 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     L.renderer = bs_renderer_create(opt->font_dir, opt->art_dir, error);
     if (!L.renderer)
         goto out;
+    if (opt->player)
+        bs_mpv_player_attach(opt->player, L.window);
     bs_workers_start(opt);
 
     run(&L);
@@ -296,6 +337,8 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
 
 out:
     bs_workers_stop(opt);
+    if (opt->player)
+        bs_mpv_player_detach(opt->player); /* while the GL context is current */
     atomic_store(&wake_type, 0u);
     bs_renderer_destroy(L.renderer);
     bs_pacer_destroy(L.pacer);

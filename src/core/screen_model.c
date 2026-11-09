@@ -93,6 +93,13 @@ static void free_info(bs_model_info *info)
         free(info->images[i]);
 }
 
+static void free_playback(bs_model_playback *p)
+{
+    free(p->subject.key);
+    free(p->title);
+    free(p->message);
+}
+
 void bs_model_clear(bs_screen_model *model)
 {
     for (size_t i = 0; i < model->screen_count; i++)
@@ -102,6 +109,7 @@ void bs_model_clear(bs_screen_model *model)
     free_sections(model->overlay.sections, model->overlay.section_count);
     free(model->overlay.title);
     free_info(&model->info);
+    free_playback(&model->playback);
     *model = (bs_screen_model){
         .focus = {-1, -1},
         .next_deadline_ms = -1,
@@ -109,7 +117,22 @@ void bs_model_clear(bs_screen_model *model)
         .content_screen = -1,
         .overlay = {.focus = {-1, -1}},
         .info = {.rating = -1},
+        .playback = {.position_ms = -1, .duration_ms = -1},
     };
+}
+
+bs_model_playback *bs_model_set_playback(bs_screen_model *model, bs_playback_phase phase, bs_subject_kind kind,
+                                         const char *key, const char *title)
+{
+    free_playback(&model->playback);
+    model->playback = (bs_model_playback){
+        .phase = phase,
+        .subject = make_subject(kind, key),
+        .title = title ? bs_xstrdup(title) : NULL,
+        .position_ms = -1,
+        .duration_ms = -1,
+    };
+    return &model->playback;
 }
 
 void bs_model_set_overlay_title(bs_screen_model *model, const char *fmt, ...)

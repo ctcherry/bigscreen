@@ -38,8 +38,14 @@ void bs_core_request_quit(bs_core *core);
  * state.db at once (store/state.c) and refreshes every screen, so ticks and
  * bars change everywhere. */
 void bs_core_mark_watched(bs_core *core, const char *key, bool watched);
-/* Play / Resume (from_start = false) or Play from start. Playback arrives
- * with ticket 09; until then it is only logged. */
+/* Play / Resume (from_start = false) or Play from start: hands over to the
+ * Playback Controller (core/playback.h). */
 void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start);
+/* The catalog or state.db changed: every screen reloads (ticks, bars,
+ * buttons). */
+void bs_core_data_changed(bs_core *core);
+/* The Playback Controller, for the playback screen. */
+typedef struct bs_playback bs_playback;
+bs_playback *bs_core_playback(const bs_core *core);
 
 #endif

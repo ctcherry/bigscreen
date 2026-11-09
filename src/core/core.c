@@ -8,6 +8,7 @@
 #include "core/core_internal.h"
 #include "core/log.h"
 #include "core/menu.h"
+#include "core/playback.h"
 #include "core/rail.h"
 #include "core/screens/screen.h"
 #include "core/store/db.h"
@@ -39,6 +40,8 @@ struct bs_core {
     int64_t light_sync_due_ms; /* monotonic; -1 = not scheduled */
     uint64_t next_request_id;  /* for the HTTP port's start */
     uint64_t light_sync_request; /* the /movie request in flight; 0 = none */
+
+    bs_playback *playback; /* the Playback Controller (playback.c) */
 };
 
 /* ---- Stores --------------------------------------------------------------- */
@@ -192,9 +195,11 @@ void bs_core_mark_watched(bs_core *core, const char *key, bool watched)
 
 void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start)
 {
-    BS_LOG_I("core", "%s %s: playback isn't built yet (ticket 09)", from_start ? "play from start" : "play",
-             subject && subject->key ? subject->key : "?");
+    bs_playback_play(core, core->playback, subject, from_start);
 }
+
+void bs_core_data_changed(bs_core *core) { notify_data_changed(core); }
+bs_playback *bs_core_playback(const bs_core *core) { return core->playback; }
 
 /* ---- Lifecycle -------------------------------------------------------------- */
 
@@ -206,6 +211,7 @@ bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags)
     bs_core *core = bs_xcalloc(1, sizeof *core);
     core->config = init->config;
     core->ports = init->ports;
+    core->playback = bs_playback_new();
     bs_model_clear(&core->model);
     if (!open_stores(core, init, diags)) {
         bs_core_close(core);
@@ -229,6 +235,7 @@ void bs_core_close(bs_core *core)
     for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
         if (core->is_parked[k] && ops_of(&core->parked[k])->leave)
             ops_of(&core->parked[k])->leave(core, &core->parked[k]);
+    bs_playback_free(core, core->playback);
     free(core->screens);
     bs_model_clear(&core->model);
     sqlite3_close(core->catalog);
@@ -298,7 +305,8 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event)
 
 void bs_core_on_player_event(bs_core *core, const bs_player_event *event)
 {
-    BS_LOG_D("core", "player event %d ignored: no Playback Controller yet", (int)event->kind);
+    if (bs_playback_on_player_event(core, core->playback, event))
+        core->model_dirty = true;
 }
 
 void bs_core_on_display_result(bs_core *core, bool applied)
@@ -308,7 +316,12 @@ void bs_core_on_display_result(bs_core *core, bool applied)
 
 /* ---- Time ------------------------------------------------------------------- */
 
-int64_t bs_core_next_deadline_ms(const bs_core *core) { return core->light_sync_due_ms; }
+static int64_t earliest(int64_t a, int64_t b) { return a < 0 ? b : b < 0 ? a : a < b ? a : b; }
+
+int64_t bs_core_next_deadline_ms(const bs_core *core)
+{
+    return earliest(core->light_sync_due_ms, bs_playback_next_deadline_ms(core->playback));
+}
 
 /* The light sync is asynchronous: the tick starts the /movie request, and
  * its answer (bs_core_on_http_response) is parsed and committed here on the
@@ -373,6 +386,8 @@ void bs_core_tick(bs_core *core)
         if (!core->light_sync_request)
             start_light_sync(core);
     }
+    if (bs_playback_tick(core, core->playback, now))
+        core->model_dirty = true;
 }
 
 /* ---- Screen Model ------------------------------------------------------------ */

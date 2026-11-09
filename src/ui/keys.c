@@ -10,6 +10,7 @@ static const struct {
     {SDLK_RIGHT, BS_ACTION_RIGHT},
     {SDLK_RETURN, BS_ACTION_SELECT},
     {SDLK_KP_ENTER, BS_ACTION_SELECT},
+    {SDLK_SPACE, BS_ACTION_SELECT}, /* wayfinder 19; pauses in playback */
     {SDLK_ESCAPE, BS_ACTION_BACK},
     {SDLK_M, BS_ACTION_MENU},           /* wayfinder 05: keyboard M ... */
     {SDLK_APPLICATION, BS_ACTION_MENU}, /* ... or the context-menu key */

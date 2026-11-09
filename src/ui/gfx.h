@@ -33,6 +33,8 @@ bool bs_gfx_init(char **error);
 void bs_gfx_shutdown(void);
 
 void bs_gfx_begin(int fb_w, int fb_h, bs_view view, bs_color clear);
+/* The same, drawing over what is in the framebuffer (the video). */
+void bs_gfx_begin_over(int fb_w, int fb_h, bs_view view);
 /* Flushes everything drawn since bs_gfx_begin. */
 void bs_gfx_end(void);
 bs_view bs_gfx_view(void);

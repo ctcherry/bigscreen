@@ -6,6 +6,8 @@
  *     into the core with bs_core_on_http_response;
  *   - the Artwork Pipeline (platform/artwork.h): finished handles go to the
  *     renderer's texture cache, which looks for their files again;
+ *   - the libmpv Player (player_mpv.h): its events go into the core with
+ *     bs_core_on_player_event (its render updates are read by the loop);
  *   - the texture loaders (textures.h) wake the loop themselves; their
  *     results are taken at the start of the next frame.
  */

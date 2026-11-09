@@ -8,7 +8,7 @@
  *
  * The first is the primary action and holds focus when the page opens;
  * "Mark unwatched" replaces "Mark watched" on a Watched Movie. Play and
- * Resume reach bs_core_play (playback is ticket 09).
+ * Resume reach bs_core_play (the Playback Controller, core/playback.h).
  *
  * If the Movie leaves the Library while the page is open, the page stays
  * with what it last showed and a disabled "No longer in the Library" in
