@@ -32,6 +32,34 @@ const bs_model_item *bs_model_focused(const bs_screen_model *model)
     return &s->items[f.item];
 }
 
+const bs_model_screen *bs_model_content(const bs_screen_model *model)
+{
+    if (model->content_screen < 0 || (size_t)model->content_screen >= model->screen_count)
+        return NULL;
+    return &model->screens[model->content_screen];
+}
+
+const bs_model_section *bs_model_overlay_find_section(const bs_screen_model *model, bs_section_kind kind)
+{
+    if (!model->overlay.active)
+        return NULL;
+    for (size_t i = 0; i < model->overlay.section_count; i++)
+        if (model->overlay.sections[i].kind == kind)
+            return &model->overlay.sections[i];
+    return NULL;
+}
+
+const bs_model_item *bs_model_overlay_focused(const bs_screen_model *model)
+{
+    const bs_model_overlay *o = &model->overlay;
+    if (!o->active || o->focus.section < 0 || (size_t)o->focus.section >= o->section_count)
+        return NULL;
+    const bs_model_section *s = &o->sections[o->focus.section];
+    if (o->focus.item < 0 || (size_t)o->focus.item >= s->item_count)
+        return NULL;
+    return &s->items[o->focus.item];
+}
+
 static void free_item(bs_model_item *item)
 {
     free(item->subject.key);
@@ -42,21 +70,96 @@ static void free_item(bs_model_item *item)
         free(item->images[i]);
 }
 
-void bs_model_clear(bs_screen_model *model)
+static void free_sections(bs_model_section *sections, size_t count)
 {
-    for (size_t i = 0; i < model->screen_count; i++)
-        free(model->screens[i].subject.key);
-    for (size_t i = 0; i < model->section_count; i++) {
-        bs_model_section *s = &model->sections[i];
+    for (size_t i = 0; i < count; i++) {
+        bs_model_section *s = &sections[i];
         for (size_t j = 0; j < s->item_count; j++)
             free_item(&s->items[j]);
         free(s->items);
         free(s->title);
         free(s->empty_text);
     }
+    free(sections);
+}
+
+static void free_info(bs_model_info *info)
+{
+    free(info->subject.key);
+    free(info->title);
+    free(info->certification);
+    free(info->overview);
+    for (int i = 0; i < BS_IMAGE_ROLE_COUNT; i++)
+        free(info->images[i]);
+}
+
+void bs_model_clear(bs_screen_model *model)
+{
+    for (size_t i = 0; i < model->screen_count; i++)
+        free(model->screens[i].subject.key);
     free(model->screens);
-    free(model->sections);
-    *model = (bs_screen_model){.focus = {-1, -1}, .next_deadline_ms = -1, .rail = {.focus_entry = -1}};
+    free_sections(model->sections, model->section_count);
+    free_sections(model->overlay.sections, model->overlay.section_count);
+    free(model->overlay.title);
+    free_info(&model->info);
+    *model = (bs_screen_model){
+        .focus = {-1, -1},
+        .next_deadline_ms = -1,
+        .rail = {.focus_entry = -1},
+        .content_screen = -1,
+        .overlay = {.focus = {-1, -1}},
+        .info = {.rating = -1},
+    };
+}
+
+void bs_model_set_overlay_title(bs_screen_model *model, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    free(model->overlay.title);
+    model->overlay.title = bs_xvasprintf(fmt, ap);
+    va_end(ap);
+}
+
+bs_model_info *bs_model_set_info(bs_screen_model *model, bs_subject_kind kind, const char *key, const char *title)
+{
+    free_info(&model->info);
+    model->info = (bs_model_info){
+        .present = true,
+        .subject = make_subject(kind, key),
+        .title = title ? bs_xstrdup(title) : NULL,
+        .rating = -1,
+    };
+    return &model->info;
+}
+
+void bs_model_info_set_text(char **field, const char *text)
+{
+    free(*field);
+    *field = text ? bs_xstrdup(text) : NULL;
+}
+
+void bs_model_info_set_image(bs_model_info *info, bs_image_role role, const char *handle)
+{
+    bs_model_info_set_text(&info->images[role], handle);
+}
+
+void bs_model_take_overlay(bs_screen_model *to, bs_screen_model *from, bs_screen_kind kind)
+{
+    free_sections(to->overlay.sections, to->overlay.section_count);
+    free(to->overlay.title);
+    to->overlay = (bs_model_overlay){
+        .active = true,
+        .kind = kind,
+        .title = from->overlay.title,
+        .sections = from->sections,
+        .section_count = from->section_count,
+        .section_cap = from->section_cap,
+        .focus = from->focus,
+    };
+    from->overlay.title = NULL;
+    from->sections = NULL;
+    from->section_count = from->section_cap = 0;
 }
 
 #define GROW(array, count, cap)                                                            \

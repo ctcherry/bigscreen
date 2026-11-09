@@ -7,7 +7,7 @@
 
 #include "core/util.h"
 
-enum { MODE_RRECT = 0, MODE_GLYPH = 1, MODE_RING = 2, MODE_IMAGE = 3 };
+enum { MODE_RRECT = 0, MODE_GLYPH = 1, MODE_RING = 2, MODE_IMAGE = 3, MODE_SOFT = 4 };
 
 typedef struct vtx {
     float x, y;         /* window pixels */
@@ -54,6 +54,8 @@ static const char *fs_src =
     "  if(m==0){ o=vCol*clamp(0.5-d,0.0,1.0); return; }\n"
     /* Art: straight-alpha RGBA, premultiplied here, masked to the rounded rect. */
     "  if(m==3){ vec4 t=texture(uTex,vUV); o=vec4(t.rgb*t.a,t.a)*vCol*clamp(0.5-d,0.0,1.0); return; }\n"
+    /* A soft-edged fill: full inside, fading over vRM.z either side of the edge. */
+    "  if(m==4){ o=vCol*(1.0-smoothstep(-vRM.z,vRM.z,d)); return; }\n"
     "  float w=vRM.z; float ring=clamp(d+0.5,0.0,1.0)*clamp(w-d+0.5,0.0,1.0);\n"
     "  float gl=max(vRM.w,1.0);\n"
     /* Fades fully out by 3 glow widths, where the quad ends. */
@@ -285,6 +287,16 @@ void bs_gfx_ring(bs_rect r, float radius, float width, float glow, bs_color c)
     float m = (width + glow * 3) * s + 1;
     push_quad(x0 - m, y0 - m, x0 + w + m, y0 + h + m, x0 + w / 2, y0 + h / 2, w / 2, h / 2, 0, 0, 0, 0, c, c,
               radius * s, MODE_RING, width * s, glow * s);
+}
+
+void bs_gfx_soft_rect(bs_rect r, float radius, float soft, bs_color c)
+{
+    float s = G.view.scale;
+    float x0 = r.x * s + G.view.off_x, y0 = r.y * s + G.view.off_y;
+    float w = r.w * s, h = r.h * s;
+    float m = soft * s + 1;
+    push_quad(x0 - m, y0 - m, x0 + w + m, y0 + h + m, x0 + w / 2, y0 + h / 2, w / 2, h / 2, 0, 0, 0, 0, c, c,
+              radius * s, MODE_SOFT, soft * s, 0);
 }
 
 /* Queued quads all sample one texture; switching flushes them first. */

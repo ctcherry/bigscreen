@@ -20,6 +20,19 @@ const bs_migration bs_state_migrations[] = {
      "  arrival_ms INTEGER,"                /* NULL until first seen with a file */
      "  last_seen_without_file_ms INTEGER"  /* NULL if never seen without one */
      ")"},
+    /* Watch State per Movie (and, from ticket 08, per Episode), keyed by
+     * outside id. A row exists once anything was recorded; no row means
+     * unwatched with no Resume Point. Times are ms: positions from the start
+     * of the file, timestamps Unix epoch (wall clock). */
+    {3, "watch state",
+     "CREATE TABLE watch_state ("
+     "  key TEXT PRIMARY KEY,"
+     "  watched INTEGER NOT NULL DEFAULT 0,"
+     "  resume_ms INTEGER,"      /* the Resume Point; NULL = none */
+     "  duration_ms INTEGER,"    /* as playback last measured it; NULL = unknown */
+     "  last_played_ms INTEGER," /* when playback last stopped; NULL = never */
+     "  watched_at_ms INTEGER"   /* when it became Watched; NULL = not Watched */
+     ")"},
 };
 
 const size_t bs_state_migration_count = sizeof bs_state_migrations / sizeof bs_state_migrations[0];

@@ -1,6 +1,6 @@
 /*
- * "Exit bigscreen?": pushed over a section when Back is pressed on the
- * rail. Two buttons, No first and focused (a stray OK never quits).
+ * "Exit bigscreen?": an overlay pushed over a section when Back is pressed
+ * on the rail. Two buttons, No first and focused (a stray OK never quits).
  * Back means No. Yes asks the loop to quit through the Screen Model.
  */
 #include <stdlib.h>
@@ -56,6 +56,7 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
 static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_model *model)
 {
     const confirm_state *c = screen->state;
+    bs_model_set_overlay_title(model, "Exit bigscreen?");
     int section = bs_model_add_section(model, BS_SECTION_BUTTONS, "Exit bigscreen?", 0);
     static const char *const names[] = {"No", "Yes"};
     for (int i = 0; i < 2; i++) {
@@ -71,4 +72,5 @@ const bs_screen_ops bs_screen_exit_confirm = {
     .leave = leave,
     .on_action = on_action,
     .build_model = build_model,
+    .overlay = true,
 };

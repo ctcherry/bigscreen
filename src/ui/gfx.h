@@ -54,6 +54,11 @@ void bs_gfx_line(float x0, float y0, float x1, float y1, float width, bs_color c
  * corner radius), then a soft glow fading over `glow` units beyond it. */
 void bs_gfx_ring(bs_rect r, float radius, float width, float glow, bs_color c);
 
+/* A filled rounded rectangle whose edge fades out over `soft` units either
+ * side: the quiet scrim an overlay's content sits on over the dimmed
+ * screen (not a panel: it has no edge). */
+void bs_gfx_soft_rect(bs_rect r, float radius, float soft, bs_color c);
+
 /* A GL texture (art, from textures.c) filling the rect with rounded
  * corners, at `opacity` (times the screen alpha). */
 void bs_gfx_image(bs_rect r, float radius, unsigned texture, float opacity);

@@ -24,10 +24,8 @@ bs_screen_kind bs_rail_screen_for(bs_rail_section section)
     }
 }
 
-static bool confirm_on_top(const bs_core *core)
-{
-    return bs_core_screen_depth(core) && bs_core_top_kind(core) == BS_SCREEN_exit_confirm;
-}
+/* An overlay (Exit confirm, Menu) has the input; the rail waits beneath. */
+static bool confirm_on_top(const bs_core *core) { return bs_core_overlay_on_top(core); }
 
 bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_event *event)
 {

@@ -9,6 +9,7 @@
 #include <sqlite3.h>
 
 #include "core/core.h"
+#include "core/screen_model.h"
 #include "core/screens/screen_kind.h"
 
 /* catalog.db with state.db attached as "state". */
@@ -28,7 +29,17 @@ void bs_core_switch_section(bs_core *core, bs_screen_kind kind);
 size_t bs_core_screen_depth(const bs_core *core);
 /* The top screen's kind; the stack must not be empty. */
 bs_screen_kind bs_core_top_kind(const bs_core *core);
+/* Whether the top screen is an overlay (Menu, Exit confirm). */
+bool bs_core_overlay_on_top(const bs_core *core);
 /* "Exit bigscreen?" was answered Yes: the model's quit_requested goes true. */
 void bs_core_request_quit(bs_core *core);
+
+/* A manual mark on a Movie (later an Episode) by outside id: writes
+ * state.db at once (store/state.c) and refreshes every screen, so ticks and
+ * bars change everywhere. */
+void bs_core_mark_watched(bs_core *core, const char *key, bool watched);
+/* Play / Resume (from_start = false) or Play from start. Playback arrives
+ * with ticket 09; until then it is only logged. */
+void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start);
 
 #endif

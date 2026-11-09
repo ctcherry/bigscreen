@@ -16,11 +16,16 @@ struct bs_renderer {
     void *state[BS_SCREEN_KIND_COUNT]; /* each painter's own state */
     bool have_model;
     uint64_t revision;
-    int top_kind;      /* -1 = none */
-    size_t depth;      /* stack depth when top_kind was seen */
+    int top_kind;      /* the content screen's kind (topmost non-overlay); -1 = none */
+    int depth;         /* its index in the stack when it was seen */
     bs_tween fade;     /* 0..1 screen fade-in */
+    int overlay_kind;  /* -1 = no overlay */
+    bs_tween overlay_fade; /* 0..1: the dim and the overlay fade in together */
     bs_rail_paint *rail;
 };
+
+/* How dark the screen beneath an overlay gets: drawn at ~40%. */
+#define OVERLAY_DIM 0.6f
 
 bs_renderer *bs_renderer_create(const char *font_dir, const char *art_dir, char **error)
 {
@@ -38,7 +43,9 @@ bs_renderer *bs_renderer_create(const char *font_dir, const char *art_dir, char 
         r->state[k] = bs_painter_for((bs_screen_kind)k)->create();
     r->rail = bs_rail_paint_create();
     r->top_kind = -1;
+    r->overlay_kind = -1;
     bs_tween_snap(&r->fade, 1);
+    bs_tween_snap(&r->overlay_fade, 1);
     return r;
 }
 
@@ -62,20 +69,33 @@ bool bs_renderer_update(bs_renderer *r, const bs_screen_model *model, double now
     r->have_model = true;
     r->revision = model->revision;
     bs_rail_paint_update(r->rail, model, now_ms);
-    const bs_model_screen *top = bs_model_top(model);
-    if (!top) {
+    /* An overlay opening or closing leaves the screen beneath alone. */
+    const bs_model_screen *content = bs_model_content(model);
+    if (!content) {
         r->top_kind = -1;
-        return true;
+    } else {
+        /* A different content screen (pushed, popped or replaced) fades in. */
+        bool entered = (int)content->kind != r->top_kind || model->content_screen != r->depth;
+        if (entered) {
+            r->top_kind = (int)content->kind;
+            r->depth = model->content_screen;
+            bs_tween_snap(&r->fade, 0);
+            bs_tween_retarget(&r->fade, 1, now_ms, BS_SCREEN_FADE_MS);
+        }
+        bs_painter_for(content->kind)->update(r->state[content->kind], model, now_ms, entered);
     }
-    /* A different top screen (pushed, popped or replaced) fades in. */
-    bool entered = (int)top->kind != r->top_kind || model->screen_count != r->depth;
-    if (entered) {
-        r->top_kind = (int)top->kind;
-        r->depth = model->screen_count;
-        bs_tween_snap(&r->fade, 0);
-        bs_tween_retarget(&r->fade, 1, now_ms, BS_SCREEN_FADE_MS);
+    if (!model->overlay.active) {
+        r->overlay_kind = -1; /* closes at once: focus is back beneath */
+    } else {
+        bs_screen_kind kind = model->overlay.kind;
+        bool entered = (int)kind != r->overlay_kind;
+        if (entered) {
+            r->overlay_kind = (int)kind;
+            bs_tween_snap(&r->overlay_fade, 0);
+            bs_tween_retarget(&r->overlay_fade, 1, now_ms, BS_SCREEN_FADE_MS);
+        }
+        bs_painter_for(kind)->update(r->state[kind], model, now_ms, entered);
     }
-    bs_painter_for(top->kind)->update(r->state[top->kind], model, now_ms, entered);
     return true;
 }
 
@@ -83,11 +103,16 @@ bool bs_renderer_update(bs_renderer *r, const bs_screen_model *model, double now
 static double tweens_end(const bs_renderer *r, double now_ms)
 {
     double end = bs_tween_active(&r->fade, now_ms) ? bs_tween_end_ms(&r->fade) : -1;
+    if (bs_tween_active(&r->overlay_fade, now_ms) && bs_tween_end_ms(&r->overlay_fade) > end)
+        end = bs_tween_end_ms(&r->overlay_fade);
     double rail_end = bs_rail_paint_animations_end(r->rail, now_ms);
     if (rail_end > end)
         end = rail_end;
-    if (r->top_kind >= 0) {
-        double e = bs_painter_for((bs_screen_kind)r->top_kind)->animations_end(r->state[r->top_kind], now_ms);
+    const int kinds[] = {r->top_kind, r->overlay_kind};
+    for (size_t i = 0; i < 2; i++) {
+        if (kinds[i] < 0)
+            continue;
+        double e = bs_painter_for((bs_screen_kind)kinds[i])->animations_end(r->state[kinds[i]], now_ms);
         if (e > end)
             end = e;
     }
@@ -101,14 +126,24 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
     bool animating = tweens_end(r, now_ms) > now_ms;
     bs_textures_begin_frame(r->textures, now_ms, animating ? BS_UPLOAD_BUDGET_ANIMATING_MS : BS_UPLOAD_BUDGET_IDLE_MS);
     bs_gfx_begin(fb_w, fb_h, bs_view_fit(fb_w, fb_h), BS_COLOR_BG);
+    bs_paint_ctx ctx = {.text = r->text, .now_ms = now_ms, .textures = r->textures};
     if (r->top_kind >= 0) {
         bs_gfx_set_alpha((float)bs_tween_value(&r->fade, now_ms));
-        bs_paint_ctx ctx = {.text = r->text, .now_ms = now_ms, .textures = r->textures};
         bs_painter_for((bs_screen_kind)r->top_kind)->draw(r->state[r->top_kind], model, &ctx);
     }
     /* Chrome: the rail sits over every screen and does not fade with them. */
     bs_gfx_set_alpha(1);
     bs_rail_paint_draw(r->rail, model, r->text, now_ms);
+    /* An overlay: everything beneath dimmed, then the overlay, fading in
+     * together. */
+    if (r->overlay_kind >= 0) {
+        float a = (float)bs_tween_value(&r->overlay_fade, now_ms);
+        bs_gfx_set_alpha(a);
+        bs_color dim = {0, 0, 0, OVERLAY_DIM};
+        bs_gfx_hgradient((bs_rect){0, 0, BS_CANVAS_W, BS_CANVAS_H}, dim, dim);
+        bs_painter_for((bs_screen_kind)r->overlay_kind)->draw(r->state[r->overlay_kind], model, &ctx);
+        bs_gfx_set_alpha(1);
+    }
     bs_gfx_end();
     bs_textures_end_frame(r->textures);
 }

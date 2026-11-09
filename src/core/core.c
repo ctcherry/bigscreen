@@ -7,9 +7,11 @@
 #include "core/catalog_sync.h"
 #include "core/core_internal.h"
 #include "core/log.h"
+#include "core/menu.h"
 #include "core/rail.h"
 #include "core/screens/screen.h"
 #include "core/store/db.h"
+#include "core/store/state.h"
 #include "core/tunables.h"
 #include "core/util.h"
 
@@ -99,6 +101,11 @@ void bs_core_pop_screen(bs_core *core) { pop_screen(core); }
 size_t bs_core_screen_depth(const bs_core *core) { return core->screen_count; }
 bs_screen_kind bs_core_top_kind(const bs_core *core) { return core->screens[core->screen_count - 1].kind; }
 
+bool bs_core_overlay_on_top(const bs_core *core)
+{
+    return core->screen_count && ops_of(&core->screens[core->screen_count - 1])->overlay;
+}
+
 void bs_core_request_quit(bs_core *core)
 {
     core->quit_requested = true;
@@ -167,6 +174,28 @@ static void notify_data_changed(bs_core *core)
     core->model_dirty = true;
 }
 
+/* ---- Watch State and playback --------------------------------------------- */
+
+static int64_t wall_now(const bs_core *core);
+
+void bs_core_mark_watched(bs_core *core, const char *key, bool watched)
+{
+    char *error = NULL;
+    if (!bs_state_mark_watched(core->catalog, key, watched, wall_now(core), &error)) {
+        BS_LOG_E("core", "%s", error);
+        free(error);
+        return;
+    }
+    BS_LOG_I("core", "marked %s %s", key, watched ? "watched" : "unwatched");
+    notify_data_changed(core);
+}
+
+void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start)
+{
+    BS_LOG_I("core", "%s %s: playback isn't built yet (ticket 09)", from_start ? "play from start" : "play",
+             subject && subject->key ? subject->key : "?");
+}
+
 /* ---- Lifecycle -------------------------------------------------------------- */
 
 static int64_t monotonic_now(const bs_core *core) { return core->ports->clock->monotonic_ms(core->ports->clock->self); }
@@ -209,6 +238,38 @@ void bs_core_close(bs_core *core)
 
 /* ---- Inputs ----------------------------------------------------------------- */
 
+/* The Menu Action, declined by the top screen: opens the Menu overlay for
+ * the focused item, or for the content screen's own subject when the focus
+ * is on something without one (the Movie page's buttons). Nothing opens
+ * over an overlay, or when no entry applies. */
+static bool open_menu(bs_core *core)
+{
+    if (bs_core_overlay_on_top(core))
+        return false;
+    const bs_screen_model *m = bs_core_model(core);
+    const bs_model_item *item = bs_model_focused(m);
+    const bs_model_screen *content = bs_model_content(m);
+    bs_subject subject = {0};
+    const char *title = NULL;
+    if (item && item->subject.kind != BS_SUBJECT_NONE) {
+        subject = item->subject;
+        title = item->lines[0];
+    } else if (item && content && content->subject.kind != BS_SUBJECT_NONE) {
+        subject = content->subject;
+        title = m->info.present ? m->info.title : NULL;
+    }
+    const bs_menu_entry *entries[1];
+    if (!bs_menu_entries_for(core, &subject, entries, 1))
+        return false;
+    /* The model is rebuilt by the push; copy what it points at. */
+    char *key = bs_xstrdup(subject.key);
+    char *heading = title ? bs_xstrdup(title) : NULL;
+    push_screen(core, BS_SCREEN_menu, &(bs_menu_params){.subject = {subject.kind, key}, .title = heading});
+    free(key);
+    free(heading);
+    return true;
+}
+
 void bs_core_on_action(bs_core *core, const bs_action_event *event)
 {
     if (bs_rail_on_action_before(core, &core->rail, event)) {
@@ -220,6 +281,14 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event)
         core->model_dirty = true;
         return;
     }
+    /* Back goes up one level; the screen below kept its own state, so focus
+     * is back where it was. Only a section's root has the rail beside it. */
+    if (event->action == BS_ACTION_BACK && core->screen_count > 1) {
+        pop_screen(core);
+        return;
+    }
+    if (event->action == BS_ACTION_MENU && open_menu(core))
+        return;
     if (bs_rail_on_action_declined(core, &core->rail, event)) {
         core->model_dirty = true;
         return;
@@ -320,9 +389,26 @@ const bs_screen_model *bs_core_model(bs_core *core)
         else
             bs_model_push_screen(&core->model, screen->kind, BS_SUBJECT_NONE, NULL);
     }
+    /* The content is the topmost screen that isn't an overlay. */
+    size_t content = core->screen_count;
+    while (content > 0 && ops_of(&core->screens[content - 1])->overlay)
+        content--;
+    if (content > 0) {
+        const bs_screen *screen = &core->screens[content - 1];
+        core->model.content_screen = (int)content - 1;
+        if (ops_of(screen)->build_model)
+            ops_of(screen)->build_model(core, screen, &core->model);
+    }
     const bs_screen *top = top_screen(core);
-    if (top && ops_of(top)->build_model)
-        ops_of(top)->build_model(core, top, &core->model);
+    if (top && ops_of(top)->overlay) {
+        bs_screen_model scratch = {0};
+        bs_model_clear(&scratch);
+        if (ops_of(top)->build_model)
+            ops_of(top)->build_model(core, top, &scratch);
+        bs_model_take_overlay(&core->model, &scratch, top->kind);
+        bs_model_clear(&scratch);
+        core->model.focus = (bs_focus){-1, -1}; /* the overlay has it */
+    }
     bs_rail_build_model(core, &core->rail, &core->model);
     core->model.quit_requested = core->quit_requested;
     core->model.next_deadline_ms = bs_core_next_deadline_ms(core);

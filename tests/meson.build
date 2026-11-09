@@ -17,6 +17,7 @@ core_tests = [
   'test_catalog_sync',
   'test_config',
   'test_core_harness',
+  'test_movie_page',
   'test_movies_grid',
   'test_path_map',
   'test_rail',

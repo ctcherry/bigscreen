@@ -15,9 +15,16 @@
  *   revision    changes whenever the model was rebuilt, so a reader can
  *               tell "same as last time" without comparing contents.
  *
- * Still to come, appended here by their tickets: the information area
- * (focused Title's details and fanart), Notices (toast and list) and
- * playback state.
+ *   content_screen  the index in screens[] whose sections are shown: the
+ *               topmost screen that isn't an overlay.
+ *   overlay     an overlay screen on top (the Menu, Exit confirm): its own
+ *               sections, focus and title, drawn over the content screen
+ *               dimmed. While one is up the content focus is -1/-1.
+ *   info        the information area: the Title a page (or, later, Home's
+ *               focused card) is about, with its details and image handles.
+ *
+ * Still to come, appended here by their tickets: Notices (toast and list)
+ * and playback state.
  *
  * Screens fill the model in their build_model op with the builder
  * functions at the bottom; nothing else writes it.
@@ -79,6 +86,9 @@ typedef struct bs_model_item {
     char *badge;                     /* e.g. "+3 more"; NULL = none */
     bool disabled;                   /* dimmed, can't be chosen */
     char *images[BS_IMAGE_ROLE_COUNT];
+    /* Appended by ticket 06: the primary action (Play / Resume / "Play
+     * S2·E5"), drawn filled amber even when not focused. */
+    bool primary;
 } bs_model_item;
 
 typedef enum bs_section_kind {
@@ -129,6 +139,36 @@ typedef struct bs_model_rail {
     bool expanded;
 } bs_model_rail;
 
+/* An overlay screen's part of the model. The overlay's own builder calls
+ * (bs_model_add_section, focus, bs_model_set_overlay_title) land here
+ * instead of in the content's sections; see bs_core_model. */
+typedef struct bs_model_overlay {
+    bool active;
+    bs_screen_kind kind;
+    char *title; /* e.g. the Title a Menu is for, or "Exit bigscreen?"; may be NULL */
+    bs_model_section *sections;
+    size_t section_count;
+    size_t section_cap;
+    bs_focus focus;
+} bs_model_overlay;
+
+/* The information area: what a page (Movie page, later Series page and
+ * Home's focused card) is about. Numbers use 0 / negative for unknown.
+ * The backdrop is the fanart handle's backdrop variant, else the poster
+ * handle's (the blurred fallback); the clearlogo is drawn over it, or the
+ * title as styled text when there's none. */
+typedef struct bs_model_info {
+    bool present;
+    bs_subject subject;
+    char *title;
+    int year;            /* 0 = unknown */
+    int runtime_min;     /* 0 = unknown */
+    double rating;       /* 0..10; < 0 = none */
+    char *certification; /* "PG-13"; NULL = none */
+    char *overview;      /* full text; NULL = none */
+    char *images[BS_IMAGE_ROLE_COUNT];
+} bs_model_info;
+
 typedef struct bs_screen_model {
     bs_model_screen *screens;
     size_t screen_count;
@@ -145,6 +185,10 @@ typedef struct bs_screen_model {
     bs_model_rail rail;
     /* Set when the Household confirmed "Exit bigscreen?"; the loop quits. */
     bool quit_requested;
+    /* Appended by ticket 06. */
+    int content_screen; /* index into screens, -1 = none */
+    bs_model_overlay overlay;
+    bs_model_info info;
 } bs_screen_model;
 
 /* ---- Reading ------------------------------------------------------------ */
@@ -155,6 +199,12 @@ const bs_model_screen *bs_model_top(const bs_screen_model *model);
 const bs_model_section *bs_model_find_section(const bs_screen_model *model, bs_section_kind kind);
 /* The focused item, or NULL. */
 const bs_model_item *bs_model_focused(const bs_screen_model *model);
+/* The screen whose sections are shown (under any overlay), or NULL. */
+const bs_model_screen *bs_model_content(const bs_screen_model *model);
+/* The overlay's first section of that kind / focused item, or NULL (also
+ * when no overlay is up). */
+const bs_model_section *bs_model_overlay_find_section(const bs_screen_model *model, bs_section_kind kind);
+const bs_model_item *bs_model_overlay_focused(const bs_screen_model *model);
 
 /* ---- Building (screens only) ------------------------------------------- */
 
@@ -170,5 +220,15 @@ bs_model_item *bs_model_add_item(bs_screen_model *model, int section, bs_card_ki
                                  bs_subject_kind subject_kind, const char *subject_key);
 void bs_model_item_set_line(bs_model_item *item, int line, const char *fmt, ...) BS_PRINTF(3, 4);
 void bs_model_item_set_image(bs_model_item *item, bs_image_role role, const char *handle);
+/* Overlay screens: the heading shown above the overlay's sections. */
+void bs_model_set_overlay_title(bs_screen_model *model, const char *fmt, ...) BS_PRINTF(2, 3);
+/* Starts the information area about a subject; fill the numbers directly
+ * and the strings with the setters. */
+bs_model_info *bs_model_set_info(bs_screen_model *model, bs_subject_kind kind, const char *key, const char *title);
+void bs_model_info_set_text(char **field, const char *text); /* &info->overview, &info->certification */
+void bs_model_info_set_image(bs_model_info *info, bs_image_role role, const char *handle);
+/* For the core: moves `from`'s sections, focus and overlay title into
+ * `to`'s overlay part (an overlay screen builds into a scratch model). */
+void bs_model_take_overlay(bs_screen_model *to, bs_screen_model *from, bs_screen_kind kind);
 
 #endif

@@ -2,7 +2,12 @@
  * State Store (state.db, precious): what bigscreen itself remembers, keyed
  * by outside ids only, outliving removal from the catalog.
  *
- * So far: Arrival and last-seen-without-file per Movie.
+ * So far: Arrival and last-seen-without-file per Movie, and Watch State
+ * (watched, Resume Point) per Movie. Library Rules read them
+ * (bs_library_watch_state); the writes live here.
+ *
+ * ADR 0009: what is written here is worked out from state.db and the
+ * Action or fetched data only, never from catalog.db's rows.
  */
 #ifndef BS_STATE_H
 #define BS_STATE_H
@@ -25,5 +30,13 @@
  * in the list are left alone. Must run inside the sync's transaction, on a
  * connection that can see state.db's tables. */
 bool bs_state_record_movie_sightings(sqlite3 *db, const bs_movie_list *movies, int64_t now_ms, char **error);
+
+/* A manual mark (the Menu, or the page's Mark button) on the Movie or
+ * Episode `key` at wall time `now_ms`:
+ *   - watched: Watched (since now, unless it already was), Resume Point
+ *     cleared;
+ *   - unwatched: neither Watched nor a Resume Point.
+ * The last-played time and duration are kept. */
+bool bs_state_mark_watched(sqlite3 *db, const char *key, bool watched, int64_t now_ms, char **error);
 
 #endif

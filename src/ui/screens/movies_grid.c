@@ -3,7 +3,9 @@
  * seven rounded poster cards a row, and the amber focus ring that slides
  * between them. Each card is a title placeholder until its poster is on the
  * GPU, then the poster fades in over it (BS_ART_FADE_MS). Posters are asked
- * for only for the rows drawn, plus PREFETCH_ROWS either side.
+ * for only for the rows drawn, plus PREFETCH_ROWS either side. Watch marks
+ * sit on top: a small tick for Watched, a thin amber bar for a Resume
+ * Point.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,6 +93,26 @@ static void draw_placeholder(bs_paint_ctx *ctx, const bs_model_item *item, bs_re
                              BS_ALIGN_CENTER, item->lines[1], BS_COLOR_TEXT_DIM);
 }
 
+/* The Watched tick (top right) and the Resume Point bar (along the foot). */
+static void draw_marks(const bs_model_item *item, bs_rect r)
+{
+    if (item->watched) {
+        float d = 40, cx = r.x + r.w - 14 - d / 2, cy = r.y + 14 + d / 2;
+        bs_gfx_rrect((bs_rect){cx - d / 2, cy - d / 2, d, d}, d / 2, (bs_color){0.05f, 0.05f, 0.06f, 0.78f},
+                     (bs_color){0.05f, 0.05f, 0.06f, 0.78f});
+        bs_gfx_line(cx - 9, cy + 1, cx - 3, cy + 7, 3.4f, BS_COLOR_TEXT);
+        bs_gfx_line(cx - 3, cy + 7, cx + 9, cy - 6, 3.4f, BS_COLOR_TEXT);
+    }
+    if (item->progress > 0) {
+        float inset = 14, h = 6, w = r.w - 2 * inset, y = r.y + r.h - inset - h;
+        float f = item->progress > 1 ? 1 : (float)item->progress;
+        bs_color track = {0.05f, 0.05f, 0.06f, 0.7f};
+        bs_gfx_rrect((bs_rect){r.x + inset, y, w, h}, h / 2, track, track);
+        float fw = w * f < h ? h : w * f;
+        bs_gfx_rrect((bs_rect){r.x + inset, y, fw, h}, h / 2, BS_COLOR_AMBER, BS_COLOR_AMBER);
+    }
+}
+
 static void draw_card(grid_paint *p, bs_paint_ctx *ctx, const bs_model_item *item, bs_rect r)
 {
     const bs_texture *tex = bs_textures_get(ctx->textures, item->images[BS_IMAGE_POSTER], BS_ART_CARD);
@@ -104,6 +126,7 @@ static void draw_card(grid_paint *p, bs_paint_ctx *ctx, const bs_model_item *ite
         if (end > ctx->now_ms && end > p->fade_end)
             p->fade_end = end;
     }
+    draw_marks(item, r);
 }
 
 static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)

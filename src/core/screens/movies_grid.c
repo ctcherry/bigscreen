@@ -2,9 +2,11 @@
  * The Movies grid: every Movie in the Library as a poster card, A–Z, in
  * rows of BS_POSTER_GRID_COLUMNS. Directions move focus and never wrap.
  *
- * Still to come: Left from the first column to the rail (07), OK to the
- * Movie page (06), sort/filter/letter strip and first/last/page (19),
- * Watched ticks and progress bars (06).
+ * Select opens the focused Movie's page; Left from the first column and
+ * Back go to the rail (the core routes them). Each poster carries its
+ * Watched tick and Resume Point bar.
+ *
+ * Still to come: sort/filter/letter strip and first/last/page (19).
  */
 #include <stdlib.h>
 #include <string.h>
@@ -86,6 +88,10 @@ static int move(int focus, int count, bs_action action)
 static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *event)
 {
     grid_state *g = screen->state;
+    if (g->focus >= 0 && event->action == BS_ACTION_SELECT) {
+        bs_core_push_screen(core, BS_SCREEN_movie_page, g->movies.items[g->focus].key);
+        return true;
+    }
     if (g->focus < 0 || !bs_action_is_direction(event->action))
         return false;
     int next = move(g->focus, (int)g->movies.count, event->action);
@@ -110,6 +116,8 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
         bs_model_item_set_image(item, BS_IMAGE_POSTER, m->poster);
         bs_model_item_set_image(item, BS_IMAGE_FANART, m->fanart);
         bs_model_item_set_image(item, BS_IMAGE_CLEARLOGO, m->clearlogo);
+        item->watched = m->watch.watched;
+        item->progress = bs_watch_progress(&m->watch, m->runtime_min);
     }
     model->focus = g->focus >= 0 ? (bs_focus){section, g->focus} : (bs_focus){-1, -1};
 }

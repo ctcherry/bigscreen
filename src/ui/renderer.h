@@ -3,6 +3,10 @@
  * in direction A ("Cinematic quiet"). It never reads the stores or the core's
  * internals; each screen kind has a painter in src/ui/screens/.
  *
+ * It paints the content screen (the topmost non-overlay one), then the
+ * rail, then, when an overlay is up, a dim over both and the overlay's
+ * painter on top.
+ *
  * Animation ownership: presentation-only tweens live here (focus slide,
  * scroll, screen fade-in, art fade-ins); the core keeps behavioural
  * timers only. The loop asks bs_renderer_animations_end when it may sleep.

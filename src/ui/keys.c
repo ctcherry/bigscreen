@@ -11,6 +11,9 @@ static const struct {
     {SDLK_RETURN, BS_ACTION_SELECT},
     {SDLK_KP_ENTER, BS_ACTION_SELECT},
     {SDLK_ESCAPE, BS_ACTION_BACK},
+    {SDLK_M, BS_ACTION_MENU},           /* wayfinder 05: keyboard M ... */
+    {SDLK_APPLICATION, BS_ACTION_MENU}, /* ... or the context-menu key */
+    {SDLK_MENU, BS_ACTION_MENU},
 };
 
 bool bs_key_to_action(SDL_Keycode key, bs_action *out)

@@ -11,8 +11,8 @@
  * focus in screen->state, and describes itself to the renderer only via
  * build_model. It never draws or touches the ports directly.
  *
- * The renderer and the data-driven Menu entries are meant to follow the
- * same one-file-per-entry, table-registered pattern.
+ * The renderer's painters follow the same pattern; the Menu's entries are
+ * rows of one table (core/menu.h).
  */
 #ifndef BS_SCREEN_H
 #define BS_SCREEN_H
@@ -47,8 +47,14 @@ typedef struct bs_screen_ops {
     /* Adds this screen's stack entry with bs_model_push_screen. Called for
      * every screen on the stack, bottom first. NULL = kind only. */
     void (*build_stack_entry)(const bs_core *core, const bs_screen *screen, bs_screen_model *model);
-    /* Fills the visible content (sections, items, focus) when on top. */
+    /* Fills the visible content (sections, items, focus) when on top. For
+     * an overlay this builds into a scratch model whose sections, focus and
+     * overlay title become the overlay part of the real one. */
     void (*build_model)(const bs_core *core, const bs_screen *screen, bs_screen_model *model);
+    /* An overlay (Menu, Exit confirm) is drawn over the screen beneath it,
+     * dimmed; that screen keeps building the sections and information area,
+     * with its focus cleared while the overlay is up. Overlays never stack. */
+    bool overlay;
 } bs_screen_ops;
 
 /* Indexed by bs_screen_kind; NULL-terminated. */

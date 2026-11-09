@@ -4,7 +4,7 @@
 # Pure layout and tween math, with no SDL or GL, so tests/ui/ can link it
 # on its own.
 bigscreen_ui_math = static_library('bigscreen_ui_math',
-  files('grid_layout.c', 'tween.c'),
+  files('backdrop.c', 'grid_layout.c', 'tween.c'),
   include_directories: src_inc,
   dependencies: m_dep,
 )
@@ -20,7 +20,9 @@ ui_deps = [core_dep, ui_math_dep, sdl3_dep, epoxy_dep, harfbuzz_dep, freetype_de
 
 bigscreen_ui = static_library('bigscreen_ui',
   files(
+    'backdrop_draw.c',
     'gfx.c',
+    'info_area.c',
     'keys.c',
     'loop.c',
     'pacer.c',
@@ -31,6 +33,8 @@ bigscreen_ui = static_library('bigscreen_ui',
     'textures.c',
     'workers.c',
     'screens/exit_confirm.c',
+    'screens/menu.c',
+    'screens/movie_page.c',
     'screens/movies_grid.c',
     'screens/placeholders.c',
     'screens/painters.c',

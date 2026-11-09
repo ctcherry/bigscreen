@@ -1,5 +1,7 @@
-/* Catalog Sync for Radarr: the light sync, what lands in catalog.db, and
- * Arrival in state.db (seeding, downtime clamping, upgrades). */
+/* Catalog Sync for Radarr: the light sync, what it shows (the grid and the
+ * Movie page's information area), and Arrival in state.db (seeding,
+ * downtime clamping, upgrades). catalog.db is read directly only to check
+ * that each Movie's raw JSON is kept. */
 #include <sqlite3.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,10 +55,11 @@ static int64_t arrival_of(test_env *env, const char *key)
     return v;
 }
 
-static char *catalog_text(test_env *env, const char *column, const char *key)
+/* The raw JSON catalog.db keeps for a Movie (nothing shows it yet). */
+static char *catalog_raw_json(test_env *env, const char *key)
 {
     char *path = bs_dirs_catalog_db(&env->dirs);
-    char *sql = bs_xasprintf("SELECT %s FROM movie WHERE key = ?1", column);
+    const char *sql = "SELECT raw_json FROM movie WHERE key = ?1";
     char *out = NULL;
     sqlite3 *db;
     if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
@@ -69,23 +72,41 @@ static char *catalog_text(test_env *env, const char *column, const char *key)
         }
     }
     sqlite3_close(db);
-    free(sql);
     free(path);
     return out;
 }
 
+static const bs_model_section *grid(bs_core *core) { return bs_model_find_section(bs_core_model(core), BS_SECTION_GRID); }
+
 static size_t grid_count(bs_core *core)
 {
-    const bs_model_section *grid = bs_model_find_section(bs_core_model(core), BS_SECTION_GRID);
-    return grid ? grid->item_count : 0;
+    const bs_model_section *g = grid(core);
+    return g ? g->item_count : 0;
 }
 
-#define CHECK_COLUMN(env, column, key, expected)                                           \
-    do {                                                                                   \
-        char *v_ = catalog_text((env), (column), (key));                                   \
-        CHECK_STR(v_, (expected));                                                         \
-        free(v_);                                                                          \
-    } while (0)
+/* The grid's poster for `key`, or NULL. */
+static const bs_model_item *grid_item(bs_core *core, const char *key)
+{
+    const bs_model_section *g = grid(core);
+    for (size_t i = 0; g && i < g->item_count; i++)
+        if (strcmp(g->items[i].subject.key, key) == 0)
+            return &g->items[i];
+    return NULL;
+}
+
+static const char *grid_title(bs_core *core, const char *key)
+{
+    const bs_model_item *item = grid_item(core, key);
+    return item ? item->lines[0] : NULL;
+}
+
+/* Opens the Movie page of the grid's first poster and returns its
+ * information area. */
+static const bs_model_info *first_movie_page(bs_core *core)
+{
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_SELECT});
+    return &bs_core_model(core)->info;
+}
 
 /* ---- The light sync ----------------------------------------------------- */
 
@@ -94,17 +115,18 @@ static void test_light_sync_fetches_every_movie_in_one_call(void)
     test_env *env = test_env_new();
     fake_movie movies[] = {
         {.tmdb = 603, .title = "The Matrix", .year = 1999, .file = "/movies/m.mkv", .date_added = "2026-01-01T00:00:00Z"},
-        {.tmdb = 604, .title = "The Matrix Reloaded", .year = 2003},
+        {.tmdb = 604, .title = "The Matrix Reloaded", .year = 2003, .file = "/movies/r.mkv",
+         .date_added = "2026-01-01T00:00:00Z"},
     };
     fake_radarr_serve_movies(&env->http, movies, 2);
-    start_and_sync(env);
+    bs_core *core = start_and_sync(env);
     CHECK_INT(env->http.call_count, 1);
     if (env->http.call_count) {
         CHECK_STR(env->http.calls[0].url, FAKE_RADARR_MOVIES_URL);
         CHECK_STR(env->http.calls[0].api_key, "radarr-key");
     }
-    CHECK_COLUMN(env, "title", "tmdb:603", "The Matrix");
-    CHECK_COLUMN(env, "title", "tmdb:604", "The Matrix Reloaded");
+    CHECK_STR(grid_title(core, "tmdb:603"), "The Matrix");
+    CHECK_STR(grid_title(core, "tmdb:604"), "The Matrix Reloaded");
     test_env_free(env);
 }
 
@@ -135,7 +157,7 @@ static void test_light_sync_commits_when_the_answer_arrives(void)
     CHECK_INT(env->http.call_count, 1);
     CHECK_INT(fake_http_release(&env->http), 1);
     CHECK_INT(grid_count(core), 2);
-    CHECK_COLUMN(env, "title", "tmdb:605", "Heat");
+    CHECK_STR(grid_title(core, "tmdb:605"), "Heat");
     test_env_free(env);
 }
 
@@ -169,7 +191,7 @@ static void test_a_failed_answer_keeps_the_last_good_catalog(void)
     bs_core *core = start_and_sync(env);
     CHECK_INT(fake_http_release(&env->http), 1);
     CHECK_INT(grid_count(core), 1);
-    CHECK_COLUMN(env, "title", "tmdb:603", "The Matrix");
+    CHECK_STR(grid_title(core, "tmdb:603"), "The Matrix");
     test_env_free(env);
 }
 
@@ -194,34 +216,31 @@ static const char realistic_movie[] =
     "\"dateAdded\":\"2025-03-04T05:06:07.1234567Z\",\"mediaInfo\":{\"audioLanguages\":\"French\"}},"
     "\"id\":7}]";
 
-static void test_light_sync_stores_the_extracted_fields_and_raw_json(void)
+/* What the sync extracted, as the Movie page shows it. (Sort title and
+ * Library membership show in the grid's order and contents, tested in
+ * test_movies_grid.c; the file's dateAdded in Arrival, below.) */
+static void test_light_sync_extracts_what_the_movie_page_shows_and_keeps_raw_json(void)
 {
     test_env *env = test_env_new();
     fake_http_respond(&env->http, FAKE_RADARR_MOVIES_URL, 200, realistic_movie);
-    start_and_sync(env);
+    bs_core *core = start_and_sync(env);
     const char *k = "tmdb:194";
-    CHECK_COLUMN(env, "title", k, "Amélie");
-    CHECK_COLUMN(env, "sort_title", k, "amelie");
-    CHECK_COLUMN(env, "original_title", k, "Le Fabuleux Destin d'Amélie Poulain");
-    CHECK_COLUMN(env, "alternate_titles", k, "[\"Amelie from Montmartre\",\"Die fabelhafte Welt der Amélie\"]");
-    CHECK_COLUMN(env, "year", k, "2001");
-    CHECK_COLUMN(env, "overview", k, "A shy waitress decides to change the lives of those around her.");
-    CHECK_COLUMN(env, "runtime_min", k, "122");
-    CHECK_COLUMN(env, "rating", k, "8.3");
-    CHECK_COLUMN(env, "genres", k, "[\"Comedy\",\"Romance\"]");
-    CHECK_COLUMN(env, "certification", k, "R");
-    CHECK_COLUMN(env, "monitored", k, "0");
-    CHECK_COLUMN(env, "has_file", k, "1");
-    CHECK_COLUMN(env, "file_path", k, "/data/movies/Amelie (2001)/Amelie.mkv");
-    CHECK_COLUMN(env, "file_size", k, "8123456789");
-    char *added = bs_xasprintf("%lld", (long long)ms("2025-03-04T05:06:07.123Z"));
-    CHECK_COLUMN(env, "file_date_added_ms", k, added);
-    free(added);
-    CHECK_COLUMN(env, "poster_token", k, "638431234");
-    CHECK_COLUMN(env, "fanart_token", k, "638431999");
-    CHECK(catalog_text(env, "clearlogo_token", k) == NULL);
-    char *raw = catalog_text(env, "raw_json", k);
+    CHECK_STR(grid_title(core, k), "Amélie");
+    const bs_model_info *info = first_movie_page(core);
+    CHECK_STR(info->subject.key, k);
+    CHECK_STR(info->title, "Amélie");
+    CHECK_INT(info->year, 2001);
+    CHECK_STR(info->overview, "A shy waitress decides to change the lives of those around her.");
+    CHECK_INT(info->runtime_min, 122);
+    CHECK(info->rating > 8.29 && info->rating < 8.31); /* IMDb before TMDB */
+    CHECK_STR(info->certification, "R");
+    CHECK_STR(info->images[BS_IMAGE_POSTER], "radarr:7:poster:638431234");
+    CHECK_STR(info->images[BS_IMAGE_FANART], "radarr:7:fanart:638431999");
+    CHECK(info->images[BS_IMAGE_CLEARLOGO] == NULL);
+    CHECK_INT(arrival_of(env, k), ms("2025-03-04T05:06:07.123Z"));
+    char *raw = catalog_raw_json(env, k);
     CHECK_CONTAINS(raw, "\"audioLanguages\":\"French\"");
+    CHECK_CONTAINS(raw, "\"originalTitle\":\"Le Fabuleux Destin d'Amélie Poulain\"");
     free(raw);
     test_env_free(env);
 }
@@ -230,10 +249,12 @@ static void test_rating_falls_back_to_tmdb(void)
 {
     test_env *env = test_env_new();
     fake_http_respond(&env->http, FAKE_RADARR_MOVIES_URL, 200,
-                      "[{\"id\":1,\"tmdbId\":5,\"title\":\"Four Rooms\",\"hasFile\":false,"
+                      "[{\"id\":1,\"tmdbId\":5,\"title\":\"Four Rooms\",\"hasFile\":true,"
+                      "\"movieFile\":{\"path\":\"/m/f.mkv\",\"dateAdded\":\"2026-01-01T00:00:00Z\"},"
                       "\"ratings\":{\"tmdb\":{\"value\":6.1}}}]");
-    start_and_sync(env);
-    CHECK_COLUMN(env, "rating", "tmdb:5", "6.1");
+    bs_core *core = start_and_sync(env);
+    const bs_model_info *info = first_movie_page(core);
+    CHECK(info->rating > 6.09 && info->rating < 6.11);
     test_env_free(env);
 }
 
@@ -246,7 +267,7 @@ static void test_a_movie_without_tmdb_id_is_keyed_by_imdb_id(void)
     };
     fake_radarr_serve_movies(&env->http, movies, 2);
     bs_core *core = start_and_sync(env);
-    CHECK_COLUMN(env, "title", "imdb:tt0000001", "Obscure");
+    CHECK_STR(grid_title(core, "imdb:tt0000001"), "Obscure");
     CHECK_INT(arrival_of(env, "imdb:tt0000001"), ms("2026-01-01T00:00:00Z"));
     CHECK_INT(grid_count(core), 1); /* nothing could be remembered about the other */
     test_env_free(env);
@@ -285,8 +306,10 @@ static void test_removed_movies_leave_the_catalog_but_keep_their_arrival(void)
     CHECK_INT(grid_count(start_and_sync(env)), 2);
 
     fake_radarr_serve_movies(&env->http, both, 1);
-    CHECK_INT(grid_count(start_and_sync(env)), 1);
-    CHECK(catalog_text(env, "title", "tmdb:2") == NULL);
+    bs_core *core = start_and_sync(env);
+    CHECK_INT(grid_count(core), 1);
+    CHECK(grid_item(core, "tmdb:2") == NULL);
+    CHECK(catalog_raw_json(env, "tmdb:2") == NULL);
     CHECK_INT(arrival_of(env, "tmdb:2"), ms("2026-02-01T00:00:00Z"));
 
     /* Re-added later with a new Radarr id: still the same Movie. */
@@ -377,7 +400,9 @@ static void test_an_upgrade_never_changes_arrival(void)
     fake_radarr_serve_movies(&env->http, upgraded, 1);
     start_and_sync(env);
     CHECK_INT(arrival_of(env, "tmdb:1"), ms("2026-01-01T00:00:00Z"));
-    CHECK_COLUMN(env, "file_path", "tmdb:1", "/m/Alien.2160p.mkv");
+    char *raw = catalog_raw_json(env, "tmdb:1");
+    CHECK_CONTAINS(raw, "/m/Alien.2160p.mkv"); /* the new file is what Play will use (ticket 09) */
+    free(raw);
     test_env_free(env);
 }
 
@@ -426,7 +451,7 @@ int main(void)
     RUN(test_light_sync_commits_when_the_answer_arrives);
     RUN(test_an_unexpected_answer_is_ignored);
     RUN(test_a_failed_answer_keeps_the_last_good_catalog);
-    RUN(test_light_sync_stores_the_extracted_fields_and_raw_json);
+    RUN(test_light_sync_extracts_what_the_movie_page_shows_and_keeps_raw_json);
     RUN(test_rating_falls_back_to_tmdb);
     RUN(test_a_movie_without_tmdb_id_is_keyed_by_imdb_id);
     RUN(test_a_failed_sync_keeps_the_last_good_catalog);

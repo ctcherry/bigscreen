@@ -40,9 +40,11 @@ static void press_n(bs_core *core, bs_action action, int n)
 static const bs_screen_model *model(bs_core *core) { return bs_core_model(core); }
 static bs_screen_kind top_kind(bs_core *core) { return bs_model_top(model(core))->kind; }
 static int focused_index(bs_core *core) { return model(core)->focus.item; }
+/* The focused item's label: the overlay's (Exit confirm) while one is up. */
 static const char *focused_line(bs_core *core)
 {
-    const bs_model_item *item = bs_model_focused(model(core));
+    const bs_screen_model *m = model(core);
+    const bs_model_item *item = m->overlay.active ? bs_model_overlay_focused(m) : bs_model_focused(m);
     return item ? item->lines[0] : NULL;
 }
 
@@ -287,7 +289,10 @@ static void test_back_on_the_rail_asks_to_exit_with_no_as_the_default(void)
     CHECK_INT(top_kind(core), BS_SCREEN_exit_confirm);
     CHECK_INT(m->screen_count, 2);
     CHECK_INT(m->screens[0].kind, BS_SCREEN_movies_grid);
-    const bs_model_section *s = bs_model_find_section(m, BS_SECTION_BUTTONS);
+    CHECK(m->overlay.active); /* drawn over the section, which stays beneath */
+    CHECK(bs_model_find_section(m, BS_SECTION_GRID) != NULL);
+    CHECK_INT(m->focus.item, -1);
+    const bs_model_section *s = bs_model_overlay_find_section(m, BS_SECTION_BUTTONS);
     CHECK(s != NULL);
     if (s && s->item_count == 2) {
         CHECK_STR(s->title, "Exit bigscreen?");

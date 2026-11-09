@@ -1,8 +1,10 @@
-/* The renderer's pure parts: tweens and grid layout. The renderer itself is
+/* The renderer's pure parts: tweens, grid layout and the backdrop's
+ * cross-fade. The renderer itself is
  * checked by screenshot (BIGSCREEN_SCREENSHOT), not here. */
 #include <math.h>
 
 #include "../test.h"
+#include "ui/backdrop.h"
 #include "ui/grid_layout.h"
 #include "ui/tween.h"
 
@@ -132,8 +134,99 @@ static void test_only_rows_on_screen_are_visible(void)
     CHECK(last < first);
 }
 
+/* ---- Backdrop cross-fade ---------------------------------------------------- */
+
+#define SAME(a, b) ((a) && (b) && strcmp((a), (b)) == 0)
+
+static void test_the_backdrop_rule_is_fanart_else_poster(void)
+{
+    char *with[BS_IMAGE_ROLE_COUNT] = {[BS_IMAGE_POSTER] = "p", [BS_IMAGE_FANART] = "f"};
+    char *without[BS_IMAGE_ROLE_COUNT] = {[BS_IMAGE_POSTER] = "p"};
+    char *none[BS_IMAGE_ROLE_COUNT] = {0};
+    CHECK(SAME(bs_backdrop_handle(with), "f"));
+    CHECK(SAME(bs_backdrop_handle(without), "p"));
+    CHECK(bs_backdrop_handle(none) == NULL);
+}
+
+static void test_a_page_backdrop_waits_for_its_art_then_fades_in(void)
+{
+    bs_backdrop b = {0};
+    bs_backdrop_layers l;
+    bs_backdrop_set(&b, "a");
+    bs_backdrop_step(&b, 0, false, &l); /* not on the GPU yet: background only */
+    CHECK(l.under == NULL && l.over == NULL);
+    CHECK_INT(bs_backdrop_animations_end(&b, 0), -1);
+    bs_backdrop_step(&b, 100, true, &l);
+    CHECK(l.under == NULL && SAME(l.over, "a"));
+    CHECK(NEAR(l.over_alpha, 0));
+    CHECK(NEAR(bs_backdrop_animations_end(&b, 100), 100 + BS_BACKDROP_FADE_MS));
+    bs_backdrop_step(&b, 250, true, &l);
+    CHECK(l.over_alpha > 0.5f && l.over_alpha < 1);
+    bs_backdrop_clear(&b);
+}
+
+/* The GPU saving: once the fade ends the outgoing image isn't drawn. */
+static void test_the_outgoing_backdrop_stops_drawing_when_the_fade_ends(void)
+{
+    bs_backdrop b = {0};
+    bs_backdrop_layers l;
+    bs_backdrop_set(&b, "a");
+    bs_backdrop_step(&b, 0, true, &l);
+    bs_backdrop_step(&b, BS_BACKDROP_FADE_MS, true, &l); /* a settles */
+    CHECK(SAME(l.under, "a") && l.over == NULL);
+    bs_backdrop_set(&b, "b");
+    bs_backdrop_step(&b, 1000, false, &l); /* b loading: a stays */
+    CHECK(SAME(l.under, "a") && l.over == NULL);
+    bs_backdrop_step(&b, 1010, true, &l); /* b fades in over a */
+    CHECK(SAME(l.under, "a") && SAME(l.over, "b"));
+    bs_backdrop_step(&b, 1150, true, &l);
+    CHECK(SAME(l.under, "a") && SAME(l.over, "b"));
+    bs_backdrop_step(&b, 1010 + BS_BACKDROP_FADE_MS, true, &l);
+    CHECK(SAME(l.under, "b") && l.over == NULL); /* only b from here on */
+    CHECK_INT(bs_backdrop_animations_end(&b, 1400), -1);
+    bs_backdrop_clear(&b);
+}
+
+static void test_a_new_target_mid_fade_waits_for_the_fade(void)
+{
+    bs_backdrop b = {0};
+    bs_backdrop_layers l;
+    bs_backdrop_set(&b, "a");
+    bs_backdrop_step(&b, 0, true, &l);
+    bs_backdrop_step(&b, 400, true, &l);
+    bs_backdrop_set(&b, "b");
+    bs_backdrop_step(&b, 500, true, &l);
+    bs_backdrop_set(&b, "c"); /* focus moved on mid-fade */
+    bs_backdrop_step(&b, 600, true, &l);
+    CHECK(SAME(l.under, "a") && SAME(l.over, "b")); /* never three images */
+    bs_backdrop_step(&b, 500 + BS_BACKDROP_FADE_MS, true, &l);
+    CHECK(SAME(l.under, "b") && SAME(l.over, "c"));
+    bs_backdrop_step(&b, 2000, true, &l);
+    CHECK(SAME(l.under, "c") && l.over == NULL);
+    bs_backdrop_clear(&b);
+}
+
+static void test_reset_fades_the_next_page_in_from_the_background(void)
+{
+    bs_backdrop b = {0};
+    bs_backdrop_layers l;
+    bs_backdrop_set(&b, "a");
+    bs_backdrop_step(&b, 0, true, &l);
+    bs_backdrop_step(&b, 1000, true, &l);
+    bs_backdrop_reset(&b);
+    bs_backdrop_set(&b, "b");
+    bs_backdrop_step(&b, 2000, true, &l);
+    CHECK(l.under == NULL && SAME(l.over, "b"));
+    bs_backdrop_clear(&b);
+}
+
 int main(void)
 {
+    RUN(test_the_backdrop_rule_is_fanart_else_poster);
+    RUN(test_a_page_backdrop_waits_for_its_art_then_fades_in);
+    RUN(test_the_outgoing_backdrop_stops_drawing_when_the_fade_ends);
+    RUN(test_a_new_target_mid_fade_waits_for_the_fade);
+    RUN(test_reset_fades_the_next_page_in_from_the_background);
     RUN(test_ease_out_cubic_ends_and_shape);
     RUN(test_a_tween_runs_for_its_duration_then_rests);
     RUN(test_retargeting_starts_from_the_current_value);

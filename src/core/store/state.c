@@ -86,3 +86,26 @@ bool bs_state_record_movie_sightings(sqlite3 *db, const bs_movie_list *movies, i
     sqlite3_finalize(put);
     return ok;
 }
+
+bool bs_state_mark_watched(sqlite3 *db, const char *key, bool watched, int64_t now_ms, char **error)
+{
+    *error = NULL;
+    sqlite3_stmt *st = NULL;
+    const char *sql = watched ? "INSERT INTO watch_state (key, watched, watched_at_ms) VALUES (?1, 1, ?2)"
+                                " ON CONFLICT (key) DO UPDATE SET resume_ms = NULL,"
+                                " watched_at_ms = CASE WHEN watched = 1 THEN coalesce(watched_at_ms, ?2) ELSE ?2 END,"
+                                " watched = 1"
+                              : "UPDATE watch_state SET watched = 0, resume_ms = NULL, watched_at_ms = NULL"
+                                " WHERE key = ?1";
+    bool ok = sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK;
+    if (ok) {
+        bs_db_bind_text(st, 1, key);
+        if (watched)
+            sqlite3_bind_int64(st, 2, now_ms);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+    }
+    if (!ok)
+        *error = bs_xasprintf("state.db: marking %s %s: %s", key, watched ? "watched" : "unwatched", sqlite3_errmsg(db));
+    sqlite3_finalize(st);
+    return ok;
+}

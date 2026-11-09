@@ -53,3 +53,12 @@ bool bs_parse_iso8601_ms(const char *text, int64_t *out)
     *out = ((int64_t)t - offset_s) * 1000 + ms;
     return true;
 }
+
+void bs_format_position(int64_t ms, char *buf, size_t size)
+{
+    long long s = ms > 0 ? (long long)(ms / 1000) : 0;
+    if (s >= 3600)
+        snprintf(buf, size, "%lld:%02lld:%02lld", s / 3600, s / 60 % 60, s % 60);
+    else
+        snprintf(buf, size, "%lld:%02lld", s / 60, s % 60);
+}

@@ -262,7 +262,9 @@ static void test_other_actions_leave_focus_alone(void)
     bs_core *core = start_with_movies(env, 10);
     press(core, BS_ACTION_RIGHT);
     for (int a = 0; a < BS_ACTION_COUNT; a++)
-        if (!bs_action_is_direction((bs_action)a) && a != BS_ACTION_BACK) /* Back goes to the rail */
+        /* Back goes to the rail, Select to the Movie page, Menu opens the Menu. */
+        if (!bs_action_is_direction((bs_action)a) && a != BS_ACTION_BACK && a != BS_ACTION_SELECT &&
+            a != BS_ACTION_MENU)
             press(core, (bs_action)a);
     CHECK_INT(focused_index(core), 1);
     CHECK_INT(bs_core_model(core)->screen_count, 1);

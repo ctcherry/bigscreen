@@ -10,7 +10,9 @@
  *   - On the rail Up/Down move between entries and never wrap, Select opens
  *     the entry's section (a fresh root screen), Back asks "Exit
  *     bigscreen?" (the exit_confirm screen, default No).
- *   - While exit_confirm is on top the rail is left alone.
+ *   - While an overlay (Exit confirm, the Menu) is on top the rail is left
+ *     alone. The rail takes Left/Back only beside a section's root (depth
+ *     1); deeper, Back pops one level (bs_core_on_action).
  */
 #ifndef BS_CORE_RAIL_H
 #define BS_CORE_RAIL_H
