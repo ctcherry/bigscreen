@@ -78,6 +78,10 @@ struct bs_playback {
     int64_t *chapter_ms;
     char **chapter_titles;      /* NULL entries for untitled ones (ticket 14: credits) */
     size_t chapter_count;
+
+    /* -- track selection and pickers (ticket 13) -- */
+
+    /* -- Episodes, Auto-play, Next Episode prompt (ticket 14) -- */
 };
 
 int64_t bs_pb_monotonic_now(const bs_core *core);
