@@ -48,6 +48,7 @@
 #include "core/action.h"
 #include "core/ports.h"
 #include "core/screen_model.h"
+#include "core/track_rules.h"
 
 typedef struct bs_core bs_core;
 typedef struct bs_playback bs_playback;
@@ -96,5 +97,30 @@ void bs_playback_on_input(bs_core *core, bs_playback *p, const bs_action_event *
 /* The screen is leaving the stack some other way (the core closing). */
 void bs_playback_abandon(bs_core *core, bs_playback *p);
 void bs_playback_build_model(const bs_playback *p, bs_screen_model *model);
+
+/* ---- Track selection and pickers (playback_tracks.c, ticket 13) ----------------
+ * When the first frame is ready the audio and subtitle tracks are chosen by
+ * core/track_rules.h's table (the remembered choices for the Movie or Series
+ * first) and set on the Player before it unpauses. The track picker
+ * (screens/track_picker.c) is an overlay opened by the Playback Overlay's
+ * Audio and Subtitles buttons and by Menu; picking a track sets it and
+ * remembers it in state.db as language + kind. */
+typedef enum bs_picker_section {
+    BS_PICKER_AUDIO = 1,
+    BS_PICKER_SUBTITLES = 2,
+} bs_picker_section;
+
+typedef struct bs_track_picker_params {
+    unsigned sections; /* bs_picker_section bits */
+} bs_track_picker_params;
+
+/* Pushes the picker (does nothing outside a running session, before the
+ * track list is known, or over another overlay). */
+void bs_playback_open_track_picker(bs_core *core, bs_playback *p, unsigned sections);
+/* The picker's entries for the audio or subtitle tracks; free with
+ * bs_track_menu_free. */
+void bs_playback_track_menu(const bs_core *core, const bs_playback *p, bool audio, bool expanded, bs_track_menu *out);
+/* Plays and remembers the track of `entry` (an entry of that menu). */
+void bs_playback_pick_track(bs_core *core, bs_playback *p, bool audio, const bs_track_entry *entry);
 
 #endif

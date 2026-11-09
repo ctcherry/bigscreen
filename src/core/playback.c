@@ -36,6 +36,7 @@ static void clear_session(bs_playback *p)
     free(p->title);
     free(p->message);
     bs_pb_overlay_free(p);
+    bs_pb_tracks_free(p);
     bs_pb_switch_clear(p);
     /* The display outlives the session (ticket 10). */
     struct bs_pb_display display = p->display;
@@ -226,6 +227,8 @@ void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, con
     BS_LOG_I("playback", "%s: %s ended", why, p->key);
     bs_pb_switch_restore(core, p); /* the original display mode (ticket 10) */
     clear_session(p);
+    if (pop)
+        bs_pb_tracks_close_picker(core); /* a picker open when the file ended (ticket 13) */
     if (pop && bs_core_screen_depth(core) && bs_core_top_kind(core) == BS_SCREEN_playback)
         bs_core_pop_screen(core);
     if (changed)
@@ -241,6 +244,7 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
         if (p->loaded)
             return false;
         p->loaded = true;
+        bs_pb_tracks_on_loaded(core, p); /* the tracks, before anything starts (ticket 13) */
         /* Switch the display and hold, or start now (ticket 10). */
         bs_pb_switch_on_loaded(core, p, e->fps);
         return true;
@@ -265,6 +269,8 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
         return true;
     case BS_PLAYER_CHAPTER_LIST:
         return bs_pb_overlay_set_chapters(p, e);
+    case BS_PLAYER_TRACK_LIST:
+        return bs_pb_tracks_on_list(core, p, e);
     case BS_PLAYER_END_FILE:
         if (!p->loaded) {
             /* It never started: Watch State stays as it was. */

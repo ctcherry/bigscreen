@@ -1,5 +1,6 @@
 #include "core/store/state.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -239,5 +240,72 @@ bool bs_state_save_grid_prefs(sqlite3 *db, const char *grid, bs_grid_prefs prefs
     if (!ok)
         *error = bs_xasprintf("state.db: saving the %s grid's sort and filter: %s", grid, sqlite3_errmsg(db));
     sqlite3_finalize(st);
+    return ok;
+}
+
+/* ---- Remembered track choices (ticket 13) ------------------------------------- */
+
+bool bs_state_track_memory(sqlite3 *db, const char *key, bs_track_memory *out)
+{
+    *out = (bs_track_memory){0};
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "SELECT audio_lang, sub_lang, sub_kind FROM track_choice WHERE key = ?1", -1, &st,
+                           NULL) != SQLITE_OK)
+        return false;
+    bs_db_bind_text(st, 1, key);
+    bool found = sqlite3_step(st) == SQLITE_ROW;
+    if (found) {
+        const char *audio = (const char *)sqlite3_column_text(st, 0);
+        const char *lang = (const char *)sqlite3_column_text(st, 1);
+        const char *kind = (const char *)sqlite3_column_text(st, 2);
+        if (audio) {
+            out->has_audio = true;
+            snprintf(out->audio_lang, sizeof out->audio_lang, "%s", audio);
+        }
+        if (kind && bs_track_kind_parse(kind, &out->sub_kind)) {
+            out->has_subtitles = true;
+            snprintf(out->sub_lang, sizeof out->sub_lang, "%s", lang ? lang : "");
+        }
+        found = out->has_audio || out->has_subtitles;
+    }
+    sqlite3_finalize(st);
+    return found;
+}
+
+bool bs_state_remember_audio(sqlite3 *db, const char *key, const char *lang, char **error)
+{
+    sqlite3_stmt *st;
+    bool ok = sqlite3_prepare_v2(db,
+                                 "INSERT INTO track_choice (key, audio_lang) VALUES (?1, ?2) "
+                                 "ON CONFLICT(key) DO UPDATE SET audio_lang = excluded.audio_lang",
+                                 -1, &st, NULL) == SQLITE_OK;
+    if (ok) {
+        bs_db_bind_text(st, 1, key);
+        bs_db_bind_text(st, 2, lang);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+        sqlite3_finalize(st);
+    }
+    if (!ok)
+        *error = bs_xasprintf("state.db: remembering the audio of %s: %s", key, sqlite3_errmsg(db));
+    return ok;
+}
+
+bool bs_state_remember_subtitles(sqlite3 *db, const char *key, const char *lang, bs_track_kind kind, char **error)
+{
+    sqlite3_stmt *st;
+    bool ok = sqlite3_prepare_v2(db,
+                                 "INSERT INTO track_choice (key, sub_lang, sub_kind) VALUES (?1, ?2, ?3) "
+                                 "ON CONFLICT(key) DO UPDATE SET sub_lang = excluded.sub_lang, "
+                                 "sub_kind = excluded.sub_kind",
+                                 -1, &st, NULL) == SQLITE_OK;
+    if (ok) {
+        bs_db_bind_text(st, 1, key);
+        bs_db_bind_text(st, 2, lang);
+        bs_db_bind_text(st, 3, bs_track_kind_name(kind));
+        ok = sqlite3_step(st) == SQLITE_DONE;
+        sqlite3_finalize(st);
+    }
+    if (!ok)
+        *error = bs_xasprintf("state.db: remembering the subtitles of %s: %s", key, sqlite3_errmsg(db));
     return ok;
 }

@@ -21,6 +21,7 @@ enum {
     OBS_DISPLAY_FPS,
     OBS_HWDEC,
     OBS_CHAPTER_LIST,
+    OBS_TRACK_LIST,
 };
 
 /* The reply id of an asynchronous loadfile. */
@@ -182,6 +183,7 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
     mpv_observe_property(p->mpv, OBS_DISPLAY_FPS, "display-fps", MPV_FORMAT_DOUBLE);
     mpv_observe_property(p->mpv, OBS_HWDEC, "hwdec-current", MPV_FORMAT_STRING);
     mpv_observe_property(p->mpv, OBS_CHAPTER_LIST, "chapter-list", MPV_FORMAT_NODE);
+    mpv_observe_property(p->mpv, OBS_TRACK_LIST, "track-list", MPV_FORMAT_NODE);
     char *version = mpv_get_property_string(p->mpv, "mpv-version");
     unsigned long api = mpv_client_api_version();
     BS_LOG_I("mpv", "libmpv %lu.%lu (%s) started in %.1f ms, render API on %s", api >> 16, api & 0xffff,
@@ -446,6 +448,60 @@ static void deliver_chapters(const mpv_node *list, void (*deliver)(void *ctx, co
     free(chapters);
 }
 
+/* track-list as a node: an array of maps ("id", "type", "lang", "title",
+ * "codec", "codec-profile", "demux-channel-count", "default", "forced",
+ * "external", "hearing-impaired", "selected"). Video tracks are left out. */
+static void deliver_tracks(const mpv_node *list, void (*deliver)(void *ctx, const bs_player_event *event), void *ctx)
+{
+    int n = list->format == MPV_FORMAT_NODE_ARRAY ? list->u.list->num : 0;
+    bs_player_track *tracks = n > 0 ? bs_xcalloc((size_t)n, sizeof *tracks) : NULL;
+    size_t count = 0;
+    for (int i = 0; i < n; i++) {
+        const mpv_node *entry = &list->u.list->values[i];
+        if (entry->format != MPV_FORMAT_NODE_MAP)
+            continue;
+        bs_player_track t = {0};
+        bool wanted = false;
+        for (int k = 0; k < entry->u.list->num; k++) {
+            const char *key = entry->u.list->keys[k];
+            const mpv_node *v = &entry->u.list->values[k];
+            bool str = v->format == MPV_FORMAT_STRING;
+            bool flag = v->format == MPV_FORMAT_FLAG && v->u.flag;
+            if (strcmp(key, "type") == 0 && str) {
+                t.audio = strcmp(v->u.string, "audio") == 0;
+                wanted = t.audio || strcmp(v->u.string, "sub") == 0;
+            } else if (strcmp(key, "id") == 0 && v->format == MPV_FORMAT_INT64) {
+                t.id = v->u.int64;
+            } else if (strcmp(key, "lang") == 0 && str) {
+                t.lang = v->u.string;
+            } else if (strcmp(key, "title") == 0 && str) {
+                t.title = v->u.string;
+            } else if (strcmp(key, "codec") == 0 && str) {
+                t.codec = v->u.string;
+            } else if (strcmp(key, "codec-profile") == 0 && str) {
+                t.codec_profile = v->u.string;
+            } else if (strcmp(key, "demux-channel-count") == 0 && v->format == MPV_FORMAT_INT64) {
+                t.channels = (int)v->u.int64;
+            } else if (strcmp(key, "default") == 0) {
+                t.is_default = flag;
+            } else if (strcmp(key, "forced") == 0) {
+                t.forced = flag;
+            } else if (strcmp(key, "external") == 0) {
+                t.external = flag;
+            } else if (strcmp(key, "hearing-impaired") == 0) {
+                t.hearing_impaired = flag;
+            } else if (strcmp(key, "selected") == 0) {
+                t.selected = flag;
+            }
+        }
+        if (wanted)
+            tracks[count++] = t;
+    }
+    BS_LOG_D("mpv", "track-list: %zu audio and subtitle tracks", count);
+    deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_TRACK_LIST, .tracks = tracks, .track_count = count});
+    free(tracks);
+}
+
 size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs_player_event *event), void *ctx)
 {
     size_t delivered = 0;
@@ -498,6 +554,12 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
                     mpv_free_node_contents(&chapters);
                     delivered++;
                 }
+                mpv_node tracks;
+                if (mpv_get_property(p->mpv, "track-list", MPV_FORMAT_NODE, &tracks) >= 0) {
+                    deliver_tracks(&tracks, deliver, ctx); /* before LOADED: the choice is made at LOADED */
+                    mpv_free_node_contents(&tracks);
+                    delivered++;
+                }
                 out = (bs_player_event){.kind = BS_PLAYER_LOADED, .number = configure_for_video(p),
                                         .fps = content_fps(p)};
                 send = true;
@@ -534,6 +596,11 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             case OBS_CHAPTER_LIST:
                 if (prop->format == MPV_FORMAT_NODE)
                     deliver_chapters(prop->data, deliver, ctx);
+                delivered++;
+                continue;
+            case OBS_TRACK_LIST:
+                if (prop->format == MPV_FORMAT_NODE)
+                    deliver_tracks(prop->data, deliver, ctx);
                 delivered++;
                 continue;
             default:

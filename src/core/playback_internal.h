@@ -80,6 +80,15 @@ struct bs_playback {
     size_t chapter_count;
 
     /* -- track selection and pickers (ticket 13) -- */
+    /* The file's tracks (a copy of the Player's list, strings owned) and
+     * what plays now (0 = none/off). The tracks belong to the file, so they
+     * are freed with the session (clear_session). */
+    bs_player_track *tracks;
+    size_t track_count;
+    bool tracks_known;   /* a TRACK_LIST arrived */
+    bool tracks_applied; /* the table's choice was made */
+    int64_t cur_audio;
+    int64_t cur_subtitles;
 
     /* -- Episodes, Auto-play, Next Episode prompt (ticket 14) -- */
 };
@@ -115,6 +124,19 @@ void bs_pb_switch_restore(bs_core *core, bs_playback *p);
 void bs_pb_switch_build_model(const bs_playback *p, bs_screen_model *model);
 /* Frees the session's part (not the display's). */
 void bs_pb_switch_clear(bs_playback *p);
+
+/* playback_tracks.c (ticket 13). */
+/* BS_PLAYER_LOADED arrived (p->loaded is set), before the hold or the
+ * start: applies the chosen tracks if the list is known. */
+void bs_pb_tracks_on_loaded(bs_core *core, bs_playback *p);
+/* BS_PLAYER_TRACK_LIST; true when the model changed. If it came after
+ * LOADED it is applied now. */
+bool bs_pb_tracks_on_list(bs_core *core, bs_playback *p, const bs_player_event *e);
+/* Frees the session's tracks (from clear_session). */
+void bs_pb_tracks_free(bs_playback *p);
+/* Closes the track picker if it is the screen on top (the session ends
+ * under it). */
+void bs_pb_tracks_close_picker(bs_core *core);
 
 /* playback_overlay.c (ticket 12), called from playback.c: */
 /* Playing starts (from bs_pb_begin_playing): the overlay's state resets. */

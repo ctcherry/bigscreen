@@ -31,6 +31,8 @@ core_tests = [
   'test_series_page',
   'test_series_sync',
   'test_source_checks',
+  'test_track_rules',
+  'test_tracks',
 ]
 
 foreach name : core_tests

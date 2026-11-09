@@ -188,6 +188,23 @@ typedef struct bs_player_chapter {
     const char *title; /* NULL when the file has none */
 } bs_player_chapter;
 
+/* One audio or subtitle track of mpv's track-list (BS_PLAYER_TRACK_LIST;
+ * appended by ticket 13). Strings are NULL when the file has none. */
+typedef struct bs_player_track {
+    int64_t id; /* mpv's track id, for set_audio_track / set_subtitle_track */
+    bool audio; /* audio, else subtitles */
+    const char *lang;          /* as tagged: "eng", "en", "und", ... */
+    const char *title;
+    const char *codec;         /* "truehd", "eac3", "subrip", "hdmv_pgs_subtitle", ... */
+    const char *codec_profile; /* "Dolby TrueHD + Dolby Atmos", "DTS-HD MA", ... */
+    int channels;              /* audio: 2, 6, 8; 0 = unknown */
+    bool is_default;
+    bool forced;
+    bool external;
+    bool hearing_impaired;     /* mpv's flag where the file has it */
+    bool selected;             /* what mpv has playing now */
+} bs_player_track;
+
 typedef struct bs_player_event {
     bs_player_event_kind kind;
     double number;      /* time-pos, duration, percent-pos, display-fps; LOADED: height */
@@ -201,6 +218,11 @@ typedef struct bs_player_event {
      * each time it changes; valid only during the call. */
     const bs_player_chapter *chapters;
     size_t chapter_count;
+    /* TRACK_LIST (appended by ticket 13): the audio and subtitle tracks, in
+     * file order, sent at the first frame and each time they change; valid
+     * only during the call. */
+    const bs_player_track *tracks;
+    size_t track_count;
 } bs_player_event;
 
 /* ---- Display Mode Switcher ------------------------------------------------- */

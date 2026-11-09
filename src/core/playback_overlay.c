@@ -348,10 +348,10 @@ static void press_button(bs_core *core, bs_playback *p)
         bs_playback_toggle_pause(core, p);
         break;
     case BTN_AUDIO:
-        BS_LOG_D("playback", "Audio: the track picker comes with ticket 13");
+        bs_playback_open_track_picker(core, p, BS_PICKER_AUDIO);
         break;
     case BTN_SUBTITLES:
-        BS_LOG_D("playback", "Subtitles: the track picker comes with ticket 13");
+        bs_playback_open_track_picker(core, p, BS_PICKER_SUBTITLES);
         break;
     case BTN_NEXT_EPISODE:
         BS_LOG_D("playback", "Next Episode comes with ticket 14");
@@ -429,7 +429,7 @@ static void on_press(bs_core *core, bs_playback *p, bs_action a, int64_t now)
             p->ov_focus = BTN_PLAY_PAUSE;
         break;
     case BS_ACTION_MENU:
-        BS_LOG_D("playback", "Menu: the Audio/Subtitles picker comes with ticket 13");
+        bs_playback_open_track_picker(core, p, BS_PICKER_AUDIO | BS_PICKER_SUBTITLES);
         break;
     case BS_ACTION_NEXT_CHAPTER:
         chapter_seek(core, p, 1, now);

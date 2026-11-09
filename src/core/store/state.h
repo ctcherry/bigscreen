@@ -20,6 +20,7 @@
 
 #include "core/library.h"
 #include "core/sources/radarr_movie.h"
+#include "core/track_rules.h"
 #include "core/sources/sonarr_series.h"
 
 /* Records that Catalog Sync saw `movies` at wall time `now_ms`, updating
@@ -64,5 +65,13 @@ bool bs_state_save_playback(sqlite3 *db, const char *key, int64_t resume_ms, int
 /* Remembers a grid's sort and Unwatched filter ("movies" or "series"); read
  * back with bs_library_grid_prefs. Written from the Action alone (ADR 0009). */
 bool bs_state_save_grid_prefs(sqlite3 *db, const char *grid, bs_grid_prefs prefs, char **error);
+/* The track choices remembered for a Movie or a Series (its key); false
+ * when nothing is. Subtitle kinds other than full/SDH/forced/off aren't
+ * stored (ticket 13). */
+bool bs_state_track_memory(sqlite3 *db, const char *key, bs_track_memory *out);
+/* The Household changed the audio / subtitles during playback: remember it
+ * for `key`, leaving the other half as it is. `lang` is normalized. */
+bool bs_state_remember_audio(sqlite3 *db, const char *key, const char *lang, char **error);
+bool bs_state_remember_subtitles(sqlite3 *db, const char *key, const char *lang, bs_track_kind kind, char **error);
 
 #endif

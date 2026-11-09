@@ -58,6 +58,18 @@ const bs_migration bs_state_migrations[] = {
      "  sort TEXT NOT NULL,"
      "  unwatched_only INTEGER NOT NULL"
      ")"},
+    /* Remembered track choices per Movie ('tmdb:603') and per Series
+     * ('tvdb:81189', all its Episodes), as language + kind, never a track
+     * index (ticket 13). Audio and subtitles are remembered separately; a
+     * NULL column means nothing remembered for it. sub_kind 'off' is a
+     * remembered "no subtitles". */
+    {6, "track choices",
+     "CREATE TABLE track_choice ("
+     "  key TEXT PRIMARY KEY,"
+     "  audio_lang TEXT,"
+     "  sub_lang TEXT,"
+     "  sub_kind TEXT CHECK (sub_kind IN ('full', 'sdh', 'forced', 'off'))"
+     ")"},
 };
 
 const size_t bs_state_migration_count = sizeof bs_state_migrations / sizeof bs_state_migrations[0];
