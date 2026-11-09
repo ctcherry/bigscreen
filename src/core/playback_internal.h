@@ -58,11 +58,11 @@ struct bs_playback {
     int ov_focus;               /* -1 = the progress bar, else a button index */
     int64_t ov_hide_due_ms;     /* playing: hides 4 s after the last input */
     bool shift;                 /* fast_modifier is held */
-    bool hold;                  /* a seek key is down */
+    bool key_held;              /* a seek key is down (not the display hold) */
     bs_action hold_action;
     int hold_dir;               /* -1 back, +1 forward */
     bool hold_fast;             /* Shift, LB/RB, FF/RW: 60 s taps, ~5% steps */
-    int64_t hold_due_ms;        /* the 400 ms hold threshold */
+    int64_t key_hold_due_ms;    /* the 400 ms hold threshold */
     bool scrubbing;             /* past it: the preview marker moves */
     int scrub_steps;
     int64_t scrub_step_due_ms;

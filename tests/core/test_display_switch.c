@@ -134,6 +134,27 @@ static void test_no_answer_in_10_s_plays_at_the_current_rate(void)
     test_env_free(env);
 }
 
+/* After the hold, the Playback Overlay's input works as usual (10 + 12):
+ * a tap of Right seeks 10 s. During the hold it does nothing. */
+static void test_seeking_works_after_the_hold_and_not_during_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_RIGHT});
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_RIGHT, .phase = BS_ACTION_RELEASE});
+    CHECK_INT(fake_player_count(&env->player, "seek"), 0);
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_TIME_POS, .number = 100});
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_RIGHT});
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_RIGHT, .phase = BS_ACTION_RELEASE});
+    CHECK_INT(fake_player_count(&env->player, "seek 110 exact"), 1);
+    test_env_free(env);
+}
+
 static void test_back_to_60_holds_4_5_s(void)
 {
     test_env *env = test_env_new();
@@ -497,6 +518,7 @@ int main(void)
 {
     RUN(test_a_film_switches_holds_5_5_s_from_applied_then_starts_at_the_new_rate);
     RUN(test_no_answer_in_10_s_plays_at_the_current_rate);
+    RUN(test_seeking_works_after_the_hold_and_not_during_it);
     RUN(test_back_to_60_holds_4_5_s);
     RUN(test_between_59_94_and_60_holds_4_s);
     RUN(test_the_delays_come_from_the_config);

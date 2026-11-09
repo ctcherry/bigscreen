@@ -62,8 +62,8 @@ void bs_pb_overlay_begin(bs_core *core, bs_playback *p)
     p->ov_visible = false;
     p->ov_focus = -1;
     p->ov_hide_due_ms = -1;
-    p->hold = p->scrubbing = false;
-    p->hold_due_ms = p->scrub_step_due_ms = -1;
+    p->key_held = p->scrubbing = false;
+    p->key_hold_due_ms = p->scrub_step_due_ms = -1;
     p->preview_ms = -1;
     p->seek_target_ms = -1;
     p->mini_until_ms = -1;
@@ -159,7 +159,7 @@ static void rearm_ends_refresh(bs_playback *p, int64_t now)
 
 static void rearm_hide(bs_playback *p, int64_t now)
 {
-    p->ov_hide_due_ms = p->ov_visible && !p->hold ? now + BS_OVERLAY_HIDE_MS : -1;
+    p->ov_hide_due_ms = p->ov_visible && !p->key_held ? now + BS_OVERLAY_HIDE_MS : -1;
 }
 
 static void show(bs_playback *p, int focus, int64_t now)
@@ -237,19 +237,19 @@ static void scrub_step(bs_playback *p, int64_t now)
 
 static void start_hold(bs_playback *p, bs_action action, int dir, bool fast, int64_t now)
 {
-    p->hold = true;
+    p->key_held = true;
     p->hold_action = action;
     p->hold_dir = dir;
     p->hold_fast = fast;
-    p->hold_due_ms = now + BS_REPEAT_DELAY_MS;
+    p->key_hold_due_ms = now + BS_REPEAT_DELAY_MS;
     p->scrubbing = false;
     p->ov_hide_due_ms = -1; /* the overlay stays while a key is held */
 }
 
 static void end_hold(bs_playback *p, int64_t now)
 {
-    p->hold = p->scrubbing = false;
-    p->hold_due_ms = p->scrub_step_due_ms = -1;
+    p->key_held = p->scrubbing = false;
+    p->key_hold_due_ms = p->scrub_step_due_ms = -1;
     p->preview_ms = -1;
     rearm_hide(p, now);
 }
@@ -374,7 +374,7 @@ static void on_press(bs_core *core, bs_playback *p, bs_action a, int64_t now)
     }
     if (p->phase == BS_PLAYBACK_PAUSED)
         p->idle_since_ms = now;
-    if (p->hold) {
+    if (p->key_held) {
         if (p->scrubbing) {
             if (a == BS_ACTION_BACK)
                 cancel_hold(p, now);
@@ -465,7 +465,7 @@ void bs_playback_on_input(bs_core *core, bs_playback *p, const bs_action_event *
     int64_t now = bs_pb_monotonic_now(core);
     if (press) {
         on_press(core, p, a, now);
-    } else if (p->hold && a == p->hold_action) {
+    } else if (p->key_held && a == p->hold_action) {
         commit_hold(core, p, now);
     }
     if (running(p))
@@ -479,8 +479,8 @@ int64_t bs_pb_overlay_next_deadline_ms(const bs_playback *p)
     if (!running(p))
         return -1;
     int64_t due = -1;
-    if (p->hold && !p->scrubbing)
-        due = bs_pb_min_deadline(due, p->hold_due_ms);
+    if (p->key_held && !p->scrubbing)
+        due = bs_pb_min_deadline(due, p->key_hold_due_ms);
     if (p->scrubbing)
         due = bs_pb_min_deadline(due, p->scrub_step_due_ms);
     if (p->ov_visible && p->phase == BS_PLAYBACK_PLAYING)
@@ -497,9 +497,9 @@ bool bs_pb_overlay_tick(bs_core *core, bs_playback *p, int64_t now)
     if (!running(p))
         return false;
     bool changed = false;
-    if (p->hold && !p->scrubbing && p->hold_due_ms >= 0 && now >= p->hold_due_ms) {
+    if (p->key_held && !p->scrubbing && p->key_hold_due_ms >= 0 && now >= p->key_hold_due_ms) {
         p->scrubbing = true;
-        p->hold_due_ms = -1;
+        p->key_hold_due_ms = -1;
         p->scrub_steps = 0;
         p->preview_ms = current_ms(p, now);
         p->mini_until_ms = -1;
@@ -527,7 +527,7 @@ bool bs_pb_overlay_tick(bs_core *core, bs_playback *p, int64_t now)
             BS_LOG_I("playback", "paused 5 min: dimming the picture");
             p->dimmed = true;
             hide(p);
-            if (p->hold)
+            if (p->key_held)
                 cancel_hold(p, now);
             changed = true;
         }
