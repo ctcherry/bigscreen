@@ -21,6 +21,7 @@ ui_deps = [core_dep, ui_math_dep, sdl3_dep, epoxy_dep, harfbuzz_dep, freetype_de
 bigscreen_ui = static_library('bigscreen_ui',
   files(
     'backdrop_draw.c',
+    'cards.c',
     'gfx.c',
     'info_area.c',
     'keys.c',
