@@ -1,5 +1,6 @@
 /* The Playback Controller; see playback.h. */
 #include "core/playback.h"
+#include "core/playback_internal.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -15,30 +16,9 @@
 #include "core/util.h"
 #include "core/watch_rules.h"
 
-/* Resume Points are saved this often while playing (spec: "about every
- * 10 s"). */
-#define SAVE_INTERVAL_MS 10000
-
-struct bs_playback {
-    bool active; /* a session: the playback screen is on the stack */
-    bs_playback_phase phase;
-    char *key;
-    char *title;
-    char *message;
-    bool player_loaded; /* the Player holds our file: stop it at the end */
-    bool art_paused;    /* we asked the Artwork port to hold downloads */
-    bool loaded;        /* BS_PLAYER_LOADED arrived */
-    bool played;        /* time-pos moved while playing: there is something to save */
-    bool watched;       /* marked Watched during this session */
-    int64_t position_ms; /* -1 = unknown */
-    int64_t duration_ms; /* -1 = unknown */
-    double percent;      /* -1 = unknown */
-    int64_t save_due_ms; /* monotonic; -1 = none */
-};
-
 bs_playback *bs_playback_new(void) { return bs_xcalloc(1, sizeof(bs_playback)); }
 
-static int64_t monotonic_now(const bs_core *core)
+int64_t bs_pb_monotonic_now(const bs_core *core)
 {
     const bs_clock_port *clock = bs_core_ports(core)->clock;
     return clock->monotonic_ms(clock->self);
@@ -71,7 +51,7 @@ static void set_art_paused(bs_core *core, bs_playback *p, bool paused)
 /* ---- Watch State ------------------------------------------------------------ */
 
 /* Saves what playback measured, by the rules in watch_rules.h. */
-static void save(bs_core *core, bs_playback *p, const char *why)
+void bs_pb_save(bs_core *core, bs_playback *p, const char *why)
 {
     if (!p->played)
         return; /* nothing ran: Watch State stays as it was */
@@ -132,7 +112,7 @@ static bool movie_file(bs_core *core, const char *key, char **path, char **title
 }
 
 /* A start that failed before anything played: the message, until Back. */
-static void show_failure(bs_core *core, bs_playback *p, char *message)
+void bs_pb_show_failure(bs_core *core, bs_playback *p, char *message)
 {
     BS_LOG_W("playback", "%s: %s", p->key ? p->key : "?", message);
     free(p->message);
@@ -178,12 +158,12 @@ void bs_playback_play(bs_core *core, bs_playback *p, const bs_subject *subject, 
 
     char *source_path = NULL;
     if (!movie_file(core, p->key, &source_path, &p->title)) {
-        show_failure(core, p, bs_xstrdup("This Movie has no file to play."));
+        bs_pb_show_failure(core, p, bs_xstrdup("This Movie has no file to play."));
         return;
     }
     char *path = bs_path_map(config->path_map, config->path_map_count, BS_SOURCE_RADARR, source_path, NULL);
     if (!path) {
-        show_failure(core, p, bs_xasprintf("No [[path_map]] rule covers %s. Run bigscreen paths to add one.",
+        bs_pb_show_failure(core, p, bs_xasprintf("No [[path_map]] rule covers %s. Run bigscreen paths to add one.",
                                            source_path));
         free(source_path);
         return;
@@ -191,7 +171,7 @@ void bs_playback_play(bs_core *core, bs_playback *p, const bs_subject *subject, 
     free(source_path);
     int err = ports->fs->probe_readable(ports->fs->self, path);
     if (err) {
-        show_failure(core, p, probe_failure(err));
+        bs_pb_show_failure(core, p, probe_failure(err));
         free(path);
         return;
     }
@@ -207,7 +187,7 @@ void bs_playback_play(bs_core *core, bs_playback *p, const bs_subject *subject, 
                                                                 .option_count = config->mpv_count})
                  : -1;
     if (rc != 0) {
-        show_failure(core, p, bs_xstrdup("bigscreen couldn't start its video player."));
+        bs_pb_show_failure(core, p, bs_xstrdup("bigscreen couldn't start its video player."));
         free(path);
         return;
     }
@@ -219,28 +199,35 @@ void bs_playback_play(bs_core *core, bs_playback *p, const bs_subject *subject, 
 
 /* ---- Running ------------------------------------------------------------------ */
 
-static void start_saving(bs_core *core, bs_playback *p) { p->save_due_ms = monotonic_now(core) + SAVE_INTERVAL_MS; }
+void bs_pb_start_saving(bs_core *core, bs_playback *p) { p->save_due_ms = bs_pb_monotonic_now(core) + SAVE_INTERVAL_MS; }
 
-static void set_paused(bs_core *core, bs_playback *p, bool paused)
+void bs_pb_set_paused(bs_core *core, bs_playback *p, bool paused)
 {
     if (paused && p->phase == BS_PLAYBACK_PLAYING) {
         p->phase = BS_PLAYBACK_PAUSED;
         p->save_due_ms = -1;
-        save(core, p, "paused");
+        bs_pb_save(core, p, "paused");
     } else if (!paused && p->phase == BS_PLAYBACK_PAUSED) {
         p->phase = BS_PLAYBACK_PLAYING;
-        start_saving(core, p);
+        bs_pb_start_saving(core, p);
     }
+}
+
+void bs_pb_begin_playing(bs_core *core, bs_playback *p)
+{
+    p->phase = BS_PLAYBACK_PLAYING;
+    bs_core_ports(core)->player->set_pause(bs_core_ports(core)->player->self, false);
+    bs_pb_start_saving(core, p);
 }
 
 /* Ends the session: saves, stops the Player, releases the art, and pops the
  * playback screen unless it is already leaving. */
-static void finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, const char *why)
+void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, const char *why)
 {
     if (!p->active)
         return;
     if (p->phase != BS_PLAYBACK_MESSAGE)
-        save(core, p, why);
+        bs_pb_save(core, p, why);
     const bs_player_port *player = bs_core_ports(core)->player;
     if (stop_player && p->player_loaded && player && player->stop)
         player->stop(player->self);
@@ -263,9 +250,9 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
         if (p->loaded)
             return false;
         p->loaded = true;
-        p->phase = BS_PLAYBACK_PLAYING;
-        bs_core_ports(core)->player->set_pause(bs_core_ports(core)->player->self, false);
-        start_saving(core, p);
+        /* Ticket 10's display-switch hold goes here: switch, hold, then
+         * bs_pb_begin_playing when the hold ends. */
+        bs_pb_begin_playing(core, p);
         return true;
     case BS_PLAYER_TIME_POS: {
         int64_t old_s = p->position_ms / 1000;
@@ -284,19 +271,19 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
         check_threshold(core, p);
         return false;
     case BS_PLAYER_PAUSE:
-        set_paused(core, p, e->flag);
+        bs_pb_set_paused(core, p, e->flag);
         return true;
     case BS_PLAYER_END_FILE:
         if (!p->loaded) {
             /* It never started: Watch State stays as it was. */
             p->player_loaded = false;
-            show_failure(core, p,
+            bs_pb_show_failure(core, p,
                          e->text && e->text[0] ? bs_xasprintf("bigscreen can't play this file (%s).", e->text)
                                                : bs_xstrdup("bigscreen can't play this file."));
             return true;
         }
         p->player_loaded = false; /* the Player is done with it */
-        finish(core, p, false, true,
+        bs_pb_finish(core, p, false, true,
                e->end_reason == BS_PLAYER_END_EOF     ? "end of file"
                : e->end_reason == BS_PLAYER_END_ERROR ? "playback failed"
                                                       : "player stopped");
@@ -306,16 +293,30 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
     }
 }
 
+int64_t bs_pb_min_deadline(int64_t a, int64_t b)
+{
+    if (a < 0)
+        return b;
+    if (b < 0)
+        return a;
+    return a < b ? a : b;
+}
+
 int64_t bs_playback_next_deadline_ms(const bs_playback *p)
 {
-    return p->active && p->phase == BS_PLAYBACK_PLAYING ? p->save_due_ms : -1;
+    if (!p->active)
+        return -1;
+    int64_t due = p->phase == BS_PLAYBACK_PLAYING ? p->save_due_ms : -1;
+    /* Later tickets fold their own deadlines in here with bs_pb_min_deadline
+     * (10: the hold; 12: overlay hide, scrub, burn-in). */
+    return due;
 }
 
 bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 {
     if (!p->active || p->phase != BS_PLAYBACK_PLAYING || p->save_due_ms < 0 || now_ms < p->save_due_ms)
         return false;
-    save(core, p, "periodic");
+    bs_pb_save(core, p, "periodic");
     p->save_due_ms = now_ms + SAVE_INTERVAL_MS;
     return false;
 }
@@ -329,7 +330,7 @@ void bs_playback_toggle_pause(bs_core *core, bs_playback *p)
     if (!p->active)
         return;
     if (p->phase == BS_PLAYBACK_MESSAGE) {
-        finish(core, p, false, true, "message dismissed");
+        bs_pb_finish(core, p, false, true, "message dismissed");
         return;
     }
     if (p->phase != BS_PLAYBACK_PLAYING && p->phase != BS_PLAYBACK_PAUSED)
@@ -337,15 +338,15 @@ void bs_playback_toggle_pause(bs_core *core, bs_playback *p)
     bool pause = p->phase == BS_PLAYBACK_PLAYING;
     const bs_player_port *player = bs_core_ports(core)->player;
     player->set_pause(player->self, pause);
-    set_paused(core, p, pause);
+    bs_pb_set_paused(core, p, pause);
 }
 
 void bs_playback_stop(bs_core *core, bs_playback *p)
 {
-    finish(core, p, true, true, p->phase == BS_PLAYBACK_MESSAGE ? "message dismissed" : "stopped");
+    bs_pb_finish(core, p, true, true, p->phase == BS_PLAYBACK_MESSAGE ? "message dismissed" : "stopped");
 }
 
-void bs_playback_abandon(bs_core *core, bs_playback *p) { finish(core, p, true, false, "closing"); }
+void bs_playback_abandon(bs_core *core, bs_playback *p) { bs_pb_finish(core, p, true, false, "closing"); }
 
 void bs_playback_free(bs_core *core, bs_playback *p)
 {
