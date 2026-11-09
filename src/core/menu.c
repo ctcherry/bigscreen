@@ -6,6 +6,7 @@
 #include "core/core_internal.h"
 #include "core/library.h"
 #include "core/screens/poster_grid.h"
+#include "core/screens/screen.h"
 #include "core/screens/series_page.h"
 #include "core/log.h"
 #include "core/store/db.h"
@@ -206,6 +207,15 @@ static void mark_series_unwatched(bs_core *core, const bs_subject *s) { mark_man
  * Season tab. */
 #define SERIES_OR_SEASON (BS_MENU_ON(BS_SUBJECT_SERIES) | BS_MENU_ON(BS_SUBJECT_SEASON))
 
+/* Refresh catalog (ticket 17): on Home, whatever is focused (a card, or
+ * nothing: an empty Home, or the rail beside it). */
+static bool on_home(const bs_core *core, const bs_subject *s)
+{
+    const bs_screen *content = bs_core_content_screen(core);
+    return content && content->kind == BS_SCREEN_home;
+}
+static void refresh_catalog(bs_core *core, const bs_subject *s) { bs_core_refresh_catalog(core); }
+
 /* Later tickets append rows: Seasons and Series for the marks, Follow /
  * Ignore / Back to automatic (16), Refresh catalog, the sort/filter hint. */
 static const bs_menu_entry table[] = {
@@ -235,12 +245,18 @@ static const bs_menu_entry table[] = {
     {"Back to automatic", BS_MENU_ON(BS_SUBJECT_EPISODE), can_automatic, back_to_automatic},
     {"Sort and filter (header above the grid)", BS_MENU_ON(BS_SUBJECT_MOVIE) | BS_MENU_ON(BS_SUBJECT_SERIES),
      on_a_grid, go_to_grid_header},
+    {"Refresh catalog",
+     BS_MENU_ON(BS_SUBJECT_NONE) | BS_MENU_ON(BS_SUBJECT_MOVIE) | BS_MENU_ON(BS_SUBJECT_SERIES) |
+         BS_MENU_ON(BS_SUBJECT_EPISODE),
+     on_home, refresh_catalog},
 };
 
 size_t bs_menu_entries_for(const bs_core *core, const bs_subject *subject, const bs_menu_entry **out, size_t max)
 {
     size_t n = 0;
-    if (!subject || subject->kind == BS_SUBJECT_NONE || !subject->key)
+    /* A subject of kind NONE (nothing focused) gets only the rows that
+     * cover NONE. */
+    if (!subject || (subject->kind != BS_SUBJECT_NONE && !subject->key))
         return 0;
     for (size_t i = 0; i < sizeof table / sizeof table[0]; i++) {
         const bs_menu_entry *e = &table[i];

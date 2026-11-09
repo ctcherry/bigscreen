@@ -98,6 +98,8 @@ void bs_library_movies_clear(bs_library_movies *movies);
 /* Every Movie in the Library (it has a file), A–Z by sort title. Returns
  * false (and an empty list) if the query failed. */
 bool bs_library_movies_az(sqlite3 *db, bs_library_movies *out);
+/* Whether any Movie is in the Library (ticket 17's first launch). */
+bool bs_library_has_movies(sqlite3 *db);
 /* The same, sorted and filtered as a grid shows them (ticket 19). */
 bool bs_library_movies_query(sqlite3 *db, bs_grid_prefs prefs, bs_library_movies *out);
 /* Every Movie in the catalog, with or without a file (for keeping art while

@@ -66,6 +66,11 @@ typedef struct bs_screen_ops {
      * core opens, when the section is shown, after data changes) and
      * Right on the rail stays there. NULL = always true. */
     bool (*has_focus_target)(const bs_core *core, const bs_screen *screen);
+    /* Appended by ticket 17: the screen is shown again (the content screen
+     * after the one above it closed, or a parked section root brought
+     * back). Home applies a row order it held while focus was in it.
+     * NULL = nothing to do. */
+    void (*on_shown)(bs_core *core, bs_screen *screen);
 } bs_screen_ops;
 
 /* Indexed by bs_screen_kind; NULL-terminated. */

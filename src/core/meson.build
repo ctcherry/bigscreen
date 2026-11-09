@@ -36,6 +36,7 @@ core_sources = files(
   'input_mapper.c',
   'notices.c',
   'screens/error_page.c',
+  'screens/library_wait.c',
   'screens/notices_page.c',
   'screens/exit_confirm.c',
   'screens/home.c',

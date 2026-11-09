@@ -157,6 +157,7 @@ static void test_light_sync_commits_when_the_answer_arrives(void)
     bs_core_tick(core);
     CHECK_INT(fake_http_calls_to(&env->http, FAKE_RADARR_MOVIES_URL), 1);
     CHECK_INT(fake_http_release(&env->http), 2); /* /movie and Sonarr's /series */
+    test_open_section(core, BS_RAIL_MOVIES); /* a first launch: Home replaced "Getting your library…" */
     CHECK_INT(grid_count(core), 2);
     CHECK_STR(grid_title(core, "tmdb:605"), "Heat");
     test_env_free(env);

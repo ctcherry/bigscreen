@@ -25,5 +25,8 @@ bool bs_format_day_month(const char *ymd, int64_t now_ms, char *buf, size_t size
 /* How long ago something was, for "as of 2 hours ago": "a moment ago",
  * "5 minutes ago", "1 hour ago", "3 days ago". `ms` is the age. */
 void bs_format_age(int64_t ms, char *buf, size_t size);
+/* Epoch ms as the ISO 8601 a Catalog Source takes in a query
+ * ("2026-11-08T12:00:00Z", whole seconds, rounded down; 21 bytes). */
+void bs_format_iso8601(int64_t ms, char *buf, size_t size);
 
 #endif

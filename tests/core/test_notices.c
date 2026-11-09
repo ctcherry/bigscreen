@@ -250,6 +250,7 @@ static void test_the_toast_ends_after_8_seconds_but_the_notice_stays(void)
     fake_http_fail(&env->http, RADARR "/movie", BS_HTTP_TIMEOUT);
     bs_core *core = test_env_start(env);
     bs_core_tick(core);
+    int64_t next_check = env->clock.monotonic_ms + 15 * 60000; /* the quick check (ticket 17) */
     CHECK(model(core)->notices.toast != NULL);
     CHECK_INT(model(core)->next_deadline_ms, env->clock.monotonic_ms + BS_NOTICE_TOAST_MS);
 
@@ -258,7 +259,7 @@ static void test_the_toast_ends_after_8_seconds_but_the_notice_stays(void)
     advance(env, 1);
     CHECK(model(core)->notices.toast == NULL);
     CHECK_INT(model(core)->notices.count, 1);
-    CHECK_INT(model(core)->next_deadline_ms, -1);
+    CHECK_INT(model(core)->next_deadline_ms, next_check);
     test_env_free(env);
 }
 
@@ -429,13 +430,15 @@ static void test_checks_wait_for_the_first_tick_and_find_nothing_wrong_when_all_
 {
     test_env *env = test_env_new();
     load_config(env, NULL);
-    env->run_background_checks = true;
     serve_healthy_sources(env);
+    seed_catalog_then_restart(env); /* not a first launch, which ticks to get the library */
+    env->run_background_checks = true;
+    size_t seeded = env->http.call_count;
     bs_core *core = test_env_start(env);
-    CHECK_INT(env->http.call_count, 0); /* the first screen first */
+    CHECK_INT(env->http.call_count, seeded); /* the first screen first */
     CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
     bs_core_tick(core);
-    CHECK(env->http.call_count > 0);
+    CHECK(env->http.call_count > seeded);
     CHECK_INT(model(core)->notices.count, 0);
     /* One sample file per root folder was opened through the async probe. */
     CHECK_INT(env->fs.probe_count, 2);

@@ -148,7 +148,14 @@ int test_start_section = -1;
 void test_open_section(bs_core *core, bs_rail_section section)
 {
     const bs_screen_model *m = bs_core_model(core);
-    if (!m->screen_count || m->screen_count != 1 || bs_model_top(m)->kind == BS_SCREEN_error_page)
+    /* A first launch (empty stores) shows "Getting your library…" until the
+     * startup sync is in: let it run first, as the Household would wait. */
+    if (m->screen_count && bs_model_top(m)->kind == BS_SCREEN_library_wait) {
+        bs_core_tick(core);
+        m = bs_core_model(core);
+    }
+    if (!m->screen_count || m->screen_count != 1 || bs_model_top(m)->kind == BS_SCREEN_error_page ||
+        bs_model_top(m)->kind == BS_SCREEN_library_wait)
         return;
     for (int guard = 0; guard < 64 && !bs_core_model(core)->rail.focused; guard++)
         bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_LEFT});

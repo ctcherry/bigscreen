@@ -5,6 +5,7 @@
 #include <yyjson.h>
 
 #include "core/log.h"
+#include "core/timefmt.h"
 #include "core/tunables.h"
 #include "core/util.h"
 
@@ -181,6 +182,57 @@ bool bs_source_root_folders(const bs_source_client *c, bs_root_folders *out, bs_
 {
     *out = (bs_root_folders){0};
     return bs_source_get(c, bs_path_root_folders, reply) && bs_source_root_folders_parse(c, out, reply);
+}
+
+/* ---- history/since (the quick check) ---------------------------------------- */
+
+static const char history_path[] = "/history/since";
+
+char *bs_source_history_url(const bs_source_client *c, int64_t since_ms)
+{
+    char date[32];
+    bs_format_iso8601(since_ms, date, sizeof date);
+    char *path = bs_xasprintf("%s?date=%s", history_path, date);
+    char *url = bs_source_url(c, path);
+    free(path);
+    return url;
+}
+
+/* Events that leave every file as it was. */
+static bool changes_nothing(const char *event)
+{
+    static const char *const quiet[] = {"grabbed", "downloadFailed", "downloadIgnored"};
+    for (size_t i = 0; event && i < sizeof quiet / sizeof quiet[0]; i++)
+        if (strcmp(event, quiet[i]) == 0)
+            return true;
+    return false;
+}
+
+bool bs_source_history_from_response(const bs_source_client *c, bs_http_response *response, size_t *found,
+                                     bs_source_reply *reply)
+{
+    *found = 0;
+    if (!bs_source_reply_from_response(c, history_path, BS_HTTP_TIMEOUT_MS, response, reply))
+        return false;
+    yyjson_doc *doc = yyjson_read(reply->body, reply->body_len, 0);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    if (!yyjson_is_arr(root)) {
+        yyjson_doc_free(doc);
+        bs_source_reply_bad(c, history_path, reply);
+        return false;
+    }
+    size_t i, max;
+    yyjson_val *v;
+    yyjson_arr_foreach(root, i, max, v)
+    {
+        if (!changes_nothing(yyjson_get_str(yyjson_obj_get(v, "eventType"))))
+            (*found)++;
+    }
+    yyjson_doc_free(doc);
+    free(reply->body);
+    reply->body = NULL;
+    reply->body_len = 0;
+    return true;
 }
 
 void bs_system_status_clear(bs_system_status *status)

@@ -97,6 +97,17 @@ extern const char bs_path_system_status[];
 extern const char bs_path_root_folders[];
 bool bs_source_system_status_parse(const bs_source_client *client, bs_system_status *out, bs_source_reply *reply);
 bool bs_source_root_folders_parse(const bs_source_client *client, bs_root_folders *out, bs_source_reply *reply);
+/* The quick check (ticket 17), the same on both sources, asynchronously:
+ *   GET /history/since?date=<ISO 8601>
+ * The URL to start (malloc'd, fetched with BS_HTTP_TIMEOUT_MS), then its
+ * answer parsed: *found is how many records may have changed the catalog
+ * (imports, deletions, renames; not grabs or failed/ignored downloads,
+ * which leave the files as they were). False with the sentence in `reply`
+ * when the fetch failed or the answer isn't a JSON array. */
+char *bs_source_history_url(const bs_source_client *client, int64_t since_ms);
+bool bs_source_history_from_response(const bs_source_client *client, bs_http_response *response, size_t *found,
+                                     bs_source_reply *reply);
+
 void bs_system_status_clear(bs_system_status *status);
 void bs_root_folders_clear(bs_root_folders *folders);
 

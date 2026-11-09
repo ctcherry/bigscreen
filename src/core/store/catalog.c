@@ -232,9 +232,58 @@ static bool run_keyed(sqlite3 *db, const char *sql, const char *key)
     return ok;
 }
 
-bool bs_catalog_replace_episodes(sqlite3 *db, const bs_episode_list *list, char **error)
+static int64_t count_keyed(sqlite3 *db, const char *sql, const char *key)
+{
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK)
+        return -1;
+    bs_db_bind_text(st, 1, key);
+    int64_t n = sqlite3_step(st) == SQLITE_ROW ? sqlite3_column_int64(st, 0) : -1;
+    sqlite3_finalize(st);
+    return n;
+}
+
+/* Whether the catalog already holds exactly `list` for its Series: the same
+ * Episodes and files, each with the same raw JSON (which every extracted
+ * column comes from). A full sweep re-fetches every Series, and most are
+ * unchanged: this keeps it from rewriting them (ticket 17). */
+static bool episodes_unchanged(sqlite3 *db, const bs_episode_list *list)
+{
+    if (count_keyed(db, "SELECT count(*) FROM episode WHERE series_key = ?1", list->series_key) !=
+            (int64_t)list->count ||
+        count_keyed(db, "SELECT count(*) FROM episode_file WHERE series_key = ?1", list->series_key) !=
+            (int64_t)list->file_count)
+        return false;
+    sqlite3_stmt *ep = NULL, *file = NULL;
+    bool same = sqlite3_prepare_v2(db, "SELECT raw_json FROM episode WHERE key = ?1 AND series_key = ?2", -1, &ep,
+                                   NULL) == SQLITE_OK &&
+                sqlite3_prepare_v2(db, "SELECT raw_json FROM episode_file WHERE sonarr_id = ?1 AND series_key = ?2",
+                                   -1, &file, NULL) == SQLITE_OK;
+    for (size_t i = 0; same && i < list->count; i++) {
+        bs_db_bind_text(ep, 1, list->items[i].key);
+        bs_db_bind_text(ep, 2, list->series_key);
+        const char *raw = sqlite3_step(ep) == SQLITE_ROW ? (const char *)sqlite3_column_text(ep, 0) : NULL;
+        same = raw && list->items[i].raw_json && strcmp(raw, list->items[i].raw_json) == 0;
+        sqlite3_reset(ep);
+    }
+    for (size_t i = 0; same && i < list->file_count; i++) {
+        sqlite3_bind_int64(file, 1, list->files[i].sonarr_id);
+        bs_db_bind_text(file, 2, list->series_key);
+        const char *raw = sqlite3_step(file) == SQLITE_ROW ? (const char *)sqlite3_column_text(file, 0) : NULL;
+        same = raw && list->files[i].raw_json && strcmp(raw, list->files[i].raw_json) == 0;
+        sqlite3_reset(file);
+    }
+    sqlite3_finalize(ep);
+    sqlite3_finalize(file);
+    return same;
+}
+
+bool bs_catalog_replace_episodes(sqlite3 *db, const bs_episode_list *list, bool *changed, char **error)
 {
     *error = NULL;
+    *changed = !episodes_unchanged(db, list);
+    if (!*changed)
+        return true;
     if (!run_keyed(db, "DELETE FROM episode WHERE series_key = ?1", list->series_key) ||
         !run_keyed(db, "DELETE FROM episode_file WHERE series_key = ?1", list->series_key))
         return fail(db, error, "clearing a series' episodes");
@@ -299,14 +348,15 @@ char *bs_catalog_series_stats(sqlite3 *db, const char *key)
     return out;
 }
 
-bool bs_catalog_record_sync(sqlite3 *db, const char *source, int64_t now_ms)
+/* A time in store_info under `prefix` + `source`. */
+static bool record_ms(sqlite3 *db, const char *prefix, const char *source, int64_t ms)
 {
     sqlite3_stmt *st;
     if (sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO main.store_info (key, value) VALUES (?1, ?2)", -1, &st, NULL) !=
         SQLITE_OK)
         return false;
-    char *key = bs_xasprintf("last_sync_%s", source);
-    char *value = bs_xasprintf("%lld", (long long)now_ms);
+    char *key = bs_xasprintf("%s%s", prefix, source);
+    char *value = bs_xasprintf("%lld", (long long)ms);
     bs_db_bind_text(st, 1, key);
     bs_db_bind_text(st, 2, value);
     bool ok = sqlite3_step(st) == SQLITE_DONE;
@@ -316,12 +366,12 @@ bool bs_catalog_record_sync(sqlite3 *db, const char *source, int64_t now_ms)
     return ok;
 }
 
-bool bs_catalog_last_sync(sqlite3 *db, const char *source, int64_t *ms)
+static bool read_ms(sqlite3 *db, const char *prefix, const char *source, int64_t *ms)
 {
     sqlite3_stmt *st;
     if (sqlite3_prepare_v2(db, "SELECT value FROM main.store_info WHERE key = ?1", -1, &st, NULL) != SQLITE_OK)
         return false;
-    char *key = bs_xasprintf("last_sync_%s", source);
+    char *key = bs_xasprintf("%s%s", prefix, source);
     bs_db_bind_text(st, 1, key);
     bool found = sqlite3_step(st) == SQLITE_ROW;
     if (found)
@@ -329,6 +379,23 @@ bool bs_catalog_last_sync(sqlite3 *db, const char *source, int64_t *ms)
     sqlite3_finalize(st);
     free(key);
     return found;
+}
+
+bool bs_catalog_record_sync(sqlite3 *db, const char *source, int64_t now_ms)
+{
+    return record_ms(db, "last_sync_", source, now_ms);
+}
+
+bool bs_catalog_last_sync(sqlite3 *db, const char *source, int64_t *ms) { return read_ms(db, "last_sync_", source, ms); }
+
+bool bs_catalog_record_full_sweep(sqlite3 *db, const char *source, int64_t now_ms)
+{
+    return record_ms(db, "last_full_sweep_", source, now_ms);
+}
+
+bool bs_catalog_last_full_sweep(sqlite3 *db, const char *source, int64_t *ms)
+{
+    return read_ms(db, "last_full_sweep_", source, ms);
 }
 
 void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths)

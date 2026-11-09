@@ -74,3 +74,15 @@ const bs_painter bs_painter_error_page = {
     .draw = draw,
     .animations_end = animations_end,
 };
+
+/* "Getting your library…" (core/screens/library_wait.h) is drawn the same
+ * way: the sentence and its quieter line, and in its failed variant the
+ * reasons and the two buttons. */
+const bs_painter bs_painter_library_wait = {
+    .name = "library_wait",
+    .create = create,
+    .destroy = destroy,
+    .update = update,
+    .draw = draw,
+    .animations_end = animations_end,
+};

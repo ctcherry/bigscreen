@@ -180,6 +180,16 @@ bool bs_library_movies_az(sqlite3 *db, bs_library_movies *out)
     return query_movies(db, "m." MOVIE_IN_LIBRARY, BS_SORT_AZ, out);
 }
 
+bool bs_library_has_movies(sqlite3 *db)
+{
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "SELECT 1 FROM movie m WHERE m." MOVIE_IN_LIBRARY " LIMIT 1", -1, &st, NULL) != SQLITE_OK)
+        return false;
+    bool any = sqlite3_step(st) == SQLITE_ROW;
+    sqlite3_finalize(st);
+    return any;
+}
+
 bool bs_library_movies_query(sqlite3 *db, bs_grid_prefs prefs, bs_library_movies *out)
 {
     return query_movies(db, prefs.unwatched_only ? "m." MOVIE_IN_LIBRARY " AND coalesce(w.watched, 0) = 0"

@@ -61,6 +61,10 @@
 #define BS_HTTP_TIMEOUT_MS 10000
 #define BS_HTTP_CATALOG_TIMEOUT_MS 120000 /* whole-catalog fetches (/movie) can be tens of MB */
 
+/* Catalog Sync (ticket 17; the intervals are config) */
+#define BS_HISTORY_OVERLAP_MS 60000       /* history/since reaches 1 min before the last good check, for clock skew */
+#define BS_FIRST_LAUNCH_RETRY_MS 30000    /* "Getting your library…"'s failed variant retries this often */
+
 /* App Core / screens */
 #define BS_POSTER_GRID_COLUMNS 7 /* Movies and Series grids (visual reference: ~7 per row) */
 

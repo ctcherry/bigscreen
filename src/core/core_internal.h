@@ -60,6 +60,9 @@ void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start);
 /* The catalog or state.db changed: every screen reloads (ticks, bars,
  * buttons). */
 void bs_core_data_changed(bs_core *core);
+/* Refresh catalog (the Menu on Home, ticket 17): a full sweep of both
+ * sources now, or as soon as the check each has in flight ends. */
+void bs_core_refresh_catalog(bs_core *core);
 /* Ids for asynchronous port requests (HTTP `start`, fs `probe_start`),
  * unique across cores (a late answer to a core closed by Try again never
  * matches the new one). */

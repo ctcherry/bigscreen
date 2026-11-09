@@ -27,8 +27,17 @@
  * Missing card (BS_CARD_MISSING, line [1] "S2·E3 missing"); Select opens its
  * Series page on that Episode.
  *
- * Not yet: rows not reordering under focus while it sits on them (17),
- * Unplayable marks (21).
+ *
+ * After a sync or a mark (on_data_changed) focus stays on the same card if
+ * it is still in its row, else on the nearest one (the same position). A
+ * row never reorders while focus is in it (ticket 17): while Home is on
+ * screen, the focused row keeps the order it had (cards that left it are
+ * dropped, new ones go at its end) until focus moves to another row or
+ * Home is shown again (on_shown), and only then takes its real order, with
+ * focus still on the same card. Rows focus isn't in, and Home while it is
+ * hidden, simply reload.
+ *
+ * Not yet: Unplayable marks (21).
  */
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +56,10 @@ typedef struct home_state {
     bs_home_rows rows;
     int row;                    /* the focused row (bs_home_row_kind); -1 = nothing to focus */
     size_t col[BS_HOME_ROW_COUNT]; /* each row's position */
+    /* The row held in its old order after a data change, -1 = none, and
+     * the card keys (char *) of its real order meanwhile. */
+    int held_row;
+    bs_ptr_list fresh;
 } home_state;
 
 static size_t row_len(const home_state *h, int row) { return h->rows.rows[row].count; }
@@ -80,6 +93,7 @@ static void enter(bs_core *core, bs_screen *screen, const void *params)
     home_state *h = bs_xcalloc(1, sizeof *h);
     load(core, h);
     h->row = first_row(h);
+    h->held_row = -1;
     screen->state = h;
 }
 
@@ -87,12 +101,85 @@ static void leave(bs_core *core, bs_screen *screen)
 {
     home_state *h = screen->state;
     bs_home_rows_clear(&h->rows);
+    bs_ptr_list_clear(&h->fresh, free);
     free(h);
     screen->state = NULL;
 }
 
+/* The card keys of `row`, in order (char *, copies). */
+static void row_keys(const home_state *h, int row, bs_ptr_list *out)
+{
+    *out = (bs_ptr_list){0};
+    for (size_t i = 0; i < row_len(h, row); i++)
+        bs_ptr_list_push(out, bs_xstrdup(h->rows.rows[row].cards[i].key));
+}
+
+/* Puts `row`'s cards in the order of `keys` (cards without a key there keep
+ * their order, after the rest). */
+static void arrange(home_state *h, int row, const bs_ptr_list *keys)
+{
+    bs_home_row *r = &h->rows.rows[row];
+    if (r->count < 2)
+        return;
+    bs_home_card *sorted = bs_xmalloc(r->count * sizeof *sorted);
+    bool *taken = bs_xcalloc(r->count, sizeof *taken);
+    size_t n = 0;
+    for (size_t k = 0; k < keys->count; k++)
+        for (size_t i = 0; i < r->count; i++)
+            if (!taken[i] && strcmp(r->cards[i].key, keys->items[k]) == 0) {
+                sorted[n++] = r->cards[i];
+                taken[i] = true;
+                break;
+            }
+    for (size_t i = 0; i < r->count; i++)
+        if (!taken[i])
+            sorted[n++] = r->cards[i];
+    memcpy(r->cards, sorted, r->count * sizeof *sorted);
+    free(sorted);
+    free(taken);
+}
+
+/* Focus left the held row, or Home is shown again: it takes its real
+ * order, with focus on the same card. */
+static void release_hold(home_state *h)
+{
+    int r = h->held_row;
+    h->held_row = -1;
+    if (r < 0 || !row_len(h, r)) {
+        bs_ptr_list_clear(&h->fresh, free);
+        return;
+    }
+    char *focused = bs_xstrdup(h->rows.rows[r].cards[h->col[r]].key);
+    arrange(h, r, &h->fresh);
+    bs_ptr_list_clear(&h->fresh, free);
+    for (size_t i = 0; i < row_len(h, r); i++)
+        if (strcmp(h->rows.rows[r].cards[i].key, focused) == 0)
+            h->col[r] = i;
+    free(focused);
+}
+
+/* After loading, while Home is on screen: the focused row keeps the order
+ * it had (`shown`), and its real order waits in h->fresh. */
+static void hold_row(home_state *h, int row, const bs_ptr_list *shown)
+{
+    bs_ptr_list_clear(&h->fresh, free);
+    h->held_row = -1;
+    if (row < 0 || !row_len(h, row))
+        return;
+    row_keys(h, row, &h->fresh);
+    arrange(h, row, shown);
+    bool moved = false;
+    for (size_t i = 0; i < h->fresh.count; i++)
+        moved |= strcmp(h->rows.rows[row].cards[i].key, h->fresh.items[i]) != 0;
+    if (moved)
+        h->held_row = row;
+    else
+        bs_ptr_list_clear(&h->fresh, free);
+}
+
 /* Keeps focus on the same card if it is still in the same row, else on the
- * same position in that row, else on the nearest row that has cards. */
+ * same position in that row, else on the nearest row that has cards; and
+ * holds the focused row's order while Home is on screen. */
 static void on_data_changed(bs_core *core, bs_screen *screen)
 {
     home_state *h = screen->state;
@@ -101,7 +188,13 @@ static void on_data_changed(bs_core *core, bs_screen *screen)
         if (row_len(h, r))
             keys[r] = bs_xstrdup(h->rows.rows[r].cards[h->col[r]].key);
     int old_row = h->row;
+    bool shown = bs_core_content_screen(core) == screen;
+    bs_ptr_list order = {0};
+    if (shown && old_row >= 0)
+        row_keys(h, old_row, &order);
     load(core, h);
+    hold_row(h, shown ? old_row : -1, &order);
+    bs_ptr_list_clear(&order, free);
     for (int r = 0; r < BS_HOME_ROW_COUNT; r++) {
         size_t n = row_len(h, r);
         if (h->col[r] >= n)
@@ -171,6 +264,7 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
         int step = event->action == BS_ACTION_UP ? -1 : 1;
         for (int r = h->row + step; r >= 0 && r < BS_HOME_ROW_COUNT; r += step)
             if (row_len(h, r)) {
+                release_hold(h); /* focus leaves the row: now it may reorder */
                 h->row = r;
                 break;
             }
@@ -238,6 +332,12 @@ static bool has_focus_target(const bs_core *core, const bs_screen *screen)
     return ((const home_state *)screen->state)->row >= 0;
 }
 
+static void on_shown(bs_core *core, bs_screen *screen)
+{
+    (void)core;
+    release_hold(screen->state);
+}
+
 const bs_screen_ops bs_screen_home = {
     .name = "home",
     .enter = enter,
@@ -246,4 +346,5 @@ const bs_screen_ops bs_screen_home = {
     .on_data_changed = on_data_changed,
     .build_model = build_model,
     .has_focus_target = has_focus_target,
+    .on_shown = on_shown,
 };

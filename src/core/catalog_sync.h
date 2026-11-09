@@ -4,10 +4,14 @@
  * both in one transaction. Sources sync independently; a failed sync
  * leaves the last good copy untouched.
  *
- * So far: the light syncs. Radarr: all Movies in one /movie call. Sonarr:
- * /series, then one /episode call per Series whose statistics changed (all
- * of them on the first sync), parsed as each answer arrives and committed
- * together. Quick checks and full sweeps join this module with ticket 17.
+ * Three kinds of check (the core schedules them, core.c):
+ *   - quick check: history/since on a source; anything that may have
+ *     changed a file escalates to a light sync of that source;
+ *   - light sync: Radarr's /movie in one call; Sonarr's /series, then one
+ *     /episode call per Series whose statistics changed (all of them on
+ *     the first sync), parsed as each answer arrives and committed
+ *     together;
+ *   - full sweep: the same with every Series' Episodes fetched.
  */
 #ifndef BS_CATALOG_SYNC_H
 #define BS_CATALOG_SYNC_H
@@ -19,6 +23,7 @@
 
 #include "core/config.h"
 #include "core/ports.h"
+#include "core/sources/client.h"
 #include "core/util.h"
 
 typedef struct bs_sync_result {
@@ -64,14 +69,24 @@ void bs_sync_radarr_light_apply(sqlite3 *db, const bs_source_config *radarr, bs_
 typedef struct bs_sonarr_sync bs_sonarr_sync;
 
 char *bs_sync_sonarr_series_url(const bs_source_config *sonarr);
-/* On failure returns NULL and, when `error` isn't NULL, sets it to the
- * client's one-sentence reason (free it). */
+/* `full` (a full sweep) wants every Series' Episodes, whatever their
+ * statistics. On failure returns NULL and, when `error` isn't NULL, sets it
+ * to the client's one-sentence reason (free it). */
 bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config *sonarr, bs_http_response *response,
-                                            char **error);
+                                            bool full, char **error);
 size_t bs_sync_sonarr_wanted(const bs_sonarr_sync *sync);
 char *bs_sync_sonarr_episodes_url(const bs_sonarr_sync *sync, size_t i);
 void bs_sync_sonarr_episodes_apply(bs_sonarr_sync *sync, size_t i, bs_http_response *response);
 void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs_sync_result *out);
 void bs_sync_sonarr_free(bs_sonarr_sync *sync);
+
+/* The quick check on either source, around the asynchronous HTTP port: the
+ * history/since request for everything since `since_ms` (wall clock; fetch
+ * it with the source's API key and BS_HTTP_TIMEOUT_MS), then its answer.
+ * True with *found = how many records may have changed a file; false with
+ * the one-sentence reason in *error (free it). Writes nothing. */
+char *bs_sync_history_url(bs_source_kind kind, const bs_source_config *config, int64_t since_ms);
+bool bs_sync_history_apply(bs_source_kind kind, const bs_source_config *config, bs_http_response *response,
+                           size_t *found, char **error);
 
 #endif

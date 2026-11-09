@@ -15,6 +15,7 @@ core_tests = [
   'test_actions',
   'test_artwork',
   'test_autoplay',
+  'test_background_sync',
   'test_catalog_sync',
   'test_config',
   'test_core_harness',

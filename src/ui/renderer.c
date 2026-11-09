@@ -140,10 +140,12 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
     }
     /* Chrome: the rail sits over every screen and does not fade with them. */
     bs_gfx_set_alpha(1);
-    if (!playback && r->top_kind != BS_SCREEN_error_page)
+    if (!playback && r->top_kind != BS_SCREEN_error_page && r->top_kind != BS_SCREEN_library_wait)
         bs_rail_paint_draw(r->rail, model, r->text, now_ms);
     /* The Notice toast is chrome too, and never over a film. */
-    if (!playback)
+    /* Nor over "Getting your library…", whose failed variant already lists
+     * the same reasons in full. */
+    if (!playback && r->top_kind != BS_SCREEN_library_wait)
         bs_toast_draw(r->text, model);
     /* An overlay: everything beneath dimmed, then the overlay, fading in
      * together. */

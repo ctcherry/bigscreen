@@ -33,6 +33,14 @@ its placeholder). Series (Sonarr ids 101 and up) get sonarr/art/: their own
 poster (Borrowed Time has none, and Echo Valley's fails with HTTP 500), one
 of three landscape fanarts, and a clearlogo for four of them.
 --slow-art <ms> delays each image, to watch posters fade in.
+
+/api/v3/history/since (the quick check) answers [] for both sources, so a
+long-running window sees nothing new. --hide-movies FILE (dev, ticket 17):
+the Radarr ids listed in FILE (one per line, re-read on every request) are
+left out of /movie, and while FILE lists any, history/since reports a
+movieFileDeleted event, so the next quick check escalates to a light sync:
+write an id into it while a Movie's page is open to see "No longer in the
+Library".
 """
 
 import argparse
@@ -54,6 +62,8 @@ def main():
     ap.add_argument("--slow-art", type=int, default=0, metavar="MS")
     ap.add_argument("--copies", type=int, default=1, metavar="N",
                     help="serve N copies of every Movie (new ids and tmdbIds), for big-library runs")
+    ap.add_argument("--hide-movies", metavar="FILE",
+                    help="leave out the Radarr ids listed in FILE (re-read on every request)")
     args = ap.parse_args()
 
     with open(os.path.join(HERE, "radarr", "movie.json")) as f:
@@ -116,6 +126,15 @@ def main():
         "/api/v3/series": json.dumps(series).encode(),
     }
 
+    def hidden_ids():
+        if not args.hide_movies:
+            return set()
+        try:
+            with open(args.hide_movies) as f:
+                return {int(line) for line in f if line.strip().isdigit()}
+        except OSError:
+            return set()
+
     class Handler(BaseHTTPRequestHandler):
         def send(self, status, body, ctype):
             self.send_response(status)
@@ -151,6 +170,13 @@ def main():
                 sid = int(query.get("seriesId", ["0"])[0] or 0)
                 body = episode_bodies.get(sid, b"[]")
                 return self.send(200, body, "application/json")
+            hidden = hidden_ids()
+            if path == "/api/v3/history/since":
+                events = [{"eventType": "movieFileDeleted", "date": "2026-01-01T00:00:00Z"}] if hidden else []
+                return self.send(200, json.dumps(events).encode(), "application/json")
+            if path == "/api/v3/movie" and hidden:
+                kept = [m for m in catalog if m["id"] not in hidden]
+                return self.send(200, json.dumps(kept).encode(), "application/json")
             body = routes.get(path)
             status = 200 if body is not None else 404
             body = body if body is not None else b'{"message":"NotFound"}'

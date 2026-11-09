@@ -26,9 +26,10 @@ bool bs_catalog_replace_movies(sqlite3 *db, const bs_movie_list *movies, bs_ptr_
  * every inserted, changed or removed Series onto `changed`. Must run inside
  * a transaction. */
 bool bs_catalog_replace_series(sqlite3 *db, const bs_series_list *series, bs_ptr_list *changed, char **error);
-/* Replaces one Series' Episodes and files with a freshly fetched list. Must
- * run inside a transaction. */
-bool bs_catalog_replace_episodes(sqlite3 *db, const bs_episode_list *episodes, char **error);
+/* Replaces one Series' Episodes and files with a freshly fetched list;
+ * *changed says whether anything differed (an identical list is left as it
+ * is). Must run inside a transaction. */
+bool bs_catalog_replace_episodes(sqlite3 *db, const bs_episode_list *episodes, bool *changed, char **error);
 /* The stats the catalog recorded for a Series when its Episodes were last
  * fetched (malloc'd), or NULL when it has none. */
 char *bs_catalog_series_stats(sqlite3 *db, const char *key);
@@ -38,6 +39,11 @@ char *bs_catalog_series_stats(sqlite3 *db, const char *key);
  * losing it only loses the age. Not part of a sync's transaction. */
 bool bs_catalog_record_sync(sqlite3 *db, const char *source, int64_t now_ms);
 bool bs_catalog_last_sync(sqlite3 *db, const char *source, int64_t *ms);
+/* The same for the last good full sweep (ticket 17), as
+ * last_full_sweep_<source>: a startup sweeps when it is older than
+ * full_sweep_interval. Losing it costs one early sweep. */
+bool bs_catalog_record_full_sweep(sqlite3 *db, const char *source, int64_t now_ms);
+bool bs_catalog_last_full_sweep(sqlite3 *db, const char *source, int64_t *ms);
 /* The file_path (as Radarr reports it, char *, free each) of every Movie
  * that has a file. */
 void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths);

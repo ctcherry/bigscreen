@@ -113,3 +113,11 @@ void bs_format_age(int64_t ms, char *buf, size_t size)
         snprintf(buf, size, "%lld day%s ago", (long long)days, days == 1 ? "" : "s");
     }
 }
+
+void bs_format_iso8601(int64_t ms, char *buf, size_t size)
+{
+    time_t t = (time_t)(ms / 1000);
+    struct tm tm;
+    if (!gmtime_r(&t, &tm) || !strftime(buf, size, "%Y-%m-%dT%H:%M:%SZ", &tm))
+        snprintf(buf, size, "1970-01-01T00:00:00Z");
+}

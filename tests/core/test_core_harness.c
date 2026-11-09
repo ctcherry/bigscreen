@@ -90,19 +90,22 @@ static void test_core_reports_an_unwritable_data_dir(void)
 
 /* The startup light sync is due at once; after it nothing is scheduled
  * (quick checks arrive with ticket 17). */
-static void test_core_has_no_deadline_when_idle(void)
+/* Idle, the core sleeps until the next quick check (15 minutes by default,
+ * ticket 17): nothing else is due. */
+static void test_core_sleeps_until_the_next_quick_check_when_idle(void)
 {
     test_env *env = test_env_new();
     fake_radarr_serve_movies(&env->http, NULL, 0); /* a sync that works (a failing one raises a Notice's toast) */
     bs_core *core = test_env_start(env);
-    CHECK_INT(bs_core_next_deadline_ms(core), env->clock.monotonic_ms);
-    CHECK_INT(bs_core_model(core)->next_deadline_ms, env->clock.monotonic_ms);
+    int64_t started = env->clock.monotonic_ms;
+    CHECK_INT(bs_core_next_deadline_ms(core), started);
+    CHECK_INT(bs_core_model(core)->next_deadline_ms, started);
     bs_core_tick(core);
-    CHECK_INT(bs_core_next_deadline_ms(core), -1);
-    CHECK_INT(bs_core_model(core)->next_deadline_ms, -1);
+    CHECK_INT(bs_core_next_deadline_ms(core), started + 15 * 60000);
+    CHECK_INT(bs_core_model(core)->next_deadline_ms, started + 15 * 60000);
     fake_clock_advance(&env->clock, 60000);
     bs_core_tick(core);
-    CHECK_INT(bs_core_next_deadline_ms(core), -1);
+    CHECK_INT(bs_core_next_deadline_ms(core), started + 15 * 60000);
     test_env_free(env);
 }
 
@@ -112,6 +115,6 @@ int main(void)
     RUN(test_core_restarts_over_existing_stores);
     RUN(test_core_rebuilds_a_deleted_catalog);
     RUN(test_core_reports_an_unwritable_data_dir);
-    RUN(test_core_has_no_deadline_when_idle);
+    RUN(test_core_sleeps_until_the_next_quick_check_when_idle);
     return test_report();
 }

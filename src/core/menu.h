@@ -9,6 +9,9 @@
  * it covers, an optional predicate (e.g. "Mark unwatched" only on a
  * Watched item) and a handler. Nothing switches on entries.
  *
+ * A row covering BS_SUBJECT_NONE is offered when nothing is focused too
+ * (Refresh catalog on an empty Home); the Menu then has no subject.
+ *
  * Handlers run after the overlay has closed, so focus is back on the item
  * the Menu was opened from (or wherever the handler sends it).
  */

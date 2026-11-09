@@ -79,7 +79,7 @@ char *bs_sync_sonarr_series_url(const bs_source_config *sonarr)
 }
 
 bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config *sonarr, bs_http_response *response,
-                                            char **error)
+                                            bool full, char **error)
 {
     if (error)
         *error = NULL;
@@ -99,13 +99,14 @@ bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config 
     bs_source_reply_clear(&reply);
     /* Only Series whose statistics moved since their Episodes were last
      * fetched (every Series on the first sync, or after the cache was
-     * deleted). This reads catalog.db, which only decides what to fetch;
-     * nothing written to state.db depends on it (ADR 0009). */
+     * deleted), or every Series on a full sweep. This reads catalog.db,
+     * which only decides what to fetch; nothing written to state.db
+     * depends on it (ADR 0009). */
     sync->wanted = bs_xcalloc(sync->series.count + 1, sizeof *sync->wanted);
     for (size_t i = 0; i < sync->series.count; i++) {
         const bs_series *s = &sync->series.items[i];
         char *old = bs_catalog_series_stats(db, s->key);
-        if (old && strcmp(old, s->stats) == 0) {
+        if (!full && old && strcmp(old, s->stats) == 0) {
             free(old);
             continue;
         }
@@ -163,9 +164,13 @@ void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs
         const wanted_series *w = &sync->wanted[i];
         if (!w->ok)
             continue;
-        ok = bs_catalog_replace_episodes(db, &w->episodes, &out->error) &&
+        bool changed = false;
+        ok = bs_catalog_replace_episodes(db, &w->episodes, &changed, &out->error) &&
              bs_state_record_episode_sightings(db, &w->episodes, now_ms, &out->error);
-        if (ok)
+        /* A Series re-fetched with nothing new (most of a full sweep) isn't a
+         * change: no screen reloads for it. bs_catalog_replace_series has
+         * already listed it if its record changed. */
+        if (ok && changed)
             bs_ptr_list_push(&out->changed, bs_xstrdup(w->episodes.series_key));
     }
     if (!ok || !bs_db_commit(db, &out->error)) {
@@ -190,4 +195,30 @@ void bs_sync_sonarr_free(bs_sonarr_sync *sync)
     free(sync->wanted);
     bs_series_list_clear(&sync->series);
     free(sync);
+}
+
+/* ---- The quick check ------------------------------------------------------ */
+
+static bs_source_client client_for(bs_source_kind kind, const bs_source_config *config)
+{
+    return kind == BS_SONARR ? bs_sonarr_client(NULL, config) : bs_radarr_client(NULL, config);
+}
+
+char *bs_sync_history_url(bs_source_kind kind, const bs_source_config *config, int64_t since_ms)
+{
+    bs_source_client client = client_for(kind, config);
+    return bs_source_history_url(&client, since_ms);
+}
+
+bool bs_sync_history_apply(bs_source_kind kind, const bs_source_config *config, bs_http_response *response,
+                           size_t *found, char **error)
+{
+    *error = NULL;
+    bs_source_client client = client_for(kind, config);
+    bs_source_reply reply;
+    bool ok = bs_source_history_from_response(&client, response, found, &reply);
+    if (!ok)
+        *error = bs_xstrdup(reply.message ? reply.message : "Its history couldn't be fetched.");
+    bs_source_reply_clear(&reply);
+    return ok;
 }
