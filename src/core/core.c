@@ -310,7 +310,11 @@ static bool open_menu(bs_core *core)
         return false;
     /* The model is rebuilt by the push; copy what it points at. */
     char *key = bs_xstrdup(subject.key);
-    char *heading = title ? bs_xstrdup(title) : NULL;
+    /* An Episode's heading names it ("S1·E3 · Title"), whichever item the
+     * Menu came from (a row, or the main button reading "Play S1·E4"). */
+    char *heading = subject.kind == BS_SUBJECT_EPISODE ? bs_library_episode_heading(core->catalog, key) : NULL;
+    if (!heading && title)
+        heading = bs_xstrdup(title);
     push_screen(core, BS_SCREEN_menu, &(bs_menu_params){.subject = {subject.kind, key}, .title = heading});
     free(key);
     free(heading);

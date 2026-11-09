@@ -92,25 +92,6 @@ static void check_threshold(bs_core *core, bs_playback *p)
 
 /* The Movie's file as Radarr reports it and its title, if it is in the
  * Library. */
-static bool movie_file(bs_core *core, const char *key, char **path, char **title)
-{
-    *path = *title = NULL;
-    sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(bs_core_library_db(core),
-                           "SELECT file_path, title FROM movie WHERE key = ?1 AND has_file = 1 AND file_path IS NOT NULL",
-                           -1, &st, NULL) != SQLITE_OK) {
-        BS_LOG_E("playback", "catalog.db: %s", sqlite3_errmsg(bs_core_library_db(core)));
-        return false;
-    }
-    bs_db_bind_text(st, 1, key);
-    if (sqlite3_step(st) == SQLITE_ROW) {
-        *path = bs_db_column_dup(st, 0);
-        *title = bs_db_column_dup(st, 1);
-    }
-    sqlite3_finalize(st);
-    return *path != NULL;
-}
-
 /* A start that failed before anything played: the message, until Back. */
 void bs_pb_show_failure(bs_core *core, bs_playback *p, char *message)
 {
@@ -157,7 +138,7 @@ void bs_playback_play(bs_core *core, bs_playback *p, const bs_subject *subject, 
     bs_core_push_screen(core, BS_SCREEN_playback, NULL);
 
     char *source_path = NULL;
-    if (!movie_file(core, p->key, &source_path, &p->title)) {
+    if (!bs_library_movie_file(bs_core_library_db(core), p->key, &source_path, &p->title)) {
         bs_pb_show_failure(core, p, bs_xstrdup("This Movie has no file to play."));
         return;
     }

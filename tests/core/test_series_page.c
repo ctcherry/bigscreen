@@ -309,6 +309,19 @@ static void test_a_partly_watched_multi_episode_file(void)
 
 /* ---- Menu, Follow State, Back, the grid tick ----------------------------------- */
 
+/* The Menu on the main button names the Episode, not the button's label. */
+static void test_the_menu_on_the_main_button_is_headed_by_its_episode(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    CHECK(open_series(core, "tvdb:100"));
+    CHECK_INT(focused_section(core), BS_SECTION_BUTTONS);
+    press(core, BS_ACTION_MENU);
+    CHECK_INT(model(core)->overlay.active, 1);
+    CHECK_STR(model(core)->overlay.title, S(1, 1) " · The Last Outpost");
+    test_env_free(env);
+}
+
 static void test_the_episode_menu_offers_marks_but_not_go_to_series_on_its_own_page(void)
 {
     test_env *env = test_env_new();
@@ -317,7 +330,7 @@ static void test_the_episode_menu_offers_marks_but_not_go_to_series_on_its_own_p
     CHECK(focus_row(core, "Season 1", S(1, 1)));
     press(core, BS_ACTION_MENU);
     CHECK_INT(model(core)->overlay.active, 1);
-    CHECK_STR(model(core)->overlay.title, S(1, 1));
+    CHECK_STR(model(core)->overlay.title, S(1, 1) " · The Last Outpost"); /* the Episode, not the row's label */
     CHECK_LABELS(bs_model_overlay_find_section(model(core), BS_SECTION_BUTTONS), "Mark watched");
     press(core, BS_ACTION_SELECT);
     CHECK_INT(watched_of(env, "tvdb:100:ep:1101"), 1);
@@ -402,6 +415,7 @@ int main(void)
     RUN(test_a_multi_episode_file_is_one_row_labelled_with_its_range);
     RUN(test_marking_a_multi_episode_row_marks_every_episode_on_the_file);
     RUN(test_a_partly_watched_multi_episode_file);
+    RUN(test_the_menu_on_the_main_button_is_headed_by_its_episode);
     RUN(test_the_episode_menu_offers_marks_but_not_go_to_series_on_its_own_page);
     RUN(test_a_resume_point_shows_as_a_bar_on_the_row);
     RUN(test_the_follow_state_tag_shows_when_not_automatic);

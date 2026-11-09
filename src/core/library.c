@@ -397,3 +397,42 @@ bs_follow_state bs_library_follow_state(sqlite3 *db, const char *series_key)
     sqlite3_finalize(st);
     return follow;
 }
+
+bool bs_library_movie_file(sqlite3 *db, const char *key, char **path, char **title)
+{
+    *path = *title = NULL;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+                           "SELECT file_path, title FROM movie WHERE key = ?1 AND " MOVIE_IN_LIBRARY
+                           " AND file_path IS NOT NULL",
+                           -1, &st, NULL) != SQLITE_OK) {
+        BS_LOG_E("library", "Movie file query failed: %s", sqlite3_errmsg(db));
+        return false;
+    }
+    bs_db_bind_text(st, 1, key);
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        *path = bs_db_column_dup(st, 0);
+        *title = bs_db_column_dup(st, 1);
+    }
+    sqlite3_finalize(st);
+    return *path != NULL;
+}
+
+char *bs_library_episode_heading(sqlite3 *db, const char *key)
+{
+    sqlite3_stmt *st = NULL;
+    char *out = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT season, number, title FROM episode WHERE key = ?1", -1, &st, NULL) != SQLITE_OK)
+        return NULL;
+    bs_db_bind_text(st, 1, key);
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        const unsigned char *title = sqlite3_column_text(st, 2);
+        if (title && *title)
+            out = bs_xasprintf("S%d·E%d · %s", sqlite3_column_int(st, 0), sqlite3_column_int(st, 1),
+                               (const char *)title);
+        else
+            out = bs_xasprintf("S%d·E%d", sqlite3_column_int(st, 0), sqlite3_column_int(st, 1));
+    }
+    sqlite3_finalize(st);
+    return out;
+}
