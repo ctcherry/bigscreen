@@ -174,10 +174,10 @@ static void test_flatpak_shows_host_names(void)
     char *e3 = bs_xasprintf("XDG_DATA_HOME=%s/data", app);
     const char *sandboxed[] = {"FLATPAK_ID=io.github.ctcherry.bigscreen", e1, e2, e3, NULL};
     const char *plain[] = {e1, e2, e3, NULL};
-    cli_env_write(env, "home/.var/app/io.github.ctcherry.bigscreen/config/bigscreen/config.toml",
-                  "[sonarr]\nurl = \"http://127.0.0.1:9\"\napi_key = \"k\"\n"
-                  "[radarr]\nurl = \"http://127.0.0.1:9\"\napi_key = \"k\"\n",
-                  0600);
+    free(cli_env_write(env, "home/.var/app/io.github.ctcherry.bigscreen/config/bigscreen/config.toml",
+                       "[sonarr]\nurl = \"http://127.0.0.1:9\"\napi_key = \"k\"\n"
+                       "[radarr]\nurl = \"http://127.0.0.1:9\"\napi_key = \"k\"\n",
+                       0600));
 
     cli_result r = cli_proc_wait(cli_spawn(env, NULL, sandboxed, "--check", NULL));
     CHECK_CONTAINS(r.out, "The config file ~/.config/bigscreen/config.toml is valid.");

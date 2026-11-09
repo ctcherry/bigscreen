@@ -7,4 +7,5 @@ We accept that rather than give up WAL (concurrent readers, cheap commits) or th
 ## Consequences
 
 - Table names must be unique across both stores, because of the attach.
-- Any future write to `state.db` that is derived from catalog rows (for example, the Unplayable reason or bulk marks) has to keep this rule or carry its own repair. Reviews check for it.
+- Any future *sync* write to `state.db` that is derived from catalog rows has to keep this rule or carry its own repair. Reviews check for it.
+- The Household's own actions are different: a bulk mark (ticket 16) reads `catalog.db` to find the Episodes with a file, but it writes only `state.db`, in one transaction of its own, so there is no half-commit across files to heal. (The Unplayable reason lives in `catalog.db`, so it's outside this rule too.)

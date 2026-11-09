@@ -117,7 +117,7 @@ double bs_card_draw_landscape(bs_paint_ctx *ctx, const bs_model_item *item, bs_r
         float size = r.h * 0.095f;
         float baseline = r.y + r.h - (item->progress > 0 ? 34.0f : 22.0f);
         bs_text_draw_wrapped(ctx->text, BS_FONT_MEDIUM, size, r.x + pad * 0.9f, baseline, r.w - 1.8f * pad, size, 1,
-                             BS_ALIGN_LEFT, item->lines[1], missing ? BS_COLOR_AMBER : BS_COLOR_TEXT);
+                             BS_ALIGN_LEFT, item->lines[1], missing ? BS_COLOR_TEXT_DIM : BS_COLOR_TEXT);
     }
 
     if (item->badge) {
