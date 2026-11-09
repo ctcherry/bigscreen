@@ -344,7 +344,8 @@ static void on_fetched(void *ctx, bs_http_response *response)
         o->body = response->body;
         o->body_len = response->body_len;
         response->body = NULL;
-        if (o->urgent)
+        /* Hurried while it was downloading: decode it first. */
+        if (o->urgent || take_early(a, o->handle))
             push_urgent(&a->decode, o);
         else
             push(&a->decode, o);
