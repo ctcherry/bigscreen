@@ -1,0 +1,170 @@
+#include "core/sources/client.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <yyjson.h>
+
+#include "core/log.h"
+#include "core/tunables.h"
+#include "core/util.h"
+
+static const char *key_name(const bs_source_client *c)
+{
+    return c->config->api_key_file ? "api_key_file" : "api_key";
+}
+
+static void fail(bs_source_reply *out, bs_source_error error, char *message)
+{
+    out->error = error;
+    free(out->message);
+    out->message = message;
+}
+
+bool bs_source_get(const bs_source_client *c, const char *path, bs_source_reply *out)
+{
+    *out = (bs_source_reply){0};
+    const char *base = c->config->url;
+    char *url = bs_xasprintf("%s%s%s", base, c->api_root, path);
+    bs_http_response res = {0};
+    c->http->get(c->http->self,
+                 &(bs_http_request){.url = url, .api_key = c->config->api_key, .timeout_ms = BS_HTTP_TIMEOUT_MS},
+                 &res);
+    const char *detail = res.error && *res.error ? res.error : NULL;
+    switch (res.outcome) {
+    case BS_HTTP_OK:
+        out->status = res.status;
+        if (res.status >= 200 && res.status < 300) {
+            out->body = res.body;
+            out->body_len = res.body_len;
+            res.body = NULL;
+        } else if (res.status == 401 || res.status == 403) {
+            fail(out, BS_SOURCE_WRONG_KEY,
+                 bs_xasprintf("%s at %s rejected the API key. Copy the key from %s's Settings > General into %s.%s.",
+                              c->name, base, c->name, c->key, key_name(c)));
+        } else {
+            fail(out, BS_SOURCE_HTTP_STATUS,
+                 bs_xasprintf("%s at %s answered HTTP %ld to %s%s. Check %s.url (including any URL base) and %s's logs.",
+                              c->name, base, res.status, c->api_root, path, c->key, c->name));
+        }
+        break;
+    case BS_HTTP_TIMEOUT:
+        fail(out, BS_SOURCE_TIMEOUT,
+             bs_xasprintf("%s at %s didn't answer within %d seconds. Check %s.url and that %s is running.", c->name,
+                          base, BS_HTTP_TIMEOUT_MS / 1000, c->key, c->name));
+        break;
+    case BS_HTTP_CONNECT_FAILED:
+        fail(out, BS_SOURCE_UNREACHABLE,
+             bs_xasprintf("Can't reach %s at %s (%s). Check %s.url and that %s is running.", c->name, base,
+                          detail ? detail : "connection failed", c->key, c->name));
+        break;
+    case BS_HTTP_FAILED:
+        fail(out, BS_SOURCE_FAILED,
+             bs_xasprintf("Can't talk to %s at %s (%s). Check %s.url.", c->name, base, detail ? detail : "request failed",
+                          c->key));
+        break;
+    }
+    if (out->error)
+        BS_LOG_W("source", "GET %s%s: %s", c->api_root, path, out->message);
+    else
+        BS_LOG_D("source", "GET %s%s: HTTP %ld, %zu bytes", c->api_root, path, out->status, out->body_len);
+    bs_http_response_clear(&res);
+    free(url);
+    return out->error == BS_SOURCE_OK;
+}
+
+void bs_source_reply_bad(const bs_source_client *c, const char *path, bs_source_reply *reply)
+{
+    free(reply->body);
+    reply->body = NULL;
+    reply->body_len = 0;
+    fail(reply, BS_SOURCE_BAD_REPLY,
+         bs_xasprintf("%s at %s sent a reply to %s%s that bigscreen doesn't understand. Check that %s.url points at %s.",
+                      c->name, c->config->url, c->api_root, path, c->key, c->name));
+    BS_LOG_W("source", "%s", reply->message);
+}
+
+void bs_source_reply_clear(bs_source_reply *reply)
+{
+    free(reply->body);
+    free(reply->message);
+    *reply = (bs_source_reply){0};
+}
+
+/* ---- System status and root folders --------------------------------------- */
+
+static char *json_str(yyjson_val *obj, const char *key)
+{
+    const char *s = yyjson_get_str(yyjson_obj_get(obj, key));
+    return s ? bs_xstrdup(s) : NULL;
+}
+
+bool bs_source_system_status(const bs_source_client *c, bs_system_status *out, bs_source_reply *reply)
+{
+    static const char path[] = "/system/status";
+    *out = (bs_system_status){0};
+    if (!bs_source_get(c, path, reply))
+        return false;
+    yyjson_doc *doc = yyjson_read(reply->body, reply->body_len, 0);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    if (!yyjson_is_obj(root) || !yyjson_is_str(yyjson_obj_get(root, "version"))) {
+        yyjson_doc_free(doc);
+        bs_source_reply_bad(c, path, reply);
+        return false;
+    }
+    out->app_name = json_str(root, "appName");
+    out->version = json_str(root, "version");
+    out->raw_json = reply->body;
+    reply->body = NULL;
+    yyjson_doc_free(doc);
+    return true;
+}
+
+bool bs_source_root_folders(const bs_source_client *c, bs_root_folders *out, bs_source_reply *reply)
+{
+    static const char path[] = "/rootfolder";
+    *out = (bs_root_folders){0};
+    if (!bs_source_get(c, path, reply))
+        return false;
+    yyjson_doc *doc = yyjson_read(reply->body, reply->body_len, 0);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    if (!yyjson_is_arr(root)) {
+        yyjson_doc_free(doc);
+        bs_source_reply_bad(c, path, reply);
+        return false;
+    }
+    out->items = bs_xcalloc(yyjson_arr_size(root) + 1, sizeof *out->items);
+    size_t i, max;
+    yyjson_val *v;
+    yyjson_arr_foreach(root, i, max, v)
+    {
+        const char *p = yyjson_get_str(yyjson_obj_get(v, "path"));
+        if (!p || !*p)
+            continue;
+        yyjson_val *acc = yyjson_obj_get(v, "accessible");
+        out->items[out->count++] = (bs_root_folder){
+            .path = bs_xstrdup(p),
+            .accessible = acc ? yyjson_get_bool(acc) : true,
+        };
+    }
+    out->raw_json = reply->body;
+    reply->body = NULL;
+    yyjson_doc_free(doc);
+    return true;
+}
+
+void bs_system_status_clear(bs_system_status *status)
+{
+    free(status->app_name);
+    free(status->version);
+    free(status->raw_json);
+    *status = (bs_system_status){0};
+}
+
+void bs_root_folders_clear(bs_root_folders *folders)
+{
+    for (size_t i = 0; i < folders->count; i++)
+        free(folders->items[i].path);
+    free(folders->items);
+    free(folders->raw_json);
+    *folders = (bs_root_folders){0};
+}

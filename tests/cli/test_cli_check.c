@@ -6,19 +6,33 @@
 #include "../test.h"
 #include "cli_harness.h"
 
-#define SOURCES                                                                            \
-    "[sonarr]\nurl = \"http://nas:8989\"\napi_key = \"s\"\n"                                 \
-    "[radarr]\nurl = \"http://nas:7878\"\napi_key = \"r\"\n"
+/* A fake Sonarr and Radarr that answer with one root folder each and no
+ * files yet, so the non-blocking tier passes; returns their config. */
+static char *sources(cli_env *env)
+{
+    cli_source *sonarr = cli_source_start(env, "s");
+    cli_source *radarr = cli_source_start(env, "r");
+    cli_source_route(sonarr, "/api/v3/system/status", 200, "{\"appName\":\"Sonarr\",\"version\":\"4.0.20\"}");
+    cli_source_route(radarr, "/api/v3/system/status", 200, "{\"appName\":\"Radarr\",\"version\":\"6.4.4\"}");
+    cli_source_route(sonarr, "/api/v3/rootfolder", 200, "[{\"path\":\"/data/tv\"}]");
+    cli_source_route(radarr, "/api/v3/rootfolder", 200, "[{\"path\":\"/data/movies\"}]");
+    cli_source_route(sonarr, "/api/v3/series", 200, "[]");
+    cli_source_route(radarr, "/api/v3/movie", 200, "[]");
+    return bs_xasprintf("[sonarr]\nurl = \"%s\"\napi_key = \"s\"\n[radarr]\nurl = \"%s\"\napi_key = \"r\"\n",
+                        cli_source_url(sonarr), cli_source_url(radarr));
+}
 
 /* A config whose path_map points at real dirs under the env. */
 static char *config_with_share(cli_env *env, const char *extra)
 {
     char *tv = cli_env_mkdir(env, "share/tv");
     char *movies = cli_env_mkdir(env, "share/movies");
-    char *toml = bs_xasprintf("%s" SOURCES
+    char *src = sources(env);
+    char *toml = bs_xasprintf("%s%s"
                               "[[path_map]]\nfrom = \"/data/tv\"\nto = \"%s\"\nsource = \"sonarr\"\n"
                               "[[path_map]]\nfrom = \"/data/movies\"\nto = \"%s\"\nsource = \"radarr\"\n",
-                              extra, tv, movies);
+                              extra, src, tv, movies);
+    free(src);
     free(tv);
     free(movies);
     return toml;
@@ -49,7 +63,9 @@ static void test_missing_to_fails(void)
 {
     cli_env *env = cli_env_new();
     char *missing = bs_path_join(env->root, "share/nope");
-    char *toml = bs_xasprintf(SOURCES "[[path_map]]\nfrom = \"/data\"\nto = \"%s\"\n", missing);
+    char *src = sources(env);
+    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/data\"\nto = \"%s\"\n", src, missing);
+    free(src);
     cli_env_write_config(env, toml, 0600);
     cli_result r = cli_run(env, "--check", NULL);
     CHECK_INT(r.exit_code, 1);
@@ -67,7 +83,9 @@ static void test_to_that_is_a_file_fails(void)
 {
     cli_env *env = cli_env_new();
     char *file = cli_env_write(env, "share/file.mkv", "x", 0644);
-    char *toml = bs_xasprintf(SOURCES "[[path_map]]\nfrom = \"/data\"\nto = \"%s\"\n", file);
+    char *src = sources(env);
+    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/data\"\nto = \"%s\"\n", src, file);
+    free(src);
     cli_env_write_config(env, toml, 0600);
     cli_result r = cli_run(env, "--check", NULL);
     CHECK_INT(r.exit_code, 1);

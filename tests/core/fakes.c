@@ -57,6 +57,11 @@ static int fs_make_dirs(void *self, const char *path, unsigned mode) { DELEGATE(
 static int fs_probe_writable_dir(void *self, const char *path) { DELEGATE(probe_writable_dir, path, path); }
 static int fs_probe_readable(void *self, const char *path) { DELEGATE(probe_readable, path, path); }
 
+static int fs_list_subdirs(void *self, const char *path, char ***names, size_t *count)
+{
+    DELEGATE(list_subdirs, path, path, names, count);
+}
+
 void fake_fs_init(fake_fs *fs)
 {
     *fs = (fake_fs){
@@ -69,6 +74,7 @@ void fake_fs_init(fake_fs *fs)
                 .make_dirs = fs_make_dirs,
                 .probe_writable_dir = fs_probe_writable_dir,
                 .probe_readable = fs_probe_readable,
+                .list_subdirs = fs_list_subdirs,
             },
         .real = bs_posix_fs(),
     };

@@ -61,6 +61,10 @@ typedef struct bs_fs_port {
     int (*probe_writable_dir)(void *self, const char *path);
     /* Opens the file for reading and reads its first bytes, then closes it. */
     int (*probe_readable)(void *self, const char *path);
+    /* The names of the folders directly inside `path` (no "." or "..", no
+     * symlinks followed), in no particular order. *names is a malloc'd
+     * array of malloc'd strings; free each, then the array. */
+    int (*list_subdirs)(void *self, const char *path, char ***names, size_t *count);
 } bs_fs_port;
 
 /* ---- Catalog Source HTTP --------------------------------------------------- */

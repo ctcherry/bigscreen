@@ -7,24 +7,33 @@
 
 #include "core/core.h"
 #include "core/log.h"
+#include "core/path_suggest.h"
 #include "core/paths.h"
 #include "core/startup.h"
+#include "core/tunables.h"
 #include "core/util.h"
+#include "platform/http_curl.h"
 #include "platform/platform.h"
 
 typedef struct cli_options {
     const char *config_path; /* NULL: the XDG default */
     bool check;
     bool help;
+    bool paths;             /* the `paths` subcommand */
+    const char *share_root; /* paths --share-root; default /var/mnt */
 } cli_options;
 
 static const char usage_text[] =
     "Usage: bigscreen [--config <path>]\n"
     "       bigscreen --check [--config <path>]\n"
+    "       bigscreen paths [--share-root <dir>] [--config <path>]\n"
     "\n"
     "  --config <path>  use this config file instead of\n"
     "                   $XDG_CONFIG_HOME/bigscreen/config.toml\n"
     "  --check          run the startup checks and exit non-zero on failure\n"
+    "  paths            suggest [[path_map]] rules for every Sonarr and Radarr\n"
+    "                   root folder; never changes the config\n"
+    "  --share-root <dir>  where the Media Share is mounted (default /var/mnt)\n"
     "  --help           show this help\n";
 
 static bool parse_args(int argc, char **argv, cli_options *opt)
@@ -44,10 +53,24 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
             opt->config_path = argv[++i];
         } else if (strncmp(a, "--config=", 9) == 0 && a[9]) {
             opt->config_path = a + 9;
+        } else if (strcmp(a, "paths") == 0 && i == 1) {
+            opt->paths = true;
+        } else if (strcmp(a, "--share-root") == 0 && opt->paths) {
+            if (i + 1 >= argc || !argv[i + 1][0]) {
+                fprintf(stderr, "bigscreen: --share-root needs a folder.\n");
+                return false;
+            }
+            opt->share_root = argv[++i];
+        } else if (strncmp(a, "--share-root=", 13) == 0 && a[13] && opt->paths) {
+            opt->share_root = a + 13;
         } else {
             fprintf(stderr, "bigscreen: unknown option \"%s\".\n", a);
             return false;
         }
+    }
+    if (opt->paths && opt->check) {
+        fprintf(stderr, "bigscreen: paths and --check can't be used together.\n");
+        return false;
     }
     return true;
 }
@@ -75,8 +98,9 @@ static const char *status_mark(bs_check_status status)
     return "?";
 }
 
-static int run_check(const bs_startup *startup)
+static int run_check(bs_startup *startup)
 {
+    bs_startup_run_sources(startup, bs_posix_fs(), bs_curl_http());
     const bs_check_report *r = &startup->report;
     for (size_t i = 0; i < r->count; i++)
         printf("%s %s\n", status_mark(r->items[i].status), r->items[i].message);
@@ -94,6 +118,92 @@ static int run_check(const bs_startup *startup)
     }
     BS_LOG_I("check", "startup checks: %zu failed, %zu warned", fails, warns);
     return fails ? BS_EXIT_FAILED : BS_EXIT_OK;
+}
+
+/* A TOML string: literal ('...') when it holds backslashes, so Windows
+ * paths stay readable; basic ("...") otherwise. */
+static void print_toml_string(const char *s)
+{
+    if (strchr(s, '\\') && !strchr(s, '\'') && !strchr(s, '\n')) {
+        printf("'%s'", s);
+        return;
+    }
+    putchar('"');
+    for (const char *p = s; *p; p++) {
+        if (*p == '"' || *p == '\\')
+            printf("\\%c", *p);
+        else if (*p == '\n')
+            fputs("\\n", stdout);
+        else if (*p == '\t')
+            fputs("\\t", stdout);
+        else
+            putchar(*p);
+    }
+    putchar('"');
+}
+
+static const char *source_name(bs_source_scope s) { return s == BS_SOURCE_SONARR ? "Sonarr" : "Radarr"; }
+static const char *source_key(bs_source_scope s) { return s == BS_SOURCE_SONARR ? "sonarr" : "radarr"; }
+
+static int run_paths(const bs_paths *paths, const bs_startup *startup, const char *config_path, const char *share_root)
+{
+    const bs_check_report *r = &startup->report;
+    const bs_config *config = startup->config_result ? startup->config_result->config : NULL;
+    if (!config) {
+        /* Needs setting up, or the config doesn't parse: the Catalog
+         * Sources can't be asked without their url and key. */
+        for (size_t i = 0; i < r->count; i++)
+            if (r->items[i].status == BS_CHECK_FAIL)
+                printf("✗ %s\n", r->items[i].message);
+        return BS_EXIT_FAILED;
+    }
+
+    bs_path_suggestions *s = bs_path_suggest(config, bs_posix_fs(), bs_curl_http(), share_root);
+    size_t missing = 0;
+    for (size_t i = 0; i < s->problems.count; i++)
+        printf("✗ %s\n", (const char *)s->problems.items[i]);
+    for (size_t i = 0; i < s->count; i++) {
+        const bs_path_suggestion *it = &s->items[i];
+        const char *name = source_name(it->source);
+        if (it->to && it->by_name)
+            printf("✓ %s root folder %s looks like %s (matched by folder name; it has no files yet).\n", name,
+                   it->root_folder, it->to);
+        else if (it->to)
+            printf("✓ %s root folder %s is %s on this machine.\n", name, it->root_folder, it->to);
+        else {
+            missing++;
+            printf("✗ %s root folder %s wasn't found under %s (looked for \"%s\").\n", name, it->root_folder,
+                   share_root, it->looked_for);
+        }
+    }
+    if (s->search_cut_short)
+        printf("! The search stopped after %d folders. Pass a --share-root closer to the media.\n",
+               BS_PATHS_SEARCH_MAX_DIRS);
+
+    if (s->count) {
+        char *shown = bs_paths_display(paths, config_path);
+        printf("\nbigscreen never changes the config itself. Paste these rules into %s,\n"
+               "replacing any [[path_map]] rules there, then run bigscreen --check:\n",
+               shown);
+        free(shown);
+        for (size_t i = 0; i < s->count; i++) {
+            const bs_path_suggestion *it = &s->items[i];
+            const char *c = it->to ? "" : "#";
+            putchar('\n');
+            if (!it->to)
+                printf("# %s root folder %s wasn't found under %s: set to by hand.\n", source_name(it->source),
+                       it->root_folder, share_root);
+            printf("%s[[path_map]]\n%sfrom = ", c, c);
+            print_toml_string(it->from);
+            printf("\n%sto = ", c);
+            print_toml_string(it->to ? it->to : "");
+            printf("\n%ssource = \"%s\"\n", c, source_key(it->source));
+        }
+    }
+    int rc = (missing || s->problems.count) ? BS_EXIT_FAILED : BS_EXIT_OK;
+    BS_LOG_I("paths", "%zu root folders, %zu not found, %zu problems", s->count, missing, s->problems.count);
+    bs_path_suggestions_free(s);
+    return rc;
 }
 
 static int run_app(const bs_paths *paths, const bs_startup *startup)
@@ -158,10 +268,13 @@ int bs_cli_main(int argc, char **argv)
     open_log(&sink, &paths, startup);
     BS_LOG_I("startup", "bigscreen %s, config %s", BS_VERSION, config_path);
 
-    int rc = opt.check ? run_check(startup) : run_app(&paths, startup);
+    int rc = opt.paths   ? run_paths(&paths, startup, config_path, opt.share_root ? opt.share_root : "/var/mnt")
+             : opt.check ? run_check(startup)
+                         : run_app(&paths, startup);
 
     bs_startup_free(startup);
     bs_paths_free(&paths);
+    bs_curl_http_cleanup();
     bs_log_file_sink_close(&sink);
     bs_log_set_sink(NULL, NULL);
     return rc;

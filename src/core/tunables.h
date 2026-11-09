@@ -39,4 +39,9 @@
 /* App Core / screens */
 #define BS_POSTER_GRID_COLUMNS 7 /* Movies and Series grids (visual reference: ~7 per row) */
 
+/* Source checks and `bigscreen paths` */
+#define BS_SAMPLE_SERIES_TRIES 3        /* Series asked for an Episode file per root folder */
+#define BS_PATHS_SEARCH_MAX_DEPTH 6     /* folders below --share-root searched */
+#define BS_PATHS_SEARCH_MAX_DIRS 20000  /* folders listed before giving up */
+
 #endif

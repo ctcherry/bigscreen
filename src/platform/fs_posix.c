@@ -2,6 +2,8 @@
 #include "platform/platform.h"
 
 #include <errno.h>
+#include <stdbool.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -148,6 +150,38 @@ static int fs_probe_readable(void *self, const char *path)
     return err;
 }
 
+static int fs_list_subdirs(void *self, const char *path, char ***names, size_t *count)
+{
+    *names = NULL;
+    *count = 0;
+    DIR *d = opendir(path);
+    if (!d)
+        return errno;
+    size_t cap = 0;
+    struct dirent *e;
+    errno = 0;
+    while ((e = readdir(d))) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        bool dir = e->d_type == DT_DIR;
+        if (e->d_type == DT_UNKNOWN) {
+            struct stat st;
+            dir = fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode);
+        }
+        if (!dir)
+            continue;
+        if (*count == cap) {
+            cap = cap ? cap * 2 : 16;
+            *names = bs_xrealloc(*names, cap * sizeof **names);
+        }
+        (*names)[(*count)++] = bs_xstrdup(e->d_name);
+        errno = 0;
+    }
+    int err = errno;
+    closedir(d);
+    return err;
+}
+
 static const bs_fs_port posix_fs = {
     .self = NULL,
     .stat = fs_stat,
@@ -156,6 +190,7 @@ static const bs_fs_port posix_fs = {
     .make_dirs = fs_make_dirs,
     .probe_writable_dir = fs_probe_writable_dir,
     .probe_readable = fs_probe_readable,
+    .list_subdirs = fs_list_subdirs,
 };
 
 const bs_fs_port *bs_posix_fs(void) { return &posix_fs; }

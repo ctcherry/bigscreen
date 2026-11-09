@@ -2,9 +2,11 @@
  * The `bigscreen` command line. Subcommands and flags share one binary:
  *
  *   bigscreen [--config <path>]            launch
- *   bigscreen --check [--config <path>]    run the startup checks, exit 1 on failure
+ *   bigscreen --check [--config <path>]    run both tiers of startup checks, exit 1 on failure
+ *   bigscreen paths [--share-root <dir>]   suggest [[path_map]] rules; exit 1 if any root
+ *                                          folder wasn't found or a source failed
  *
- * Later tickets add `--check --files`, `paths`, `keys` and `--bench` here:
+ * Later tickets add `--check --files`, `keys` and `--bench` here:
  * one handler function per command, dispatched from bs_cli_main.
  *
  * Exit codes: 0 success, 1 a check or startup failed, 2 bad usage.

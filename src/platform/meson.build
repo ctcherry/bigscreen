@@ -12,3 +12,17 @@ platform_dep = declare_dependency(
   include_directories: src_inc,
   dependencies: core_dep,
 )
+
+# The Catalog Source HTTP port over libcurl, kept apart so core tests never
+# link libcurl.
+bigscreen_http_curl = static_library('bigscreen_http_curl',
+  files('http_curl.c'),
+  include_directories: src_inc,
+  dependencies: [core_dep, curl_dep],
+)
+
+http_curl_dep = declare_dependency(
+  link_with: bigscreen_http_curl,
+  include_directories: src_inc,
+  dependencies: [core_dep, curl_dep],
+)

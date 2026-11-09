@@ -10,7 +10,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "core/util.h"
@@ -73,8 +78,12 @@ static int unlock_entry(const char *path, const struct stat *st, int flag, struc
     return 0;
 }
 
+static void cli_source_stop(cli_source *source);
+
 void cli_env_free(cli_env *env)
 {
+    for (int i = 0; i < env->source_count; i++)
+        cli_source_stop(env->sources[i]);
     nftw(env->root, unlock_entry, 16, FTW_PHYS);
     nftw(env->root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
     free(env->root);
@@ -236,4 +245,99 @@ void cli_result_free(cli_result *result)
     free(result->out);
     free(result->err);
     *result = (cli_result){0};
+}
+
+/* ---- Fake Catalog Source ------------------------------------------------ */
+
+struct cli_source {
+    pid_t pid;
+    char *dir;
+    char *routes;
+    char *log;
+    char *url;
+    int route_count;
+};
+
+cli_source *cli_source_start(cli_env *env, const char *api_key)
+{
+    const char *python = getenv("PYTHON3");
+    const char *script = getenv("FAKE_SOURCE_PY");
+    if (!python || !script)
+        die("PYTHON3 and FAKE_SOURCE_PY must be set (meson does this)");
+    if (env->source_count == (int)(sizeof env->sources / sizeof *env->sources))
+        die("too many fake sources");
+    cli_source *s = bs_xcalloc(1, sizeof *s);
+    char *rel = bs_xasprintf("source-%d", env->source_count);
+    s->dir = bs_path_join(env->root, rel);
+    free(rel);
+    s->routes = bs_path_join(s->dir, "routes");
+    s->log = bs_path_join(s->dir, "requests.log");
+    mkdirs(s->routes);
+    char *port_file = bs_path_join(s->dir, "port");
+    write_file(s->log, "", 0600);
+
+    s->pid = fork();
+    if (s->pid < 0)
+        die("fork");
+    if (s->pid == 0) {
+        execl(python, python, "-I", script, "--api-key", api_key, "--routes", s->routes, "--log", s->log,
+              "--port-file", port_file, (char *)NULL);
+        _exit(127);
+    }
+    char *port = NULL;
+    for (int i = 0; i < 500 && !port; i++) { /* up to 10 s */
+        port = cli_read_file(port_file);
+        if (!port) {
+            int status;
+            if (waitpid(s->pid, &status, WNOHANG) == s->pid)
+                die("fake_source.py exited");
+            nanosleep(&(struct timespec){.tv_nsec = 20 * 1000 * 1000}, NULL);
+        }
+    }
+    if (!port)
+        die("fake_source.py didn't start");
+    s->url = bs_xasprintf("http://127.0.0.1:%s", port);
+    free(port);
+    free(port_file);
+    env->sources[env->source_count++] = s;
+    return s;
+}
+
+const char *cli_source_url(const cli_source *source) { return source->url; }
+
+void cli_source_route(cli_source *source, const char *path, int status, const char *body)
+{
+    char *name = bs_xasprintf("%06d.route", source->route_count++);
+    char *file = bs_path_join(source->routes, name);
+    char *contents = bs_xasprintf("%s %d\n%s", path, status, body);
+    write_file(file, contents, 0600);
+    free(contents);
+    free(file);
+    free(name);
+}
+
+char *cli_source_requests(const cli_source *source) { return cli_read_file(source->log); }
+
+static void cli_source_stop(cli_source *source)
+{
+    kill(source->pid, SIGTERM);
+    while (waitpid(source->pid, NULL, 0) < 0 && errno == EINTR) {
+    }
+    free(source->dir);
+    free(source->routes);
+    free(source->log);
+    free(source->url);
+    free(source);
+}
+
+char *cli_unreachable_url(void)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof addr;
+    if (fd < 0 || bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0 ||
+        getsockname(fd, (struct sockaddr *)&addr, &len) != 0)
+        die("socket");
+    close(fd); /* nothing listens there now */
+    return bs_xasprintf("http://127.0.0.1:%d", ntohs(addr.sin_port));
 }

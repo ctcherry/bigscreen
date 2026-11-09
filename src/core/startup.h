@@ -4,8 +4,9 @@
  * cache, data and state (log) dirs are writable. Any failure means the
  * Error page instead of Home; `bigscreen --check` prints the same report.
  *
- * The non-blocking tier (Catalog Source status, root folders, sample
- * files) arrives with ticket 02 and appends to the same report.
+ * The non-blocking tier (bs_startup_run_sources) contacts both Catalog
+ * Sources and appends to the same report. In the app it runs after Home
+ * and raises Notices; `bigscreen --check` runs both tiers.
  */
 #ifndef BS_STARTUP_H
 #define BS_STARTUP_H
@@ -51,6 +52,13 @@ typedef struct bs_startup {
  * sentence. Never returns NULL. */
 bs_startup *bs_startup_run_blocking(const bs_fs_port *fs, const bs_paths *paths, const char *config_path);
 bool bs_startup_ok(const bs_startup *startup);
+
+/* The non-blocking tier, for each Catalog Source: it answers
+ * /system/status with its key (and is the right app); every root folder
+ * has a [[path_map]] rule; and one sample file per root folder exists and
+ * is readable after rewriting. Needs a valid config; does nothing without
+ * one. Failures are BS_CHECK_FAIL items with one sentence each. */
+void bs_startup_run_sources(bs_startup *startup, const bs_fs_port *fs, const bs_http_port *http);
 void bs_startup_free(bs_startup *startup);
 
 #endif

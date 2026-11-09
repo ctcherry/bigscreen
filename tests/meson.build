@@ -16,6 +16,8 @@ core_tests = [
   'test_config',
   'test_core_harness',
   'test_movies_grid',
+  'test_path_map',
+  'test_source_checks',
 ]
 
 foreach name : core_tests
@@ -37,7 +39,12 @@ cli_tests = [
   'test_cli_first_launch',
   'test_cli_check',
   'test_cli_logging',
+  'test_cli_check_sources',
+  'test_cli_paths',
 ]
+
+python3 = find_program('python3')
+fake_source_py = meson.current_source_dir() / 'cli' / 'fake_source.py'
 
 foreach name : cli_tests
   exe = executable(name, files('cli/' + name + '.c'),
@@ -48,6 +55,10 @@ foreach name : cli_tests
   test(name, exe,
     suite: 'cli',
     depends: bigscreen_exe,
-    env: {'BIGSCREEN_BIN': bigscreen_exe.full_path()},
+    env: {
+      'BIGSCREEN_BIN': bigscreen_exe.full_path(),
+      'PYTHON3': python3.full_path(),
+      'FAKE_SOURCE_PY': fake_source_py,
+    },
   )
 endforeach

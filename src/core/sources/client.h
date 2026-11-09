@@ -1,0 +1,86 @@
+/*
+ * Catalog Source client: the shared GET helper under the Sonarr and Radarr
+ * adapters (sonarr.h, radarr.h).
+ *
+ * Every request is a GET (ADR 0002) to <url><api_root><path>, with the API
+ * key in the X-Api-Key header and never in the query string, and a timeout
+ * of BS_HTTP_TIMEOUT_MS. Failures come back as one plain sentence naming
+ * the source, its URL and the config key to fix (wrong key, unreachable,
+ * timeout, other HTTP status, or a reply that isn't the JSON expected).
+ */
+#ifndef BS_SOURCES_CLIENT_H
+#define BS_SOURCES_CLIENT_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "core/config.h"
+#include "core/ports.h"
+
+typedef enum bs_source_kind {
+    BS_SONARR,
+    BS_RADARR,
+} bs_source_kind;
+
+typedef struct bs_source_client {
+    const bs_http_port *http;
+    bs_source_kind kind;
+    const char *name;     /* "Sonarr" / "Radarr", for sentences */
+    const char *key;      /* "sonarr" / "radarr", the config section */
+    const bs_source_config *config;
+    const char *api_root; /* "/api/v3"; Sonarr's adapter may pick "/api/v5" later */
+} bs_source_client;
+
+typedef enum bs_source_error {
+    BS_SOURCE_OK,
+    BS_SOURCE_WRONG_KEY,   /* 401 / 403 */
+    BS_SOURCE_UNREACHABLE, /* refused, DNS, no route */
+    BS_SOURCE_TIMEOUT,
+    BS_SOURCE_HTTP_STATUS, /* any other non-2xx */
+    BS_SOURCE_BAD_REPLY,   /* not the JSON shape expected */
+    BS_SOURCE_FAILED,      /* other transport failure */
+} bs_source_error;
+
+typedef struct bs_source_reply {
+    bs_source_error error;
+    long status;   /* HTTP status, 0 when there was no response */
+    char *body;    /* raw JSON on success (owned) */
+    size_t body_len;
+    char *message; /* one sentence when error != OK (owned) */
+} bs_source_reply;
+
+/* GETs <url><api_root><path>; path starts with '/' and may carry a query.
+ * Returns true on a 2xx answer. */
+bool bs_source_get(const bs_source_client *client, const char *path, bs_source_reply *out);
+/* Marks a reply as BAD_REPLY (after a parse failure) with its sentence. */
+void bs_source_reply_bad(const bs_source_client *client, const char *path, bs_source_reply *reply);
+void bs_source_reply_clear(bs_source_reply *reply);
+
+/* ---- Records shared by both sources ------------------------------------- */
+
+typedef struct bs_system_status {
+    char *app_name; /* "Sonarr", "Radarr" */
+    char *version;
+    char *raw_json;
+} bs_system_status;
+
+typedef struct bs_root_folder {
+    char *path; /* as the Catalog Source reports it */
+    bool accessible;
+} bs_root_folder;
+
+typedef struct bs_root_folders {
+    bs_root_folder *items;
+    size_t count;
+    char *raw_json;
+} bs_root_folders;
+
+/* GET /system/status and /rootfolder, parsed. On failure `reply` holds the
+ * sentence and the record is left empty. On success `reply` keeps the
+ * status and the record owns the raw JSON. */
+bool bs_source_system_status(const bs_source_client *client, bs_system_status *out, bs_source_reply *reply);
+bool bs_source_root_folders(const bs_source_client *client, bs_root_folders *out, bs_source_reply *reply);
+void bs_system_status_clear(bs_system_status *status);
+void bs_root_folders_clear(bs_root_folders *folders);
+
+#endif

@@ -12,12 +12,21 @@
  *     cli_result_free(&r);
  *     cli_env_free(env);
  *
- * Later tickets add a fake Sonarr/Radarr HTTP server here.
+ * A fake Sonarr or Radarr (tests/cli/fake_source.py) can run beside it:
+ *
+ *     cli_source *sonarr = cli_source_start(env, "sonarr-key");
+ *     cli_source_route(sonarr, "/api/v3/rootfolder", 200, "[...]");
+ *     ... a config with url = cli_source_url(sonarr) ...
+ *     char *log = cli_source_requests(sonarr);  // "GET /api/v3/... key=..."
+ *
+ * Sources stop when the env is freed.
  */
 #ifndef BS_CLI_HARNESS_H
 #define BS_CLI_HARNESS_H
 
 #include "core/util.h" /* bs_xasprintf, bs_path_join for tests */
+
+typedef struct cli_source cli_source;
 
 typedef struct cli_env {
     char *root;
@@ -28,6 +37,8 @@ typedef struct cli_env {
     char *state_home;
     char *config_path; /* config_home/bigscreen/config.toml */
     char *log_path;    /* state_home/bigscreen/bigscreen.log */
+    cli_source *sources[4];
+    int source_count;
 } cli_env;
 
 typedef struct cli_result {
@@ -51,5 +62,19 @@ char *cli_read_file(const char *path);
 /* Runs bigscreen with the NULL-terminated arguments. */
 cli_result cli_run(cli_env *env, ...);
 void cli_result_free(cli_result *result);
+
+/* ---- Fake Catalog Source ------------------------------------------------ */
+
+/* Starts a fake source that answers 401 unless X-Api-Key is `api_key`. */
+cli_source *cli_source_start(cli_env *env, const char *api_key);
+/* "http://127.0.0.1:<port>" */
+const char *cli_source_url(const cli_source *source);
+/* Answers GET `path` (with any query) with `status` and `body`. A later
+ * route for the same path replaces an earlier one. */
+void cli_source_route(cli_source *source, const char *path, int status, const char *body);
+/* Every request so far, one "METHOD PATH key=<X-Api-Key or ->" per line. */
+char *cli_source_requests(const cli_source *source);
+/* A URL where nothing listens, for "can't reach" tests. */
+char *cli_unreachable_url(void);
 
 #endif

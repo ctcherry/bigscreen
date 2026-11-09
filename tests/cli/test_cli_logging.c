@@ -5,8 +5,8 @@
 #include "cli_harness.h"
 
 #define SOURCES                                                                            \
-    "[sonarr]\nurl = \"http://nas:8989\"\napi_key = \"s\"\n"                                 \
-    "[radarr]\nurl = \"http://nas:7878\"\napi_key = \"r\"\n"
+    "[sonarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"s\"\n"                                 \
+    "[radarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"r\"\n"
 
 static void test_launch_logs_to_stderr_and_the_log_file(void)
 {
@@ -44,7 +44,7 @@ static void test_log_level_filters_messages(void)
 static void test_startup_failures_are_logged(void)
 {
     cli_env *env = cli_env_new();
-    cli_env_write_config(env, "[sonarr]\nurl = \"http://nas:8989\"\napi_key = \"s\"\n", 0600);
+    cli_env_write_config(env, "[sonarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"s\"\n", 0600);
     cli_result r = cli_run(env, NULL);
     CHECK_INT(r.exit_code, 1);
     CHECK_CONTAINS(r.out, "[radarr] is missing.");
