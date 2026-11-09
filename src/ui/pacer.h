@@ -6,6 +6,10 @@
  * each swap, and no new frame until it is answered. Elsewhere (X11,
  * gamescope) it is swap interval 1 and the pacer does nothing.
  *
+ * Dev flag BIGSCREEN_FRAMES_IN_FLIGHT=2 (ADR 0004 amendment, ticket 24):
+ * the next frame may start while one callback is still unanswered; only
+ * two outstanding make it wait. Default 1, the rule above.
+ *
  * The stall rule (no answer within 100 ms: stop drawing, poll every 250 ms)
  * is applied by the loop with bs_pacer_wait.
  */
@@ -14,6 +18,7 @@
 
 #include <SDL3/SDL.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 #define BS_PACE_STALL_MS 100.0
 #define BS_PACE_STALLED_POLL_MS 250.0
@@ -25,6 +30,9 @@ typedef struct bs_pacer bs_pacer;
 bs_pacer *bs_pacer_create(SDL_Window *window);
 void bs_pacer_destroy(bs_pacer *p);
 
+/* Called for each answered frame callback with the compositor's timestamp
+ * (ms); used by --bench to count missed vsyncs. */
+void bs_pacer_set_observer(bs_pacer *p, void (*fn)(void *user, uint32_t time_ms), void *user);
 /* True when bigscreen owns the frame callback (Wayland). */
 bool bs_pacer_owns_frames(const bs_pacer *p);
 /* Call right before SDL_GL_SwapWindow: requests the next frame callback. */

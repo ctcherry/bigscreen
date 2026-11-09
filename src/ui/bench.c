@@ -1,0 +1,869 @@
+/* `bigscreen --bench`; see bench.h. Measurement approach from the
+ * render-loop spike (prototype/render-loop-spike, wayland-frame-pacing). */
+#include "ui/bench.h"
+
+#include <dirent.h>
+#include <epoxy/gl.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "core/action.h"
+#include "core/input_mapper.h"
+#include "core/log.h"
+#include "core/util.h"
+#include "ui/mono.h"
+
+#define COLD_START_BAR_MS 1000.0
+#define COLD_START_GIVE_UP_MS 30000.0
+#define SETTLE_AFTER_HOME_MS 3000.0
+#define QUIET_BEFORE_SCRIPT_MS 6500.0 /* the model must have held still this long (the rail collapses ~5 s in) */
+#define QUIET_GIVE_UP_AFTER_HOME_MS 25000.0
+#define HIDE_GRACE_MS 600.0 /* the window needs a moment to be hidden / the output to stall */
+#define MISSED_BAR_PCT 1.0
+#define IDLE_WAKE_BAR_PER_S 1.0
+#define QRING 4
+
+enum { P_LOAD, P_IDLE, P_HOME_SCROLL, P_HOME_FANART, P_MOVIES_GRID, P_PAGES, P_STANDBY, P_HIDDEN, P_COUNT };
+
+typedef struct phase_def {
+    const char *name;
+    const char *what;
+    bool animating; /* the frame bars apply */
+    bool silent;    /* no frames may be drawn (after the grace) */
+    bool idle;      /* idle bars */
+} phase_def;
+
+static const phase_def defs[P_COUNT] = {
+    {"load", "start to Home with cards, then a settle", false, false, false},
+    {"idle", "Home, nothing moving", false, false, true},
+    {"home-scroll", "Home row: taps, long holds (repeat)", true, false, false},
+    {"home-fanart", "Home focus moves: fanart cross-fades", true, false, false},
+    {"movies-grid", "Movies grid: long holds, pages, jumps", true, false, false},
+    {"pages", "open and close Movie pages and the Menu", true, false, false},
+    {"standby", "TV off, session unlocked, input still arriving", false, true, false},
+    {"hidden", "window minimised, input still arriving", false, true, false},
+};
+
+typedef struct dv {
+    double *v;
+    size_t n, cap;
+} dv;
+
+static void dv_push(dv *d, double x)
+{
+    if (d->n == d->cap) {
+        d->cap = d->cap ? d->cap * 2 : 256;
+        d->v = bs_xrealloc(d->v, d->cap * sizeof *d->v);
+    }
+    d->v[d->n++] = x;
+}
+
+static int cmp_d(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* Percentile by nearest rank; sorts in place. NAN when empty. */
+static double pct(dv *d, double p)
+{
+    if (!d->n)
+        return NAN;
+    qsort(d->v, d->n, sizeof *d->v, cmp_d);
+    size_t i = (size_t)ceil(p / 100.0 * (double)d->n);
+    return d->v[i ? i - 1 : 0];
+}
+
+typedef struct tid_sw {
+    int tid;
+    long vol;
+} tid_sw;
+#define MAX_TIDS 512
+
+typedef struct phase {
+    bool ran;
+    double t0, t1;
+    double cpu0_ms, cpu1_ms;
+    long sw_all, sw_main; /* voluntary context switches during the phase */
+    tid_sw snap[MAX_TIDS];
+    int snap_n;
+    dv sw_int, cb_int, cpu, gpu, tot, lat;
+    long frames, late_frames, slots, missed, cb_slots, cont_n, wakes;
+    double cont_ms; /* sum of the back-to-back swap intervals */
+    double wake_max_ms;
+    double grace_ms; /* frames this far into the phase are not yet counted as "late" */
+} phase;
+
+typedef enum step_kind { S_PHASE, S_KEY, S_ACT, S_MIN, S_RESTORE, S_DPMS, S_ANNOUNCE, S_END } step_kind;
+typedef struct step {
+    double at;
+    step_kind kind;
+    const char *name;
+    int arg;
+} step;
+
+typedef struct qslot {
+    GLuint id;
+    bool busy;
+    int phase;
+    double cpu;
+} qslot;
+
+struct bs_bench {
+    SDL_Window *win;
+    bool owns;
+    double hz, period_ms;
+    bool short_run;
+    int standby_s;
+    bool dpms;
+    double standby_grace_s;
+    char *json_path;
+
+    double t_create, boot_start_ms;
+    double cold_ms, cold_abs;
+    bool gave_up;
+    uint64_t seen_rev;
+    double rev_changed_at;
+    bool timer_queries;
+
+    step *steps;
+    size_t nsteps, cap, next;
+    double base;
+    int cur;
+    phase ph[P_COUNT];
+
+    qslot q[QRING];
+    int qi;
+    bool q_active;
+    double fr_t0, fr_cpu;
+    int fr_phase;
+    bool have_prev;
+    double last_swap;
+    bool slept;
+    uint32_t cb_last;
+    bool cb_valid;
+    uint32_t cb_at_prev, cb_at_begin;
+    bool cb_prev_valid, cb_begin_valid;
+    bool prev_continuous; /* the last frame followed straight on from the one before */
+    int burst;            /* frames in the current run without a sleep, this one included */
+    double pending_input;
+};
+
+/* ---- /proc -------------------------------------------------------------- */
+
+static bool read_stat(double *cpu_ms, double *start_s)
+{
+    FILE *f = fopen("/proc/self/stat", "r");
+    if (!f)
+        return false;
+    char buf[2048];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    char *p = strrchr(buf, ')');
+    if (!p)
+        return false;
+    /* After ")": state is field 3; utime 14, stime 15, starttime 22. */
+    unsigned long long ut = 0, st = 0, start = 0;
+    int field = 3;
+    char *save = NULL;
+    for (char *tok = strtok_r(p + 2, " ", &save); tok; tok = strtok_r(NULL, " ", &save), field++) {
+        if (field == 14)
+            ut = strtoull(tok, NULL, 10);
+        else if (field == 15)
+            st = strtoull(tok, NULL, 10);
+        else if (field == 22) {
+            start = strtoull(tok, NULL, 10);
+            break;
+        }
+    }
+    double tck = (double)sysconf(_SC_CLK_TCK);
+    if (cpu_ms)
+        *cpu_ms = (double)(ut + st) * 1000.0 / tck;
+    if (start_s)
+        *start_s = (double)start / tck;
+    return true;
+}
+
+static double proc_cpu_ms(void)
+{
+    double ms = 0;
+    read_stat(&ms, NULL);
+    return ms;
+}
+
+static int snap_switches(tid_sw *out, int max)
+{
+    DIR *d = opendir("/proc/self/task");
+    if (!d)
+        return 0;
+    int n = 0;
+    struct dirent *e;
+    while (n < max && (e = readdir(d))) {
+        int tid = atoi(e->d_name);
+        if (tid <= 0)
+            continue;
+        char path[64];
+        snprintf(path, sizeof path, "/proc/self/task/%d/status", tid);
+        FILE *f = fopen(path, "r");
+        if (!f)
+            continue;
+        char line[256];
+        while (fgets(line, sizeof line, f)) {
+            if (strncmp(line, "voluntary_ctxt_switches:", 24) == 0) {
+                out[n].tid = tid;
+                out[n].vol = atol(line + 24);
+                n++;
+                break;
+            }
+        }
+        fclose(f);
+    }
+    closedir(d);
+    return n;
+}
+
+/* ---- Phases ------------------------------------------------------------- */
+
+static void phase_end(bs_bench *b, double now)
+{
+    if (b->cur < 0)
+        return;
+    phase *p = &b->ph[b->cur];
+    p->t1 = now;
+    p->cpu1_ms = proc_cpu_ms();
+    tid_sw end[MAX_TIDS];
+    int en = snap_switches(end, MAX_TIDS);
+    for (int i = 0; i < en; i++)
+        for (int j = 0; j < p->snap_n; j++)
+            if (p->snap[j].tid == end[i].tid) {
+                long d = end[i].vol - p->snap[j].vol;
+                p->sw_all += d;
+                if (end[i].tid == getpid())
+                    p->sw_main += d;
+                break;
+            }
+}
+
+static void set_phase(bs_bench *b, int idx, double now)
+{
+    phase_end(b, now);
+    b->cur = idx;
+    if (idx < 0)
+        return;
+    phase *p = &b->ph[idx];
+    p->ran = true;
+    p->t0 = now;
+    p->grace_ms = idx == P_STANDBY ? b->standby_grace_s * 1000.0 : HIDE_GRACE_MS;
+    p->cpu0_ms = proc_cpu_ms();
+    p->snap_n = snap_switches(p->snap, MAX_TIDS);
+}
+
+/* ---- The script --------------------------------------------------------- */
+
+static void add_step(bs_bench *b, double at, step_kind kind, const char *name, int arg)
+{
+    if (b->nsteps == b->cap) {
+        b->cap = b->cap ? b->cap * 2 : 128;
+        b->steps = bs_xrealloc(b->steps, b->cap * sizeof *b->steps);
+    }
+    b->steps[b->nsteps++] = (step){at, kind, name, arg};
+}
+
+static void key_tap(bs_bench *b, double t, const char *name)
+{
+    add_step(b, t, S_KEY, name, 1);
+    add_step(b, t + 40, S_KEY, name, 0);
+}
+static void key_hold(bs_bench *b, double t, const char *name, double ms)
+{
+    add_step(b, t, S_KEY, name, 1);
+    add_step(b, t + ms, S_KEY, name, 0);
+}
+
+/* The Household's tour, in the order that keeps focus predictable. `k` scales
+ * the holds and the idle for a short mechanics run. */
+static void build_script(bs_bench *b)
+{
+    double k = b->short_run ? 0.25 : 1.0;
+    double t = 0;
+    add_step(b, t, S_PHASE, NULL, P_IDLE);
+    t += 10000 * k;
+
+    /* Home: along the first row (taps, then a long hold so the repeat runs). */
+    add_step(b, t, S_PHASE, NULL, P_HOME_SCROLL);
+    for (int i = 0; i < 6; i++, t += 300)
+        key_tap(b, t, "Right");
+    t += 400;
+    key_hold(b, t, "Right", 2600 * k);
+    t += 2600 * k + 600;
+    key_hold(b, t, "Left", 1600 * k);
+    t += 1600 * k + 600;
+
+    /* Home: focus moves that change the backdrop (a fanart cross-fade each). */
+    add_step(b, t, S_PHASE, NULL, P_HOME_FANART);
+    static const char *fan[] = {"Down", "Right", "Right", "Up", "Right", "Down", "Left", "Down", "Left", "Up", "Up"};
+    for (size_t i = 0; i < sizeof fan / sizeof fan[0]; i++, t += 900)
+        key_tap(b, t, fan[i]);
+    t += 700;
+
+    /* To Movies through the rail (unmeasured). */
+    add_step(b, t, S_PHASE, NULL, -1);
+    for (int i = 0; i < 40; i++)
+        add_step(b, t, S_ACT, NULL, BS_ACTION_LEFT);
+    add_step(b, t + 100, S_ACT, NULL, BS_ACTION_DOWN);
+    add_step(b, t + 200, S_ACT, NULL, BS_ACTION_SELECT);
+    t += 2500;
+
+    add_step(b, t, S_PHASE, NULL, P_MOVIES_GRID);
+    key_hold(b, t, "Down", 5000 * k);
+    t += 5000 * k + 700;
+    key_hold(b, t, "Up", 3000 * k);
+    t += 3000 * k + 700;
+    for (int i = 0; i < 5; i++, t += 300)
+        key_tap(b, t, "PageDown");
+    t += 500;
+    key_hold(b, t, "Right", 2500 * k);
+    t += 2500 * k + 700;
+    key_tap(b, t, "End");
+    t += 1500;
+    key_tap(b, t, "Home");
+    t += 1500;
+
+    /* Pages: open a Movie page, move, open the Menu, close both; three Movies. */
+    add_step(b, t, S_PHASE, NULL, P_PAGES);
+    for (int m = 0; m < 3; m++) {
+        key_tap(b, t, "Return");
+        t += 1800;
+        key_tap(b, t, "Down");
+        t += 500;
+        key_tap(b, t, "Up");
+        t += 500;
+        key_tap(b, t, "Menu");
+        t += 900;
+        key_tap(b, t, "Escape");
+        t += 700;
+        key_tap(b, t, "Escape");
+        t += 900;
+        key_tap(b, t, "Right");
+        t += 700;
+    }
+
+    if (b->standby_s > 0) {
+        add_step(b, t, S_PHASE, NULL, P_STANDBY);
+        if (b->dpms)
+            add_step(b, t, S_DPMS, NULL, 0);
+        double len = b->standby_s * 1000.0;
+        for (double u = 1000; u < len; u += 1000)
+            key_tap(b, t + u, ((int)(u / 1000) & 1) ? "Right" : "Left");
+        t += len;
+        add_step(b, t, S_PHASE, NULL, -1); /* the TV coming back is not measured */
+        if (b->dpms) {
+            add_step(b, t, S_DPMS, NULL, 1);
+            t += 3000;
+        } else {
+            add_step(b, t, S_ANNOUNCE, NULL, 0);
+            t += 5000;
+        }
+    }
+
+    add_step(b, t, S_PHASE, NULL, P_HIDDEN);
+    add_step(b, t, S_MIN, NULL, 0);
+    for (double u = 500; u < 5000 * k + 500; u += 500)
+        key_tap(b, t + u, ((int)(u / 500) & 1) ? "Right" : "Left");
+    t += 5000 * k + 800;
+    add_step(b, t, S_RESTORE, NULL, 0);
+    add_step(b, t + 100, S_END, NULL, 0);
+}
+
+static void run_step(bs_bench *b, bs_core *core, const step *s, double now)
+{
+    switch (s->kind) {
+    case S_PHASE:
+        set_phase(b, s->arg, now);
+        if (s->arg == P_STANDBY) {
+            printf("bench: STANDBY phase, %d s. %s Frames after %.0f s of it count against the bar.\n", b->standby_s,
+                   b->dpms ? "Turning the display off with kscreen-doctor."
+                           : "Turn the TV off NOW (second terminal: kscreen-doctor --dpms off) and back on when the next line says so.",
+                   b->standby_grace_s);
+            fflush(stdout);
+        }
+        break;
+    case S_KEY: {
+        bs_raw_key key = {.name = s->name, .kernel_code = 0, .down = s->arg != 0};
+        uint64_t rev = bs_core_model(core)->revision;
+        bs_core_on_key(core, &key);
+        if (s->arg && b->pending_input < 0 && bs_core_model(core)->revision != rev)
+            b->pending_input = now; /* only an input that changed the model owes a frame */
+        break;
+    }
+    case S_ACT:
+        bs_core_on_action(core, &(bs_action_event){.action = (bs_action)s->arg, .phase = BS_ACTION_PRESS});
+        bs_core_on_action(core, &(bs_action_event){.action = (bs_action)s->arg, .phase = BS_ACTION_RELEASE});
+        break;
+    case S_MIN:
+        BS_LOG_I("bench", "minimising the window");
+        SDL_MinimizeWindow(b->win);
+        break;
+    case S_RESTORE:
+        SDL_RestoreWindow(b->win);
+        break;
+    case S_DPMS:
+        BS_LOG_I("bench", "kscreen-doctor --dpms %s", s->arg ? "on" : "off");
+        if (system(s->arg ? "kscreen-doctor --dpms on >/dev/null 2>&1 &" : "kscreen-doctor --dpms off >/dev/null 2>&1 &"))
+            BS_LOG_W("bench", "couldn't run kscreen-doctor");
+        break;
+    case S_ANNOUNCE:
+        printf("bench: standby phase over: turn the TV back on now.\n");
+        fflush(stdout);
+        break;
+    case S_END:
+        set_phase(b, -1, now);
+        break;
+    }
+}
+
+static const bs_model_screen *top_screen(const bs_screen_model *m)
+{
+    return m->screen_count ? &m->screens[m->screen_count - 1] : NULL;
+}
+
+bool bs_bench_poll(bs_bench *b, bs_core *core, double now)
+{
+    if (b->gave_up)
+        return false;
+    if (b->base < 0) {
+        uint64_t rev = bs_core_model(core)->revision;
+        if (rev != b->seen_rev) {
+            b->seen_rev = rev;
+            b->rev_changed_at = now;
+        }
+        bool settled = now >= b->cold_abs + SETTLE_AFTER_HOME_MS &&
+                       (now - b->rev_changed_at >= QUIET_BEFORE_SCRIPT_MS ||
+                        now >= b->cold_abs + QUIET_GIVE_UP_AFTER_HOME_MS);
+        if (b->cold_ms >= 0 && settled) {
+            b->base = now;
+            build_script(b);
+            BS_LOG_I("bench", "script starts: %zu steps", b->nsteps);
+        } else if (b->cold_ms < 0 && now - b->t_create > COLD_START_GIVE_UP_MS) {
+            BS_LOG_E("bench", "no Home with cards after %.0f s: sync the catalog first (--sync-once)",
+                     COLD_START_GIVE_UP_MS / 1000);
+            b->gave_up = true;
+            return false;
+        }
+        return true;
+    }
+    while (b->next < b->nsteps && now >= b->base + b->steps[b->next].at) {
+        const step *s = &b->steps[b->next++];
+        run_step(b, core, s, now);
+        if (s->kind == S_END)
+            return false;
+    }
+    return true;
+}
+
+double bs_bench_next_deadline_ms(const bs_bench *b)
+{
+    if (b->gave_up)
+        return -1;
+    if (b->base < 0) {
+        if (b->cold_ms < 0)
+            return b->t_create + COLD_START_GIVE_UP_MS;
+        double due = b->cold_abs + SETTLE_AFTER_HOME_MS;
+        if (b->rev_changed_at + QUIET_BEFORE_SCRIPT_MS > due)
+            due = b->rev_changed_at + QUIET_BEFORE_SCRIPT_MS;
+        double cap = b->cold_abs + QUIET_GIVE_UP_AFTER_HOME_MS;
+        return due < cap ? due : cap;
+    }
+    return b->next < b->nsteps ? b->base + b->steps[b->next].at : -1;
+}
+
+/* ---- Create / hooks ----------------------------------------------------- */
+
+bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames)
+{
+    bs_bench *b = bs_xcalloc(1, sizeof *b);
+    b->win = window;
+    b->owns = owns_frames;
+    b->base = -1;
+    b->cold_ms = -1;
+    b->cur = -1;
+    b->pending_input = -1;
+    const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+    b->hz = dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0;
+    b->period_ms = 1000.0 / b->hz;
+    const char *e = getenv("BIGSCREEN_BENCH_SHORT");
+    b->short_run = e && e[0] && strcmp(e, "0") != 0;
+    e = getenv("BIGSCREEN_BENCH_STANDBY_S");
+    b->standby_s = e ? atoi(e) : 0;
+    e = getenv("BIGSCREEN_BENCH_DPMS");
+    b->dpms = e && e[0] && strcmp(e, "0") != 0;
+    e = getenv("BIGSCREEN_BENCH_STANDBY_GRACE_S");
+    b->standby_grace_s = e && e[0] ? atof(e) : (b->dpms ? HIDE_GRACE_MS / 1000.0 : 15.0);
+    e = getenv("BIGSCREEN_BENCH_JSON");
+    b->json_path = bs_xstrdup(e && e[0] ? e : "bigscreen-bench.json");
+
+    b->timer_queries = epoxy_gl_version() >= 33 || epoxy_has_gl_extension("GL_ARB_timer_query");
+    if (b->timer_queries)
+        for (int i = 0; i < QRING; i++)
+            glGenQueries(1, &b->q[i].id);
+
+    b->t_create = bs_mono_ms();
+    double start_s = 0;
+    read_stat(NULL, &start_s);
+    b->boot_start_ms = start_s * 1000.0;
+    set_phase(b, P_LOAD, b->t_create);
+    BS_LOG_I("bench", "%.3f Hz (%.2f ms budget), pacing %s, timer queries %s", b->hz, b->period_ms,
+             b->owns ? "from the frame callback" : "by swap interval 1", b->timer_queries ? "on" : "unavailable");
+    return b;
+}
+
+void bs_bench_destroy(bs_bench *b)
+{
+    if (!b)
+        return;
+    if (b->timer_queries)
+        for (int i = 0; i < QRING; i++)
+            glDeleteQueries(1, &b->q[i].id);
+    for (int i = 0; i < P_COUNT; i++) {
+        free(b->ph[i].sw_int.v);
+        free(b->ph[i].cb_int.v);
+        free(b->ph[i].cpu.v);
+        free(b->ph[i].gpu.v);
+        free(b->ph[i].tot.v);
+        free(b->ph[i].lat.v);
+    }
+    free(b->steps);
+    free(b->json_path);
+    free(b);
+}
+
+void bs_bench_frame_begin(bs_bench *b)
+{
+    b->fr_t0 = bs_mono_ms();
+    b->fr_phase = b->cur;
+    b->cb_at_begin = b->cb_last;
+    b->cb_begin_valid = b->cb_valid;
+    b->q_active = false;
+    if (b->timer_queries && !b->q[b->qi].busy) {
+        glBeginQuery(GL_TIME_ELAPSED, b->q[b->qi].id);
+        b->q_active = true;
+    }
+}
+
+void bs_bench_frame_end(bs_bench *b)
+{
+    b->fr_cpu = bs_mono_ms() - b->fr_t0;
+    if (b->q_active) {
+        glEndQuery(GL_TIME_ELAPSED);
+        b->q[b->qi].busy = true;
+        b->q[b->qi].phase = b->fr_phase;
+        b->q[b->qi].cpu = b->fr_cpu;
+        b->qi = (b->qi + 1) % QRING;
+        b->q_active = false;
+    }
+}
+
+static void poll_queries(bs_bench *b)
+{
+    for (int i = 0; i < QRING; i++) {
+        qslot *s = &b->q[i];
+        if (!s->busy)
+            continue;
+        GLint ready = 0;
+        glGetQueryObjectiv(s->id, GL_QUERY_RESULT_AVAILABLE, &ready);
+        if (!ready)
+            continue;
+        GLuint64 ns = 0;
+        glGetQueryObjectui64v(s->id, GL_QUERY_RESULT, &ns);
+        s->busy = false;
+        if (s->phase >= 0) {
+            phase *p = &b->ph[s->phase];
+            dv_push(&p->gpu, (double)ns / 1e6);
+            dv_push(&p->tot, s->cpu + (double)ns / 1e6);
+        }
+    }
+}
+
+void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
+{
+
+    if (b->timer_queries)
+        poll_queries(b);
+
+    if (b->cold_ms < 0) {
+        const bs_model_screen *top = top_screen(model);
+        bool cards = false;
+        if (top && top->kind == BS_SCREEN_home)
+            for (size_t i = 0; i < model->section_count; i++)
+                cards = cards || model->sections[i].item_count > 0;
+        if (cards) {
+            struct timespec ts;
+            clock_gettime(CLOCK_BOOTTIME, &ts);
+            b->cold_ms = (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6 - b->boot_start_ms;
+            b->cold_abs = now;
+            BS_LOG_I("bench", "first Home frame with cards, %.0f ms after the process started", b->cold_ms);
+        }
+    }
+
+    if (b->cur >= 0) {
+        phase *p = &b->ph[b->cur];
+        p->frames++;
+        dv_push(&p->cpu, b->fr_cpu);
+        if (now >= p->t0 + p->grace_ms) {
+            p->late_frames++;
+            if (defs[b->cur].idle || defs[b->cur].silent)
+                BS_LOG_I("bench", "a frame was drawn %.0f ms into %s (screen %d, revision %llu)", now - p->t0,
+                         defs[b->cur].name, top_screen(model) ? (int)top_screen(model)->kind : -1,
+                         (unsigned long long)model->revision);
+        }
+        bool continuous = b->have_prev && !b->slept;
+        b->burst = continuous ? b->burst + 1 : 1;
+        /* Missed vsyncs: swap to swap between frames that followed straight
+         * on from each other. Every frame waits for the previous one's frame
+         * callback, so 1.5 periods or more means a callback was missed. */
+        if (continuous) {
+            double d = now - b->last_swap;
+            dv_push(&p->sw_int, d);
+            double slots = floor(d / b->period_ms + 0.5);
+            if (slots < 1)
+                slots = 1;
+            p->slots += (long)slots;
+            if (d > 1.5 * b->period_ms)
+                p->missed += (long)slots - 1;
+            p->cont_ms += d;
+            p->cont_n++;
+        }
+        /* The compositor's stamps: the callback a frame starts after answers
+         * the frame before it, stamped when that one reached the screen, so
+         * two stamps one frame apart are the presentation interval of the two
+         * frames before. KWin's first stamps after an idle stretch are off by
+         * up to 100 ms, so only the steady state (fourth frame of a run on)
+         * counts. Used for the interval columns and "faster than the display". */
+        if (b->owns && b->cb_begin_valid && b->cb_prev_valid && b->prev_continuous && b->burst >= 4) {
+            double c = (double)(uint32_t)(b->cb_at_begin - b->cb_at_prev);
+            dv_push(&p->cb_int, c);
+            p->cb_slots++;
+        }
+        if (b->pending_input >= 0)
+            dv_push(&p->lat, now - b->pending_input);
+    }
+    b->pending_input = -1;
+    b->prev_continuous = b->have_prev && !b->slept;
+    b->have_prev = true;
+    b->last_swap = now;
+    b->slept = false;
+    b->cb_at_prev = b->cb_at_begin;
+    b->cb_prev_valid = b->cb_begin_valid;
+}
+
+void bs_bench_slept(bs_bench *b) { b->slept = true; }
+
+void bs_bench_wake(bs_bench *b, double t0, double t1)
+{
+    if (b->cur < 0)
+        return;
+    phase *p = &b->ph[b->cur];
+    p->wakes++;
+    if (t1 - t0 > p->wake_max_ms)
+        p->wake_max_ms = t1 - t0;
+}
+
+void bs_bench_frame_callback(void *user, uint32_t time_ms)
+{
+    bs_bench *b = user;
+    b->cb_last = time_ms;
+    b->cb_valid = true;
+}
+
+/* ---- Report ------------------------------------------------------------- */
+
+typedef enum verdict { V_PASS, V_FAIL, V_SKIP } verdict;
+typedef struct bar {
+    const char *phase;
+    const char *what;
+    double value, limit;
+    const char *unit;
+    verdict v;
+    const char *note;
+} bar;
+
+#define MAX_BARS 64
+
+static double secs(const phase *p) { return (p->t1 - p->t0) / 1000.0; }
+
+static void add_bar(bar *bars, int *n, const char *pname, const char *what, double value, double limit,
+                    const char *unit, verdict v, const char *note)
+{
+    if (*n < MAX_BARS)
+        bars[(*n)++] = (bar){pname, what, value, limit, unit, v, note};
+}
+
+static void json_num(FILE *f, const char *key, double v, bool last)
+{
+    if (isnan(v))
+        fprintf(f, "\"%s\": null%s", key, last ? "" : ", ");
+    else
+        fprintf(f, "\"%s\": %.3f%s", key, v, last ? "" : ", ");
+}
+
+bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, int fb_w, int fb_h)
+{
+    set_phase(b, -1, bs_mono_ms());
+    if (b->timer_queries)
+        poll_queries(b);
+    bar bars[MAX_BARS];
+    int nb = 0;
+    double budget = b->period_ms;
+
+    printf("\nbigscreen --bench: %s, %dx%d at %.3f Hz (vsync budget %.2f ms, half %.2f ms)\n", backend, fb_w, fb_h,
+           b->hz, budget, budget / 2);
+    printf("GL: %s; pacing: %s; timer queries: %s\n\n", gl_renderer,
+           b->owns ? "Wayland frame callback" : "swap interval 1", b->timer_queries ? "on" : "unavailable");
+    printf("%-12s %6s %6s | %7s %7s %6s | %6s %6s %6s %6s | %6s %6s | %5s %5s %6s %4s\n", "phase", "secs", "frames",
+           "int p50", "int p99", "miss%", "cpu50", "cpu95", "gpu95", "c+g95", "lat50", "lat99", "cpu%", "sw/s",
+           "mainsw", "late");
+    FILE *jf = fopen(b->json_path, "w");
+    if (jf) {
+        fprintf(jf, "{\n  \"backend\": \"%s\", \"gl_renderer\": \"%s\", \"width\": %d, \"height\": %d,\n", backend,
+                gl_renderer, fb_w, fb_h);
+        fprintf(jf, "  \"refresh_hz\": %.3f, \"vsync_budget_ms\": %.3f, \"pacing\": \"%s\", \"timer_queries\": %s,\n",
+                b->hz, budget, b->owns ? "frame_callback" : "swap_interval_1", b->timer_queries ? "true" : "false");
+        if (b->cold_ms < 0)
+            fprintf(jf, "  \"cold_start_ms\": null,\n  \"phases\": [\n");
+        else
+            fprintf(jf, "  \"cold_start_ms\": %.1f,\n  \"phases\": [\n", b->cold_ms);
+    }
+    bool first_json = true;
+    for (int i = 0; i < P_COUNT; i++) {
+        phase *p = &b->ph[i];
+        const phase_def *d = &defs[i];
+        if (!p->ran)
+            continue;
+        double s = secs(p);
+        dv *iv = &p->sw_int;
+        double i50 = pct(iv, 50), i99 = pct(iv, 99);
+        double c50 = pct(&p->cpu, 50), c95 = pct(&p->cpu, 95);
+        double g95 = pct(&p->gpu, 95);
+        double t95 = pct(&p->tot, 95);
+        double l50 = pct(&p->lat, 50), l99 = pct(&p->lat, 99);
+        double missed_pct = p->slots ? 100.0 * (double)p->missed / (double)p->slots : 0;
+        double fps = p->cont_ms > 0 ? 1000.0 * (double)p->cont_n / p->cont_ms : 0;
+        double cpu_pct = s > 0 ? 100.0 * (p->cpu1_ms - p->cpu0_ms) / (p->t1 - p->t0) : 0;
+        double sw_s = s > 0 ? (double)p->sw_all / s : 0;
+        printf("%-12s %6.1f %6ld | %7.2f %7.2f %6.2f | %6.2f %6.2f %6.2f %6.2f | %6.1f %6.1f | %5.1f %5.1f %6ld %4ld\n",
+               d->name, s, p->frames, i50, i99, missed_pct, c50, c95, g95, t95, l50, l99, cpu_pct, sw_s, p->sw_main,
+               p->late_frames);
+
+        if (d->animating) {
+            if (b->timer_queries && p->tot.n)
+                add_bar(bars, &nb, d->name, "frame CPU+GPU p95 within half the vsync budget", t95, budget / 2, "ms",
+                        t95 <= budget / 2 ? V_PASS : V_FAIL, NULL);
+            else
+                add_bar(bars, &nb, d->name, "frame CPU p95 within half the vsync budget (no GPU times)", c95,
+                        budget / 2, "ms", p->frames && c95 <= budget / 2 ? V_PASS : V_FAIL, NULL);
+            add_bar(bars, &nb, d->name, "missed vsyncs", missed_pct, MISSED_BAR_PCT, "%",
+                    p->slots && missed_pct <= MISSED_BAR_PCT ? V_PASS : V_FAIL,
+                    p->slots ? NULL : "no continuous frames were drawn");
+            add_bar(bars, &nb, d->name, "back-to-back frame rate within 2% of the display's", fps,
+                    b->hz * 1.02, " fps", fps <= b->hz * 1.02 ? V_PASS : V_FAIL, NULL);
+        }
+        if (d->idle) {
+            add_bar(bars, &nb, d->name, "frames drawn", (double)p->frames, 0, "", p->frames == 0 ? V_PASS : V_FAIL,
+                    NULL);
+            add_bar(bars, &nb, d->name, "idle wakeups per second (all threads)", sw_s, IDLE_WAKE_BAR_PER_S, "/s",
+                    sw_s < IDLE_WAKE_BAR_PER_S ? V_PASS : V_FAIL, NULL);
+        }
+        if (d->silent)
+            add_bar(bars, &nb, d->name, "frames drawn after the grace period", (double)p->late_frames, 0, "",
+                    p->late_frames == 0 ? V_PASS : V_FAIL, NULL);
+        if (jf) {
+            fprintf(jf, "%s    {\"name\": \"%s\", \"description\": \"%s\", ", first_json ? "" : ",\n", d->name, d->what);
+            first_json = false;
+            json_num(jf, "seconds", s, false);
+            fprintf(jf, "\"frames\": %ld, \"late_frames\": %ld, ", p->frames, p->late_frames);
+            json_num(jf, "interval_p50_ms", i50, false);
+            json_num(jf, "interval_p99_ms", i99, false);
+            fprintf(jf, "\"interval_source\": \"%s\", \"swap_intervals\": %ld, \"vsync_slots\": %ld, \"missed_vsyncs\": %ld, ",
+                    "swap", (long)p->sw_int.n, p->slots, p->missed);
+            { dv *sw = &p->sw_int; json_num(jf, "swap_interval_p50_ms", pct(sw, 50), false); json_num(jf, "swap_interval_p99_ms", pct(sw, 99), false); }
+            json_num(jf, "missed_pct", missed_pct, false);
+            fprintf(jf, "\"callback_intervals\": %ld, \"back_to_back_fps\": %.2f, ", p->cb_slots, fps);
+            json_num(jf, "callback_interval_p50_ms", pct(&p->cb_int, 50), false);
+            json_num(jf, "callback_interval_p99_ms", pct(&p->cb_int, 99), false);
+            json_num(jf, "cpu_p50_ms", c50, false);
+            json_num(jf, "cpu_p95_ms", c95, false);
+            json_num(jf, "gpu_p95_ms", g95, false);
+            json_num(jf, "cpu_gpu_p95_ms", t95, false);
+            json_num(jf, "latency_p50_ms", l50, false);
+            json_num(jf, "latency_p99_ms", l99, false);
+            fprintf(jf, "\"wake_events\": %ld, ", p->wakes);
+            json_num(jf, "wake_drain_max_ms", p->wake_max_ms, false);
+            fprintf(jf, "\"ctx_switches\": %ld, \"main_thread_ctx_switches\": %ld, ", p->sw_all, p->sw_main);
+            json_num(jf, "ctx_switches_per_s", sw_s, false);
+            json_num(jf, "process_cpu_pct", cpu_pct, true);
+            fprintf(jf, "}");
+        }
+    }
+    if (jf)
+        fprintf(jf, "\n  ],\n");
+
+    printf("\ncolumns: int = swap-to-swap ms between back-to-back frames (the compositor's callback stamps are in the JSON);\n"
+           "miss%% = missed vsyncs over vsync slots, from swap-to-swap intervals of back-to-back frames (> 1.5 periods);\n"
+           "cpu/gpu/c+g = frame CPU, GPU (GL_TIME_ELAPSED) and their sum, ms; lat = input to swap, ms;\n"
+           "cpu%% = process CPU as a share of one core; sw/s, mainsw = voluntary context switches (all threads per\n"
+           "second, main thread total); late = frames swapped 600 ms or more into the phase (standby: BIGSCREEN_BENCH_STANDBY_GRACE_S).\n");
+    printf("\nwake events and the longest drain (workers into the core, on the loop thread):\n");
+    for (int i = 0; i < P_COUNT; i++)
+        if (b->ph[i].ran && b->ph[i].wakes)
+            printf("  %-12s %ld wakes, longest %.1f ms\n", defs[i].name, b->ph[i].wakes, b->ph[i].wake_max_ms);
+    printf("\ncold start to the first Home frame with cards: ");
+    if (b->cold_ms < 0)
+        printf("never reached Home with cards\n");
+    else
+        printf("%.0f ms\n", b->cold_ms);
+    add_bar(bars, &nb, "load", "cold start to Home", b->cold_ms < 0 ? NAN : b->cold_ms, COLD_START_BAR_MS, "ms",
+            b->cold_ms >= 0 && b->cold_ms < COLD_START_BAR_MS ? V_PASS : V_FAIL,
+            b->cold_ms < 0 ? "Home never showed cards (sync the catalog first)" : NULL);
+    if (b->standby_s <= 0)
+        add_bar(bars, &nb, "standby", "frames drawn in standby", NAN, 0, "", V_SKIP,
+                "not run: set BIGSCREEN_BENCH_STANDBY_S on the machine with the TV");
+
+    bool all = true;
+    printf("\nbars:\n");
+    if (jf)
+        fprintf(jf, "  \"bars\": [\n");
+    for (int i = 0; i < nb; i++) {
+        const bar *r = &bars[i];
+        const char *vs = r->v == V_PASS ? "PASS" : r->v == V_FAIL ? "FAIL" : "skip";
+        if (r->v == V_FAIL)
+            all = false;
+        printf("  %s  %-12s %-52s ", vs, r->phase, r->what);
+        if (isnan(r->value))
+            printf("n/a");
+        else
+            printf("%.2f%s (limit %.2f%s)", r->value, r->unit, r->limit, r->unit);
+        if (r->note)
+            printf("  [%s]", r->note);
+        printf("\n");
+        if (jf) {
+            fprintf(jf, "    {\"phase\": \"%s\", \"bar\": \"%s\", ", r->phase, r->what);
+            json_num(jf, "value", r->value, false);
+            json_num(jf, "limit", r->limit, false);
+            fprintf(jf, "\"result\": \"%s\"}%s\n", vs, i + 1 < nb ? "," : "");
+        }
+    }
+    printf("\n%s\n", all ? "bench: all bars held" : "bench: BARS FAILED");
+    if (jf) {
+        fprintf(jf, "  ],\n  \"pass\": %s\n}\n", all ? "true" : "false");
+        fclose(jf);
+        printf("JSON written to %s\n", b->json_path);
+    } else {
+        printf("couldn't write %s\n", b->json_path);
+    }
+    return all && !b->gave_up;
+}

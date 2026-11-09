@@ -32,6 +32,7 @@
 typedef struct bs_ui_options {
     const char *font_dir; /* holds Inter-*.ttf */
     bool windowed;        /* dev: a 1920x1080 window instead of fullscreen */
+    bool bench;           /* `--bench` (bench.h): run the scripted tour, report, end; rc 1 if a bar failed */
     /* Dev aids (BIGSCREEN_SCREENSHOT, BIGSCREEN_ACTIONS,
      * BIGSCREEN_SCREENSHOT_DELAY_MS): */
     const char *screenshot_path; /* write a frame as PNG, then exit */

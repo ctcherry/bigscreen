@@ -16,3 +16,7 @@ bigscreen's main loop blocks in `SDL_WaitEvent` or `SDL_WaitEventTimeout` until 
 - Animation clocks keep running through a stall, so the screen comes back at the end state.
 - A fully covered window still gets callbacks on KWin and keeps drawing its (short) animations.
 - If waiting for the callback costs missed vsyncs, allow one frame in flight rather than going back to SDL's wait.
+
+## Amendment: one frame in flight was measured and rejected (ticket 24)
+
+`bigscreen --bench` can run with `BIGSCREEN_FRAMES_IN_FLIGHT=2`, which lets the next frame start while one frame callback is still unanswered. On the dev box (KDE Wayland, UHD 630, 3840x2015 at 60 Hz) it removed most missed vsyncs (0.0 to 2.7% in the animating phases, against 2 to 11% with one callback), but the loop drew 98 to 116 frames a second: KWin answers the two outstanding callbacks together, so the display shows every second frame and the GPU does twice the work. That breaks the "never draw faster than the display" bar, so the rule stays one frame per answered callback. The misses that remain are frame cost (GPU time at 4K), to be fixed in the renderer, not in the pacing. The flag stays as a dev measurement.

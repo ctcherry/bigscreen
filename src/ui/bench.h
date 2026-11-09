@@ -1,0 +1,67 @@
+/*
+ * `bigscreen --bench` (ticket 24): a scripted run of the real window that
+ * reports, per phase, what the Platform Loop and Renderer cost, and checks
+ * it against the agreed bars (spec, "Outside the automated seams").
+ *
+ * The loop calls these hooks and nothing else; the script drives the core
+ * only through bs_core_on_key / bs_core_on_action, like a Household would.
+ * Phases: load (start to Home with cards, plus a settle), idle, home-scroll,
+ * home-fanart (cross-fades), movies-grid, pages (open and close), standby
+ * (only when asked for), hidden (the window is minimised).
+ *
+ * Per phase: frame intervals (swap to swap, and between frame callbacks
+ * on Wayland) p50/p99, missed vsyncs, frame CPU and GPU time (GL
+ * timer queries), input-to-swap latency, idle wakeups (context switches),
+ * frames drawn while hidden or in standby, process CPU. Overall: cold start
+ * to the first Home frame with cards.
+ *
+ * Bars (a phase is only checked where it applies):
+ *   frame CPU+GPU p95 <= half the vsync budget        (animating phases)
+ *   missed vsyncs <= 1%, none ahead of the display    (animating phases)
+ *   0 frames while hidden or in standby
+ *   idle: 0 frames, < 1 wakeup/s over all threads
+ *   cold start to Home < 1000 ms
+ *
+ * Environment (read here; the CLI only has --bench):
+ *   BIGSCREEN_BENCH_JSON=<file>   where the JSON goes (default ./bigscreen-bench.json)
+ *   BIGSCREEN_BENCH_STANDBY_S=<n> add a standby phase of n seconds: the operator turns
+ *                                 the TV off meanwhile (see the ticket), 0/unset = skip
+ *   BIGSCREEN_BENCH_DPMS=1        run `kscreen-doctor --dpms off` at the start of the
+ *                                 standby phase and `--dpms on` at its end
+ *   BIGSCREEN_BENCH_SHORT=1       a quarter-length script, for mechanics checks
+ */
+#ifndef BS_UI_BENCH_H
+#define BS_UI_BENCH_H
+
+#include <SDL3/SDL.h>
+#include <stdbool.h>
+
+#include "core/core.h"
+
+typedef struct bs_bench bs_bench;
+
+/* Needs the GL context current. `owns_frames`: the pacer paces from the
+ * Wayland frame callback (its timestamps then measure the vsyncs). */
+bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames);
+/* Prints the report and writes the JSON; true when every bar held. */
+bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, int fb_w, int fb_h);
+void bs_bench_destroy(bs_bench *b);
+
+/* Top of each loop iteration. Runs the script; false once it is over (the
+ * loop should quit). */
+bool bs_bench_poll(bs_bench *b, bs_core *core, double now_ms);
+/* When the script next needs the loop (monotonic ms), or -1. */
+double bs_bench_next_deadline_ms(const bs_bench *b);
+
+/* Around the drawing of one frame (the GPU query brackets them). */
+void bs_bench_frame_begin(bs_bench *b);
+void bs_bench_frame_end(bs_bench *b);
+/* Right after SDL_GL_SwapWindow returned. */
+void bs_bench_swapped(bs_bench *b, double now_ms, const bs_screen_model *model);
+/* The loop went to sleep (waiting for an event or a deadline). */
+void bs_bench_slept(bs_bench *b);
+/* The wake handler ran from t0 to t1 (the workers drained into the core). */
+void bs_bench_wake(bs_bench *b, double t0_ms, double t1_ms);
+/* A frame callback was answered; `time_ms` is the compositor's timestamp. */
+void bs_bench_frame_callback(void *b, uint32_t time_ms);
+#endif

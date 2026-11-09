@@ -10,6 +10,7 @@
 #include "core/log.h"
 #include "core/util.h"
 #include "ui/devices.h"
+#include "ui/bench.h"
 #include "ui/keys.h"
 #include "ui/mono.h"
 #include "ui/pacer.h"
@@ -60,6 +61,7 @@ typedef struct loop {
     bool screensaver_off;   /* inhibited for the playback session */
     bs_devices *devices;    /* pads, mouse, the pointer's hiding (devices.c) */
     int sub_pos;            /* mpv sub-pos as last set; 0 = not yet */
+    bs_bench *bench;        /* --bench's hooks (bench.c); NULL otherwise */
 } loop;
 
 /* Try again: the CLI starts over and hands back a new core. */
@@ -190,9 +192,12 @@ static void handle_event(loop *L, const SDL_Event *e)
                 bs_devices_on_wake(L->devices, bs_mono_ms());
             /* On wake: drain the workers' queues into the core and the
              * renderer (workers.c). */
+            double t0 = L->bench ? bs_mono_ms() : 0;
             if (L->core && bs_workers_on_wake(L->core, L->renderer, L->opt))
                 L->dirty = true;
             bs_ui_raise_take(L->window, L->opt->raise); /* a second launch */
+            if (L->bench)
+                bs_bench_wake(L->bench, t0, bs_mono_ms());
         }
         break;
     }
@@ -315,6 +320,12 @@ static void sleep_until_needed(loop *L, double now)
     double shot = dev_shot_due_ms(L);
     if (shot >= 0 && (wake < 0 || shot < wake))
         wake = shot;
+    if (L->bench) {
+        double bd = bs_bench_next_deadline_ms(L->bench);
+        if (bd >= 0 && (wake < 0 || bd < wake))
+            wake = bd;
+        bs_bench_slept(L->bench);
+    }
     if (L->stalled && (wake < 0 || now + BS_PACE_STALLED_POLL_MS < wake))
         wake = now + BS_PACE_STALLED_POLL_MS;
     double dev = L->devices ? bs_devices_next_ms(L->devices, playback_on(L)) : -1;
@@ -342,6 +353,8 @@ static void run(loop *L)
 {
     while (!L->quit) {
         double now = bs_mono_ms();
+        if (L->bench && !bs_bench_poll(L->bench, L->core, now))
+            break;
         int64_t dl = bs_core_next_deadline_ms(L->core);
         if (dl >= 0 && now >= (double)dl)
             bs_core_tick(L->core);
@@ -401,9 +414,13 @@ static void run(loop *L)
         video = showing_video(L, model);
         /* The video first, into the default framebuffer, without waiting
          * for its target time; the UI goes on top (renderer.h). */
+        if (L->bench)
+            bs_bench_frame_begin(L->bench);
         if (video)
             bs_mpv_player_render(L->opt->player, L->fb_w, L->fb_h);
         bs_renderer_draw(L->renderer, model, L->fb_w, L->fb_h, now);
+        if (L->bench)
+            bs_bench_frame_end(L->bench);
         /* A frame drawn mid-animation is followed by one more, so the last
          * frame shows the exact end state even if it falls between vsyncs. */
         bool mid_animation = bs_renderer_animations_end(L->renderer, now) >= 0;
@@ -417,6 +434,8 @@ static void run(loop *L)
         }
         bs_pacer_before_swap(L->pacer, bs_mono_ms());
         SDL_GL_SwapWindow(L->window);
+        if (L->bench)
+            bs_bench_swapped(L->bench, bs_mono_ms(), model);
         if (video)
             bs_mpv_player_report_swap(L->opt->player);
     }
@@ -500,9 +519,16 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     bs_workers_start(opt);
     L.devices = bs_devices_start(L.window, pads);
 
+    if (opt->bench) {
+        L.bench = bs_bench_create(L.window, bs_pacer_owns_frames(L.pacer));
+        bs_pacer_set_observer(L.pacer, bs_bench_frame_callback, L.bench);
+    }
     run(&L);
     BS_LOG_I("ui", "window closed after %ld frames", L.frames);
     rc = 0;
+    if (L.bench && !bs_bench_finish(L.bench, SDL_GetCurrentVideoDriver(), (const char *)glGetString(GL_RENDERER),
+                                    L.fb_w, L.fb_h))
+        rc = 1; /* a bar failed (the report says which) */
 
 out:
     bs_devices_stop(L.devices);
@@ -510,6 +536,7 @@ out:
     if (opt->player)
         bs_mpv_player_detach(opt->player); /* while the GL context is current */
     atomic_store(&wake_type, 0u);
+    bs_bench_destroy(L.bench);
     bs_renderer_destroy(L.renderer);
     bs_pacer_destroy(L.pacer);
     if (ctx)

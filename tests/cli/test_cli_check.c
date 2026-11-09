@@ -206,6 +206,13 @@ static void test_keys_problems_are_reported(void)
 static void test_bad_usage_exits_2(void)
 {
     cli_env *env = cli_env_new();
+    cli_result b = cli_run(env, "--bench", "--check", NULL);
+    CHECK_INT(b.exit_code, 2);
+    CHECK_CONTAINS(b.err, "--bench takes only --config");
+    cli_result_free(&b);
+    b = cli_run(env, "--help", NULL);
+    CHECK_CONTAINS(b.out, "--bench");
+    cli_result_free(&b);
     cli_result r = cli_run(env, "--frobnicate", NULL);
     CHECK_INT(r.exit_code, 2);
     CHECK_CONTAINS(r.err, "unknown option \"--frobnicate\"");

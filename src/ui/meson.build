@@ -37,6 +37,7 @@ bigscreen_ui = static_library('bigscreen_ui',
   ui_protocol_files + files(
     'raise.c',
     'backdrop_draw.c',
+    'bench.c',
     'cards.c',
     'devices.c',
     'gfx.c',

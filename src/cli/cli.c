@@ -36,6 +36,7 @@ typedef struct cli_options {
     bool sync_once;         /* dev: fetch the catalog headless, then exit */
     bool display_modes;     /* the `display-modes` subcommand */
     bool keys;              /* the `keys` subcommand */
+    bool bench;             /* --bench: the scripted performance run */
 } cli_options;
 
 static const char usage_text[] =
@@ -56,6 +57,10 @@ static const char usage_text[] =
     "                   window to quit (no key does)\n"
     "  display-modes    list the outputs and modes bigscreen can switch between,\n"
     "                   and any display-mode marker left over; changes nothing\n"
+    "  --bench          run a scripted tour of the real window (idle, scrolling,\n"
+    "                   cross-fades, pages, hidden), print per-phase frame timing\n"
+    "                   against the bars and write bigscreen-bench.json; exits\n"
+    "                   non-zero if a bar fails (needs a synced catalog)\n"
     "  --sync-once      fetch the Radarr catalog into the local catalog, then\n"
     "                   exit without opening the window (for development)\n"
     "  --help           show this help\n";
@@ -77,6 +82,8 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
             opt->config_path = argv[++i];
         } else if (strncmp(a, "--config=", 9) == 0 && a[9]) {
             opt->config_path = a + 9;
+        } else if (strcmp(a, "--bench") == 0) {
+            opt->bench = true;
         } else if (strcmp(a, "--sync-once") == 0) {
             opt->sync_once = true;
         } else if (strcmp(a, "paths") == 0 && i == 1) {
@@ -110,12 +117,18 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
         fprintf(stderr, "bigscreen: display-modes takes no options.\n");
         return false;
     }
+    if (opt->bench && (opt->paths || opt->check || opt->keys || opt->display_modes || opt->sync_once)) {
+        fprintf(stderr, "bigscreen: --bench takes only --config.\n");
+        return false;
+    }
     if (opt->sync_once && (opt->paths || opt->check)) {
         fprintf(stderr, "bigscreen: --sync-once can't be used with paths or --check.\n");
         return false;
     }
     return true;
 }
+
+static bool g_bench; /* --bench: handed to the window by run_window */
 
 static const char *env_lookup(const char *name) { return getenv(name); }
 
@@ -395,6 +408,7 @@ static int run_window(bs_core *core, const char *font_dir, bs_artwork *artwork, 
     bs_ui_options ui = {
         .font_dir = font_dir,
         .windowed = windowed && windowed[0] && strcmp(windowed, "0") != 0,
+        .bench = g_bench,
         .screenshot_path = getenv("BIGSCREEN_SCREENSHOT"),
         .actions = getenv("BIGSCREEN_ACTIONS"),
         .screenshot_delay_ms = delay && delay[0] ? atof(delay) : -1,
@@ -579,6 +593,7 @@ int bs_cli_main(int argc, char **argv)
     }
     bs_input_set_key_name_known(bs_keys_name_known); /* [keys] validation asks SDL's tables; no video needed */
 
+    g_bench = opt.bench;
     bs_log_file_sink sink = {0};
     bs_log_file_sink_install(&sink);
 
