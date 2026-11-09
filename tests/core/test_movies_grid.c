@@ -197,7 +197,9 @@ static void test_focus_never_wraps_at_the_edges(void)
     test_env *env = test_env_new();
     bs_core *core = start_with_movies(env, 2 * COLS);
 
-    press(core, BS_ACTION_LEFT); /* left edge */
+    press(core, BS_ACTION_LEFT); /* left edge: focus goes to the rail (07), never to another row */
+    CHECK_INT(focused_index(core), -1);
+    press(core, BS_ACTION_RIGHT);
     CHECK_INT(focused_index(core), 0);
     press(core, BS_ACTION_UP); /* top edge */
     CHECK_INT(focused_index(core), 0);
@@ -217,6 +219,8 @@ static void test_focus_never_wraps_at_the_edges(void)
     press(core, BS_ACTION_LEFT); /* left edge of a later row: never onto the row above */
     for (int i = 0; i < COLS + 3; i++)
         press(core, BS_ACTION_LEFT);
+    CHECK_INT(focused_index(core), -1); /* on the rail */
+    press(core, BS_ACTION_RIGHT);
     CHECK_INT(focused_index(core), 0);
     test_env_free(env);
 }
@@ -258,7 +262,7 @@ static void test_other_actions_leave_focus_alone(void)
     bs_core *core = start_with_movies(env, 10);
     press(core, BS_ACTION_RIGHT);
     for (int a = 0; a < BS_ACTION_COUNT; a++)
-        if (!bs_action_is_direction((bs_action)a))
+        if (!bs_action_is_direction((bs_action)a) && a != BS_ACTION_BACK) /* Back goes to the rail */
             press(core, (bs_action)a);
     CHECK_INT(focused_index(core), 1);
     CHECK_INT(bs_core_model(core)->screen_count, 1);
@@ -272,7 +276,6 @@ static void test_the_revision_moves_only_when_the_model_changes(void)
     bs_core *core = start_with_movies(env, 10);
     uint64_t r0 = bs_core_model(core)->revision;
     CHECK(bs_core_model(core)->revision == r0); /* reading again is no change */
-    press(core, BS_ACTION_LEFT);                /* column 0: not consumed */
     press(core, BS_ACTION_SEARCH);              /* no Search yet */
     bs_core_tick(core);                         /* nothing due */
     CHECK(bs_core_model(core)->revision == r0);

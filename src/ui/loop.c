@@ -52,6 +52,8 @@ typedef struct loop {
 static void send_action(loop *L, bs_action a)
 {
     bs_core_on_action(L->core, &(bs_action_event){.action = a});
+    if (bs_core_model(L->core)->quit_requested)
+        L->quit = true;
 }
 
 static void handle_event(loop *L, const SDL_Event *e)

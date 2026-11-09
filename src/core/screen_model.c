@@ -56,7 +56,7 @@ void bs_model_clear(bs_screen_model *model)
     }
     free(model->screens);
     free(model->sections);
-    *model = (bs_screen_model){.focus = {-1, -1}, .next_deadline_ms = -1};
+    *model = (bs_screen_model){.focus = {-1, -1}, .next_deadline_ms = -1, .rail = {.focus_entry = -1}};
 }
 
 #define GROW(array, count, cap)                                                            \

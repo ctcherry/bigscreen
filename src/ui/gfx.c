@@ -226,6 +226,35 @@ void bs_gfx_rrect(bs_rect r, float radius, bs_color top, bs_color bottom)
               radius * s, MODE_RRECT, 0, 0);
 }
 
+void bs_gfx_line(float x0, float y0, float x1, float y1, float width, bs_color c)
+{
+    float s = G.view.scale;
+    float ax = x0 * s + G.view.off_x, ay = y0 * s + G.view.off_y;
+    float bx = x1 * s + G.view.off_x, by = y1 * s + G.view.off_y;
+    float len = hypotf(bx - ax, by - ay);
+    float dx = len > 0 ? (bx - ax) / len : 1, dy = len > 0 ? (by - ay) / len : 0;
+    float w = width * s;
+    float hx = len / 2 + w / 2, hy = w / 2; /* the capsule's half size */
+    float mx = hx + 1, my = hy + 1;         /* so the anti-aliased edge isn't cut off */
+    float cx = (ax + bx) / 2, cy = (ay + by) / 2;
+    if (G.nv + 6 > MAX_VERTS)
+        bs_gfx_flush();
+    float a = c.a * G.alpha;
+    vtx c4[4];
+    for (int i = 0; i < 4; i++) {
+        float sx = (i == 1 || i == 2) ? mx : -mx;
+        float sy = i >= 2 ? my : -my;
+        c4[i] = (vtx){.hx = hx, .hy = hy, .rad = hy, .mode = MODE_RRECT, .r = c.r * a, .g = c.g * a, .b = c.b * a, .a = a};
+        c4[i].x = cx + dx * sx - dy * sy;
+        c4[i].y = cy + dy * sx + dx * sy;
+        c4[i].lx = sx;
+        c4[i].ly = sy;
+    }
+    vtx *v = &G.verts[G.nv];
+    v[0] = c4[0], v[1] = c4[1], v[2] = c4[2], v[3] = c4[0], v[4] = c4[2], v[5] = c4[3];
+    G.nv += 6;
+}
+
 void bs_gfx_ring(bs_rect r, float radius, float width, float glow, bs_color c)
 {
     float s = G.view.scale;

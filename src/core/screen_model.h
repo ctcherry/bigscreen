@@ -16,8 +16,8 @@
  *               tell "same as last time" without comparing contents.
  *
  * Still to come, appended here by their tickets: the information area
- * (focused Title's details and fanart), Notices (toast and list), the rail,
- * and playback state.
+ * (focused Title's details and fanart), Notices (toast and list) and
+ * playback state.
  *
  * Screens fill the model in their build_model op with the builder
  * functions at the bottom; nothing else writes it.
@@ -106,6 +106,26 @@ typedef struct bs_focus {
     int item;    /* index into that section's items, or -1 */
 } bs_focus;
 
+/* The rail: chrome across sections, not a screen (its state lives in the
+ * core). Entries are fixed; `current` is the section whose root screen is
+ * showing, `focus_entry` the entry the cursor is on while the rail has focus
+ * (-1 otherwise). The rail expands exactly while focused. */
+typedef enum bs_rail_section {
+    BS_RAIL_HOME,
+    BS_RAIL_MOVIES,
+    BS_RAIL_SERIES,
+    BS_RAIL_SEARCH,
+    BS_RAIL_ENTRY_COUNT
+} bs_rail_section;
+
+typedef struct bs_model_rail {
+    const char *labels[BS_RAIL_ENTRY_COUNT]; /* "Home", "Movies", ...; static strings */
+    int current;                             /* a bs_rail_section */
+    bool focused;
+    int focus_entry;
+    bool expanded;
+} bs_model_rail;
+
 typedef struct bs_screen_model {
     bs_model_screen *screens;
     size_t screen_count;
@@ -118,6 +138,10 @@ typedef struct bs_screen_model {
     /* Bumped by the core each time it rebuilds the model; the renderer
      * redraws only when it moves. */
     uint64_t revision;
+    /* Appended by ticket 07. */
+    bs_model_rail rail;
+    /* Set when the Household confirmed "Exit bigscreen?"; the loop quits. */
+    bool quit_requested;
 } bs_screen_model;
 
 /* ---- Reading ------------------------------------------------------------ */

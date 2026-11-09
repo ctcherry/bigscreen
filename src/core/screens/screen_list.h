@@ -3,6 +3,10 @@
  * `bs_screen_<name>` defined in src/core/screens/<name>.c. No include
  * guard: this file is an X-macro list included with BS_SCREEN defined.
  *
- * Screens arrive with their tickets, e.g. BS_SCREEN(error), BS_SCREEN(home).
+ * Screens arrive with their tickets, e.g. BS_SCREEN(error).
  */
 BS_SCREEN(movies_grid)
+BS_SCREEN(home)
+BS_SCREEN(series_grid)
+BS_SCREEN(search)
+BS_SCREEN(exit_confirm)

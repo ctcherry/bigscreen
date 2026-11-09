@@ -4,6 +4,7 @@
 
 #include "core/util.h"
 #include "ui/gfx.h"
+#include "ui/rail.h"
 #include "ui/screens/painter.h"
 #include "ui/text.h"
 #include "ui/tween.h"
@@ -16,6 +17,7 @@ struct bs_renderer {
     int top_kind;      /* -1 = none */
     size_t depth;      /* stack depth when top_kind was seen */
     bs_tween fade;     /* 0..1 screen fade-in */
+    bs_rail_paint *rail;
 };
 
 bs_renderer *bs_renderer_create(const char *font_dir, char **error)
@@ -31,6 +33,7 @@ bs_renderer *bs_renderer_create(const char *font_dir, char **error)
     }
     for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
         r->state[k] = bs_painter_for((bs_screen_kind)k)->create();
+    r->rail = bs_rail_paint_create();
     r->top_kind = -1;
     bs_tween_snap(&r->fade, 1);
     return r;
@@ -42,6 +45,7 @@ void bs_renderer_destroy(bs_renderer *r)
         return;
     for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
         bs_painter_for((bs_screen_kind)k)->destroy(r->state[k]);
+    bs_rail_paint_destroy(r->rail);
     bs_text_destroy(r->text);
     bs_gfx_shutdown();
     free(r);
@@ -53,6 +57,7 @@ bool bs_renderer_update(bs_renderer *r, const bs_screen_model *model, double now
         return false;
     r->have_model = true;
     r->revision = model->revision;
+    bs_rail_paint_update(r->rail, model, now_ms);
     const bs_model_screen *top = bs_model_top(model);
     if (!top) {
         r->top_kind = -1;
@@ -78,12 +83,18 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
         bs_paint_ctx ctx = {.text = r->text, .now_ms = now_ms};
         bs_painter_for((bs_screen_kind)r->top_kind)->draw(r->state[r->top_kind], model, &ctx);
     }
+    /* Chrome: the rail sits over every screen and does not fade with them. */
+    bs_gfx_set_alpha(1);
+    bs_rail_paint_draw(r->rail, model, r->text, now_ms);
     bs_gfx_end();
 }
 
 double bs_renderer_animations_end(const bs_renderer *r, double now_ms)
 {
     double end = bs_tween_active(&r->fade, now_ms) ? bs_tween_end_ms(&r->fade) : -1;
+    double rail_end = bs_rail_paint_animations_end(r->rail, now_ms);
+    if (rail_end > end)
+        end = rail_end;
     if (r->top_kind >= 0) {
         double e = bs_painter_for((bs_screen_kind)r->top_kind)->animations_end(r->state[r->top_kind], now_ms);
         if (e > end)

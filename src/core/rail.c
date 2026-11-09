@@ -1,0 +1,89 @@
+#include "core/rail.h"
+
+#include "core/core_internal.h"
+
+static const char *const labels[BS_RAIL_ENTRY_COUNT] = {
+    [BS_RAIL_HOME] = "Home",
+    [BS_RAIL_MOVIES] = "Movies",
+    [BS_RAIL_SERIES] = "Series",
+    [BS_RAIL_SEARCH] = "Search",
+};
+
+bs_screen_kind bs_rail_screen_for(bs_rail_section section)
+{
+    switch (section) {
+    case BS_RAIL_HOME:
+        return BS_SCREEN_home;
+    case BS_RAIL_SERIES:
+        return BS_SCREEN_series_grid;
+    case BS_RAIL_SEARCH:
+        return BS_SCREEN_search;
+    case BS_RAIL_MOVIES:
+    default:
+        return BS_SCREEN_movies_grid;
+    }
+}
+
+static bool confirm_on_top(const bs_core *core)
+{
+    return bs_core_screen_depth(core) && bs_core_top_kind(core) == BS_SCREEN_exit_confirm;
+}
+
+bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_event *event)
+{
+    if (!rail->focused || confirm_on_top(core))
+        return false;
+    switch (event->action) {
+    case BS_ACTION_UP:
+        if (rail->cursor > 0)
+            rail->cursor--;
+        return true;
+    case BS_ACTION_DOWN:
+        if (rail->cursor < BS_RAIL_ENTRY_COUNT - 1)
+            rail->cursor++;
+        return true;
+    case BS_ACTION_RIGHT:
+        rail->focused = false;
+        return true;
+    case BS_ACTION_SELECT:
+        rail->focused = false;
+        if (rail->cursor != rail->current) {
+            rail->current = rail->cursor;
+            bs_core_replace_root(core, bs_rail_screen_for((bs_rail_section)rail->current));
+        }
+        return true;
+    case BS_ACTION_BACK:
+        bs_core_push_screen(core, BS_SCREEN_exit_confirm, NULL);
+        return true;
+    case BS_ACTION_LEFT:
+        return true; /* nowhere to go, and never wraps */
+    default:
+        return false;
+    }
+}
+
+bool bs_rail_on_action_declined(bs_core *core, bs_rail *rail, const bs_action_event *event)
+{
+    /* Only a section's root screen has the rail beside it. */
+    if (rail->focused || bs_core_screen_depth(core) != 1)
+        return false;
+    if (event->action != BS_ACTION_LEFT && event->action != BS_ACTION_BACK)
+        return false;
+    rail->focused = true;
+    rail->cursor = rail->current;
+    return true;
+}
+
+void bs_rail_build_model(const bs_core *core, const bs_rail *rail, bs_screen_model *model)
+{
+    bool holds_focus = rail->focused && !confirm_on_top(core);
+    bs_model_rail *out = &model->rail;
+    for (int i = 0; i < BS_RAIL_ENTRY_COUNT; i++)
+        out->labels[i] = labels[i];
+    out->current = rail->current;
+    out->focused = holds_focus;
+    out->focus_entry = holds_focus ? rail->cursor : -1;
+    out->expanded = holds_focus;
+    if (holds_focus)
+        model->focus = (bs_focus){-1, -1};
+}

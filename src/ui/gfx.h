@@ -45,6 +45,9 @@ void bs_gfx_clip(const bs_rect *canvas_rect);
 
 /* Filled rounded rectangle with a vertical gradient (top -> bottom). */
 void bs_gfx_rrect(bs_rect r, float radius, bs_color top, bs_color bottom);
+/* A line segment `width` wide with round ends, in canvas units; icons are
+ * drawn from these. */
+void bs_gfx_line(float x0, float y0, float x1, float y1, float width, bs_color c);
 /* A ring `width` wide just outside the rect's edge (radius is the rect's
  * corner radius), then a soft glow fading over `glow` units beyond it. */
 void bs_gfx_ring(bs_rect r, float radius, float width, float glow, bs_color c);

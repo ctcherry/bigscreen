@@ -18,6 +18,7 @@ core_tests = [
   'test_core_harness',
   'test_movies_grid',
   'test_path_map',
+  'test_rail',
   'test_source_checks',
 ]
 

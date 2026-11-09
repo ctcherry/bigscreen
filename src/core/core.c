@@ -6,6 +6,7 @@
 #include "core/catalog_sync.h"
 #include "core/core_internal.h"
 #include "core/log.h"
+#include "core/rail.h"
 #include "core/screens/screen.h"
 #include "core/store/db.h"
 #include "core/util.h"
@@ -19,6 +20,9 @@ struct bs_core {
     bs_screen *screens; /* the stack, bottom first */
     size_t screen_count;
     size_t screen_cap;
+
+    bs_rail rail;
+    bool quit_requested;
 
     bs_screen_model model;
     bool model_dirty;
@@ -79,6 +83,20 @@ static bs_screen *top_screen(bs_core *core)
     return core->screen_count ? &core->screens[core->screen_count - 1] : NULL;
 }
 
+static void push_screen(bs_core *core, bs_screen_kind kind, const void *params);
+static void pop_screen(bs_core *core);
+
+void bs_core_push_screen(bs_core *core, bs_screen_kind kind, const void *params) { push_screen(core, kind, params); }
+void bs_core_pop_screen(bs_core *core) { pop_screen(core); }
+size_t bs_core_screen_depth(const bs_core *core) { return core->screen_count; }
+bs_screen_kind bs_core_top_kind(const bs_core *core) { return core->screens[core->screen_count - 1].kind; }
+
+void bs_core_request_quit(bs_core *core)
+{
+    core->quit_requested = true;
+    core->model_dirty = true;
+}
+
 static void push_screen(bs_core *core, bs_screen_kind kind, const void *params)
 {
     if (core->screen_count == core->screen_cap) {
@@ -92,6 +110,16 @@ static void push_screen(bs_core *core, bs_screen_kind kind, const void *params)
     core->model_dirty = true;
 }
 
+static void pop_screen(bs_core *core)
+{
+    if (!core->screen_count)
+        return;
+    bs_screen *screen = &core->screens[--core->screen_count];
+    if (ops_of(screen)->leave)
+        ops_of(screen)->leave(core, screen);
+    core->model_dirty = true;
+}
+
 static void pop_all_screens(bs_core *core)
 {
     while (core->screen_count) {
@@ -99,6 +127,12 @@ static void pop_all_screens(bs_core *core)
         if (ops_of(screen)->leave)
             ops_of(screen)->leave(core, screen);
     }
+}
+
+void bs_core_replace_root(bs_core *core, bs_screen_kind kind)
+{
+    pop_all_screens(core);
+    push_screen(core, kind, NULL);
 }
 
 static void notify_data_changed(bs_core *core)
@@ -127,6 +161,7 @@ bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags)
     /* Until Home and the rail exist (tickets 07, 15), the Movies grid is
      * the root screen. It shows the local catalog at once; the startup
      * light sync then brings it up to date. */
+    core->rail.current = BS_RAIL_MOVIES;
     push_screen(core, BS_SCREEN_movies_grid, NULL);
     core->light_sync_due_ms = monotonic_now(core);
     BS_LOG_D("core", "opened with %d registered screens", (int)BS_SCREEN_KIND_COUNT);
@@ -149,8 +184,16 @@ void bs_core_close(bs_core *core)
 
 void bs_core_on_action(bs_core *core, const bs_action_event *event)
 {
+    if (bs_rail_on_action_before(core, &core->rail, event)) {
+        core->model_dirty = true;
+        return;
+    }
     bs_screen *screen = top_screen(core);
     if (screen && ops_of(screen)->on_action && ops_of(screen)->on_action(core, screen, event)) {
+        core->model_dirty = true;
+        return;
+    }
+    if (bs_rail_on_action_declined(core, &core->rail, event)) {
         core->model_dirty = true;
         return;
     }
@@ -209,6 +252,8 @@ const bs_screen_model *bs_core_model(bs_core *core)
     const bs_screen *top = top_screen(core);
     if (top && ops_of(top)->build_model)
         ops_of(top)->build_model(core, top, &core->model);
+    bs_rail_build_model(core, &core->rail, &core->model);
+    core->model.quit_requested = core->quit_requested;
     core->model.next_deadline_ms = bs_core_next_deadline_ms(core);
     core->model.revision = ++core->model_revision;
     core->model_dirty = false;
