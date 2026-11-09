@@ -9,6 +9,7 @@ core_sources = files(
   'config_template.c',
   'core.c',
   'diag.c',
+  'display_rules.c',
   'duration.c',
   'library.c',
   'log.c',
@@ -16,6 +17,7 @@ core_sources = files(
   'path_map.c',
   'path_suggest.c',
   'playback.c',
+  'playback_switch.c',
   'paths.c',
   'ports.c',
   'rail.c',
@@ -54,7 +56,7 @@ core_sources = files(
   'store/state_migrations.c',
 )
 
-core_deps = [sqlite_dep, tomlc17_dep, yyjson_dep, utf8proc_dep]
+core_deps = [sqlite_dep, tomlc17_dep, yyjson_dep, utf8proc_dep, m_dep]
 
 bigscreen_core = static_library('bigscreen_core', core_sources,
   include_directories: src_inc,

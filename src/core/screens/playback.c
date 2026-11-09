@@ -10,6 +10,7 @@
  *                             focus on the button playback started from
  *
  * While a start-failure message shows, OK and Back both return to the page.
+ * During the display-switch hold only Back and stop apply (ticket 10).
  */
 #include "core/core_internal.h"
 #include "core/playback.h"
@@ -24,6 +25,13 @@ static void leave(bs_core *core, bs_screen *screen)
 static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *event)
 {
     bs_playback *p = bs_core_playback(core);
+    if (bs_playback_holding(p)) {
+        /* The hold (ticket 10): Back or stop ends it and puts the display
+         * back; nothing else applies until audio and video start. */
+        if (event->action == BS_ACTION_BACK || event->action == BS_ACTION_STOP)
+            bs_playback_stop(core, p);
+        return true;
+    }
     switch (event->action) {
     case BS_ACTION_SELECT:
     case BS_ACTION_PLAY_PAUSE:

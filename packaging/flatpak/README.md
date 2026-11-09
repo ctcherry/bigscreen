@@ -56,6 +56,7 @@ flatpak install --user -y --reinstall bigscreen.flatpak
 
 flatpak run io.github.ctcherry.bigscreen --check          # startup checks, exits
 flatpak run io.github.ctcherry.bigscreen paths            # path-mapping helper
+flatpak run io.github.ctcherry.bigscreen display-modes    # outputs, modes and any display-mode marker; changes nothing
 flatpak run io.github.ctcherry.bigscreen                  # the full-screen app
 ```
 

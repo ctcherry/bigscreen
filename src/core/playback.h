@@ -19,6 +19,17 @@
  * after that, saves keep it cleared. Nothing is saved before playback
  * actually ran.
  *
+ * Display mode switch and hold (playback_switch.c, ticket 10): when the
+ * first frame is ready, a content frame rate the display doesn't match
+ * (core/display_rules.h) switches the display through the Display port and
+ * holds, paused, on the hold screen (BS_PLAYBACK_HOLD) until the TV/AVR has
+ * re-locked: the config's delay for that direction, timed from applied().
+ * Then display-fps-override is set to the new rate and audio and video
+ * start together. With no switch it is set to the current rate and playback
+ * starts at once; failed() plays at the current rate. The end of the
+ * session puts the original mode back; Back during the hold stops and
+ * restores.
+ *
  * Stopping (Back, the stop Action, the end of the file, the core closing):
  * save, stop the Player, release the Artwork downloads, pop the playback
  * screen so focus is back on the page's button, and refresh every screen.
@@ -52,8 +63,15 @@ int64_t bs_playback_next_deadline_ms(const bs_playback *p);
 /* Runs what is due at `now_ms`; true when the Screen Model changed. */
 bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms);
 
+/* The Display Mode Switcher's answer (bs_core_on_display_result); true
+ * when the Screen Model changed. (playback_switch.c, ticket 10) */
+bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied);
+
 /* For the playback screen. */
 bool bs_playback_active(const bs_playback *p);
+/* The hold: loaded and paused while the display switches and re-locks
+ * (ticket 10). Back and stop end it; nothing else applies. */
+bool bs_playback_holding(const bs_playback *p);
 /* OK / Space / play_pause. */
 void bs_playback_toggle_pause(bs_core *core, bs_playback *p);
 /* Back / stop: stops at once and returns to the page (also dismisses a

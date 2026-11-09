@@ -131,19 +131,30 @@ const char *fake_player_last(const fake_player *player, const char *prefix);
 /* Events go to the core with bs_core_on_player_event() (scripted by the
  * test, as mpv would send them). */
 
-/* ---- Display Mode Switcher: records requests --------------------------- */
+/* ---- Display Mode Switcher: records requests, answers when told --------- */
 
 typedef struct fake_display {
     bs_display_port port;
-    bool can_switch;
-    bs_display_mode current;
-    bs_display_mode *requests;
-    size_t request_count;
+    bool can_switch;         /* false: current_mode and every request say no */
+    bool refuse;             /* request_mode/restore_mode return false (nothing asked) */
+    bs_display_mode current; /* 3840x2160@60 by default */
+    /* char *, in call order: "switch <w>x<h>@<hz>" and "restore <w>x<h>@<hz>",
+     * hz printed with %g (23.976 as 23.976). */
+    bs_ptr_list calls;
+    bs_display_mode last;    /* the mode last asked for */
+    size_t unanswered;       /* asked, not yet answered */
 } fake_display;
 
 void fake_display_init(fake_display *display);
 void fake_display_free(fake_display *display);
-/* Answers go to the core with bs_core_on_display_result(). */
+/* How many recorded calls start with `prefix`. */
+size_t fake_display_count(const fake_display *display, const char *prefix);
+/* The last recorded call, or NULL. */
+const char *fake_display_last(const fake_display *display);
+/* Answers the oldest unanswered request as the compositor would: on
+ * applied the display is now at the mode asked for. Goes to the core with
+ * bs_core_on_display_result(). */
+void fake_display_answer(fake_display *display, bs_core *core, bool applied);
 
 /* ---- Artwork Pipeline: records what the core asks for ------------------ */
 

@@ -1,0 +1,502 @@
+/* Display mode switching and the hold (ticket 10): a film whose frame rate
+ * the display doesn't match switches it, holds paused on the hold screen
+ * for the config's delay by direction (timed from applied()), sets
+ * display-fps-override to the new rate and only then starts audio and video;
+ * a match, switching turned off, a backend that can't switch or a failed()
+ * plays at the current rate; the end of playback (and Back during the hold)
+ * puts the original mode back. Actions, scripted Player events, fake
+ * display answers and Clock advances in; the Player's and the display's
+ * recorded commands and the Screen Model out. The pure rate rules
+ * (core/display_rules.h) are checked as a table at the end. */
+#include <stdlib.h>
+
+#include "../test.h"
+#include "core/display_rules.h"
+#include "harness.h"
+
+#define FILM 24000.0 / 1001.0
+
+/* ---- Driving it ------------------------------------------------------------ */
+
+/* The minimal config, a rule mapping Radarr's /movies to the stand-in
+ * share, and `playback` lines in [playback]. */
+static bs_core *start(test_env *env, const char *playback)
+{
+    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/movies\"\nto = \"%s\"\n[playback]\n%s\n", test_minimal_config,
+                              env->share_dir, playback ? playback : "");
+    const bs_config_result *r = test_env_load_config(env, toml);
+    CHECK(r->config != NULL);
+    free(toml);
+    fake_movie movies[] = {
+        {.tmdb = 1001, .title = "Alien", .year = 1979, .file = "/movies/alien.mkv",
+         .date_added = "2026-01-01T00:00:00Z", .fanart = "9", .clearlogo = "5"},
+        {.tmdb = 1002, .title = "Brazil", .year = 1985, .file = "/movies/brazil.mkv",
+         .date_added = "2026-01-01T00:00:00Z"},
+    };
+    test_env_write(env, "share/alien.mkv", "not really a video", 0644);
+    test_env_write(env, "share/brazil.mkv", "not really a video", 0644);
+    fake_radarr_serve_movies(&env->http, movies, 2);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core); /* the startup sync */
+    return core;
+}
+
+static void press(bs_core *core, bs_action action) { bs_core_on_action(core, &(bs_action_event){.action = action}); }
+static const bs_screen_model *model(bs_core *core) { return bs_core_model(core); }
+static bs_screen_kind top_kind(bs_core *core) { return bs_model_top(model(core))->kind; }
+static bs_playback_phase phase(bs_core *core) { return model(core)->playback.phase; }
+
+static void advance(test_env *env, int64_t ms)
+{
+    fake_clock_advance(&env->clock, ms);
+    int64_t due = bs_core_next_deadline_ms(env->core);
+    if (due >= 0 && env->clock.monotonic_ms >= due)
+        bs_core_tick(env->core);
+}
+
+/* From the grid: the `index`th Movie's page, then Play. */
+static void play(bs_core *core, int index)
+{
+    for (int i = 0; i < index; i++)
+        press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_SELECT); /* the page */
+    press(core, BS_ACTION_SELECT); /* Play */
+}
+
+/* mpv's first frame, with the file's frame rate (0 = unknown). */
+static void loaded(bs_core *core, double fps)
+{
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_DURATION, .number = 7000});
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 2160, .fps = fps});
+}
+
+static void answer(test_env *env, bool applied) { fake_display_answer(&env->display, env->core, applied); }
+
+static size_t unpaused(test_env *env) { return fake_player_count(&env->player, "pause no"); }
+
+/* Plays the film past its hold: switch, applied(), the 5.5 s. */
+static void play_film_past_the_hold(test_env *env)
+{
+    play(env->core, 0);
+    loaded(env->core, FILM);
+    answer(env, true);
+    advance(env, 5500);
+}
+
+/* ---- Switching and the hold -------------------------------------------------- */
+
+static void test_a_film_switches_holds_5_5_s_from_applied_then_starts_at_the_new_rate(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, 23.976023);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK(model(core)->playback.video);
+    /* Waiting for applied(): no time limit runs yet. */
+    advance(env, 20000);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(unpaused(env), 0);
+    answer(env, true);
+    advance(env, 5499);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(unpaused(env), 0); /* audio is held with the picture */
+    CHECK_INT(fake_player_count(&env->player, "display-fps-override"), 0);
+    advance(env, 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(unpaused(env), 1);
+    /* The new rate goes to mpv before audio and video start together. */
+    size_t n = env->player.commands.count;
+    CHECK(n >= 2);
+    CHECK_STR(env->player.commands.items[n - 2], "display-fps-override 23.976");
+    CHECK_STR(env->player.commands.items[n - 1], "pause no");
+    CHECK_INT(fake_display_count(&env->display, ""), 1);
+    test_env_free(env);
+}
+
+static void test_back_to_60_holds_4_5_s(void)
+{
+    test_env *env = test_env_new();
+    env->display.current.refresh_hz = 24.0; /* the desktop runs at 24 */
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, 60000.0 / 1001.0);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@59.94");
+    answer(env, true);
+    advance(env, 4499);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 59.9401");
+    test_env_free(env);
+}
+
+static void test_between_59_94_and_60_holds_4_s(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, 59.94);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@59.94");
+    answer(env, true);
+    advance(env, 3999);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    test_env_free(env);
+}
+
+static void test_the_delays_come_from_the_config(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, "relock_delay_film = \"2s\"\nrelock_delay_60 = \"1s\"");
+    play(core, 0);
+    loaded(core, 25.0);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@25");
+    answer(env, true);
+    advance(env, 1999);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    test_env_free(env);
+}
+
+static void test_the_hold_screen_carries_the_fanart_and_clearlogo(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    /* While loading, too: the hold screen shows from the start. */
+    CHECK_STR(model(core)->info.images[BS_IMAGE_FANART], "radarr:1:fanart:9");
+    loaded(core, FILM);
+    const bs_screen_model *m = model(core);
+    CHECK_INT(m->playback.phase, BS_PLAYBACK_HOLD);
+    CHECK(m->info.present);
+    CHECK_STR(m->info.images[BS_IMAGE_FANART], "radarr:1:fanart:9");
+    CHECK_STR(m->info.images[BS_IMAGE_CLEARLOGO], "radarr:1:clearlogo:5");
+    CHECK(m->playback.message == NULL); /* no text */
+    test_env_free(env);
+}
+
+static void test_ok_during_the_hold_does_not_start_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    answer(env, true);
+    press(core, BS_ACTION_SELECT);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    press(core, BS_ACTION_MENU);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_INT(fake_player_count(&env->player, "pause"), 0);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    test_env_free(env);
+}
+
+/* ---- No switch ------------------------------------------------------------------ */
+
+static void test_a_rate_that_already_matches_starts_at_once_at_the_current_rate(void)
+{
+    test_env *env = test_env_new();
+    env->display.current.refresh_hz = 23.976;
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, 23.976023);
+    CHECK_INT(fake_display_count(&env->display, ""), 0);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 23.976");
+    test_env_free(env);
+}
+
+static void test_30_and_60_fps_on_a_60_hz_display_do_not_switch(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, 30.0);
+    CHECK_INT(fake_display_count(&env->display, ""), 0);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 60");
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(fake_display_count(&env->display, ""), 0); /* nothing to put back */
+    press(core, BS_ACTION_BACK);
+    play(core, 1);
+    loaded(core, 60.0);
+    CHECK_INT(fake_display_count(&env->display, ""), 0);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    test_env_free(env);
+}
+
+static void test_switching_turned_off_plays_at_the_current_rate(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, "refresh_rate_switching = false");
+    play(core, 0);
+    loaded(core, FILM);
+    CHECK_INT(fake_display_count(&env->display, ""), 0);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 60");
+    test_env_free(env);
+}
+
+static void test_a_backend_that_cannot_switch_plays_at_once_and_leaves_the_rate_to_mpv(void)
+{
+    test_env *env = test_env_new();
+    env->display.can_switch = false; /* gamescope, X11 */
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(fake_player_count(&env->player, "display-fps-override"), 0);
+    test_env_free(env);
+}
+
+static void test_an_unknown_frame_rate_plays_at_the_current_rate(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, 0);
+    CHECK_INT(fake_display_count(&env->display, ""), 0);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 60");
+    test_env_free(env);
+}
+
+static void test_a_switch_that_cannot_be_asked_for_plays_at_the_current_rate(void)
+{
+    test_env *env = test_env_new();
+    env->display.refuse = true; /* no such mode, or the marker couldn't be written */
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 60");
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    test_env_free(env);
+}
+
+static void test_failed_plays_at_once_at_the_current_rate_and_nothing_is_put_back(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    answer(env, false);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(unpaused(env), 1);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 60");
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    test_env_free(env);
+}
+
+/* ---- Putting the display back ---------------------------------------------------- */
+
+static void test_stopping_puts_the_original_mode_back(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold(env);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    answer(env, true);
+    CHECK(env->display.current.refresh_hz == 60.0);
+    CHECK_INT(fake_display_count(&env->display, ""), 2);
+    test_env_free(env);
+}
+
+static void test_the_end_of_the_file_and_closing_also_put_it_back(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold(env);
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_EOF});
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    answer(env, true);
+
+    press(core, BS_ACTION_BACK);
+    play_film_past_the_hold(env);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 2);
+    test_env_stop(env); /* bigscreen closing mid-film */
+    CHECK_INT(fake_display_count(&env->display, "restore"), 2);
+    test_env_free(env);
+}
+
+static void test_back_during_the_hold_stops_and_puts_the_display_back(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    answer(env, true);
+    advance(env, 2000);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_STR(fake_player_last(&env->player, ""), "stop");
+    CHECK_INT(unpaused(env), 0);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    /* The hold's end, had it come, changes nothing now. */
+    advance(env, 5000);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_INT(unpaused(env), 0);
+    test_env_free(env);
+}
+
+static void test_back_before_applied_puts_it_back_once_the_switch_is_answered(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    press(core, BS_ACTION_STOP);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0); /* one request at a time */
+    answer(env, true);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    answer(env, true);
+    CHECK(env->display.current.refresh_hz == 60.0);
+    test_env_free(env);
+}
+
+static void test_back_before_a_failed_switch_has_nothing_to_put_back(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    press(core, BS_ACTION_BACK);
+    answer(env, false);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    test_env_free(env);
+}
+
+static void test_playing_again_while_the_restore_is_answered_waits_for_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold(env);
+    press(core, BS_ACTION_BACK); /* restore asked, not answered yet */
+    press(core, BS_ACTION_SELECT); /* Play again at once */
+    loaded(core, FILM);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 1);
+    answer(env, true); /* back at 60: switch again */
+    CHECK_INT(fake_display_count(&env->display, "switch"), 2);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    test_env_free(env);
+}
+
+static void test_a_60_hz_film_right_after_a_restore_waits_for_the_re_lock(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold(env);
+    press(core, BS_ACTION_BACK);
+    answer(env, true); /* put back to 60: the TV re-locks for 4.5 s */
+    press(core, BS_ACTION_BACK);
+    advance(env, 1000);
+    play(core, 1);
+    loaded(core, 60.0);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 1); /* no switch needed */
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 3499);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 60");
+    test_env_free(env);
+}
+
+/* ---- The rate rules ---------------------------------------------------------- */
+
+static void check_target(double display_hz, double fps, double expected, int line)
+{
+    double got = bs_display_switch_target(display_hz, fps);
+    double diff = got - expected;
+    CHECK_AT(diff < 0.0005 && diff > -0.0005, __FILE__, line, "target(%g Hz, %g fps) == %g, expected %g", display_hz,
+             fps, got, expected);
+}
+#define TARGET(hz, fps, expected) check_target(hz, fps, expected, __LINE__)
+
+static void test_the_best_matching_rate(void)
+{
+    TARGET(60, 23.976, 23.976);
+    TARGET(60, 23.976023, 23.976);
+    TARGET(60, 24, 24);
+    TARGET(60, 25, 25);
+    TARGET(60, 29.97, 29.97);
+    TARGET(60, 50, 50);
+    TARGET(60, 59.94, 59.94);
+    TARGET(59.94, 60, 60);
+    TARGET(24, 30, 60);        /* back to 60 for 30 fps */
+    TARGET(60, 23.95, 23.976); /* a noisy estimate */
+    TARGET(60, 24.03, 24);
+    TARGET(48, 24, 0);         /* 2x */
+    TARGET(60, 12, 0);         /* 5x */
+    /* Already smooth: a whole multiple. */
+    TARGET(60, 30, 0);
+    TARGET(60, 60, 0);
+    TARGET(50, 25, 0);
+    TARGET(59.94, 29.97, 0);
+    TARGET(23.976, 23.976023, 0);
+    TARGET(120, 24, 0);
+    /* Nothing fits, or nothing known. */
+    TARGET(60, 48, 0);
+    TARGET(60, 17.3, 0);
+    TARGET(60, 0, 0);
+    CHECK(bs_display_rate_matches(60, 30));
+    CHECK(!bs_display_rate_matches(60, 59.94));
+    CHECK(!bs_display_rate_matches(24, 23.976));
+}
+
+static void test_the_delay_by_direction(void)
+{
+    bs_playback_config c = {.relock_delay_film_ms = 5500, .relock_delay_60_ms = 4500, .relock_delay_59_60_ms = 4000};
+    CHECK_INT(bs_display_relock_delay_ms(60, FILM, &c), 5500);
+    CHECK_INT(bs_display_relock_delay_ms(60, 24, &c), 5500);
+    CHECK_INT(bs_display_relock_delay_ms(60, 25, &c), 5500);
+    CHECK_INT(bs_display_relock_delay_ms(60, 50, &c), 5500);
+    CHECK_INT(bs_display_relock_delay_ms(FILM, 60, &c), 4500);
+    CHECK_INT(bs_display_relock_delay_ms(24, 59.94, &c), 4500);
+    CHECK_INT(bs_display_relock_delay_ms(60, 59.94, &c), 4000);
+    CHECK_INT(bs_display_relock_delay_ms(59.94, 60, &c), 4000);
+}
+
+int main(void)
+{
+    RUN(test_a_film_switches_holds_5_5_s_from_applied_then_starts_at_the_new_rate);
+    RUN(test_back_to_60_holds_4_5_s);
+    RUN(test_between_59_94_and_60_holds_4_s);
+    RUN(test_the_delays_come_from_the_config);
+    RUN(test_the_hold_screen_carries_the_fanart_and_clearlogo);
+    RUN(test_ok_during_the_hold_does_not_start_it);
+    RUN(test_a_rate_that_already_matches_starts_at_once_at_the_current_rate);
+    RUN(test_30_and_60_fps_on_a_60_hz_display_do_not_switch);
+    RUN(test_switching_turned_off_plays_at_the_current_rate);
+    RUN(test_a_backend_that_cannot_switch_plays_at_once_and_leaves_the_rate_to_mpv);
+    RUN(test_an_unknown_frame_rate_plays_at_the_current_rate);
+    RUN(test_a_switch_that_cannot_be_asked_for_plays_at_the_current_rate);
+    RUN(test_failed_plays_at_once_at_the_current_rate_and_nothing_is_put_back);
+    RUN(test_stopping_puts_the_original_mode_back);
+    RUN(test_the_end_of_the_file_and_closing_also_put_it_back);
+    RUN(test_back_during_the_hold_stops_and_puts_the_display_back);
+    RUN(test_back_before_applied_puts_it_back_once_the_switch_is_answered);
+    RUN(test_back_before_a_failed_switch_has_nothing_to_put_back);
+    RUN(test_playing_again_while_the_restore_is_answered_waits_for_it);
+    RUN(test_a_60_hz_film_right_after_a_restore_waits_for_the_re_lock);
+    RUN(test_the_best_matching_rate);
+    RUN(test_the_delay_by_direction);
+    return test_report();
+}

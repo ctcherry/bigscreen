@@ -59,3 +59,18 @@ artwork_dep = declare_dependency(
   include_directories: src_inc,
   dependencies: artwork_deps,
 )
+
+# The Display port over the Wayland library (src/display/): its own
+# wl_display connection, a watcher thread, and the marker. Linked by the
+# binary and the loop's workers; core tests use the fake instead.
+bigscreen_display_port = static_library('bigscreen_display_port',
+  files('display_port.c'),
+  include_directories: src_inc,
+  dependencies: [core_dep, display_dep, threads_dep, m_dep],
+)
+
+display_port_dep = declare_dependency(
+  link_with: bigscreen_display_port,
+  include_directories: src_inc,
+  dependencies: [core_dep, display_dep, threads_dep, m_dep],
+)

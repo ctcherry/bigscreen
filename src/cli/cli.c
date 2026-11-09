@@ -1,5 +1,6 @@
 #include "cli/cli.h"
 
+#include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +14,10 @@
 #include "core/startup.h"
 #include "core/tunables.h"
 #include "core/util.h"
+#include "display/display.h"
+#include "display/marker.h"
 #include "platform/artwork.h"
+#include "platform/display_port.h"
 #include "platform/http_curl.h"
 #include "platform/platform.h"
 #include "ui/player_mpv.h"
@@ -26,12 +30,14 @@ typedef struct cli_options {
     bool paths;             /* the `paths` subcommand */
     const char *share_root; /* paths --share-root; default /var/mnt */
     bool sync_once;         /* dev: fetch the catalog headless, then exit */
+    bool display_modes;     /* the `display-modes` subcommand */
 } cli_options;
 
 static const char usage_text[] =
     "Usage: bigscreen [--config <path>]\n"
     "       bigscreen --check [--config <path>]\n"
     "       bigscreen paths [--share-root <dir>] [--config <path>]\n"
+    "       bigscreen display-modes\n"
     "\n"
     "  --config <path>  use this config file instead of\n"
     "                   $XDG_CONFIG_HOME/bigscreen/config.toml\n"
@@ -39,6 +45,8 @@ static const char usage_text[] =
     "  paths            suggest [[path_map]] rules for every Sonarr and Radarr\n"
     "                   root folder; never changes the config\n"
     "  --share-root <dir>  where the Media Share is mounted (default /var/mnt)\n"
+    "  display-modes    list the outputs and modes bigscreen can switch between,\n"
+    "                   and any display-mode marker left over; changes nothing\n"
     "  --sync-once      fetch the Radarr catalog into the local catalog, then\n"
     "                   exit without opening the window (for development)\n"
     "  --help           show this help\n";
@@ -64,6 +72,8 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
             opt->sync_once = true;
         } else if (strcmp(a, "paths") == 0 && i == 1) {
             opt->paths = true;
+        } else if (strcmp(a, "display-modes") == 0 && i == 1) {
+            opt->display_modes = true;
         } else if (strcmp(a, "--share-root") == 0 && opt->paths) {
             if (i + 1 >= argc || !argv[i + 1][0]) {
                 fprintf(stderr, "bigscreen: --share-root needs a folder.\n");
@@ -79,6 +89,10 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
     }
     if (opt->paths && opt->check) {
         fprintf(stderr, "bigscreen: paths and --check can't be used together.\n");
+        return false;
+    }
+    if (opt->display_modes && argc > 2) {
+        fprintf(stderr, "bigscreen: display-modes takes no options.\n");
         return false;
     }
     if (opt->sync_once && (opt->paths || opt->check)) {
@@ -219,6 +233,78 @@ static int run_paths(const bs_paths *paths, const bs_startup *startup, const cha
     return rc;
 }
 
+/* `display-modes`: what the Display Mode Switcher sees, read-only. For
+ * checking a machine (linuxbox) before and after a switch. */
+static int run_display_modes(const bs_paths *paths)
+{
+    char *error = NULL;
+    bs_display *d = bs_display_connect(NULL, &error);
+    if (!d) {
+        printf("bigscreen %s: no refresh-rate switching.\n", error);
+        free(error);
+        return BS_EXIT_FAILED;
+    }
+    printf("Output management: %s\n", bs_display_backend_label(d));
+    const char *wanted = getenv("BIGSCREEN_OUTPUT");
+    bs_display_output chosen;
+    bool have_chosen = bs_display_output_find(d, wanted, &chosen);
+    char chosen_name[BS_DISPLAY_NAME_MAX] = "";
+    if (have_chosen)
+        snprintf(chosen_name, sizeof chosen_name, "%s", chosen.name);
+    size_t n = bs_display_output_count(d);
+    for (size_t i = 0; i < n; i++) {
+        bs_display_output o;
+        if (!bs_display_output_at(d, i, &o))
+            continue;
+        bool is_chosen = have_chosen && strcmp(o.name, chosen_name) == 0;
+        printf("\n%s%s%s%s, %s", o.name[0] ? o.name : "(unnamed)", o.description[0] ? " (" : "", o.description,
+               o.description[0] ? ")" : "", o.enabled ? "enabled" : "disabled");
+        if (o.has_priority)
+            printf(", priority %u", o.priority);
+        printf("%s\n", is_chosen ? ": bigscreen switches this one" : "");
+        for (size_t m = 0; m < o.mode_count; m++) {
+            const bs_display_mode_info *mi = &o.modes[m];
+            printf("  %5d x %-5d @ %8.3f Hz%s%s\n", (int)mi->width, (int)mi->height, mi->refresh_mhz / 1000.0,
+                   (int)m == o.current ? "  current" : "", mi->preferred ? "  preferred" : "");
+        }
+        if (is_chosen && o.current >= 0) {
+            const bs_display_mode_info *cur = &o.modes[o.current];
+            static const struct {
+                const char *label;
+                int32_t mhz;
+            } rates[] = {{"23.976", 23976}, {"24", 24000}, {"25", 25000}, {"29.97", 29970},
+                         {"50", 50000},     {"59.94", 59940}, {"60", 60000}};
+            printf("  Rates bigscreen can switch to at %dx%d:", (int)cur->width, (int)cur->height);
+            for (size_t r = 0; r < sizeof rates / sizeof rates[0]; r++) {
+                int k = bs_display_pick_mode(o.modes, o.mode_count, cur->width, cur->height, rates[r].mhz);
+                printf(" %s %s", rates[r].label, k >= 0 ? "yes" : "no");
+                if (r + 1 < sizeof rates / sizeof rates[0])
+                    putchar(',');
+            }
+            putchar('\n');
+        }
+    }
+    if (!n)
+        printf("\nNo outputs listed.\n");
+    if (bs_display_backend_of(d) == BS_DISPLAY_BACKEND_NONE)
+        printf("\nThis compositor can't switch modes: bigscreen plays at the current rate.\n");
+    char *marker = bs_display_marker_path(paths->dirs.cache);
+    bs_display_marker mk;
+    int err = bs_display_marker_read(marker, &mk);
+    if (err == ENOENT)
+        printf("\nDisplay-mode marker: none (%s)\n", marker);
+    else if (err)
+        printf("\nDisplay-mode marker: %s is unreadable (%s); the next start deletes it\n", marker, strerror(err));
+    else
+        printf("\nDisplay-mode marker: %s, put %s back to %dx%d@%.3f Hz. bigscreen restores it when it exits, "
+               "or at the next start.\n",
+               marker, mk.output[0] ? mk.output : "the default output", (int)mk.width, (int)mk.height,
+               mk.refresh_mhz / 1000.0);
+    free(marker);
+    bs_display_disconnect(d);
+    return BS_EXIT_OK;
+}
+
 /* Where the shipped font is: $BIGSCREEN_DATA_DIR (a Flatpak or dev
  * override), next to the binary (<prefix>/bin -> <prefix>/share/bigscreen),
  * the configured datadir, then the source tree for a dev build. */
@@ -254,7 +340,8 @@ static char *find_font_dir(void)
  * BIGSCREEN_WINDOWED=1, BIGSCREEN_SCREENSHOT=<file.png>,
  * BIGSCREEN_ACTIONS=<down,right,...>, BIGSCREEN_SCREENSHOT_DELAY_MS=<ms>. */
 static int run_window(bs_core *core, const char *font_dir, bs_artwork *artwork, const char *art_dir,
-                      bs_mpv_player *player, bs_core *(*restart)(void *ctx, bs_core *old), void *restart_ctx)
+                      bs_mpv_player *player, bs_display_adapter *display,
+                      bs_core *(*restart)(void *ctx, bs_core *old), void *restart_ctx)
 {
     const char *windowed = getenv("BIGSCREEN_WINDOWED");
     const char *delay = getenv("BIGSCREEN_SCREENSHOT_DELAY_MS");
@@ -269,6 +356,7 @@ static int run_window(bs_core *core, const char *font_dir, bs_artwork *artwork, 
         .player = player,
         .restart = restart,
         .restart_ctx = restart_ctx,
+        .display = display,
     };
     if (ui.screenshot_path && !ui.screenshot_path[0])
         ui.screenshot_path = NULL;
@@ -347,7 +435,8 @@ static bs_core *app_restart(void *ctx, bs_core *old)
     return a->core;
 }
 
-static int run_app(const bs_paths *paths, bs_startup **startup, const char *config_path, bool sync_once)
+static int run_app_with(const bs_paths *paths, bs_startup **startup, const char *config_path, bool sync_once,
+                        bs_display_adapter *display)
 {
     log_report(*startup);
     if (!bs_startup_ok(*startup)) {
@@ -388,7 +477,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
                 .http = bs_curl_http(),
                 .artwork = artwork ? bs_artwork_port_of(artwork) : NULL,
                 .player = player ? bs_mpv_player_port(player) : NULL,
-                /* the display adapter arrives with ticket 10. */
+                .display = display ? bs_display_adapter_port(display) : NULL,
             },
     };
     /* --sync-once is headless: no background checks, no probes. */
@@ -400,7 +489,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
         BS_LOG_I("app", "--sync-once: catalog and art synced, exiting");
         rc = BS_EXIT_OK;
     } else if (a.core) {
-        rc = run_window(a.core, font_dir, artwork, art_dir, player, app_restart, &a);
+        rc = run_window(a.core, font_dir, artwork, art_dir, player, display, app_restart, &a);
     }
     /* Stops the network thread first (its callbacks reach the artwork
      * workers), then the workers, then the core they were feeding (the one
@@ -411,6 +500,18 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
     free(title_font);
     free(art_dir);
     free(font_dir);
+    return rc;
+}
+
+static int run_app(const bs_paths *paths, bs_startup **startup, const char *config_path, bool sync_once)
+{
+    /* The Display Mode Switcher first: it puts back a mode a killed run
+     * left switched (ADR 0006's backstop), even before the checks. Dev:
+     * $BIGSCREEN_OUTPUT names the output to switch. */
+    bs_display_adapter *display =
+        sync_once ? NULL : bs_display_adapter_create(paths->dirs.cache, getenv("BIGSCREEN_OUTPUT"));
+    int rc = run_app_with(paths, startup, config_path, sync_once, display);
+    bs_display_adapter_destroy(display); /* waits for a restore in flight */
     return rc;
 }
 
@@ -435,6 +536,13 @@ int bs_cli_main(int argc, char **argv)
         return BS_EXIT_FAILED;
     }
     const char *config_path = opt.config_path ? opt.config_path : paths.config_file;
+    if (opt.display_modes) {
+        /* Needs no config. */
+        int rc = run_display_modes(&paths);
+        bs_paths_free(&paths);
+        bs_log_set_sink(NULL, NULL);
+        return rc;
+    }
 
     bs_startup *startup = bs_startup_run_blocking(bs_posix_fs(), &paths, config_path);
     open_log(&sink, &paths, startup);

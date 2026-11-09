@@ -34,6 +34,21 @@ struct bs_playback {
     int64_t save_due_ms; /* monotonic; -1 = none */
 
     /* -- display mode switch and hold (ticket 10) -- */
+    /* The display, which outlives sessions (clear_session keeps it): what
+     * bigscreen changed, and the request awaiting an answer. */
+    struct bs_pb_display {
+        enum { BS_PB_DISPLAY_IDLE, BS_PB_DISPLAY_SWITCHING, BS_PB_DISPLAY_RESTORING } pending;
+        bool switched;             /* the display isn't at `original` because of us */
+        bool switched_before;      /* `switched` as it was before the switch in flight */
+        bool restore_when_answered; /* the session ended while a switch was in flight */
+        bs_display_mode original;  /* the mode before the first switch */
+        bs_display_mode from, to;  /* the change in flight */
+        int64_t settled_ms;        /* monotonic: when the TV/AVR has re-locked after our last change */
+    } display;
+    double content_fps;     /* from LOADED; 0 = unknown */
+    bool hold_waiting;      /* HOLD: waiting for the display's answer */
+    int64_t hold_due_ms;    /* HOLD, not waiting: when audio and video start */
+    char *hold_images[BS_IMAGE_ROLE_COUNT]; /* the hold screen's art */
 
     /* -- Playback Overlay, seeking, burn-in (ticket 12) -- */
 };
@@ -53,5 +68,21 @@ void bs_pb_set_paused(bs_core *core, bs_playback *p, bool paused);
 void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, const char *why);
 /* The earlier of two monotonic deadlines, where -1 means none. */
 int64_t bs_pb_min_deadline(int64_t a, int64_t b);
+
+/* Display mode switch and hold (playback_switch.c, ticket 10). */
+/* Play pressed and the file found: the hold screen's art. */
+void bs_pb_switch_on_play(bs_core *core, bs_playback *p);
+/* The first frame is ready (BS_PLAYER_LOADED, still paused): switch if the
+ * rate doesn't match and hold, or start now. */
+void bs_pb_switch_on_loaded(bs_core *core, bs_playback *p, double fps);
+bool bs_pb_switch_tick(bs_core *core, bs_playback *p, int64_t now_ms);
+int64_t bs_pb_switch_deadline(const bs_playback *p);
+/* Puts the display back to the mode it had before the first switch. Called
+ * by bs_pb_finish at the end of a session; ticket 14 skips it between
+ * Auto-played Episodes, so the film rate stays. */
+void bs_pb_switch_restore(bs_core *core, bs_playback *p);
+void bs_pb_switch_build_model(const bs_playback *p, bs_screen_model *model);
+/* Frees the session's part (not the display's). */
+void bs_pb_switch_clear(bs_playback *p);
 
 #endif

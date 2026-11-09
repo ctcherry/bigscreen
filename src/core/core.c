@@ -417,7 +417,8 @@ void bs_core_on_player_event(bs_core *core, const bs_player_event *event)
 
 void bs_core_on_display_result(bs_core *core, bool applied)
 {
-    BS_LOG_D("core", "display mode %s ignored: no Playback Controller yet", applied ? "applied" : "failed");
+    if (bs_playback_on_display_result(core, core->playback, applied))
+        core->model_dirty = true;
 }
 
 /* ---- Time ------------------------------------------------------------------- */

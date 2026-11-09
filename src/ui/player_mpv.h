@@ -10,12 +10,13 @@
  *   - SRT (and other unstyled text subtitles) in Inter with a soft shadow,
  *     from the shipped font dir; ASS and PGS keep their own look;
  *   - then the config's [mpv] overrides (the load's options), applied last.
- * Per file, unless [mpv] set them: display-fps-override from SDL's current
- * display mode at load (ticket 10 moves it behind the core), and once the
- * first frame is decoded (still paused) video-sync=display-resample up to
- * 1080p and audio above, and for 2160p HDR vf=format:dolbyvision=no,
- * tone-mapping=clip and gamut-mapping-mode=clip. Then it reports
- * BS_PLAYER_LOADED and the core unpauses.
+ * Per file, unless [mpv] set them: once the first frame is decoded (still
+ * paused) video-sync=display-resample up to 1080p and audio above, and for
+ * 2160p HDR vf=format:dolbyvision=no, tone-mapping=clip and
+ * gamut-mapping-mode=clip. Then it reports BS_PLAYER_LOADED with the
+ * height and the frame rate (container-fps, else estimated-vf-fps); the
+ * core switches the display and holds if it must (ticket 10), sets
+ * display-fps-override through the port and unpauses.
  *
  * Threads: mpv's wakeup and render-update callbacks only call the wake
  * function (bs_ui_wake). On wake the loop drains mpv's events into the core

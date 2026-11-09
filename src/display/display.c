@@ -1,0 +1,715 @@
+/* The Display Mode Switcher's Wayland side; see display.h.
+ *
+ * Every object of the two output protocols is handled through one
+ * dispatcher per kind (wl_proxy_add_dispatcher) that switches on the
+ * event's name, rather than through listener structs. KWin adds events to
+ * kde_output_device_v2 nearly every release; a dispatcher needs no stub for
+ * each, and an event this code doesn't know is simply ignored. */
+#include "display/display.h"
+
+#include <errno.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <wayland-client.h>
+
+#include "kde-output-device-v2-client-protocol.h"
+#include "kde-output-management-v2-client-protocol.h"
+#include "wlr-output-management-unstable-v1-client-protocol.h"
+
+typedef struct dout dout;
+
+typedef struct dmode {
+    struct wl_proxy *proxy;
+    dout *out;
+    uint32_t version;
+    bs_display_mode_info info;
+} dmode;
+
+struct dout {
+    struct wl_proxy *proxy;
+    bs_display *d;
+    uint32_t global;  /* registry name for a kde_output_device_v2 global; 0 otherwise */
+    uint32_t version;
+    char name[BS_DISPLAY_NAME_MAX];
+    char description[128];
+    char make[64];
+    char model[64];
+    bool enabled;
+    bool has_priority;
+    uint32_t priority;
+    dmode **modes;
+    size_t mode_count;
+    dmode *current;
+    bool gone;
+    bs_display_mode_info *snapshot;
+};
+
+typedef struct dreq {
+    bs_display *d;
+    uint32_t id;
+    struct wl_proxy *config;
+    struct wl_proxy **config_heads; /* wlr */
+    size_t config_head_count;
+    char reason[128];
+} dreq;
+
+struct bs_display {
+    struct wl_display *wl;
+    struct wl_registry *registry;
+    bs_display_backend backend;
+    char label[128];
+    struct wl_proxy *kde_management;
+    uint32_t kde_management_version;
+    struct wl_proxy *kde_registry;
+    struct wl_proxy *wlr_manager;
+    uint32_t wlr_version;
+    uint32_t wlr_serial;
+    dout **outs;
+    size_t out_count;
+    dreq **reqs;
+    size_t req_count;
+    bs_display_result *results;
+    size_t result_count;
+    uint32_t next_id;
+    bool lost;
+};
+
+static uint32_t min_u32(uint32_t a, uint32_t b) { return a < b ? a : b; }
+
+static void *xrealloc_array(void *p, size_t count, size_t size)
+{
+    void *q = realloc(p, count * size);
+    if (!q && count) {
+        fputs("bigscreen: out of memory\n", stderr);
+        abort();
+    }
+    return q;
+}
+
+static void copy_str(char *dst, size_t size, const char *src)
+{
+    snprintf(dst, size, "%s", src ? src : "");
+}
+
+/* ---- Modes ---------------------------------------------------------------- */
+
+static void mode_free(dmode *m, bool release)
+{
+    if (!m)
+        return;
+    if (m->proxy) {
+        if (release && m->out && m->out->d->backend == BS_DISPLAY_BACKEND_KDE &&
+            m->version >= KDE_OUTPUT_DEVICE_MODE_V2_RELEASE_SINCE_VERSION)
+            kde_output_device_mode_v2_release((struct kde_output_device_mode_v2 *)m->proxy);
+        else if (release && m->out && m->out->d->backend == BS_DISPLAY_BACKEND_WLR &&
+                 m->version >= ZWLR_OUTPUT_MODE_V1_RELEASE_SINCE_VERSION)
+            zwlr_output_mode_v1_release((struct zwlr_output_mode_v1 *)m->proxy);
+        else
+            wl_proxy_destroy(m->proxy);
+    }
+    free(m);
+}
+
+static void mode_drop(dmode *m)
+{
+    dout *o = m->out;
+    for (size_t i = 0; i < o->mode_count; i++) {
+        if (o->modes[i] == m) {
+            memmove(&o->modes[i], &o->modes[i + 1], (o->mode_count - i - 1) * sizeof *o->modes);
+            o->mode_count--;
+            break;
+        }
+    }
+    if (o->current == m)
+        o->current = NULL;
+    mode_free(m, true);
+}
+
+/* Both protocols' mode events: size, refresh, preferred, and the end of the
+ * mode (KDE "removed", wlr "finished"). */
+static int mode_dispatch(const void *impl, void *target, uint32_t opcode, const struct wl_message *msg,
+                         union wl_argument *args)
+{
+    dmode *m = wl_proxy_get_user_data(target);
+    if (!m)
+        return 0;
+    if (strcmp(msg->name, "size") == 0) {
+        m->info.width = args[0].i;
+        m->info.height = args[1].i;
+    } else if (strcmp(msg->name, "refresh") == 0) {
+        m->info.refresh_mhz = args[0].i;
+    } else if (strcmp(msg->name, "preferred") == 0) {
+        m->info.preferred = true;
+    } else if (strcmp(msg->name, "removed") == 0 || strcmp(msg->name, "finished") == 0) {
+        mode_drop(m);
+    }
+    return 0;
+}
+
+static void mode_add(dout *o, struct wl_proxy *proxy)
+{
+    if (!proxy)
+        return;
+    dmode *m = calloc(1, sizeof *m);
+    if (!m)
+        abort();
+    m->proxy = proxy;
+    m->out = o;
+    m->version = wl_proxy_get_version(proxy);
+    wl_proxy_add_dispatcher(proxy, mode_dispatch, NULL, m);
+    o->modes = xrealloc_array(o->modes, o->mode_count + 1, sizeof *o->modes);
+    o->modes[o->mode_count++] = m;
+}
+
+static dmode *mode_of(struct wl_proxy *proxy)
+{
+    return proxy ? wl_proxy_get_user_data(proxy) : NULL;
+}
+
+/* ---- Outputs -------------------------------------------------------------- */
+
+static void out_free(dout *o)
+{
+    for (size_t i = 0; i < o->mode_count; i++)
+        mode_free(o->modes[i], false);
+    free(o->modes);
+    if (o->proxy) {
+        if (o->d->backend == BS_DISPLAY_BACKEND_KDE && o->version >= KDE_OUTPUT_DEVICE_V2_RELEASE_SINCE_VERSION)
+            kde_output_device_v2_release((struct kde_output_device_v2 *)o->proxy);
+        else if (o->d->backend == BS_DISPLAY_BACKEND_WLR && o->version >= ZWLR_OUTPUT_HEAD_V1_RELEASE_SINCE_VERSION)
+            zwlr_output_head_v1_release((struct zwlr_output_head_v1 *)o->proxy);
+        else
+            wl_proxy_destroy(o->proxy);
+    }
+    free(o->snapshot);
+    free(o);
+}
+
+/* An output that went away stays listed as gone (so its proxy can't be
+ * reused by mistake) until the connection closes. */
+static void out_gone(dout *o)
+{
+    o->gone = true;
+    o->enabled = false;
+    o->current = NULL;
+}
+
+static void describe(dout *o)
+{
+    if (o->make[0] || o->model[0])
+        snprintf(o->description, sizeof o->description, "%s%s%s", o->make, o->make[0] && o->model[0] ? " " : "",
+                 o->model);
+}
+
+static int kde_device_dispatch(const void *impl, void *target, uint32_t opcode, const struct wl_message *msg,
+                               union wl_argument *args)
+{
+    dout *o = wl_proxy_get_user_data(target);
+    if (!o)
+        return 0;
+    const char *e = msg->name;
+    if (strcmp(e, "geometry") == 0) {
+        copy_str(o->make, sizeof o->make, args[5].s);
+        copy_str(o->model, sizeof o->model, args[6].s);
+        describe(o);
+    } else if (strcmp(e, "mode") == 0) {
+        mode_add(o, (struct wl_proxy *)args[0].o);
+    } else if (strcmp(e, "current_mode") == 0) {
+        o->current = mode_of((struct wl_proxy *)args[0].o);
+    } else if (strcmp(e, "enabled") == 0) {
+        o->enabled = args[0].i != 0;
+        if (!o->enabled)
+            o->current = NULL;
+    } else if (strcmp(e, "name") == 0) {
+        copy_str(o->name, sizeof o->name, args[0].s);
+    } else if (strcmp(e, "priority") == 0) {
+        o->has_priority = true;
+        o->priority = args[0].u;
+    } else if (strcmp(e, "removed") == 0) {
+        out_gone(o);
+    }
+    return 0;
+}
+
+static int wlr_head_dispatch(const void *impl, void *target, uint32_t opcode, const struct wl_message *msg,
+                             union wl_argument *args)
+{
+    dout *o = wl_proxy_get_user_data(target);
+    if (!o)
+        return 0;
+    const char *e = msg->name;
+    if (strcmp(e, "name") == 0) {
+        copy_str(o->name, sizeof o->name, args[0].s);
+    } else if (strcmp(e, "description") == 0) {
+        copy_str(o->description, sizeof o->description, args[0].s);
+    } else if (strcmp(e, "make") == 0) {
+        copy_str(o->make, sizeof o->make, args[0].s);
+    } else if (strcmp(e, "model") == 0) {
+        copy_str(o->model, sizeof o->model, args[0].s);
+    } else if (strcmp(e, "mode") == 0) {
+        mode_add(o, (struct wl_proxy *)args[0].o);
+    } else if (strcmp(e, "current_mode") == 0) {
+        o->current = mode_of((struct wl_proxy *)args[0].o);
+    } else if (strcmp(e, "enabled") == 0) {
+        o->enabled = args[0].i != 0;
+        if (!o->enabled)
+            o->current = NULL;
+    } else if (strcmp(e, "finished") == 0) {
+        out_gone(o);
+    }
+    return 0;
+}
+
+static dout *out_add(bs_display *d, struct wl_proxy *proxy, uint32_t global, wl_dispatcher_func_t dispatcher)
+{
+    dout *o = calloc(1, sizeof *o);
+    if (!o)
+        abort();
+    o->proxy = proxy;
+    o->d = d;
+    o->global = global;
+    o->version = wl_proxy_get_version(proxy);
+    wl_proxy_add_dispatcher(proxy, dispatcher, NULL, o);
+    d->outs = xrealloc_array(d->outs, d->out_count + 1, sizeof *d->outs);
+    d->outs[d->out_count++] = o;
+    return o;
+}
+
+static int kde_registry_dispatch(const void *impl, void *target, uint32_t opcode, const struct wl_message *msg,
+                                 union wl_argument *args)
+{
+    bs_display *d = wl_proxy_get_user_data(target);
+    if (strcmp(msg->name, "output") == 0 && args[0].o)
+        out_add(d, (struct wl_proxy *)args[0].o, 0, kde_device_dispatch);
+    else if (strcmp(msg->name, "finished") == 0) {
+        wl_proxy_destroy(d->kde_registry);
+        d->kde_registry = NULL;
+    }
+    return 0;
+}
+
+static int wlr_manager_dispatch(const void *impl, void *target, uint32_t opcode, const struct wl_message *msg,
+                                union wl_argument *args)
+{
+    bs_display *d = wl_proxy_get_user_data(target);
+    if (strcmp(msg->name, "head") == 0 && args[0].o)
+        out_add(d, (struct wl_proxy *)args[0].o, 0, wlr_head_dispatch);
+    else if (strcmp(msg->name, "done") == 0)
+        d->wlr_serial = args[0].u;
+    else if (strcmp(msg->name, "finished") == 0) {
+        wl_proxy_destroy(d->wlr_manager);
+        d->wlr_manager = NULL;
+    }
+    return 0;
+}
+
+/* ---- The registry ------------------------------------------------------- */
+
+static void registry_global(void *data, struct wl_registry *registry, uint32_t name, const char *interface,
+                            uint32_t version)
+{
+    bs_display *d = data;
+    if (strcmp(interface, kde_output_management_v2_interface.name) == 0 && !d->kde_management) {
+        d->kde_management_version = min_u32(version, (uint32_t)kde_output_management_v2_interface.version);
+        d->kde_management = wl_registry_bind(registry, name, &kde_output_management_v2_interface,
+                                             d->kde_management_version);
+    } else if (strcmp(interface, kde_output_device_registry_v2_interface.name) == 0 && !d->kde_registry &&
+               version >= 21) {
+        /* KWin 6.5+: the outputs come through this registry. Binding it
+         * below version 21 is a protocol error. */
+        uint32_t v = min_u32(version, (uint32_t)kde_output_device_registry_v2_interface.version);
+        d->kde_registry = wl_registry_bind(registry, name, &kde_output_device_registry_v2_interface, v);
+        wl_proxy_add_dispatcher(d->kde_registry, kde_registry_dispatch, NULL, d);
+    } else if (strcmp(interface, kde_output_device_v2_interface.name) == 0) {
+        /* Older KWin: one global per output. */
+        uint32_t v = min_u32(version, (uint32_t)kde_output_device_v2_interface.version);
+        struct wl_proxy *p = wl_registry_bind(registry, name, &kde_output_device_v2_interface, v);
+        out_add(d, p, name, kde_device_dispatch);
+    } else if (strcmp(interface, zwlr_output_manager_v1_interface.name) == 0 && !d->wlr_manager) {
+        d->wlr_version = min_u32(version, (uint32_t)zwlr_output_manager_v1_interface.version);
+        d->wlr_manager = wl_registry_bind(registry, name, &zwlr_output_manager_v1_interface, d->wlr_version);
+    }
+}
+
+static void registry_global_remove(void *data, struct wl_registry *registry, uint32_t name)
+{
+    bs_display *d = data;
+    for (size_t i = 0; i < d->out_count; i++)
+        if (d->outs[i]->global == name)
+            out_gone(d->outs[i]);
+}
+
+static const struct wl_registry_listener registry_listener = {
+    .global = registry_global,
+    .global_remove = registry_global_remove,
+};
+
+/* ---- Connecting ----------------------------------------------------------- */
+
+bs_display *bs_display_connect(const char *socket, char **error)
+{
+    *error = NULL;
+    struct wl_display *wl = wl_display_connect(socket);
+    if (!wl) {
+        const char *name = socket ? socket : getenv("WAYLAND_DISPLAY");
+        char buf[256];
+        snprintf(buf, sizeof buf, "can't reach a Wayland compositor (WAYLAND_DISPLAY=%s): %s",
+                 name && name[0] ? name : "unset", strerror(errno));
+        *error = strdup(buf);
+        return NULL;
+    }
+    bs_display *d = calloc(1, sizeof *d);
+    if (!d)
+        abort();
+    d->wl = wl;
+    d->next_id = 1;
+    d->registry = wl_display_get_registry(wl);
+    wl_registry_add_listener(d->registry, &registry_listener, d);
+    wl_display_roundtrip(wl); /* the globals */
+    /* KDE wins over wlr if a compositor offered both. */
+    if (d->kde_management) {
+        d->backend = BS_DISPLAY_BACKEND_KDE;
+        snprintf(d->label, sizeof d->label, "KDE (kde_output_management_v2 v%u)", d->kde_management_version);
+        if (d->wlr_manager) {
+            wl_proxy_destroy(d->wlr_manager);
+            d->wlr_manager = NULL;
+        }
+    } else if (d->wlr_manager) {
+        d->backend = BS_DISPLAY_BACKEND_WLR;
+        wl_proxy_add_dispatcher(d->wlr_manager, wlr_manager_dispatch, NULL, d);
+        snprintf(d->label, sizeof d->label, "wlroots (zwlr_output_manager_v1 v%u, untested)", d->wlr_version);
+    } else {
+        d->backend = BS_DISPLAY_BACKEND_NONE;
+        snprintf(d->label, sizeof d->label, "none (the compositor offers no output management)");
+    }
+    /* The outputs, then their modes and properties (objects announced in
+     * one roundtrip send their own events in the next). */
+    for (int i = 0; i < 3; i++)
+        if (wl_display_roundtrip(wl) < 0)
+            d->lost = true;
+    return d;
+}
+
+static void req_free(dreq *r)
+{
+    for (size_t i = 0; i < r->config_head_count; i++)
+        wl_proxy_destroy(r->config_heads[i]);
+    free(r->config_heads);
+    if (r->config) {
+        if (r->d->backend == BS_DISPLAY_BACKEND_KDE)
+            kde_output_configuration_v2_destroy((struct kde_output_configuration_v2 *)r->config);
+        else
+            zwlr_output_configuration_v1_destroy((struct zwlr_output_configuration_v1 *)r->config);
+    }
+    free(r);
+}
+
+void bs_display_disconnect(bs_display *d)
+{
+    if (!d)
+        return;
+    for (size_t i = 0; i < d->req_count; i++)
+        req_free(d->reqs[i]);
+    free(d->reqs);
+    for (size_t i = 0; i < d->out_count; i++)
+        out_free(d->outs[i]);
+    free(d->outs);
+    free(d->results);
+    if (d->kde_registry)
+        wl_proxy_destroy(d->kde_registry);
+    if (d->kde_management)
+        wl_proxy_destroy(d->kde_management);
+    if (d->wlr_manager)
+        wl_proxy_destroy(d->wlr_manager);
+    wl_registry_destroy(d->registry);
+    wl_display_flush(d->wl);
+    wl_display_disconnect(d->wl);
+    free(d);
+}
+
+bs_display_backend bs_display_backend_of(const bs_display *d) { return d->backend; }
+const char *bs_display_backend_label(const bs_display *d) { return d->label; }
+
+/* ---- Outputs, read ---------------------------------------------------------- */
+
+static void snapshot(dout *o, bs_display_output *out)
+{
+    free(o->snapshot);
+    o->snapshot = o->mode_count ? xrealloc_array(NULL, o->mode_count, sizeof *o->snapshot) : NULL;
+    int current = -1;
+    for (size_t i = 0; i < o->mode_count; i++) {
+        o->snapshot[i] = o->modes[i]->info;
+        if (o->modes[i] == o->current)
+            current = (int)i;
+    }
+    *out = (bs_display_output){
+        .name = o->name,
+        .description = o->description,
+        .enabled = o->enabled,
+        .has_priority = o->has_priority,
+        .priority = o->priority,
+        .modes = o->snapshot,
+        .mode_count = o->mode_count,
+        .current = o->enabled ? current : -1,
+    };
+}
+
+static dout *live_out(bs_display *d, size_t index)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < d->out_count; i++)
+        if (!d->outs[i]->gone && n++ == index)
+            return d->outs[i];
+    return NULL;
+}
+
+size_t bs_display_output_count(bs_display *d)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < d->out_count; i++)
+        n += !d->outs[i]->gone;
+    return n;
+}
+
+bool bs_display_output_at(bs_display *d, size_t index, bs_display_output *out)
+{
+    dout *o = live_out(d, index);
+    if (!o)
+        return false;
+    snapshot(o, out);
+    return true;
+}
+
+static dout *find_out(bs_display *d, const char *name)
+{
+    if (name && name[0]) {
+        for (size_t i = 0; i < d->out_count; i++)
+            if (!d->outs[i]->gone && strcmp(d->outs[i]->name, name) == 0)
+                return d->outs[i];
+        return NULL;
+    }
+    dout *best = NULL;
+    for (size_t i = 0; i < d->out_count; i++) {
+        dout *o = d->outs[i];
+        if (o->gone || !o->enabled)
+            continue;
+        if (!best || (o->has_priority && (!best->has_priority || o->priority < best->priority)))
+            best = o;
+    }
+    return best;
+}
+
+bool bs_display_output_find(bs_display *d, const char *name, bs_display_output *out)
+{
+    dout *o = find_out(d, name);
+    if (!o)
+        return false;
+    snapshot(o, out);
+    return true;
+}
+
+int bs_display_pick_mode(const bs_display_mode_info *modes, size_t count, int32_t width, int32_t height,
+                         int32_t refresh_mhz)
+{
+    int best = -1;
+    int64_t best_diff = 0;
+    for (size_t i = 0; i < count; i++) {
+        const bs_display_mode_info *m = &modes[i];
+        if (m->width != width || m->height != height || m->refresh_mhz <= 0)
+            continue;
+        int64_t diff = (int64_t)m->refresh_mhz - refresh_mhz;
+        if (diff < 0)
+            diff = -diff;
+        if (diff * 200 > (int64_t)refresh_mhz) /* more than 0.5% off */
+            continue;
+        if (best < 0 || diff < best_diff || (diff == best_diff && m->preferred)) {
+            best = (int)i;
+            best_diff = diff;
+        }
+    }
+    return best;
+}
+
+/* ---- Requests ------------------------------------------------------------- */
+
+static void push_result(bs_display *d, dreq *r, bool applied)
+{
+    d->results = xrealloc_array(d->results, d->result_count + 1, sizeof *d->results);
+    bs_display_result *res = &d->results[d->result_count++];
+    *res = (bs_display_result){.id = r->id, .applied = applied};
+    copy_str(res->reason, sizeof res->reason, r->reason);
+    for (size_t i = 0; i < d->req_count; i++) {
+        if (d->reqs[i] == r) {
+            memmove(&d->reqs[i], &d->reqs[i + 1], (d->req_count - i - 1) * sizeof *d->reqs);
+            d->req_count--;
+            break;
+        }
+    }
+    req_free(r);
+}
+
+/* KDE applied / failed / failure_reason; wlr succeeded / failed / cancelled. */
+static int config_dispatch(const void *impl, void *target, uint32_t opcode, const struct wl_message *msg,
+                           union wl_argument *args)
+{
+    dreq *r = wl_proxy_get_user_data(target);
+    if (!r)
+        return 0;
+    const char *e = msg->name;
+    if (strcmp(e, "failure_reason") == 0) {
+        copy_str(r->reason, sizeof r->reason, args[0].s);
+    } else if (strcmp(e, "applied") == 0 || strcmp(e, "succeeded") == 0) {
+        push_result(r->d, r, true);
+    } else if (strcmp(e, "failed") == 0) {
+        push_result(r->d, r, false);
+    } else if (strcmp(e, "cancelled") == 0) {
+        copy_str(r->reason, sizeof r->reason, "the output configuration changed meanwhile (cancelled)");
+        push_result(r->d, r, false);
+    }
+    return 0;
+}
+
+static dreq *req_new(bs_display *d, struct wl_proxy *config)
+{
+    dreq *r = calloc(1, sizeof *r);
+    if (!r)
+        abort();
+    r->d = d;
+    r->id = d->next_id++;
+    if (!d->next_id)
+        d->next_id = 1;
+    r->config = config;
+    wl_proxy_add_dispatcher(config, config_dispatch, NULL, r);
+    d->reqs = xrealloc_array(d->reqs, d->req_count + 1, sizeof *d->reqs);
+    d->reqs[d->req_count++] = r;
+    return r;
+}
+
+uint32_t bs_display_request_mode(bs_display *d, const char *output, int32_t width, int32_t height,
+                                 int32_t refresh_mhz)
+{
+    if (d->lost || d->backend == BS_DISPLAY_BACKEND_NONE)
+        return 0;
+    dout *o = find_out(d, output);
+    if (!o || !o->enabled)
+        return 0;
+    bs_display_output snap;
+    snapshot(o, &snap);
+    int index = bs_display_pick_mode(snap.modes, snap.mode_count, width, height, refresh_mhz);
+    if (index < 0)
+        return 0;
+    dmode *mode = o->modes[index];
+    dreq *r;
+    if (d->backend == BS_DISPLAY_BACKEND_KDE) {
+        struct kde_output_configuration_v2 *config =
+            kde_output_management_v2_create_configuration((struct kde_output_management_v2 *)d->kde_management);
+        r = req_new(d, (struct wl_proxy *)config);
+        kde_output_configuration_v2_mode(config, (struct kde_output_device_v2 *)o->proxy,
+                                         (struct kde_output_device_mode_v2 *)mode->proxy);
+        kde_output_configuration_v2_apply(config);
+    } else {
+        if (!d->wlr_manager)
+            return 0;
+        struct zwlr_output_configuration_v1 *config = zwlr_output_manager_v1_create_configuration(
+            (struct zwlr_output_manager_v1 *)d->wlr_manager, d->wlr_serial);
+        r = req_new(d, (struct wl_proxy *)config);
+        /* wlr wants every head named: the others keep their state. */
+        for (size_t i = 0; i < d->out_count; i++) {
+            dout *h = d->outs[i];
+            if (h->gone)
+                continue;
+            if (!h->enabled) {
+                zwlr_output_configuration_v1_disable_head(config, (struct zwlr_output_head_v1 *)h->proxy);
+                continue;
+            }
+            struct zwlr_output_configuration_head_v1 *ch =
+                zwlr_output_configuration_v1_enable_head(config, (struct zwlr_output_head_v1 *)h->proxy);
+            r->config_heads = xrealloc_array(r->config_heads, r->config_head_count + 1, sizeof *r->config_heads);
+            r->config_heads[r->config_head_count++] = (struct wl_proxy *)ch;
+            dmode *m = h == o ? mode : h->current;
+            if (m)
+                zwlr_output_configuration_head_v1_set_mode(ch, (struct zwlr_output_mode_v1 *)m->proxy);
+        }
+        zwlr_output_configuration_v1_apply(config);
+    }
+    if (wl_display_flush(d->wl) < 0 && errno != EAGAIN)
+        d->lost = true;
+    return r->id;
+}
+
+/* ---- Events ----------------------------------------------------------------- */
+
+int bs_display_fd(const bs_display *d) { return wl_display_get_fd(d->wl); }
+
+/* Reads and dispatches, waiting up to timeout_ms (0: not at all) for
+ * something to arrive. */
+static int pump(bs_display *d, int timeout_ms)
+{
+    if (d->lost)
+        return -1;
+    while (wl_display_prepare_read(d->wl) != 0)
+        if (wl_display_dispatch_pending(d->wl) < 0)
+            goto lost;
+    if (wl_display_flush(d->wl) < 0 && errno != EAGAIN) {
+        wl_display_cancel_read(d->wl);
+        goto lost;
+    }
+    struct pollfd pfd = {.fd = wl_display_get_fd(d->wl), .events = POLLIN};
+    int n = poll(&pfd, 1, timeout_ms);
+    if (n > 0 && (pfd.revents & POLLIN)) {
+        if (wl_display_read_events(d->wl) < 0)
+            goto lost;
+    } else {
+        wl_display_cancel_read(d->wl);
+        if (n > 0 && (pfd.revents & (POLLERR | POLLHUP)))
+            goto lost;
+    }
+    if (wl_display_dispatch_pending(d->wl) < 0)
+        goto lost;
+    return 0;
+lost:
+    d->lost = true;
+    return -1;
+}
+
+int bs_display_dispatch(bs_display *d) { return pump(d, 0); }
+
+bool bs_display_take_result(bs_display *d, bs_display_result *out)
+{
+    if (!d->result_count)
+        return false;
+    *out = d->results[0];
+    memmove(&d->results[0], &d->results[1], (d->result_count - 1) * sizeof *d->results);
+    d->result_count--;
+    return true;
+}
+
+static int64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+int bs_display_wait(bs_display *d, uint32_t id, int timeout_ms, bs_display_result *out)
+{
+    int64_t deadline = now_ms() + timeout_ms;
+    for (;;) {
+        for (size_t i = 0; i < d->result_count; i++) {
+            if (d->results[i].id == id) {
+                bs_display_result r = d->results[i];
+                memmove(&d->results[i], &d->results[i + 1], (d->result_count - i - 1) * sizeof *d->results);
+                d->result_count--;
+                if (out)
+                    *out = r;
+                return r.applied ? 1 : 0;
+            }
+        }
+        int64_t left = deadline - now_ms();
+        if (left <= 0 || pump(d, (int)left) < 0)
+            return -1;
+    }
+}

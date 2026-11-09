@@ -18,6 +18,7 @@ core_tests = [
   'test_config',
   'test_core_harness',
   'test_error_page',
+  'test_display_switch',
   'test_movie_page',
   'test_movies_grid',
   'test_notices',
@@ -102,3 +103,13 @@ foreach name : platform_tests
   )
   test(name, exe, suite: 'platform')
 endforeach
+
+# tests/platform/: the display library's marker and mode picking
+# (src/display/); no compositor needed.
+test('test_display',
+  executable('test_display', files('platform/test_display.c'),
+    include_directories: src_inc,
+    dependencies: display_dep,
+  ),
+  suite: 'platform',
+)

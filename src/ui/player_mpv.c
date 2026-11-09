@@ -210,14 +210,8 @@ static int port_load(void *self, const bs_player_load *load)
     bs_mpv_player *p = self;
     if (!start_mpv(p, load))
         return -1;
-    /* The display's rate (ticket 10 moves this behind the core). */
-    const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(p->window));
-    if (mode) {
-        double hz = mode->refresh_rate_numerator > 0 && mode->refresh_rate_denominator > 0
-                        ? (double)mode->refresh_rate_numerator / (double)mode->refresh_rate_denominator
-                        : (double)mode->refresh_rate;
-        set_display_fps(p, hz);
-    }
+    /* display-fps-override comes from the core once the hold is over
+     * (core/playback_switch.c), at the rate the display has then. */
     char start[32];
     snprintf(start, sizeof start, "%.3f", load->start_s > 0 ? load->start_s : 0.0);
     const char *pause = load->paused ? "yes" : "no";
@@ -369,6 +363,20 @@ static int configure_for_video(bs_mpv_player *p)
     return (int)height;
 }
 
+/* The content's frame rate for the Display Mode Switcher: the container's,
+ * else mpv's estimate from the decoded frames; 0 if neither is known. */
+static double content_fps(bs_mpv_player *p)
+{
+    double fps = 0;
+    if (mpv_get_property(p->mpv, "container-fps", MPV_FORMAT_DOUBLE, &fps) < 0 || !(fps > 0)) {
+        fps = 0;
+        if (mpv_get_property(p->mpv, "estimated-vf-fps", MPV_FORMAT_DOUBLE, &fps) < 0 || !(fps > 0))
+            fps = 0;
+    }
+    BS_LOG_I("mpv", "frame rate %.3f fps", fps);
+    return fps;
+}
+
 static bs_player_end_reason end_reason(mpv_end_file_reason r)
 {
     switch (r) {
@@ -437,7 +445,8 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
         case MPV_EVENT_PLAYBACK_RESTART:
             if (p->current_entry && !p->restarted) {
                 p->restarted = true;
-                out = (bs_player_event){.kind = BS_PLAYER_LOADED, .number = configure_for_video(p)};
+                out = (bs_player_event){.kind = BS_PLAYER_LOADED, .number = configure_for_video(p),
+                                        .fps = content_fps(p)};
                 send = true;
             }
             break;

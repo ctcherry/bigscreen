@@ -188,6 +188,9 @@ typedef struct bs_player_event {
     bool flag;          /* pause; cache idle */
     const char *text;   /* end-file error, raw JSON for lists */
     bs_player_end_reason end_reason; /* END_FILE (appended by ticket 09) */
+    /* LOADED (appended by ticket 10): the content's frame rate, mpv's
+     * container-fps, else estimated-vf-fps; 0 = unknown. */
+    double fps;
 } bs_player_event;
 
 /* ---- Display Mode Switcher ------------------------------------------------- */
@@ -198,12 +201,29 @@ typedef struct bs_display_mode {
     double refresh_hz;
 } bs_display_mode;
 
+/*
+ * The Display Mode Switcher (spec module 14): the Wayland adapter
+ * (src/platform/display_port.c over src/display/) or the test fake. The
+ * core decides when and to what rate (core/display_rules.h,
+ * core/playback_switch.c); the adapter finds the output's mode, keeps the
+ * marker (ADR 0006) and talks to the compositor.
+ *
+ * request_mode and restore_mode return false when nothing was asked (no
+ * backend that switches, no such mode, the marker couldn't be written);
+ * otherwise exactly one answer comes back later as
+ * bs_core_on_display_result(core, applied), on the core's thread, in the
+ * order asked. The core keeps at most one request in flight.
+ */
 typedef struct bs_display_port {
     void *self;
     /* false when the backend can't switch (gamescope, X11, ...). */
     bool (*current_mode)(void *self, bs_display_mode *out);
-    /* Asks for a mode; the answer comes back as bs_core_on_display_result. */
+    /* A switch: the adapter first writes the mode the display had before
+     * the first switch to the marker (unless one is there already). */
     bool (*request_mode)(void *self, const bs_display_mode *mode);
+    /* Appended by ticket 10: puts back the mode the display had before the
+     * first switch (`mode`); once applied the adapter deletes the marker. */
+    bool (*restore_mode)(void *self, const bs_display_mode *mode);
 } bs_display_port;
 
 /* ---- Artwork Pipeline ------------------------------------------------------- */

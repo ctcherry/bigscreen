@@ -1,0 +1,209 @@
+/* The display library's pure parts (src/display/): the marker's format and
+ * files, what restoring finds with no compositor to ask, and picking an
+ * output's mode for a rate. No compositor is needed: the live Wayland side
+ * is checked with `bigscreen display-modes` (and on linuxbox). */
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "../test.h"
+#include "display/display.h"
+#include "display/marker.h"
+
+static char *temp_dir(void)
+{
+    char tmpl[] = "/tmp/bs-display-XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    CHECK(dir != NULL);
+    return strdup(dir);
+}
+
+static void write_text(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL);
+    fputs(text, f);
+    fclose(f);
+}
+
+static bool exists(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0;
+}
+
+/* ---- The marker -------------------------------------------------------------- */
+
+static void test_the_marker_lives_in_the_cache_dir(void)
+{
+    char *path = bs_display_marker_path("/home/u/.cache/bigscreen");
+    CHECK_STR(path, "/home/u/.cache/bigscreen/display-mode");
+    free(path);
+}
+
+static void test_the_marker_round_trips_as_key_value_lines(void)
+{
+    bs_display_marker m = {.output = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
+    char *text = bs_display_marker_format(&m);
+    CHECK_CONTAINS(text, "version=1\n");
+    CHECK_CONTAINS(text, "output=HDMI-A-2\n");
+    CHECK_CONTAINS(text, "width=3840\n");
+    CHECK_CONTAINS(text, "height=2160\n");
+    CHECK_CONTAINS(text, "refresh_mhz=60000\n");
+    bs_display_marker back;
+    CHECK_INT(bs_display_marker_parse(text, &back), 0);
+    CHECK_STR(back.output, "HDMI-A-2");
+    CHECK_INT(back.width, 3840);
+    CHECK_INT(back.height, 2160);
+    CHECK_INT(back.refresh_mhz, 60000);
+    free(text);
+}
+
+static void test_a_marker_parse_ignores_comments_unknown_keys_and_crlf(void)
+{
+    bs_display_marker m;
+    CHECK_INT(bs_display_marker_parse("# hi\r\nversion=1\r\nfuture=x\r\nwidth=1920\r\nheight=1080\r\nrefresh_mhz=59940\r\n",
+                                      &m),
+              0);
+    CHECK_STR(m.output, ""); /* the default output */
+    CHECK_INT(m.refresh_mhz, 59940);
+}
+
+static void test_a_broken_marker_is_rejected(void)
+{
+    bs_display_marker m;
+    CHECK_INT(bs_display_marker_parse("", &m), EINVAL);
+    CHECK_INT(bs_display_marker_parse("version=2\nwidth=1\nheight=1\nrefresh_mhz=1\n", &m), EINVAL);
+    CHECK_INT(bs_display_marker_parse("version=1\nwidth=3840\nheight=2160\n", &m), EINVAL); /* no rate */
+    CHECK_INT(bs_display_marker_parse("version=1\nwidth=3840\nheight=x\nrefresh_mhz=60000\n", &m), EINVAL);
+    CHECK_INT(bs_display_marker_parse("version=1\nwidth=0\nheight=2160\nrefresh_mhz=60000\n", &m), EINVAL);
+    CHECK_INT(bs_display_marker_parse("garbage\n", &m), EINVAL);
+}
+
+static void test_writing_reading_and_removing_the_marker_file(void)
+{
+    char *dir = temp_dir();
+    char *path = bs_display_marker_path(dir);
+    bs_display_marker m;
+    CHECK_INT(bs_display_marker_read(path, &m), ENOENT);
+    bs_display_marker w = {.output = "DP-1", .width = 2560, .height = 1440, .refresh_mhz = 143998};
+    CHECK_INT(bs_display_marker_write(path, &w), 0);
+    CHECK_INT(bs_display_marker_read(path, &m), 0);
+    CHECK_STR(m.output, "DP-1");
+    CHECK_INT(m.refresh_mhz, 143998);
+    /* Atomically: no temp file left beside it. */
+    char *tmp = malloc(strlen(path) + 8);
+    sprintf(tmp, "%s.tmp", path);
+    CHECK(!exists(tmp));
+    /* Overwriting replaces it whole. */
+    w.refresh_mhz = 60000;
+    CHECK_INT(bs_display_marker_write(path, &w), 0);
+    CHECK_INT(bs_display_marker_read(path, &m), 0);
+    CHECK_INT(m.refresh_mhz, 60000);
+    CHECK_INT(bs_display_marker_remove(path), 0);
+    CHECK(!exists(path));
+    CHECK_INT(bs_display_marker_remove(path), 0); /* already gone is fine */
+    /* A folder that isn't there is an error, not a crash. */
+    char *nowhere = bs_display_marker_path("/nonexistent-bigscreen-dir");
+    CHECK_INT(bs_display_marker_write(nowhere, &w), ENOENT);
+    free(nowhere);
+    free(tmp);
+    rmdir(dir);
+    free(path);
+    free(dir);
+}
+
+static void test_restoring_with_no_marker_does_nothing(void)
+{
+    char *dir = temp_dir();
+    char *path = bs_display_marker_path(dir);
+    char detail[256];
+    CHECK_INT(bs_display_restore_marker(NULL, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_NONE);
+    rmdir(dir);
+    free(path);
+    free(dir);
+}
+
+static void test_an_unreadable_marker_is_deleted(void)
+{
+    char *dir = temp_dir();
+    char *path = bs_display_marker_path(dir);
+    write_text(path, "not a marker\n");
+    char detail[256];
+    CHECK_INT(bs_display_restore_marker(NULL, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_INVALID);
+    CHECK(!exists(path));
+    rmdir(dir);
+    free(path);
+    free(dir);
+}
+
+static void test_a_marker_with_nowhere_to_restore_stays(void)
+{
+    char *dir = temp_dir();
+    char *path = bs_display_marker_path(dir);
+    bs_display_marker w = {.output = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
+    CHECK_INT(bs_display_marker_write(path, &w), 0);
+    char detail[256];
+    CHECK_INT(bs_display_restore_marker(NULL, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_FAILED);
+    CHECK_CONTAINS(detail, "HDMI-A-2");
+    CHECK(exists(path)); /* for the next start, or the supervisor */
+    unlink(path);
+    rmdir(dir);
+    free(path);
+    free(dir);
+}
+
+/* ---- Picking a mode ------------------------------------------------------------- */
+
+static const bs_display_mode_info linuxbox[] = {
+    {3840, 2160, 60000, true}, {3840, 2160, 59940, false}, {3840, 2160, 50000, false}, {3840, 2160, 30000, false},
+    {3840, 2160, 29970, false}, {3840, 2160, 25000, false}, {3840, 2160, 24000, false}, {3840, 2160, 23976, false},
+    {1920, 1080, 60000, false}, {1920, 1080, 23976, false},
+};
+#define N (sizeof linuxbox / sizeof linuxbox[0])
+
+static void test_the_mode_for_each_rate_at_the_same_size(void)
+{
+    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 23976), 7);
+    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 23976024 / 1000), 7);
+    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 24000), 6);
+    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 25000), 5);
+    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 29970), 4);
+    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 50000), 2);
+    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 59940), 1);
+    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 60000), 0);
+    CHECK_INT(bs_display_pick_mode(linuxbox, N, 1920, 1080, 23976), 9);
+}
+
+static void test_the_nearest_mode_within_half_a_percent(void)
+{
+    /* KWin's rounding: 23.98 and 59.94 often arrive as 23976/59940, but a
+     * panel's 59.997 is near enough to 60. */
+    const bs_display_mode_info panel[] = {{3840, 2160, 59997, true}, {1920, 1080, 59963, false}};
+    CHECK_INT(bs_display_pick_mode(panel, 2, 3840, 2160, 60000), 0);
+    CHECK_INT(bs_display_pick_mode(panel, 2, 3840, 2160, 23976), -1); /* no film mode */
+    CHECK_INT(bs_display_pick_mode(panel, 2, 2560, 1440, 60000), -1); /* no such size */
+    const bs_display_mode_info no_film[] = {{3840, 2160, 60000, true}, {3840, 2160, 24000, false}};
+    CHECK_INT(bs_display_pick_mode(no_film, 2, 3840, 2160, 23976), 1); /* 0.1% off: still better than 60 */
+    CHECK_INT(bs_display_pick_mode(no_film, 2, 3840, 2160, 25000), -1);
+    const bs_display_mode_info variable[] = {{3840, 2160, 0, false}};
+    CHECK_INT(bs_display_pick_mode(variable, 1, 3840, 2160, 60000), -1);
+}
+
+int main(void)
+{
+    RUN(test_the_marker_lives_in_the_cache_dir);
+    RUN(test_the_marker_round_trips_as_key_value_lines);
+    RUN(test_a_marker_parse_ignores_comments_unknown_keys_and_crlf);
+    RUN(test_a_broken_marker_is_rejected);
+    RUN(test_writing_reading_and_removing_the_marker_file);
+    RUN(test_restoring_with_no_marker_does_nothing);
+    RUN(test_an_unreadable_marker_is_deleted);
+    RUN(test_a_marker_with_nowhere_to_restore_stays);
+    RUN(test_the_mode_for_each_rate_at_the_same_size);
+    RUN(test_the_nearest_mode_within_half_a_percent);
+    return test_report();
+}

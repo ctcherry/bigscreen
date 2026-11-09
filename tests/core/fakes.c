@@ -335,30 +335,54 @@ static bool display_current(void *self, bs_display_mode *out)
     return d->can_switch;
 }
 
-static bool display_request(void *self, const bs_display_mode *mode)
+static bool display_ask(fake_display *d, const char *verb, const bs_display_mode *mode)
 {
-    fake_display *d = self;
-    if (!d->can_switch)
+    if (!d->can_switch || d->refuse)
         return false;
-    d->requests = bs_xrealloc(d->requests, (d->request_count + 1) * sizeof *d->requests);
-    d->requests[d->request_count++] = *mode;
+    bs_ptr_list_push(&d->calls, bs_xasprintf("%s %dx%d@%.5g", verb, mode->width, mode->height, mode->refresh_hz));
+    d->last = *mode;
+    d->unanswered++;
     return true;
 }
+
+static bool display_request(void *self, const bs_display_mode *mode) { return display_ask(self, "switch", mode); }
+static bool display_restore(void *self, const bs_display_mode *mode) { return display_ask(self, "restore", mode); }
 
 void fake_display_init(fake_display *display)
 {
     *display = (fake_display){
-        .port = {.self = display, .current_mode = display_current, .request_mode = display_request},
+        .port = {.self = display,
+                 .current_mode = display_current,
+                 .request_mode = display_request,
+                 .restore_mode = display_restore},
         .can_switch = true,
         .current = {.width = 3840, .height = 2160, .refresh_hz = 60.0},
     };
 }
 
-void fake_display_free(fake_display *display)
+void fake_display_free(fake_display *display) { bs_ptr_list_clear(&display->calls, free); }
+
+size_t fake_display_count(const fake_display *display, const char *prefix)
 {
-    free(display->requests);
-    display->requests = NULL;
-    display->request_count = 0;
+    size_t n = 0;
+    for (size_t i = 0; i < display->calls.count; i++)
+        n += strncmp(display->calls.items[i], prefix, strlen(prefix)) == 0;
+    return n;
+}
+
+const char *fake_display_last(const fake_display *display)
+{
+    return display->calls.count ? display->calls.items[display->calls.count - 1] : NULL;
+}
+
+void fake_display_answer(fake_display *display, bs_core *core, bool applied)
+{
+    if (!display->unanswered)
+        return;
+    display->unanswered--;
+    if (applied)
+        display->current = display->last;
+    bs_core_on_display_result(core, applied);
 }
 
 /* ---- Artwork Pipeline ----------------------------------------------------------- */

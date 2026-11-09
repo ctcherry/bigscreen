@@ -2,26 +2,55 @@
  * The playback screen's painter. While the video shows (model->playback
  * .video) the loop has already rendered the Player's picture into the
  * framebuffer and the renderer neither clears it nor draws the rail, so
- * this draws only what goes over the picture: nothing yet (the Playback
- * Overlay is ticket 12). A start failure shows its one sentence centred on
- * the background, with how to go back.
+ * this draws only what goes over the picture:
+ *   - the hold screen while the file loads and the display switches, and
+ *     its fade into the video (ui/playback_hold.c, ticket 10);
+ *   - (the Playback Overlay is ticket 12).
+ * A start failure shows its one sentence centred on the background, with
+ * how to go back.
  */
 #include <stdlib.h>
 
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
+#include "ui/playback_hold.h"
 #include "ui/screens/painter.h"
 
-static void *create(void) { return calloc(1, 1); }
-static void destroy(void *state) { free(state); }
-static void update(void *state, const bs_screen_model *m, double now, bool entered) {}
-static double animations_end(const void *state, double now) { return -1; }
+typedef struct playback_paint {
+    bs_playback_hold hold; /* ticket 10 */
+} playback_paint;
 
-static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
+static void *create(void)
+{
+    playback_paint *p = calloc(1, sizeof *p);
+    if (p)
+        bs_playback_hold_init(&p->hold);
+    return p;
+}
+
+static void destroy(void *state)
+{
+    playback_paint *p = state;
+    if (p)
+        bs_playback_hold_clear(&p->hold);
+    free(p);
+}
+
+static void update(void *state, const bs_screen_model *m, double now, bool entered)
+{
+    playback_paint *p = state;
+    bs_playback_hold_update(&p->hold, m, now, entered);
+}
+
+static double animations_end(const void *state, double now)
+{
+    const playback_paint *p = state;
+    return bs_playback_hold_animations_end(&p->hold, now);
+}
+
+static void draw_message(const bs_screen_model *m, bs_paint_ctx *ctx)
 {
     const bs_model_playback *p = &m->playback;
-    if (p->phase != BS_PLAYBACK_MESSAGE)
-        return;
     const char *title = p->title ? p->title : "";
     float tw = bs_text_width(ctx->text, BS_FONT_SEMIBOLD, 64, title);
     bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, 64, (BS_CANVAS_W - tw) / 2, 470, title, BS_COLOR_TEXT_DIM);
@@ -32,6 +61,16 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     const char *hint = "Press Back to return";
     float hw = bs_text_width(ctx->text, BS_FONT_REGULAR, 32, hint);
     bs_text_draw(ctx->text, BS_FONT_REGULAR, 32, (BS_CANVAS_W - hw) / 2, 700, hint, BS_COLOR_TEXT_DIM);
+}
+
+static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
+{
+    playback_paint *p = state;
+    if (m->playback.phase == BS_PLAYBACK_MESSAGE) {
+        draw_message(m, ctx);
+        return;
+    }
+    bs_playback_hold_draw(&p->hold, ctx);
 }
 
 const bs_painter bs_painter_playback = {

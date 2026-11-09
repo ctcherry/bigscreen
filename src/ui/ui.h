@@ -54,6 +54,9 @@ typedef struct bs_ui_options {
      * replaced first. NULL return = give up: the loop ends. */
     bs_core *(*restart)(void *ctx, bs_core *old);
     void *restart_ctx;
+    /* The Display port's adapter (may be NULL): its watcher wakes the loop,
+     * its answers are drained into the core on wake (ticket 10). */
+    struct bs_display_adapter *display;
 } bs_ui_options;
 
 /* Runs until the window is closed. 0, or 1 with *error set to a sentence. */

@@ -58,6 +58,8 @@ src_inc = include_directories('src')
 # The headless core: all product behaviour. It must never depend on SDL, GL
 # or libmpv; it reaches the outside world only through its ports.
 subdir('src/core')
+# The Display Mode Switcher's Wayland library (wayland-client only).
+subdir('src/display')
 # Real port adapters (POSIX filesystem, clock, log sink, ...).
 subdir('src/platform')
 # The Platform Loop and Renderer (SDL3, GL, HarfBuzz, Wayland).

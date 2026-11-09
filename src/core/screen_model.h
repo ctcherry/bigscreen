@@ -191,6 +191,10 @@ typedef enum bs_playback_phase {
     BS_PLAYBACK_PLAYING,
     BS_PLAYBACK_PAUSED,
     BS_PLAYBACK_MESSAGE,  /* it couldn't start: `message` until Back or OK */
+    /* Appended by ticket 10: loaded and paused while the display switches
+     * and the TV/AVR re-locks; the hold screen shows, audio and video start
+     * together when it ends. */
+    BS_PLAYBACK_HOLD,
 } bs_playback_phase;
 
 typedef struct bs_model_playback {

@@ -35,7 +35,11 @@ static void clear_session(bs_playback *p)
     free(p->key);
     free(p->title);
     free(p->message);
+    bs_pb_switch_clear(p);
+    /* The display outlives the session (ticket 10). */
+    struct bs_pb_display display = p->display;
     *p = (bs_playback){0};
+    p->display = display;
 }
 
 static void set_art_paused(bs_core *core, bs_playback *p, bool paused)
@@ -142,6 +146,7 @@ void bs_playback_play(bs_core *core, bs_playback *p, const bs_subject *subject, 
         bs_pb_show_failure(core, p, bs_xstrdup("This Movie has no file to play."));
         return;
     }
+    bs_pb_switch_on_play(core, p);
     char *path = bs_path_map(config->path_map, config->path_map_count, BS_SOURCE_RADARR, source_path, NULL);
     if (!path) {
         bs_pb_show_failure(core, p, bs_xasprintf("No [[path_map]] rule covers %s. Run bigscreen paths to add one.",
@@ -215,6 +220,7 @@ void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, con
     set_art_paused(core, p, false);
     bool changed = p->played;
     BS_LOG_I("playback", "%s: %s ended", why, p->key);
+    bs_pb_switch_restore(core, p); /* the original display mode (ticket 10) */
     clear_session(p);
     if (pop && bs_core_screen_depth(core) && bs_core_top_kind(core) == BS_SCREEN_playback)
         bs_core_pop_screen(core);
@@ -231,9 +237,8 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
         if (p->loaded)
             return false;
         p->loaded = true;
-        /* Ticket 10's display-switch hold goes here: switch, hold, then
-         * bs_pb_begin_playing when the hold ends. */
-        bs_pb_begin_playing(core, p);
+        /* Switch the display and hold, or start now (ticket 10). */
+        bs_pb_switch_on_loaded(core, p, e->fps);
         return true;
     case BS_PLAYER_TIME_POS: {
         int64_t old_s = p->position_ms / 1000;
@@ -290,16 +295,18 @@ int64_t bs_playback_next_deadline_ms(const bs_playback *p)
     int64_t due = p->phase == BS_PLAYBACK_PLAYING ? p->save_due_ms : -1;
     /* Later tickets fold their own deadlines in here with bs_pb_min_deadline
      * (10: the hold; 12: overlay hide, scrub, burn-in). */
+    due = bs_pb_min_deadline(due, bs_pb_switch_deadline(p));
     return due;
 }
 
 bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 {
+    bool changed = bs_pb_switch_tick(core, p, now_ms); /* the hold ending (ticket 10) */
     if (!p->active || p->phase != BS_PLAYBACK_PLAYING || p->save_due_ms < 0 || now_ms < p->save_due_ms)
-        return false;
+        return changed;
     bs_pb_save(core, p, "periodic");
     p->save_due_ms = now_ms + SAVE_INTERVAL_MS;
-    return false;
+    return changed;
 }
 
 /* ---- The playback screen ------------------------------------------------------ */
@@ -347,4 +354,5 @@ void bs_playback_build_model(const bs_playback *p, bs_screen_model *model)
     out->position_ms = p->position_ms >= 0 ? p->position_ms / 1000 * 1000 : -1;
     out->duration_ms = p->duration_ms;
     bs_model_info_set_text(&out->message, p->message);
+    bs_pb_switch_build_model(p, model); /* the hold screen's art (ticket 10) */
 }
