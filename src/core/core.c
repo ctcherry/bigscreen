@@ -445,11 +445,16 @@ static void emit_to_core(void *user, const bs_action_event *event) { bs_core_on_
 
 static bs_input_context input_context(bs_core *core)
 {
-    bs_input_context ctx = {.text_mode = bs_core_model(core)->wants_text,
+    const bs_screen_model *m = bs_core_model(core);
+    bs_input_context ctx = {.text_mode = m->wants_text,
                             .error_page = core->screen_count && bs_core_top_kind(core) == BS_SCREEN_error_page};
-    const bs_screen *content = bs_core_content_screen(core);
-    ctx.fast_repeat = content && (content->kind == BS_SCREEN_movies_grid || content->kind == BS_SCREEN_series_grid ||
-                                  content->kind == BS_SCREEN_series_page);
+    /* "16/s after 2 s in grids and Episode lists": the focused section's
+     * kind decides, so Search's results grid counts and a page's buttons,
+     * tabs or the on-screen keyboard don't. */
+    if (!m->overlay.active && m->focus.section >= 0 && (size_t)m->focus.section < m->section_count) {
+        bs_section_kind kind = m->sections[m->focus.section].kind;
+        ctx.fast_repeat = kind == BS_SECTION_GRID || kind == BS_SECTION_EPISODE_LIST;
+    }
     return ctx;
 }
 
