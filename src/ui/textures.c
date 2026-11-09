@@ -50,6 +50,10 @@ struct bs_textures {
     bs_ptr_list want_now, want_soon;
     int queued;     /* E_QUEUED count */
     bs_texture pool[POOL]; /* dropped, storage kept (allocating it is ~0.7 ms) */
+    /* With the upload thread: a fence the loop's context set when it pooled
+     * the texture, so the upload thread's context doesn't overwrite it
+     * while a frame that drew it may still be on the GPU. */
+    GLsync pool_fence[POOL];
     int pool_count;
     size_t uploads, evictions; /* for the log */
     double upload_ms_total, upload_ms_max;
@@ -74,6 +78,7 @@ struct bs_textures {
     entry *upq;
     EGLDisplay egl_dpy;
     EGLContext egl_ctx;
+    int up_started; /* 0 starting, 1 its context is current, -1 it isn't */
 };
 
 static unsigned hash(const char *handle, bs_art_variant v)
@@ -180,8 +185,15 @@ static void drop_texture(bs_textures *tc, entry *e, bool keep)
         if (tc->gl_thread)
             pthread_mutex_lock(&tc->lock);
         bool pooled = keep && tc->pool_count < POOL;
-        if (pooled)
+        if (pooled) {
+            GLsync fence = NULL;
+            if (tc->gl_thread) {
+                fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                glFlush(); /* so the other context's wait can see it signal */
+            }
+            tc->pool_fence[tc->pool_count] = fence;
             tc->pool[tc->pool_count++] = e->tex;
+        }
         if (tc->gl_thread)
             pthread_mutex_unlock(&tc->lock);
         if (!pooled) {
@@ -225,6 +237,8 @@ void bs_textures_destroy(bs_textures *tc)
     for (int i = 0; i < tc->pool_count; i++) {
         GLuint id = tc->pool[i].id;
         glDeleteTextures(1, &id);
+        if (tc->pool_fence[i])
+            glDeleteSync(tc->pool_fence[i]);
     }
     bs_ptr_list_clear(&tc->want_now, NULL);
     bs_ptr_list_clear(&tc->want_soon, NULL);
@@ -280,17 +294,25 @@ static GLuint gl_upload(bs_textures *tc, const bs_image *img)
 {
     bool storage = epoxy_gl_version() >= 42 || epoxy_has_gl_extension("GL_ARB_texture_storage");
     GLuint id = 0;
+    GLsync fence = NULL;
     if (tc->gl_thread)
         pthread_mutex_lock(&tc->lock);
     for (int i = 0; storage && i < tc->pool_count; i++) {
         if (tc->pool[i].w == img->w && tc->pool[i].h == img->h) {
             id = tc->pool[i].id;
-            tc->pool[i] = tc->pool[--tc->pool_count];
+            fence = tc->pool_fence[i];
+            tc->pool_count--;
+            tc->pool[i] = tc->pool[tc->pool_count];
+            tc->pool_fence[i] = tc->pool_fence[tc->pool_count];
             break;
         }
     }
     if (tc->gl_thread)
         pthread_mutex_unlock(&tc->lock);
+    if (fence) { /* the loop's last frames with it are done before we write */
+        glWaitSync(fence, 0, GL_TIMEOUT_IGNORED);
+        glDeleteSync(fence);
+    }
     bool reused = id != 0;
     if (!reused)
         glGenTextures(1, &id);
@@ -351,9 +373,18 @@ static void *upload_main(void *arg)
 {
     bs_textures *tc = arg;
     eglBindAPI(EGL_OPENGL_API);
-    if (!eglMakeCurrent(tc->egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, tc->egl_ctx))
-        BS_LOG_E("ui", "the upload thread's GL context can't be made current (EGL error 0x%x)", eglGetError());
+    bool current = eglMakeCurrent(tc->egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, tc->egl_ctx);
+    if (!current)
+        BS_LOG_E("ui", "the upload thread's GL context can't be made current (EGL error 0x%x): uploading on the loop thread",
+                 eglGetError());
     pthread_mutex_lock(&tc->lock);
+    tc->up_started = current ? 1 : -1;
+    pthread_cond_broadcast(&tc->up_work);
+    if (!current) {
+        pthread_mutex_unlock(&tc->lock);
+        eglReleaseThread();
+        return NULL;
+    }
     while (!tc->stop) {
         entry *e = tc->upq;
         if (!e) {
@@ -366,7 +397,12 @@ static void *upload_main(void *arg)
         GLuint id = gl_upload(tc, &e->pixels);
         /* On the GPU before the loop may draw it. */
         GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+        GLenum waited;
+        do /* complete, however long it takes: the loop must never sample a half-written texture */
+            waited = glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+        while (waited == GL_TIMEOUT_EXPIRED);
+        if (waited == GL_WAIT_FAILED)
+            glFinish();
         glDeleteSync(fence);
         e->tex = (bs_texture){.id = id, .w = e->pixels.w, .h = e->pixels.h};
         bs_image_free(&e->pixels);
@@ -410,6 +446,19 @@ static bool start_upload_thread(bs_textures *tc)
     tc->egl_ctx = ctx;
     tc->gl_thread = true;
     if (pthread_create(&tc->up_thread, NULL, upload_main, tc) != 0) {
+        tc->gl_thread = false;
+        eglDestroyContext(dpy, ctx);
+        return false;
+    }
+    /* Wait until its context is current (before any loader runs), so a
+     * failure falls back to uploading on the loop thread cleanly. */
+    pthread_mutex_lock(&tc->lock);
+    while (tc->up_started == 0)
+        pthread_cond_wait(&tc->up_work, &tc->lock);
+    bool ok = tc->up_started > 0;
+    pthread_mutex_unlock(&tc->lock);
+    if (!ok) {
+        pthread_join(tc->up_thread, NULL);
         tc->gl_thread = false;
         eglDestroyContext(dpy, ctx);
         return false;

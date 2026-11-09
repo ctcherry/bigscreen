@@ -129,9 +129,12 @@ static void build_stack_entry(const bs_core *core, const bs_screen *screen, bs_s
 static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_model *model)
 {
     const picker_state *s = screen->state;
-    int which[2];
+    int which[2] = {0, 0};
     int n = shown(s, which);
-    bs_model_set_overlay_title(model, "%s", n == 2 ? "Audio and subtitles" : which[0] == 0 ? "Audio" : "Subtitles");
+    /* n is 0 when the file has no tracks to pick from: the title is
+     * then just "Audio and subtitles" over an empty picker. */
+    bs_model_set_overlay_title(model, "%s",
+                               n != 1 ? "Audio and subtitles" : which[0] == 0 ? "Audio" : "Subtitles");
     bs_focus focus = {-1, -1};
     for (int k = 0; k < n; k++) {
         bs_track_menu menu;
