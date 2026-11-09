@@ -117,7 +117,7 @@ void bs_home_decide(const bs_home_input *in, int64_t now_ms, bs_home_picks *out)
         if (m->watch.watched || m->watch.resume_ms <= 0 || m->unplayable)
             continue;
         movie_continues[i] = true;
-        list.items[list.count++] = (bs_home_pick){BS_SUBJECT_MOVIE, i, 0, 0, m->times.last_played_ms};
+        list.items[list.count++] = (bs_home_pick){BS_SUBJECT_MOVIE, i, 0, 0, m->times.last_played_ms, false};
     }
     for (size_t s = 0; s < in->series_count; s++) {
         int e = continue_episode(&in->series[s]);
@@ -125,7 +125,7 @@ void bs_home_decide(const bs_home_input *in, int64_t now_ms, bs_home_picks *out)
             continue;
         series_taken[s] = true;
         list.items[list.count++] =
-            (bs_home_pick){BS_SUBJECT_EPISODE, s, (size_t)e, 0, in->series[s].times[e].last_played_ms};
+            (bs_home_pick){BS_SUBJECT_EPISODE, s, (size_t)e, 0, in->series[s].times[e].last_played_ms, false};
     }
     finish_row(&list, out, BS_HOME_CONTINUE);
 
@@ -136,8 +136,15 @@ void bs_home_decide(const bs_home_input *in, int64_t now_ms, bs_home_picks *out)
         if (series_taken[s] || si->follow == BS_FOLLOW_IGNORED)
             continue;
         int e = bs_next_up_index(si->episodes, si->count);
-        if (e < 0 || si->episodes[e].status != BS_EPISODE_PLAYABLE)
-            continue; /* the Missing card and the grace period are ticket 16 */
+        if (e < 0)
+            continue;
+        const bs_library_episode *next = &si->episodes[e];
+        /* No file: a Missing card once it aired longer ago than the grace
+         * period; before that (or with no air date) the Series is left out. */
+        bool missing = next->status != BS_EPISODE_PLAYABLE;
+        if (missing && !(next->status == BS_EPISODE_MISSING && next->air_ms >= 0 &&
+                         now_ms - next->air_ms > in->missing_grace_ms))
+            continue;
         int64_t activity = si->last_activity_ms, arrival = si->times[e].arrival_ms;
         bool qualifies = si->follow == BS_FOLLOW_FOLLOWING ||
                          (activity > 0 && within(now_ms, activity, BS_NEXT_UP_WINDOW_DAYS)) ||
@@ -146,7 +153,7 @@ void bs_home_decide(const bs_home_input *in, int64_t now_ms, bs_home_picks *out)
             continue;
         series_next_up[s] = true;
         list.items[list.count++] =
-            (bs_home_pick){BS_SUBJECT_EPISODE, s, (size_t)e, 0, arrival > activity ? arrival : activity};
+            (bs_home_pick){BS_SUBJECT_EPISODE, s, (size_t)e, 0, arrival > activity ? arrival : activity, missing};
     }
     for (size_t s = 0; s < in->series_count; s++)
         series_taken[s] = series_taken[s] || series_next_up[s];
@@ -181,7 +188,7 @@ void bs_home_decide(const bs_home_input *in, int64_t now_ms, bs_home_picks *out)
                 !ep->watch.watched && !si->unplayable[e] && recently_arrived(&si->times[e], now_ms))
                 on_card++;
         }
-        list.items[list.count++] = (bs_home_pick){BS_SUBJECT_EPISODE, s, (size_t)first, fresh - on_card, newest};
+        list.items[list.count++] = (bs_home_pick){BS_SUBJECT_EPISODE, s, (size_t)first, fresh - on_card, newest, false};
     }
     finish_row(&list, out, BS_HOME_RECENT_EPISODES);
 
@@ -190,7 +197,7 @@ void bs_home_decide(const bs_home_input *in, int64_t now_ms, bs_home_picks *out)
         const bs_home_movie_input *m = &in->movies[i];
         if (movie_continues[i] || m->watch.watched || m->unplayable || !recently_arrived(&m->times, now_ms))
             continue;
-        list.items[list.count++] = (bs_home_pick){BS_SUBJECT_MOVIE, i, 0, 0, m->times.arrival_ms};
+        list.items[list.count++] = (bs_home_pick){BS_SUBJECT_MOVIE, i, 0, 0, m->times.arrival_ms, false};
     }
     finish_row(&list, out, BS_HOME_RECENT_MOVIES);
 
@@ -386,7 +393,7 @@ void bs_home_rows_clear(bs_home_rows *rows)
     *rows = (bs_home_rows){0};
 }
 
-bool bs_home_rows_load(sqlite3 *db, int64_t now_ms, bs_home_rows *out)
+bool bs_home_rows_load(sqlite3 *db, int64_t now_ms, int64_t missing_grace_ms, bs_home_rows *out)
 {
     *out = (bs_home_rows){0};
     bs_library_movies movies;
@@ -429,7 +436,7 @@ bool bs_home_rows_load(sqlite3 *db, int64_t now_ms, bs_home_rows *out)
 
     if (ok) {
         bs_home_picks *picks = bs_xcalloc(1, sizeof *picks);
-        bs_home_decide(&(bs_home_input){mi, movies.count, si, series.count}, now_ms, picks);
+        bs_home_decide(&(bs_home_input){missing_grace_ms, mi, movies.count, si, series.count}, now_ms, picks);
         for (int r = 0; r < BS_HOME_ROW_COUNT; r++) {
             bs_home_row *row = &out->rows[r];
             row->cards = bs_xcalloc(picks->count[r] + 1, sizeof *row->cards);
@@ -441,6 +448,12 @@ bool bs_home_rows_load(sqlite3 *db, int64_t now_ms, bs_home_rows *out)
                                 : episode_card(db, &series.items[p->source], &eps[p->source], p->episode, c);
                 if (made) {
                     c->more = p->more;
+                    c->missing = p->missing;
+                    if (c->missing) {
+                        const bs_library_episode *ep = &eps[p->source].items[p->episode];
+                        free(c->label);
+                        c->label = bs_xasprintf("S%d·E%d missing", ep->season, ep->number);
+                    }
                     row->count++;
                 }
             }

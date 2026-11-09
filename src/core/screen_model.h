@@ -47,6 +47,7 @@ typedef enum bs_subject_kind {
     BS_SUBJECT_SERIES,
     BS_SUBJECT_EPISODE,
     BS_SUBJECT_NOTICE, /* appended by ticket 20: a Notice on the Notices page; key = the Notice's key */
+    BS_SUBJECT_SEASON, /* appended by ticket 16: a Season tab on the Series page; key = "<series key>:season:<n>" */
 } bs_subject_kind;
 
 typedef struct bs_subject {

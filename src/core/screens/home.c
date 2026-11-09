@@ -23,8 +23,12 @@
  *   - nothing in the Library: "Nothing to watch yet. ..."
  *   - all four rows empty: "Pick something from Movies or Series ..."
  *
- * Not yet: rows not reordering under focus while it sits on them (17), the
- * Missing card and Follow State Menu rows (16), Unplayable marks (21).
+ * A Next Up Episode that aired without a file past the grace period is a
+ * Missing card (BS_CARD_MISSING, line [1] "S2·E3 missing"); Select opens its
+ * Series page on that Episode.
+ *
+ * Not yet: rows not reordering under focus while it sits on them (17),
+ * Unplayable marks (21).
  */
 #include <stdlib.h>
 #include <string.h>
@@ -65,7 +69,7 @@ static void load(bs_core *core, home_state *h)
     const bs_clock_port *clock = bs_core_ports(core)->clock;
     int64_t started = clock->monotonic_ms(clock->self);
     bs_home_rows_clear(&h->rows);
-    bs_home_rows_load(bs_core_library_db(core), bs_core_wall_ms(core), &h->rows);
+    bs_home_rows_load(bs_core_library_db(core), bs_core_wall_ms(core), bs_core_config(core)->missing_grace_ms, &h->rows);
     BS_LOG_D("home", "rows %zu/%zu/%zu/%zu in %lld ms", h->rows.rows[0].count, h->rows.rows[1].count,
              h->rows.rows[2].count, h->rows.rows[3].count, (long long)(clock->monotonic_ms(clock->self) - started));
 }
@@ -127,7 +131,11 @@ static bool select_card(bs_core *core, const home_state *h)
     switch (h->row) {
     case BS_HOME_CONTINUE:
     case BS_HOME_NEXT_UP:
-        bs_core_play(core, &(bs_subject){c->kind, c->key}, false);
+        if (c->missing) /* nothing to play: the Series page, on that Episode */
+            bs_core_push_screen(core, BS_SCREEN_series_page,
+                                &(bs_series_page_params){.series_key = c->series_key, .episode_key = c->key});
+        else
+            bs_core_play(core, &(bs_subject){c->kind, c->key}, false);
         return true;
     case BS_HOME_RECENT_EPISODES:
         bs_core_push_screen(core, BS_SCREEN_series_page,
@@ -204,7 +212,8 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
         for (size_t i = 0; i < row->count; i++) {
             const bs_home_card *c = &row->cards[i];
             bs_model_item *item =
-                bs_model_add_item(model, s, posters ? BS_CARD_POSTER : BS_CARD_LANDSCAPE, c->kind, c->key);
+                bs_model_add_item(model, s, posters ? BS_CARD_POSTER : c->missing ? BS_CARD_MISSING : BS_CARD_LANDSCAPE,
+                                   c->kind, c->key);
             bs_model_item_set_line(item, 0, "%s", c->title);
             if (c->label)
                 bs_model_item_set_line(item, 1, "%s", c->label);

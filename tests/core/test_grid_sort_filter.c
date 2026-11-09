@@ -378,6 +378,10 @@ static void test_menu_on_a_series_poster_offers_the_hint_too(void)
     open_series_grid(core);
     press(core, BS_ACTION_MENU);
     CHECK(model(core)->overlay.active);
+    const bs_model_section *entries = bs_model_overlay_find_section(model(core), BS_SECTION_BUTTONS);
+    CHECK(entries != NULL);
+    CHECK_STR(entries->items[entries->item_count - 1].lines[0], HINT);
+    press_n(core, BS_ACTION_DOWN, (int)entries->item_count - 1);
     press(core, BS_ACTION_SELECT);
     CHECK(focus_in_header(core));
     test_env_free(env);

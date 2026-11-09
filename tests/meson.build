@@ -28,6 +28,7 @@ core_tests = [
   'test_path_map',
   'test_playback',
   'test_home',
+  'test_follow_marks',
   'test_playback_overlay',
   'test_rail',
   'test_search',

@@ -517,7 +517,9 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     add_main_button(p, model, buttons);
     int tabs = bs_model_add_section(model, BS_SECTION_TABS, NULL, 0);
     for (size_t t = 0; t < p->tab_count; t++) {
-        bs_model_item *item = bs_model_add_item(model, tabs, BS_CARD_TEXT, BS_SUBJECT_NONE, NULL);
+        char *season_key = bs_xasprintf("%s:season:%d", p->key, p->tabs[t].season);
+        bs_model_item *item = bs_model_add_item(model, tabs, BS_CARD_TEXT, BS_SUBJECT_SEASON, season_key);
+        free(season_key);
         if (p->tabs[t].season == 0)
             bs_model_item_set_line(item, 0, "Specials");
         else

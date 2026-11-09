@@ -329,7 +329,7 @@ static void test_the_menu_on_the_main_button_is_headed_by_its_episode(void)
     test_env_free(env);
 }
 
-static void test_the_episode_menu_offers_marks_but_not_go_to_series_on_its_own_page(void)
+static void test_the_episode_menu_offers_marks_and_series_rows_but_not_go_to_series_on_its_own_page(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env);
@@ -338,12 +338,12 @@ static void test_the_episode_menu_offers_marks_but_not_go_to_series_on_its_own_p
     press(core, BS_ACTION_MENU);
     CHECK_INT(model(core)->overlay.active, 1);
     CHECK_STR(model(core)->overlay.title, S(1, 1) " · The Last Outpost"); /* the Episode, not the row's label */
-    CHECK_LABELS(bs_model_overlay_find_section(model(core), BS_SECTION_BUTTONS), "Mark watched");
+    CHECK_LABELS(bs_model_overlay_find_section(model(core), BS_SECTION_BUTTONS), "Mark watched | Mark Series watched | Follow | Ignore");
     press(core, BS_ACTION_SELECT);
     CHECK_INT(watched_of(env, "tvdb:100:ep:1101"), 1);
     CHECK(row(core, S(1, 1))->watched);
     press(core, BS_ACTION_MENU);
-    CHECK_LABELS(bs_model_overlay_find_section(model(core), BS_SECTION_BUTTONS), "Mark unwatched");
+    CHECK_LABELS(bs_model_overlay_find_section(model(core), BS_SECTION_BUTTONS), "Mark unwatched | Mark Series watched | Mark Series unwatched | Follow | Ignore");
     press(core, BS_ACTION_BACK);
     CHECK_INT(model(core)->overlay.active, 0);
     test_env_free(env);
@@ -423,7 +423,7 @@ int main(void)
     RUN(test_marking_a_multi_episode_row_marks_every_episode_on_the_file);
     RUN(test_a_partly_watched_multi_episode_file);
     RUN(test_the_menu_on_the_main_button_is_headed_by_its_episode);
-    RUN(test_the_episode_menu_offers_marks_but_not_go_to_series_on_its_own_page);
+    RUN(test_the_episode_menu_offers_marks_and_series_rows_but_not_go_to_series_on_its_own_page);
     RUN(test_a_resume_point_shows_as_a_bar_on_the_row);
     RUN(test_the_follow_state_tag_shows_when_not_automatic);
     RUN(test_back_returns_to_the_grid_on_the_same_poster);

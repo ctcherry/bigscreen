@@ -47,6 +47,15 @@ bool bs_state_record_episode_sightings(sqlite3 *db, const bs_episode_list *episo
  * or getting a Resume Point) is now `now_ms`. */
 bool bs_state_touch_series_activity(sqlite3 *db, const char *series_key, int64_t now_ms, char **error);
 
+/* The Household chose a Follow State for a Series (ticket 16). Written
+ * from the Action alone. Automatic keeps the row, so the last activity
+ * survives. */
+bool bs_state_set_follow(sqlite3 *db, const char *series_key, bs_follow_state follow, char **error);
+
+/* Forgets a Series' last watch activity (marking the whole Series
+ * unwatched), so the 6-month clause stops offering it in Next Up. */
+bool bs_state_clear_series_activity(sqlite3 *db, const char *series_key, char **error);
+
 /* A manual mark (the Menu, or the page's Mark button) on the Movie or
  * Episode `key` at wall time `now_ms`:
  *   - watched: Watched (since now, unless it already was), Resume Point

@@ -21,8 +21,8 @@
  *     when its Follow State isn't Ignored and it is Following, or its last
  *     watch activity is within BS_NEXT_UP_WINDOW_DAYS, or the Next Up
  *     Episode arrived after its last watch activity. An Episode without a
- *     file is left out for now (the Missing card and the grace period are
- *     ticket 16). Ordered by the later of the last activity and the
+ *     file shows as a Missing card once it aired longer ago than the
+ *     grace period (config missing_grace), else the Series is left out. Ordered by the later of the last activity and the
  *     Episode's Arrival, newest first.
  *   Recently Added: Arrival within BS_RECENTLY_ADDED_WINDOW_DAYS, not
  *     Watched, Series not Ignored. One Episode card per Series: its
@@ -92,6 +92,9 @@ typedef struct bs_home_series_input {
 } bs_home_series_input;
 
 typedef struct bs_home_input {
+    /* How long after airing an Episode with no file may go before Next Up
+     * shows it as a Missing card (config missing_grace). */
+    int64_t missing_grace_ms;
     const bs_home_movie_input *movies;
     size_t movie_count;
     const bs_home_series_input *series;
@@ -105,6 +108,7 @@ typedef struct bs_home_pick {
     size_t episode;       /* Episodes: index into that Series' episodes */
     int more;             /* Recently Added Episodes: further new Episodes */
     int64_t order_ms;     /* what the row is sorted by, newest first */
+    bool missing;         /* Next Up: the Episode has no file and is past the grace period */
 } bs_home_pick;
 
 typedef struct bs_home_picks {
@@ -135,6 +139,7 @@ typedef struct bs_home_card {
     char *images[BS_IMAGE_ROLE_COUNT];
     double progress;  /* the Resume Point fraction; 0 = none */
     int more;         /* "+N more" */
+    bool missing;     /* a Missing card: label reads "S2·E3 missing" */
 } bs_home_card;
 
 typedef struct bs_home_row {
@@ -149,7 +154,7 @@ typedef struct bs_home_rows {
 
 /* Loads every row at wall time `now_ms`. Returns false (and empty rows) if
  * a query failed. */
-bool bs_home_rows_load(sqlite3 *db, int64_t now_ms, bs_home_rows *out);
+bool bs_home_rows_load(sqlite3 *db, int64_t now_ms, int64_t missing_grace_ms, bs_home_rows *out);
 void bs_home_rows_clear(bs_home_rows *rows);
 
 #endif

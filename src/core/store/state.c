@@ -223,6 +223,42 @@ bool bs_state_touch_series_activity(sqlite3 *db, const char *series_key, int64_t
     return ok;
 }
 
+bool bs_state_set_follow(sqlite3 *db, const char *series_key, bs_follow_state follow, char **error)
+{
+    *error = NULL;
+    const char *name = follow == BS_FOLLOW_FOLLOWING ? "following" : follow == BS_FOLLOW_IGNORED ? "ignored" : "automatic";
+    sqlite3_stmt *st = NULL;
+    bool ok = sqlite3_prepare_v2(db,
+                                 "INSERT INTO series_state (key, follow_state) VALUES (?1, ?2)"
+                                 " ON CONFLICT (key) DO UPDATE SET follow_state = excluded.follow_state",
+                                 -1, &st, NULL) == SQLITE_OK;
+    if (ok) {
+        bs_db_bind_text(st, 1, series_key);
+        bs_db_bind_text(st, 2, name);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+    }
+    if (!ok)
+        *error = bs_xasprintf("state.db: setting the Follow State of %s: %s", series_key, sqlite3_errmsg(db));
+    sqlite3_finalize(st);
+    return ok;
+}
+
+bool bs_state_clear_series_activity(sqlite3 *db, const char *series_key, char **error)
+{
+    *error = NULL;
+    sqlite3_stmt *st = NULL;
+    bool ok = sqlite3_prepare_v2(db, "UPDATE series_state SET last_activity_ms = NULL WHERE key = ?1", -1, &st,
+                                 NULL) == SQLITE_OK;
+    if (ok) {
+        bs_db_bind_text(st, 1, series_key);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+    }
+    if (!ok)
+        *error = bs_xasprintf("state.db: clearing the watch activity of %s: %s", series_key, sqlite3_errmsg(db));
+    sqlite3_finalize(st);
+    return ok;
+}
+
 bool bs_state_save_grid_prefs(sqlite3 *db, const char *grid, bs_grid_prefs prefs, char **error)
 {
     *error = NULL;

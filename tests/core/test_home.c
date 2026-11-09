@@ -189,7 +189,7 @@ static char *cards_of(bs_core *core, const char *title)
     char *out = bs_xstrdup("");
     for (size_t i = 0; s && i < s->item_count; i++) {
         const bs_model_item *it = &s->items[i];
-        char *next = it->lines[1] && it->card == BS_CARD_LANDSCAPE
+        char *next = it->lines[1] && it->card != BS_CARD_POSTER
                          ? bs_xasprintf("%s%s%s / %s", out, i ? " | " : "", it->lines[0], it->lines[1])
                          : bs_xasprintf("%s%s%s", out, i ? " | " : "", it->lines[0]);
         free(out);
@@ -441,14 +441,15 @@ static void test_next_up_follow_state_and_new_episodes_after_being_caught_up(voi
     test_env_free(env);
 }
 
-static void test_a_next_up_episode_without_a_file_is_left_out_for_now(void)
+static void test_a_next_up_episode_without_a_file_never_skips_ahead_to_the_next(void)
 {
     test_env *env = test_env_new();
     fake_series series[] = {a_series(10, "Gap", 3, OLD)};
     ep_of(&series[0], 2)->file = 0; /* aired, no file */
     start(env, NULL, 0, series, 1);
     bs_core *core = seed_all(env, sql_of(watched_row(ep_key(10, 1), DAY), NULL));
-    CHECK(home_row(core, "Next Up") == NULL); /* never skips ahead to E3 */
+    /* It aired long ago, so E2 is a Missing card (ticket 16); E3 is not offered. */
+    CHECK_ROW(core, "Next Up", "Gap / S1·E2 missing");
     test_env_free(env);
 }
 
@@ -737,7 +738,7 @@ int main(void)
     RUN(test_next_up_is_the_episode_after_the_furthest_watched);
     RUN(test_next_up_qualifies_within_6_months_of_the_last_activity);
     RUN(test_next_up_follow_state_and_new_episodes_after_being_caught_up);
-    RUN(test_a_next_up_episode_without_a_file_is_left_out_for_now);
+    RUN(test_a_next_up_episode_without_a_file_never_skips_ahead_to_the_next);
     RUN(test_next_up_orders_by_the_latest_activity_or_arrival);
     RUN(test_recently_added_movies_cover_30_days_unwatched_newest_first);
     RUN(test_recently_added_episodes_one_card_per_series_with_more_badge);
