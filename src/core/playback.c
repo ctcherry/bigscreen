@@ -35,6 +35,7 @@ static void clear_session(bs_playback *p)
     free(p->key);
     free(p->title);
     free(p->message);
+    bs_pb_overlay_free(p);
     bs_pb_switch_clear(p);
     /* The display outlives the session (ticket 10). */
     struct bs_pb_display display = p->display;
@@ -193,9 +194,11 @@ void bs_pb_set_paused(bs_core *core, bs_playback *p, bool paused)
         p->phase = BS_PLAYBACK_PAUSED;
         p->save_due_ms = -1;
         bs_pb_save(core, p, "paused");
+        bs_pb_overlay_paused_changed(core, p);
     } else if (!paused && p->phase == BS_PLAYBACK_PAUSED) {
         p->phase = BS_PLAYBACK_PLAYING;
         bs_pb_start_saving(core, p);
+        bs_pb_overlay_paused_changed(core, p);
     }
 }
 
@@ -204,6 +207,7 @@ void bs_pb_begin_playing(bs_core *core, bs_playback *p)
     p->phase = BS_PLAYBACK_PLAYING;
     bs_core_ports(core)->player->set_pause(bs_core_ports(core)->player->self, false);
     bs_pb_start_saving(core, p);
+    bs_pb_overlay_begin(core, p);
 }
 
 /* Ends the session: saves, stops the Player, releases the art, and pops the
@@ -259,6 +263,8 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
     case BS_PLAYER_PAUSE:
         bs_pb_set_paused(core, p, e->flag);
         return true;
+    case BS_PLAYER_CHAPTER_LIST:
+        return bs_pb_overlay_set_chapters(p, e);
     case BS_PLAYER_END_FILE:
         if (!p->loaded) {
             /* It never started: Watch State stays as it was. */
@@ -296,12 +302,14 @@ int64_t bs_playback_next_deadline_ms(const bs_playback *p)
     /* Later tickets fold their own deadlines in here with bs_pb_min_deadline
      * (10: the hold; 12: overlay hide, scrub, burn-in). */
     due = bs_pb_min_deadline(due, bs_pb_switch_deadline(p));
+    due = bs_pb_min_deadline(due, bs_pb_overlay_next_deadline_ms(p));
     return due;
 }
 
 bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 {
     bool changed = bs_pb_switch_tick(core, p, now_ms); /* the hold ending (ticket 10) */
+    changed |= bs_pb_overlay_tick(core, p, now_ms);    /* may end the session (ticket 12) */
     if (!p->active || p->phase != BS_PLAYBACK_PLAYING || p->save_due_ms < 0 || now_ms < p->save_due_ms)
         return changed;
     bs_pb_save(core, p, "periodic");
@@ -355,4 +363,5 @@ void bs_playback_build_model(const bs_playback *p, bs_screen_model *model)
     out->duration_ms = p->duration_ms;
     bs_model_info_set_text(&out->message, p->message);
     bs_pb_switch_build_model(p, model); /* the hold screen's art (ticket 10) */
+    bs_pb_overlay_build_model(p, model, out);
 }

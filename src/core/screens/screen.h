@@ -55,6 +55,10 @@ typedef struct bs_screen_ops {
      * dimmed; that screen keeps building the sections and information area,
      * with its focus cleared while the overlay is up. Overlays never stack. */
     bool overlay;
+    /* Appended by ticket 12: the screen also gets BS_ACTION_RELEASE events
+     * (the playback screen, for hold-to-scrub and Shift). Releases reach
+     * no other screen, nor the rail, Back or Menu handling. */
+    bool wants_releases;
 } bs_screen_ops;
 
 /* Indexed by bs_screen_kind; NULL-terminated. */

@@ -385,6 +385,13 @@ static bool open_menu(bs_core *core)
 
 void bs_core_on_action(bs_core *core, const bs_action_event *event)
 {
+    if (event->phase == BS_ACTION_RELEASE) {
+        /* Only a screen that asks for releases sees them (action.h). */
+        bs_screen *top = top_screen(core);
+        if (top && ops_of(top)->wants_releases && ops_of(top)->on_action(core, top, event))
+            core->model_dirty = true;
+        return;
+    }
     if (bs_rail_on_action_before(core, &core->rail, event)) {
         core->model_dirty = true;
         return;

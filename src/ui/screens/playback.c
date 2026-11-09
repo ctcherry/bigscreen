@@ -5,7 +5,8 @@
  * this draws only what goes over the picture:
  *   - the hold screen while the file loads and the display switches, and
  *     its fade into the video (ui/playback_hold.c, ticket 10);
- *   - (the Playback Overlay is ticket 12).
+ *   - the Playback Overlay, the mini progress bar and the burn-in dim
+ *     (ui/playback_overlay.c, ticket 12).
  * A start failure shows its one sentence centred on the background, with
  * how to go back.
  */
@@ -14,17 +15,21 @@
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
 #include "ui/playback_hold.h"
+#include "ui/playback_overlay.h"
 #include "ui/screens/painter.h"
 
 typedef struct playback_paint {
-    bs_playback_hold hold; /* ticket 10 */
+    bs_playback_hold hold;      /* ticket 10 */
+    bs_overlay_paint overlay;   /* ticket 12 */
 } playback_paint;
 
 static void *create(void)
 {
     playback_paint *p = calloc(1, sizeof *p);
-    if (p)
+    if (p) {
         bs_playback_hold_init(&p->hold);
+        bs_overlay_paint_reset(&p->overlay);
+    }
     return p;
 }
 
@@ -40,17 +45,21 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
 {
     playback_paint *p = state;
     bs_playback_hold_update(&p->hold, m, now, entered);
+    if (entered)
+        bs_overlay_paint_reset(&p->overlay);
+    bs_overlay_paint_update(&p->overlay, m, now);
 }
 
 static double animations_end(const void *state, double now)
 {
     const playback_paint *p = state;
-    return bs_playback_hold_animations_end(&p->hold, now);
+    double hold_end = bs_playback_hold_animations_end(&p->hold, now);
+    double overlay_end = bs_overlay_paint_animations_end(&p->overlay, now);
+    return hold_end > overlay_end ? hold_end : overlay_end;
 }
 
-static void draw_message(const bs_screen_model *m, bs_paint_ctx *ctx)
+static void draw_message(const bs_model_playback *p, bs_paint_ctx *ctx)
 {
-    const bs_model_playback *p = &m->playback;
     const char *title = p->title ? p->title : "";
     float tw = bs_text_width(ctx->text, BS_FONT_SEMIBOLD, 64, title);
     bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, 64, (BS_CANVAS_W - tw) / 2, 470, title, BS_COLOR_TEXT_DIM);
@@ -67,10 +76,11 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
 {
     playback_paint *p = state;
     if (m->playback.phase == BS_PLAYBACK_MESSAGE) {
-        draw_message(m, ctx);
+        draw_message(&m->playback, ctx);
         return;
     }
     bs_playback_hold_draw(&p->hold, ctx);
+    bs_overlay_paint_draw(&p->overlay, m, ctx);
 }
 
 const bs_painter bs_painter_playback = {

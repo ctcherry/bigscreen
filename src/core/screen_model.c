@@ -99,6 +99,7 @@ static void free_playback(bs_model_playback *p)
     free(p->subject.key);
     free(p->title);
     free(p->message);
+    free(p->chapter_ms);
 }
 
 static void free_notices(bs_model_notices *n)
@@ -130,7 +131,7 @@ void bs_model_clear(bs_screen_model *model)
         .content_screen = -1,
         .overlay = {.focus = {-1, -1}},
         .info = {.rating = -1},
-        .playback = {.position_ms = -1, .duration_ms = -1},
+        .playback = {.position_ms = -1, .duration_ms = -1, .preview_ms = -1, .ends_at_wall_ms = -1},
     };
 }
 
@@ -144,6 +145,8 @@ bs_model_playback *bs_model_set_playback(bs_screen_model *model, bs_playback_pha
         .title = title ? bs_xstrdup(title) : NULL,
         .position_ms = -1,
         .duration_ms = -1,
+        .preview_ms = -1,
+        .ends_at_wall_ms = -1,
     };
     return &model->playback;
 }

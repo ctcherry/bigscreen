@@ -57,6 +57,10 @@ bool bs_mpv_player_frame_ready(bs_mpv_player *p);
 /* Renders the current frame into the default framebuffer, without
  * waiting for its target time. */
 void bs_mpv_player_render(bs_mpv_player *p, int fb_w, int fb_h);
+/* Where subtitles sit, as mpv's sub-pos (100 = the bottom): the loop
+ * moves them up above the Playback Overlay and the mini progress bar
+ * while those show. Left alone when [mpv] sets sub-pos. */
+void bs_mpv_player_set_subtitle_pos(bs_mpv_player *p, int percent);
 /* Right after the swap that showed it. */
 void bs_mpv_player_report_swap(bs_mpv_player *p);
 

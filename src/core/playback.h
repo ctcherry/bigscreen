@@ -1,6 +1,8 @@
 /*
  * The Playback Controller (spec module 12), part of the core, over the
- * Player port. So far: Starting, Resume and Watch State (ticket 09).
+ * Player port. So far: Starting, Resume and Watch State (ticket 09), and
+ * the Playback Overlay, seeking and burn-in (ticket 12, playback_overlay.c;
+ * see bs_playback_on_input).
  *
  * Starting: Play on a Movie page (bs_core_play) looks up the Movie's file,
  * rewrites its path through Path Mapping, checks it opens through the fs
@@ -43,6 +45,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "core/action.h"
 #include "core/ports.h"
 #include "core/screen_model.h"
 
@@ -77,6 +80,19 @@ void bs_playback_toggle_pause(bs_core *core, bs_playback *p);
 /* Back / stop: stops at once and returns to the page (also dismisses a
  * start-failure message). */
 void bs_playback_stop(bs_core *core, bs_playback *p);
+/* Every Action the playback screen gets, presses and releases
+ * (playback_overlay.c, ticket 12): the Playback Overlay, seeking and
+ * scrubbing, chapters, waking from the burn-in dim. With the overlay
+ * hidden: OK/Space/play_pause pause and show it (focused on the progress
+ * bar), Left/Right seek -/+10 s with the mini progress bar, Up/Down show
+ * it focused on the buttons, Menu (the track picker, ticket 13), Back
+ * stops. Shown: on the bar Left/Right seek, Down goes to the buttons; on
+ * the buttons Left/Right move between them, Up goes to the bar, OK
+ * presses; Back hides it. Holding a seek key past 400 ms scrubs a preview
+ * marker, seeking once on release; Back cancels. Shift (fast_modifier),
+ * LB/RB (page_up/page_down) and FF/RW take 60 s taps and ~5% scrub steps.
+ * REPEAT events are ignored. */
+void bs_playback_on_input(bs_core *core, bs_playback *p, const bs_action_event *event);
 /* The screen is leaving the stack some other way (the core closing). */
 void bs_playback_abandon(bs_core *core, bs_playback *p);
 void bs_playback_build_model(const bs_playback *p, bs_screen_model *model);

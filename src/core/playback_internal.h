@@ -10,6 +10,7 @@
 #ifndef BS_PLAYBACK_INTERNAL_H
 #define BS_PLAYBACK_INTERNAL_H
 
+#include "core/action.h"
 #include "core/playback.h"
 
 /* Resume Points are saved this often while playing (spec: "about every
@@ -51,6 +52,32 @@ struct bs_playback {
     char *hold_images[BS_IMAGE_ROLE_COUNT]; /* the hold screen's art */
 
     /* -- Playback Overlay, seeking, burn-in (ticket 12) -- */
+    /* Set from bs_pb_overlay_begin on; every deadline below is -1 = none. */
+    const bs_clock_port *clock; /* the model's Ends at and settling seeks */
+    bool ov_visible;
+    int ov_focus;               /* -1 = the progress bar, else a button index */
+    int64_t ov_hide_due_ms;     /* playing: hides 4 s after the last input */
+    bool shift;                 /* fast_modifier is held */
+    bool hold;                  /* a seek key is down */
+    bs_action hold_action;
+    int hold_dir;               /* -1 back, +1 forward */
+    bool hold_fast;             /* Shift, LB/RB, FF/RW: 60 s taps, ~5% steps */
+    int64_t hold_due_ms;        /* the 400 ms hold threshold */
+    bool scrubbing;             /* past it: the preview marker moves */
+    int scrub_steps;
+    int64_t scrub_step_due_ms;
+    int64_t preview_ms;
+    int64_t seek_target_ms;     /* the last seek, until time-pos catches up */
+    int64_t seek_at_ms;
+    int64_t mini_until_ms;
+    bool dimmed;
+    int64_t idle_since_ms;      /* paused: the last input (burn-in) */
+    int64_t ends_refresh_due_ms; /* paused, overlay up: "Ends at" moves on */
+    /* Chapters arrive before the first frame, so they live outside the
+     * reset in bs_pb_overlay_begin; freed by bs_pb_overlay_free. */
+    int64_t *chapter_ms;
+    char **chapter_titles;      /* NULL entries for untitled ones (ticket 14: credits) */
+    size_t chapter_count;
 };
 
 int64_t bs_pb_monotonic_now(const bs_core *core);
@@ -84,5 +111,19 @@ void bs_pb_switch_restore(bs_core *core, bs_playback *p);
 void bs_pb_switch_build_model(const bs_playback *p, bs_screen_model *model);
 /* Frees the session's part (not the display's). */
 void bs_pb_switch_clear(bs_playback *p);
+
+/* playback_overlay.c (ticket 12), called from playback.c: */
+/* Playing starts (from bs_pb_begin_playing): the overlay's state resets. */
+void bs_pb_overlay_begin(bs_core *core, bs_playback *p);
+/* The session's phase went PLAYING <-> PAUSED (from bs_pb_set_paused). */
+void bs_pb_overlay_paused_changed(bs_core *core, bs_playback *p);
+/* BS_PLAYER_CHAPTER_LIST; true when the model changed. */
+bool bs_pb_overlay_set_chapters(bs_playback *p, const bs_player_event *e);
+/* Frees what the overlay holds (from clear_session). */
+void bs_pb_overlay_free(bs_playback *p);
+int64_t bs_pb_overlay_next_deadline_ms(const bs_playback *p);
+/* May end the session (30 min paused). */
+bool bs_pb_overlay_tick(bs_core *core, bs_playback *p, int64_t now_ms);
+void bs_pb_overlay_build_model(const bs_playback *p, bs_screen_model *model, bs_model_playback *out);
 
 #endif

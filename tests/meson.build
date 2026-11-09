@@ -24,6 +24,7 @@ core_tests = [
   'test_notices',
   'test_path_map',
   'test_playback',
+  'test_playback_overlay',
   'test_rail',
   'test_series_page',
   'test_series_sync',

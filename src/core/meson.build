@@ -18,6 +18,7 @@ core_sources = files(
   'path_suggest.c',
   'playback.c',
   'playback_switch.c',
+  'playback_overlay.c',
   'paths.c',
   'ports.c',
   'rail.c',

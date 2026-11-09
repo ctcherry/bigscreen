@@ -35,8 +35,9 @@ typedef struct bs_ui_options {
     /* Dev aids (BIGSCREEN_SCREENSHOT, BIGSCREEN_ACTIONS,
      * BIGSCREEN_SCREENSHOT_DELAY_MS): */
     const char *screenshot_path; /* write a frame as PNG, then exit */
-    const char *actions;         /* "down,right,key:Down,...": Actions, or key presses
-                                    through the key table, once the first frame settles */
+    const char *actions;         /* "down,right,key:Down,wait:500,hold:right,...": Actions
+                                    or keys (see send_dev_actions in loop.c), once the
+                                    first frame settles */
     double screenshot_delay_ms;  /* < 0: shoot the next settled frame; else the
                                     first frame this long after the actions */
     /* The Artwork Pipeline (may be NULL): its finished handles are drained

@@ -20,6 +20,7 @@ enum {
     OBS_CACHE_IDLE,
     OBS_DISPLAY_FPS,
     OBS_HWDEC,
+    OBS_CHAPTER_LIST,
 };
 
 /* The reply id of an asynchronous loadfile. */
@@ -180,6 +181,7 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
     mpv_observe_property(p->mpv, OBS_CACHE_IDLE, "demuxer-cache-idle", MPV_FORMAT_FLAG);
     mpv_observe_property(p->mpv, OBS_DISPLAY_FPS, "display-fps", MPV_FORMAT_DOUBLE);
     mpv_observe_property(p->mpv, OBS_HWDEC, "hwdec-current", MPV_FORMAT_STRING);
+    mpv_observe_property(p->mpv, OBS_CHAPTER_LIST, "chapter-list", MPV_FORMAT_NODE);
     char *version = mpv_get_property_string(p->mpv, "mpv-version");
     unsigned long api = mpv_client_api_version();
     BS_LOG_I("mpv", "libmpv %lu.%lu (%s) started in %.1f ms, render API on %s", api >> 16, api & 0xffff,
@@ -336,6 +338,14 @@ void bs_mpv_player_set_wake(bs_mpv_player *p, void (*wake)(void)) { atomic_store
 
 /* ---- The loop's side ---------------------------------------------------------- */
 
+void bs_mpv_player_set_subtitle_pos(bs_mpv_player *p, int percent)
+{
+    char value[16];
+    snprintf(value, sizeof value, "%d", percent);
+    if (p->mpv)
+        set_property(p, "sub-pos", value);
+}
+
 /* Once the first frame is decoded (still paused): the per-file settings
  * that depend on the video. */
 static int configure_for_video(bs_mpv_player *p)
@@ -402,6 +412,40 @@ static void log_message(const mpv_event_log_message *m)
     bs_log(level, "mpv", "[%s] %.*s", m->prefix, (int)n, m->text);
 }
 
+/* chapter-list as a node: an array of maps with "time" and "title". */
+static void deliver_chapters(const mpv_node *list, void (*deliver)(void *ctx, const bs_player_event *event),
+                             void *ctx)
+{
+    int n = list->format == MPV_FORMAT_NODE_ARRAY ? list->u.list->num : 0;
+    bs_player_chapter *chapters = n > 0 ? bs_xcalloc((size_t)n, sizeof *chapters) : NULL;
+    size_t count = 0;
+    for (int i = 0; i < n; i++) {
+        const mpv_node *entry = &list->u.list->values[i];
+        if (entry->format != MPV_FORMAT_NODE_MAP)
+            continue;
+        bs_player_chapter c = {0};
+        bool timed = false;
+        for (int k = 0; k < entry->u.list->num; k++) {
+            const char *key = entry->u.list->keys[k];
+            const mpv_node *v = &entry->u.list->values[k];
+            if (strcmp(key, "time") == 0 && v->format == MPV_FORMAT_DOUBLE) {
+                c.start_s = v->u.double_;
+                timed = true;
+            } else if (strcmp(key, "time") == 0 && v->format == MPV_FORMAT_INT64) {
+                c.start_s = (double)v->u.int64;
+                timed = true;
+            } else if (strcmp(key, "title") == 0 && v->format == MPV_FORMAT_STRING) {
+                c.title = v->u.string;
+            }
+        }
+        if (timed)
+            chapters[count++] = c;
+    }
+    BS_LOG_D("mpv", "chapter-list: %zu chapters", count);
+    deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_CHAPTER_LIST, .chapters = chapters, .chapter_count = count});
+    free(chapters);
+}
+
 size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs_player_event *event), void *ctx)
 {
     size_t delivered = 0;
@@ -445,6 +489,15 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
         case MPV_EVENT_PLAYBACK_RESTART:
             if (p->current_entry && !p->restarted) {
                 p->restarted = true;
+                /* The chapters, read now: chapter-list's change notice can
+                 * come before START_FILE, when it would be dropped. Later
+                 * changes still come through the observer. */
+                mpv_node chapters;
+                if (mpv_get_property(p->mpv, "chapter-list", MPV_FORMAT_NODE, &chapters) >= 0) {
+                    deliver_chapters(&chapters, deliver, ctx);
+                    mpv_free_node_contents(&chapters);
+                    delivered++;
+                }
                 out = (bs_player_event){.kind = BS_PLAYER_LOADED, .number = configure_for_video(p),
                                         .fps = content_fps(p)};
                 send = true;
@@ -478,6 +531,11 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             case OBS_CACHE_IDLE:
                 out = (bs_player_event){.kind = BS_PLAYER_CACHE_STATE, .flag = *(int *)prop->data != 0};
                 break;
+            case OBS_CHAPTER_LIST:
+                if (prop->format == MPV_FORMAT_NODE)
+                    deliver_chapters(prop->data, deliver, ctx);
+                delivered++;
+                continue;
             default:
                 continue;
             }

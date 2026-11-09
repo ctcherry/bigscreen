@@ -439,7 +439,8 @@ static void test_pause_saves_and_holds_the_saves_until_resumed(void)
     CHECK_INT(model(core)->playback.phase, BS_PLAYBACK_PAUSED);
     CHECK_INT(resume_of(env, "tmdb:1001"), 400000);
     pause_event(core, true); /* mpv confirms */
-    CHECK_INT(bs_core_next_deadline_ms(core), -1);
+    /* No save is due while paused (the overlay's own timers still run, ticket 12). */
+    CHECK(bs_core_next_deadline_ms(core) != env->clock.monotonic_ms + 10000);
     int64_t saved_at = watch_column(env, "last_played_ms", "tmdb:1001");
     advance(env, 60000);
     CHECK_INT(watch_column(env, "last_played_ms", "tmdb:1001"), saved_at);

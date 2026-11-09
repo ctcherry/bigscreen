@@ -43,11 +43,22 @@ typedef enum bs_action {
         BS_ACTION_COUNT
 } bs_action;
 
+/* Which edge of a key (button, remote key) an Action event is. PRESS is 0,
+ * so `{.action = a}` is a press. The loop sends RELEASE when a mapped key
+ * comes up; only screens that ask for releases (bs_screen_ops
+ * .wants_releases) see them, so every other screen acts on presses alone.
+ * REPEAT is reserved for the Input Mapper's own repeat (ticket 22). */
+typedef enum bs_action_phase {
+    BS_ACTION_PRESS,
+    BS_ACTION_RELEASE,
+    BS_ACTION_REPEAT,
+} bs_action_phase;
+
 /* One Action as delivered to the core. Later tickets append fields here
- * (for example whether it is an Input Mapper repeat, or the release of a
- * held fast_modifier) without changing the call sites. */
+ * without changing the call sites. */
 typedef struct bs_action_event {
     bs_action action;
+    bs_action_phase phase; /* appended by ticket 12 */
 } bs_action_event;
 
 /* "page_up" etc.; NULL for an out-of-range value. */

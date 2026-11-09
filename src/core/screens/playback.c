@@ -2,12 +2,10 @@
  * The playback screen: a screen (not an overlay) pushed by the Playback
  * Controller (core/playback.h) over the page Play was pressed on. The
  * session lives in the controller; this screen is its input and its part
- * of the Screen Model (model->playback). It takes every Action, so nothing
- * reaches the page, the rail or the Menu beneath:
- *
- *   OK / Space / play_pause   pause and resume (the overlay is ticket 12)
- *   Back / stop               stop at once and return to the page, with
- *                             focus on the button playback started from
+ * of the Screen Model (model->playback). It takes every Action, presses
+ * and releases (for hold-to-scrub and Shift), so nothing reaches the page,
+ * the rail or the Menu beneath. What each one does (the Playback Overlay,
+ * seeking, Back) is bs_playback_on_input's (playback_overlay.c).
  *
  * While a start-failure message shows, OK and Back both return to the page.
  * During the display-switch hold only Back and stop apply (ticket 10).
@@ -28,22 +26,11 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
     if (bs_playback_holding(p)) {
         /* The hold (ticket 10): Back or stop ends it and puts the display
          * back; nothing else applies until audio and video start. */
-        if (event->action == BS_ACTION_BACK || event->action == BS_ACTION_STOP)
+        if (event->phase == BS_ACTION_PRESS && (event->action == BS_ACTION_BACK || event->action == BS_ACTION_STOP))
             bs_playback_stop(core, p);
         return true;
     }
-    switch (event->action) {
-    case BS_ACTION_SELECT:
-    case BS_ACTION_PLAY_PAUSE:
-        bs_playback_toggle_pause(core, p);
-        break;
-    case BS_ACTION_BACK:
-    case BS_ACTION_STOP:
-        bs_playback_stop(core, p);
-        break;
-    default:
-        break;
-    }
+    bs_playback_on_input(core, p, event);
     return true;
 }
 
@@ -57,4 +44,5 @@ const bs_screen_ops bs_screen_playback = {
     .leave = leave,
     .on_action = on_action,
     .build_model = build_model,
+    .wants_releases = true,
 };

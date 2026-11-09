@@ -205,6 +205,25 @@ typedef struct bs_model_playback {
     int64_t position_ms; /* whole seconds; -1 = unknown */
     int64_t duration_ms; /* -1 = unknown */
     char *message;       /* one sentence, MESSAGE only */
+    /* Appended by ticket 12: the Playback Overlay (PLAYING / PAUSED only).
+     * While `overlay` is set the screen's sections hold its BUTTONS
+     * section (Play/Pause primary, Audio, Subtitles, Next Episode for
+     * Episodes) and model->focus is on one of them, unless the progress
+     * bar has focus (`bar_focused`, focus -1/-1). */
+    bool overlay;
+    bool bar_focused;
+    /* Holding a seek key: the preview marker the release will seek to. */
+    bool scrubbing;
+    int64_t preview_ms;      /* -1 = no preview */
+    /* The overlay is hidden but the mini progress bar shows (after a seek,
+     * or while scrubbing). */
+    bool mini_bar;
+    /* Burn-in: paused 5 min, the overlay hidden and the picture drawn at
+     * ~30% (BS_BURN_IN_DIM_OPACITY). */
+    bool dimmed;
+    int64_t ends_at_wall_ms; /* Clock wall ms the file ends at this rate; -1 = unknown */
+    int64_t *chapter_ms;     /* chapter starts, ascending (ticks on the bar) */
+    size_t chapter_count;
 } bs_model_playback;
 
 /* Notices (appended by ticket 20; core/notices.h). `items` are the active,

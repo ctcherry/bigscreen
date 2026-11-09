@@ -27,6 +27,20 @@
 #define BS_DISPLAY_RATE_LOOSE 0.005      /* 0.5%: an estimated frame rate */
 #define BS_DISPLAY_RATE_MAX_MULTIPLE 5   /* a display rate up to 5x the frame rate matches */
 #define BS_DISPLAY_ANSWER_TIMEOUT_MS 10000 /* no applied()/failed() by then: play at the current rate */
+/* Playback Overlay and seeking (ticket 12). BS_OVERLAY_HIDE_MS,
+ * BS_SEEK_STEP_MS and the burn-in timers are above; the hold threshold is
+ * the Input Mapper's BS_REPEAT_DELAY_MS, and the scrub steps at
+ * BS_REPEAT_RATE_HZ. */
+#define BS_SEEK_BIG_STEP_MS 60000          /* Shift+tap, LB/RB and FF/RW taps */
+#define BS_SCRUB_MAX_FRACTION 0.01         /* hold: steps grow from 10 s to ~1% of the runtime ... */
+#define BS_SCRUB_RAMP_STEPS 16             /* ... over this many steps (2 s at 8/s) */
+#define BS_SCRUB_FAST_FRACTION 0.05        /* Shift-hold, LB/RB and FF/RW hold: ~5% per step */
+#define BS_SCRUB_FAST_UNKNOWN_MS 60000     /* ... or this with no duration */
+#define BS_MINI_BAR_MS 2000                /* the mini progress bar after a seek with the overlay hidden */
+#define BS_SEEK_SETTLE_MS 3000             /* a seek's target stands for the position until time-pos catches up */
+#define BS_SEEK_END_MARGIN_MS 1000         /* seeks stop this short of the end */
+#define BS_CHAPTER_BACK_GRACE_MS 3000      /* prev_chapter past this into a chapter goes to its start */
+#define BS_BURN_IN_DIM_OPACITY 0.3         /* the picture is drawn at ~30% when dimmed */
 
 /* Input Mapper */
 #define BS_REPEAT_DELAY_MS 400

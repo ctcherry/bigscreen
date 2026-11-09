@@ -182,6 +182,12 @@ typedef enum bs_player_end_reason {
     BS_PLAYER_END_OTHER, /* quit, redirect, ... */
 } bs_player_end_reason;
 
+/* One entry of mpv's chapter-list (BS_PLAYER_CHAPTER_LIST). */
+typedef struct bs_player_chapter {
+    double start_s;
+    const char *title; /* NULL when the file has none */
+} bs_player_chapter;
+
 typedef struct bs_player_event {
     bs_player_event_kind kind;
     double number;      /* time-pos, duration, percent-pos, display-fps; LOADED: height */
@@ -191,6 +197,10 @@ typedef struct bs_player_event {
     /* LOADED (appended by ticket 10): the content's frame rate, mpv's
      * container-fps, else estimated-vf-fps; 0 = unknown. */
     double fps;
+    /* CHAPTER_LIST (appended by ticket 12): the whole list, in file order,
+     * each time it changes; valid only during the call. */
+    const bs_player_chapter *chapters;
+    size_t chapter_count;
 } bs_player_event;
 
 /* ---- Display Mode Switcher ------------------------------------------------- */

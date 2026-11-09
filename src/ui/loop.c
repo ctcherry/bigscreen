@@ -1,6 +1,7 @@
 /* The Platform Loop; see ui.h. */
 #include <SDL3/SDL.h>
 #include <epoxy/gl.h>
+#include <locale.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -35,6 +36,7 @@ void bs_ui_wake(void)
 typedef enum dev_phase {
     DEV_OFF,          /* no screenshot asked for */
     DEV_WAIT_SETTLE,  /* waiting for the first settled frame */
+    DEV_SENDING,      /* sending the actions, paused at a "wait:<ms>" */
     DEV_WAIT_SHOT,    /* actions sent; waiting for the frame to shoot */
 } dev_phase;
 
@@ -49,6 +51,12 @@ typedef struct loop {
     long frames;
     dev_phase dev;
     double actions_at_ms;
+    char *dev_actions;      /* the BIGSCREEN_ACTIONS still to send (tokenised in place) */
+    char *dev_save;         /* strtok_r's place in it */
+    double dev_resume_ms;   /* DEV_SENDING: when the next token goes */
+    bool screensaver_off;   /* inhibited for the playback session */
+    bool cursor_hidden;     /* hidden while the video shows */
+    int sub_pos;            /* mpv sub-pos as last set; 0 = not yet */
 } loop;
 
 /* Try again: the CLI starts over and hands back a new core. */
@@ -65,16 +73,47 @@ static void restart_core(loop *L)
     L->dirty = true;
 }
 
-static void send_action(loop *L, bs_action a)
+static void send_action(loop *L, bs_action a, bs_action_phase phase)
 {
     if (!L->core)
         return;
-    bs_core_on_action(L->core, &(bs_action_event){.action = a});
+    bs_core_on_action(L->core, &(bs_action_event){.action = a, .phase = phase});
     const bs_screen_model *m = bs_core_model(L->core);
     if (m->quit_requested)
         L->quit = true;
     else if (m->retry_requested)
         restart_core(L);
+}
+
+/* Playback: the screensaver and lock are inhibited for the whole session
+ * (SDL_HINT_VIDEO_ALLOW_SCREENSAVER lets the TV sleep the rest of the
+ * time), and the pointer is hidden while the video shows. Ticket 23 owns
+ * the full pointer rules. */
+static void follow_playback(loop *L, const bs_screen_model *model)
+{
+    bool session = model->playback.phase != BS_PLAYBACK_OFF;
+    if (session != L->screensaver_off) {
+        if (session ? SDL_DisableScreenSaver() : SDL_EnableScreenSaver())
+            BS_LOG_D("ui", "screensaver %s", session ? "inhibited" : "allowed again");
+        else
+            BS_LOG_W("ui", "couldn't %s the screensaver: %s", session ? "inhibit" : "re-enable", SDL_GetError());
+        L->screensaver_off = session; /* either way, don't retry every frame */
+    }
+    bool hide = model->playback.video;
+    if (hide != L->cursor_hidden) {
+        if (hide)
+            SDL_HideCursor();
+        else
+            SDL_ShowCursor();
+        L->cursor_hidden = hide;
+    }
+    /* Subtitles move up out of the overlay's way, and a little for the
+     * mini bar. */
+    int sub_pos = model->playback.overlay ? 68 : model->playback.mini_bar ? 80 : 100;
+    if (L->opt->player && sub_pos != L->sub_pos) {
+        bs_mpv_player_set_subtitle_pos(L->opt->player, sub_pos);
+        L->sub_pos = sub_pos;
+    }
 }
 
 static void handle_event(loop *L, const SDL_Event *e)
@@ -88,7 +127,15 @@ static void handle_event(loop *L, const SDL_Event *e)
         /* OS key repeat is ignored; repeat becomes the Input Mapper's job
          * (ticket 22). */
         if (!e->key.repeat && bs_key_to_action(e->key.key, &a))
-            send_action(L, a);
+            send_action(L, a, BS_ACTION_PRESS);
+        break;
+    }
+    case SDL_EVENT_KEY_UP: {
+        /* Only the playback screen acts on releases (hold-to-scrub, Shift);
+         * the core keeps them from every other screen. */
+        bs_action a;
+        if (bs_key_to_action(e->key.key, &a))
+            send_action(L, a, BS_ACTION_RELEASE);
         break;
     }
     case SDL_EVENT_WINDOW_HIDDEN:
@@ -121,29 +168,58 @@ static void handle_event(loop *L, const SDL_Event *e)
     }
 }
 
-static void send_dev_actions(loop *L)
+/* A synthetic key event through the key table; false for an unknown name. */
+static bool dev_key(loop *L, const char *name, bool down)
 {
-    char *list = bs_xstrdup(L->opt->actions ? L->opt->actions : "");
-    char *save = NULL;
-    for (char *tok = strtok_r(list, ", ", &save); tok; tok = strtok_r(NULL, ", ", &save)) {
-        bs_action a;
-        if (strncmp(tok, "key:", 4) == 0) {
-            /* "key:Down": a synthetic key press through the key table. */
-            SDL_Event e;
-            SDL_zero(e);
-            e.type = SDL_EVENT_KEY_DOWN;
-            e.key.key = SDL_GetKeyFromName(tok + 4);
-            e.key.down = true;
-            if (e.key.key == SDLK_UNKNOWN)
-                BS_LOG_W("ui", "BIGSCREEN_ACTIONS: unknown key \"%s\"", tok + 4);
-            else
-                handle_event(L, &e);
-        } else if (bs_action_from_name(tok, &a))
-            send_action(L, a);
-        else
-            BS_LOG_W("ui", "BIGSCREEN_ACTIONS: unknown action \"%s\"", tok);
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    e.key.key = SDL_GetKeyFromName(name);
+    e.key.down = down;
+    if (e.key.key == SDLK_UNKNOWN)
+        return false;
+    handle_event(L, &e);
+    return true;
+}
+
+/* BIGSCREEN_ACTIONS tokens: "right" (an Action: press and release),
+ * "hold:right" / "release:right" (one edge), "key:Down" (a key tapped
+ * through the key table), "keydown:Right" / "keyup:Right", and
+ * "wait:<ms>", which sends the rest that much later. Returns once every
+ * token is sent (true) or at a wait (false). */
+static bool send_dev_actions(loop *L, double now)
+{
+    if (!L->dev_actions) {
+        L->dev_actions = bs_xstrdup(L->opt->actions ? L->opt->actions : "");
+        L->dev_save = NULL;
     }
-    free(list);
+    char *tok;
+    while ((tok = strtok_r(L->dev_save ? NULL : L->dev_actions, ", ", &L->dev_save))) {
+        bs_action a;
+        bool ok = true;
+        if (strncmp(tok, "wait:", 5) == 0) {
+            L->dev_resume_ms = now + atof(tok + 5);
+            return false;
+        } else if (strncmp(tok, "key:", 4) == 0) {
+            ok = dev_key(L, tok + 4, true) && dev_key(L, tok + 4, false);
+        } else if (strncmp(tok, "keydown:", 8) == 0) {
+            ok = dev_key(L, tok + 8, true);
+        } else if (strncmp(tok, "keyup:", 6) == 0) {
+            ok = dev_key(L, tok + 6, false);
+        } else if (strncmp(tok, "hold:", 5) == 0 && bs_action_from_name(tok + 5, &a)) {
+            send_action(L, a, BS_ACTION_PRESS);
+        } else if (strncmp(tok, "release:", 8) == 0 && bs_action_from_name(tok + 8, &a)) {
+            send_action(L, a, BS_ACTION_RELEASE);
+        } else if (bs_action_from_name(tok, &a)) {
+            send_action(L, a, BS_ACTION_PRESS);
+            send_action(L, a, BS_ACTION_RELEASE);
+        } else {
+            ok = false;
+        }
+        if (!ok)
+            BS_LOG_W("ui", "BIGSCREEN_ACTIONS: unknown action or key \"%s\"", tok);
+    }
+    return true;
 }
 
 /* After drawing a frame (before the swap): the screenshot dev aid. Returns
@@ -154,11 +230,18 @@ static bool dev_after_draw(loop *L, double now, bool settled)
         if (!L->opt->actions || !L->opt->actions[0]) {
             L->dev = DEV_WAIT_SHOT;
         } else {
-            send_dev_actions(L);
+            L->dev = DEV_SENDING;
+            L->dev_resume_ms = now;
+        }
+    }
+    if (L->dev == DEV_SENDING) {
+        if (now < L->dev_resume_ms)
+            return false;
+        if (send_dev_actions(L, now)) {
             L->actions_at_ms = now;
             L->dev = DEV_WAIT_SHOT;
-            return false; /* the actions' frames come next */
         }
+        return false; /* the actions' frames come next */
     }
     if (L->dev != DEV_WAIT_SHOT)
         return false;
@@ -177,6 +260,8 @@ static bool dev_after_draw(loop *L, double now, bool settled)
 /* The screenshot dev aid's delayed shot: when it is due, or -1. */
 static double dev_shot_due_ms(const loop *L)
 {
+    if (L->dev == DEV_SENDING)
+        return L->dev_resume_ms;
     if (L->dev != DEV_WAIT_SHOT || L->opt->screenshot_delay_ms < 0 || L->actions_at_ms <= 0)
         return -1;
     return L->actions_at_ms + L->opt->screenshot_delay_ms;
@@ -219,6 +304,7 @@ static void run(loop *L)
         if (dl >= 0 && now >= (double)dl)
             bs_core_tick(L->core);
         const bs_screen_model *model = bs_core_model(L->core);
+        follow_playback(L, model);
         if (bs_renderer_update(L->renderer, model, now))
             L->dirty = true;
         /* Video: a frame every vsync while playing (mpv's display-resample
@@ -289,11 +375,19 @@ static void run(loop *L)
      * while the Player can still take the command. */
     if (L->core && bs_core_model(L->core)->playback.phase != BS_PLAYBACK_OFF)
         bs_core_on_action(L->core, &(bs_action_event){.action = BS_ACTION_STOP});
+    if (L->core)
+        follow_playback(L, bs_core_model(L->core));
+    else if (L->screensaver_off)
+        SDL_EnableScreenSaver();
+    free(L->dev_actions);
+    L->dev_actions = NULL;
 }
 
 int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
 {
+    setlocale(LC_TIME, ""); /* "Ends at" follows the Household's 12/24-hour clock */
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1"); /* let the TV sleep */
+    SDL_SetHint(SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME, "Playing a video"); /* the inhibit, while playing */
     SDL_SetHint(SDL_HINT_APP_ID, "bigscreen");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         *error = bs_xasprintf("bigscreen couldn't open its window (%s). Start it from a desktop session.",
