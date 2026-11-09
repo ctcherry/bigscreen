@@ -10,9 +10,8 @@
 #include "core/tunables.h"
 #include "core/util.h"
 
-int bs_poster_grid_move(int focus, int count, bs_action action)
+int bs_poster_grid_move(int focus, int count, int cols, bs_action action)
 {
-    const int cols = BS_POSTER_GRID_COLUMNS;
     int col = focus % cols;
     switch (action) {
     case BS_ACTION_LEFT:
@@ -115,7 +114,7 @@ static bs_grid_result on_grid(bs_poster_grid *pg, bs_action action)
     if (pg->focus < 0)
         return BS_GRID_IGNORED;
     if (bs_action_is_direction(action)) {
-        int next = bs_poster_grid_move(pg->focus, pg->count, action);
+        int next = bs_poster_grid_move(pg->focus, pg->count, BS_POSTER_GRID_COLUMNS, action);
         if (next >= 0) {
             pg->focus = next;
             return BS_GRID_HANDLED;

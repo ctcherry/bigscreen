@@ -20,9 +20,8 @@
  * section switch keeps while bigscreen runs. The index is rebuilt (lazily,
  * when next needed) after the catalog changes.
  *
- * The results grid has its own focus movement: bs_poster_grid_move is fixed
- * at the Movies grid's seven columns, and these posters sit beside the
- * keyboard in four.
+ * The results grid moves focus with the grids' bs_poster_grid_move, at its
+ * own four columns (the posters sit beside the keyboard).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +29,7 @@
 
 #include "core/core_internal.h"
 #include "core/library.h"
+#include "core/screens/poster_grid.h"
 #include "core/screens/screen.h"
 #include "core/screens/series_page.h"
 #include "core/search_index.h"
@@ -103,25 +103,6 @@ static int key_move(int key, bs_action action)
 /* The result index focus moves to in a grid of RESULT_COLUMNS, or -1 at an
  * edge (never wrapping; Down into a short last row lands on its last
  * poster). Left from the first column is the caller's. */
-static int result_move(int focus, int count, bs_action action)
-{
-    int col = focus % RESULT_COLUMNS;
-    switch (action) {
-    case BS_ACTION_LEFT:
-        return col > 0 ? focus - 1 : -1;
-    case BS_ACTION_RIGHT:
-        return col < RESULT_COLUMNS - 1 && focus + 1 < count ? focus + 1 : -1;
-    case BS_ACTION_UP:
-        return focus >= RESULT_COLUMNS ? focus - RESULT_COLUMNS : -1;
-    case BS_ACTION_DOWN:
-        if (focus + RESULT_COLUMNS < count)
-            return focus + RESULT_COLUMNS;
-        return focus / RESULT_COLUMNS < (count - 1) / RESULT_COLUMNS ? count - 1 : -1;
-    default:
-        return -1;
-    }
-}
-
 /* ---- The query ------------------------------------------------------------------ */
 
 static void free_hits_and_index(search_state *s)
@@ -309,7 +290,7 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
     }
     if (!bs_action_is_direction(action))
         return false;
-    int next = result_move(s->result, (int)s->hits.count, action);
+    int next = bs_poster_grid_move(s->result, (int)s->hits.count, RESULT_COLUMNS, action);
     if (next >= 0) {
         s->result = next;
         return true;
