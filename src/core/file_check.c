@@ -20,6 +20,8 @@ static void check_one(bs_file_check *out, const bs_config *config, const bs_fs_p
         return;
     }
     int err = fs->probe_readable(fs->self, mapped);
+    if (++out->checked % BS_FILE_CHECK_PROGRESS_EVERY == 0 && out->progress)
+        out->progress(out->progress_ctx, out->checked);
     switch (bs_failure_from_errno(err, true)) {
     case BS_FAILURE_NONE:
         free(mapped);
@@ -113,9 +115,10 @@ static void sort(bs_ptr_list *list)
         qsort(list->items, list->count, sizeof *list->items, by_path);
 }
 
-void bs_file_check_run(const bs_config *config, const bs_fs_port *fs, const bs_http_port *http, bs_file_check *out)
+void bs_file_check_run(const bs_config *config, const bs_fs_port *fs, const bs_http_port *http,
+                       void (*progress)(void *ctx, size_t checked), void *progress_ctx, bs_file_check *out)
 {
-    *out = (bs_file_check){0};
+    *out = (bs_file_check){.progress = progress, .progress_ctx = progress_ctx};
     radarr_files(out, config, fs, http);
     sonarr_files(out, config, fs, http);
     sort(&out->not_found);

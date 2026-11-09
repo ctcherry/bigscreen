@@ -197,6 +197,14 @@ static void print_group(const char *label, const char *sentence, const bs_ptr_li
         printf("  %s\n", (const char *)paths->items[i]);
 }
 
+/* A progress line on stderr while --check --files runs (stdout stays the
+ * report, for piping). */
+static void print_file_progress(void *ctx, size_t checked)
+{
+    (void)ctx;
+    fprintf(stderr, "… %zu files checked\n", checked);
+}
+
 static int run_check_files(bs_startup *startup)
 {
     const bs_config *config = startup->config_result ? startup->config_result->config : NULL;
@@ -211,7 +219,7 @@ static int run_check_files(bs_startup *startup)
     printf("Opening every file Radarr and Sonarr list…\n");
     fflush(stdout);
     bs_file_check c;
-    bs_file_check_run(config, bs_posix_fs(), bs_curl_http(), &c);
+    bs_file_check_run(config, bs_posix_fs(), bs_curl_http(), print_file_progress, NULL, &c);
     for (size_t i = 0; i < c.source_errors.count; i++)
         printf("✗ %s\n", (const char *)c.source_errors.items[i]);
     size_t total = c.movie_files + c.episode_files;

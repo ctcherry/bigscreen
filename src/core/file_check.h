@@ -27,9 +27,18 @@ typedef struct bs_file_check {
     bs_ptr_list read_error;
     bs_ptr_list unmapped;
     bs_ptr_list source_errors; /* one sentence per source that couldn't be asked */
+    size_t checked;            /* files opened so far (progress) */
+    /* Called every BS_FILE_CHECK_PROGRESS_EVERY files while it runs (the
+     * CLI prints a line, so a long run on a real library isn't silent);
+     * NULL = none. */
+    void (*progress)(void *ctx, size_t checked);
+    void *progress_ctx;
 } bs_file_check;
 
-void bs_file_check_run(const bs_config *config, const bs_fs_port *fs, const bs_http_port *http, bs_file_check *out);
+/* `progress` (may be NULL) is called with the running count every
+ * BS_FILE_CHECK_PROGRESS_EVERY files. */
+void bs_file_check_run(const bs_config *config, const bs_fs_port *fs, const bs_http_port *http,
+                       void (*progress)(void *ctx, size_t checked), void *progress_ctx, bs_file_check *out);
 void bs_file_check_clear(bs_file_check *check);
 /* Files that failed (not counting unmapped ones). */
 size_t bs_file_check_failures(const bs_file_check *check);

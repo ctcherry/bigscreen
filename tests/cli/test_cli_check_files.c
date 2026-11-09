@@ -121,6 +121,36 @@ static void test_a_source_that_cant_be_reached_fails(void)
     sources_fixture_free(&f);
 }
 
+/* A real library takes a while (70 s on linuxbox): a progress line goes to
+ * stderr every BS_FILE_CHECK_PROGRESS_EVERY files, stdout stays the report. */
+static void test_a_long_run_prints_progress_on_stderr(void)
+{
+    sources_fixture f;
+    sources_fixture_init(&f);
+    write_config(&f);
+    char *json = bs_xstrdup("[");
+    for (int i = 1; i <= 260; i++) {
+        char *item = bs_xasprintf("%s{\"id\":%d,\"tmdbId\":%d,\"title\":\"M%d\",\"hasFile\":true,"
+                                  "\"movieFile\":{\"path\":\"/movies/m%d.mkv\"}}",
+                                  i > 1 ? "," : "", i, i, i, i);
+        char *joined = bs_xasprintf("%s%s", json, item);
+        free(json);
+        free(item);
+        json = joined;
+    }
+    char *done = bs_xasprintf("%s]", json);
+    free(json);
+    cli_source_route(f.radarr, "/api/v3/movie", 200, done);
+    cli_source_route(f.sonarr, "/api/v3/series", 200, "[]");
+    cli_result r = cli_run(f.env, "--check", "--files", NULL);
+    CHECK_CONTAINS(r.out, "Checked 260 files (260 Movie, 0 Episode).");
+    CHECK_CONTAINS(r.err, "… 250 files checked");
+    CHECK_NOT_CONTAINS(r.out, "files checked");
+    cli_result_free(&r);
+    free(done);
+    sources_fixture_free(&f);
+}
+
 static void test_files_needs_check(void)
 {
     sources_fixture f;
@@ -141,6 +171,7 @@ int main(void)
     RUN(test_unreadable_files_are_grouped_by_reason);
     RUN(test_every_file_readable_passes);
     RUN(test_a_source_that_cant_be_reached_fails);
+    RUN(test_a_long_run_prints_progress_on_stderr);
     RUN(test_files_needs_check);
     return test_report();
 }

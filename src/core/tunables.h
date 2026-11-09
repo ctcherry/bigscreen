@@ -46,6 +46,9 @@
 #define BS_AUTOPLAY_COUNTDOWN_MS 10000     /* the Next Episode prompt's countdown */
 #define BS_CREDITS_MIN_FRACTION 0.5        /* a credits chapter, or the fallback, never before half the file */
 
+/* bigscreen --check --files */
+#define BS_FILE_CHECK_PROGRESS_EVERY 250 /* a progress line this often (4,171 files took 70 s on linuxbox) */
+
 /* Input Mapper */
 #define BS_REPEAT_DELAY_MS 400
 #define BS_REPEAT_RATE_HZ 8
