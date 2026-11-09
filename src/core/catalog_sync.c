@@ -3,7 +3,7 @@
 #include <stdlib.h>
 
 #include "core/log.h"
-#include "core/sources/radarr_movie.h"
+#include "core/sources/radarr.h"
 #include "core/store/catalog.h"
 #include "core/store/db.h"
 #include "core/store/state.h"
@@ -19,8 +19,18 @@ void bs_sync_radarr_light(sqlite3 *db, const bs_http_port *http, const bs_source
                           bs_sync_result *out)
 {
     *out = (bs_sync_result){0};
-    bs_movie_list movies;
-    if (!bs_radarr_fetch_movies(http, radarr, &movies, &out->error))
+    bs_movie_list movies = {0};
+    if (!http || !http->get) {
+        out->error = bs_xstrdup("there is no network access yet");
+        goto done;
+    }
+    bs_source_client client = bs_radarr_client(http, radarr);
+    bs_source_reply reply;
+    bool fetched = bs_radarr_movies(&client, &movies, &reply);
+    if (!fetched)
+        out->error = bs_xstrdup(reply.message ? reply.message : "Radarr's Movies couldn't be fetched");
+    bs_source_reply_clear(&reply);
+    if (!fetched)
         goto done;
     out->title_count = movies.count;
     /* One transaction over catalog.db and the attached state.db. In WAL mode

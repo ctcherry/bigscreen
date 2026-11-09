@@ -5,6 +5,7 @@
 #include <yyjson.h>
 
 #include "core/path_map.h"
+#include "core/sources/radarr.h"
 #include "core/tunables.h"
 #include "core/util.h"
 
@@ -42,30 +43,18 @@ static bool all_found(const bs_sample_files *out)
 static bool radarr_samples(const bs_source_client *c, const bs_root_folders *folders, bs_sample_files *out,
                            bs_source_reply *reply)
 {
-    static const char path[] = "/movie";
-    if (!bs_source_get(c, path, reply))
+    bs_movie_list movies;
+    if (!bs_radarr_movies(c, &movies, reply))
         return false;
-    yyjson_doc *doc = yyjson_read(reply->body, reply->body_len, 0);
-    yyjson_val *root = yyjson_doc_get_root(doc);
-    if (!yyjson_is_arr(root)) {
-        yyjson_doc_free(doc);
-        bs_source_reply_bad(c, path, reply);
-        return false;
-    }
-    size_t i, max;
-    yyjson_val *movie;
-    yyjson_arr_foreach(root, i, max, movie)
-    {
-        const char *file = yyjson_get_str(yyjson_ptr_get(movie, "/movieFile/path"));
+    for (size_t i = 0; i < movies.count && !all_found(out); i++) {
+        const char *file = movies.items[i].file_path;
         if (!file)
             continue;
         long f = folder_of(folders, file);
         if (f >= 0 && !out->paths[f])
             out->paths[f] = bs_xstrdup(file);
-        if (all_found(out))
-            break;
     }
-    yyjson_doc_free(doc);
+    bs_movie_list_clear(&movies);
     return true;
 }
 

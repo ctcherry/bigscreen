@@ -85,8 +85,8 @@ static void healthy_sources(fixture *f)
     fake_http_respond(h, SONARR "/episodefile?seriesId=9", 200,
                       "[{\"id\":1,\"path\":\"/tv/Bluey/Season 1/Bluey - S01E01.mkv\"}]");
     fake_http_respond(h, RADARR "/movie", 200,
-                      "[{\"id\":1,\"title\":\"Wanted\",\"hasFile\":false,\"path\":\"/movies/Wanted\"},"
-                      "{\"id\":2,\"title\":\"Dune\",\"hasFile\":true,\"movieFile\":{\"path\":\"/movies/Dune (2021)/Dune.mkv\"}}]");
+                      "[{\"id\":1,\"tmdbId\":1,\"title\":\"Wanted\",\"hasFile\":false,\"path\":\"/movies/Wanted\"},"
+                      "{\"id\":2,\"tmdbId\":438631,\"title\":\"Dune\",\"hasFile\":true,\"movieFile\":{\"path\":\"/movies/Dune (2021)/Dune.mkv\"}}]");
 }
 
 static void share_files(fixture *f)
@@ -229,7 +229,7 @@ static void test_samples_follow_windows_paths(void)
     fake_http_respond(&f->env->http, SONARR "/series", 200, "[]");
     fake_http_respond(&f->env->http, RADARR "/rootfolder", 200, "[{\"path\":\"D:\\\\Media\\\\Films\\\\\"}]");
     fake_http_respond(&f->env->http, RADARR "/movie", 200,
-                      "[{\"movieFile\":{\"path\":\"d:\\\\media\\\\films\\\\Am\\u00e9lie (2001)\\\\Am\\u00e9lie.mkv\"}}]");
+                      "[{\"id\":3,\"tmdbId\":194,\"title\":\"Am\u00e9lie\",\"hasFile\":true,\"movieFile\":{\"path\":\"d:\\\\media\\\\films\\\\Am\\u00e9lie (2001)\\\\Am\\u00e9lie.mkv\"}}]");
     test_env_write(f->env, "share/Films/Am\xC3\xA9lie (2001)/Am\xC3\xA9lie.mkv", "video", 0644);
     run(f);
     CHECK(bs_startup_ok(f->startup));

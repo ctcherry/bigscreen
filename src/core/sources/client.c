@@ -22,12 +22,17 @@ static void fail(bs_source_reply *out, bs_source_error error, char *message)
 
 bool bs_source_get(const bs_source_client *c, const char *path, bs_source_reply *out)
 {
+    return bs_source_get_timeout(c, path, BS_HTTP_TIMEOUT_MS, out);
+}
+
+bool bs_source_get_timeout(const bs_source_client *c, const char *path, int timeout_ms, bs_source_reply *out)
+{
     *out = (bs_source_reply){0};
     const char *base = c->config->url;
     char *url = bs_xasprintf("%s%s%s", base, c->api_root, path);
     bs_http_response res = {0};
     c->http->get(c->http->self,
-                 &(bs_http_request){.url = url, .api_key = c->config->api_key, .timeout_ms = BS_HTTP_TIMEOUT_MS},
+                 &(bs_http_request){.url = url, .api_key = c->config->api_key, .timeout_ms = timeout_ms},
                  &res);
     const char *detail = res.error && *res.error ? res.error : NULL;
     switch (res.outcome) {
@@ -50,7 +55,7 @@ bool bs_source_get(const bs_source_client *c, const char *path, bs_source_reply 
     case BS_HTTP_TIMEOUT:
         fail(out, BS_SOURCE_TIMEOUT,
              bs_xasprintf("%s at %s didn't answer within %d seconds. Check %s.url and that %s is running.", c->name,
-                          base, BS_HTTP_TIMEOUT_MS / 1000, c->key, c->name));
+                          base, timeout_ms / 1000, c->key, c->name));
         break;
     case BS_HTTP_CONNECT_FAILED:
         fail(out, BS_SOURCE_UNREACHABLE,

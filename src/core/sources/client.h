@@ -4,7 +4,7 @@
  *
  * Every request is a GET (ADR 0002) to <url><api_root><path>, with the API
  * key in the X-Api-Key header and never in the query string, and a timeout
- * of BS_HTTP_TIMEOUT_MS. Failures come back as one plain sentence naming
+ * of BS_HTTP_TIMEOUT_MS unless the caller picks another. Failures come back as one plain sentence naming
  * the source, its URL and the config key to fix (wrong key, unreachable,
  * timeout, other HTTP status, or a reply that isn't the JSON expected).
  */
@@ -50,8 +50,11 @@ typedef struct bs_source_reply {
 } bs_source_reply;
 
 /* GETs <url><api_root><path>; path starts with '/' and may carry a query.
- * Returns true on a 2xx answer. */
+ * Returns true on a 2xx answer. Uses BS_HTTP_TIMEOUT_MS. */
 bool bs_source_get(const bs_source_client *client, const char *path, bs_source_reply *out);
+/* The same with its own timeout, for whole-catalog fetches such as /movie
+ * (BS_HTTP_CATALOG_TIMEOUT_MS). */
+bool bs_source_get_timeout(const bs_source_client *client, const char *path, int timeout_ms, bs_source_reply *out);
 /* Marks a reply as BAD_REPLY (after a parse failure) with its sentence. */
 void bs_source_reply_bad(const bs_source_client *client, const char *path, bs_source_reply *reply);
 void bs_source_reply_clear(bs_source_reply *reply);

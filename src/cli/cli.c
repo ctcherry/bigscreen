@@ -227,7 +227,8 @@ static int run_app(const bs_paths *paths, const bs_startup *startup)
     bs_ports ports = {
         .clock = bs_posix_clock(),
         .fs = bs_posix_fs(),
-        /* http, player and display adapters arrive with their tickets. */
+        .http = bs_curl_http(),
+        /* player and display adapters arrive with their tickets. */
     };
     bs_diags diags = {0};
     bs_core *core = bs_core_open(

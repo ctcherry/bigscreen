@@ -1,5 +1,5 @@
 /*
- * Radarr's Movies: GET /api/v3/movie in one call, parsed into Movie
+ * Radarr's Movies: the /movie reply (fetched by radarr.h), parsed into Movie
  * records plus each Movie's raw JSON (so later features, such as track
  * languages from mediaInfo, need no new fetch).
  *
@@ -56,10 +56,5 @@ void bs_movie_list_clear(bs_movie_list *list);
 /* Parses a /movie response body. On failure returns false and sets *error
  * (free it); *out is left empty. */
 bool bs_radarr_parse_movies(const char *json, size_t len, bs_movie_list *out, char **error);
-
-/* GETs /api/v3/movie from the configured Radarr and parses it. On failure
- * returns false and sets *error to one sentence (free it). */
-bool bs_radarr_fetch_movies(const bs_http_port *http, const bs_source_config *radarr, bs_movie_list *out,
-                            char **error);
 
 #endif

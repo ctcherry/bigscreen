@@ -33,7 +33,7 @@ static inline void sources_fixture_init(sources_fixture *f)
     cli_source_route(f->sonarr, "/api/v3/episodefile?seriesId=9", 200,
                      "[{\"id\":1,\"seriesId\":9,\"path\":\"/tv/Bluey/Season 1/Bluey - S01E01.mkv\"}]");
     cli_source_route(f->radarr, "/api/v3/movie", 200,
-                     "[{\"id\":2,\"title\":\"Dune\",\"hasFile\":true,"
+                     "[{\"id\":2,\"tmdbId\":438631,\"title\":\"Dune\",\"hasFile\":true,"
                      "\"movieFile\":{\"path\":\"/movies/Dune (2021)/Dune (2021).mkv\"}}]");
     free(cli_env_write(f->env, "share/nas/Public/TV/Bluey/Season 1/Bluey - S01E01.mkv", "video", 0644));
     free(cli_env_write(f->env, "share/nas/Public/Movies/Dune (2021)/Dune (2021).mkv", "video", 0644));

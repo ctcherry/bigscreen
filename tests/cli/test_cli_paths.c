@@ -64,7 +64,7 @@ static void test_missing_root_folder_is_marked(void)
     sources_fixture_init(&f);
     write_sources_config(&f);
     cli_source_route(f.radarr, "/api/v3/movie", 200,
-                     "[{\"movieFile\":{\"path\":\"/movies/Arrival (2016)/Arrival.mkv\"}}]");
+                     "[{\"id\":4,\"tmdbId\":329865,\"title\":\"Arrival\",\"hasFile\":true,\"movieFile\":{\"path\":\"/movies/Arrival (2016)/Arrival.mkv\"}}]");
     cli_result r = cli_run(f.env, "paths", "--share-root", f.share, NULL);
     CHECK_INT(r.exit_code, 1);
     char *line = bs_xasprintf("✗ Radarr root folder /movies/ wasn't found under %s (looked for \"Arrival (2016)/Arrival.mkv\").",
@@ -102,7 +102,7 @@ static void test_windows_root_folder(void)
     write_sources_config(&f);
     cli_source_route(f.radarr, "/api/v3/rootfolder", 200, "[{\"path\":\"D:\\\\Media\\\\Movies\\\\\"}]");
     cli_source_route(f.radarr, "/api/v3/movie", 200,
-                     "[{\"movieFile\":{\"path\":\"D:\\\\Media\\\\Movies\\\\Dune (2021)\\\\Dune (2021).mkv\"}}]");
+                     "[{\"id\":2,\"tmdbId\":438631,\"title\":\"Dune\",\"hasFile\":true,\"movieFile\":{\"path\":\"D:\\\\Media\\\\Movies\\\\Dune (2021)\\\\Dune (2021).mkv\"}}]");
     cli_result r = cli_run(f.env, "paths", "--share-root", f.share, NULL);
     CHECK_INT(r.exit_code, 0);
     char *block = bs_xasprintf("[[path_map]]\nfrom = 'D:\\Media\\Movies'\nto = \"%s\"\nsource = \"radarr\"\n", f.movies);
