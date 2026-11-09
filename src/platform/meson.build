@@ -74,3 +74,17 @@ display_port_dep = declare_dependency(
   include_directories: src_inc,
   dependencies: [core_dep, display_dep, threads_dep, m_dep],
 )
+
+# The app's side of single instance (ticket 11): accepts "raise" requests
+# on the Supervisor's socket. Plain POSIX; linked by the binary and the loop.
+bigscreen_raise = static_library('bigscreen_raise',
+  files('raise_listener.c'),
+  include_directories: src_inc,
+  dependencies: threads_dep,
+)
+
+raise_dep = declare_dependency(
+  link_with: bigscreen_raise,
+  include_directories: src_inc,
+  dependencies: threads_dep,
+)

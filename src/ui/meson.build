@@ -16,10 +16,26 @@ ui_math_dep = declare_dependency(
 )
 
 ui_deps = [core_dep, ui_math_dep, sdl3_dep, epoxy_dep, harfbuzz_dep, freetype_dep, wayland_client_dep, png_dep,
-           http_curl_dep, artwork_dep, threads_dep, mpv_dep, display_port_dep]
+           http_curl_dep, artwork_dep, threads_dep, mpv_dep, display_port_dep, raise_dep]
+
+# xdg-activation (raise.c): activating the window with a second launch's token.
+ui_protocol_xml = meson.project_source_root() / 'protocols' / 'xdg-activation-v1.xml'
+ui_protocol_files = [
+  custom_target('xdg-activation-v1-client-header',
+    input: ui_protocol_xml,
+    output: 'xdg-activation-v1-client-protocol.h',
+    command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'],
+  ),
+  custom_target('xdg-activation-v1-code',
+    input: ui_protocol_xml,
+    output: 'xdg-activation-v1-protocol.c',
+    command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'],
+  ),
+]
 
 bigscreen_ui = static_library('bigscreen_ui',
-  files(
+  ui_protocol_files + files(
+    'raise.c',
     'backdrop_draw.c',
     'cards.c',
     'gfx.c',

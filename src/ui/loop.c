@@ -12,6 +12,7 @@
 #include "ui/keys.h"
 #include "ui/mono.h"
 #include "ui/pacer.h"
+#include "ui/raise.h"
 #include "ui/player_mpv.h"
 #include "ui/renderer.h"
 #include "ui/screenshot.h"
@@ -186,6 +187,7 @@ static void handle_event(loop *L, const SDL_Event *e)
              * renderer (workers.c). */
             if (L->core && bs_workers_on_wake(L->core, L->renderer, L->opt))
                 L->dirty = true;
+            bs_ui_raise_take(L->window, L->opt->raise); /* a second launch */
         }
         break;
     }

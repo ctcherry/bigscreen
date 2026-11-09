@@ -56,7 +56,9 @@ cli_env *cli_env_new(void)
     env->state_home = bs_path_join(env->home, ".local/state");
     env->config_path = bs_path_join(env->config_home, "bigscreen/config.toml");
     env->log_path = bs_path_join(env->state_home, "bigscreen/bigscreen.log");
+    env->runtime_dir = bs_path_join(env->root, "run");
     mkdirs(env->home);
+    mkdirs(env->runtime_dir);
     return env;
 }
 
@@ -94,6 +96,7 @@ void cli_env_free(cli_env *env)
     free(env->state_home);
     free(env->config_path);
     free(env->log_path);
+    free(env->runtime_dir);
     free(env);
 }
 
@@ -166,12 +169,60 @@ static bool drain(int fd, capture *c)
     return n < 0 && errno == EINTR;
 }
 
-cli_result cli_run(cli_env *env, ...)
+/* The env's variables, then `extra` ("NAME=value"; NAME=- leaves NAME
+ * out), NULL-terminated; free with free_envp. */
+static char **build_envp(const cli_env *env, const char *const *extra)
+{
+    char *base[] = {
+        bs_xasprintf("HOME=%s", env->home),
+        bs_xasprintf("XDG_CONFIG_HOME=%s", env->config_home),
+        bs_xasprintf("XDG_CACHE_HOME=%s", env->cache_home),
+        bs_xasprintf("XDG_DATA_HOME=%s", env->data_home),
+        bs_xasprintf("XDG_STATE_HOME=%s", env->state_home),
+        bs_xasprintf("XDG_RUNTIME_DIR=%s", env->runtime_dir),
+        bs_xstrdup("PATH=/usr/bin:/bin"),
+        bs_xstrdup("LC_ALL=C.UTF-8"),
+    };
+    size_t nbase = sizeof base / sizeof base[0], nextra = 0;
+    while (extra && extra[nextra])
+        nextra++;
+    char **envp = bs_xcalloc(nbase + nextra + 1, sizeof *envp);
+    size_t n = 0;
+    for (size_t i = 0; i < nbase; i++) {
+        bool replaced = false;
+        size_t key = strcspn(base[i], "=");
+        for (size_t j = 0; j < nextra; j++)
+            if (strncmp(extra[j], base[i], key + 1) == 0)
+                replaced = true;
+        if (replaced)
+            free(base[i]);
+        else
+            envp[n++] = base[i];
+    }
+    for (size_t j = 0; j < nextra; j++)
+        if (strcmp(extra[j] + strcspn(extra[j], "="), "=-") != 0)
+            envp[n++] = bs_xstrdup(extra[j]);
+    return envp;
+}
+
+static void free_envp(char **envp)
+{
+    for (char **e = envp; *e; e++)
+        free(*e);
+    free(envp);
+}
+
+static const char *bigscreen_bin(void)
 {
     const char *bin = getenv("BIGSCREEN_BIN");
     if (!bin)
         die("BIGSCREEN_BIN is not set");
+    return bin;
+}
 
+cli_result cli_run(cli_env *env, ...)
+{
+    const char *bin = bigscreen_bin();
     const char *argv[32] = {bin};
     int argc = 1;
     va_list ap;
@@ -182,16 +233,7 @@ cli_result cli_run(cli_env *env, ...)
     va_end(ap);
     argv[argc] = NULL;
 
-    char *envp[] = {
-        bs_xasprintf("HOME=%s", env->home),
-        bs_xasprintf("XDG_CONFIG_HOME=%s", env->config_home),
-        bs_xasprintf("XDG_CACHE_HOME=%s", env->cache_home),
-        bs_xasprintf("XDG_DATA_HOME=%s", env->data_home),
-        bs_xasprintf("XDG_STATE_HOME=%s", env->state_home),
-        bs_xstrdup("PATH=/usr/bin:/bin"),
-        bs_xstrdup("LC_ALL=C.UTF-8"),
-        NULL,
-    };
+    char **envp = build_envp(env, NULL);
 
     int out_pipe[2], err_pipe[2];
     if (pipe2(out_pipe, O_CLOEXEC) != 0 || pipe2(err_pipe, O_CLOEXEC) != 0)
@@ -231,8 +273,7 @@ cli_result cli_run(cli_env *env, ...)
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
-    for (char **e = envp; *e; e++)
-        free(*e);
+    free_envp(envp);
     return (cli_result){
         .exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1,
         .out = out.data,
@@ -245,6 +286,89 @@ void cli_result_free(cli_result *result)
     free(result->out);
     free(result->err);
     *result = (cli_result){0};
+}
+
+/* ---- Background processes ------------------------------------------------ */
+
+struct cli_proc {
+    pid_t pid;
+    char *out_path;
+    char *err_path;
+};
+
+cli_proc *cli_spawn(cli_env *env, const char *bin, const char *const *extra_env, ...)
+{
+    static int count;
+    if (!bin)
+        bin = bigscreen_bin();
+    const char *argv[32] = {bin};
+    int argc = 1;
+    va_list ap;
+    va_start(ap, extra_env);
+    const char *a;
+    while ((a = va_arg(ap, const char *)) && argc < 31)
+        argv[argc++] = a;
+    va_end(ap);
+    argv[argc] = NULL;
+
+    cli_proc *p = bs_xcalloc(1, sizeof *p);
+    p->out_path = bs_xasprintf("%s/proc-%d.out", env->root, count);
+    p->err_path = bs_xasprintf("%s/proc-%d.err", env->root, count++);
+    char **envp = build_envp(env, extra_env);
+    p->pid = fork();
+    if (p->pid < 0)
+        die("fork");
+    if (p->pid == 0) {
+        int out = open(p->out_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        int err = open(p->err_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        int null = open("/dev/null", O_RDONLY);
+        if (out < 0 || err < 0 || null < 0)
+            _exit(126);
+        dup2(null, STDIN_FILENO);
+        dup2(out, STDOUT_FILENO);
+        dup2(err, STDERR_FILENO);
+        execve(bin, (char *const *)argv, envp);
+        _exit(127);
+    }
+    free_envp(envp);
+    return p;
+}
+
+pid_t cli_proc_pid(const cli_proc *p) { return p->pid; }
+
+const char *cli_proc_err_path(const cli_proc *p) { return p->err_path; }
+
+void cli_proc_signal(cli_proc *p, int sig) { kill(p->pid, sig); }
+
+cli_result cli_proc_wait(cli_proc *p)
+{
+    int status = 0;
+    while (waitpid(p->pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    char *out = cli_read_file(p->out_path), *err = cli_read_file(p->err_path);
+    cli_result r = {
+        .exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1,
+        .out = out ? out : bs_xstrdup(""),
+        .err = err ? err : bs_xstrdup(""),
+    };
+    free(p->out_path);
+    free(p->err_path);
+    free(p);
+    return r;
+}
+
+bool cli_wait_for(const char *path, const char *needle, int timeout_ms)
+{
+    for (int waited = 0;; waited += 10) {
+        char *text = cli_read_file(path);
+        bool found = text && strstr(text, needle);
+        free(text);
+        if (found)
+            return true;
+        if (waited >= timeout_ms)
+            return false;
+        nanosleep(&(struct timespec){.tv_nsec = 10 * 1000 * 1000}, NULL);
+    }
 }
 
 /* ---- Fake Catalog Source ------------------------------------------------ */

@@ -1,0 +1,362 @@
+/* The Supervisor (ticket 11): the single-instance lock, a second launch's
+ * hand-off, signal forwarding, the child's exit status and the leftover
+ * marker. Most tests run the real Supervisor around a fake app
+ * (fake_supervised_app.c, $FAKE_APP_BIN); the rest run the real bigscreen
+ * beside it. There's never a compositor here: $XDG_RUNTIME_DIR is the
+ * env's own folder, with no Wayland socket in it. */
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/file.h>
+#include <unistd.h>
+
+#include "../test.h"
+#include "cli_harness.h"
+
+static const char *fake_bin(void)
+{
+    const char *bin = getenv("FAKE_APP_BIN");
+    if (!bin) {
+        fprintf(stderr, "FAKE_APP_BIN is not set (meson does this)\n");
+        exit(99);
+    }
+    return bin;
+}
+
+typedef struct fixture {
+    cli_env *env;
+    char *app_log;      /* the fake app's notes */
+    char *log_var;      /* FAKE_APP_LOG=... */
+    char *marker;       /* <cache>/bigscreen/display-mode */
+} fixture;
+
+static void fixture_init(fixture *f)
+{
+    f->env = cli_env_new();
+    f->app_log = bs_path_join(f->env->root, "app.log");
+    f->log_var = bs_xasprintf("FAKE_APP_LOG=%s", f->app_log);
+    f->marker = bs_path_join(f->env->cache_home, "bigscreen/display-mode");
+}
+
+static void fixture_free(fixture *f)
+{
+    free(f->app_log);
+    free(f->log_var);
+    free(f->marker);
+    cli_env_free(f->env);
+}
+
+/* A first instance that waits for raises and signals. */
+static cli_proc *start_waiting(fixture *f)
+{
+    const char *extra[] = {f->log_var, NULL};
+    cli_proc *p = cli_spawn(f->env, fake_bin(), extra, NULL);
+    CHECK(cli_wait_for(f->app_log, "listening yes", 5000));
+    return p;
+}
+
+static char *app_log(const fixture *f)
+{
+    char *text = cli_read_file(f->app_log);
+    return text ? text : bs_xstrdup("");
+}
+
+/* How many times the fake app started. */
+static int starts(const fixture *f)
+{
+    char *log = app_log(f);
+    int n = 0;
+    for (const char *s = log; (s = strstr(s, "started")); s++)
+        n++;
+    free(log);
+    return n;
+}
+
+static void test_a_second_launch_raises_the_first_and_exits_0(void)
+{
+    fixture f;
+    fixture_init(&f);
+    cli_proc *first = start_waiting(&f);
+
+    const char *extra[] = {f.log_var, "XDG_ACTIVATION_TOKEN=kwin-token-123", NULL};
+    cli_result second = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    CHECK_INT(second.exit_code, 0);
+    CHECK_CONTAINS(second.err, "bigscreen is already running; asked it to come to the front");
+    CHECK(cli_wait_for(f.app_log, "raise token=kwin-token-123", 5000));
+    cli_result_free(&second);
+
+    /* Without a token, a bare raise. */
+    const char *bare[] = {f.log_var, NULL};
+    second = cli_proc_wait(cli_spawn(f.env, fake_bin(), bare, NULL));
+    CHECK_INT(second.exit_code, 0);
+    CHECK(cli_wait_for(f.app_log, "raise token=\n", 5000));
+    cli_result_free(&second);
+
+    CHECK_INT(starts(&f), 1); /* only the first app ever started */
+
+    cli_proc_signal(first, SIGTERM);
+    cli_result r = cli_proc_wait(first);
+    CHECK_INT(r.exit_code, 3); /* the fake app's status, passed on */
+    cli_result_free(&r);
+    fixture_free(&f);
+}
+
+static void test_sigterm_and_sigint_are_forwarded_and_the_child_waited_for(void)
+{
+    int sigs[] = {SIGTERM, SIGINT};
+    for (size_t i = 0; i < 2; i++) {
+        fixture f;
+        fixture_init(&f);
+        cli_proc *p = start_waiting(&f);
+        cli_proc_signal(p, sigs[i]);
+        cli_result r = cli_proc_wait(p);
+        CHECK_INT(r.exit_code, 3);
+        char *log = app_log(&f);
+        char *want = bs_xasprintf("term %d", sigs[i]);
+        CHECK_CONTAINS(log, want); /* the child got it, and exited before the parent */
+        free(want);
+        free(log);
+        cli_result_free(&r);
+        fixture_free(&f);
+    }
+}
+
+static void test_the_parent_exits_with_the_childs_status(void)
+{
+    fixture f;
+    fixture_init(&f);
+    const char *five[] = {f.log_var, "FAKE_APP_EXIT=5", NULL};
+    cli_result r = cli_proc_wait(cli_spawn(f.env, fake_bin(), five, NULL));
+    CHECK_INT(r.exit_code, 5);
+    CHECK_NOT_CONTAINS(r.err, "after the app exited"); /* no marker: nothing to do */
+    cli_result_free(&r);
+
+    const char *killed[] = {f.log_var, "FAKE_APP_EXIT=kill", NULL};
+    r = cli_proc_wait(cli_spawn(f.env, fake_bin(), killed, NULL));
+    CHECK_INT(r.exit_code, 128 + SIGKILL);
+    CHECK_CONTAINS(r.err, "the app was killed by signal 9");
+    cli_result_free(&r);
+
+    CHECK_INT(starts(&f), 2); /* it never restarts the app: one start per launch */
+    fixture_free(&f);
+}
+
+/* A marker left after the child is gone: with no compositor it can't be
+ * put back, so it stays for the next start (the app's backstop). */
+static void test_a_leftover_marker_with_no_compositor_stays_for_the_next_start(void)
+{
+    fixture f;
+    fixture_init(&f);
+    const char *extra[] = {f.log_var, "FAKE_APP_MARKER=23976", "FAKE_APP_EXIT=kill", NULL};
+    cli_result r = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    CHECK_INT(r.exit_code, 128 + SIGKILL);
+    CHECK_CONTAINS(r.err, "supervisor: after the app exited: the display-mode marker names HDMI-A-2, which isn't "
+                          "connected; it stays for later");
+    CHECK(access(f.marker, F_OK) == 0);
+    /* The line also reaches the log, if its folder is there (the app makes it). */
+    cli_result_free(&r);
+
+    free(cli_env_mkdir(f.env, "home/.local/state/bigscreen"));
+    const char *again[] = {f.log_var, "FAKE_APP_EXIT=0", NULL};
+    r = cli_proc_wait(cli_spawn(f.env, fake_bin(), again, NULL));
+    CHECK_INT(r.exit_code, 0);
+    CHECK(access(f.marker, F_OK) == 0);
+    char *log = cli_read_file(f.env->log_path);
+    CHECK_CONTAINS(log ? log : "", "warn  supervisor: after the app exited: the display-mode marker names HDMI-A-2");
+    free(log);
+    cli_result_free(&r);
+    fixture_free(&f);
+}
+
+static void test_an_unreadable_marker_is_deleted(void)
+{
+    fixture f;
+    fixture_init(&f);
+    const char *extra[] = {f.log_var, "FAKE_APP_MARKER=junk", "FAKE_APP_EXIT=1", NULL};
+    cli_result r = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    CHECK_INT(r.exit_code, 1);
+    CHECK_CONTAINS(r.err, "is unreadable");
+    CHECK(access(f.marker, F_OK) != 0);
+    cli_result_free(&r);
+    fixture_free(&f);
+}
+
+/* A killed run leaves its socket (and lock file) behind; the next start
+ * takes over. */
+static void test_a_stale_socket_does_not_stop_a_new_start(void)
+{
+    fixture f;
+    fixture_init(&f);
+    char *sock = cli_env_write(f.env, "run/bigscreen.sock", "stale", 0600);
+    char *lock = cli_env_write(f.env, "run/bigscreen.lock", "", 0600);
+    cli_proc *first = start_waiting(&f);
+    const char *extra[] = {f.log_var, NULL};
+    cli_result second = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    CHECK_INT(second.exit_code, 0);
+    CHECK(cli_wait_for(f.app_log, "raise token=", 5000));
+    cli_result_free(&second);
+    cli_proc_signal(first, SIGTERM);
+    cli_result r = cli_proc_wait(first);
+    CHECK_INT(r.exit_code, 3);
+    CHECK(access(sock, F_OK) != 0); /* removed on the way out */
+    cli_result_free(&r);
+    free(sock);
+    free(lock);
+    fixture_free(&f);
+}
+
+/* The lock held but nobody answering: the app is closing (its restore can
+ * take seconds). A launch waits for the lock, then starts. */
+static void test_a_launch_while_the_app_is_closing_waits_then_starts(void)
+{
+    fixture f;
+    fixture_init(&f);
+    char *lock = cli_env_write(f.env, "run/bigscreen.lock", "", 0600);
+    int fd = open(lock, O_RDWR | O_CLOEXEC);
+    CHECK(fd >= 0 && flock(fd, LOCK_EX) == 0);
+    const char *extra[] = {f.log_var, "FAKE_APP_EXIT=4", NULL};
+    cli_proc *p = cli_spawn(f.env, fake_bin(), extra, NULL);
+    usleep(300 * 1000);
+    char *log = app_log(&f);
+    CHECK_NOT_CONTAINS(log, "started");
+    free(log);
+    close(fd);
+    cli_result r = cli_proc_wait(p);
+    CHECK_INT(r.exit_code, 4);
+    log = app_log(&f);
+    CHECK_CONTAINS(log, "started");
+    free(log);
+    cli_result_free(&r);
+    free(lock);
+    fixture_free(&f);
+}
+
+/* The child holds the lock and the socket too, so a SIGKILLed parent still
+ * leaves one raisable instance. */
+static void test_with_the_parent_killed_the_app_still_answers(void)
+{
+    fixture f;
+    fixture_init(&f);
+    cli_proc *first = start_waiting(&f);
+    char *log = app_log(&f);
+    int child = atoi(strstr(log, "started pid=") + 12);
+    free(log);
+    cli_proc_signal(first, SIGKILL);
+    cli_result r = cli_proc_wait(first);
+    cli_result_free(&r);
+
+    const char *extra[] = {f.log_var, NULL};
+    cli_result second = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    CHECK_INT(second.exit_code, 0);
+    CHECK(cli_wait_for(f.app_log, "raise token=", 5000));
+    cli_result_free(&second);
+    kill(child, SIGTERM);
+    CHECK(cli_wait_for(f.app_log, "term", 5000));
+    fixture_free(&f);
+}
+
+static void test_without_a_runtime_dir_it_runs_unlocked(void)
+{
+    fixture f;
+    fixture_init(&f);
+    const char *extra[] = {f.log_var, "XDG_RUNTIME_DIR=-", "FAKE_APP_EXIT=0", NULL};
+    cli_result r = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    CHECK_INT(r.exit_code, 0);
+    CHECK_CONTAINS(r.err, "XDG_RUNTIME_DIR isn't set; running without the single-instance lock");
+    char *log = app_log(&f);
+    CHECK_CONTAINS(log, "started");
+    free(log);
+    cli_result_free(&r);
+    fixture_free(&f);
+}
+
+/* ---- The real bigscreen ---------------------------------------------- */
+
+/* The CLI commands never take the lock or hand off, even while an
+ * instance runs. */
+static void test_cli_commands_ignore_a_running_instance(void)
+{
+    fixture f;
+    fixture_init(&f);
+    cli_env_write_config(f.env, "[sonarr]\nurl = \"http://sonarr.test:8989\"\n", 0600);
+    cli_proc *first = start_waiting(&f);
+    const char *commands[][2] = {{"--check", NULL}, {"paths", NULL}, {"display-modes", NULL}, {"--help", NULL},
+                                 {"--sync-once", NULL}};
+    for (size_t i = 0; i < sizeof commands / sizeof commands[0]; i++) {
+        cli_result r = cli_run(f.env, commands[i][0], NULL);
+        CHECK_NOT_CONTAINS(r.err, "already running");
+        CHECK_NOT_CONTAINS(r.err, "supervisor");
+        cli_result_free(&r);
+    }
+    cli_result r = cli_run(f.env, "--check", NULL);
+    CHECK_INT(r.exit_code, 1);
+    CHECK_CONTAINS(r.out, "sonarr.api_key is missing.");
+    cli_result_free(&r);
+    char *log = app_log(&f);
+    CHECK_NOT_CONTAINS(log, "raise");
+    free(log);
+    cli_proc_signal(first, SIGTERM);
+    r = cli_proc_wait(first);
+    cli_result_free(&r);
+    fixture_free(&f);
+}
+
+static void test_bigscreen_launched_twice_raises_the_running_one(void)
+{
+    fixture f;
+    fixture_init(&f);
+    cli_proc *first = start_waiting(&f);
+    cli_result r = cli_run(f.env, NULL);
+    CHECK_INT(r.exit_code, 0);
+    CHECK_CONTAINS(r.err, "bigscreen is already running; asked it to come to the front");
+    CHECK_NOT_CONTAINS(r.out, "couldn't open its window"); /* the app never started */
+    cli_result_free(&r);
+    r = cli_run(f.env, "--config", f.env->config_path, NULL); /* --config is still a launch */
+    CHECK_INT(r.exit_code, 0);
+    cli_result_free(&r);
+    CHECK(cli_wait_for(f.app_log, "raise token=", 5000));
+    cli_proc_signal(first, SIGTERM);
+    r = cli_proc_wait(first);
+    cli_result_free(&r);
+    fixture_free(&f);
+}
+
+/* No display: the app fails to open its window (exit 1) and the marker a
+ * killed run left stays, both after the app's own startup restore and the
+ * Supervisor's, for the next start. */
+static void test_bigscreen_keeps_its_status_and_the_marker_with_no_compositor(void)
+{
+    fixture f;
+    fixture_init(&f);
+    cli_env_write_config(f.env, "[sonarr]\nurl = \"http://sonarr.test:8989\"\n", 0600);
+    char *marker = cli_env_write(f.env, "home/.cache/bigscreen/display-mode",
+                                 "version=1\noutput=HDMI-A-2\nwidth=3840\nheight=2160\nrefresh_mhz=60000\n", 0600);
+    cli_result r = cli_run(f.env, NULL);
+    CHECK_INT(r.exit_code, 1);
+    CHECK_CONTAINS(r.out, "bigscreen couldn't open its window");
+    CHECK_CONTAINS(r.err, "supervisor: after the app exited: the display-mode marker names HDMI-A-2");
+    CHECK(access(marker, F_OK) == 0);
+    char *log = cli_read_file(f.env->log_path);
+    CHECK_CONTAINS(log ? log : "", "supervisor: after the app exited");
+    free(log);
+    cli_result_free(&r);
+    free(marker);
+    fixture_free(&f);
+}
+
+int main(void)
+{
+    RUN(test_a_second_launch_raises_the_first_and_exits_0);
+    RUN(test_sigterm_and_sigint_are_forwarded_and_the_child_waited_for);
+    RUN(test_the_parent_exits_with_the_childs_status);
+    RUN(test_a_leftover_marker_with_no_compositor_stays_for_the_next_start);
+    RUN(test_an_unreadable_marker_is_deleted);
+    RUN(test_a_stale_socket_does_not_stop_a_new_start);
+    RUN(test_a_launch_while_the_app_is_closing_waits_then_starts);
+    RUN(test_with_the_parent_killed_the_app_still_answers);
+    RUN(test_without_a_runtime_dir_it_runs_unlocked);
+    RUN(test_cli_commands_ignore_a_running_instance);
+    RUN(test_bigscreen_launched_twice_raises_the_running_one);
+    RUN(test_bigscreen_keeps_its_status_and_the_marker_with_no_compositor);
+    return test_report();
+}

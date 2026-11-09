@@ -59,7 +59,14 @@ cli_tests = [
   'test_cli_check_sources',
   'test_cli_paths',
   'test_cli_launch',
+  'test_cli_supervisor',
 ]
+
+# The real Supervisor around a fake app, for test_cli_supervisor.
+fake_supervised_app = executable('fake_supervised_app', files('cli/fake_supervised_app.c'),
+  include_directories: src_inc,
+  dependencies: [supervisor_dep, raise_dep],
+)
 
 python3 = find_program('python3')
 fake_source_py = meson.current_source_dir() / 'cli' / 'fake_source.py'
@@ -72,9 +79,10 @@ foreach name : cli_tests
   )
   test(name, exe,
     suite: 'cli',
-    depends: bigscreen_exe,
+    depends: [bigscreen_exe, fake_supervised_app],
     env: {
       'BIGSCREEN_BIN': bigscreen_exe.full_path(),
+      'FAKE_APP_BIN': fake_supervised_app.full_path(),
       'PYTHON3': python3.full_path(),
       'FAKE_SOURCE_PY': fake_source_py,
       'FIXTURE_ART_DIR': meson.current_source_dir() / 'fixtures' / 'radarr' / 'art',

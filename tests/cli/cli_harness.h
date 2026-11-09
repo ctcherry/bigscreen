@@ -24,6 +24,9 @@
 #ifndef BS_CLI_HARNESS_H
 #define BS_CLI_HARNESS_H
 
+#include <stdbool.h>
+#include <sys/types.h>
+
 #include "core/util.h" /* bs_xasprintf, bs_path_join for tests */
 
 typedef struct cli_source cli_source;
@@ -37,6 +40,7 @@ typedef struct cli_env {
     char *state_home;
     char *config_path; /* config_home/bigscreen/config.toml */
     char *log_path;    /* state_home/bigscreen/bigscreen.log */
+    char *runtime_dir; /* root/run: XDG_RUNTIME_DIR, for the single-instance lock */
     cli_source *sources[4];
     int source_count;
 } cli_env;
@@ -62,6 +66,24 @@ char *cli_read_file(const char *path);
 /* Runs bigscreen with the NULL-terminated arguments. */
 cli_result cli_run(cli_env *env, ...);
 void cli_result_free(cli_result *result);
+
+/* ---- Background processes ------------------------------------------------
+ *
+ * For the Supervisor's tests: a process started with the env's variables
+ * (as cli_run) plus extra_env ("NAME=value", NULL-terminated, or NULL;
+ * "NAME=-" removes one), stdin from /dev/null and its output in files. */
+typedef struct cli_proc cli_proc;
+
+/* bin NULL: bigscreen. The arguments end with NULL. */
+cli_proc *cli_spawn(cli_env *env, const char *bin, const char *const *extra_env, ...);
+pid_t cli_proc_pid(const cli_proc *p);
+/* Where its stderr goes, for cli_wait_for. */
+const char *cli_proc_err_path(const cli_proc *p);
+void cli_proc_signal(cli_proc *p, int sig);
+/* Waits for it to exit; frees p. */
+cli_result cli_proc_wait(cli_proc *p);
+/* Polls `path` until it contains `needle`; false after timeout_ms. */
+bool cli_wait_for(const char *path, const char *needle, int timeout_ms);
 
 /* ---- Fake Catalog Source ------------------------------------------------ */
 

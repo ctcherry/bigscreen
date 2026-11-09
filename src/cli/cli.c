@@ -7,6 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "cli/supervisor.h"
 #include "core/core.h"
 #include "core/log.h"
 #include "core/path_suggest.h"
@@ -22,6 +23,7 @@
 #include "platform/platform.h"
 #include "ui/keys.h"
 #include "ui/keys_viewer.h"
+#include "platform/raise_listener.h"
 #include "ui/player_mpv.h"
 #include "ui/ui.h"
 
@@ -385,7 +387,7 @@ static int run_keys(const char *config_path)
  * BIGSCREEN_WINDOWED=1, BIGSCREEN_SCREENSHOT=<file.png>,
  * BIGSCREEN_ACTIONS=<down,right,...>, BIGSCREEN_SCREENSHOT_DELAY_MS=<ms>. */
 static int run_window(bs_core *core, const char *font_dir, bs_artwork *artwork, const char *art_dir,
-                      bs_mpv_player *player, bs_display_adapter *display,
+                      bs_mpv_player *player, bs_display_adapter *display, bs_raise_listener *raise,
                       bs_core *(*restart)(void *ctx, bs_core *old), void *restart_ctx)
 {
     const char *windowed = getenv("BIGSCREEN_WINDOWED");
@@ -402,6 +404,7 @@ static int run_window(bs_core *core, const char *font_dir, bs_artwork *artwork, 
         .restart = restart,
         .restart_ctx = restart_ctx,
         .display = display,
+        .raise = raise,
     };
     if (ui.screenshot_path && !ui.screenshot_path[0])
         ui.screenshot_path = NULL;
@@ -481,7 +484,7 @@ static bs_core *app_restart(void *ctx, bs_core *old)
 }
 
 static int run_app_with(const bs_paths *paths, bs_startup **startup, const char *config_path, bool sync_once,
-                        bs_display_adapter *display)
+                        bs_display_adapter *display, bs_raise_listener *raise)
 {
     log_report(*startup);
     if (!bs_startup_ok(*startup)) {
@@ -534,7 +537,7 @@ static int run_app_with(const bs_paths *paths, bs_startup **startup, const char 
         BS_LOG_I("app", "--sync-once: catalog and art synced, exiting");
         rc = BS_EXIT_OK;
     } else if (a.core) {
-        rc = run_window(a.core, font_dir, artwork, art_dir, player, display, app_restart, &a);
+        rc = run_window(a.core, font_dir, artwork, art_dir, player, display, raise, app_restart, &a);
     }
     /* Stops the network thread first (its callbacks reach the artwork
      * workers), then the workers, then the core they were feeding (the one
@@ -555,7 +558,10 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
      * $BIGSCREEN_OUTPUT names the output to switch. */
     bs_display_adapter *display =
         sync_once ? NULL : bs_display_adapter_create(paths->dirs.cache, getenv("BIGSCREEN_OUTPUT"));
-    int rc = run_app_with(paths, startup, config_path, sync_once, display);
+    /* Under the Supervisor: second launches ask this window to raise. */
+    bs_raise_listener *raise = sync_once ? NULL : bs_raise_listener_start(bs_supervisor_listen_fd());
+    int rc = run_app_with(paths, startup, config_path, sync_once, display, raise);
+    bs_raise_listener_stop(raise);
     bs_display_adapter_destroy(display); /* waits for a restore in flight */
     return rc;
 }

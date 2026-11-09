@@ -11,6 +11,8 @@
  *   - the Display port's watcher (platform/display_port.h): the
  *     compositor's applied()/failed() go into the core with
  *     bs_core_on_display_result;
+ *   - the raise listener (platform/raise_listener.h): a second launch's
+ *     request, which the loop takes itself (raise.h);
  *   - the texture loaders (textures.h) wake the loop themselves; their
  *     results are taken at the start of the next frame.
  */

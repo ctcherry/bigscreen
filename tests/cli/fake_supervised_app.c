@@ -1,0 +1,111 @@
+/*
+ * The real Supervisor (src/cli/supervisor.c) around a fake app, for
+ * test_cli_supervisor: no SDL, no display. Its child, in place of the app:
+ *
+ *   - appends "started pid=<pid>" to $FAKE_APP_LOG;
+ *   - with FAKE_APP_MARKER=<refresh mHz> writes a display-mode marker for
+ *     3840x2160 at that rate (FAKE_APP_MARKER=junk writes an unreadable one);
+ *   - FAKE_APP_EXIT=<n>: exits n at once; FAKE_APP_EXIT=kill: SIGKILLs itself;
+ *   - otherwise runs the raise listener on the Supervisor's socket, appends
+ *     "raise token=<token>" for each request, and on SIGTERM or SIGINT
+ *     appends "term <signal>" and exits 3.
+ */
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "cli/supervisor.h"
+#include "display/marker.h"
+#include "platform/raise_listener.h"
+
+static int wake_pipe[2];
+static volatile sig_atomic_t term_signal;
+
+static void note(const char *fmt, ...)
+{
+    const char *path = getenv("FAKE_APP_LOG");
+    FILE *f = path ? fopen(path, "a") : NULL;
+    if (!f)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
+static void wake(void)
+{
+    if (write(wake_pipe[1], "w", 1) < 0) {
+        /* the loop below will still see the next one */
+    }
+}
+
+static void on_term(int sig) { term_signal = sig; }
+
+static void write_marker(const char *rate)
+{
+    char dir[4096];
+    snprintf(dir, sizeof dir, "%s", getenv("XDG_CACHE_HOME"));
+    mkdir(dir, 0700);
+    strncat(dir, "/bigscreen", sizeof dir - strlen(dir) - 1);
+    mkdir(dir, 0700);
+    char *path = bs_display_marker_path(dir);
+    if (strcmp(rate, "junk") == 0) {
+        FILE *f = fopen(path, "w");
+        if (f) {
+            fputs("not a marker\n", f);
+            fclose(f);
+        }
+    } else {
+        bs_display_marker m = {.output = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = atoi(rate)};
+        bs_display_marker_write(path, &m);
+    }
+    free(path);
+}
+
+int main(void)
+{
+    int rc = bs_supervisor_launch();
+    if (rc >= 0)
+        return rc;
+    note("started pid=%d", (int)getpid());
+    const char *marker = getenv("FAKE_APP_MARKER");
+    if (marker)
+        write_marker(marker);
+    const char *exit_with = getenv("FAKE_APP_EXIT");
+    if (exit_with && strcmp(exit_with, "kill") == 0)
+        raise(SIGKILL);
+    if (exit_with)
+        return atoi(exit_with);
+
+    if (pipe(wake_pipe) != 0)
+        return 99;
+    struct sigaction sa = {.sa_handler = on_term};
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    bs_raise_listener *listener = bs_raise_listener_start(bs_supervisor_listen_fd());
+    bs_raise_listener_set_wake(listener, wake);
+    note("listening %s", listener ? "yes" : "no");
+    while (!term_signal) {
+        struct pollfd p = {.fd = wake_pipe[0], .events = POLLIN};
+        if (poll(&p, 1, -1) < 0 && errno == EINTR)
+            continue;
+        char buf[16];
+        if (read(wake_pipe[0], buf, sizeof buf) < 0)
+            continue;
+        char token[BS_RAISE_TOKEN_MAX];
+        while (bs_raise_listener_take(listener, token))
+            note("raise token=%s", token);
+    }
+    bs_raise_listener_stop(listener);
+    note("term %d", (int)term_signal);
+    return 3;
+}
