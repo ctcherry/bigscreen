@@ -68,6 +68,10 @@ _Avoid_: Up next, on deck
 An Episode that has aired but has no file in the Library.
 _Avoid_: Gap, unavailable
 
+**Unplayable**:
+A Movie or Episode whose Catalog Source says it has a file, but whose file bigscreen has failed to play from the Media Share, for a known reason (not there, not readable, not a video it can play). It stays in the Library.
+_Avoid_: Unavailable, broken, corrupt
+
 **Follow State**:
 The Household's standing choice about a Series: Automatic (bigscreen decides from watch activity), Following (always offered in Next Up), or Ignored (never offered in Next Up or Recently Added).
 _Avoid_: Subscription, dropped, hidden
