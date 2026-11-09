@@ -81,15 +81,39 @@ void bs_pb_fail_clear(bs_playback *p)
 
 /* ---- Failing ------------------------------------------------------------------ */
 
-/* The share root answers (as 20's background check decides it). An
- * unmounted share whose mount point is still there as an empty folder
- * passes this, so a file there reads as Not on the share; Play tries
- * again once it's mounted. */
-static bool share_reachable(bs_core *core, const char *root)
+/* The share root answers (as 20's background check decides it). For a
+ * file that isn't there (ENOENT) that isn't enough: an unmounted share
+ * often leaves its mount point behind as an empty folder, and a file
+ * "missing" there is an outage, not a file problem, so it must not set
+ * Unplayable marks (wayfinder 18). So for ENOENT the share counts as up
+ * only if the file's own folder exists, or the root has sub-folders (a
+ * real Movies or TV root does). Only asked after the probe answered, so
+ * the share isn't hanging. */
+static bool share_reachable(bs_core *core, const char *root, const char *path, int err)
 {
     const bs_fs_port *fs = bs_core_ports(core)->fs;
     bs_fs_stat st;
-    return root && fs->stat(fs->self, root, &st) == 0 && st.is_dir;
+    if (!root || fs->stat(fs->self, root, &st) != 0 || !st.is_dir)
+        return false;
+    if (err != ENOENT)
+        return true;
+    if (path) {
+        char *parent = bs_path_dirname(path);
+        bool there = fs->stat(fs->self, parent, &st) == 0 && st.is_dir;
+        free(parent);
+        if (there)
+            return true;
+    }
+    if (!fs->list_subdirs)
+        return true;
+    char **names = NULL;
+    size_t count = 0;
+    if (fs->list_subdirs(fs->self, root, &names, &count) != 0)
+        return false;
+    for (size_t i = 0; i < count; i++)
+        free(names[i]);
+    free(names);
+    return count > 0;
 }
 
 static void set_mark(bs_core *core, const bs_playback *p, bs_failure reason, const char *codec)
@@ -156,7 +180,7 @@ static void on_answer(bs_core *core, bs_playback *p, int err)
         bs_pb_load(core, p);
         return;
     }
-    bool up = share_reachable(core, p->share_root);
+    bool up = share_reachable(core, p->share_root, p->path, err);
     if (up)
         bs_core_notice_clear(core, "media-share");
     fail(core, p, bs_failure_from_errno(err, up), NULL, strerror(err), false);

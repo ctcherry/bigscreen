@@ -29,7 +29,10 @@ void bs_card_draw_marks(const bs_model_item *item, bs_rect r);
 
 /* The can't-play mark (ticket 21): a slashed ring of diameter `d`, the
  * same glyph on cards, Episode rows and the reason line. */
-#define BS_COLOR_CANT_PLAY ((bs_color){0.96f, 0.47f, 0.42f, 1})
+/* Off-white, not a new colour: the interface is near-monochrome with one
+ * amber accent (wayfinder 06), and the reason line is "quiet" (wayfinder 18).
+ * The glyph carries the meaning. */
+#define BS_COLOR_CANT_PLAY ((bs_color){0.94f, 0.92f, 0.88f, 1})
 void bs_cant_play_glyph(float cx, float cy, float d, bs_color c);
 /* A page's Unplayable reason line: the glyph, then "Can't play · <reason>"
  * in quiet text, starting at `x` on `baseline`. */

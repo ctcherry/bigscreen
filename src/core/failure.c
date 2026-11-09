@@ -151,9 +151,12 @@ bs_failure bs_failure_from_id(const char *id)
     return BS_FAILURE_NONE;
 }
 
+/* Unplayable is "failed to play ... for a known reason" (GLOSSARY): every
+ * file-caused reason at start marks, but Unknown doesn't (it may not be
+ * the file at all), and nor does a whole-share outage. */
 bool bs_failure_marks_at_start(bs_failure reason)
 {
-    return reason != BS_FAILURE_NONE && reason != BS_FAILURE_SHARE_UNAVAILABLE;
+    return reason != BS_FAILURE_NONE && reason != BS_FAILURE_SHARE_UNAVAILABLE && reason != BS_FAILURE_UNKNOWN;
 }
 
 bool bs_failure_marks_mid_play(bs_failure reason)

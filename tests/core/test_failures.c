@@ -166,6 +166,32 @@ static int64_t watch_column(test_env *env, const char *column, const char *key)
 
 /* ---- The file check at the start -------------------------------------------------- */
 
+/* An unmounted share that left its mount point as an empty folder: a file
+ * in a Movie's folder there is "missing", but that's an outage, so it's
+ * the Media Share message and Notice, never an Unplayable mark. */
+static void test_an_empty_mount_point_is_the_share_being_unavailable_not_a_missing_file(void)
+{
+    test_env *env = test_env_new();
+    load_config(env);
+    fake_movie movies[] = {{.tmdb = 2001, .title = "Dune", .year = 2021, .file = "/movies/Dune (2021)/dune.mkv",
+                            .date_added = "2026-01-01T00:00:00Z", .size = 1000}};
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    char *dir = movies_dir(env);
+    test_env_mkdir(env, "share/movies"); /* there, but empty */
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    test_open_section(core, BS_RAIL_MOVIES);
+    play(core, 0);
+    char *expected = bs_xasprintf("The Media Share isn't available at %s.", dir);
+    CHECK_STR(pb(core)->message, expected);
+    CHECK(notice(core, "media-share") != NULL);
+    press(core, BS_ACTION_BACK);
+    CHECK(model(core)->info.unplayable == NULL); /* no mark */
+    free(expected);
+    free(dir);
+    test_env_free(env);
+}
+
 static void test_each_file_check_reason_is_one_sentence_with_its_detail(void)
 {
     static const struct {
@@ -252,7 +278,10 @@ static void test_each_player_reason_at_the_start(void)
         if (cases[i].shown_detail)
             CHECK_STR(pb(core)->detail, cases[i].shown_detail);
         press(core, BS_ACTION_BACK);
-        CHECK_STR(model(core)->info.unplayable, cases[i].message); /* every one is the file's fault */
+        if (strcmp(cases[i].message, "Couldn't play this file.") == 0)
+            CHECK(model(core)->info.unplayable == NULL); /* Unknown: not a known reason, so no mark */
+        else
+            CHECK_STR(model(core)->info.unplayable, cases[i].message); /* the file's fault */
         test_env_free(env);
     }
 }
@@ -673,6 +702,7 @@ static void test_back_works_while_waiting_mid_play(void)
 int main(void)
 {
     RUN(test_each_file_check_reason_is_one_sentence_with_its_detail);
+    RUN(test_an_empty_mount_point_is_the_share_being_unavailable_not_a_missing_file);
     RUN(test_an_unavailable_share_raises_the_notice_and_marks_nothing);
     RUN(test_each_player_reason_at_the_start);
     RUN(test_a_mark_shows_on_the_poster_and_page_and_play_clears_it);
