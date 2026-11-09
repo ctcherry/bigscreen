@@ -23,6 +23,8 @@ void bs_sync_radarr_light(sqlite3 *db, const bs_http_port *http, const bs_source
     if (!bs_radarr_fetch_movies(http, radarr, &movies, &out->error))
         goto done;
     out->title_count = movies.count;
+    /* One transaction over catalog.db and the attached state.db. In WAL mode
+     * the commit is atomic per file only; ADR 0009 says why that's safe. */
     if (!bs_db_begin(db, &out->error))
         goto done;
     if (!bs_catalog_replace_movies(db, &movies, &out->changed, &out->error) ||
