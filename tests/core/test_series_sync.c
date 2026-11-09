@@ -116,14 +116,20 @@ static void test_the_sync_commits_once_every_episode_answer_is_in(void)
     CHECK(fake_http_release_one(&env->http, FAKE_SONARR_SERIES_URL));
     CHECK_INT(fake_http_held_to(&env->http, FAKE_SONARR_EPISODES_URL), 2);
     CHECK(fake_http_release_one(&env->http, FAKE_SONARR_EPISODES_URL));
-    open_series_grid(core);
-    CHECK_INT(grid(core)->item_count, 0);
+    fake_http_release_one(&env->http, FAKE_RADARR_MOVIES_URL); /* no Movies (404) */
+    /* Nothing is committed yet: with no Movies, the first launch stays on
+     * "Getting your library…" until Sonarr's Episodes are in (ticket 17). */
+    CHECK_INT(top_kind(core), BS_SCREEN_library_wait);
     /* Another tick while the sync is out doesn't start a second one. */
     fake_clock_advance(&env->clock, 1000);
     bs_core_tick(core);
     CHECK_INT(fake_http_calls_to(&env->http, FAKE_SONARR_SERIES_URL), 1);
     CHECK(fake_http_release_one(&env->http, FAKE_SONARR_EPISODES_URL));
-    CHECK_LABELS(grid(core), "Alpha Station | North of Night");
+    CHECK_INT(top_kind(core), BS_SCREEN_home);
+    open_series_grid(core);
+    CHECK(grid(core) != NULL);
+    if (grid(core))
+        CHECK_LABELS(grid(core), "Alpha Station | North of Night");
     test_env_free(env);
 }
 

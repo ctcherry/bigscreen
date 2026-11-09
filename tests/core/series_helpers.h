@@ -42,9 +42,11 @@ static inline void open_series_grid(bs_core *core)
 {
     if (top_kind(core) == BS_SCREEN_series_grid)
         return;
-    while (!model(core)->rail.focused)
+    /* Guarded, so a screen with no rail (Getting your library…) fails the
+     * test instead of hanging it. */
+    for (int guard = 0; guard < 64 && !model(core)->rail.focused; guard++)
         press(core, BS_ACTION_LEFT);
-    while (model(core)->rail.focus_entry < BS_RAIL_SERIES)
+    for (int guard = 0; guard < 8 && model(core)->rail.focus_entry < BS_RAIL_SERIES; guard++)
         press(core, BS_ACTION_DOWN);
     press(core, BS_ACTION_SELECT);
 }
