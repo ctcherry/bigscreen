@@ -24,7 +24,7 @@ if host_system == 'windows'
 endif
 
 bigscreen_platform = static_library('bigscreen_platform',
-  files('clock_posix.c', 'fs_posix.c', 'fs_probe.c', 'log_sink.c'),
+  files('clock_posix.c', 'folders_linux.c', 'fs_posix.c', 'fs_probe.c', 'log_sink.c'),
   include_directories: src_inc,
   dependencies: platform_deps,
 )

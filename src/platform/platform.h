@@ -10,7 +10,12 @@
 #include <stdio.h>
 
 #include "core/log.h"
+#include "core/paths.h"
 #include "core/ports.h"
+
+/* This host's folders (core/paths.h): its flavour, its environment lookup
+ * and fallback, and the account name. False when they can't be found. */
+bool bs_host_paths(bs_paths *out);
 
 /* The fs and clock ports, per OS (fs_posix.c / fs_win32.c, clock_posix.c /
  * clock_win32.c); each build has one pair. */

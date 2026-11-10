@@ -5,12 +5,46 @@
 
 #include "core/util.h"
 
-static char *base_dir(const char *(*lookup)(const char *), const char *var, const char *home,
-                      const char *fallback)
+static bs_path_style style_of(bs_host_flavour host)
 {
-    const char *value = lookup(var);
-    if (value && value[0] == '/')
-        return bs_path_join(BS_PATH_POSIX, value, "bigscreen");
+    return host == BS_HOST_WINDOWS ? BS_PATH_WINDOWS : BS_PATH_POSIX;
+}
+
+/* `value` in the core's form if it's absolute under `host`'s style, else
+ * NULL: empty and relative values say nothing. */
+static char *absolute_or_null(bs_host_flavour host, const char *value)
+{
+    if (!value)
+        return NULL;
+    char *path = bs_path_internal(style_of(host), value);
+    if (bs_path_is_absolute(style_of(host), path))
+        return path;
+    free(path);
+    return NULL;
+}
+
+/* A folder variable: the environment first, then the lookup's fallback.
+ * NULL when neither gives an absolute path. */
+static char *folder_var(bs_host_flavour host, const bs_env_lookup *lookup, const char *name)
+{
+    char *path = absolute_or_null(host, lookup->env(lookup->ctx, name));
+    if (path || !lookup->fallback)
+        return path;
+    char *answer = lookup->fallback(lookup->ctx, name);
+    path = absolute_or_null(host, answer);
+    free(answer);
+    return path;
+}
+
+/* $<var>/bigscreen, or <home>/<fallback>/bigscreen (XDG). */
+static char *xdg_dir(const bs_env_lookup *lookup, const char *var, const char *home, const char *fallback)
+{
+    char *value = absolute_or_null(BS_HOST_LINUX, lookup->env(lookup->ctx, var));
+    if (value) {
+        char *dir = bs_path_join(BS_PATH_POSIX, value, "bigscreen");
+        free(value);
+        return dir;
+    }
     if (!home)
         return NULL;
     char *base = bs_path_join(BS_PATH_POSIX, home, fallback);
@@ -19,23 +53,49 @@ static char *base_dir(const char *(*lookup)(const char *), const char *var, cons
     return dir;
 }
 
-bool bs_paths_from_env(const char *(*lookup)(const char *name), bs_paths *out)
+static void linux_paths(const bs_env_lookup *lookup, bs_paths *out, char **config_dir)
+{
+    out->home = folder_var(BS_HOST_LINUX, lookup, "HOME");
+    const char *flatpak_id = lookup->env(lookup->ctx, "FLATPAK_ID");
+    out->flatpak_id = flatpak_id && flatpak_id[0] ? bs_xstrdup(flatpak_id) : NULL;
+    *config_dir = xdg_dir(lookup, "XDG_CONFIG_HOME", out->home, ".config");
+    out->dirs.cache = xdg_dir(lookup, "XDG_CACHE_HOME", out->home, ".cache");
+    out->dirs.data = xdg_dir(lookup, "XDG_DATA_HOME", out->home, ".local/share");
+    out->dirs.state = xdg_dir(lookup, "XDG_STATE_HOME", out->home, ".local/state");
+}
+
+static void windows_paths(const bs_env_lookup *lookup, bs_paths *out, char **config_dir)
+{
+    const bs_path_style W = BS_PATH_WINDOWS;
+    out->home = folder_var(BS_HOST_WINDOWS, lookup, "USERPROFILE");
+    char *roaming = folder_var(BS_HOST_WINDOWS, lookup, "APPDATA");
+    char *local = folder_var(BS_HOST_WINDOWS, lookup, "LOCALAPPDATA");
+    if (roaming)
+        *config_dir = bs_path_join(W, roaming, "bigscreen");
+    if (local) {
+        out->dirs.data = bs_path_join(W, local, "bigscreen");
+        out->dirs.state = bs_xstrdup(out->dirs.data);
+        out->dirs.cache = bs_path_join(W, out->dirs.data, "cache");
+    }
+    free(roaming);
+    free(local);
+}
+
+bool bs_paths_from_env(bs_host_flavour host, const bs_env_lookup *lookup, const char *account,
+                       bs_paths *out)
 {
     *out = (bs_paths){0};
-    const char *home = lookup("HOME");
-    if (home && home[0] != '/')
-        home = NULL;
-    out->home = home ? bs_xstrdup(home) : NULL;
-    const char *flatpak_id = lookup("FLATPAK_ID");
-    out->flatpak_id = flatpak_id && flatpak_id[0] ? bs_xstrdup(flatpak_id) : NULL;
-    char *config_dir = base_dir(lookup, "XDG_CONFIG_HOME", home, ".config");
-    out->dirs.cache = base_dir(lookup, "XDG_CACHE_HOME", home, ".cache");
-    out->dirs.data = base_dir(lookup, "XDG_DATA_HOME", home, ".local/share");
-    out->dirs.state = base_dir(lookup, "XDG_STATE_HOME", home, ".local/state");
+    char *config_dir = NULL;
+    if (host == BS_HOST_WINDOWS)
+        windows_paths(lookup, out, &config_dir);
+    else
+        linux_paths(lookup, out, &config_dir);
+    out->account = account ? bs_xstrdup(account) : NULL;
+    bs_path_style style = style_of(host);
     if (config_dir)
-        out->config_file = bs_path_join(BS_PATH_POSIX, config_dir, "config.toml");
+        out->config_file = bs_path_join(style, config_dir, "config.toml");
     if (out->dirs.state)
-        out->log_file = bs_path_join(BS_PATH_POSIX, out->dirs.state, "bigscreen.log");
+        out->log_file = bs_path_join(style, out->dirs.state, "bigscreen.log");
     free(config_dir);
     if (!out->config_file || !out->dirs.cache || !out->dirs.data || !out->dirs.state) {
         bs_paths_free(out);
@@ -48,6 +108,7 @@ void bs_paths_free(bs_paths *paths)
 {
     free(paths->home);
     free(paths->flatpak_id);
+    free(paths->account);
     free(paths->config_file);
     free(paths->dirs.cache);
     free(paths->dirs.data);
