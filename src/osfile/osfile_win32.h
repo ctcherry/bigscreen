@@ -7,6 +7,7 @@
 #ifndef BS_OSFILE_WIN32_H
 #define BS_OSFILE_WIN32_H
 
+#include <stdbool.h>
 #include <wchar.h>
 
 /* A path for the W APIs: UTF-8 to UTF-16 with every '/' a '\'. A path
@@ -29,5 +30,17 @@ char *bs_win32_utf8(const wchar_t *text);
  * plus a few the platform tells apart (EEXIST, ENOSPC, ENAMETOOLONG, ...).
  * Pure: a table, tested on its own. */
 int bs_win32_errno(unsigned long code);
+
+/* The account this process runs as (its token's user SID, a PSID), read
+ * once. NULL if it can't be read. */
+const void *bs_win32_user_sid(void);
+
+/* The security descriptor (a PSECURITY_DESCRIPTOR) for what bigscreen
+ * creates private, the Windows form of mode 0600/0700: a protected DACL
+ * (no inheritance from the parent) giving full control to the current
+ * user, SYSTEM and Administrators only; `folder` makes it inheritable by
+ * what is created inside. Built once and kept. NULL if it can't be built,
+ * and the parent's ACL then applies. */
+void *bs_win32_private_sd(bool folder);
 
 #endif

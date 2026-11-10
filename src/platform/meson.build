@@ -10,8 +10,10 @@ platform_deps = [core_dep, osfile_dep, threads_dep]
 # shipped data sits next to the binary (data_root_*.c) and where `paths`
 # looks for the Media Share (share_roots_*.c).
 if host_system == 'windows'
-  platform_os_sources = files('clock_win32.c', 'data_root_win32.c', 'folders_win32.c', 'fs_win32.c',
-                               'share_roots_win32.c')
+  # The fs port's stat reads the file's DACL (dacl_win32.c) for
+  # others_can_read.
+  platform_os_sources = files('clock_win32.c', 'dacl_win32.c', 'data_root_win32.c', 'folders_win32.c',
+                               'fs_win32.c', 'share_roots_win32.c')
   platform_os_args = []
   # SHGetKnownFolderPath, CoTaskMemFree, GetUserNameExW; WNetOpenEnumW and
   # NetShareEnum.

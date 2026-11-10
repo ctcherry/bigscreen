@@ -26,8 +26,10 @@ FILE *bs_osfile_open_read(const char *path);
 FILE *bs_osfile_open_append(const char *path);
 
 /* Creates a new file for writing; fails with EEXIST if it is already
- * there. `mode` is the posix permission bits for it; win32 ignores it and
- * the file inherits its folder's ACL. */
+ * there. `mode` is the posix permission bits for it. On win32 a mode with
+ * no group or other bits (0600) gives the file a private DACL (the current
+ * user, SYSTEM and Administrators); any other mode inherits the folder's
+ * ACL. */
 FILE *bs_osfile_create_new(const char *path, unsigned mode);
 
 /* Write a temp file beside `path`, then put it in place in one step:

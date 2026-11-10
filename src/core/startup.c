@@ -45,7 +45,7 @@ void bs_check_report_clear(bs_check_report *report)
 
 static void check_config(bs_startup *s, const bs_fs_port *fs, const bs_paths *paths, const char *config_path)
 {
-    s->config_result = bs_config_load(fs, paths->home, config_path);
+    s->config_result = bs_config_load(fs, paths->home, paths->account, config_path);
     const bs_diags *diags = &s->config_result->diags;
     for (size_t i = 0; i < diags->count; i++) {
         const bs_diag *d = &diags->items[i];

@@ -88,8 +88,10 @@ typedef struct bs_config_result {
 /* Reads and validates the file through the fs port, whose path_style
  * decides which paths are absolute (drive letters and UNC under windows).
  * `home` (may be NULL) expands a leading "~/" in api_key_file. Also warns when the file, or an
- * api_key_file, is group- or world-readable. Never returns NULL. */
-bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const char *path);
+ * api_key_file, is readable by others (bs_fs_stat.others_can_read), with the fix for the path
+ * style: chmod 600, or icacls granting `account` (DOMAIN\user; may be NULL) alone. Never
+ * returns NULL. */
+bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const char *account, const char *path);
 void bs_config_result_free(bs_config_result *result);
 
 /* The fully commented first-launch template. */

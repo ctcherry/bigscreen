@@ -24,7 +24,7 @@ static int fs_stat(void *self, const char *path, bs_fs_stat *out)
     *out = (bs_fs_stat){
         .is_dir = S_ISDIR(st.st_mode),
         .size = (int64_t)st.st_size,
-        .mode = (unsigned)(st.st_mode & 07777),
+        .others_can_read = (st.st_mode & 077) != 0,
     };
     return 0;
 }

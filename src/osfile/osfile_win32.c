@@ -4,12 +4,15 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
 #include <io.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
+
+#include <sddl.h>
 
 /* ---- The edge: paths and errors ---------------------------------------------- */
 
@@ -158,16 +161,83 @@ int bs_win32_errno(unsigned long code)
     }
 }
 
+/* ---- Private files and folders --------------------------------------------- */
+
+static INIT_ONCE user_once = INIT_ONCE_STATIC_INIT;
+static INIT_ONCE sd_once = INIT_ONCE_STATIC_INIT;
+static PSID user_sid;
+static PSECURITY_DESCRIPTOR private_file_sd, private_folder_sd;
+
+static BOOL CALLBACK read_user(PINIT_ONCE once, void *param, void **ctx)
+{
+    (void)once, (void)param, (void)ctx;
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return TRUE;
+    DWORD n = 0;
+    GetTokenInformation(token, TokenUser, NULL, 0, &n);
+    TOKEN_USER *tu = n ? malloc(n) : NULL;
+    if (tu && GetTokenInformation(token, TokenUser, tu, n, &n) && IsValidSid(tu->User.Sid)) {
+        DWORD len = GetLengthSid(tu->User.Sid);
+        user_sid = xmalloc(len);
+        if (!CopySid(len, user_sid, tu->User.Sid)) {
+            free(user_sid);
+            user_sid = NULL;
+        }
+    }
+    free(tu);
+    CloseHandle(token);
+    return TRUE;
+}
+
+const void *bs_win32_user_sid(void)
+{
+    InitOnceExecuteOnce(&user_once, read_user, NULL, NULL);
+    return user_sid;
+}
+
+static PSECURITY_DESCRIPTOR sd_from(const wchar_t *format, const wchar_t *user)
+{
+    wchar_t sddl[256];
+    PSECURITY_DESCRIPTOR sd = NULL;
+    if (_snwprintf(sddl, sizeof sddl / sizeof *sddl, format, user) < 0 ||
+        !ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL))
+        return NULL;
+    return sd;
+}
+
+static BOOL CALLBACK build_sds(PINIT_ONCE once, void *param, void **ctx)
+{
+    (void)once, (void)param, (void)ctx;
+    const void *sid = bs_win32_user_sid();
+    wchar_t *user = NULL;
+    if (!sid || !ConvertSidToStringSidW((PSID)sid, &user))
+        return TRUE;
+    /* D:P is a protected DACL: nothing is inherited from the parent. */
+    private_file_sd = sd_from(L"D:P(A;;FA;;;%ls)(A;;FA;;;SY)(A;;FA;;;BA)", user);
+    private_folder_sd = sd_from(L"D:P(A;OICI;FA;;;%ls)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", user);
+    LocalFree(user);
+    return TRUE;
+}
+
+void *bs_win32_private_sd(bool folder)
+{
+    InitOnceExecuteOnce(&sd_once, build_sds, NULL, NULL);
+    return folder ? private_folder_sd : private_file_sd;
+}
+
 /* ---- Streams ------------------------------------------------------------------ */
 
-/* CreateFileW with no security attributes: the handle is not inheritable. */
+/* CreateFileW; the handle is not inheritable. `sd` (may be NULL) is the
+ * new file's security descriptor. */
 static FILE *open_stream(const char *path, DWORD access, DWORD share, DWORD disposition, int crt_flags,
-                         const char *fmode)
+                         const char *fmode, void *sd)
 {
     wchar_t *w = bs_win32_wide_path(path);
     if (!w)
         return NULL;
-    HANDLE h = CreateFileW(w, access, share, NULL, disposition, FILE_ATTRIBUTE_NORMAL, NULL);
+    SECURITY_ATTRIBUTES sa = {.nLength = sizeof sa, .lpSecurityDescriptor = sd, .bInheritHandle = FALSE};
+    HANDLE h = CreateFileW(w, access, share, sd ? &sa : NULL, disposition, FILE_ATTRIBUTE_NORMAL, NULL);
     free(w);
     if (h == INVALID_HANDLE_VALUE) {
         errno = bs_win32_errno(GetLastError());
@@ -197,7 +267,7 @@ static FILE *open_stream(const char *path, DWORD access, DWORD share, DWORD disp
 
 FILE *bs_osfile_open_read(const char *path)
 {
-    return open_stream(path, GENERIC_READ, SHARE_ALL, OPEN_EXISTING, _O_RDONLY, "rb");
+    return open_stream(path, GENERIC_READ, SHARE_ALL, OPEN_EXISTING, _O_RDONLY, "rb", NULL);
 }
 
 FILE *bs_osfile_open_append(const char *path)
@@ -205,13 +275,15 @@ FILE *bs_osfile_open_append(const char *path)
     /* FILE_APPEND_DATA without FILE_WRITE_DATA: every write lands at the
      * end, even with another process appending too (the log). */
     return open_stream(path, FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, SHARE_ALL, OPEN_ALWAYS,
-                       _O_WRONLY | _O_APPEND, "ab");
+                       _O_WRONLY | _O_APPEND, "ab", NULL);
 }
 
+/* A mode with no group or other bits (0600) gets the private DACL; any
+ * other mode inherits the folder's ACL. */
 FILE *bs_osfile_create_new(const char *path, unsigned mode)
 {
-    (void)mode; /* the folder's ACL; ticket 06 adds the private DACL */
-    return open_stream(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, CREATE_NEW, _O_WRONLY, "wb");
+    void *sd = (mode & 077) ? NULL : bs_win32_private_sd(false);
+    return open_stream(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, CREATE_NEW, _O_WRONLY, "wb", sd);
 }
 
 /* ---- Atomic replace --------------------------------------------------------- */
