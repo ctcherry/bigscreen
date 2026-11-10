@@ -16,3 +16,14 @@ We considered building that watcher from the start, for symmetry with Linux. We 
 - **Two executables:** a GUI-subsystem `bigscreen.exe`, and a console `bigscreen.com` launcher (found first through `PATHEXT`) that passes output and exit code through and turns Ctrl+C into `WM_CLOSE`.
 - **Layering:** the parts common to every platform are written once over small per-OS interfaces. Single instance is a shared `instance.c` over `instance_os.h` (`lock_try`, `lock_release`, `raise_send`, `raise_listen_start`/`stop`; an opaque activation token rides on the request), with posix and win32 implementations. Display restore is one shared adapter (marker rules, backstop, settle, the answer queue) over a backend with `current_mode`, `set_mode` and `restore_desktop`, with Wayland and Win32 implementations. The watcher is platform-private: Linux keeps fork, Windows has none, macOS decides later.
 - On Windows the TV is named by its CCD friendly name, the string `SDL_GetDisplayName` returns, and resolved to a `\\.\DISPLAYn` device when used, since those numbers move across reboots and hotplug.
+
+## Amendment: one instance per data folder
+
+Decided in the wayfinder ticket "Test isolation on Windows" (2026-11-09). A fixed per-user mutex and window class made parallel `meson test` runs see each other as "already running" and raise the wrong window. On Windows, and on macOS later (neither has a per-session runtime dir), the rule is **one bigscreen per data folder**:
+
+- The mutex is `Local\bigscreen-<SID>-<key>` and the window class is registered as `bigscreen-<key>`. `<key>` is 16 hex digits of a hash of the resolved `%LOCALAPPDATA%\bigscreen` path, the folder holding `state.db`, the log and the display marker. Before hashing, the path is case-folded, `/`-separated and has no trailing slash. The registered raise message keeps its fixed name.
+- A real user has one data folder, so nothing changes for them. Tests get isolation from redirecting `LOCALAPPDATA` (ADR 0012's environment-first amendment), with no test-only knob.
+- Two copies started on purpose with different data folders run side by side, each with its own Watch State, cache and marker. If both switch the display mode, that's the user's doing; it is neither guarded against nor supported.
+- Linux keeps its lock in `$XDG_RUNTIME_DIR` unchanged. That's one per session, which for a real user is the same thing. The divergence: two copies with different `XDG_DATA_HOME` in one session still exclude each other on Linux. Nobody needs that changed.
+
+We rejected a test-only variable (e.g. `BIGSCREEN_INSTANCE`): it exists only for tests and can disagree with the folders actually in use.

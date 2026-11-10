@@ -14,3 +14,7 @@ bigscreen builds for Linux, Windows and later macOS from one tree. Behaviour is 
 ## Considered options
 
 A thin compatibility shim, with POSIX names implemented for Windows and `#ifdef`s where it leaked, would have been less work up front. We chose layering instead because it keeps each OS's code readable on its own, makes the macOS port a matter of adding `_macos` files, and keeps the Linux code the reference rather than an emulation target.
+
+## Amendment: the folders come from the environment first
+
+Decided in the wayfinder ticket "Test isolation on Windows" (2026-11-09). On every OS the folders come from the environment, and an OS API is only the fallback when the environment says nothing. A variable that is unset, empty or relative counts as saying nothing, as the XDG spec says. On Windows, `APPDATA`, `LOCALAPPDATA` and `USERPROFILE` are read from the environment first, with `SHGetKnownFolderPath` as the fallback. That replaces "answers … from `SHGetKnownFolderPath`" above. Known folders come from the registry and ignore a child's environment, so without this a test harness couldn't redirect a test's files away from the real user's. A normal session sets these variables to the known-folder values, so real users see no change. On macOS, `~/Library/Application Support/bigscreen` and `~/Library/Caches/bigscreen` hang off `HOME`, with `getpwuid` as the fallback rather than `NSSearchPathForDirectoriesInDomains`, so tests redirect `HOME` as they do on Linux.
