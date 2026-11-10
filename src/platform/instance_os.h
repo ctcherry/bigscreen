@@ -2,7 +2,7 @@
  * The per-OS primitives under single instance (instance.h; ADR 0011,
  * ADR 0012). instance.c holds the policy over these; each OS implements
  * them once: instance_os_posix.c (an flock and a Unix socket in the runtime
- * dir), later instance_os_win32.c (a named mutex and a window message).
+ * dir) and instance_os_win32.c (a named mutex and a window message).
  *
  * Everything here is process-wide state, used from one thread except the
  * listener's callback.

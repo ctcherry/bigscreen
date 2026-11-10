@@ -78,9 +78,35 @@ artwork_dep = declare_dependency(
   dependencies: artwork_deps,
 )
 
+# Single instance, raise and closing (instance.h): the shared policy over
+# the per-OS primitives (instance_os.h; ADR 0011, ADR 0012). On Linux libc
+# and threads only, so main() runs it before SDL, GL or libmpv; linked by
+# the binary, the loop and the watcher. On Windows a named mutex and a
+# window message (instance_os_win32.c), keyed by the data folder from the
+# folder lookup.
 if host_system == 'windows'
-  # The Display port and the raise listener are Linux-only: Windows gets
-  # its own with tickets 12 (single instance) and 14 (Display).
+  instance_os_sources = files('instance_os_win32.c')
+  instance_deps = [threads_dep, osfile_dep, platform_dep, cc.find_library('comctl32'),
+                   cc.find_library('advapi32')]
+else
+  instance_os_sources = files('instance_os_posix.c')
+  instance_deps = [threads_dep, osfile_dep]
+endif
+
+bigscreen_instance = static_library('bigscreen_instance',
+  files('instance.c') + instance_os_sources,
+  include_directories: src_inc,
+  dependencies: instance_deps,
+)
+
+instance_dep = declare_dependency(
+  link_with: bigscreen_instance,
+  include_directories: src_inc,
+  dependencies: instance_deps,
+)
+
+if host_system == 'windows'
+  # The Display port is Linux-only: Windows gets its own with ticket 14.
   subdir_done()
 endif
 
@@ -97,21 +123,4 @@ display_port_dep = declare_dependency(
   link_with: bigscreen_display_port,
   include_directories: src_inc,
   dependencies: [core_dep, display_dep, threads_dep, m_dep],
-)
-
-# Single instance, raise and closing (instance.h): the shared policy over
-# the per-OS primitives (instance_os.h; ADR 0011, ADR 0012). libc and
-# threads only, so main() runs it before SDL, GL or libmpv; linked by the
-# binary, the loop and the watcher. instance_os_win32.c comes with the
-# Windows instance ticket.
-bigscreen_instance = static_library('bigscreen_instance',
-  files('instance.c', 'instance_os_posix.c'),
-  include_directories: src_inc,
-  dependencies: [threads_dep, osfile_dep],
-)
-
-instance_dep = declare_dependency(
-  link_with: bigscreen_instance,
-  include_directories: src_inc,
-  dependencies: [threads_dep, osfile_dep],
 )

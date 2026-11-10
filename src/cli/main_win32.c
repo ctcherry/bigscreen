@@ -1,8 +1,10 @@
 /*
  * The `bigscreen` entry on Windows: wmain, so the arguments arrive as
  * UTF-16 whatever the code page, converted here to the UTF-8 the rest of
- * bigscreen uses. No Supervisor on Windows (ADR 0011); single instance
- * comes with ticket 12.
+ * bigscreen uses. A plain launch takes the single instance first
+ * (platform/instance.h): a second launch raises the running window and
+ * exits 0. There is no Supervisor on Windows (ADR 0011), and the CLI
+ * subcommands never take the lock.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,6 +12,7 @@
 #include <windows.h>
 
 #include "cli/cli.h"
+#include "platform/instance.h"
 
 /* UTF-16 to UTF-8; NULL if it isn't valid UTF-16. */
 static char *utf8_of(const wchar_t *text)
@@ -35,7 +38,11 @@ int wmain(int argc, wchar_t **wargv)
             return BS_EXIT_USAGE;
         }
     }
-    int rc = bs_cli_main(argc, argv);
+    int rc = -1;
+    if (bs_instance_is_launch(argc, argv))
+        rc = bs_instance_acquire(); /* >= 0: a second launch */
+    if (rc < 0)
+        rc = bs_cli_main(argc, argv);
     for (int i = 0; i < argc; i++)
         free(argv[i]);
     free(argv);

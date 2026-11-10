@@ -19,7 +19,10 @@
  *
  * On Linux the lock is $XDG_RUNTIME_DIR/bigscreen.lock with bigscreen.sock
  * beside it ($XDG_RUNTIME_DIR/app/$FLATPAK_ID/ in the Flatpak); see
- * instance_os_posix.c. The watcher around the app (cli/watcher.h) is
+ * instance_os_posix.c. On Windows it is the mutex
+ * Local\bigscreen-<SID>-<key>, one per data folder, and a second launch
+ * raises the window with a window message; see instance_os_win32.c and
+ * instance_win32.h. The watcher around the app (cli/watcher.h) is
  * platform-private.
  */
 #ifndef BS_PLATFORM_INSTANCE_H

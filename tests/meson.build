@@ -140,9 +140,17 @@ if host_system != 'windows'
 endif
 
 # Windows always has a display: `keys` opens its window there, and
-# WM_CLOSE ends it.
+# WM_CLOSE ends it. Single instance runs the real instance layer in a fake
+# app with an SDL window of bigscreen's class (fake_instance_app.c), for
+# test_cli_instance_win32.
 if host_system == 'windows'
-  cli_tests += ['test_cli_keys_win32']
+  cli_tests += ['test_cli_keys_win32', 'test_cli_instance_win32']
+  fake_instance_app = executable('fake_instance_app', files('cli/fake_instance_app.c'),
+    include_directories: src_inc,
+    dependencies: [instance_dep, sdl3_dep],
+  )
+  cli_depends += [fake_instance_app]
+  cli_env += {'FAKE_APP_BIN': host_drive + fake_instance_app.full_path()}
 endif
 
 # The forking Supervisor is Linux only: the real Supervisor around a fake
