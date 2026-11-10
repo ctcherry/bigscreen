@@ -33,9 +33,9 @@ typedef struct fixture {
 static void fixture_init(fixture *f)
 {
     f->env = cli_env_new();
-    f->app_log = bs_path_join(f->env->root, "app.log");
+    f->app_log = bs_path_join(BS_PATH_POSIX, f->env->root, "app.log");
     f->log_var = bs_xasprintf("FAKE_APP_LOG=%s", f->app_log);
-    f->marker = bs_path_join(f->env->cache_home, "bigscreen/display-mode");
+    f->marker = bs_path_join(BS_PATH_POSIX, f->env->cache_home, "bigscreen/display-mode");
 }
 
 static void fixture_free(fixture *f)
@@ -264,8 +264,8 @@ static void test_a_closing_app_lets_a_new_launch_start_while_it_hangs(void)
 {
     fixture f;
     fixture_init(&f);
-    char *sock = bs_path_join(f.env->root, "run/bigscreen.sock");
-    char *lock = bs_path_join(f.env->root, "run/bigscreen.lock");
+    char *sock = bs_path_join(BS_PATH_POSIX, f.env->root, "run/bigscreen.sock");
+    char *lock = bs_path_join(BS_PATH_POSIX, f.env->root, "run/bigscreen.lock");
     const char *slow[] = {f.log_var, "FAKE_APP_CLOSE_THEN_SLEEP=3000", NULL};
     cli_proc *old = cli_spawn(f.env, fake_bin(), slow, NULL);
     CHECK(cli_wait_for(f.app_log, "closing sent", 5000));

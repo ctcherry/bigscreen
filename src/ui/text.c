@@ -14,6 +14,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "platform/platform.h"
 
 #define ATLAS_SIZE 2048
 #define GLYPH_SLOTS 8192 /* power of two */
@@ -121,10 +122,13 @@ bs_text *bs_text_create(const char *font_dir, char **error)
         return NULL;
     }
     for (int i = 0; i < BS_FONT_WEIGHT_COUNT; i++) {
-        char *path = bs_path_join(font_dir, font_files[i]);
+        bs_path_style style = bs_posix_fs()->path_style;
+        char *path = bs_path_join(style, font_dir, font_files[i]);
         bool ok = read_whole(path, &t->data[i], &t->data_len[i]);
         if (!ok) {
-            *error = bs_xasprintf("the font %s can't be read; reinstall bigscreen", path);
+            char *shown = bs_path_display(style, path);
+            *error = bs_xasprintf("the font %s can't be read; reinstall bigscreen", shown);
+            free(shown);
             free(path);
             bs_text_destroy(t);
             return NULL;

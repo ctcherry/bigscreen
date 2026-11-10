@@ -259,22 +259,63 @@ static char *trim(const char *s)
     return bs_xstrndup(s, n);
 }
 
-static char *resolve_path(parser *p, const char *path)
+/* Under the windows style, a path with a root that isn't a full one: "\foo"
+ * (no drive), "C:foo" (relative to that drive's current folder) or
+ * "\\server" (no share). Says why, for "<key> \"<path>\" ...", or NULL when
+ * the path is fine. `path` is in the core's form. */
+static char *partial_root_problem(bs_path_style style, const char *path)
 {
-    if (path[0] == '/')
-        return bs_xstrdup(path);
-    if (path[0] == '~' && path[1] == '/') {
-        if (p->home && *p->home)
-            return bs_path_join(p->home, path + 2);
+    size_t root = bs_path_root_len(style, path);
+    if (!root || bs_path_is_absolute(style, path))
+        return NULL;
+    char *shown = bs_path_display(style, path + root);
+    char *why;
+    if (root == 2 && path[1] == ':')
+        why = bs_xasprintf("has a drive letter but no \\ after it. Write it in full, such as \"%c:\\%s\".",
+                           path[0], shown);
+    else if (root == 1)
+        why = bs_xasprintf("starts with \\ but has no drive letter. Write it in full, such as \"C:\\%s\".", shown);
+    else
+        why = bs_xstrdup("names a server but no share. Write it as \"\\\\server\\share\\folder\".");
+    free(shown);
+    return why;
+}
+
+/* A config path in the core's form: "~/" (and "~\" under windows) is under
+ * home, an absolute path stays, anything else is next to the config file.
+ * NULL, after an error at `key`, for a path with only part of a root. */
+static char *resolve_path(parser *p, const char *key, toml_datum_t d)
+{
+    bs_path_style style = p->fs->path_style;
+    char *path = bs_path_internal(style, d.u.s);
+    char *out = NULL;
+    char *why = partial_root_problem(style, path);
+    if (why) {
+        char *shown = bs_path_display(style, path);
+        ERR(p, key, d, "%s \"%s\" %s", key, shown, why);
+        free(shown);
+        free(why);
+    } else if (bs_path_is_absolute(style, path)) {
+        out = bs_xstrdup(path);
+    } else if (path[0] == '~' && path[1] == '/' && p->home && *p->home) {
+        out = bs_path_join(style, p->home, path + 2);
+    } else {
+        out = bs_path_join(style, p->config_dir, path);
     }
-    return bs_path_join(p->config_dir, path);
+    free(path);
+    return out;
 }
 
 static void read_key_file(parser *p, const source_info *src, bs_source_config *out, toml_datum_t d)
 {
     char *key = bs_xasprintf("%s.api_key_file", src->section);
-    char *path = resolve_path(p, d.u.s);
+    char *path = resolve_path(p, key, d);
+    if (!path) {
+        free(key);
+        return;
+    }
     out->api_key_file = path;
+    char *shown = bs_path_display(p->fs->path_style, path);
     bs_fs_stat st;
     char *data = NULL;
     size_t len = 0;
@@ -282,19 +323,20 @@ static void read_key_file(parser *p, const source_info *src, bs_source_config *o
     if (!err)
         err = p->fs->read_file(p->fs->self, path, &data, &len);
     if (err) {
-        ERR(p, key, d, "%s \"%s\" can't be read (%s). Check the path and its permissions.", key, path,
+        ERR(p, key, d, "%s \"%s\" can't be read (%s). Check the path and its permissions.", key, shown,
             strerror(err));
     } else {
         char *value = trim(data);
         if (!*value) {
-            ERR(p, key, d, "%s \"%s\" is empty. Put the %s API key in it.", key, path, src->display);
+            ERR(p, key, d, "%s \"%s\" is empty. Put the %s API key in it.", key, shown, src->display);
             free(value);
         } else {
             out->api_key = value;
         }
         if (st.mode & 077)
-            WARN(p, key, d, "%s \"%s\" is readable by other users. Run chmod 600 \"%s\".", key, path, path);
+            WARN(p, key, d, "%s \"%s\" is readable by other users. Run chmod 600 \"%s\".", key, shown, shown);
     }
+    free(shown);
     free(data);
     free(key);
 }
@@ -462,15 +504,25 @@ static void parse_path_rule(parser *p, size_t n, toml_datum_t t)
     free(key);
 
     key = bs_xasprintf("path_map[%zu].to", n);
+    bs_path_style style = p->fs->path_style;
+    char *to_path = to.type == TOML_STRING ? bs_path_internal(style, to.u.s) : NULL;
+    char *why = to_path ? partial_root_problem(style, to_path) : NULL;
     if (to.type == TOML_UNKNOWN || (to.type == TOML_STRING && to.u.str.len == 0)) {
         bs_diags_add(p->diags, BS_ERROR, key, to.lineno ? to.lineno : t.lineno,
                      "[[path_map]] rule %zu has no to. Add to = \"<the same folder on the Media Share>\".", n);
         ok = false;
-    } else if (to.type != TOML_STRING || to.u.s[0] != '/') {
-        ERR(p, key, to, "[[path_map]] rule %zu to \"%s\" must be an absolute path, such as \"/var/mnt/nas/tv\".", n,
-            to.type == TOML_STRING ? to.u.s : "");
+    } else if (why) {
+        char *shown = bs_path_display(style, to_path);
+        ERR(p, key, to, "[[path_map]] rule %zu to \"%s\" %s", n, shown, why);
+        free(shown);
+        ok = false;
+    } else if (!to_path || !bs_path_is_absolute(style, to_path)) {
+        ERR(p, key, to, "[[path_map]] rule %zu to \"%s\" must be an absolute path, such as \"%s\".", n,
+            to.type == TOML_STRING ? to.u.s : "",
+            style == BS_PATH_WINDOWS ? "D:\\TV\" or \"\\\\nas\\media\\tv" : "/var/mnt/nas/tv");
         ok = false;
     }
+    free(why);
     free(key);
 
     bs_source_scope scope = BS_SOURCE_BOTH;
@@ -488,12 +540,14 @@ static void parse_path_rule(parser *p, size_t n, toml_datum_t t)
             ok = false;
         }
     }
-    if (!ok)
+    if (!ok) {
+        free(to_path);
         return;
+    }
     bs_config *c = p->config;
     c->path_map[c->path_map_count++] = (bs_path_rule){
         .from = bs_xstrdup(from.u.s),
-        .to = bs_xstrdup(to.u.s),
+        .to = to_path,
         .source = scope,
         .line = t.lineno ? t.lineno : from.lineno,
     };
@@ -647,16 +701,18 @@ bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const c
     int err = fs->stat(fs->self, path, &st);
     if (!err)
         err = fs->read_file(fs->self, path, &text, &len);
+    char *shown = bs_path_display(fs->path_style, path);
     if (err) {
         bs_diags_add(&result->diags, BS_ERROR, "", 0,
                      "The config file %s can't be read (%s). Check that it exists and that bigscreen may read it.",
-                     path, strerror(err));
+                     shown, strerror(err));
+        free(shown);
         return result;
     }
     if (st.mode & 077)
         bs_diags_add(&result->diags, BS_WARNING, "", 0,
                      "The config file %s is readable by other users, who can see your API keys. Run chmod 600 %s.",
-                     path, path);
+                     shown, shown);
 
     toml_option_t opt = toml_default_option();
     opt.check_utf8 = true;
@@ -667,10 +723,12 @@ bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const c
         int line = 0;
         sscanf(toml.errmsg, "(line %d)", &line);
         bs_diags_add(&result->diags, BS_ERROR, "", line, "The config file %s isn't valid TOML: %s. Fix that line.",
-                     path, toml.errmsg);
+                     shown, toml.errmsg);
         toml_free(toml);
+        free(shown);
         return result;
     }
+    free(shown);
 
     bs_config *config = bs_xcalloc(1, sizeof *config);
     config->path = bs_xstrdup(path);
@@ -679,7 +737,7 @@ bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const c
         .fs = fs,
         .home = home,
         .path = path,
-        .config_dir = bs_path_dirname(path),
+        .config_dir = bs_path_dirname(fs->path_style, path),
         .config = config,
         .diags = &result->diags,
     };
@@ -705,7 +763,7 @@ void bs_config_result_free(bs_config_result *result)
 
 int bs_config_write_template(const bs_fs_port *fs, const char *path)
 {
-    char *dir = bs_path_dirname(path);
+    char *dir = bs_path_dirname(fs->path_style, path);
     int err = fs->make_dirs(fs->self, dir, 0700);
     free(dir);
     if (err)

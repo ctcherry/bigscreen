@@ -71,6 +71,9 @@ static void check_folders(const source_check *sc, const bs_source_client *c, bs_
                                 folder);
             continue;
         }
+        char *shown_to = bs_path_display(sc->fs->path_style, to); /* from here on, only shown */
+        free(to);
+        to = shown_to;
         if (!have_samples) {
             bs_check_report_add(sc->report, BS_CHECK_PASS, "path_map", "%s root folder %s maps to %s.", c->name,
                                 folder, to);
@@ -79,6 +82,11 @@ static void check_folders(const source_check *sc, const bs_source_client *c, bs_
             char *mapped =
                 sample ? bs_path_map(config->path_map, config->path_map_count, scope, sample, NULL) : NULL;
             int err = mapped ? sc->fs->probe_readable(sc->fs->self, mapped) : 0;
+            if (mapped) {
+                char *shown = bs_path_display(sc->fs->path_style, mapped);
+                free(mapped);
+                mapped = shown;
+            }
             if (!sample)
                 bs_check_report_add(sc->report, BS_CHECK_PASS, "path_map",
                                     "%s root folder %s maps to %s; it has no files yet, so none was checked.",

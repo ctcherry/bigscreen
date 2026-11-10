@@ -80,7 +80,7 @@ static void test_config_flag_writes_the_template_at_that_path(void)
 {
     cli_env *env = cli_env_new();
     char *dir = cli_env_mkdir(env, "elsewhere");
-    char *path = bs_path_join(dir, "bs.toml");
+    char *path = bs_path_join(BS_PATH_POSIX, dir, "bs.toml");
     cli_result r = cli_run(env, "--config", path, NULL);
     CHECK_INT(r.exit_code, 1);
     CHECK_CONTAINS(r.out, "bigscreen needs setting up: edit ");

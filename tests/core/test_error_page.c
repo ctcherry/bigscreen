@@ -170,6 +170,27 @@ static void test_an_unwritable_cache_dir_is_a_blocking_failure(void)
     test_env_free(env);
 }
 
+/* A Windows host (the fake fs in the windows style): the page shows a
+ * path_map to the way the admin wrote it, with backslashes. */
+static void test_on_windows_the_page_shows_paths_with_backslashes(void)
+{
+    test_env *env = test_env_new();
+    fake_fs_windows(&env->fs, test_env_mkdir(env, "drives"));
+    test_env_mkdir(env, "drives/D/Media/TV");
+    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/tv\"\nto = 'D:\\Media\\TV'\n"
+                              "[[path_map]]\nfrom = \"/movies\"\nto = '\\\\Vault\\Public\\Movies'\n",
+                              test_minimal_config);
+    test_env_write(env, "config/bigscreen/config.toml", toml, 0600);
+    bs_core *core = test_env_launch(env);
+    CHECK_INT(top_kind(core), BS_SCREEN_error_page);
+    char *text = sentences(core);
+    CHECK_STR(text, "[[path_map]] rule 2 to \"\\\\Vault\\Public\\Movies\" doesn't exist. "
+                    "Check that the Media Share is mounted, or fix the path.\n");
+    free(text);
+    free(toml);
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
@@ -182,5 +203,6 @@ int main(void)
     RUN(test_quit_and_back_quit);
     RUN(test_the_page_takes_every_action_without_going_anywhere);
     RUN(test_an_unwritable_cache_dir_is_a_blocking_failure);
+    RUN(test_on_windows_the_page_shows_paths_with_backslashes);
     return test_report();
 }

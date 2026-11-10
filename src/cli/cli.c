@@ -143,6 +143,12 @@ static bool g_bench; /* --bench: handed to the window by run_window */
 
 static const char *env_lookup(const char *name) { return getenv(name); }
 
+/* How this host spells paths: the fs port says (util.h). */
+static bs_path_style host_style(void) { return bs_posix_fs()->path_style; }
+
+/* `path` as a person reads it. Free it. */
+static char *shown_path(const char *path) { return bs_path_display(host_style(), path); }
+
 /* Opens the log file (best effort; --check reports an unwritable dir). */
 static void open_log(bs_log_file_sink *sink, const bs_paths *paths, const bs_startup *startup)
 {
@@ -187,14 +193,18 @@ static int run_check(bs_startup *startup)
 }
 
 /* `--check --files` (ticket 21): one group per reason, each path on its
- * own line, then a summary. Exit 1 when anything can't be read. */
-static void print_group(const char *label, const char *sentence, const bs_ptr_list *paths)
+ * own line, then a summary. Exit 1 when anything can't be read. `local`:
+ * the paths are this machine's (else as Radarr or Sonarr spell them). */
+static void print_group(const char *label, const char *sentence, const bs_ptr_list *paths, bool local)
 {
     if (!paths->count)
         return;
     printf("\n✗ %s: %zu %s. %s\n", label, paths->count, paths->count == 1 ? "file" : "files", sentence);
-    for (size_t i = 0; i < paths->count; i++)
-        printf("  %s\n", (const char *)paths->items[i]);
+    for (size_t i = 0; i < paths->count; i++) {
+        char *shown = local ? shown_path(paths->items[i]) : bs_xstrdup(paths->items[i]);
+        printf("  %s\n", shown);
+        free(shown);
+    }
 }
 
 /* A progress line on stderr while --check --files runs (stdout stays the
@@ -226,11 +236,12 @@ static int run_check_files(bs_startup *startup)
     printf("Checked %zu %s (%zu Movie, %zu Episode).\n", total, total == 1 ? "file" : "files", c.movie_files,
            c.episode_files);
     print_group("Not found", "The Media Share doesn't have these. Check the path mapping, Radarr or Sonarr.",
-                &c.not_found);
+                &c.not_found, true);
     print_group("Permission denied", "bigscreen isn't allowed to read these. Check their permissions on the NAS.",
-                &c.permission_denied);
-    print_group("Read error", "The Media Share couldn't read these.", &c.read_error);
-    print_group("No path mapping", "No [[path_map]] rule covers these. Run bigscreen paths to add one.", &c.unmapped);
+                &c.permission_denied, true);
+    print_group("Read error", "The Media Share couldn't read these.", &c.read_error, true);
+    print_group("No path mapping", "No [[path_map]] rule covers these. Run bigscreen paths to add one.", &c.unmapped,
+                false);
     size_t bad = bs_file_check_failures(&c) + c.unmapped.count;
     if (bad)
         printf("\n%zu of %zu %s can't be played.\n", bad, total, total == 1 ? "file" : "files");
@@ -280,29 +291,32 @@ static int run_paths(const bs_paths *paths, const bs_startup *startup, const cha
     }
 
     bs_path_suggestions *s = bs_path_suggest(config, bs_posix_fs(), bs_curl_http(), share_root);
+    char *root = shown_path(share_root);
     size_t missing = 0;
     for (size_t i = 0; i < s->problems.count; i++)
         printf("✗ %s\n", (const char *)s->problems.items[i]);
     for (size_t i = 0; i < s->count; i++) {
         const bs_path_suggestion *it = &s->items[i];
         const char *name = source_name(it->source);
-        if (it->to && it->by_name)
+        char *to = it->to ? shown_path(it->to) : NULL;
+        if (to && it->by_name)
             printf("✓ %s root folder %s looks like %s (matched by folder name; it has no files yet).\n", name,
-                   it->root_folder, it->to);
-        else if (it->to)
-            printf("✓ %s root folder %s is %s on this machine.\n", name, it->root_folder, it->to);
+                   it->root_folder, to);
+        else if (to)
+            printf("✓ %s root folder %s is %s on this machine.\n", name, it->root_folder, to);
         else {
             missing++;
             printf("✗ %s root folder %s wasn't found under %s (looked for \"%s\").\n", name, it->root_folder,
-                   share_root, it->looked_for);
+                   root, it->looked_for);
         }
+        free(to);
     }
     if (s->search_cut_short)
         printf("! The search stopped after %d folders. Pass a --share-root closer to the media.\n",
                BS_PATHS_SEARCH_MAX_DIRS);
 
     if (s->count) {
-        char *shown = bs_paths_display(paths, config_path);
+        char *shown = bs_paths_display(paths, host_style(), config_path);
         printf("\nbigscreen never changes the config itself. Paste these rules into %s,\n"
                "replacing any [[path_map]] rules there, then run bigscreen --check:\n",
                shown);
@@ -313,14 +327,17 @@ static int run_paths(const bs_paths *paths, const bs_startup *startup, const cha
             putchar('\n');
             if (!it->to)
                 printf("# %s root folder %s wasn't found under %s: set to by hand.\n", source_name(it->source),
-                       it->root_folder, share_root);
+                       it->root_folder, root);
             printf("%s[[path_map]]\n%sfrom = ", c, c);
             print_toml_string(it->from);
             printf("\n%sto = ", c);
-            print_toml_string(it->to ? it->to : "");
+            char *to = shown_path(it->to ? it->to : "");
+            print_toml_string(to);
+            free(to);
             printf("\n%ssource = \"%s\"\n", c, source_key(it->source));
         }
     }
+    free(root);
     int rc = (missing || s->problems.count) ? BS_EXIT_FAILED : BS_EXIT_OK;
     BS_LOG_I("paths", "%zu root folders, %zu not found, %zu problems", s->count, missing, s->problems.count);
     bs_path_suggestions_free(s);
@@ -408,20 +425,20 @@ static char *find_font_dir(void)
     int n = 0;
     const char *env = getenv("BIGSCREEN_DATA_DIR");
     if (env && env[0])
-        candidates[n++] = bs_path_join(env, "fonts");
+        candidates[n++] = bs_path_join(host_style(), env, "fonts");
     char exe[4096];
     ssize_t len = readlink("/proc/self/exe", exe, sizeof exe - 1);
     if (len > 0) {
         exe[len] = '\0';
-        char *bin = bs_path_dirname(exe);
+        char *bin = bs_path_dirname(host_style(), exe);
         candidates[n++] = bs_xasprintf("%s/../share/bigscreen/fonts", bin);
         free(bin);
     }
-    candidates[n++] = bs_path_join(BS_DATADIR, "fonts");
-    candidates[n++] = bs_path_join(BS_SOURCE_ASSETS_DIR, "fonts");
+    candidates[n++] = bs_path_join(host_style(), BS_DATADIR, "fonts");
+    candidates[n++] = bs_path_join(host_style(), BS_SOURCE_ASSETS_DIR, "fonts");
     char *found = NULL;
     for (int i = 0; i < n; i++) {
-        char *probe = bs_path_join(candidates[i], "Inter-Regular.ttf");
+        char *probe = bs_path_join(host_style(), candidates[i], "Inter-Regular.ttf");
         if (!found && access(probe, R_OK) == 0)
             found = bs_xstrdup(candidates[i]);
         free(probe);
@@ -602,8 +619,8 @@ static int run_app_with(const bs_paths *paths, bs_startup **startup, const char 
         return BS_EXIT_FAILED;
     }
     /* The Artwork Pipeline: art in <cache>/art, title cards in Inter. */
-    char *art_dir = bs_path_join(paths->dirs.cache, "art");
-    char *title_font = font_dir ? bs_path_join(font_dir, "Inter-SemiBold.ttf") : NULL;
+    char *art_dir = bs_path_join(host_style(), paths->dirs.cache, "art");
+    char *title_font = font_dir ? bs_path_join(host_style(), font_dir, "Inter-SemiBold.ttf") : NULL;
     bs_artwork *artwork = bs_artwork_create(&(bs_artwork_options){.art_dir = art_dir, .font_path = title_font});
     /* libmpv starts on the first Play, inside the window (player_mpv.h). */
     bs_mpv_player *player = sync_once ? NULL : bs_mpv_player_create(font_dir);
@@ -693,10 +710,14 @@ int bs_cli_main(int argc, char **argv)
         BS_LOG_E("startup", "HOME isn't set and neither are the XDG_*_HOME variables, so bigscreen doesn't know where its files go. Set HOME.");
         return BS_EXIT_FAILED;
     }
-    const char *config_path = opt.config_path ? opt.config_path : paths.config_file;
+    /* --config and --share-root as the admin wrote them, in the core's form. */
+    char *config_path = bs_path_internal(host_style(), opt.config_path ? opt.config_path : paths.config_file);
+    char *share_root = bs_path_internal(host_style(), opt.share_root ? opt.share_root : "/var/mnt");
     if (opt.keys) {
         /* Needs no config, no lock, no supervisor. */
         int rc = run_keys(config_path);
+        free(share_root);
+        free(config_path);
         bs_paths_free(&paths);
         bs_log_set_sink(NULL, NULL);
         return rc;
@@ -704,6 +725,8 @@ int bs_cli_main(int argc, char **argv)
     if (opt.display_modes) {
         /* Needs no config. */
         int rc = run_display_modes(&paths);
+        free(share_root);
+        free(config_path);
         bs_paths_free(&paths);
         bs_log_set_sink(NULL, NULL);
         return rc;
@@ -712,17 +735,19 @@ int bs_cli_main(int argc, char **argv)
     bs_startup *startup = bs_startup_run_blocking(bs_posix_fs(), &paths, config_path);
     open_log(&sink, &paths, startup);
     {
-        char *shown = bs_paths_display(&paths, config_path); /* host names in the Flatpak (ticket 25) */
+        char *shown = bs_paths_display(&paths, host_style(), config_path); /* host names in the Flatpak (ticket 25) */
         BS_LOG_I("startup", "bigscreen %s, config %s", BS_VERSION, shown);
         free(shown);
     }
 
-    int rc = opt.paths   ? run_paths(&paths, startup, config_path, opt.share_root ? opt.share_root : "/var/mnt")
+    int rc = opt.paths   ? run_paths(&paths, startup, config_path, share_root)
              : opt.check && opt.files ? run_check_files(startup)
              : opt.check ? run_check(startup)
                          : run_app(&paths, &startup, config_path, opt.sync_once);
 
     bs_startup_free(startup);
+    free(share_root);
+    free(config_path);
     bs_paths_free(&paths);
     bs_curl_http_cleanup();
     bs_log_file_sink_close(&sink);

@@ -57,7 +57,7 @@ static void check_config(bs_startup *s, const bs_fs_port *fs, const bs_paths *pa
                                 d->message);
     }
     if (s->config_result->config) {
-        char *shown = bs_paths_display(paths, config_path);
+        char *shown = bs_paths_display(paths, fs->path_style, config_path);
         bs_check_report_add(&s->report, BS_CHECK_PASS, "", "The config file %s is valid.", shown);
         free(shown);
     }
@@ -70,21 +70,23 @@ static void check_path_map(bs_startup *s, const bs_fs_port *fs, const bs_config 
         char *key = bs_xasprintf("path_map[%zu].to", i + 1);
         bs_fs_stat st;
         int err = fs->stat(fs->self, rule->to, &st);
+        char *to = bs_path_display(fs->path_style, rule->to);
         if (!err && st.is_dir)
             bs_check_report_add(&s->report, BS_CHECK_PASS, key, "[[path_map]] rule %zu to \"%s\" exists.", i + 1,
-                                rule->to);
+                                to);
         else if (!err)
             bs_check_report_add(&s->report, BS_CHECK_FAIL, key,
                                 "[[path_map]] rule %zu to \"%s\" is a file, not a folder. Point it at the folder on the Media Share.",
-                                i + 1, rule->to);
+                                i + 1, to);
         else if (err == ENOENT || err == ENOTDIR)
             bs_check_report_add(&s->report, BS_CHECK_FAIL, key,
                                 "[[path_map]] rule %zu to \"%s\" doesn't exist. Check that the Media Share is mounted, or fix the path.",
-                                i + 1, rule->to);
+                                i + 1, to);
         else
             bs_check_report_add(&s->report, BS_CHECK_FAIL, key,
                                 "[[path_map]] rule %zu to \"%s\" can't be reached (%s). Check that the Media Share is mounted and readable.",
-                                i + 1, rule->to, strerror(err));
+                                i + 1, to, strerror(err));
+        free(to);
         free(key);
     }
 }
@@ -95,7 +97,7 @@ static void check_dir(bs_startup *s, const bs_fs_port *fs, const bs_paths *paths
     int err = fs->make_dirs(fs->self, dir, 0700);
     if (!err)
         err = fs->probe_writable_dir(fs->self, dir);
-    char *shown = bs_paths_display(paths, dir);
+    char *shown = bs_paths_display(paths, fs->path_style, dir);
     if (err)
         bs_check_report_add(&s->report, BS_CHECK_FAIL, key,
                             "bigscreen can't write to its %s folder %s (%s). Check that folder's permissions.", label,
@@ -111,7 +113,7 @@ bs_startup *bs_startup_run_blocking(const bs_fs_port *fs, const bs_paths *paths,
     bs_fs_stat st;
     if (fs->stat(fs->self, config_path, &st) == ENOENT) {
         s->needs_setup = true;
-        char *shown = bs_paths_display(paths, config_path);
+        char *shown = bs_paths_display(paths, fs->path_style, config_path);
         int err = bs_config_write_template(fs, config_path);
         if (err)
             bs_check_report_add(&s->report, BS_CHECK_FAIL, "",

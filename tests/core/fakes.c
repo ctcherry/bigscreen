@@ -42,27 +42,51 @@ static int injected(const fake_fs *fs, const char *path)
     return 0;
 }
 
+/* Where `path` is on the real disk (see fake_fs_windows). Free it. */
+static char *real_path(const fake_fs *fs, const char *path)
+{
+    if (!fs->windows_root || !bs_path_is_absolute(BS_PATH_WINDOWS, path))
+        return bs_xstrdup(path);
+    if (path[1] == ':')
+        return bs_xasprintf("%s/%c/%s", fs->windows_root, path[0], path + 3);
+    return bs_xasprintf("%s/UNC/%s", fs->windows_root, path + 2);
+}
+
 #define DELEGATE(name, path, ...)                                                          \
     fake_fs *fs = self;                                                                    \
     int err = injected(fs, path);                                                          \
-    return err ? err : fs->real->name(fs->real->self, __VA_ARGS__)
+    if (err)                                                                               \
+        return err;                                                                        \
+    char *real = real_path(fs, path);                                                      \
+    err = fs->real->name(fs->real->self, __VA_ARGS__);                                     \
+    free(real);                                                                            \
+    return err
 
-static int fs_stat(void *self, const char *path, bs_fs_stat *out) { DELEGATE(stat, path, path, out); }
+static int fs_stat(void *self, const char *path, bs_fs_stat *out) { DELEGATE(stat, path, real, out); }
 static int fs_read_file(void *self, const char *path, char **data, size_t *len)
 {
-    DELEGATE(read_file, path, path, data, len);
+    DELEGATE(read_file, path, real, data, len);
 }
 static int fs_create_file(void *self, const char *path, const char *data, size_t len, unsigned mode)
 {
-    DELEGATE(create_file, path, path, data, len, mode);
+    DELEGATE(create_file, path, real, data, len, mode);
 }
-static int fs_make_dirs(void *self, const char *path, unsigned mode) { DELEGATE(make_dirs, path, path, mode); }
-static int fs_probe_writable_dir(void *self, const char *path) { DELEGATE(probe_writable_dir, path, path); }
-static int fs_probe_readable(void *self, const char *path) { DELEGATE(probe_readable, path, path); }
+static int fs_make_dirs(void *self, const char *path, unsigned mode) { DELEGATE(make_dirs, path, real, mode); }
+static int fs_probe_writable_dir(void *self, const char *path) { DELEGATE(probe_writable_dir, path, real); }
+static int fs_probe_readable(void *self, const char *path) { DELEGATE(probe_readable, path, real); }
 
 static int fs_list_subdirs(void *self, const char *path, char ***names, size_t *count)
 {
-    DELEGATE(list_subdirs, path, path, names, count);
+    DELEGATE(list_subdirs, path, real, names, count);
+}
+
+/* probe_readable on the real disk, for the asynchronous probe. */
+static int real_probe(const fake_fs *fs, const char *path)
+{
+    char *real = real_path(fs, path);
+    int err = fs->real->probe_readable(fs->real->self, real);
+    free(real);
+    return err;
 }
 
 /* The asynchronous probe: answers inside probe_start by default; with
@@ -83,7 +107,7 @@ static void fs_probe_start(void *self, const char *path, uint64_t id)
     }
     int err = injected(fs, path);
     if (!err)
-        err = fs->real->probe_readable(fs->real->self, path);
+        err = real_probe(fs, path);
     if (fs->hold || !fs->core || !*fs->core) {
         fs->held = bs_xrealloc(fs->held, (fs->held_count + 1) * sizeof *fs->held);
         fs->held[fs->held_count++] = (fake_fs_held){.id = id, .error = err};
@@ -101,7 +125,7 @@ size_t fake_fs_release(fake_fs *fs)
         if (h.path) {
             h.error = injected(fs, h.path);
             if (!h.error)
-                h.error = fs->real->probe_readable(fs->real->self, h.path);
+                h.error = real_probe(fs, h.path);
             free(h.path);
         }
         if (fs->core && *fs->core)
@@ -128,6 +152,13 @@ void fake_fs_init(fake_fs *fs)
             },
         .real = harness_os_real_fs(),
     };
+}
+
+void fake_fs_windows(fake_fs *fs, const char *dir)
+{
+    free(fs->windows_root);
+    fs->windows_root = bs_xstrdup(dir);
+    fs->port.path_style = BS_PATH_WINDOWS;
 }
 
 void fake_fs_fail(fake_fs *fs, const char *path, int error)
@@ -167,6 +198,8 @@ void fake_fs_free(fake_fs *fs)
     free(fs->hung);
     fs->hung = NULL;
     fs->hung_count = 0;
+    free(fs->windows_root);
+    fs->windows_root = NULL;
     fs->probes = NULL;
     fs->probe_count = 0;
     fs->held = NULL;

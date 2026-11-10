@@ -18,6 +18,9 @@
 #include "platform/net_curl.h"
 #include "platform/platform.h"
 
+/* `path` as a person reads it, for the log. Free it. */
+static char *shown_path(const char *path) { return bs_path_display(bs_posix_fs()->path_style, path); }
+
 #define MAX_FETCHES 4            /* downloads out at once */
 #define FETCH_TIMEOUT_MS 60000
 #define JPEG_QUALITY 88
@@ -373,8 +376,11 @@ static bool write_variant(bs_artwork *a, const char *handle, bs_art_variant v, c
     char *error = NULL;
     bool ok = v == BS_ART_LOGO ? bs_image_write_png(path, img, &error)
                                : bs_image_write_jpeg(path, img, JPEG_QUALITY, &error);
-    if (!ok)
-        BS_LOG_W("artwork", "couldn't write %s: %s", path, error);
+    if (!ok) {
+        char *shown = shown_path(path);
+        BS_LOG_W("artwork", "couldn't write %s: %s", shown, error);
+        free(shown);
+    }
     free(error);
     free(path);
     return ok;
@@ -506,8 +512,12 @@ static void do_forget(bs_artwork *a, const op *o)
 {
     for (int v = 0; v < BS_ART_VARIANT_COUNT; v++) {
         char *path = bs_art_variant_path(a->dir, o->handle, (bs_art_variant)v);
-        if (unlink(path) != 0 && errno != ENOENT)
-            BS_LOG_W("artwork", "couldn't delete %s: %s", path, strerror(errno));
+        if (unlink(path) != 0 && errno != ENOENT) {
+            int err = errno;
+            char *shown = shown_path(path);
+            BS_LOG_W("artwork", "couldn't delete %s: %s", shown, strerror(err));
+            free(shown);
+        }
         free(path);
     }
     pthread_mutex_lock(&a->lock);
@@ -533,9 +543,11 @@ static void log_cache(bs_artwork *a, const char *when)
     pthread_mutex_lock(&a->lock);
     size_t made = a->made, failed = a->failed;
     pthread_mutex_unlock(&a->lock);
-    if (strcmp(when, "start") == 0)
-        BS_LOG_I("artwork", "cache %s: %zu files, %.1f MB", a->dir, files, bytes / 1048576.0);
-    else
+    if (strcmp(when, "start") == 0) {
+        char *shown = shown_path(a->dir);
+        BS_LOG_I("artwork", "cache %s: %zu files, %.1f MB", shown, files, bytes / 1048576.0);
+        free(shown);
+    } else
         BS_LOG_I("artwork", "%zu images made, %zu failed so far; cache now %zu files, %.1f MB", made, failed, files,
                  bytes / 1048576.0);
 }
@@ -666,7 +678,9 @@ bs_artwork *bs_artwork_create(const bs_artwork_options *opt)
 {
     int err = bs_posix_fs()->make_dirs(NULL, opt->art_dir, 0700);
     if (err) {
-        BS_LOG_W("artwork", "can't create %s (%s); no art this time", opt->art_dir, strerror(err));
+        char *shown = shown_path(opt->art_dir);
+        BS_LOG_W("artwork", "can't create %s (%s); no art this time", shown, strerror(err));
+        free(shown);
         return NULL;
     }
     bs_artwork *a = bs_xcalloc(1, sizeof *a);

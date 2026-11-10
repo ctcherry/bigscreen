@@ -56,7 +56,7 @@ static void test_unreadable_files_are_grouped_by_reason(void)
     char *locked_ep = cli_env_write(f.env, "share/nas/Public/TV/Bluey/S01E02.mkv", "video", 0000);
     chmod(locked, 0000);
     chmod(locked_ep, 0000);
-    char *gone = bs_path_join(f.movies, "Gone/gone.mkv");
+    char *gone = bs_path_join(BS_PATH_POSIX, f.movies, "Gone/gone.mkv");
 
     cli_result r = cli_run(f.env, "--check", "--files", NULL);
     CHECK_INT(r.exit_code, 1);
@@ -77,7 +77,7 @@ static void test_unreadable_files_are_grouped_by_reason(void)
     CHECK_NOT_CONTAINS(r.out, "S01E01.mkv");
     CHECK_CONTAINS(r.out, "4 of 6 files can't be played.");
     /* It never writes marks: not even a catalog.db. */
-    char *catalog = bs_path_join(f.env->cache_home, "bigscreen/catalog.db");
+    char *catalog = bs_path_join(BS_PATH_POSIX, f.env->cache_home, "bigscreen/catalog.db");
     CHECK(access(catalog, F_OK) != 0);
     free(catalog);
     cli_result_free(&r);

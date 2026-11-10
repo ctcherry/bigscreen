@@ -38,11 +38,11 @@ test_env *test_env_new(void)
     bs_input_set_key_name_known(fake_key_name_known);
     test_env *env = bs_xcalloc(1, sizeof *env);
     env->root = harness_os_temp_root();
-    env->config_path = bs_path_join(env->root, "config/bigscreen/config.toml");
-    env->share_dir = bs_path_join(env->root, "share");
-    env->dirs.cache = bs_path_join(env->root, "cache/bigscreen");
-    env->dirs.data = bs_path_join(env->root, "data/bigscreen");
-    env->dirs.state = bs_path_join(env->root, "state/bigscreen");
+    env->config_path = bs_path_join(BS_PATH_POSIX, env->root, "config/bigscreen/config.toml");
+    env->share_dir = bs_path_join(BS_PATH_POSIX, env->root, "share");
+    env->dirs.cache = bs_path_join(BS_PATH_POSIX, env->root, "cache/bigscreen");
+    env->dirs.data = bs_path_join(BS_PATH_POSIX, env->root, "data/bigscreen");
+    env->dirs.state = bs_path_join(BS_PATH_POSIX, env->root, "state/bigscreen");
     make_dirs(env->share_dir);
 
     fake_clock_init(&env->clock);
@@ -91,7 +91,7 @@ void test_env_free(test_env *env)
 
 const char *test_env_mkdir(test_env *env, const char *relpath)
 {
-    char *path = bs_path_join(env->root, relpath);
+    char *path = bs_path_join(BS_PATH_POSIX, env->root, relpath);
     make_dirs(path);
     bs_ptr_list_push(&owned_paths, path);
     return path;
@@ -99,8 +99,8 @@ const char *test_env_mkdir(test_env *env, const char *relpath)
 
 const char *test_env_write(test_env *env, const char *relpath, const char *contents, unsigned mode)
 {
-    char *path = bs_path_join(env->root, relpath);
-    char *dir = bs_path_dirname(path);
+    char *path = bs_path_join(BS_PATH_POSIX, env->root, relpath);
+    char *dir = bs_path_dirname(BS_PATH_POSIX, path);
     make_dirs(dir);
     free(dir);
     remove(path);

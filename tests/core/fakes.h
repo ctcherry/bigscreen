@@ -56,6 +56,8 @@ typedef struct fake_fs {
      * stands then (fake_fs_fail it first for an EIO after the hang). */
     char **hung;
     size_t hung_count;
+    /* Set by fake_fs_windows: drive and UNC paths live under this folder. */
+    char *windows_root;
 } fake_fs;
 
 void fake_fs_init(fake_fs *fs);
@@ -68,6 +70,10 @@ void fake_fs_fail(fake_fs *fs, const char *path, int error);
 void fake_fs_hang(fake_fs *fs, const char *path);
 /* No path hangs any more (held probes still wait for fake_fs_release). */
 void fake_fs_unhang(fake_fs *fs);
+/* Pretends to be a Windows host: path_style becomes windows, and "C:/x"
+ * is <dir>/C/x and "//server/share/x" is <dir>/UNC/server/share/x on the
+ * real disk. Other paths are used as they are. */
+void fake_fs_windows(fake_fs *fs, const char *dir);
 
 /* ---- Catalog Source HTTP: canned responses by URL ----------------------- */
 

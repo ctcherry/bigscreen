@@ -212,22 +212,26 @@ static void probe_result(bs_core *core, const probe *p, int err)
         free(key);
         return;
     }
-    BS_LOG_W("check", "%s sample file %s: %s", source_name(p->kind), p->mapped, strerror(err));
+    char *mapped = bs_core_shown_path(core, p->mapped);
+    BS_LOG_W("check", "%s sample file %s: %s", source_name(p->kind), mapped, strerror(err));
     bs_fs_stat st;
     bool share_up = p->share_root && fs->stat(fs->self, p->share_root, &st) == 0;
     if (!share_up) {
+        char *root = p->share_root ? bs_core_shown_path(core, p->share_root) : NULL;
         bs_core_notice_clear(core, key);
-        bs_core_notice_raise(core, "media-share", "The Media Share isn't available at %s.", p->share_root);
+        bs_core_notice_raise(core, "media-share", "The Media Share isn't available at %s.", root);
+        free(root);
     } else if (err == ENOENT || err == ENOTDIR) {
         bs_core_notice_raise(core, key, "This file isn't on the Media Share. Check the path mapping or %s. %s",
-                             source_name(p->kind), p->mapped);
+                             source_name(p->kind), mapped);
     } else if (err == EACCES || err == EPERM) {
         bs_core_notice_raise(core, key,
                              "bigscreen isn't allowed to read this file. Check its permissions on the NAS. %s",
-                             p->mapped);
+                             mapped);
     } else {
-        bs_core_notice_raise(core, key, "The Media Share couldn't read this file. %s", p->mapped);
+        bs_core_notice_raise(core, key, "The Media Share couldn't read this file. %s", mapped);
     }
+    free(mapped);
     free(key);
 }
 

@@ -144,7 +144,7 @@ static void test_bad_share_root_and_no_config(void)
     cli_result_free(&r);
 
     write_sources_config(&f);
-    char *nope = bs_path_join(f.share, "nope");
+    char *nope = bs_path_join(BS_PATH_POSIX, f.share, "nope");
     r = cli_run(f.env, "paths", "--share-root", nope, NULL);
     CHECK_INT(r.exit_code, 1);
     char *line = bs_xasprintf("✗ The share root %s doesn't exist. Pass the folder the Media Share is mounted under, such as /var/mnt.", nope);

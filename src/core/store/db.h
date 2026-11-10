@@ -17,6 +17,8 @@
 
 #include <sqlite3.h>
 
+#include "core/util.h"
+
 typedef struct bs_migration {
     int version; /* 1, 2, 3, ... in order, no gaps */
     const char *name;
@@ -29,9 +31,10 @@ extern const bs_migration bs_state_migrations[];
 extern const size_t bs_state_migration_count;
 
 /* Opens (creating if needed) in WAL mode and applies pending migrations,
- * each in its own transaction. On failure returns NULL and sets *error
- * (free it). */
-sqlite3 *bs_db_open(const char *path, const bs_migration *migrations, size_t count, char **error);
+ * each in its own transaction, logging each with the path in `style`. On
+ * failure returns NULL and sets *error (free it). */
+sqlite3 *bs_db_open(const char *path, bs_path_style style, const bs_migration *migrations, size_t count,
+                    char **error);
 
 /* ATTACHes another database file under `name`. The core attaches state.db
  * to its catalog.db connection as "state", so Library Rules can join the

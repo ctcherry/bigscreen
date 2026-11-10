@@ -68,7 +68,7 @@ char *harness_os_temp_root(void)
 
 void harness_os_remove_tree(const char *root)
 {
-    char *pattern = bs_path_join(root, "*");
+    char *pattern = bs_path_join(BS_PATH_POSIX, root, "*");
     struct __finddata64_t e;
     intptr_t h = _findfirst64(pattern, &e);
     free(pattern);
@@ -76,7 +76,7 @@ void harness_os_remove_tree(const char *root)
         do {
             if (strcmp(e.name, ".") == 0 || strcmp(e.name, "..") == 0)
                 continue;
-            char *path = bs_path_join(root, e.name);
+            char *path = bs_path_join(BS_PATH_POSIX, root, e.name);
             if (e.attrib & _A_SUBDIR)
                 harness_os_remove_tree(path);
             else
@@ -210,7 +210,7 @@ static int fs_probe_writable_dir(void *self, const char *path)
     static unsigned counter;
     for (int attempt = 0; attempt < 100; attempt++) {
         char *name = bs_xasprintf(".bigscreen-write-test-%lu-%u", (unsigned long)GetCurrentProcessId(), counter++);
-        char *probe = bs_path_join(path, name);
+        char *probe = bs_path_join(BS_PATH_POSIX, path, name);
         free(name);
         int fd = _open(probe, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
         int err = fd < 0 ? errno : 0;
@@ -245,7 +245,7 @@ static int fs_list_subdirs(void *self, const char *path, char ***names, size_t *
         return errno;
     if ((st.st_mode & _S_IFMT) != _S_IFDIR)
         return ENOTDIR;
-    char *pattern = bs_path_join(path, "*");
+    char *pattern = bs_path_join(BS_PATH_POSIX, path, "*");
     struct __finddata64_t e;
     intptr_t h = _findfirst64(pattern, &e);
     free(pattern);
