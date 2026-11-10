@@ -129,14 +129,18 @@ static sqlite3 *open_store(const bs_core_init *init, const char *dir, const char
     const bs_fs_port *fs = init->ports->fs;
     int err = fs->make_dirs(fs->self, dir, 0700);
     if (err) {
+        char *shown = bs_path_display(fs->path_style, dir);
         bs_diags_add(diags, BS_ERROR, "", 0, "bigscreen can't create its %s folder %s (%s). Check that folder's permissions.",
-                     label, dir, strerror(err));
+                     label, shown, strerror(err));
+        free(shown);
         return NULL;
     }
     char *error = NULL;
-    sqlite3 *db = bs_db_open(path, migrations, count, &error);
+    sqlite3 *db = bs_db_open(path, fs->path_style, migrations, count, &error);
     if (!db) {
-        bs_diags_add(diags, BS_ERROR, "", 0, "bigscreen can't open %s: %s.", path, error);
+        char *shown = bs_path_display(fs->path_style, path);
+        bs_diags_add(diags, BS_ERROR, "", 0, "bigscreen can't open %s: %s.", shown, error);
+        free(shown);
         free(error);
     }
     return db;
@@ -155,7 +159,9 @@ static bool open_stores(bs_core *core, const bs_core_init *init, bs_diags *diags
         char *error = NULL;
         ok = bs_db_attach(core->catalog, state_path, "state", &error);
         if (!ok) {
-            bs_diags_add(diags, BS_ERROR, "", 0, "bigscreen can't open %s: %s.", state_path, error);
+            char *shown = bs_path_display(init->ports->fs->path_style, state_path);
+            bs_diags_add(diags, BS_ERROR, "", 0, "bigscreen can't open %s: %s.", shown, error);
+            free(shown);
             free(error);
         }
     }
@@ -1184,6 +1190,11 @@ const bs_screen_model *bs_core_model(bs_core *core)
 sqlite3 *bs_core_library_db(const bs_core *core) { return core->catalog; }
 const bs_config *bs_core_config(const bs_core *core) { return core->config; }
 const bs_ports *bs_core_ports(const bs_core *core) { return core->ports; }
+bs_path_style bs_core_path_style(const bs_core *core) { return core->ports->fs->path_style; }
+char *bs_core_shown_path(const bs_core *core, const char *path)
+{
+    return bs_path_display(bs_core_path_style(core), path);
+}
 int64_t bs_core_wall_ms(const bs_core *core) { return wall_now(core); }
 
 const bs_screen *bs_core_content_screen(const bs_core *core)

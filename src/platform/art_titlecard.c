@@ -10,6 +10,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "platform/platform.h"
 
 #define MAX_LINES 5
 
@@ -32,7 +33,9 @@ static bool load_face(const char *font_path)
         return false;
     }
     if (FT_New_Face(T.lib, font_path, 0, &T.face) != 0) {
-        BS_LOG_W("artwork", "title cards: can't load the font %s; they'll be plain", font_path);
+        char *shown = bs_path_display(bs_posix_fs()->path_style, font_path);
+        BS_LOG_W("artwork", "title cards: can't load the font %s; they'll be plain", shown);
+        free(shown);
         T.failed = true;
         return false;
     }

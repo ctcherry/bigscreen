@@ -124,7 +124,7 @@ static int fs_make_dirs(void *self, const char *path, unsigned mode)
 
 static int fs_probe_writable_dir(void *self, const char *path)
 {
-    char *probe = bs_path_join(path, ".bigscreen-write-test-XXXXXX");
+    char *probe = bs_path_join(BS_PATH_POSIX, path, ".bigscreen-write-test-XXXXXX");
     int fd = mkstemp(probe);
     int err = fd < 0 ? errno : 0;
     if (fd >= 0) {
@@ -285,6 +285,7 @@ static const bs_fs_port posix_fs = {
     .probe_readable = fs_probe_readable,
     .list_subdirs = fs_list_subdirs,
     .probe_start = fs_probe_start,
+    .path_style = BS_PATH_POSIX,
 };
 
 const bs_fs_port *bs_posix_fs(void) { return &posix_fs; }

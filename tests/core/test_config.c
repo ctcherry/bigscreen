@@ -530,6 +530,146 @@ static void test_path_map_rule_errors(void)
     test_env_free(env);
 }
 
+/* ---- Windows paths ------------------------------------------------------------ */
+/*
+ * A Windows host (the fake fs in the windows style): home is C:\Users\ann
+ * and config.toml is in %APPDATA%\bigscreen. Drive and UNC paths are
+ * files under root/drives (fake_fs_windows). TOML literal strings ('...')
+ * keep the backslashes as written.
+ */
+
+#define WIN_HOME "C:/Users/ann"
+#define WIN_CONFIG WIN_HOME "/AppData/Roaming/bigscreen/config.toml"
+#define SONARR_URL "[sonarr]\nurl = \"http://nas:8989\"\n"
+#define RADARR_URL "[radarr]\nurl = \"http://nas:7878\"\n"
+
+static const bs_config_result *load_windows(test_env *env, const char *toml)
+{
+    fake_fs_windows(&env->fs, test_env_mkdir(env, "drives"));
+    test_env_write(env, "drives/C/Users/ann/AppData/Roaming/bigscreen/config.toml", toml, 0600);
+    bs_config_result_free(env->config_result);
+    env->config_result = bs_config_load(&env->fs.port, WIN_HOME, WIN_CONFIG);
+    return env->config_result;
+}
+
+static void test_windows_drive_and_unc_paths_are_absolute(void)
+{
+    test_env *env = test_env_new();
+    test_env_write(env, "drives/D/keys/sonarr.key", "s-key\n", 0600);
+    test_env_write(env, "drives/UNC/Vault/Public/keys/radarr.key", "r-key\n", 0600);
+    const bs_config_result *r = load_windows(env,
+        SONARR_URL "api_key_file = 'D:\\keys\\sonarr.key'\n"
+        RADARR_URL "api_key_file = '\\\\Vault\\Public\\keys\\radarr.key'\n"
+        "[[path_map]]\nfrom = \"/data/tv\"\nto = 'D:\\Media\\TV'\n"
+        "[[path_map]]\nfrom = 'C:\\Movies'\nto = '\\\\Vault\\Public\\Media'\n"
+        "[[path_map]]\nfrom = \"/data/music\"\nto = \"E:/Music\"\n");
+    EXPECT_OK(r);
+    CHECK_INT(r->diags.count, 0);
+    if (r->config) {
+        CHECK_STR(r->config->sonarr.api_key, "s-key");
+        CHECK_STR(r->config->sonarr.api_key_file, "D:/keys/sonarr.key");
+        CHECK_STR(r->config->radarr.api_key, "r-key");
+        CHECK_STR(r->config->radarr.api_key_file, "//Vault/Public/keys/radarr.key");
+        CHECK_INT(r->config->path_map_count, 3);
+        CHECK_STR(r->config->path_map[0].to, "D:/Media/TV");
+        CHECK_STR(r->config->path_map[1].from, "C:\\Movies"); /* as the Source spells it */
+        CHECK_STR(r->config->path_map[1].to, "//Vault/Public/Media");
+        CHECK_STR(r->config->path_map[2].to, "E:/Music");
+    }
+    test_env_free(env);
+}
+
+static void test_windows_home_and_relative_key_files(void)
+{
+    test_env *env = test_env_new();
+    test_env_write(env, "drives/C/Users/ann/bigscreen/key.txt", "s-key", 0600);
+    test_env_write(env, "drives/C/Users/ann/AppData/Roaming/bigscreen/keys/radarr.key", "r-key", 0600);
+    const bs_config_result *r = load_windows(env,
+        SONARR_URL "api_key_file = '~\\bigscreen\\key.txt'\n"
+        RADARR_URL "api_key_file = 'keys\\radarr.key'\n");
+    EXPECT_OK(r);
+    if (r->config) {
+        CHECK_STR(r->config->sonarr.api_key, "s-key");
+        CHECK_STR(r->config->sonarr.api_key_file, WIN_HOME "/bigscreen/key.txt");
+        CHECK_STR(r->config->radarr.api_key, "r-key");
+        CHECK_STR(r->config->radarr.api_key_file, WIN_HOME "/AppData/Roaming/bigscreen/keys/radarr.key");
+    }
+    test_env_free(env);
+
+    env = test_env_new();
+    test_env_write(env, "drives/C/Users/ann/bigscreen/key.txt", "s-key", 0600);
+    r = load_windows(env, SONARR_URL "api_key_file = \"~/bigscreen/key.txt\"\n" RADARR_URL "api_key = \"k\"\n");
+    EXPECT_OK(r);
+    if (r->config)
+        CHECK_STR(r->config->sonarr.api_key_file, WIN_HOME "/bigscreen/key.txt");
+    test_env_free(env);
+}
+
+static void test_windows_rootless_and_drive_relative_paths_are_rejected(void)
+{
+    test_env *env = test_env_new();
+    const bs_config_result *r = load_windows(env,
+        SONARR_URL "api_key_file = '\\keys\\sonarr.key'\n"
+        RADARR_URL "api_key_file = 'C:radarr.key'\n"
+        "[[path_map]]\nfrom = \"/data/a\"\nto = '\\Media'\n"
+        "[[path_map]]\nfrom = \"/data/b\"\nto = 'D:Media\\TV'\n"
+        "[[path_map]]\nfrom = \"/data/c\"\nto = '\\\\Vault'\n"
+        "[[path_map]]\nfrom = \"/data/d\"\nto = 'Media\\TV'\n");
+    EXPECT_ERROR(r, "sonarr.api_key_file",
+                 "sonarr.api_key_file \"\\keys\\sonarr.key\" starts with \\ but has no drive letter. "
+                 "Write it in full, such as \"C:\\keys\\sonarr.key\".");
+    EXPECT_ERROR(r, "radarr.api_key_file",
+                 "radarr.api_key_file \"C:radarr.key\" has a drive letter but no \\ after it. "
+                 "Write it in full, such as \"C:\\radarr.key\".");
+    EXPECT_ERROR(r, "path_map[1].to",
+                 "[[path_map]] rule 1 to \"\\Media\" starts with \\ but has no drive letter. "
+                 "Write it in full, such as \"C:\\Media\".");
+    EXPECT_ERROR(r, "path_map[2].to",
+                 "[[path_map]] rule 2 to \"D:Media\\TV\" has a drive letter but no \\ after it. "
+                 "Write it in full, such as \"D:\\Media\\TV\".");
+    EXPECT_ERROR(r, "path_map[3].to",
+                 "[[path_map]] rule 3 to \"\\\\Vault\" names a server but no share. "
+                 "Write it as \"\\\\server\\share\\folder\".");
+    EXPECT_ERROR(r, "path_map[4].to",
+                 "[[path_map]] rule 4 to \"Media\\TV\" must be an absolute path, such as \"D:\\TV\" or "
+                 "\"\\\\nas\\media\\tv\".");
+    test_env_free(env);
+}
+
+static void test_windows_key_file_errors_show_backslashes(void)
+{
+    test_env *env = test_env_new();
+    test_env_mkdir(env, "drives/D/keys");
+    const bs_config_result *r = load_windows(env,
+        SONARR_URL "api_key_file = 'D:\\keys\\missing.key'\n" RADARR_URL "api_key = \"k\"\n");
+    EXPECT_ERROR(r, "sonarr.api_key_file",
+                 "sonarr.api_key_file \"D:\\keys\\missing.key\" can't be read (No such file or directory).");
+    test_env_free(env);
+}
+
+/* On Linux a backslash is just a character in a name: nothing changes. */
+static void test_posix_style_has_no_drive_letters(void)
+{
+    test_env *env = test_env_new();
+    const bs_config_result *r = load(env,
+        SOURCES "[[path_map]]\nfrom = \"/data/a\"\nto = 'D:\\Media'\n"
+                "[[path_map]]\nfrom = \"/data/b\"\nto = '\\Media'\n");
+    EXPECT_ERROR(r, "path_map[1].to",
+                 "[[path_map]] rule 1 to \"D:\\Media\" must be an absolute path, such as \"/var/mnt/nas/tv\".");
+    EXPECT_ERROR(r, "path_map[2].to",
+                 "[[path_map]] rule 2 to \"\\Media\" must be an absolute path, such as \"/var/mnt/nas/tv\".");
+    test_env_free(env);
+
+    env = test_env_new();
+    test_env_write(env, "config/bigscreen/~\\key.txt", "s-key", 0600);
+    r = load(env, "[sonarr]\nurl = \"http://nas:8989\"\napi_key_file = '~\\key.txt'\n"
+                  "[radarr]\nurl = \"http://nas:7878\"\napi_key = \"k\"\n");
+    EXPECT_OK(r); /* "~\" is a folder name next to the config, not home */
+    if (r->config)
+        CHECK_STR(r->config->sonarr.api_key, "s-key");
+    test_env_free(env);
+}
+
 static void test_path_map_duplicate_from_is_an_error(void)
 {
     test_env *env = test_env_new();
@@ -591,7 +731,7 @@ static void test_toml_syntax_error_names_the_file(void)
 static void test_missing_config_file_is_an_error(void)
 {
     test_env *env = test_env_new();
-    char *path = bs_path_join(env->root, "absent.toml");
+    char *path = bs_path_join(BS_PATH_POSIX, env->root, "absent.toml");
     bs_config_result *r = bs_config_load(&env->fs.port, NULL, path);
     CHECK(r->config == NULL);
     EXPECT_DIAG(r, BS_ERROR, "", "can't be read (No such file or directory)");
@@ -686,6 +826,11 @@ int main(void)
     RUN(test_mpv_values_must_be_scalars);
     RUN(test_mpv_must_be_a_table);
     RUN(test_path_map_rule_errors);
+    RUN(test_windows_drive_and_unc_paths_are_absolute);
+    RUN(test_windows_home_and_relative_key_files);
+    RUN(test_windows_rootless_and_drive_relative_paths_are_rejected);
+    RUN(test_windows_key_file_errors_show_backslashes);
+    RUN(test_posix_style_has_no_drive_letters);
     RUN(test_path_map_duplicate_from_is_an_error);
     RUN(test_path_map_same_from_for_different_sources_is_fine);
     RUN(test_path_map_must_be_an_array_of_tables);

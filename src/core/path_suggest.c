@@ -99,7 +99,7 @@ static void try_dir(bs_path_suggestions *s, const bs_fs_port *fs, const char *di
         if (it->to)
             continue;
         if (it->sample) {
-            char *candidate = bs_path_join(dir, it->looked_for);
+            char *candidate = bs_path_join(fs->path_style, dir, it->looked_for);
             bs_fs_stat st;
             if (fs->stat(fs->self, candidate, &st) == 0 && !st.is_dir)
                 it->to = bs_xstrdup(dir);
@@ -141,7 +141,7 @@ static void search_share(bs_path_suggestions *s, const bs_fs_port *fs, const cha
                     }
                     if (tail == cap)
                         queue = bs_xrealloc(queue, (cap *= 2) * sizeof *queue);
-                    queue[tail++] = (queued_dir){bs_path_join(d.path, names[i]), d.depth + 1};
+                    queue[tail++] = (queued_dir){bs_path_join(fs->path_style, d.path, names[i]), d.depth + 1};
                     free(names[i]);
                 }
             }
@@ -164,8 +164,10 @@ bs_path_suggestions *bs_path_suggest(const bs_config *config, const bs_fs_port *
         char *why = !err ? bs_xstrdup("isn't a folder")
                     : err == ENOENT ? bs_xstrdup("doesn't exist")
                                     : bs_xasprintf("can't be opened (%s)", strerror(err));
+        char *shown = bs_path_display(fs->path_style, share_root);
         problem(s, bs_xasprintf("The share root %s %s. Pass the folder the Media Share is mounted under, such as /var/mnt.",
-                                share_root, why));
+                                shown, why));
+        free(shown);
         free(why);
         return s;
     }

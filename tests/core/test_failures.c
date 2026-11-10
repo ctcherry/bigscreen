@@ -67,12 +67,12 @@ static void advance(test_env *env, int64_t ms)
 }
 
 /* /movies and /tv map to share/movies and share/tv. */
-static char *movies_dir(test_env *env) { return bs_path_join(env->share_dir, "movies"); }
+static char *movies_dir(test_env *env) { return bs_path_join(BS_PATH_POSIX, env->share_dir, "movies"); }
 
 static void load_config(test_env *env)
 {
     char *movies = movies_dir(env);
-    char *tv = bs_path_join(env->share_dir, "tv");
+    char *tv = bs_path_join(BS_PATH_POSIX, env->share_dir, "tv");
     char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/movies\"\nto = \"%s\"\n"
                               "[[path_map]]\nfrom = \"/tv\"\nto = \"%s\"\n",
                               test_minimal_config, movies, tv);
@@ -123,7 +123,7 @@ static char *file_of(test_env *env, int n)
 {
     char *dir = movies_dir(env);
     char *name = bs_xasprintf("m%02d.mkv", n);
-    char *path = bs_path_join(dir, name);
+    char *path = bs_path_join(BS_PATH_POSIX, dir, name);
     free(dir);
     free(name);
     return path;
@@ -251,6 +251,40 @@ static void test_an_unavailable_share_raises_the_notice_and_marks_nothing(void)
     CHECK(!grid_item(core, 0)->unplayable);
     free(sentence);
     free(dir);
+    test_env_free(env);
+}
+
+/* A Windows host (the fake fs in the windows style): Radarr's /movies is
+ * D:\Movies. The message, its detail and the Notice show backslashes. */
+static void test_on_windows_the_message_and_notice_show_backslashes(void)
+{
+    test_env *env = test_env_new();
+    fake_fs_windows(&env->fs, test_env_mkdir(env, "drives"));
+    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/movies\"\nto = 'D:\\Movies'\n", test_minimal_config);
+    CHECK(test_env_load_config(env, toml)->config != NULL);
+    free(toml);
+    fake_movie movies[] = {{.tmdb = 1001, .title = "Movie 01", .year = 2000, .file = "/movies/m01.mkv",
+                            .date_added = "2026-01-01T00:00:00Z", .size = 1000},
+                           {.tmdb = 1002, .title = "Movie 02", .year = 2000, .file = "/movies/m02.mkv",
+                            .date_added = "2026-01-01T00:00:00Z", .size = 1000}};
+    test_env_write(env, "drives/D/Movies/m01.mkv", "not really a video", 0644);
+    fake_radarr_serve_movies(&env->http, movies, 2);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    test_open_section(core, BS_RAIL_MOVIES);
+
+    /* m02 isn't there, but the share is: not found, with the file's path */
+    play(core, 1);
+    CHECK_STR(pb(core)->message, "This file isn't on the Media Share. Check the path mapping or Radarr.");
+    CHECK_STR(pb(core)->detail, "D:\\Movies\\m02.mkv");
+    press(core, BS_ACTION_BACK);
+    press(core, BS_ACTION_BACK);
+
+    /* the share itself is gone */
+    fake_fs_fail(&env->fs, "D:/Movies", ENOENT);
+    play(core, 0);
+    CHECK_STR(pb(core)->message, SHARE_GONE_PREFIX "D:\\Movies.");
+    CHECK_STR(notice(core, "media-share"), SHARE_GONE_PREFIX "D:\\Movies.");
     test_env_free(env);
 }
 
@@ -704,6 +738,7 @@ int main(void)
     RUN(test_each_file_check_reason_is_one_sentence_with_its_detail);
     RUN(test_an_empty_mount_point_is_the_share_being_unavailable_not_a_missing_file);
     RUN(test_an_unavailable_share_raises_the_notice_and_marks_nothing);
+    RUN(test_on_windows_the_message_and_notice_show_backslashes);
     RUN(test_each_player_reason_at_the_start);
     RUN(test_a_mark_shows_on_the_poster_and_page_and_play_clears_it);
     RUN(test_an_upgraded_file_starts_clean);

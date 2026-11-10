@@ -28,7 +28,7 @@ static int user_version(sqlite3 *db)
     return version;
 }
 
-static int migrate(sqlite3 *db, const char *path, const bs_migration *migrations, size_t count, char **error)
+static int migrate(sqlite3 *db, const char *shown, const bs_migration *migrations, size_t count, char **error)
 {
     int current = user_version(db);
     if (current < 0) {
@@ -55,12 +55,13 @@ static int migrate(sqlite3 *db, const char *path, const bs_migration *migrations
             free(detail);
             return rc;
         }
-        BS_LOG_I("store", "%s: applied migration %d (%s)", path, m->version, m->name);
+        BS_LOG_I("store", "%s: applied migration %d (%s)", shown, m->version, m->name);
     }
     return SQLITE_OK;
 }
 
-sqlite3 *bs_db_open(const char *path, const bs_migration *migrations, size_t count, char **error)
+sqlite3 *bs_db_open(const char *path, bs_path_style style, const bs_migration *migrations, size_t count,
+                    char **error)
 {
     sqlite3 *db = NULL;
     *error = NULL;
@@ -71,9 +72,12 @@ sqlite3 *bs_db_open(const char *path, const bs_migration *migrations, size_t cou
         return NULL;
     }
     sqlite3_busy_timeout(db, 2000);
-    if (exec(db, "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;", error) !=
-            SQLITE_OK ||
-        migrate(db, path, migrations, count, error) != SQLITE_OK) {
+    char *shown = bs_path_display(style, path);
+    bool ok = exec(db, "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;", error) ==
+                  SQLITE_OK &&
+              migrate(db, shown, migrations, count, error) == SQLITE_OK;
+    free(shown);
+    if (!ok) {
         sqlite3_close(db);
         return NULL;
     }

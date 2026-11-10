@@ -98,7 +98,7 @@ static bool share_reachable(bs_core *core, const char *root, const char *path, i
     if (err != ENOENT)
         return true;
     if (path) {
-        char *parent = bs_path_dirname(path);
+        char *parent = bs_path_dirname(fs->path_style, path);
         bool there = fs->stat(fs->self, parent, &st) == 0 && st.is_dir;
         free(parent);
         if (there)
@@ -125,7 +125,9 @@ static void set_mark(bs_core *core, const bs_playback *p, bs_failure reason, con
         free(error);
         return;
     }
-    BS_LOG_I("playback", "%s is Unplayable: %s", p->path, bs_failure_id(reason));
+    char *shown = bs_core_shown_path(core, p->path);
+    BS_LOG_I("playback", "%s is Unplayable: %s", shown, bs_failure_id(reason));
+    free(shown);
     bs_core_data_changed(core); /* the mark and reason line, everywhere */
 }
 
@@ -133,10 +135,12 @@ static void set_mark(bs_core *core, const bs_playback *p, bs_failure reason, con
  * is the errno text or mpv's message, for the log and Unknown's detail. */
 static void fail(bs_core *core, bs_playback *p, bs_failure reason, const char *codec, const char *raw, bool mid_play)
 {
-    BS_LOG_W("playback", "%s %s: %s (%s)", mid_play ? "playback stopped:" : "couldn't play", p->path ? p->path : p->key,
+    char *shown = p->path ? bs_core_shown_path(core, p->path) : bs_xstrdup(p->key);
+    char *shown_root = p->share_root ? bs_core_shown_path(core, p->share_root) : NULL;
+    BS_LOG_W("playback", "%s %s: %s (%s)", mid_play ? "playback stopped:" : "couldn't play", shown,
              bs_failure_id(reason), raw && *raw ? raw : "no detail");
     if (reason == BS_FAILURE_SHARE_UNAVAILABLE)
-        bs_core_notice_raise(core, "media-share", "The Media Share isn't available at %s.", p->share_root);
+        bs_core_notice_raise(core, "media-share", "The Media Share isn't available at %s.", shown_root);
     if (p->path && (mid_play ? bs_failure_marks_mid_play(reason) : bs_failure_marks_at_start(reason)))
         set_mark(core, p, reason, codec);
     const bs_player_port *player = bs_core_ports(core)->player;
@@ -151,14 +155,16 @@ static void fail(bs_core *core, bs_playback *p, bs_failure reason, const char *c
     }
     char *detail = NULL;
     if (reason == BS_FAILURE_NOT_FOUND)
-        detail = bs_xstrdup(p->path);
+        detail = bs_xstrdup(p->path ? shown : NULL);
     else if (reason == BS_FAILURE_PERMISSION)
         detail = bs_xstrdup("Run bigscreen --check --files to list every file with this problem.");
     else if (reason == BS_FAILURE_UNKNOWN && raw && *raw)
         detail = bs_xstrdup(raw);
     bs_pb_show_failure(core, p,
-                       bs_failure_sentence(reason, reason == BS_FAILURE_SHARE_UNAVAILABLE ? p->share_root : codec,
+                       bs_failure_sentence(reason, reason == BS_FAILURE_SHARE_UNAVAILABLE ? shown_root : codec,
                                            source_name(p)));
+    free(shown_root);
+    free(shown);
     free(p->heading);
     p->heading = mid_play ? bs_xstrdup("Playback stopped") : NULL;
     free(p->detail);
@@ -214,7 +220,9 @@ void bs_pb_fail_check(bs_core *core, bs_playback *p, char *path, const char *sha
     p->stall_since_ms = bs_pb_monotonic_now(core);
     if (probe_out_on(p, share_root)) {
         /* That share hasn't answered an earlier check: wait for it. */
-        BS_LOG_I("playback", "%s: waiting for the Media Share at %s to answer", p->key, share_root);
+        char *shown = bs_core_shown_path(core, share_root);
+        BS_LOG_I("playback", "%s: waiting for the Media Share at %s to answer", p->key, shown);
+        free(shown);
         p->share_wait = true;
         p->waiting = true;
         return;
@@ -237,7 +245,9 @@ bool bs_playback_on_fs_result(bs_core *core, bs_playback *p, uint64_t id, int er
         p->probe_id = 0;
         on_answer(core, p, err);
     } else {
-        BS_LOG_D("playback", "late start check on %s: %s", root, err ? strerror(err) : "fine");
+        char *shown = bs_core_shown_path(core, root);
+        BS_LOG_D("playback", "late start check on %s: %s", shown, err ? strerror(err) : "fine");
+        free(shown);
         if (!err)
             bs_core_notice_clear(core, "media-share");
         if (starting && p->share_wait && p->share_root && strcmp(p->share_root, root) == 0 &&
@@ -264,7 +274,9 @@ void bs_pb_fail_on_loaded(bs_core *core, bs_playback *p)
         BS_LOG_E("playback", "%s", error);
         free(error);
     } else if (cleared) {
-        BS_LOG_I("playback", "%s plays now: no longer Unplayable", p->path);
+        char *shown = bs_core_shown_path(core, p->path);
+        BS_LOG_I("playback", "%s plays now: no longer Unplayable", shown);
+        free(shown);
         bs_core_data_changed(core);
     }
 }

@@ -271,7 +271,7 @@ static void test_a_file_missing_from_the_share_is_a_message(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env, NULL);
-    char *file = bs_path_join(env->share_dir, "m01.mkv");
+    char *file = bs_path_join(BS_PATH_POSIX, env->share_dir, "m01.mkv");
     fake_fs_fail(&env->fs, file, ENOENT);
     open_page(core, 0);
     press(core, BS_ACTION_SELECT);
@@ -289,7 +289,7 @@ static void test_an_unreadable_file_is_a_message(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env, NULL);
-    char *file = bs_path_join(env->share_dir, "m01.mkv");
+    char *file = bs_path_join(BS_PATH_POSIX, env->share_dir, "m01.mkv");
     fake_fs_fail(&env->fs, file, EACCES);
     free(file);
     open_page(core, 0);

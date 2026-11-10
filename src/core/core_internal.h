@@ -18,6 +18,10 @@
 sqlite3 *bs_core_library_db(const bs_core *core);
 const bs_config *bs_core_config(const bs_core *core);
 const bs_ports *bs_core_ports(const bs_core *core);
+/* The host's path style, from the fs port (util.h). */
+bs_path_style bs_core_path_style(const bs_core *core);
+/* `path` as a person reads it, for Notices, pages and the log. Free it. */
+char *bs_core_shown_path(const bs_core *core, const char *path);
 
 /* The screen stack, for the rail and the screens that sit above a section.
  * Pushing or popping marks the Screen Model dirty. */

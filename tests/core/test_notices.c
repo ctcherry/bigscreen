@@ -189,7 +189,7 @@ static void serve_healthy_sources(test_env *env)
 
 static void remove_share_file(test_env *env, const char *relpath)
 {
-    char *path = bs_path_join(env->root, relpath);
+    char *path = bs_path_join(BS_PATH_POSIX, env->root, relpath);
     unlink(path);
     free(path);
 }
@@ -531,7 +531,7 @@ static void test_an_unreadable_sample_file_raises_the_permission_notice(void)
     load_config(env, NULL);
     env->run_background_checks = true;
     serve_healthy_sources(env);
-    char *bluey = bs_path_join(env->root, "share/TV/Bluey/Season 1/Bluey - S01E01.mkv");
+    char *bluey = bs_path_join(BS_PATH_POSIX, env->root, "share/TV/Bluey/Season 1/Bluey - S01E01.mkv");
     fake_fs_fail(&env->fs, bluey, EACCES);
     bs_core *core = test_env_start(env);
     bs_core_tick(core);
@@ -548,7 +548,7 @@ static void test_a_media_share_that_cannot_be_reached_raises_the_unavailable_not
     load_config(env, NULL);
     env->run_background_checks = true;
     serve_healthy_sources(env);
-    char *movies = bs_path_join(env->root, "share/Movies");
+    char *movies = bs_path_join(BS_PATH_POSIX, env->root, "share/Movies");
     fake_fs_fail(&env->fs, movies, EIO);
     bs_core *core = test_env_start(env);
     bs_core_tick(core);

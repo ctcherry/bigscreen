@@ -28,7 +28,7 @@ static fixture *fixture_new(void)
         .home = NULL,
         .config_file = bs_xstrdup(f->env->config_path),
         .dirs = {bs_xstrdup(f->env->dirs.cache), bs_xstrdup(f->env->dirs.data), bs_xstrdup(f->env->dirs.state)},
-        .log_file = bs_path_join(f->env->dirs.state, "bigscreen.log"),
+        .log_file = bs_path_join(BS_PATH_POSIX, f->env->dirs.state, "bigscreen.log"),
     };
     return f;
 }
@@ -192,7 +192,7 @@ static void test_sample_file_problems(void)
     write_config(f, "");
     healthy_sources(f);
     share_files(f);
-    char *dune = bs_path_join(f->env->root, "share/Movies/Dune (2021)/Dune.mkv");
+    char *dune = bs_path_join(BS_PATH_POSIX, f->env->root, "share/Movies/Dune (2021)/Dune.mkv");
     fake_fs_fail(&f->env->fs, dune, EIO);
     run(f);
     CHECK_CONTAINS(f->out, "F The Media Share couldn't read Radarr's sample file ");

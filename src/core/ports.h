@@ -22,6 +22,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/util.h"
+
 /* ---- Clock -------------------------------------------------------------- */
 
 typedef struct bs_clock_port {
@@ -74,6 +76,10 @@ typedef struct bs_fs_port {
      * register the id before calling. Every started probe gets exactly one
      * answer. NULL = not supported: use probe_readable. */
     void (*probe_start)(void *self, const char *path, uint64_t id);
+    /* How this host spells paths (util.h): roots, and how a person reads
+     * them. Every path the core joins, checks or shows follows it. Zero
+     * (a fake that doesn't set it) is posix. */
+    bs_path_style path_style;
 } bs_fs_port;
 
 /* ---- Catalog Source HTTP --------------------------------------------------- */

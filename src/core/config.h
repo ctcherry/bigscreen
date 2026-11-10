@@ -85,8 +85,9 @@ typedef struct bs_config_result {
     bs_diags diags;
 } bs_config_result;
 
-/* Reads and validates the file through the fs port. `home` (may be NULL)
- * expands a leading "~/" in api_key_file. Also warns when the file, or an
+/* Reads and validates the file through the fs port, whose path_style
+ * decides which paths are absolute (drive letters and UNC under windows).
+ * `home` (may be NULL) expands a leading "~/" in api_key_file. Also warns when the file, or an
  * api_key_file, is group- or world-readable. Never returns NULL. */
 bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const char *path);
 void bs_config_result_free(bs_config_result *result);

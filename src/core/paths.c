@@ -10,11 +10,11 @@ static char *base_dir(const char *(*lookup)(const char *), const char *var, cons
 {
     const char *value = lookup(var);
     if (value && value[0] == '/')
-        return bs_path_join(value, "bigscreen");
+        return bs_path_join(BS_PATH_POSIX, value, "bigscreen");
     if (!home)
         return NULL;
-    char *base = bs_path_join(home, fallback);
-    char *dir = bs_path_join(base, "bigscreen");
+    char *base = bs_path_join(BS_PATH_POSIX, home, fallback);
+    char *dir = bs_path_join(BS_PATH_POSIX, base, "bigscreen");
     free(base);
     return dir;
 }
@@ -33,9 +33,9 @@ bool bs_paths_from_env(const char *(*lookup)(const char *name), bs_paths *out)
     out->dirs.data = base_dir(lookup, "XDG_DATA_HOME", home, ".local/share");
     out->dirs.state = base_dir(lookup, "XDG_STATE_HOME", home, ".local/state");
     if (config_dir)
-        out->config_file = bs_path_join(config_dir, "config.toml");
+        out->config_file = bs_path_join(BS_PATH_POSIX, config_dir, "config.toml");
     if (out->dirs.state)
-        out->log_file = bs_path_join(out->dirs.state, "bigscreen.log");
+        out->log_file = bs_path_join(BS_PATH_POSIX, out->dirs.state, "bigscreen.log");
     free(config_dir);
     if (!out->config_file || !out->dirs.cache || !out->dirs.data || !out->dirs.state) {
         bs_paths_free(out);
@@ -76,7 +76,7 @@ static char *host_name_of_sandbox_path(const bs_paths *paths, size_t home_len, c
     return NULL;
 }
 
-char *bs_paths_display(const bs_paths *paths, const char *path)
+static char *home_relative(const bs_paths *paths, const char *path)
 {
     if (paths->home) {
         size_t n = strlen(paths->home);
@@ -94,5 +94,15 @@ char *bs_paths_display(const bs_paths *paths, const char *path)
     return bs_xstrdup(path);
 }
 
-char *bs_dirs_catalog_db(const bs_dirs *dirs) { return bs_path_join(dirs->cache, "catalog.db"); }
-char *bs_dirs_state_db(const bs_dirs *dirs) { return bs_path_join(dirs->data, "state.db"); }
+char *bs_paths_display(const bs_paths *paths, bs_path_style style, const char *path)
+{
+    char *internal = home_relative(paths, path);
+    char *shown = bs_path_display(style, internal);
+    free(internal);
+    return shown;
+}
+
+/* The XDG rules above are POSIX ones, so their joins use the posix style;
+ * a join below a folder that isn't a bare root reads the same in both. */
+char *bs_dirs_catalog_db(const bs_dirs *dirs) { return bs_path_join(BS_PATH_POSIX, dirs->cache, "catalog.db"); }
+char *bs_dirs_state_db(const bs_dirs *dirs) { return bs_path_join(BS_PATH_POSIX, dirs->data, "state.db"); }

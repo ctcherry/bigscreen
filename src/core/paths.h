@@ -12,6 +12,8 @@
 
 #include <stdbool.h>
 
+#include "core/util.h"
+
 typedef struct bs_dirs {
     char *cache;
     char *data;
@@ -35,8 +37,9 @@ void bs_paths_free(bs_paths *paths);
  * In a Flatpak (FLATPAK_ID set) the bind-mounted
  * ~/.var/app/<id>/{config,cache,data}/bigscreen show under their host names
  * (~/.config/bigscreen, ~/.cache/bigscreen, ~/.local/share/bigscreen): same
- * directory, the one the admin edits (ADR 0006). */
-char *bs_paths_display(const bs_paths *paths, const char *path);
+ * directory, the one the admin edits (ADR 0006). Under the windows style,
+ * with backslashes (bs_path_display). */
+char *bs_paths_display(const bs_paths *paths, bs_path_style style, const char *path);
 
 char *bs_dirs_catalog_db(const bs_dirs *dirs);
 char *bs_dirs_state_db(const bs_dirs *dirs);

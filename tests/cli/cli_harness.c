@@ -49,14 +49,14 @@ cli_env *cli_env_new(void)
     env->root = bs_xasprintf("%s/bigscreen-cli-XXXXXX", tmp && *tmp ? tmp : "/tmp");
     if (!mkdtemp(env->root))
         die("mkdtemp");
-    env->home = bs_path_join(env->root, "home");
-    env->config_home = bs_path_join(env->home, ".config");
-    env->cache_home = bs_path_join(env->home, ".cache");
-    env->data_home = bs_path_join(env->home, ".local/share");
-    env->state_home = bs_path_join(env->home, ".local/state");
-    env->config_path = bs_path_join(env->config_home, "bigscreen/config.toml");
-    env->log_path = bs_path_join(env->state_home, "bigscreen/bigscreen.log");
-    env->runtime_dir = bs_path_join(env->root, "run");
+    env->home = bs_path_join(BS_PATH_POSIX, env->root, "home");
+    env->config_home = bs_path_join(BS_PATH_POSIX, env->home, ".config");
+    env->cache_home = bs_path_join(BS_PATH_POSIX, env->home, ".cache");
+    env->data_home = bs_path_join(BS_PATH_POSIX, env->home, ".local/share");
+    env->state_home = bs_path_join(BS_PATH_POSIX, env->home, ".local/state");
+    env->config_path = bs_path_join(BS_PATH_POSIX, env->config_home, "bigscreen/config.toml");
+    env->log_path = bs_path_join(BS_PATH_POSIX, env->state_home, "bigscreen/bigscreen.log");
+    env->runtime_dir = bs_path_join(BS_PATH_POSIX, env->root, "run");
     mkdirs(env->home);
     mkdirs(env->runtime_dir);
     return env;
@@ -102,7 +102,7 @@ void cli_env_free(cli_env *env)
 
 static void write_file(const char *path, const char *contents, unsigned mode)
 {
-    char *dir = bs_path_dirname(path);
+    char *dir = bs_path_dirname(BS_PATH_POSIX, path);
     mkdirs(dir);
     free(dir);
     unlink(path);
@@ -117,7 +117,7 @@ static void write_file(const char *path, const char *contents, unsigned mode)
 
 char *cli_env_write(cli_env *env, const char *relpath, const char *contents, unsigned mode)
 {
-    char *path = bs_path_join(env->root, relpath);
+    char *path = bs_path_join(BS_PATH_POSIX, env->root, relpath);
     write_file(path, contents, mode);
     return path;
 }
@@ -126,7 +126,7 @@ void cli_env_write_config(cli_env *env, const char *toml, unsigned mode) { write
 
 char *cli_env_mkdir(cli_env *env, const char *relpath)
 {
-    char *path = bs_path_join(env->root, relpath);
+    char *path = bs_path_join(BS_PATH_POSIX, env->root, relpath);
     mkdirs(path);
     return path;
 }
@@ -392,12 +392,12 @@ cli_source *cli_source_start(cli_env *env, const char *api_key)
         die("too many fake sources");
     cli_source *s = bs_xcalloc(1, sizeof *s);
     char *rel = bs_xasprintf("source-%d", env->source_count);
-    s->dir = bs_path_join(env->root, rel);
+    s->dir = bs_path_join(BS_PATH_POSIX, env->root, rel);
     free(rel);
-    s->routes = bs_path_join(s->dir, "routes");
-    s->log = bs_path_join(s->dir, "requests.log");
+    s->routes = bs_path_join(BS_PATH_POSIX, s->dir, "routes");
+    s->log = bs_path_join(BS_PATH_POSIX, s->dir, "requests.log");
     mkdirs(s->routes);
-    char *port_file = bs_path_join(s->dir, "port");
+    char *port_file = bs_path_join(BS_PATH_POSIX, s->dir, "port");
     write_file(s->log, "", 0600);
 
     s->pid = fork();
@@ -432,7 +432,7 @@ const char *cli_source_url(const cli_source *source) { return source->url; }
 void cli_source_route(cli_source *source, const char *path, int status, const char *body)
 {
     char *name = bs_xasprintf("%06d.route", source->route_count++);
-    char *file = bs_path_join(source->routes, name);
+    char *file = bs_path_join(BS_PATH_POSIX, source->routes, name);
     char *contents = bs_xasprintf("%s %d\n%s", path, status, body);
     write_file(file, contents, 0600);
     free(contents);
@@ -448,7 +448,7 @@ void cli_source_route_file(cli_source *source, const char *path, int status, con
         exit(99);
     }
     char *name = bs_xasprintf("%06d.route", source->route_count++);
-    char *file = bs_path_join(source->routes, name);
+    char *file = bs_path_join(BS_PATH_POSIX, source->routes, name);
     FILE *out = fopen(file, "wb");
     if (!out) {
         perror(file);

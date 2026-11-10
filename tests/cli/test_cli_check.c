@@ -62,7 +62,7 @@ static void test_good_config_passes(void)
 static void test_missing_to_fails(void)
 {
     cli_env *env = cli_env_new();
-    char *missing = bs_path_join(env->root, "share/nope");
+    char *missing = bs_path_join(BS_PATH_POSIX, env->root, "share/nope");
     char *src = sources(env);
     char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/data\"\nto = \"%s\"\n", src, missing);
     free(src);

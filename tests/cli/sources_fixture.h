@@ -38,9 +38,9 @@ static inline void sources_fixture_init(sources_fixture *f)
     free(cli_env_write(f->env, "share/nas/Public/TV/Bluey/Season 1/Bluey - S01E01.mkv", "video", 0644));
     free(cli_env_write(f->env, "share/nas/Public/Movies/Dune (2021)/Dune (2021).mkv", "video", 0644));
     free(cli_env_mkdir(f->env, "share/nas/Public/Music/Album"));
-    f->share = bs_path_join(f->env->root, "share");
-    f->tv = bs_path_join(f->env->root, "share/nas/Public/TV");
-    f->movies = bs_path_join(f->env->root, "share/nas/Public/Movies");
+    f->share = bs_path_join(BS_PATH_POSIX, f->env->root, "share");
+    f->tv = bs_path_join(BS_PATH_POSIX, f->env->root, "share/nas/Public/TV");
+    f->movies = bs_path_join(BS_PATH_POSIX, f->env->root, "share/nas/Public/Movies");
 }
 
 /* The [sonarr]/[radarr] sections pointing at the fakes, with the given keys. */
