@@ -1,0 +1,125 @@
+/* `--bench` on Windows; see bench_os.h. Windows counts every context
+ * switch, not only the voluntary ones; in the idle phase the two are
+ * nearly the same, so the < 1/s bar stands, labelled for what it counts. */
+#include "ui/bench_os.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <windows.h>
+#include <winternl.h>
+
+#include "core/log.h"
+
+const char bs_bench_os_switches_label[] = "context switches (all)";
+const char bs_bench_os_wakeup_bar[] = "idle wakeups per second, context switches (all)";
+const char bs_bench_os_display_off_how[] = "SC_MONITORPOWER";
+const char bs_bench_os_manual_hint[] = "";
+
+/* A FILETIME in 100 ns units. */
+static double filetime_ms(FILETIME t) { return (double)(((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime) / 1e4; }
+
+double bs_bench_os_cpu_ms(void)
+{
+    FILETIME created, exited, kernel, user;
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
+        return 0;
+    return filetime_ms(kernel) + filetime_ms(user);
+}
+
+double bs_bench_os_since_start_ms(void)
+{
+    FILETIME now, created, exited, kernel, user;
+    GetSystemTimePreciseAsFileTime(&now);
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
+        return 0;
+    return filetime_ms(now) - filetime_ms(created);
+}
+
+/* SystemProcessInformation gives one record per process, each followed by
+ * its threads. winternl.h names the thread's ContextSwitches Reserved3;
+ * the asserts pin the x64 layout that the threads follow. */
+_Static_assert(sizeof(void *) != 8 || sizeof(SYSTEM_PROCESS_INFORMATION) == 0x100, "SYSTEM_PROCESS_INFORMATION layout");
+_Static_assert(sizeof(void *) != 8 || sizeof(SYSTEM_THREAD_INFORMATION) == 0x50, "SYSTEM_THREAD_INFORMATION layout");
+_Static_assert(sizeof(void *) != 8 || offsetof(SYSTEM_THREAD_INFORMATION, Reserved3) == 0x40,
+               "ContextSwitches offset");
+
+#define STATUS_INFO_LENGTH_MISMATCH_ ((NTSTATUS)0xC0000004L)
+
+typedef NTSTATUS(NTAPI *query_fn)(SYSTEM_INFORMATION_CLASS, PVOID, ULONG, PULONG);
+
+int bs_bench_os_thread_switches(bs_bench_os_switches *out, int max)
+{
+    static query_fn query;
+    static void *buf;
+    static ULONG cap;
+    if (!query) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        query = ntdll ? (query_fn)(void (*)(void))GetProcAddress(ntdll, "NtQuerySystemInformation") : NULL;
+        if (!query) {
+            BS_LOG_W("bench", "no NtQuerySystemInformation: context switches unknown");
+            return 0;
+        }
+    }
+    /* Every process on the machine; grow until it fits (the list can grow
+     * between the two calls, hence the margin). */
+    NTSTATUS st;
+    for (int tries = 0; tries < 8; tries++) {
+        ULONG need = 0;
+        st = buf ? query(SystemProcessInformation, buf, cap, &need) : STATUS_INFO_LENGTH_MISMATCH_;
+        if (st != STATUS_INFO_LENGTH_MISMATCH_)
+            break;
+        cap = (need > cap ? need : cap ? cap * 2 : 256 * 1024) + 64 * 1024;
+        free(buf);
+        buf = malloc(cap);
+        if (!buf) {
+            cap = 0;
+            return 0;
+        }
+    }
+    if (st < 0)
+        return 0;
+    HANDLE me = (HANDLE)(uintptr_t)GetCurrentProcessId();
+    const unsigned char *p = buf;
+    for (;;) {
+        const SYSTEM_PROCESS_INFORMATION *proc = (const SYSTEM_PROCESS_INFORMATION *)p;
+        if (proc->UniqueProcessId == me) {
+            const SYSTEM_THREAD_INFORMATION *t = (const SYSTEM_THREAD_INFORMATION *)(proc + 1);
+            int n = 0;
+            for (ULONG i = 0; i < proc->NumberOfThreads && n < max; i++, n++) {
+                out[n].tid = (unsigned long)(uintptr_t)t[i].ClientId.UniqueThread;
+                out[n].count = (long long)t[i].Reserved3; /* ContextSwitches */
+            }
+            return n;
+        }
+        if (!proc->NextEntryOffset)
+            return 0;
+        p += proc->NextEntryOffset;
+    }
+}
+
+unsigned long bs_bench_os_main_thread_id(void) { return (unsigned long)GetCurrentThreadId(); }
+
+/* SDL swallows SC_MONITORPOWER only while it inhibits the screensaver, which
+ * the loop does during playback alone, so the window passes it on. */
+void bs_bench_os_display_off(SDL_Window *window)
+{
+    HWND hwnd = window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL)
+                       : NULL;
+    if (!hwnd) {
+        BS_LOG_W("bench", "no window to send SC_MONITORPOWER to");
+        return;
+    }
+    BS_LOG_I("bench", "SC_MONITORPOWER 2: display off");
+    SendMessageW(hwnd, WM_SYSCOMMAND, SC_MONITORPOWER, 2);
+}
+
+/* SC_MONITORPOWER -1 no longer turns the display on (Windows 10 and later);
+ * input does, and a zero-distance mouse move is input that moves nothing. */
+void bs_bench_os_display_on(SDL_Window *window)
+{
+    BS_LOG_I("bench", "SendInput mouse move: display on");
+    INPUT in = {.type = INPUT_MOUSE, .mi = {.dx = 0, .dy = 0, .dwFlags = MOUSEEVENTF_MOVE}};
+    if (SendInput(1, &in, sizeof in) != 1)
+        BS_LOG_W("bench", "SendInput failed (error %lu)", (unsigned long)GetLastError());
+}

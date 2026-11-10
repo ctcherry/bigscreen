@@ -2,20 +2,18 @@
  * render-loop spike (prototype/render-loop-spike, wayland-frame-pacing). */
 #include "ui/bench.h"
 
-#include <dirent.h>
 #include <epoxy/gl.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
-#include <unistd.h>
 
 #include "core/action.h"
 #include "core/input_mapper.h"
 #include "core/log.h"
 #include "core/util.h"
 #include "osfile/osfile.h"
+#include "ui/bench_os.h"
 #include "ui/gfx.h"
 #include "ui/mono.h"
 
@@ -80,18 +78,14 @@ static double pct(dv *d, double p)
     return d->v[i ? i - 1 : 0];
 }
 
-typedef struct tid_sw {
-    int tid;
-    long vol;
-} tid_sw;
 #define MAX_TIDS 512
 
 typedef struct phase {
     bool ran;
     double t0, t1;
     double cpu0_ms, cpu1_ms;
-    long sw_all, sw_main; /* voluntary context switches during the phase */
-    tid_sw snap[MAX_TIDS];
+    long sw_all, sw_main; /* context switches during the phase (bench_os.h says which) */
+    bs_bench_os_switches snap[MAX_TIDS];
     int snap_n;
     dv sw_int, cb_int, cpu, gpu, tot, lat;
     dv layer[BS_GFX_LAYER_COUNT]; /* GPU ms per frame by layer (BIGSCREEN_BENCH_LAYERS) */
@@ -137,7 +131,8 @@ struct bs_bench {
     double standby_grace_s;
     char *json_path;
 
-    double t_create, boot_start_ms;
+    double t_create;
+    unsigned long main_tid; /* the loop thread, for the main thread's switches */
     double cold_ms, cold_abs;
     bool gave_up;
     uint64_t seen_rev;
@@ -172,80 +167,6 @@ struct bs_bench {
     double pending_input;
 };
 
-/* ---- /proc -------------------------------------------------------------- */
-
-static bool read_stat(double *cpu_ms, double *start_s)
-{
-    FILE *f = fopen("/proc/self/stat", "r");
-    if (!f)
-        return false;
-    char buf[2048];
-    size_t n = fread(buf, 1, sizeof buf - 1, f);
-    fclose(f);
-    buf[n] = '\0';
-    char *p = strrchr(buf, ')');
-    if (!p)
-        return false;
-    /* After ")": state is field 3; utime 14, stime 15, starttime 22. */
-    unsigned long long ut = 0, st = 0, start = 0;
-    int field = 3;
-    char *save = NULL;
-    for (char *tok = strtok_r(p + 2, " ", &save); tok; tok = strtok_r(NULL, " ", &save), field++) {
-        if (field == 14)
-            ut = strtoull(tok, NULL, 10);
-        else if (field == 15)
-            st = strtoull(tok, NULL, 10);
-        else if (field == 22) {
-            start = strtoull(tok, NULL, 10);
-            break;
-        }
-    }
-    double tck = (double)sysconf(_SC_CLK_TCK);
-    if (cpu_ms)
-        *cpu_ms = (double)(ut + st) * 1000.0 / tck;
-    if (start_s)
-        *start_s = (double)start / tck;
-    return true;
-}
-
-static double proc_cpu_ms(void)
-{
-    double ms = 0;
-    read_stat(&ms, NULL);
-    return ms;
-}
-
-static int snap_switches(tid_sw *out, int max)
-{
-    DIR *d = opendir("/proc/self/task");
-    if (!d)
-        return 0;
-    int n = 0;
-    struct dirent *e;
-    while (n < max && (e = readdir(d))) {
-        int tid = atoi(e->d_name);
-        if (tid <= 0)
-            continue;
-        char path[64];
-        snprintf(path, sizeof path, "/proc/self/task/%d/status", tid);
-        FILE *f = fopen(path, "r");
-        if (!f)
-            continue;
-        char line[256];
-        while (fgets(line, sizeof line, f)) {
-            if (strncmp(line, "voluntary_ctxt_switches:", 24) == 0) {
-                out[n].tid = tid;
-                out[n].vol = atol(line + 24);
-                n++;
-                break;
-            }
-        }
-        fclose(f);
-    }
-    closedir(d);
-    return n;
-}
-
 /* ---- Phases ------------------------------------------------------------- */
 
 static void phase_end(bs_bench *b, double now)
@@ -254,15 +175,15 @@ static void phase_end(bs_bench *b, double now)
         return;
     phase *p = &b->ph[b->cur];
     p->t1 = now;
-    p->cpu1_ms = proc_cpu_ms();
-    tid_sw end[MAX_TIDS];
-    int en = snap_switches(end, MAX_TIDS);
+    p->cpu1_ms = bs_bench_os_cpu_ms();
+    bs_bench_os_switches end[MAX_TIDS];
+    int en = bs_bench_os_thread_switches(end, MAX_TIDS);
     for (int i = 0; i < en; i++)
         for (int j = 0; j < p->snap_n; j++)
             if (p->snap[j].tid == end[i].tid) {
-                long d = end[i].vol - p->snap[j].vol;
+                long d = (long)(end[i].count - p->snap[j].count);
                 p->sw_all += d;
-                if (end[i].tid == getpid())
+                if (end[i].tid == b->main_tid)
                     p->sw_main += d;
                 break;
             }
@@ -278,8 +199,8 @@ static void set_phase(bs_bench *b, int idx, double now)
     p->ran = true;
     p->t0 = now;
     p->grace_ms = idx == P_STANDBY ? b->standby_grace_s * 1000.0 : HIDE_GRACE_MS;
-    p->cpu0_ms = proc_cpu_ms();
-    p->snap_n = snap_switches(p->snap, MAX_TIDS);
+    p->cpu0_ms = bs_bench_os_cpu_ms();
+    p->snap_n = bs_bench_os_thread_switches(p->snap, MAX_TIDS);
 }
 
 /* ---- The script --------------------------------------------------------- */
@@ -405,10 +326,14 @@ static void run_step(bs_bench *b, bs_core *core, const step *s, double now)
     case S_PHASE:
         set_phase(b, s->arg, now);
         if (s->arg == P_STANDBY) {
-            printf("bench: STANDBY phase, %d s. %s Frames after %.0f s of it count against the bar.\n", b->standby_s,
-                   b->dpms ? "Turning the display off with kscreen-doctor."
-                           : "Turn the TV off NOW (second terminal: kscreen-doctor --dpms off) and back on when the next line says so.",
-                   b->standby_grace_s);
+            if (b->dpms)
+                printf("bench: STANDBY phase, %d s. Turning the display off with %s. Frames after %.0f s of it count "
+                       "against the bar.\n",
+                       b->standby_s, bs_bench_os_display_off_how, b->standby_grace_s);
+            else
+                printf("bench: STANDBY phase, %d s. Turn the TV off NOW%s and back on when the next line says so. Frames "
+                       "after %.0f s of it count against the bar.\n",
+                       b->standby_s, bs_bench_os_manual_hint, b->standby_grace_s);
             fflush(stdout);
         }
         break;
@@ -432,9 +357,10 @@ static void run_step(bs_bench *b, bs_core *core, const step *s, double now)
         SDL_RestoreWindow(b->win);
         break;
     case S_DPMS:
-        BS_LOG_I("bench", "kscreen-doctor --dpms %s", s->arg ? "on" : "off");
-        if (system(s->arg ? "kscreen-doctor --dpms on >/dev/null 2>&1 &" : "kscreen-doctor --dpms off >/dev/null 2>&1 &"))
-            BS_LOG_W("bench", "couldn't run kscreen-doctor");
+        if (s->arg)
+            bs_bench_os_display_on(b->win);
+        else
+            bs_bench_os_display_off(b->win);
         break;
     case S_ANNOUNCE:
         printf("bench: standby phase over: turn the TV back on now.\n");
@@ -539,9 +465,7 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames)
         b->trace_path = bs_xstrdup(e);
 
     b->t_create = bs_mono_ms();
-    double start_s = 0;
-    read_stat(NULL, &start_s);
-    b->boot_start_ms = start_s * 1000.0;
+    b->main_tid = bs_bench_os_main_thread_id();
     set_phase(b, P_LOAD, b->t_create);
     BS_LOG_I("bench", "%.3f Hz (%.2f ms budget), pacing %s, timer queries %s", b->hz, b->period_ms,
              b->owns ? "from the frame callback" : "by swap interval 1", b->timer_queries ? "on" : "unavailable");
@@ -663,9 +587,7 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
             for (size_t i = 0; i < model->section_count; i++)
                 cards = cards || model->sections[i].item_count > 0;
         if (cards) {
-            struct timespec ts;
-            clock_gettime(CLOCK_BOOTTIME, &ts);
-            b->cold_ms = (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6 - b->boot_start_ms;
+            b->cold_ms = bs_bench_os_since_start_ms();
             b->cold_abs = now;
             BS_LOG_I("bench", "first Home frame with cards, %.0f ms after the process started", b->cold_ms);
         }
@@ -851,7 +773,7 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         if (d->idle) {
             add_bar(bars, &nb, d->name, "frames drawn", (double)p->frames, 0, "", p->frames == 0 ? V_PASS : V_FAIL,
                     NULL);
-            add_bar(bars, &nb, d->name, "idle wakeups per second (all threads)", sw_s, IDLE_WAKE_BAR_PER_S, "/s",
+            add_bar(bars, &nb, d->name, bs_bench_os_wakeup_bar, sw_s, IDLE_WAKE_BAR_PER_S, "/s",
                     sw_s < IDLE_WAKE_BAR_PER_S ? V_PASS : V_FAIL, NULL);
         }
         if (d->silent)
@@ -902,8 +824,9 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
     printf("\ncolumns: int = swap-to-swap ms between back-to-back frames (the compositor's callback stamps are in the JSON);\n"
            "miss%% = missed vsyncs over vsync slots, from swap-to-swap intervals of back-to-back frames (> 1.5 periods);\n"
            "cpu/gpu/c+g = frame CPU, GPU (GL_TIME_ELAPSED) and their sum, ms; lat = input to swap, ms;\n"
-           "cpu%% = process CPU as a share of one core; sw/s, mainsw = voluntary context switches (all threads per\n"
-           "second, main thread total); late = frames swapped 600 ms or more into the phase (standby: BIGSCREEN_BENCH_STANDBY_GRACE_S).\n");
+           "cpu%% = process CPU as a share of one core; sw/s, mainsw = %s (all threads per\n"
+           "second, main thread total); late = frames swapped 600 ms or more into the phase (standby: BIGSCREEN_BENCH_STANDBY_GRACE_S).\n",
+           bs_bench_os_switches_label);
     if (b->layers) {
         printf("\nGPU ms per frame by layer (mean/p95):\n%-12s", "phase");
         for (int l = 0; l < BS_GFX_LAYER_COUNT; l++)

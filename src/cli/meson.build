@@ -17,8 +17,8 @@ cli_args = [
 if host_system == 'windows'
   # No Supervisor (ADR 0011); single instance is the mutex and window
   # message (instance_dep). app_os_win32.c has the Display, libmpv and
-  # `display-modes`; app_window.c opens the window (src/ui/, ui_dep). No
-  # --bench until ticket 20. wmain takes UTF-16 arguments (-municode).
+  # `display-modes`; app_window.c opens the window (src/ui/, ui_dep), --bench
+  # included. wmain takes UTF-16 arguments (-municode).
   version_parts = (meson.project_version() + '.0.0.0').split('.')
   version4 = '.'.join(version_parts[0], version_parts[1], version_parts[2], version_parts[3])
   version_conf = configuration_data({
