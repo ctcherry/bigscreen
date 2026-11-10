@@ -140,9 +140,9 @@ if host_system != 'windows'
 endif
 
 # Windows always has a display: `keys` opens its window there, and
-# WM_CLOSE ends it.
+# WM_CLOSE ends it; `display-modes` lists Wine's fake monitor.
 if host_system == 'windows'
-  cli_tests += ['test_cli_keys_win32']
+  cli_tests += ['test_cli_display_modes_win32', 'test_cli_keys_win32']
 endif
 
 # The forking Supervisor is Linux only: the real Supervisor around a fake
@@ -191,6 +191,16 @@ test('test_artwork_queue',
   executable('test_artwork_queue', files('platform/test_artwork_queue.c'),
     include_directories: src_inc,
     dependencies: artwork_dep,
+  ),
+  suite: 'platform',
+)
+
+# tests/platform/: the Win32 Display backend's pure rules (exact rates, the
+# mode list, mirror and virtual devices, naming), on every OS.
+test('test_display_mode_rules',
+  executable('test_display_mode_rules', files('platform/test_display_mode_rules.c'),
+    include_directories: src_inc,
+    dependencies: display_shared_dep,
   ),
   suite: 'platform',
 )

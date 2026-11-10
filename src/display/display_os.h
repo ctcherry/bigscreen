@@ -8,14 +8,16 @@
  * Implementations, one per OS, picked in Meson:
  *   - display_os_linux.c: Wayland (kde_output_management_v2, wlr), over the
  *     library in display.h;
- *   - Windows (ticket 14): ChangeDisplaySettingsExW.
+ *   - display_os_win32.c: ChangeDisplaySettingsExW, over display_win32.h,
+ *     answering synchronously.
  *
  * Plain C over libc, like the rest of src/display/: no core headers, so the
  * supervisor can link it.
  *
  * The Display is named as the OS names it: the Wayland output name on
  * Linux, the CCD friendly name on Windows. A NULL or "" name means the
- * default Display (on Linux: the only enabled output, else the primary).
+ * default Display (on Linux: the only enabled output, else the primary; on
+ * Windows: the one the window is on, else the primary).
  *
  * Mode changes are asynchronous. set_mode and restore_desktop return a
  * request id (> 0), or 0 when nothing was asked. Each answer, applied or

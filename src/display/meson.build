@@ -5,8 +5,12 @@
 # through osfile), the answer queue and the next-start backstop, over the
 # backend primitives in display_os.h. It names no implementation, so tests
 # link it with a fake.
+#
+# mode_rules.c is the Win32 backend's pure part (exact rates, the mode
+# list, which devices are skipped), built everywhere so its tests run on
+# every OS.
 bigscreen_display_shared = static_library('bigscreen_display_shared',
-  files('answers.c', 'backstop.c', 'marker.c'),
+  files('answers.c', 'backstop.c', 'marker.c', 'mode_rules.c'),
   include_directories: src_inc,
   dependencies: [osfile_dep],
 )
@@ -18,7 +22,21 @@ display_shared_dep = declare_dependency(
 )
 
 if host_system == 'windows'
-  # The Win32 backend comes with ticket 14.
+  # The Win32 backend (display_win32.h, display_os_win32.c):
+  # ChangeDisplaySettingsExW to switch, QueryDisplayConfig (read-only) for
+  # names and exact rates. user32 only.
+  display_os_deps = [display_shared_dep, cc.find_library('user32')]
+  bigscreen_display = static_library('bigscreen_display',
+    files('display_win32.c', 'display_os_win32.c'),
+    include_directories: src_inc,
+    dependencies: display_os_deps,
+  )
+
+  display_dep = declare_dependency(
+    link_with: bigscreen_display,
+    include_directories: src_inc,
+    dependencies: display_os_deps,
+  )
   subdir_done()
 endif
 

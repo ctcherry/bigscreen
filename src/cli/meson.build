@@ -14,9 +14,10 @@ cli_args = [
 ]
 
 if host_system == 'windows'
-  # Until tickets 12, 14 and 15: no Supervisor, Display, raise listener,
-  # pad watcher, bench or window (app_os_win32.c is the stub). wmain takes
-  # UTF-16 arguments (-municode).
+  # Until tickets 12 and 15: no single instance, raise, pad watcher, bench
+  # or window (app_os_win32.c has the Display and `display-modes`). No
+  # Supervisor on Windows (ADR 0011). wmain takes UTF-16 arguments
+  # (-municode).
   version_parts = (meson.project_version() + '.0.0.0').split('.')
   version4 = '.'.join(version_parts[0], version_parts[1], version_parts[2], version_parts[3])
   version_conf = configuration_data({
@@ -35,7 +36,7 @@ if host_system == 'windows'
   bigscreen_exe = executable('bigscreen',
     files('main_win32.c', 'cli.c', 'app_os_win32.c') + cli_resources,
     include_directories: src_inc,
-    dependencies: [platform_dep, http_curl_dep, artwork_dep, ui_keys_dep],
+    dependencies: [platform_dep, http_curl_dep, artwork_dep, ui_keys_dep, display_port_dep],
     c_args: cli_args,
     # The debug symbols as bigscreen.pdb beside the exe (kept on the dev box
     # per build; the zip's exe is stripped).

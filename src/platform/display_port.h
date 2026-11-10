@@ -1,7 +1,8 @@
 /*
  * The Display port (core/ports.h): the shared Display restore policy
  * (ADR 0011, ADR 0012), written once over the per-OS Display backend in
- * display/display_os.h (Wayland on Linux). No Wayland or OS calls here.
+ * display/display_os.h (Wayland on Linux, Win32 on Windows). No Wayland or
+ * OS calls here.
  *
  * The backend reaches the loop only through a wake: its watcher calls the
  * wake function (bs_ui_wake) when something arrives, and the loop drains
@@ -23,7 +24,8 @@
  *
  * The Display is the one named by `output` (dev: $BIGSCREEN_OUTPUT), else
  * the backend's default: on Linux the only enabled output, else the
- * primary. Main thread only.
+ * primary; on Windows the one the window is on, else the primary. Main
+ * thread only.
  */
 #ifndef BS_PLATFORM_DISPLAY_PORT_H
 #define BS_PLATFORM_DISPLAY_PORT_H

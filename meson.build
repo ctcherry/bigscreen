@@ -96,9 +96,8 @@ src_inc = include_directories('src')
 subdir('src/core')
 # Platform file I/O (osfile.h): every file written outside the core.
 subdir('src/osfile')
-# The Display library: the shared restore policy on every OS, plus the
-# Wayland backend (wayland-client only) on Linux; the Win32 backend comes
-# with ticket 14.
+# The Display library: the shared restore policy on every OS, over the
+# Wayland backend (wayland-client only) on Linux or the Win32 one.
 subdir('src/display')
 # Real port adapters (filesystem, clock, folders, log sink, HTTP, Artwork,
 # ...), per OS where they differ.

@@ -6,10 +6,11 @@
  *   app_os_linux.c  the Display Mode Switcher (src/display/ over Wayland),
  *                   the raise listener under the Supervisor, libmpv and the
  *                   SDL window (src/ui/), and `display-modes`.
- *   app_os_win32.c  a stub until the Windows pieces land: single instance
- *                   (ticket 12), the Display and `display-modes` (ticket
- *                   14), the window and libmpv (ticket 15). A launch says
- *                   the window isn't in this build yet and exits 1.
+ *   app_os_win32.c  the Display Mode Switcher (src/display/ over Win32)
+ *                   and `display-modes`; single instance (ticket 12), the
+ *                   window and libmpv (ticket 15) are still to come, so a
+ *                   launch says the window isn't in this build yet and
+ *                   exits 1.
  */
 #ifndef BS_CLI_APP_OS_H
 #define BS_CLI_APP_OS_H

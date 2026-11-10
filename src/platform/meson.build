@@ -78,12 +78,6 @@ artwork_dep = declare_dependency(
   dependencies: artwork_deps,
 )
 
-if host_system == 'windows'
-  # The Display port and the raise listener are Linux-only: Windows gets
-  # its own with tickets 12 (single instance) and 14 (Display).
-  subdir_done()
-endif
-
 # The Display port: the shared restore policy (the marker rules, the
 # backstop, Settle, the answer queue) over the Display backend
 # (src/display/display_os.h). Built against the shared part only, so
@@ -101,6 +95,11 @@ display_port_dep = declare_dependency(
   include_directories: src_inc,
   dependencies: [core_dep, display_dep, threads_dep, m_dep],
 )
+
+if host_system == 'windows'
+  # The raise listener is Linux-only: Windows gets its own with ticket 12.
+  subdir_done()
+endif
 
 # The app's side of single instance (ticket 11): accepts "raise" requests
 # on the Supervisor's socket. Plain POSIX; linked by the binary and the loop.
