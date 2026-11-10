@@ -14,6 +14,10 @@
  *     window, hands its HWND to the listener and appends "listening yes";
  *   - appends "raise token=<token>" for each request (the token is always
  *     "" on Windows);
+ *   - on WM_ENDSESSION (wParam TRUE: the session is ending) appends
+ *     "session ending", runs the closing order (the put-back step, stop
+ *     listening, let go of the mutex) and appends "session end done",
+ *     all before the message returns; it then runs on until closed;
  *   - on WM_CLOSE (cli_proc_close) the window goes, then the closing order
  *     runs: the put-back step (FAKE_APP_PUT_BACK_MS long, between "putting
  *     back" and "put back done"), stop listening, let go of the mutex; it
@@ -69,6 +73,15 @@ static void put_back(void *ctx)
     note("put back done");
 }
 
+/* As app_os_win32.c's session_ending, with the fake put-back step. */
+static void session_ending(void *ctx)
+{
+    (void)ctx;
+    note("session ending");
+    bs_instance_closing(put_back, NULL);
+    note("session end done");
+}
+
 int main(void)
 {
     SDL_SetMainReady();
@@ -101,6 +114,7 @@ int main(void)
         note("no window: %s", SDL_GetError());
         return 98;
     }
+    bs_instance_win32_on_session_end(session_ending, NULL);
     bs_instance_win32_set_window(hwnd);
     note("listening %s", listening ? "yes" : "no");
 

@@ -14,14 +14,33 @@
  * the current folder or PATH. Imports resolved at load time (SDL3.dll,
  * libmpv-2.dll beside the exe) are unaffected (wayfinder ticket "Zip
  * layout and DLL loading").
+ *
+ * Then a crash is made to end the process at once (ADR 0011): no "has
+ * stopped working" dialog from Windows Error Reporting, which would hold
+ * the process alive, and with it the switched Display mode, behind a
+ * dialog nobody at the TV can see. Windows puts the mode back when the
+ * process ends, and the next start's backstop deletes the marker. No
+ * minidump or crash handler.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
 #include <windows.h>
+#include <werapi.h>
 
 #include "cli/cli.h"
 #include "platform/instance.h"
+
+/* A crash ends the process with no dialog: neither the old error box nor
+ * WER's UI. The error mode is per process; the old flags are kept. */
+static void crash_quietly(void)
+{
+    SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX);
+    HRESULT hr = WerSetFlags(WER_FAULT_REPORTING_NO_UI);
+    if (FAILED(hr))
+        bs_instance_say("warn", "WerSetFlags failed (0x%08lx): a crash may wait behind an error dialog",
+                        (unsigned long)hr);
+}
 
 /* UTF-16 to UTF-8; NULL if it isn't valid UTF-16. */
 static char *utf8_of(const wchar_t *text)
@@ -41,6 +60,7 @@ int wmain(int argc, wchar_t **wargv)
         bs_instance_say("warn", "SetDefaultDllDirectories failed (Windows error %lu): DLLs may load from the "
                                 "current folder or PATH",
                         GetLastError());
+    crash_quietly();
     char **argv = calloc((size_t)argc + 1, sizeof *argv);
     if (!argv)
         return BS_EXIT_FAILED;

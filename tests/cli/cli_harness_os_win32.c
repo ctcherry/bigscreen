@@ -4,6 +4,7 @@
  * on the real PC alike. Paths are UTF-8 with '/' in and out, as everywhere
  * in the harness; they become UTF-16 '\' only here. */
 #include "cli_harness_os.h"
+#include "cli_harness_win32.h"
 
 /* winsock2.h must come before windows.h. */
 #include <winsock2.h>
@@ -476,6 +477,48 @@ void cli_os_proc_close(cli_os_proc *p)
     EnumWindows(close_window, (LPARAM)&c);
     if (!c.posted)
         cli_os_proc_terminate(p);
+}
+
+unsigned long cli_proc_pid(const cli_proc *p) { return cli_proc_os(p)->pid; }
+
+typedef struct send_ctx {
+    DWORD pid;
+    UINT msg;
+    WPARAM wp;
+    LPARAM lp;
+    UINT timeout_ms;
+    int answered;
+    bool all_true;
+} send_ctx;
+
+static BOOL CALLBACK send_window(HWND hwnd, LPARAM arg)
+{
+    send_ctx *c = (send_ctx *)arg;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != c->pid)
+        return TRUE;
+    DWORD_PTR result = 0;
+    if (SendMessageTimeoutW(hwnd, c->msg, c->wp, c->lp, SMTO_NORMAL, c->timeout_ms, &result)) {
+        c->answered++;
+        c->all_true = c->all_true && result != 0;
+    }
+    return TRUE;
+}
+
+bool cli_proc_send(cli_proc *p, unsigned msg, uintptr_t wparam, intptr_t lparam, int timeout_ms,
+                   intptr_t *result)
+{
+    send_ctx c = {.pid = cli_proc_os(p)->pid,
+                  .msg = msg,
+                  .wp = wparam,
+                  .lp = lparam,
+                  .timeout_ms = (UINT)timeout_ms,
+                  .all_true = true};
+    EnumWindows(send_window, (LPARAM)&c);
+    if (result)
+        *result = c.answered && c.all_true;
+    return c.answered > 0;
 }
 
 void cli_os_proc_terminate(cli_os_proc *p)

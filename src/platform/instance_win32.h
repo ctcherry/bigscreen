@@ -8,6 +8,11 @@
  * window message, caught by a subclass of that window, so the listener
  * (bs_instance_listen_start) has nothing to catch them with until the
  * window is handed over here. Everything runs on the window's thread.
+ *
+ * The same subclass takes the session's end (log off, shut down), which
+ * SDL3 drops (ADR 0011): WM_QUERYENDSESSION is always answered TRUE, so
+ * bigscreen never blocks it, and WM_ENDSESSION runs the session-end hook
+ * before it returns, since Windows may end the process as soon as it has.
  */
 #ifndef BS_PLATFORM_INSTANCE_WIN32_H
 #define BS_PLATFORM_INSTANCE_WIN32_H
@@ -23,5 +28,11 @@ bool bs_instance_win32_window_class(char *out, size_t size);
  * listening, the window is subclassed to take raise requests; NULL takes
  * the subclass off. Call it on the window's thread. */
 void bs_instance_win32_set_window(void *hwnd);
+
+/* Run once, on the window's thread, when WM_ENDSESSION says the session
+ * really is ending: it must save what needs saving and put the Display
+ * back before it returns. The window is subclassed for it whether or not
+ * the app listens for raise requests. NULL unhooks. */
+void bs_instance_win32_on_session_end(void (*hook)(void *ctx), void *ctx);
 
 #endif

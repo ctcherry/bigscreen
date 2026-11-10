@@ -17,6 +17,8 @@
  *     ""), and sends it the registered message bigscreen-raise with
  *     SendMessageTimeoutW. A subclass of the window answers it. There is
  *     no pipe and no listener thread.
+ *   - The same subclass never blocks the session's end and runs the
+ *     session-end hook on WM_ENDSESSION (instance_win32.h).
  */
 #include "platform/instance_os.h"
 #include "platform/instance_win32.h"
@@ -62,6 +64,12 @@ static struct {
     HWND window;
     bool subclassed;
 } listener;
+
+/* The session-end hook (bs_instance_win32_on_session_end). */
+static struct {
+    void (*hook)(void *ctx);
+    void *ctx;
+} session_end;
 
 static wchar_t *wide(const char *text)
 {
@@ -251,14 +259,33 @@ void bs_instance_os_raise_endpoint_remove(void)
     /* nothing on disk: the mutex goes with its handle */
 }
 
+static void rehook(void);
+
+/* Log off or shut down: never blocks it, and does what must be done
+ * before the process may be ended (instance_win32.h). The hook runs once. */
+static LRESULT end_session(UINT msg, WPARAM wp)
+{
+    if (msg == WM_QUERYENDSESSION)
+        return TRUE;
+    void (*hook)(void *ctx) = session_end.hook;
+    if (wp && hook) {
+        session_end.hook = NULL;
+        hook(session_end.ctx);
+        rehook();
+    }
+    return 0;
+}
+
 static LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR sub, DWORD_PTR data)
 {
     (void)data;
-    if (msg == raise_msg && msg) {
+    if (msg == raise_msg && msg && listener.on) {
         if (listener.cb)
             listener.cb("");
         return RAISE_ANSWER;
     }
+    if (msg == WM_QUERYENDSESSION || msg == WM_ENDSESSION)
+        return end_session(msg, wp);
     if (msg == WM_NCDESTROY) {
         RemoveWindowSubclass(hwnd, subclass_proc, sub);
         listener.subclassed = false;
@@ -267,24 +294,35 @@ static LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-static void hook(void)
+/* The window is subclassed while there is a window and something to take:
+ * raise requests while listening, or the session's end. */
+static void rehook(void)
 {
-    if (listener.on && listener.window && !listener.subclassed)
+    bool wanted = listener.window && (listener.on || session_end.hook);
+    if (wanted && !listener.subclassed)
         listener.subclassed = SetWindowSubclass(listener.window, subclass_proc, SUBCLASS_ID, 0);
-}
-
-static void unhook(void)
-{
-    if (listener.subclassed && listener.window)
-        RemoveWindowSubclass(listener.window, subclass_proc, SUBCLASS_ID);
-    listener.subclassed = false;
+    else if (!wanted && listener.subclassed) {
+        if (listener.window)
+            RemoveWindowSubclass(listener.window, subclass_proc, SUBCLASS_ID);
+        listener.subclassed = false;
+    }
 }
 
 void bs_instance_win32_set_window(void *hwnd)
 {
-    unhook();
+    if (hwnd != listener.window && listener.subclassed)
+        RemoveWindowSubclass(listener.window, subclass_proc, SUBCLASS_ID); /* off the old one */
+    if (hwnd != listener.window)
+        listener.subclassed = false;
     listener.window = hwnd;
-    hook();
+    rehook();
+}
+
+void bs_instance_win32_on_session_end(void (*hook)(void *ctx), void *ctx)
+{
+    session_end.hook = hook;
+    session_end.ctx = ctx;
+    rehook();
 }
 
 /* Ready as soon as the lock is held; requests reach the callback once the
@@ -296,15 +334,15 @@ bool bs_instance_os_raise_listen_start(void (*cb)(const char *token))
         return false;
     listener.cb = cb;
     listener.on = true;
-    hook();
+    rehook();
     return true;
 }
 
 void bs_instance_os_raise_listen_stop(void)
 {
-    unhook();
     listener.on = false;
     listener.cb = NULL;
+    rehook(); /* the subclass stays only for a session-end hook */
 }
 
 /* One line to stderr and, if its folder exists, the log, as log_sink.c. */

@@ -7,6 +7,13 @@
  * app_window.c) hands its HWND to the listener while it is open
  * (raise_win32.c), so a second launch runs the same restore and raise as
  * on Linux.
+ *
+ * Log off and shut down (ADR 0011): SDL3 drops WM_QUERYENDSESSION and
+ * WM_ENDSESSION, so the same subclass takes them. bigscreen never blocks
+ * the session's end (no ShutdownBlockReasonCreate), and WM_ENDSESSION
+ * saves the Resume Point and puts the Display back before it returns
+ * (session_ending). WM_CLOSE (Alt+F4, End task, taskkill) is untouched:
+ * SDL makes it SDL_EVENT_QUIT and the window closes as on Linux.
  */
 #include "cli/app_os.h"
 
@@ -31,12 +38,31 @@
 #include "platform/instance.h"
 #include "platform/instance_win32.h"
 #include "ui/player_mpv.h"
+#include "ui/ui.h"
 
 struct bs_app_os {
     bs_display_adapter *display;
     bs_mpv_player *player;
     bool registered; /* SDL_RegisterApp, undone in bs_app_os_free */
 };
+
+static void put_display_back(void *display);
+
+/* WM_ENDSESSION: the session is ending, and Windows may end the process
+ * as soon as this returns. Stop playback (the Resume Point is saved), then
+ * the closing order: put the Display back, stop listening, let go of the
+ * mutex. The loop then quits as if the window had closed, if it gets the
+ * time. */
+static void session_ending(void *ctx)
+{
+    bs_app_os *os = ctx;
+    BS_LOG_I("app", "the session is ending (sign-out or shutdown): saving the Resume Point and putting the "
+                    "Display back");
+    if (!bs_ui_end_session())
+        BS_LOG_D("app", "session end: no window open, so nothing is playing");
+    bs_app_os_closing(os);
+    BS_LOG_I("app", "session end: done, Windows may end bigscreen now");
+}
 
 bs_app_os *bs_app_os_start(const bs_paths *paths)
 {
@@ -58,6 +84,9 @@ bs_app_os *bs_app_os_start(const bs_paths *paths)
     /* With the single-instance lock: second launches ask this window to
      * raise, once it is open. */
     bs_instance_listen_start();
+    /* With or without the lock: never block the session's end, and save
+     * and restore before it. */
+    bs_instance_win32_on_session_end(session_ending, os);
     return os;
 }
 
@@ -98,6 +127,7 @@ void bs_app_os_free(bs_app_os *os)
 {
     if (!os)
         return;
+    bs_instance_win32_on_session_end(NULL, NULL);
     bs_mpv_player_destroy(os->player);
     bs_instance_listen_stop(); /* an early return left it running */
     bs_display_adapter_destroy(os->display); /* puts back a mode still switched */

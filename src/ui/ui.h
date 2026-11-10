@@ -72,4 +72,11 @@ int bs_ui_run(bs_core *core, const bs_ui_options *options, char **error);
 /* Thread-safe; does nothing before bs_ui_run has started. */
 void bs_ui_wake(void);
 
+/* The session is ending (Windows: WM_ENDSESSION, at log off or shut down)
+ * and the process may be ended as soon as this returns: stops playback as
+ * closing the window does, saving the Resume Point, and makes the loop
+ * quit. Call it on the loop's thread, from inside the window's message
+ * handling. False when no loop is running. */
+bool bs_ui_end_session(void);
+
 #endif

@@ -147,15 +147,20 @@ endif
 # arguments through.
 if host_system == 'windows'
   cli_tests += ['test_cli_display_modes_win32', 'test_cli_keys_win32', 'test_cli_instance_win32',
-                'test_cli_launcher_win32']
+                'test_cli_launcher_win32', 'test_cli_lifecycle_win32']
   fake_instance_app = executable('fake_instance_app', files('cli/fake_instance_app.c'),
     include_directories: src_inc,
     dependencies: [instance_dep, sdl3_dep],
   )
-  cli_depends += [fake_instance_app, bigscreen_com]
+  # tests/tools/: crash.exe <pid>, the hardware checklist's crash tool,
+  # also used by test_cli_lifecycle_win32. Not installed: build-zip.sh puts
+  # it in the test zip only.
+  crash_exe = executable('crash', files('tools/crash_win32.c'))
+  cli_depends += [fake_instance_app, bigscreen_com, crash_exe]
   cli_env += {
     'FAKE_APP_BIN': host_drive + fake_instance_app.full_path(),
     'BIGSCREEN_COM': host_drive + bigscreen_com.full_path(),
+    'CRASH_BIN': host_drive + crash_exe.full_path(),
   }
 endif
 
@@ -235,10 +240,6 @@ foreach name : ui_tests
 endforeach
 
 if host_system == 'windows'
-  # tests/tools/: crash.exe <pid>, the hardware checklist's crash tool. Not a
-  # test and not installed: build-zip.sh puts it in the test zip only.
-  executable('crash', files('tools/crash_win32.c'))
-
   # test_display covers the Wayland library and stays Linux-only.
   subdir_done()
 endif
