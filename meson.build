@@ -102,8 +102,8 @@ subdir('src/display')
 # Real port adapters (filesystem, clock, folders, log sink, HTTP, Artwork,
 # ...), per OS where they differ.
 subdir('src/platform')
-# The Platform Loop and Renderer (SDL3, GL, HarfBuzz, Wayland). Windows has
-# only the `keys` window from it until ticket 15.
+# The Platform Loop and Renderer (SDL3, GL, HarfBuzz; Wayland on Linux),
+# with per-OS parts chosen in src/ui/meson.build.
 subdir('src/ui')
 # The `bigscreen` binary.
 subdir('src/cli')

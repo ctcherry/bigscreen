@@ -1,4 +1,4 @@
-/* Frame pacing; see pacer.h. From prototype/wayland-frame-pacing (--pace-fc). */
+/* Frame pacing on Linux; see pacer.h. From prototype/wayland-frame-pacing (--pace-fc). */
 #include "ui/pacer.h"
 
 #include <math.h>

@@ -196,6 +196,8 @@ void bs_pad_watcher_remove(bs_pad_watcher *w, uint32_t id)
         forget_fd(w, fd);
 }
 
+const char *bs_pad_watcher_unwatched_why(void) { return "has no evdev node to watch (HIDAPI?)"; }
+
 bool bs_pad_watcher_take_input(bs_pad_watcher *w) { return w && atomic_exchange(&w->input, false); }
 bool bs_pad_watcher_take_hotplug(bs_pad_watcher *w) { return w && atomic_exchange(&w->hotplug, false); }
 unsigned long bs_pad_watcher_wakeups(const bs_pad_watcher *w) { return w ? atomic_load(&w->wakeups) : 0; }

@@ -1,15 +1,12 @@
 /*
  * A plain launch's surroundings on Windows (app_os.h): single instance
  * (platform/instance.h, ADR 0011), the Display Mode Switcher over the
- * Win32 backend (src/display/display_win32.h) and `display-modes`.
+ * Win32 backend (src/display/display_win32.h), libmpv and `display-modes`.
  * main_win32.c took the mutex; this registers the window class a second
- * launch looks for and listens for raise requests. The window and libmpv
- * come with ticket 15, which hands its HWND to the listener
- * (bs_instance_win32_set_window) and acts on bs_instance_take. Until then
- * a launch puts back a Display a killed run left switched, runs the
- * startup checks and opens the core as on Linux, then says the window
- * isn't in this build yet and exits 1 (the same "couldn't open its
- * window" ending as Linux with no display).
+ * launch looks for and listens for raise requests. The window (src/ui/,
+ * app_window.c) hands its HWND to the listener while it is open
+ * (raise_win32.c), so a second launch runs the same restore and raise as
+ * on Linux.
  */
 #include "cli/app_os.h"
 
@@ -33,9 +30,11 @@
 #include "platform/display_port.h"
 #include "platform/instance.h"
 #include "platform/instance_win32.h"
+#include "ui/player_mpv.h"
 
 struct bs_app_os {
     bs_display_adapter *display;
+    bs_mpv_player *player;
     bool registered; /* SDL_RegisterApp, undone in bs_app_os_free */
 };
 
@@ -64,21 +63,24 @@ bs_app_os *bs_app_os_start(const bs_paths *paths)
 
 void bs_app_os_add_ports(bs_app_os *os, const char *font_dir, bs_ports *ports)
 {
-    (void)font_dir;
-    ports->player = NULL;
+    /* libmpv starts on the first Play, inside the window (player_mpv.h).
+     * Plain WGL has no zero-copy d3d11va interop, so frames are decoded on
+     * the GPU and copied back (ADR 0005's amendment): exactly d3d11va-copy,
+     * not auto-copy, so every machine's log reads the same. */
+    os->player = bs_mpv_player_create(font_dir, "d3d11va-copy");
+    ports->player = os->player ? bs_mpv_player_port(os->player) : NULL;
     ports->display = os->display ? bs_display_adapter_port(os->display) : NULL;
 }
 
 int bs_app_os_run_window(bs_app_os *os, bs_core *core, const bs_app_window *window)
 {
-    (void)os;
-    (void)core;
-    (void)window;
-    const char *msg = "bigscreen couldn't open its window: the window isn't available in this Windows build yet. "
-                      "The commands (--check, --check --files, paths, keys, display-modes) work.";
-    BS_LOG_E("app", "%s", msg);
-    printf("%s\n", msg);
-    return BS_EXIT_FAILED;
+    if (window->bench) {
+        const char *msg = "bigscreen --bench isn't available in this Windows build yet.";
+        BS_LOG_E("app", "%s", msg);
+        printf("%s\n", msg);
+        return BS_EXIT_FAILED;
+    }
+    return bs_app_window_run(core, window, os->player, os->display);
 }
 
 /* The closing order's "put the Display back" (bs_instance_closing). */
@@ -96,6 +98,7 @@ void bs_app_os_free(bs_app_os *os)
 {
     if (!os)
         return;
+    bs_mpv_player_destroy(os->player);
     bs_instance_listen_stop(); /* an early return left it running */
     bs_display_adapter_destroy(os->display); /* puts back a mode still switched */
     if (os->registered)

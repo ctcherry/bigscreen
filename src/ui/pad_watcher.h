@@ -9,6 +9,11 @@
  * A pad SDL opens without an evdev node (HIDAPI, hidraw) can't be watched:
  * the loop polls instead while one is connected (bs_pad_watcher_polling).
  * An idle pad on evdev costs no wakeups.
+ *
+ * The watcher is Linux-only (pad_watcher_linux.c). Windows has no wake to
+ * watch (spec module 16): pad_watcher_win32.c starts nothing, so every
+ * open pad is polled every BS_PAD_POLL_MS, as an unwatched pad is on
+ * Linux, and idle with no pad open costs nothing.
  */
 #ifndef BS_UI_PAD_WATCHER_H
 #define BS_UI_PAD_WATCHER_H
@@ -24,8 +29,8 @@
 
 typedef struct bs_pad_watcher bs_pad_watcher;
 
-/* Starts the thread. NULL (logged) if epoll or the thread can't be had:
- * the loop then polls while any pad is connected. */
+/* Starts the thread. NULL (logged) if epoll or the thread can't be had,
+ * and always on Windows: the loop then polls while any pad is connected. */
 bs_pad_watcher *bs_pad_watcher_start(void);
 void bs_pad_watcher_stop(bs_pad_watcher *w);
 
@@ -34,6 +39,8 @@ void bs_pad_watcher_stop(bs_pad_watcher *w);
  * polls while it is connected. */
 bool bs_pad_watcher_add(bs_pad_watcher *w, uint32_t id, const char *path);
 void bs_pad_watcher_remove(bs_pad_watcher *w, uint32_t id);
+/* Why a pad isn't watched, for the log line "pad <id> <why>: polling ...". */
+const char *bs_pad_watcher_unwatched_why(void);
 
 /* On the loop's wake: whether a pad had input since the last call
  * (SDL_UpdateJoysticks is due), and whether /dev/input changed (hot-plug). */

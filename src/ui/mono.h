@@ -1,6 +1,7 @@
 /* The loop's clock: CLOCK_MONOTONIC in fractional ms, the same clock (and
- * origin) as the posix Clock port, so core deadlines and tween times
- * compare directly. */
+ * origin) as the host's Clock port, so core deadlines and tween times
+ * compare directly. On Windows, winpthreads' CLOCK_MONOTONIC is
+ * QueryPerformanceCounter from its origin, as clock_win32.c. */
 #ifndef BS_UI_MONO_H
 #define BS_UI_MONO_H
 

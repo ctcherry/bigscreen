@@ -319,7 +319,7 @@ static void test_bigscreen_launched_twice_raises_the_running_one(void)
 }
 
 /* bigscreen itself as the instance: it holds the mutex while it runs and
- * lets go by the time it exits (its window is a stub until ticket 15). */
+ * lets go by the time it exits (its window fails on SDL's dummy driver). */
 static void test_bigscreen_lets_go_of_the_mutex_when_it_exits(void)
 {
     fixture f;

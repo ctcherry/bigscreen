@@ -2,14 +2,15 @@
 #include "ui/hit.h"
 #include "ui/playback_overlay.h"
 
-#include <langinfo.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
+#include "compat.h"
 #include "core/timefmt.h"
 #include "core/tunables.h"
 #include "ui/gfx.h"
+#include "ui/locale_os.h"
 #include "ui/renderer.h"
 
 /* Layout, in canvas units (1920x1080), inside the overscan-safe margins. */
@@ -88,19 +89,18 @@ static float fraction(int64_t ms, int64_t duration)
     return f > 1 ? 1 : (float)f;
 }
 
-/* "Ends at 10:42", in local time: 24-hour where the Household's LC_TIME
- * uses it (and in the C locale), else 12-hour without am/pm, as in the
- * reference. The loop sets LC_TIME from the environment at start. */
+/* "Ends at 10:42", in local time: 24-hour where the Household's clock
+ * uses it (locale_os.h), else 12-hour without am/pm, as in the
+ * reference. */
 static void format_ends_at(int64_t wall_ms, char *buf, size_t size)
 {
     time_t t = (time_t)(wall_ms / 1000);
     struct tm tm;
-    if (!localtime_r(&t, &tm)) {
+    if (!bs_localtime_r(&t, &tm)) {
         buf[0] = 0;
         return;
     }
-    const char *fmt = nl_langinfo(T_FMT);
-    bool h24 = fmt && (strstr(fmt, "%H") || strstr(fmt, "%T") || strstr(fmt, "%R") || strstr(fmt, "%k"));
+    bool h24 = bs_ui_locale_24_hour();
     int hour = h24 ? tm.tm_hour : (tm.tm_hour % 12 == 0 ? 12 : tm.tm_hour % 12);
     snprintf(buf, size, "Ends at %d:%02d", hour, tm.tm_min);
 }

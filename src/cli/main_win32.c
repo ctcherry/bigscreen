@@ -7,6 +7,13 @@
  * subcommands never take the lock. bigscreen.exe is a GUI-subsystem exe:
  * from a console it is run through bigscreen.com (launcher_win32.c),
  * which hands it pipes for stdout and stderr.
+ *
+ * DLL loading is hardened first, before anything initialises SDL: DLLs
+ * loaded at run time (SDL's xinput1_4, hid and dinput8; libmpv's d3d11,
+ * dxgi and mfplat) come only from the exe's folder and System32, never
+ * the current folder or PATH. Imports resolved at load time (SDL3.dll,
+ * libmpv-2.dll beside the exe) are unaffected (wayfinder ticket "Zip
+ * layout and DLL loading").
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +37,10 @@ static char *utf8_of(const wchar_t *text)
 
 int wmain(int argc, wchar_t **wargv)
 {
+    if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS))
+        bs_instance_say("warn", "SetDefaultDllDirectories failed (Windows error %lu): DLLs may load from the "
+                                "current folder or PATH",
+                        GetLastError());
     char **argv = calloc((size_t)argc + 1, sizeof *argv);
     if (!argv)
         return BS_EXIT_FAILED;

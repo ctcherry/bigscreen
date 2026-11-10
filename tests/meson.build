@@ -219,18 +219,8 @@ test('test_display_mode_rules',
   suite: 'platform',
 )
 
-if host_system == 'windows'
-  # tests/tools/: crash.exe <pid>, the hardware checklist's crash tool. Not a
-  # test and not installed: build-zip.sh puts it in the test zip only.
-  executable('crash', files('tools/crash_win32.c'))
-
-  # tests/ui/ comes to Windows with src/ui/ (ticket 15); test_display
-  # covers the Wayland library and stays Linux-only.
-  subdir_done()
-endif
-
 # tests/ui/: the renderer's pure layout and tween math (no SDL, GL or
-# display). The drawing itself is checked by screenshot
+# display), on every OS. The drawing itself is checked by screenshot
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
   'test_ui_math',
@@ -243,6 +233,15 @@ foreach name : ui_tests
   )
   test(name, exe, suite: 'ui')
 endforeach
+
+if host_system == 'windows'
+  # tests/tools/: crash.exe <pid>, the hardware checklist's crash tool. Not a
+  # test and not installed: build-zip.sh puts it in the test zip only.
+  executable('crash', files('tools/crash_win32.c'))
+
+  # test_display covers the Wayland library and stays Linux-only.
+  subdir_done()
+endif
 
 # tests/platform/: the display library's marker and mode picking
 # (src/display/); no compositor needed.

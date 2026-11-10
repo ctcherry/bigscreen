@@ -4,7 +4,9 @@
  * On Wayland bigscreen paces from its own wl_surface.frame callback: swap
  * interval 0, a frame callback requested on a private event queue before
  * each swap, and no new frame until it is answered. Elsewhere (X11,
- * gamescope) it is swap interval 1 and the pacer does nothing.
+ * gamescope, and Windows) it is swap interval 1 and the pacer does
+ * nothing. Per OS (ADR 0012): pacer_linux.c has the Wayland frame
+ * callback and the X11 fallback, pacer_win32.c only swap interval 1.
  *
  * Dev flag BIGSCREEN_FRAMES_IN_FLIGHT=2 (ADR 0004 amendment, ticket 24):
  * the next frame may start while one callback is still unanswered; only

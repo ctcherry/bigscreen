@@ -172,7 +172,7 @@ llvm-strip --strip-all "$tests"/*.exe
 # 5. Every PE in both folders imports only the two shipped DLLs and Windows
 # system/UCRT DLLs. vulkan-1.dll (imported by libmpv) comes with the GPU
 # driver and is not shipped; anything else new must be added here on purpose.
-system_dlls='^(api-ms-win-crt-.*|api-ms-win-core-.*|kernel32|user32|gdi32|advapi32|shell32|ole32|oleaut32|shlwapi|shcore|secur32|crypt32|bcrypt|bcryptprimitives|ws2_32|iphlpapi|normaliz|wldap32|ntdll|version|setupapi|winmm|imm32|avrt|dwmapi|uxtheme|opengl32|dwrite|d2d1|avicap32|vulkan-1)\.dll$'
+system_dlls='^(api-ms-win-crt-.*|api-ms-win-core-.*|kernel32|user32|gdi32|advapi32|comctl32|shell32|ole32|oleaut32|shlwapi|shcore|secur32|crypt32|bcrypt|bcryptprimitives|ws2_32|iphlpapi|normaliz|wldap32|ntdll|version|setupapi|winmm|imm32|avrt|dwmapi|uxtheme|opengl32|dwrite|d2d1|avicap32|vulkan-1)\.dll$'
 bad=0
 while IFS= read -r -d '' pe; do
     while read -r dll; do

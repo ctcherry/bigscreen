@@ -32,7 +32,7 @@ enum {
 static const bs_player_option defaults[] = {
     {"vo", "libmpv"},
     {"profile", "fast"},
-    {"hwdec", "vaapi"},
+    {"hwdec", NULL}, /* the platform's (bs_mpv_player_create) */
     {"osc", "no"},
     {"input-default-bindings", "no"},
     {"input-vo-keyboard", "no"},
@@ -53,6 +53,7 @@ static const bs_player_option defaults[] = {
 struct bs_mpv_player {
     bs_player_port port;
     char *font_dir;
+    char *hwdec; /* the platform's default */
     SDL_Window *window;
     mpv_handle *mpv;
     mpv_render_context *gl;
@@ -165,7 +166,7 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
         return false;
     }
     for (size_t i = 0; i < sizeof defaults / sizeof defaults[0]; i++)
-        set_option(p, defaults[i].name, defaults[i].value, "default");
+        set_option(p, defaults[i].name, defaults[i].value ? defaults[i].value : p->hwdec, "default");
     if (p->font_dir)
         set_option(p, "sub-fonts-dir", p->font_dir, "default");
     /* The config's [mpv] overrides, last. They are the same for every load
@@ -188,6 +189,7 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
     SDL_PropertiesID props = SDL_GetWindowProperties(p->window);
     void *wl = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL);
     void *x11 = wl ? NULL : SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+    void *win32 = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL); /* for the log */
     mpv_opengl_init_params gl_init = {.get_proc_address = get_proc_address};
     int advanced = 1;
     mpv_render_param params[] = {
@@ -222,7 +224,7 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
     unsigned long api = mpv_client_api_version();
     BS_LOG_I("mpv", "libmpv %lu.%lu (%s) started in %.1f ms, render API on %s", api >> 16, api & 0xffff,
              version ? version : "?", (double)((int64_t)SDL_GetTicksNS() - t0) / 1e6,
-             wl ? "Wayland" : x11 ? "X11" : "an unknown display");
+             wl ? "Wayland" : x11 ? "X11" : win32 ? "Windows (WGL)" : "an unknown display");
     mpv_free(version);
     return true;
 }
@@ -329,10 +331,11 @@ static void port_fps(void *self, double fps)
         set_display_fps(p, fps);
 }
 
-bs_mpv_player *bs_mpv_player_create(const char *font_dir)
+bs_mpv_player *bs_mpv_player_create(const char *font_dir, const char *hwdec)
 {
     bs_mpv_player *p = bs_xcalloc(1, sizeof *p);
     p->font_dir = font_dir ? bs_xstrdup(font_dir) : NULL;
+    p->hwdec = bs_xstrdup(hwdec);
     p->port = (bs_player_port){
         .self = p,
         .load = port_load,
@@ -355,6 +358,7 @@ void bs_mpv_player_destroy(bs_mpv_player *p)
         free(p->user[i]);
     free(p->user);
     free(p->font_dir);
+    free(p->hwdec);
     free(p);
 }
 

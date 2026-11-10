@@ -2,7 +2,6 @@
 #include "ui/textures.h"
 
 #include <SDL3/SDL.h>
-#include <epoxy/egl.h>
 #include <epoxy/gl.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -14,6 +13,7 @@
 #include "platform/art_codec.h"
 #include "ui/mono.h"
 #include "ui/ui.h"
+#include "ui/upload_context_os.h"
 
 #define BUCKETS 8192
 #define LOADERS 2
@@ -79,8 +79,7 @@ struct bs_textures {
     pthread_t up_thread;
     pthread_cond_t up_work;
     entry *upq;
-    EGLDisplay egl_dpy;
-    EGLContext egl_ctx;
+    bs_upload_context *up_ctx; /* its context (upload_context_os.h) */
     int up_started; /* 0 starting, 1 its context is current, -1 it isn't */
 };
 
@@ -226,7 +225,8 @@ void bs_textures_destroy(bs_textures *tc)
     if (tc->gl_thread) {
         pthread_join(tc->up_thread, NULL);
         tc->gl_thread = false; /* the pool is the loop's alone again */
-        eglDestroyContext(tc->egl_dpy, tc->egl_ctx);
+        bs_upload_context_destroy(tc->up_ctx);
+        tc->up_ctx = NULL;
     }
     for (size_t i = 0; i < BUCKETS; i++) {
         for (entry *e = tc->buckets[i], *next; e; e = next) {
@@ -387,17 +387,13 @@ static void upload(bs_textures *tc, entry *e, double now_ms)
 static void *upload_main(void *arg)
 {
     bs_textures *tc = arg;
-    eglBindAPI(EGL_OPENGL_API);
-    bool current = eglMakeCurrent(tc->egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, tc->egl_ctx);
-    if (!current)
-        BS_LOG_E("ui", "the upload thread's GL context can't be made current (EGL error 0x%x): uploading on the loop thread",
-                 eglGetError());
+    bool current = bs_upload_context_make_current(tc->up_ctx);
     pthread_mutex_lock(&tc->lock);
     tc->up_started = current ? 1 : -1;
     pthread_cond_broadcast(&tc->up_work);
     if (!current) {
         pthread_mutex_unlock(&tc->lock);
-        eglReleaseThread();
+        bs_upload_context_release(tc->up_ctx);
         return NULL;
     }
     while (!tc->stop) {
@@ -432,37 +428,24 @@ static void *upload_main(void *arg)
         pthread_mutex_lock(&tc->lock);
     }
     pthread_mutex_unlock(&tc->lock);
-    eglMakeCurrent(tc->egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    eglReleaseThread();
+    bs_upload_context_release(tc->up_ctx);
     return NULL;
 }
 
 /* A context sharing the current one, for the upload thread; false = none
- * (no surfaceless EGL contexts, or not EGL). */
+ * (upload_context_os.h: no surfaceless EGL contexts, not EGL, or Windows). */
 static bool start_upload_thread(bs_textures *tc)
 {
     if (getenv("BIGSCREEN_UPLOAD_THREAD") && strcmp(getenv("BIGSCREEN_UPLOAD_THREAD"), "0") == 0)
         return false;
-    EGLDisplay dpy = (EGLDisplay)SDL_EGL_GetCurrentDisplay();
-    EGLConfig cfg = (EGLConfig)SDL_EGL_GetCurrentConfig();
-    EGLContext share = eglGetCurrentContext();
-    if (!dpy || share == EGL_NO_CONTEXT || !epoxy_has_egl_extension(dpy, "EGL_KHR_surfaceless_context"))
+    tc->up_ctx = bs_upload_context_create();
+    if (!tc->up_ctx)
         return false;
-    const EGLint attrs[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
-                            EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE};
-    eglBindAPI(EGL_OPENGL_API);
-    EGLContext ctx = eglCreateContext(dpy, cfg, share, attrs);
-    if (ctx == EGL_NO_CONTEXT) {
-        BS_LOG_W("ui", "no shared GL context for uploads (EGL error 0x%x): uploading on the loop thread",
-                 eglGetError());
-        return false;
-    }
-    tc->egl_dpy = dpy;
-    tc->egl_ctx = ctx;
     tc->gl_thread = true;
     if (pthread_create(&tc->up_thread, NULL, upload_main, tc) != 0) {
         tc->gl_thread = false;
-        eglDestroyContext(dpy, ctx);
+        bs_upload_context_destroy(tc->up_ctx);
+        tc->up_ctx = NULL;
         return false;
     }
     /* Wait until its context is current (before any loader runs), so a
@@ -475,7 +458,8 @@ static bool start_upload_thread(bs_textures *tc)
     if (!ok) {
         pthread_join(tc->up_thread, NULL);
         tc->gl_thread = false;
-        eglDestroyContext(dpy, ctx);
+        bs_upload_context_destroy(tc->up_ctx);
+        tc->up_ctx = NULL;
         return false;
     }
     return true;

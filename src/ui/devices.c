@@ -135,8 +135,8 @@ static void pad_added(bs_devices *d, SDL_JoystickID id)
     if (!watched) {
         if (d->unwatched++ == 0)
             d->next_poll_ms = 0;
-        BS_LOG_I("ui", "pad %u has no evdev node to watch (HIDAPI?): polling every %d ms while it is connected",
-                 (unsigned)id, BS_PAD_POLL_MS);
+        BS_LOG_I("ui", "pad %u %s: polling every %d ms while it is connected", (unsigned)id,
+                 bs_pad_watcher_unwatched_why(), BS_PAD_POLL_MS);
     }
 }
 

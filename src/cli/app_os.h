@@ -4,13 +4,16 @@
  * on every OS; this is the rest, chosen in Meson:
  *
  *   app_os_linux.c  the Display Mode Switcher (src/display/ over Wayland),
- *                   the single instance's raise listener, libmpv and the
- *                   SDL window (src/ui/), and `display-modes`.
- *   app_os_win32.c  the Display Mode Switcher (src/display/ over Win32)
- *                   and `display-modes`; single instance (ticket 12), the
- *                   window and libmpv (ticket 15) are still to come, so a
- *                   launch says the window isn't in this build yet and
- *                   exits 1.
+ *                   the single instance's raise listener, libmpv (hwdec
+ *                   vaapi) and `display-modes`.
+ *   app_os_win32.c  the Display Mode Switcher (src/display/ over Win32),
+ *                   the window class and raise listener for single
+ *                   instance, libmpv (hwdec d3d11va-copy) and
+ *                   `display-modes`.
+ *
+ * Both open the window through app_window.c (bs_app_window_run), which is
+ * the same on every OS: the dev aids from the environment, then the
+ * Platform Loop (src/ui/).
  */
 #ifndef BS_CLI_APP_OS_H
 #define BS_CLI_APP_OS_H
@@ -47,6 +50,12 @@ void bs_app_os_add_ports(bs_app_os *os, const char *font_dir, bs_ports *ports);
 /* Runs the window until it closes. 0, or 1 once the reason has been
  * logged and printed. */
 int bs_app_os_run_window(bs_app_os *os, bs_core *core, const bs_app_window *window);
+/* For app_os_*.c: runs the window (src/ui/) with this OS's Player and
+ * Display adapter (either may be NULL). As bs_app_os_run_window. */
+struct bs_mpv_player;
+struct bs_display_adapter;
+int bs_app_window_run(bs_core *core, const bs_app_window *window, struct bs_mpv_player *player,
+                      struct bs_display_adapter *display);
 /* The window is gone and the Resume Point saved: puts the display back,
  * stops taking raise requests and lets go of the single-instance lock,
  * before the teardown that can block on a hung Media Share. */

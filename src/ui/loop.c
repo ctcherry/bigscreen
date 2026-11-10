@@ -56,7 +56,7 @@ typedef struct loop {
     dev_phase dev;
     double actions_at_ms;
     char *dev_actions;      /* the BIGSCREEN_ACTIONS still to send (tokenised in place) */
-    char *dev_save;         /* strtok_r's place in it */
+    char *dev_next;         /* where the next token starts in it */
     double dev_resume_ms;   /* DEV_SENDING: when the next token goes */
     bool screensaver_off;   /* inhibited for the playback session */
     bs_devices *devices;    /* pads, mouse, the pointer's hiding (devices.c) */
@@ -218,6 +218,18 @@ static bool dev_key(loop *L, const char *name, bool down)
     return true;
 }
 
+/* The next BIGSCREEN_ACTIONS token (split at commas and spaces, in place),
+ * or NULL at the end. Not strtok_r: mingw-w64's sets its place to NULL
+ * after the last token, and a resumed list would then start over. */
+static char *next_dev_token(char **next)
+{
+    char *tok = *next + strspn(*next, ", ");
+    char *end = tok + strcspn(tok, ", ");
+    *next = *end ? end + 1 : end;
+    *end = '\0';
+    return *tok ? tok : NULL;
+}
+
 /* BIGSCREEN_ACTIONS tokens: "right" (an Action: press and release),
  * "hold:right" / "release:right" (one edge), "key:Down" (a key tapped
  * through the key table), "keydown:Right" / "keyup:Right", and
@@ -227,10 +239,10 @@ static bool send_dev_actions(loop *L, double now)
 {
     if (!L->dev_actions) {
         L->dev_actions = bs_xstrdup(L->opt->actions ? L->opt->actions : "");
-        L->dev_save = NULL;
+        L->dev_next = L->dev_actions;
     }
     char *tok;
-    while ((tok = strtok_r(L->dev_save ? NULL : L->dev_actions, ", ", &L->dev_save))) {
+    while ((tok = next_dev_token(&L->dev_next))) {
         bs_action a;
         bool ok = true;
         if (strncmp(tok, "wait:", 5) == 0) {
@@ -542,6 +554,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         bs_mpv_player_attach(opt->player, L.window);
     bs_workers_start(opt);
     L.devices = bs_devices_start(L.window, pads);
+    bs_ui_raise_attach(L.window); /* a second launch can now raise it */
 
     if (opt->bench) {
         L.bench = bs_bench_create(L.window, bs_pacer_owns_frames(L.pacer));
@@ -555,6 +568,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         rc = 1; /* a bar failed (the report says which) */
 
 out:
+    bs_ui_raise_detach();
     bs_devices_stop(L.devices);
     bs_workers_stop(opt);
     if (opt->player)

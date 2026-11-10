@@ -1,12 +1,16 @@
 /*
  * The Player port over libmpv's OpenGL render API (spec module 13, ADR
  * 0005). It lives beside the loop because it needs the window's GL context
- * and Wayland display; only the binary links it (the core never sees mpv).
+ * (SDL's: EGL or GLX on Linux, WGL on Windows) and, on Wayland, its
+ * display; only the binary links it (the core never sees mpv).
  *
  * mpv starts on the first load (vo=libmpv), with:
  *   - OSC, mpv's input bindings and its terminal off: bigscreen owns input;
- *   - profile=fast as the base, hwdec=vaapi, MPV_RENDER_PARAM_WL_DISPLAY
- *     (X11_DISPLAY under X11) so VA-API decodes zero-copy;
+ *   - profile=fast as the base, and hwdec the platform's default (ADR 0005's
+ *     amendment), given by app_os_*.c: vaapi on Linux, with
+ *     MPV_RENDER_PARAM_WL_DISPLAY (X11_DISPLAY under X11) so VA-API decodes
+ *     zero-copy; exactly d3d11va-copy on Windows (no display parameter);
+ *     mpv falls back to software decoding by itself;
  *   - SRT (and other unstyled text subtitles) in Inter with a soft shadow,
  *     from the shipped font dir; ASS and PGS keep their own look;
  *   - then the config's [mpv] overrides (the load's options), applied last.
@@ -36,8 +40,10 @@
 
 typedef struct bs_mpv_player bs_mpv_player;
 
-/* `font_dir` holds Inter-*.ttf (for subtitles). Starts nothing yet. */
-bs_mpv_player *bs_mpv_player_create(const char *font_dir);
+/* `font_dir` holds Inter-*.ttf (for subtitles). `hwdec` is the platform's
+ * default hwdec ("vaapi", "d3d11va-copy"), which [mpv] may override.
+ * Starts nothing yet. */
+bs_mpv_player *bs_mpv_player_create(const char *font_dir, const char *hwdec);
 void bs_mpv_player_destroy(bs_mpv_player *p);
 const bs_player_port *bs_mpv_player_port(bs_mpv_player *p);
 

@@ -1,5 +1,5 @@
 # The Platform Loop and the Renderer: everything that needs SDL, GL,
-# HarfBuzz/FreeType or Wayland. Core tests never link it.
+# HarfBuzz/FreeType or (on Linux) Wayland. Core tests never link it.
 
 # Pure layout and tween math, with no SDL or GL, so tests/ui/ can link it
 # on its own.
@@ -34,41 +34,59 @@ ui_keys_dep = declare_dependency(
   dependencies: ui_keys_deps,
 )
 
+# The Platform Loop's per-OS parts (ADR 0012). Linux: Wayland frame-callback
+# pacing (pacer_linux.c), the pad watcher, xdg-activation for a second
+# launch's raise, the bench's /proc readings, the clock style from
+# LC_TIME, and the upload thread's surfaceless EGL context. Windows: swap interval 1, no pad watcher (open pads are polled),
+# the raise message's window subclass, the clock style from the Region
+# settings, art uploaded on the loop thread (no shared WGL context yet),
+# and no --bench until its split (ticket 20).
 if host_system == 'windows'
-  # Only the `keys` window so far: the Platform Loop, the Renderer and the
-  # Player come to Windows with ticket 15.
-  subdir_done()
+  ui_os_sources = files(
+    'bench_win32.c',
+    'locale_win32.c',
+    'pacer_win32.c',
+    'pad_watcher_win32.c',
+    'raise_win32.c',
+    'upload_context_win32.c',
+  )
+  ui_os_deps = []
+else
+  # xdg-activation (raise_linux.c): activating the window with a second launch's token.
+  ui_protocol_xml = meson.project_source_root() / 'protocols' / 'xdg-activation-v1.xml'
+  ui_os_sources = files(
+    'bench.c',
+    'locale_posix.c',
+    'pacer_linux.c',
+    'pad_watcher_linux.c',
+    'raise_linux.c',
+    'upload_context_linux.c',
+  ) + [
+    custom_target('xdg-activation-v1-client-header',
+      input: ui_protocol_xml,
+      output: 'xdg-activation-v1-client-protocol.h',
+      command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'],
+    ),
+    custom_target('xdg-activation-v1-code',
+      input: ui_protocol_xml,
+      output: 'xdg-activation-v1-protocol.c',
+      command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'],
+    ),
+  ]
+  ui_os_deps = [wayland_client_dep]
 endif
 
-ui_deps = [core_dep, ui_math_dep, ui_keys_dep, sdl3_dep, epoxy_dep, harfbuzz_dep, freetype_dep, wayland_client_dep,
-           png_dep, http_curl_dep, artwork_dep, threads_dep, mpv_dep, display_port_dep, instance_dep, osfile_dep]
-
-# xdg-activation (raise.c): activating the window with a second launch's token.
-ui_protocol_xml = meson.project_source_root() / 'protocols' / 'xdg-activation-v1.xml'
-ui_protocol_files = [
-  custom_target('xdg-activation-v1-client-header',
-    input: ui_protocol_xml,
-    output: 'xdg-activation-v1-client-protocol.h',
-    command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'],
-  ),
-  custom_target('xdg-activation-v1-code',
-    input: ui_protocol_xml,
-    output: 'xdg-activation-v1-protocol.c',
-    command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'],
-  ),
-]
+ui_deps = [core_dep, ui_math_dep, ui_keys_dep, sdl3_dep, epoxy_dep, harfbuzz_dep, freetype_dep, png_dep,
+           http_curl_dep, artwork_dep, threads_dep, mpv_dep, display_port_dep, instance_dep, osfile_dep] + ui_os_deps
 
 bigscreen_ui = static_library('bigscreen_ui',
-  ui_protocol_files + files(
+  ui_os_sources + files(
     'raise.c',
     'backdrop_draw.c',
-    'bench.c',
     'cards.c',
     'devices.c',
     'info_area.c',
     'loop.c',
-    'pacer.c',
-    'pad_watcher.c',
     'playback_hold.c',
     'playback_overlay.c',
     'playback_prompt.c',

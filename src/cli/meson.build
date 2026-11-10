@@ -1,6 +1,7 @@
 # The `bigscreen` binary: cli.c (every command, the same on every OS) over a
 # per-OS entry point (main_*.c) and a plain launch's surroundings
-# (app_os_*.c, app_os.h).
+# (app_os_*.c, app_os.h), with the window opened the same way on every OS
+# (app_window.c).
 # Dev builds run from the build tree and find the font in the sources. A
 # Windows build cross-compiled on Linux runs under Wine, which sees the
 # Linux side through drive Z:.
@@ -15,9 +16,9 @@ cli_args = [
 
 if host_system == 'windows'
   # No Supervisor (ADR 0011); single instance is the mutex and window
-  # message (instance_dep). app_os_win32.c has the Display and
-  # `display-modes`. Until ticket 15: no pad watcher, bench or window
-  # (app_os_win32.c stubs them). wmain takes UTF-16 arguments (-municode).
+  # message (instance_dep). app_os_win32.c has the Display, libmpv and
+  # `display-modes`; app_window.c opens the window (src/ui/, ui_dep). No
+  # --bench until ticket 20. wmain takes UTF-16 arguments (-municode).
   version_parts = (meson.project_version() + '.0.0.0').split('.')
   version4 = '.'.join(version_parts[0], version_parts[1], version_parts[2], version_parts[3])
   version_conf = configuration_data({
@@ -34,9 +35,9 @@ if host_system == 'windows'
   )
 
   bigscreen_exe = executable('bigscreen',
-    files('main_win32.c', 'cli.c', 'app_os_win32.c') + cli_resources,
+    files('main_win32.c', 'cli.c', 'app_os_win32.c', 'app_window.c') + cli_resources,
     include_directories: src_inc,
-    dependencies: [instance_dep, platform_dep, http_curl_dep, artwork_dep, ui_keys_dep, display_port_dep],
+    dependencies: [instance_dep, platform_dep, http_curl_dep, artwork_dep, ui_dep, display_port_dep],
     c_args: cli_args,
     # The debug symbols as bigscreen.pdb beside the exe (kept on the dev box
     # per build; the zip's exe is stripped).
@@ -82,7 +83,7 @@ watcher_dep = declare_dependency(
 )
 
 bigscreen_exe = executable('bigscreen',
-  files('main_linux.c', 'cli.c', 'app_os_linux.c'),
+  files('main_linux.c', 'cli.c', 'app_os_linux.c', 'app_window.c'),
   include_directories: src_inc,
   dependencies: [watcher_dep, instance_dep, platform_dep, http_curl_dep, ui_dep, display_port_dep],
   c_args: cli_args,
