@@ -1,7 +1,8 @@
 /* The window's OS state on Windows; see window_os.h.
  *
  * Minimised: IsIconic, read whenever the loop asks, because Windows paints
- * a minimised fullscreen window (SDL's EXPOSED after MINIMIZED).
+ * a minimised fullscreen window (SDL's EXPOSED after MINIMIZED). Logged on
+ * each change, like the display going off and on.
  *
  * Display off: RegisterPowerSettingNotification(GUID_CONSOLE_DISPLAY_STATE)
  * on the window, taken by a subclass (SetWindowSubclass; the raise
@@ -35,6 +36,7 @@ struct bs_window_os {
     HPOWERNOTIFY power;
     bool subclassed;
     bool display_off;
+    bool minimized; /* as last read, for the log */
 };
 
 static LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
@@ -91,5 +93,16 @@ void bs_window_os_detach(bs_window_os *w)
     free(w);
 }
 
-bool bs_window_os_minimized(const bs_window_os *w) { return w && IsIconic(w->hwnd); }
+bool bs_window_os_minimized(bs_window_os *w)
+{
+    if (!w)
+        return false;
+    bool minimized = IsIconic(w->hwnd);
+    if (minimized != w->minimized) {
+        w->minimized = minimized;
+        BS_LOG_I("ui", "the window is %s at %.0f ms", minimized ? "minimised: not drawing" : "shown again: drawing",
+                 (double)SDL_GetTicks());
+    }
+    return minimized;
+}
 bool bs_window_os_display_off(const bs_window_os *w) { return w && w->display_off; }

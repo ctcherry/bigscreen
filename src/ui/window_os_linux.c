@@ -6,5 +6,5 @@
 
 bs_window_os *bs_window_os_attach(SDL_Window *window) { return NULL; }
 void bs_window_os_detach(bs_window_os *w) {}
-bool bs_window_os_minimized(const bs_window_os *w) { return false; }
+bool bs_window_os_minimized(bs_window_os *w) { return false; }
 bool bs_window_os_display_off(const bs_window_os *w) { return false; }

@@ -21,8 +21,9 @@ typedef struct bs_window_os bs_window_os;
  * before the window is destroyed. */
 bs_window_os *bs_window_os_attach(SDL_Window *window);
 void bs_window_os_detach(bs_window_os *w);
-/* The OS says the window is minimised, whatever SDL's last event was. */
-bool bs_window_os_minimized(const bs_window_os *w);
+/* The OS says the window is minimised, whatever SDL's last event was.
+ * Windows logs each change. */
+bool bs_window_os_minimized(bs_window_os *w);
 /* The console's display is off (not merely dimmed). */
 bool bs_window_os_display_off(const bs_window_os *w);
 
