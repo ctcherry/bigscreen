@@ -81,7 +81,7 @@ typedef struct loop {
     bool pads_later;        /* SDL_INIT_GAMEPAD waits for the first frame (O14) */
     double first_frame_ms;  /* when the first frame was swapped; 0 = not yet */
     bool cold_logged;       /* the cold start's stages are in the log */
-    bool prewarm;           /* base-pass programs still to link while idle (gfx.h) */
+    bool prewarm;           /* idle work ahead of need left (bs_renderer_prewarm) */
 } loop;
 
 /* The loop while run() runs, for bs_ui_end_session (loop thread only). */
@@ -546,9 +546,10 @@ static void run(loop *L)
         if (L->devices)
             bs_devices_pass(L->devices, drawing, model->playback.phase != BS_PLAYBACK_OFF, now);
         if (!drawing && L->prewarm && L->first_frame_ms > 0) {
-            /* Idle after the first frame: link the next base-pass program
-             * the screens will want, then look at events and come back. */
-            L->prewarm = bs_gfx_prewarm();
+            /* Idle after the first frame: a little of the renderer's work
+             * ahead of need (base-pass programs, common glyphs), then look
+             * at events and come back. */
+            L->prewarm = bs_renderer_prewarm(L->renderer);
             SDL_Event e;
             while (!L->quit && SDL_PollEvent(&e))
                 handle_event(L, &e);

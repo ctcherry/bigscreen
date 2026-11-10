@@ -48,6 +48,10 @@ double bs_renderer_animations_end(const bs_renderer *r, double now_ms);
 /* The Artwork Pipeline (may be NULL), which art on screen and not made yet
  * asks to hurry (textures.h). */
 void bs_renderer_set_artwork(bs_renderer *r, struct bs_artwork *artwork);
+/* Idle work ahead of need, a few ms at a time (the loop calls it while
+ * idle after the first frame): the base-pass programs (bs_gfx_prewarm),
+ * then common glyphs (bs_text_prewarm). True while there is more. */
+bool bs_renderer_prewarm(bs_renderer *r);
 /* The Artwork Pipeline finished this handle: look for its files again. */
 void bs_renderer_art_ready(bs_renderer *r, const char *handle);
 

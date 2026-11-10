@@ -266,11 +266,13 @@ test('test_display_presence',
 # idle wakeup rules (no SDL, GL or display), on every OS. The drawing itself is checked by screenshot
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
+  'test_atlas_alloc',
   'test_bench_rules',
   'test_cold_start',
   'test_dev_aids',
   'test_display_follow',
   'test_pace_rules',
+  'test_text_wrap',
   'test_ui_math',
   'test_visibility',
 ]

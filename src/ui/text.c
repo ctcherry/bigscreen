@@ -16,12 +16,18 @@
 #include "core/util.h"
 #include "osfile/osfile.h"
 #include "platform/platform.h"
+#include "ui/atlas_alloc.h"
 #include "ui/cold_start.h"
+#include "ui/mono.h"
+#include "ui/text_wrap.h"
 
 #define ATLAS_SIZE 2048
 #define GLYPH_SLOTS 8192 /* power of two */
 #define MAX_SIZES 32
-#define SHAPED_SLOTS 4096 /* power of two */
+#define WAYS 4           /* the caches below are 4-way set associative, least recently used out */
+#define SHAPED_SETS 1024 /* power of two */
+#define WRAP_SETS 512    /* power of two */
+#define ELLIPSIS "\xe2\x80\xa6"
 
 static const char *const font_files[BS_FONT_WEIGHT_COUNT] = {
     "Inter-Regular.ttf",
@@ -35,24 +41,39 @@ typedef struct sized_face {
     int px;
     FT_Face face;
     hb_font_t *hb;
+    int warmed; /* bs_text_prewarm: code points below this are in the atlas */
 } sized_face;
 
 typedef struct glyph {
     uint32_t key; /* face index << 16 | glyph id; 0 = empty slot */
     short x, y, w, h;
     short left, top;
+    short shelf; /* atlas_alloc's; -1 = nothing in the atlas (no pixels) */
 } glyph;
 
-/* A shaped run, cached: every frame draws (and wraps) the same strings, and
- * HarfBuzz was most of the loop thread's frame CPU (ticket 27). */
+/* A shaped run, cached: every frame draws the same strings, and HarfBuzz
+ * was most of the loop thread's frame CPU (ticket 27). */
 typedef struct shaped {
-    char *text; /* NULL = empty slot */
+    char *text; /* NULL = empty way */
     int len, face;
     uint32_t hash;
+    long tick; /* last use, for least recently used out */
     unsigned n;
-    uint32_t *gid;
+    uint32_t *gid, *cl;    /* glyph ids and clusters (byte offsets into text) */
     int32_t *xo, *yo, *xa; /* 26.6 */
 } shaped;
+
+/* A wrap, cached (O8): where bs_text_draw_wrapped breaks a string for a
+ * face, scale, width and line count. */
+typedef struct wrapped {
+    char *text; /* NULL = empty way */
+    int len, face, max_lines;
+    float scale, width;
+    uint32_t hash;
+    long tick;
+    int n;
+    bs_wrap_line lines[BS_WRAP_MAX_LINES];
+} wrapped;
 
 struct bs_text {
     FT_Library ft;
@@ -63,26 +84,35 @@ struct bs_text {
     hb_buffer_t *buf;
 
     GLuint atlas;
-    int pack_x, pack_y, pack_row_h;
+    bs_atlas_alloc alloc;
     glyph *glyphs;
+    int glyph_count;
     shaped *runs;
-    int run_count;
+    wrapped *wraps;
+    long tick;
+    int32_t *sums; /* prefix sums for measuring (wrap_of) */
+    int sums_cap;
+    /* For the exit log. */
+    long shaped_n, wrapped_n, glyphs_n, shelves_emptied, atlas_clears, warmed_n;
+    double shape_ms, raster_ms;
 };
 
-static void runs_clear(bs_text *t)
+static void run_free(shaped *r)
 {
-    for (int i = 0; i < SHAPED_SLOTS; i++) {
-        shaped *r = &t->runs[i];
-        if (!r->text)
-            continue;
-        free(r->text);
-        free(r->gid);
-        free(r->xo);
-        free(r->yo);
-        free(r->xa);
-        *r = (shaped){0};
+    free(r->text);
+    free(r->gid); /* one block for every array */
+    *r = (shaped){0};
+}
+
+static void caches_clear(bs_text *t)
+{
+    for (int i = 0; i < SHAPED_SETS * WAYS; i++)
+        if (t->runs[i].text)
+            run_free(&t->runs[i]);
+    for (int i = 0; i < WRAP_SETS * WAYS; i++) {
+        free(t->wraps[i].text);
+        t->wraps[i] = (wrapped){0};
     }
-    t->run_count = 0;
 }
 
 static bool read_whole(const char *path, char **data, long *len)
@@ -103,6 +133,16 @@ static bool read_whole(const char *path, char **data, long *len)
     return ok;
 }
 
+/* Zeroes rows [y, y + h) of the atlas. */
+static void atlas_zero(bs_text *t, int y, int h)
+{
+    unsigned char *zero = bs_xcalloc(ATLAS_SIZE, (size_t)h);
+    glBindTexture(GL_TEXTURE_2D, t->atlas);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, ATLAS_SIZE, h, GL_RED, GL_UNSIGNED_BYTE, zero);
+    free(zero);
+}
+
 static void atlas_clear(bs_text *t)
 {
     bs_gfx_flush(); /* draws already queued still see the old glyphs */
@@ -112,7 +152,10 @@ static void atlas_clear(bs_text *t)
     glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, ATLAS_SIZE, ATLAS_SIZE, 0, GL_RED, GL_UNSIGNED_BYTE, zero);
     free(zero);
     memset(t->glyphs, 0, sizeof(glyph) * GLYPH_SLOTS);
-    t->pack_x = t->pack_y = t->pack_row_h = 0;
+    t->glyph_count = 0;
+    bs_atlas_alloc_init(&t->alloc, ATLAS_SIZE, 1);
+    for (int i = 0; i < t->face_count; i++)
+        t->faces[i].warmed = 0;
 }
 
 bs_text *bs_text_create(const char *font_dir, char **error)
@@ -139,7 +182,8 @@ bs_text *bs_text_create(const char *font_dir, char **error)
     }
     t->buf = hb_buffer_create();
     t->glyphs = bs_xcalloc(GLYPH_SLOTS, sizeof(glyph));
-    t->runs = bs_xcalloc(SHAPED_SLOTS, sizeof(shaped));
+    t->runs = bs_xcalloc(SHAPED_SETS * WAYS, sizeof(shaped));
+    t->wraps = bs_xcalloc(WRAP_SETS * WAYS, sizeof(wrapped));
     glGenTextures(1, &t->atlas);
     glBindTexture(GL_TEXTURE_2D, t->atlas);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -154,7 +198,7 @@ bs_text *bs_text_create(const char *font_dir, char **error)
 static void drop_faces(bs_text *t)
 {
     if (t->runs)
-        runs_clear(t); /* they name faces by index */
+        caches_clear(t); /* they name faces by index */
     for (int i = 0; i < t->face_count; i++) {
         hb_font_destroy(t->faces[i].hb);
         FT_Done_Face(t->faces[i].face);
@@ -166,6 +210,11 @@ void bs_text_destroy(bs_text *t)
 {
     if (!t)
         return;
+    if (t->shaped_n)
+        BS_LOG_I("ui", "text: %ld runs shaped in %.0f ms, %ld wraps, %ld glyphs rasterised in %.0f ms (%ld ahead of "
+                       "need); atlas shelves emptied %ld times, the atlas cleared %ld times",
+                 t->shaped_n, t->shape_ms, t->wrapped_n, t->glyphs_n, t->raster_ms, t->warmed_n,
+                 t->shelves_emptied, t->atlas_clears);
     drop_faces(t);
     if (t->buf)
         hb_buffer_destroy(t->buf);
@@ -173,6 +222,8 @@ void bs_text_destroy(bs_text *t)
         glDeleteTextures(1, &t->atlas);
     free(t->glyphs);
     free(t->runs);
+    free(t->wraps);
+    free(t->sums);
     for (int i = 0; i < BS_FONT_WEIGHT_COUNT; i++)
         free(t->data[i]);
     if (t->ft)
@@ -198,80 +249,126 @@ static int face_for(bs_text *t, bs_font_weight weight, int px)
     f->hb = hb_ft_font_create_referenced(f->face);
     f->weight = (int)weight;
     f->px = px;
+    f->warmed = 0;
     return t->face_count++;
 }
 
-static const glyph *glyph_for(bs_text *t, int face, unsigned gid)
+/* The glyph's slot in the table, or the empty slot it would go in. */
+static glyph *glyph_slot(bs_text *t, uint32_t key)
 {
-    uint32_t key = ((uint32_t)(face + 1) << 16) | (gid & 0xffff);
-    for (int attempt = 0; attempt < 2; attempt++) {
-        uint32_t h = key * 2654435761u;
-        for (uint32_t i = 0; i < GLYPH_SLOTS; i++) {
-            glyph *g = &t->glyphs[(h + i) & (GLYPH_SLOTS - 1)];
-            if (g->key == key)
-                return g;
-            if (g->key != 0)
-                continue;
-            FT_Face ff = t->faces[face].face;
-            if (FT_Load_Glyph(ff, gid, FT_LOAD_DEFAULT) || FT_Render_Glyph(ff->glyph, FT_RENDER_MODE_NORMAL))
-                return NULL;
-            FT_Bitmap *bm = &ff->glyph->bitmap;
-            int w = (int)bm->width, hgt = (int)bm->rows;
-            if (t->pack_x + w + 1 > ATLAS_SIZE) {
-                t->pack_x = 0;
-                t->pack_y += t->pack_row_h + 1;
-                t->pack_row_h = 0;
-            }
-            if (t->pack_y + hgt + 1 > ATLAS_SIZE || i > GLYPH_SLOTS / 2)
-                break; /* full: clear and try once more */
-            *g = (glyph){.key = key, .x = (short)t->pack_x, .y = (short)t->pack_y, .w = (short)w, .h = (short)hgt,
-                         .left = (short)ff->glyph->bitmap_left, .top = (short)ff->glyph->bitmap_top};
-            if (w && hgt) {
-                glBindTexture(GL_TEXTURE_2D, t->atlas);
-                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-                glPixelStorei(GL_UNPACK_ROW_LENGTH, bm->pitch);
-                glTexSubImage2D(GL_TEXTURE_2D, 0, t->pack_x, t->pack_y, w, hgt, GL_RED, GL_UNSIGNED_BYTE, bm->buffer);
-                glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            }
-            t->pack_x += w + 1;
-            if (hgt > t->pack_row_h)
-                t->pack_row_h = hgt;
+    uint32_t h = key * 2654435761u;
+    for (uint32_t i = 0; i < GLYPH_SLOTS; i++) {
+        glyph *g = &t->glyphs[(h + i) & (GLYPH_SLOTS - 1)];
+        if (g->key == key || g->key == 0)
             return g;
-        }
-        BS_LOG_D("ui", "glyph atlas full; clearing it");
-        atlas_clear(t);
     }
     return NULL;
 }
 
-/* s (len bytes) shaped with this weight at this size, from the cache or
- * HarfBuzz; NULL if the face can't be loaded. Valid until the next call. */
-static const shaped *shape(bs_text *t, bs_font_weight weight, float size, const char *s, int len)
+/* An atlas shelf was emptied: its glyphs go, and the table is rebuilt
+ * (open addressing has no deletes), and its pixels are zeroed so no old
+ * glyph bleeds into a new one's filtering. */
+static void drop_shelf(bs_text *t, int shelf)
 {
-    float scale = bs_gfx_view().scale;
-    int px = (int)lroundf(size * scale);
-    if (px < 1)
-        px = 1;
-    int face = face_for(t, weight, px);
-    if (face < 0)
+    glyph *old = t->glyphs;
+    t->glyphs = bs_xcalloc(GLYPH_SLOTS, sizeof(glyph));
+    t->glyph_count = 0;
+    for (int i = 0; i < GLYPH_SLOTS; i++) {
+        if (!old[i].key || old[i].shelf == shelf)
+            continue;
+        *glyph_slot(t, old[i].key) = old[i];
+        t->glyph_count++;
+    }
+    free(old);
+    const bs_atlas_shelf *s = &t->alloc.shelves[shelf];
+    atlas_zero(t, s->y, s->h + t->alloc.gap);
+    t->shelves_emptied++;
+}
+
+/* The glyph, rasterised into the atlas on first use. `frame` is the frame
+ * it is drawn in, or -1 ahead of need (bs_text_prewarm), which never
+ * empties a shelf: NULL then when there is no free room. */
+static const glyph *glyph_get(bs_text *t, int face, unsigned gid, long frame)
+{
+    uint32_t key = ((uint32_t)(face + 1) << 16) | (gid & 0xffff);
+    glyph *g = glyph_slot(t, key);
+    if (g && g->key == key) {
+        if (frame >= 0)
+            bs_atlas_alloc_touch(&t->alloc, g->shelf, frame);
+        return g;
+    }
+    if (frame < 0 && t->glyph_count >= GLYPH_SLOTS / 2)
         return NULL;
-    uint32_t h = 2166136261u ^ (uint32_t)face * 16777619u;
+    double t0 = bs_mono_ms();
+    FT_Face ff = t->faces[face].face;
+    if (FT_Load_Glyph(ff, gid, FT_LOAD_DEFAULT) || FT_Render_Glyph(ff->glyph, FT_RENDER_MODE_NORMAL))
+        return NULL;
+    FT_Bitmap *bm = &ff->glyph->bitmap;
+    int w = (int)bm->width, hgt = (int)bm->rows;
+    bs_atlas_place at = {0, 0, -1, -1};
+    if (w && hgt) {
+        /* Ahead of need, as frame 0: no shelf is older, so none is emptied. */
+        bool placed = bs_atlas_alloc_place(&t->alloc, w, hgt, frame < 0 ? 0 : frame, &at);
+        if (frame < 0 && !placed)
+            return NULL;
+        if (!placed || t->glyph_count >= GLYPH_SLOTS / 2) {
+            /* Everything that fits is in use this frame: start over. */
+            BS_LOG_D("ui", "glyph atlas full; clearing it");
+            t->atlas_clears++;
+            atlas_clear(t);
+            if (!bs_atlas_alloc_place(&t->alloc, w, hgt, frame, &at))
+                return NULL;
+        } else if (at.emptied >= 0) {
+            drop_shelf(t, at.emptied);
+        }
+        glBindTexture(GL_TEXTURE_2D, t->atlas);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, bm->pitch);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, at.x, at.y, w, hgt, GL_RED, GL_UNSIGNED_BYTE, bm->buffer);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    }
+    g = glyph_slot(t, key); /* the table may have been rebuilt */
+    if (!g)
+        return NULL;
+    *g = (glyph){.key = key, .x = (short)at.x, .y = (short)at.y, .w = (short)w, .h = (short)hgt,
+                 .left = (short)ff->glyph->bitmap_left, .top = (short)ff->glyph->bitmap_top, .shelf = (short)at.shelf};
+    t->glyph_count++;
+    t->glyphs_n++;
+    t->raster_ms += bs_mono_ms() - t0;
+    return g;
+}
+
+static int px_for(float size)
+{
+    int px = (int)lroundf(size * bs_gfx_view().scale);
+    return px < 1 ? 1 : px;
+}
+
+static uint32_t hash_text(uint32_t h, const char *s, int len)
+{
     for (int i = 0; i < len; i++)
         h = (h ^ (unsigned char)s[i]) * 16777619u;
-    shaped *slot = NULL;
-    for (uint32_t i = 0; i < SHAPED_SLOTS; i++) {
-        shaped *r = &t->runs[(h + i) & (SHAPED_SLOTS - 1)];
-        if (!r->text) {
-            slot = r;
-            break;
-        }
-        if (r->hash == h && r->face == face && r->len == len && memcmp(r->text, s, (size_t)len) == 0)
+    return h;
+}
+
+/* s (len bytes) shaped with this face, from the cache or HarfBuzz. The
+ * run stays valid until another `WAYS` runs of its set are used. */
+static const shaped *shape_face(bs_text *t, int face, const char *s, int len)
+{
+    uint32_t h = hash_text(2166136261u ^ (uint32_t)face * 16777619u, s, len);
+    shaped *set = &t->runs[(h & (SHAPED_SETS - 1)) * WAYS], *slot = NULL;
+    for (int i = 0; i < WAYS; i++) {
+        shaped *r = &set[i];
+        if (r->text && r->hash == h && r->face == face && r->len == len && memcmp(r->text, s, (size_t)len) == 0) {
+            r->tick = ++t->tick;
             return r;
+        }
+        if (!slot || !r->text || (slot->text && r->tick < slot->tick))
+            slot = r; /* an empty way, else the least recently used */
     }
-    if (!slot || t->run_count >= SHAPED_SLOTS / 2) {
-        runs_clear(t); /* full: start over */
-        slot = &t->runs[h & (SHAPED_SLOTS - 1)];
-    }
+    if (slot->text)
+        run_free(slot);
+    double t0 = bs_mono_ms();
     hb_buffer_reset(t->buf);
     hb_buffer_add_utf8(t->buf, s, len, 0, len);
     hb_buffer_guess_segment_properties(t->buf);
@@ -280,137 +377,202 @@ static const shaped *shape(bs_text *t, bs_font_weight weight, float size, const 
     hb_glyph_info_t *info = hb_buffer_get_glyph_infos(t->buf, &n);
     hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &n);
     size_t cap = n ? n : 1;
-    *slot = (shaped){.len = len, .face = face, .hash = h, .n = n, .gid = bs_xmalloc(cap * sizeof(uint32_t)),
-                     .xo = bs_xmalloc(cap * sizeof(int32_t)), .yo = bs_xmalloc(cap * sizeof(int32_t)),
-                     .xa = bs_xmalloc(cap * sizeof(int32_t))};
+    uint32_t *block = bs_xmalloc(cap * 5 * sizeof(uint32_t));
+    *slot = (shaped){.len = len, .face = face, .hash = h, .tick = ++t->tick, .n = n, .gid = block,
+                     .cl = block + cap, .xo = (int32_t *)(block + 2 * cap), .yo = (int32_t *)(block + 3 * cap),
+                     .xa = (int32_t *)(block + 4 * cap)};
     slot->text = bs_xmalloc((size_t)len + 1);
     memcpy(slot->text, s, (size_t)len);
     slot->text[len] = 0;
     for (unsigned i = 0; i < n; i++) {
         slot->gid[i] = info[i].codepoint;
+        slot->cl[i] = info[i].cluster;
         slot->xo[i] = pos[i].x_offset;
         slot->yo[i] = pos[i].y_offset;
         slot->xa[i] = pos[i].x_advance;
     }
-    t->run_count++;
+    t->shaped_n++;
+    t->shape_ms += bs_mono_ms() - t0;
     return slot;
 }
 
-static float width_n(bs_text *t, bs_font_weight weight, float size, const char *s, int len)
+static const shaped *shape(bs_text *t, bs_font_weight weight, float size, const char *s, int len)
 {
-    const shaped *r = shape(t, weight, size, s, len);
-    if (!r)
-        return 0;
+    int face = face_for(t, weight, px_for(size));
+    return face < 0 ? NULL : shape_face(t, face, s, len);
+}
+
+/* Advance (26.6) of the glyphs whose cluster is in [a, b). */
+static int32_t run_advance(const shaped *r, uint32_t a, uint32_t b)
+{
     int32_t adv = 0;
     for (unsigned i = 0; i < r->n; i++)
-        adv += r->xa[i];
-    return (float)adv / 64.0f / bs_gfx_view().scale;
+        if (r->cl[i] >= a && r->cl[i] < b)
+            adv += r->xa[i];
+    return adv;
 }
 
 float bs_text_width(bs_text *t, bs_font_weight weight, float size, const char *s)
 {
-    return width_n(t, weight, size, s, (int)strlen(s));
+    int len = (int)strlen(s);
+    const shaped *r = shape(t, weight, size, s, len);
+    return r ? (float)run_advance(r, 0, (uint32_t)len) / 64.0f / bs_gfx_view().scale : 0;
 }
 
-static void draw_n(bs_text *t, bs_font_weight weight, float size, float x, float baseline, const char *s, int len,
-                   bs_color color)
+/* Draws the glyphs of r whose cluster is in [a, b), the pen starting at
+ * window pixel `pen`; returns the pen after them. */
+static float draw_glyphs(bs_text *t, const shaped *r, uint32_t a, uint32_t b, float pen, float base, bs_color color)
 {
-    const shaped *r = shape(t, weight, size, s, len);
-    if (!r)
-        return;
-    bs_view v = bs_gfx_view();
-    float pen = roundf(x * v.scale + v.off_x), base = roundf(baseline * v.scale + v.off_y);
     bs_gfx_set_atlas(t->atlas, ATLAS_SIZE);
     const float inv = 1.0f / ATLAS_SIZE;
-    /* Glyph lookups may clear the atlas, but not the shaped run. */
+    long frame = bs_gfx_frame_number();
     for (unsigned i = 0; i < r->n; i++) {
+        if (r->cl[i] < a || r->cl[i] >= b)
+            continue;
         float gx = pen + (float)r->xo[i] / 64.0f, gy = base - (float)r->yo[i] / 64.0f;
         pen += (float)r->xa[i] / 64.0f;
-        const glyph *g = glyph_for(t, r->face, r->gid[i]);
+        /* Rasterising may empty a shelf or clear the atlas, but never
+         * touches the shaped run. */
+        const glyph *g = glyph_get(t, r->face, r->gid[i], frame);
         if (!g || !g->w)
             continue;
         float qx = roundf(gx + g->left), qy = roundf(gy - g->top);
         bs_gfx_glyph(qx, qy, g->w, g->h, g->x * inv, g->y * inv, (g->x + g->w) * inv, (g->y + g->h) * inv, color);
     }
+    return pen;
 }
 
 void bs_text_draw(bs_text *t, bs_font_weight weight, float size, float x, float baseline, const char *s,
                   bs_color color)
 {
-    draw_n(t, weight, size, x, baseline, s, (int)strlen(s), color);
+    int len = (int)strlen(s);
+    const shaped *r = shape(t, weight, size, s, len);
+    if (!r)
+        return;
+    bs_view v = bs_gfx_view();
+    draw_glyphs(t, r, 0, (uint32_t)len, roundf(x * v.scale + v.off_x), roundf(baseline * v.scale + v.off_y), color);
 }
 
-static void draw_line(bs_text *t, bs_font_weight weight, float size, float x, float baseline, float width,
-                      bs_text_align align, const char *s, int len, bs_color color)
+/* Measuring for text_wrap.c: prefix sums of the whole string's advances by
+ * byte offset, so a width is one subtraction (canvas units). */
+typedef struct measure_ctx {
+    const int32_t *sums;
+    float inv; /* 1 / (64 * scale) */
+} measure_ctx;
+
+static float measure(void *ctx, int start, int end)
 {
-    float dx = 0;
-    if (align == BS_ALIGN_CENTER)
-        dx = (width - width_n(t, weight, size, s, len)) / 2;
-    draw_n(t, weight, size, x + dx, baseline, s, len, color);
+    const measure_ctx *m = ctx;
+    return (float)(m->sums[end] - m->sums[start]) * m->inv;
 }
 
-/* Length of the UTF-8 prefix of s[0..len) minus its last code point. */
-static int back_one_codepoint(const char *s, int len)
+/* Where this string breaks, from the cache or text_wrap.c. `r` is the
+ * string shaped with `face`. */
+static const wrapped *wrap_of(bs_text *t, int face, const shaped *r, const char *s, int len, float width,
+                              int max_lines)
 {
-    while (len > 0) {
-        len--;
-        if (((unsigned char)s[len] & 0xc0) != 0x80)
-            break;
+    float scale = bs_gfx_view().scale;
+    uint32_t wb, sb;
+    memcpy(&wb, &width, sizeof wb);
+    memcpy(&sb, &scale, sizeof sb);
+    uint32_t h = hash_text(2166136261u ^ (uint32_t)face * 16777619u, s, len);
+    h = (h ^ wb) * 16777619u;
+    h = (h ^ sb ^ (uint32_t)max_lines) * 16777619u;
+    wrapped *set = &t->wraps[(h & (WRAP_SETS - 1)) * WAYS], *slot = NULL;
+    for (int i = 0; i < WAYS; i++) {
+        wrapped *w = &set[i];
+        if (w->text && w->hash == h && w->face == face && w->len == len && w->width == width &&
+            w->scale == scale && w->max_lines == max_lines && memcmp(w->text, s, (size_t)len) == 0) {
+            w->tick = ++t->tick;
+            return w;
+        }
+        if (!slot || !w->text || (slot->text && w->tick < slot->tick))
+            slot = w;
     }
-    return len;
+    /* Prefix sums by byte offset (any glyph order: by cluster). */
+    if (t->sums_cap < len + 1) {
+        free(t->sums);
+        t->sums_cap = len + 1 > 256 ? len + 1 : 256;
+        t->sums = bs_xmalloc((size_t)t->sums_cap * sizeof *t->sums);
+    }
+    memset(t->sums, 0, (size_t)(len + 1) * sizeof *t->sums);
+    for (unsigned i = 0; i < r->n; i++)
+        if (r->cl[i] < (uint32_t)len)
+            t->sums[r->cl[i] + 1] += r->xa[i];
+    for (int i = 1; i <= len; i++)
+        t->sums[i] += t->sums[i - 1];
+    measure_ctx m = {t->sums, 1.0f / (64.0f * scale)};
+    const shaped *e = shape_face(t, face, ELLIPSIS, 3);
+    float ellipsis_w = e ? (float)run_advance(e, 0, 3) * m.inv : 0;
+    bs_wrap_line lines[BS_WRAP_MAX_LINES];
+    int n = bs_text_wrap(s, len, width, max_lines, measure, &m, ellipsis_w, lines);
+    free(slot->text);
+    *slot = (wrapped){.len = len, .face = face, .max_lines = max_lines, .scale = scale, .width = width, .hash = h,
+                      .tick = ++t->tick, .n = n};
+    memcpy(slot->lines, lines, sizeof lines);
+    slot->text = bs_xmalloc((size_t)len + 1);
+    memcpy(slot->text, s, (size_t)len);
+    slot->text[len] = 0;
+    t->wrapped_n++;
+    return slot;
 }
 
 int bs_text_draw_wrapped(bs_text *t, bs_font_weight weight, float size, float x, float baseline, float width,
                          float line_height, int max_lines, bs_text_align align, const char *s, bs_color color)
 {
-    int total = (int)strlen(s);
-    int start = 0, lines = 0;
-    while (start < total && lines < max_lines) {
-        while (start < total && s[start] == ' ')
-            start++;
-        if (start >= total)
-            break;
-        /* Greedy: extend word by word while it fits. */
-        int end = start, best = -1;
-        while (end < total) {
-            int next = end;
-            while (next < total && s[next] == ' ')
-                next++;
-            while (next < total && s[next] != ' ')
-                next++;
-            if (width_n(t, weight, size, s + start, next - start) > width)
-                break;
-            best = end = next;
-        }
-        bool last_line = lines == max_lines - 1;
-        int rest = best < 0 ? start : best;
-        while (rest < total && s[rest] == ' ')
-            rest++;
-        bool overflow = best < 0 || (last_line && rest < total);
-        float y = baseline + (float)lines * line_height;
-        if (!overflow) {
-            draw_line(t, weight, size, x, y, width, align, s + start, best - start, color);
-            start = best;
-        } else {
-            /* Cut by code points until the line plus "…" fits. */
-            int len = total - start;
-            char tmp[1024];
-            for (;;) {
-                if (len > (int)sizeof tmp - 4)
-                    len = (int)sizeof tmp - 4;
-                while (len > 0 && s[start + len - 1] == ' ')
-                    len--;
-                memcpy(tmp, s + start, (size_t)len);
-                memcpy(tmp + len, "\xe2\x80\xa6", 3);
-                if (len == 0 || width_n(t, weight, size, tmp, len + 3) <= width)
-                    break;
-                len = back_one_codepoint(s + start, len);
-            }
-            draw_line(t, weight, size, x, y, width, align, tmp, len + 3, color);
-            lines++;
-            break;
-        }
-        lines++;
+    int len = (int)strlen(s);
+    int face = face_for(t, weight, px_for(size));
+    if (face < 0 || max_lines <= 0)
+        return 0;
+    const wrapped *w = wrap_of(t, face, shape_face(t, face, s, len), s, len, width, max_lines);
+    int n = w->n;
+    bs_wrap_line lines[BS_WRAP_MAX_LINES];
+    memcpy(lines, w->lines, sizeof lines);
+    bs_view v = bs_gfx_view();
+    for (int i = 0; i < n; i++) {
+        const bs_wrap_line *l = &lines[i];
+        uint32_t a = (uint32_t)l->start, b = (uint32_t)(l->start + l->len);
+        /* Looked up again for each use: a lookup may evict another run of
+         * its set, but never the most recently used one. */
+        float line_px = (float)run_advance(shape_face(t, face, s, len), a, b) / 64.0f;
+        if (l->ellipsis)
+            line_px += (float)run_advance(shape_face(t, face, ELLIPSIS, 3), 0, 3) / 64.0f;
+        float dx = align == BS_ALIGN_CENTER ? (width - line_px / v.scale) / 2 : 0;
+        float pen = roundf((x + dx) * v.scale + v.off_x);
+        float base = roundf((baseline + (float)i * line_height) * v.scale + v.off_y);
+        pen = draw_glyphs(t, shape_face(t, face, s, len), a, b, pen, base, color);
+        if (l->ellipsis)
+            draw_glyphs(t, shape_face(t, face, ELLIPSIS, 3), 0, 3, pen, base, color);
     }
-    return lines;
+    return n;
+}
+
+bool bs_text_prewarm(bs_text *t, double budget_ms)
+{
+    double t0 = bs_mono_ms();
+    for (int f = 0; f < t->face_count; f++) {
+        sized_face *sf = &t->faces[f];
+        /* Printable ASCII and Latin-1: what titles mostly are. */
+        while (sf->warmed <= 0xff) {
+            unsigned cp = sf->warmed < 0x20 ? 0x20 : (unsigned)sf->warmed;
+            if (cp >= 0x7f && cp < 0xa0)
+                cp = 0xa0;
+            sf->warmed = (int)cp + 1;
+            unsigned gid = FT_Get_Char_Index(sf->face, cp);
+            if (!gid)
+                continue;
+            uint32_t key = ((uint32_t)(f + 1) << 16) | (gid & 0xffff);
+            const glyph *g = glyph_slot(t, key);
+            if (g && g->key == key)
+                continue;
+            if (!glyph_get(t, f, gid, -1)) {
+                sf->warmed = 0x100; /* no free room: done with this face */
+                break;
+            }
+            t->warmed_n++;
+            if (bs_mono_ms() - t0 >= budget_ms)
+                return true;
+        }
+    }
+    return false;
 }

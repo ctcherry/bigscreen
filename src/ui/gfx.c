@@ -977,6 +977,8 @@ void bs_gfx_end(void)
 
 bs_view bs_gfx_view(void) { return G.view; }
 
+long bs_gfx_frame_number(void) { return G.frames; }
+
 void bs_gfx_set_alpha(float alpha) { G.alpha = alpha; }
 float bs_gfx_alpha(void) { return G.alpha; }
 

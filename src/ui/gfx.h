@@ -116,6 +116,10 @@ void bs_gfx_set_occluder(const bs_rect *canvas_rect);
  * it while idle after the first frame; false once there are none left. */
 bool bs_gfx_prewarm(void);
 
+/* Frames ended so far (bs_gfx_end): the number of the frame being drawn,
+ * for caches that keep what this frame uses. */
+long bs_gfx_frame_number(void);
+
 /* For text.c: the atlas texture and one glyph quad in window pixels. */
 void bs_gfx_set_atlas(unsigned texture, int atlas_size);
 void bs_gfx_glyph(float px, float py, float pw, float ph, float u0, float v0, float u1, float v1, bs_color c);
