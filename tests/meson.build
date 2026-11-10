@@ -117,7 +117,7 @@ endif
 # The CLI harness: shared cli_harness.c and fake_source.c (the fake
 # Sonarr/Radarr, a thread in the test) over a per-OS cli_harness_os_*.c.
 cli_os = host_system == 'windows' ? 'win32' : 'posix'
-cli_os_deps = host_system == 'windows' ? [cc.find_library('ws2_32')] : []
+cli_os_deps = host_system == 'windows' ? [cc.find_library('ws2_32'), cc.find_library('version')] : []
 test_support_cli = static_library('test_support_cli',
   files('cli/cli_harness.c', 'cli/fake_source.c', 'cli/cli_harness_os_' + cli_os + '.c'),
   include_directories: src_inc,
@@ -159,7 +159,7 @@ endif
 # arguments through.
 if host_system == 'windows'
   cli_tests += ['test_cli_display_modes_win32', 'test_cli_keys_win32', 'test_cli_instance_win32',
-                'test_cli_launcher_win32', 'test_cli_lifecycle_win32']
+                'test_cli_launcher_win32', 'test_cli_lifecycle_win32', 'test_cli_manifest_win32']
   fake_instance_app = executable('fake_instance_app', files('cli/fake_instance_app.c'),
     include_directories: src_inc,
     dependencies: [instance_dep, sdl3_dep],
@@ -219,9 +219,9 @@ endforeach
 # download function in place of the network thread; no network or codecs
 # (every download answers 404).
 test('test_artwork_queue',
-  executable('test_artwork_queue', files('platform/test_artwork_queue.c'),
+  executable('test_artwork_queue', files('platform/test_artwork_queue.c') + osfile_test_os,
     include_directories: src_inc,
-    dependencies: artwork_dep,
+    dependencies: [artwork_dep, osfile_dep],
   ),
   suite: 'platform',
 )

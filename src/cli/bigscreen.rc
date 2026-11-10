@@ -1,6 +1,8 @@
 /* bigscreen.exe's resources: the manifest, the icon and version info.
- * Meson fills in the version (configure_file) and passes the folders
- * holding bigscreen.manifest and icon.ico. */
+ * Meson fills in the version (configure_file: bigscreen.manifest.in and
+ * bigscreen_version.h in the build folder) and passes the folders holding
+ * them and icon.ico. The source has no file named bigscreen.manifest, so
+ * windres can only find the configured one. */
 #include <winver.h>
 
 #include "bigscreen_version.h"

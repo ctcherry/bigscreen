@@ -26,7 +26,7 @@ if host_system == 'windows'
     'BS_VERSION_COMMAS': ','.join(version_parts[0], version_parts[1], version_parts[2], version_parts[3]),
     'BS_VERSION_STRING': '"' + meson.project_version() + '"',
   })
-  manifest = configure_file(input: 'bigscreen.manifest', output: 'bigscreen.manifest', configuration: version_conf)
+  manifest = configure_file(input: 'bigscreen.manifest.in', output: 'bigscreen.manifest', configuration: version_conf)
   version_h = configure_file(output: 'bigscreen_version.h', configuration: version_conf)
   windows = import('windows')
   cli_resources = windows.compile_resources('bigscreen.rc',

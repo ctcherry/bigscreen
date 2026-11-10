@@ -6,7 +6,6 @@
  * sync on a cold cache hundreds wait behind them; and downloads finish
  * faster than the workers decode them, so the workers always have
  * decoding to do. */
-#include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -19,6 +18,7 @@
 #include "core/util.h"
 #include "platform/art_codec.h"
 #include "platform/artwork.h"
+#include "osfile_test_os.h"
 
 #define JOBS 12
 
@@ -204,12 +204,7 @@ static char *art_dir;
 static bs_artwork *start(void)
 {
     reset_fetches();
-    const char *tmp = getenv("TMPDIR");
-    art_dir = bs_xasprintf("%s/bigscreen-art-XXXXXX", tmp && *tmp ? tmp : "/tmp");
-    if (!mkdtemp(art_dir)) {
-        perror("mkdtemp");
-        exit(2);
-    }
+    art_dir = osfile_test_temp_dir(); /* per OS: $TMPDIR or /tmp, or Windows' temp folder */
     bs_artwork *art = bs_artwork_create(&(bs_artwork_options){.art_dir = art_dir, .workers = 1, .fetch = fake_fetch});
     bs_artwork_set_wake(art, on_made);
     return art;
@@ -220,17 +215,7 @@ static void stop_after(bs_artwork *art, size_t downloads)
     answer_all(downloads);
     bs_artwork_wait_idle(art);
     bs_artwork_destroy(art);
-    DIR *d = opendir(art_dir);
-    for (struct dirent *e; d && (e = readdir(d));) {
-        if (e->d_name[0] == '.')
-            continue;
-        char *p = bs_xasprintf("%s/%s", art_dir, e->d_name);
-        unlink(p);
-        free(p);
-    }
-    if (d)
-        closedir(d);
-    rmdir(art_dir);
+    osfile_test_remove_dir(art_dir);
     free(art_dir);
 }
 
