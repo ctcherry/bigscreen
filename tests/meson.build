@@ -159,7 +159,8 @@ endif
 # arguments through.
 if host_system == 'windows'
   cli_tests += ['test_cli_display_modes_win32', 'test_cli_keys_win32', 'test_cli_instance_win32',
-                'test_cli_launcher_win32', 'test_cli_lifecycle_win32', 'test_cli_manifest_win32']
+                'test_cli_launcher_win32', 'test_cli_lifecycle_win32', 'test_cli_manifest_win32',
+                'test_cli_harness_win32']
   fake_instance_app = executable('fake_instance_app', files('cli/fake_instance_app.c'),
     include_directories: src_inc,
     dependencies: [instance_dep, sdl3_dep],

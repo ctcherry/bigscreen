@@ -341,6 +341,33 @@ static HANDLE output_handle(const char *path, HANDLE *read_end)
     return w;
 }
 
+/* Every child the harness starts goes into one job that kills it when the
+ * test process ends, however it ends (a failed CHECK's exit, a crash, a
+ * meson timeout). Without it, a test that dies midway leaves its children
+ * running: on the PC a fake_instance_app outlived a failed
+ * test_cli_instance_win32 and kept C:\bs-tests locked. Their own
+ * children join the job too. NULL when no job can be had (then children
+ * are cleaned up only as before). */
+static HANDLE children_job(void)
+{
+    static HANDLE job;
+    static bool tried;
+    if (tried)
+        return job;
+    tried = true;
+    job = CreateJobObjectW(NULL, NULL); /* not inheritable */
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (job && !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits)) {
+        CloseHandle(job);
+        job = NULL;
+    }
+    if (!job)
+        fprintf(stderr, "cli harness: no kill-on-close job (Windows error %lu); children may outlive a failed test\n",
+                GetLastError());
+    return job;
+}
+
 cli_os_proc *cli_os_spawn(const cli_os_spawn_args *args)
 {
     cli_os_proc *p = bs_xcalloc(1, sizeof *p);
@@ -377,7 +404,8 @@ cli_os_proc *cli_os_spawn(const cli_os_spawn_args *args)
     wchar_t *block = env_block(args->envp);
     PROCESS_INFORMATION pi;
     BOOL ok = CreateProcessW(wbin, wcmd, NULL, NULL, TRUE,
-                             EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, block, NULL,
+                             EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | CREATE_SUSPENDED,
+                             block, NULL,
                              &si.StartupInfo, &pi);
     if (!ok)
         win_die(args->bin);
@@ -387,6 +415,12 @@ cli_os_proc *cli_os_spawn(const cli_os_spawn_args *args)
     free(cmd);
     DeleteProcThreadAttributeList(attrs);
     free(attrs);
+    /* Into the job before it runs a single instruction, so nothing it
+     * starts can escape it. */
+    HANDLE job = children_job();
+    if (job && !AssignProcessToJobObject(job, pi.hProcess))
+        fprintf(stderr, "cli harness: can't put %s in the job (Windows error %lu)\n", args->bin, GetLastError());
+    ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     CloseHandle(in);
     CloseHandle(out);
