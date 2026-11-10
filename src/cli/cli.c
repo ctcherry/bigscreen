@@ -531,7 +531,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
         rc = bs_app_os_run_window(os, a.core, &window);
     }
     /* The window is gone and the Resume Point saved. Put the display back,
-     * then tell the Supervisor and let go of the lock and socket before the
+     * stop listening, let go of the lock and tell the Supervisor before the
      * teardown below, which can block in the kernel for minutes on a hung
      * Media Share (ADR 0006's amendment, ticket 28). */
     if (os)

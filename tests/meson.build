@@ -151,7 +151,7 @@ if host_system == 'linux'
   cli_tests += ['test_cli_flatpak_linux', 'test_cli_supervisor']
   fake_supervised_app = executable('fake_supervised_app', files('cli/fake_supervised_app.c'),
     include_directories: src_inc,
-    dependencies: [supervisor_dep, raise_dep],
+    dependencies: [watcher_dep, instance_dep],
   )
   cli_depends += [fake_supervised_app]
   cli_env += {'FAKE_APP_BIN': fake_supervised_app.full_path()}

@@ -1,8 +1,8 @@
 /*
- * Raising the window for a second launch (ticket 11). The raise listener
- * (platform/raise_listener.h) wakes the loop; on wake the loop calls
- * bs_ui_raise_take, which restores a minimised window and asks the
- * compositor to activate it:
+ * Raising the window for a second launch (ticket 11). The single
+ * instance's raise listener (platform/instance.h) wakes the loop; on wake
+ * the loop calls bs_ui_raise_take, which restores a minimised window and
+ * asks the compositor to activate it:
  *
  *   - with the second launch's xdg-activation token (KDE's launcher gives
  *     one to every app it starts), xdg_activation_v1.activate with that
@@ -18,9 +18,9 @@
 
 #include <SDL3/SDL.h>
 
-#include "platform/raise_listener.h"
+#include "platform/instance.h"
 
 /* Takes a pending raise request, if any, and acts on it. */
-void bs_ui_raise_take(SDL_Window *window, bs_raise_listener *listener);
+void bs_ui_raise_take(SDL_Window *window);
 
 #endif

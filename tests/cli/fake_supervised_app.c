@@ -1,6 +1,7 @@
 /*
- * The real Supervisor (src/cli/supervisor.c) around a fake app, for
- * test_cli_supervisor: no SDL, no display. Its child, in place of the app:
+ * The real instance layer (src/platform/instance.c) and Supervisor
+ * (src/cli/watcher_linux.c) around a fake app, for test_cli_supervisor:
+ * no SDL, no display. Its child, in place of the app:
  *
  *   - appends "started pid=<pid>" to $FAKE_APP_LOG;
  *   - with FAKE_APP_MARKER=<refresh mHz> writes a display-mode marker for
@@ -23,9 +24,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "cli/supervisor.h"
+#include "cli/watcher.h"
 #include "display/marker.h"
-#include "platform/raise_listener.h"
+#include "platform/instance.h"
 
 static int wake_pipe[2];
 static volatile sig_atomic_t term_signal;
@@ -76,7 +77,9 @@ static void write_marker(const char *rate)
 
 int main(void)
 {
-    int rc = bs_supervisor_launch();
+    int rc = bs_instance_acquire();
+    if (rc < 0)
+        rc = bs_watcher_start();
     if (rc >= 0)
         return rc;
     note("started pid=%d", (int)getpid());
@@ -94,13 +97,12 @@ int main(void)
     struct sigaction sa = {.sa_handler = on_term};
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
-    bs_raise_listener *listener = bs_raise_listener_start(bs_supervisor_listen_fd());
-    bs_raise_listener_set_wake(listener, wake);
-    note("listening %s", listener ? "yes" : "no");
+    bool listening = bs_instance_listen_start();
+    bs_instance_set_wake(wake);
+    note("listening %s", listening ? "yes" : "no");
     const char *slow = getenv("FAKE_APP_CLOSE_THEN_SLEEP");
     if (slow) {
-        bs_raise_listener_stop(listener);
-        bs_supervisor_closing();
+        bs_instance_closing(NULL, NULL);
         note("closing sent");
         usleep((useconds_t)atoi(slow) * 1000);
         return 7;
@@ -112,11 +114,11 @@ int main(void)
         char buf[16];
         if (read(wake_pipe[0], buf, sizeof buf) < 0)
             continue;
-        char token[BS_RAISE_TOKEN_MAX];
-        while (bs_raise_listener_take(listener, token))
+        char token[BS_INSTANCE_TOKEN_MAX];
+        while (bs_instance_take(token))
             note("raise token=%s", token);
     }
-    bs_raise_listener_stop(listener);
+    bs_instance_listen_stop();
     note("term %d", (int)term_signal);
     return 3;
 }

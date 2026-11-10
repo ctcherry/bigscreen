@@ -51,10 +51,10 @@ static bool activate_with_token(SDL_Window *window, const char *token)
     return ok;
 }
 
-void bs_ui_raise_take(SDL_Window *window, bs_raise_listener *listener)
+void bs_ui_raise_take(SDL_Window *window)
 {
-    char token[BS_RAISE_TOKEN_MAX];
-    if (!window || !bs_raise_listener_take(listener, token))
+    char token[BS_INSTANCE_TOKEN_MAX];
+    if (!window || !bs_instance_take(token))
         return;
     if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)
         SDL_RestoreWindow(window);

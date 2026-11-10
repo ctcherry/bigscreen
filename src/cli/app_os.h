@@ -4,7 +4,7 @@
  * on every OS; this is the rest, chosen in Meson:
  *
  *   app_os_linux.c  the Display Mode Switcher (src/display/ over Wayland),
- *                   the raise listener under the Supervisor, libmpv and the
+ *                   the single instance's raise listener, libmpv and the
  *                   SDL window (src/ui/), and `display-modes`.
  *   app_os_win32.c  a stub until the Windows pieces land: single instance
  *                   (ticket 12), the Display and `display-modes` (ticket

@@ -1,7 +1,7 @@
 /*
  * A plain launch's surroundings on Linux (app_os.h): the Display Mode
- * Switcher over Wayland, the raise listener on the Supervisor's socket,
- * libmpv and the SDL window, and `display-modes`.
+ * Switcher over Wayland, the single instance's raise listener
+ * (platform/instance.h), libmpv and the SDL window, and `display-modes`.
  */
 #include "cli/app_os.h"
 
@@ -11,19 +11,17 @@
 #include <string.h>
 
 #include "cli/cli.h"
-#include "cli/supervisor.h"
 #include "core/log.h"
 #include "core/util.h"
 #include "display/display.h"
 #include "display/marker.h"
 #include "platform/display_port.h"
-#include "platform/raise_listener.h"
+#include "platform/instance.h"
 #include "ui/player_mpv.h"
 #include "ui/ui.h"
 
 struct bs_app_os {
     bs_display_adapter *display;
-    bs_raise_listener *raise;
     bs_mpv_player *player;
 };
 
@@ -34,8 +32,8 @@ bs_app_os *bs_app_os_start(const bs_paths *paths)
      * left switched (ADR 0006's backstop), even before the checks. Dev:
      * $BIGSCREEN_OUTPUT names the output to switch. */
     os->display = bs_display_adapter_create(paths->dirs.cache, getenv("BIGSCREEN_OUTPUT"));
-    /* Under the Supervisor: second launches ask this window to raise. */
-    os->raise = bs_raise_listener_start(bs_supervisor_listen_fd());
+    /* With the single-instance lock: second launches ask this window to raise. */
+    bs_instance_listen_start();
     return os;
 }
 
@@ -70,7 +68,6 @@ int bs_app_os_run_window(bs_app_os *os, bs_core *core, const bs_app_window *win)
         .restart = win->restart,
         .restart_ctx = win->restart_ctx,
         .display = os->display,
-        .raise = os->raise,
     };
     if (ui.screenshot_path && !ui.screenshot_path[0])
         ui.screenshot_path = NULL;
@@ -96,21 +93,21 @@ int bs_app_os_run_window(bs_app_os *os, bs_core *core, const bs_app_window *win)
     return rc;
 }
 
-void bs_app_os_closing(bs_app_os *os)
+/* The closing order's "put the Display back" (bs_instance_closing). */
+static void put_display_back(void *display)
 {
-    bs_display_adapter_settle(os->display);
-    bs_raise_listener_stop(os->raise);
-    os->raise = NULL;
+    bs_display_adapter_settle(display);
     BS_LOG_D("app", "closing: display put back, letting go of the lock and socket");
-    bs_supervisor_closing();
 }
+
+void bs_app_os_closing(bs_app_os *os) { bs_instance_closing(put_display_back, os->display); }
 
 void bs_app_os_free(bs_app_os *os)
 {
     if (!os)
         return;
     bs_mpv_player_destroy(os->player);
-    bs_raise_listener_stop(os->raise); /* an early return left it running */
+    bs_instance_listen_stop(); /* an early return left it running */
     bs_display_adapter_destroy(os->display); /* waits for a restore in flight */
     free(os);
 }

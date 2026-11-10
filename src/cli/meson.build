@@ -51,25 +51,27 @@ if host_system == 'windows'
   subdir_done()
 endif
 
-# The Supervisor (supervisor.c): libc and the display library only, so a
-# plain launch can fork before SDL, GL or libmpv are initialised. Its own
-# library so tests/cli/ can run it around a fake app.
-bigscreen_supervisor = static_library('bigscreen_supervisor',
-  files('supervisor.c'),
+# The watcher (watcher.h) is platform-private. On Linux it is the
+# Supervisor (watcher_linux.c): libc, the instance layer and the display
+# library only, so a plain launch can fork before SDL, GL or libmpv are
+# initialised. Its own library so tests/cli/ can run it around a fake app.
+# Windows has no watcher (ADR 0011).
+bigscreen_watcher = static_library('bigscreen_watcher',
+  files('watcher_linux.c'),
   include_directories: src_inc,
-  dependencies: [display_dep, osfile_dep],
+  dependencies: [instance_dep, display_dep],
 )
 
-supervisor_dep = declare_dependency(
-  link_with: bigscreen_supervisor,
+watcher_dep = declare_dependency(
+  link_with: bigscreen_watcher,
   include_directories: src_inc,
-  dependencies: [display_dep, osfile_dep],
+  dependencies: [instance_dep, display_dep],
 )
 
 bigscreen_exe = executable('bigscreen',
   files('main_linux.c', 'cli.c', 'app_os_linux.c'),
   include_directories: src_inc,
-  dependencies: [supervisor_dep, raise_dep, platform_dep, http_curl_dep, ui_dep, display_port_dep],
+  dependencies: [watcher_dep, instance_dep, platform_dep, http_curl_dep, ui_dep, display_port_dep],
   c_args: cli_args,
   install: true,
 )
