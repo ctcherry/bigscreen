@@ -15,6 +15,7 @@
 #include "osfile/osfile.h"
 #include "ui/bench_os.h"
 #include "ui/bench_rules.h"
+#include "ui/cold_start.h"
 #include "ui/gfx.h"
 #include "ui/mono.h"
 
@@ -539,6 +540,7 @@ static void driver_baseline(bs_bench *b)
     int en = bs_bench_os_thread_switches(end, MAX_TIDS);
     double s1 = bs_mono_ms();
     b->base_pause_ms = s1 - t0;
+    bs_cold_pause(b->base_pause_ms); /* the later stages leave it out too */
     if (!sn || !en) {
         BS_LOG_W("bench", "driver baseline unknown: the OS wouldn't list the threads");
         return;
@@ -961,6 +963,17 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             fprintf(jf, "  \"cold_start_ms\": null,\n");
         else
             fprintf(jf, "  \"cold_start_ms\": %.1f,\n", b->cold_ms);
+        /* Each stage's end, ms since the process started (cold_start.h). */
+        fprintf(jf, "  \"cold_start_stages\": {");
+        bool first = true;
+        for (int s = 0; s < BS_COLD_COUNT; s++) {
+            double ms = bs_cold_ms((bs_cold_stage)s);
+            if (ms < 0)
+                continue;
+            fprintf(jf, "%s\"%s\": %.1f", first ? "" : ", ", bs_cold_name((bs_cold_stage)s), ms);
+            first = false;
+        }
+        fprintf(jf, "},\n");
         fprintf(jf, "  \"driver_baseline\": {\"source\": ");
         if (b->base_from)
             json_str(jf, b->base_from);

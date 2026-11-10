@@ -16,6 +16,7 @@
 #include "core/util.h"
 #include "osfile/osfile.h"
 #include "platform/platform.h"
+#include "ui/cold_start.h"
 
 #define ATLAS_SIZE 2048
 #define GLYPH_SLOTS 8192 /* power of two */
@@ -146,6 +147,7 @@ bs_text *bs_text_create(const char *font_dir, char **error)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     atlas_clear(t);
+    bs_cold_mark(BS_COLD_FONTS);
     return t;
 }
 

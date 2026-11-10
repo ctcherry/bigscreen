@@ -19,6 +19,7 @@
 #include "platform/http_curl.h"
 #include "platform/platform.h"
 #include "platform/share_roots_os.h"
+#include "ui/cold_start.h"
 #include "ui/keys.h"
 #include "ui/keys_viewer.h"
 
@@ -589,6 +590,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
         bs_app_os_add_ports(os, font_dir, &a.ports);
     /* --sync-once is headless: no background checks, no probes. */
     a.core = sync_once ? bs_core_open_for_startup(*startup, &a.ports, &paths->dirs, false) : app_open_core(&a);
+    bs_cold_mark(BS_COLD_CORE);
 
     int rc = BS_EXIT_FAILED;
     if (a.core && sync_once) {
@@ -637,6 +639,7 @@ int bs_cli_main(int argc, char **argv)
     }
     bs_input_set_key_name_known(bs_keys_name_known); /* [keys] validation asks SDL's tables; no video needed */
 
+    bs_cold_mark(BS_COLD_MAIN);
     g_bench = opt.bench;
     bs_log_file_sink sink = {0};
     bs_log_file_sink_install(&sink);
@@ -672,6 +675,7 @@ int bs_cli_main(int argc, char **argv)
     }
 
     bs_startup *startup = bs_startup_run_blocking(bs_host_fs(), &paths, config_path);
+    bs_cold_mark(BS_COLD_CHECKS);
     open_log(&sink, &paths, startup);
     {
         char *shown = bs_paths_display(&paths, host_style(), config_path); /* host names in the Flatpak (ticket 25) */

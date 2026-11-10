@@ -4,7 +4,7 @@
 # Pure layout and tween math (and the dev aids' parsing, and the bench's idle wakeup rules), with no
 # SDL or GL, so tests/ui/ can link it on its own.
 bigscreen_ui_math = static_library('bigscreen_ui_math',
-  files('backdrop.c', 'bench_rules.c', 'dev_aids.c', 'display_follow.c', 'grid_layout.c', 'hit.c', 'pace_rules.c',
+  files('backdrop.c', 'bench_rules.c', 'cold_start.c', 'dev_aids.c', 'display_follow.c', 'grid_layout.c', 'hit.c', 'pace_rules.c',
         'tween.c', 'visibility.c'),
   include_directories: src_inc,
   dependencies: m_dep,

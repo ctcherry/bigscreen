@@ -254,6 +254,7 @@ test('test_display_presence',
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
   'test_bench_rules',
+  'test_cold_start',
   'test_dev_aids',
   'test_display_follow',
   'test_pace_rules',

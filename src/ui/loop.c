@@ -15,6 +15,8 @@
 #include "ui/display_follow.h"
 #include "ui/display_target.h"
 #include "ui/bench.h"
+#include "ui/bench_os.h"
+#include "ui/cold_start.h"
 #include "ui/keep_awake_os.h"
 #include "ui/keys.h"
 #include "ui/mono.h"
@@ -75,6 +77,7 @@ typedef struct loop {
     bs_devices *devices;    /* pads, mouse, the pointer's hiding (devices.c) */
     int sub_pos;            /* mpv sub-pos as last set; 0 = not yet */
     bs_bench *bench;        /* --bench's hooks (bench.c); NULL otherwise */
+    bool cold_logged;       /* the cold start's stages are in the log */
 } loop;
 
 /* The loop while run() runs, for bs_ui_end_session (loop thread only). */
@@ -445,6 +448,27 @@ static void stop_for_closing(loop *L)
     }
 }
 
+/* The cold start ends at the first Home frame with cards (as --bench
+ * counts it): its stages go to the log once. */
+static void cold_start_frame(loop *L, const bs_screen_model *model)
+{
+    bs_cold_mark(BS_COLD_FIRST_FRAME);
+    if (L->cold_logged)
+        return;
+    const bs_model_screen *top = model->screen_count ? &model->screens[model->screen_count - 1] : NULL;
+    bool cards = false;
+    if (top && top->kind == BS_SCREEN_home)
+        for (size_t i = 0; i < model->section_count; i++)
+            cards = cards || model->sections[i].item_count > 0;
+    if (!cards)
+        return;
+    bs_cold_mark(BS_COLD_HOME);
+    char stages[512];
+    bs_cold_format(stages, sizeof stages);
+    BS_LOG_I("ui", "cold start, ms since the process started: %s", stages);
+    L->cold_logged = true;
+}
+
 static void run(loop *L)
 {
     running = L;
@@ -548,6 +572,8 @@ static void run(loop *L)
         bs_pacer_before_swap(L->pacer, bs_mono_ms());
         SDL_GL_SwapWindow(L->window);
         bs_pacer_after_swap(L->pacer); /* Windows: DwmFlush (pacer_win32.c) */
+        if (!L->cold_logged)
+            cold_start_frame(L, model);
         if (L->bench)
             bs_bench_swapped(L->bench, bs_mono_ms(), model);
         if (video)
@@ -580,14 +606,18 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     /* ADR 0004: SDL never polls the pads behind the loop's back; the pad
      * watcher wakes it and it calls SDL_UpdateJoysticks (devices.c). */
     SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0");
+    bs_cold_set_origin(bs_mono_ms() - bs_bench_os_since_start_ms());
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         *error = bs_xasprintf("bigscreen couldn't open its window (%s). Start it from a desktop session.",
                               SDL_GetError());
         return 1;
     }
+    bs_cold_mark(BS_COLD_SDL);
     bool pads = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     if (!pads)
         BS_LOG_W("ui", "no gamepad support (%s): keyboard, remote and mouse only", SDL_GetError());
+    else
+        bs_cold_mark(BS_COLD_GAMEPAD);
     loop L = {.core = core, .opt = opt, .dirty = true};
     L.dev = bs_dev_aids_wanted(opt->screenshot_path, opt->actions) ? DEV_WAIT_SETTLE : DEV_OFF;
     int rc = 1;
@@ -631,11 +661,13 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         *error = bs_xasprintf("bigscreen couldn't open its window (%s).", SDL_GetError());
         goto out;
     }
+    bs_cold_mark(BS_COLD_WINDOW);
     ctx = SDL_GL_CreateContext(L.window);
     if (!ctx) {
         *error = bs_xasprintf("bigscreen needs OpenGL 3.3, and the driver refused it (%s).", SDL_GetError());
         goto out;
     }
+    bs_cold_mark(BS_COLD_CONTEXT);
     L.pacer = bs_pacer_create(L.window);
     SDL_SyncWindow(L.window);
     if (fixed) {
@@ -663,6 +695,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     L.renderer = bs_renderer_create(opt->font_dir, opt->art_dir, error);
     if (!L.renderer)
         goto out;
+    bs_cold_mark(BS_COLD_RENDERER);
     bs_renderer_set_artwork(L.renderer, opt->artwork);
     if (opt->player)
         bs_mpv_player_attach(opt->player, L.window);
@@ -670,6 +703,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     L.devices = bs_devices_start(L.window, pads);
     bs_ui_raise_attach(L.window); /* a second launch can now raise it */
     L.winos = bs_window_os_attach(L.window);
+    bs_cold_mark(BS_COLD_WORKERS);
 
     run(&L);
     BS_LOG_I("ui", "window closed after %ld frames", L.frames);

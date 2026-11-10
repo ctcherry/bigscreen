@@ -40,7 +40,8 @@ extern const char bs_bench_os_manual_hint[];
 
 /* Process CPU time so far (user + system, every thread), ms. */
 double bs_bench_os_cpu_ms(void);
-/* How long ago the process started, ms. */
+/* How long ago the process started, ms (on Linux, a plain launch counts
+ * from its watcher parent's start: the same exe, forked after loading). */
 double bs_bench_os_since_start_ms(void);
 /* Fills `out` with up to `max` (thread id, count) pairs, one per thread of
  * this process. Returns how many; 0 when the OS wouldn't say. */

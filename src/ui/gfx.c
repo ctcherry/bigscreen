@@ -11,6 +11,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "ui/cold_start.h"
 
 enum { MODE_RRECT = 0, MODE_GLYPH = 1, MODE_RING = 2, MODE_IMAGE = 3, MODE_SOFT = 4 };
 
@@ -327,6 +328,7 @@ bool bs_gfx_init(char **error)
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     G.alpha = 1;
+    bs_cold_mark(BS_COLD_SHADERS);
     return true;
 }
 
