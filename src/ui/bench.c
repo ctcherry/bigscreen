@@ -79,6 +79,14 @@ static double pct(dv *d, double p)
 }
 
 #define MAX_TIDS 512
+#define TOP_THREADS 12
+
+/* A thread that woke during an idle phase, for the breakdown. */
+typedef struct thread_wakes {
+    unsigned long tid;
+    long n;
+    char name[96];
+} thread_wakes;
 
 typedef struct phase {
     bool ran;
@@ -90,6 +98,9 @@ typedef struct phase {
     dv sw_int, cb_int, cpu, gpu, tot, lat;
     dv layer[BS_GFX_LAYER_COUNT]; /* GPU ms per frame by layer (BIGSCREEN_BENCH_LAYERS) */
     long frames, late_frames, slots, missed, cb_slots, cont_n, wakes;
+    long sleeps; /* the loop went to sleep (and so woke again) */
+    thread_wakes top[TOP_THREADS]; /* idle phases: the threads that switched most */
+    int top_n;
     double cont_ms; /* sum of the back-to-back swap intervals */
     double wake_max_ms;
     double grace_ms; /* frames this far into the phase are not yet counted as "late" */
@@ -170,6 +181,24 @@ struct bs_bench {
 
 /* ---- Phases ------------------------------------------------------------- */
 
+/* An idle phase's busiest threads, named while they still run. */
+static void note_thread(phase *p, unsigned long tid, long n)
+{
+    if (n <= 0)
+        return;
+    int at = p->top_n;
+    while (at > 0 && p->top[at - 1].n < n)
+        at--;
+    if (at >= TOP_THREADS)
+        return;
+    int last = p->top_n < TOP_THREADS ? p->top_n : TOP_THREADS - 1;
+    for (int k = last; k > at; k--)
+        p->top[k] = p->top[k - 1];
+    p->top[at] = (thread_wakes){.tid = tid, .n = n};
+    if (p->top_n < TOP_THREADS)
+        p->top_n++;
+}
+
 static void phase_end(bs_bench *b, double now)
 {
     if (b->cur < 0)
@@ -186,8 +215,12 @@ static void phase_end(bs_bench *b, double now)
                 p->sw_all += d;
                 if (end[i].tid == b->main_tid)
                     p->sw_main += d;
+                if (defs[b->cur].idle)
+                    note_thread(p, end[i].tid, d);
                 break;
             }
+    for (int k = 0; k < p->top_n; k++)
+        bs_bench_os_thread_name(p->top[k].tid, p->top[k].name, sizeof p->top[k].name);
 }
 
 static void set_phase(bs_bench *b, int idx, double now)
@@ -656,7 +689,12 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
     b->cb_prev_valid = b->cb_begin_valid;
 }
 
-void bs_bench_slept(bs_bench *b) { b->slept = true; }
+void bs_bench_slept(bs_bench *b)
+{
+    b->slept = true;
+    if (b->cur >= 0)
+        b->ph[b->cur].sleeps++;
+}
 void bs_bench_waited(bs_bench *b, double t0, double t1)
 {
     b->w0 = t0;
@@ -701,6 +739,22 @@ static void add_bar(bar *bars, int *n, const char *pname, const char *what, doub
 {
     if (*n < MAX_BARS)
         bars[(*n)++] = (bar){pname, what, value, limit, unit, v, note};
+}
+
+/* A JSON string: quotes, backslashes and control characters escaped. */
+static void json_str(FILE *f, const char *s)
+{
+    fputc('"', f);
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\')
+            fprintf(f, "\\%c", c);
+        else if (c < 0x20)
+            fprintf(f, "\\u%04x", c);
+        else
+            fputc(c, f);
+    }
+    fputc('"', f);
 }
 
 static void json_num(FILE *f, const char *key, double v, bool last)
@@ -806,6 +860,17 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             json_num(jf, "wake_drain_max_ms", p->wake_max_ms, false);
             fprintf(jf, "\"ctx_switches\": %ld, \"main_thread_ctx_switches\": %ld, ", p->sw_all, p->sw_main);
             json_num(jf, "ctx_switches_per_s", sw_s, false);
+            fprintf(jf, "\"loop_wakeups\": %ld, ", p->sleeps);
+            if (d->idle) {
+                fprintf(jf, "\"ctx_switches_by_thread\": [");
+                for (int k = 0; k < p->top_n; k++) {
+                    fprintf(jf, "%s{\"tid\": %lu, \"name\": ", k ? ", " : "", p->top[k].tid);
+                    json_str(jf, p->top[k].name);
+                    fprintf(jf, ", \"ctx_switches\": %ld, \"loop\": %s}", p->top[k].n,
+                            p->top[k].tid == b->main_tid ? "true" : "false");
+                }
+                fprintf(jf, "], ");
+            }
             json_num(jf, "process_cpu_pct", cpu_pct, !b->layers);
             if (b->layers) {
                 fprintf(jf, "\"gpu_layers_ms\": {");
@@ -850,6 +915,19 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
     for (int i = 0; i < P_COUNT; i++)
         if (b->ph[i].ran && b->ph[i].wakes)
             printf("  %-12s %ld wakes, longest %.1f ms\n", defs[i].name, b->ph[i].wakes, b->ph[i].wake_max_ms);
+    for (int i = 0; i < P_COUNT; i++) {
+        const phase *p = &b->ph[i];
+        if (!p->ran || !defs[i].idle)
+            continue;
+        double s = secs(p);
+        printf("\n%s: the loop woke %ld times (%.2f/s). Threads by %s, most first:\n", defs[i].name, p->sleeps,
+               s > 0 ? (double)p->sleeps / s : 0, bs_bench_os_switches_label);
+        if (!p->top_n)
+            printf("  none\n");
+        for (int k = 0; k < p->top_n; k++)
+            printf("  %6ld  %6.2f/s  tid %-8lu %s%s\n", p->top[k].n, s > 0 ? (double)p->top[k].n / s : 0,
+                   p->top[k].tid, p->top[k].name, p->top[k].tid == b->main_tid ? " [the loop]" : "");
+    }
     printf("\ncold start to the first Home frame with cards: ");
     if (b->cold_ms < 0)
         printf("never reached Home with cards\n");

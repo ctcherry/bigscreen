@@ -99,6 +99,18 @@ int bs_bench_os_thread_switches(bs_bench_os_switches *out, int max)
     return n;
 }
 
+void bs_bench_os_thread_name(unsigned long tid, char *out, size_t size)
+{
+    char path[64];
+    snprintf(path, sizeof path, "/proc/self/task/%lu/comm", tid);
+    FILE *f = fopen(path, "r");
+    if (!f || !fgets(out, (int)size, f))
+        snprintf(out, size, "?");
+    if (f)
+        fclose(f);
+    out[strcspn(out, "\n")] = '\0';
+}
+
 /* The loop runs on the main thread, whose tid is the pid. */
 unsigned long bs_bench_os_main_thread_id(void) { return (unsigned long)getpid(); }
 

@@ -3,16 +3,18 @@
  * the script, the phases, the bars and the report. These read the process
  * and turn the display off and on:
  *
- *   bench_os_linux.c  /proc/self (stat, task/<tid>/status), CLOCK_BOOTTIME,
- *                     kscreen-doctor
+ *   bench_os_linux.c  /proc/self (stat, task/<tid>/status and comm),
+ *                     CLOCK_BOOTTIME, kscreen-doctor
  *   bench_os_win32.c  GetProcessTimes, NtQuerySystemInformation's per-thread
- *                     ContextSwitches, SC_MONITORPOWER and SendInput
+ *                     ContextSwitches, GetThreadDescription and each
+ *                     thread's start module, SC_MONITORPOWER and SendInput
  */
 #ifndef BS_UI_BENCH_OS_H
 #define BS_UI_BENCH_OS_H
 
 #include <SDL3/SDL.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 /* One thread's context switch count so far. */
 typedef struct bs_bench_os_switches {
@@ -42,6 +44,11 @@ int bs_bench_os_thread_switches(bs_bench_os_switches *out, int max);
 /* The calling thread's id, as bs_bench_os_thread_switches names it. Call it
  * on the loop thread (bench.c does, at create). */
 unsigned long bs_bench_os_main_thread_id(void);
+/* A thread of this process, named for the report: its name ("art-0";
+ * Linux: comm, Windows: GetThreadDescription) and, on Windows, the module
+ * it started in ("nvoglv64.dll"), which tells a driver's thread from ours.
+ * "?" when the OS won't say (it may have ended). */
+void bs_bench_os_thread_name(unsigned long tid, char *out, size_t size);
 /* Turn the display off and back on (BIGSCREEN_BENCH_DPMS=1). They return
  * at once; failures are logged. */
 void bs_bench_os_display_off(SDL_Window *window);

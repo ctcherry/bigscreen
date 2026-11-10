@@ -5,7 +5,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <wchar.h>
 #include <windows.h>
 #include <winternl.h>
 
@@ -99,6 +101,48 @@ int bs_bench_os_thread_switches(bs_bench_os_switches *out, int max)
 }
 
 unsigned long bs_bench_os_main_thread_id(void) { return (unsigned long)GetCurrentThreadId(); }
+
+typedef HRESULT(WINAPI *describe_fn)(HANDLE, PWSTR *);
+typedef NTSTATUS(NTAPI *thread_query_fn)(HANDLE, THREADINFOCLASS, PVOID, ULONG, PULONG);
+#define THREAD_QUERY_WIN32_START_ADDRESS ((THREADINFOCLASS)9)
+
+/* GetThreadDescription (Windows 10 1607 on), and the module holding the
+ * thread's Win32 start address: SDL3.dll, nvoglv64.dll, ntdll.dll (the
+ * thread pool), or bigscreen.exe. */
+void bs_bench_os_thread_name(unsigned long tid, char *out, size_t size)
+{
+    snprintf(out, size, "?");
+    HANDLE h = OpenThread(THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)tid);
+    if (!h)
+        return;
+    char name[64] = "", module[MAX_PATH] = "";
+    describe_fn describe =
+        (describe_fn)(void (*)(void))GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetThreadDescription");
+    PWSTR desc = NULL;
+    if (describe && SUCCEEDED(describe(h, &desc)) && desc) {
+        if (!WideCharToMultiByte(CP_UTF8, 0, desc, -1, name, sizeof name, NULL, NULL))
+            name[0] = '\0';
+        LocalFree(desc);
+    }
+    thread_query_fn query =
+        (thread_query_fn)(void (*)(void))GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread");
+    void *start = NULL;
+    HMODULE mod = NULL;
+    wchar_t path[MAX_PATH];
+    if (query && query(h, THREAD_QUERY_WIN32_START_ADDRESS, &start, sizeof start, NULL) >= 0 && start &&
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)start, &mod) &&
+        GetModuleFileNameW(mod, path, MAX_PATH)) {
+        const wchar_t *base = wcsrchr(path, L'\\');
+        if (!WideCharToMultiByte(CP_UTF8, 0, base ? base + 1 : path, -1, module, sizeof module, NULL, NULL))
+            module[0] = '\0';
+    }
+    CloseHandle(h);
+    if (name[0] && module[0])
+        snprintf(out, size, "%s (%s)", name, module);
+    else if (name[0] || module[0])
+        snprintf(out, size, "%s", name[0] ? name : module);
+}
 
 /* SDL swallows SC_MONITORPOWER only while it inhibits the screensaver, which
  * the loop does during playback alone, so the window passes it on. */
