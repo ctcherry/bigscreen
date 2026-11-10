@@ -6,15 +6,20 @@
 # port's probe threads (fs_probe.c, pthreads on every OS).
 platform_deps = [core_dep, osfile_dep, threads_dep]
 
-# Per OS: the fs and clock ports, the folder lookup (folders_*.c) and where
-# shipped data sits next to the binary (data_root_*.c).
+# Per OS: the fs and clock ports, the folder lookup (folders_*.c), where
+# shipped data sits next to the binary (data_root_*.c) and where `paths`
+# looks for the Media Share (share_roots_*.c).
 if host_system == 'windows'
-  platform_os_sources = files('clock_win32.c', 'data_root_win32.c', 'folders_win32.c', 'fs_win32.c')
+  platform_os_sources = files('clock_win32.c', 'data_root_win32.c', 'folders_win32.c', 'fs_win32.c',
+                               'share_roots_win32.c')
   platform_os_args = []
-  # SHGetKnownFolderPath, CoTaskMemFree, GetUserNameExW.
-  platform_deps += [cc.find_library('shell32'), cc.find_library('ole32'), cc.find_library('secur32')]
+  # SHGetKnownFolderPath, CoTaskMemFree, GetUserNameExW; WNetOpenEnumW and
+  # NetShareEnum.
+  platform_deps += [cc.find_library('shell32'), cc.find_library('ole32'), cc.find_library('secur32'),
+                    cc.find_library('mpr'), cc.find_library('netapi32')]
 else
-  platform_os_sources = files('clock_posix.c', 'data_root_linux.c', 'folders_linux.c', 'fs_posix.c')
+  platform_os_sources = files('clock_posix.c', 'data_root_linux.c', 'folders_linux.c', 'fs_posix.c',
+                               'share_roots_linux.c')
   platform_os_args = ['-DBS_DATADIR="' + bs_data_dir + '"']
 endif
 
