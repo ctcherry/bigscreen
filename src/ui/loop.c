@@ -14,6 +14,7 @@
 #include "ui/display_follow.h"
 #include "ui/display_target.h"
 #include "ui/bench.h"
+#include "ui/keep_awake_os.h"
 #include "ui/keys.h"
 #include "ui/mono.h"
 #include "ui/pacer.h"
@@ -127,7 +128,8 @@ static void send_action(loop *L, bs_action a, bs_action_phase phase)
 
 /* Playback: the screensaver and lock are inhibited for the whole session
  * (SDL_HINT_VIDEO_ALLOW_SCREENSAVER lets the TV sleep the rest of the
- * time). The pointer follows devices.c's one rule (1 s still in playback). */
+ * time); on Windows the system is held awake too (keep_awake_os.h). The
+ * pointer follows devices.c's one rule (1 s still in playback). */
 static void follow_playback(loop *L, const bs_screen_model *model)
 {
     bool session = model->playback.phase != BS_PLAYBACK_OFF;
@@ -136,6 +138,7 @@ static void follow_playback(loop *L, const bs_screen_model *model)
             BS_LOG_D("ui", "screensaver %s", session ? "inhibited" : "allowed again");
         else
             BS_LOG_W("ui", "couldn't %s the screensaver: %s", session ? "inhibit" : "re-enable", SDL_GetError());
+        bs_ui_keep_awake_os(session); /* after SDL's, which it replaces on Windows */
         L->screensaver_off = session; /* either way, don't retry every frame */
     }
     /* Subtitles move up out of the overlay's way, and a little for the
@@ -446,8 +449,10 @@ static void stop_for_closing(loop *L)
         bs_core_on_action(L->core, &(bs_action_event){.action = BS_ACTION_STOP});
     if (L->core)
         follow_playback(L, bs_core_model(L->core));
-    else if (L->screensaver_off)
+    else if (L->screensaver_off) {
         SDL_EnableScreenSaver();
+        bs_ui_keep_awake_os(false);
+    }
 }
 
 static void run(loop *L)

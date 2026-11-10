@@ -44,11 +44,13 @@ ui_keys_dep = declare_dependency(
 # settings, art uploaded on the loop thread (no shared WGL context yet),
 # the window's monitor as the Display to switch (display_target_win32.c),
 # and the window minimised or the display off counting as hidden
-# (window_os_win32.c; nothing on Linux).
+# (window_os_win32.c; nothing on Linux), and ES_SYSTEM_REQUIRED beside
+# SDL's display-required during playback (keep_awake_win32.c).
 if host_system == 'windows'
   ui_os_sources = files(
     'bench_os_win32.c',
     'display_target_win32.c',
+    'keep_awake_win32.c',
     'locale_win32.c',
     'pacer_win32.c',
     'pad_watcher_win32.c',
@@ -63,6 +65,7 @@ else
   ui_os_sources = files(
     'bench_os_linux.c',
     'display_target_linux.c',
+    'keep_awake_linux.c',
     'locale_posix.c',
     'pacer_linux.c',
     'pad_watcher_linux.c',
