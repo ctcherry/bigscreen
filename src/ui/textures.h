@@ -14,7 +14,7 @@
  *     get no mip chain (never drawn smaller). Then either an upload thread
  *     with a second GL context puts them on the GPU through one staging
  *     buffer (Linux's default), or bs_textures_begin_frame (start of each
- *     frame, main thread) does, a few
+ *     frame, main thread) and bs_textures_pump (between frames) do, a few
  *     chunks at a time under a budget of CPU plus estimated GPU time
  *     (Windows' default, one GL context; the loaders make the mip levels).
  *     BIGSCREEN_UPLOAD_THREAD=0/1 picks. Each finished load wakes the loop
@@ -66,6 +66,12 @@ void bs_textures_end_frame(bs_textures *tc);
 /* Loads finished but not uploaded yet: the loop should draw again (or,
  * pumping, call bs_textures_pump). */
 bool bs_textures_uploads_pending(bs_textures *tc);
+/* Uploads go on between frames (unless BIGSCREEN_UPLOAD_PUMP=0):
+ * bs_textures_pump takes finished loads and uploads under budget_ms
+ * without drawing (glFlush, no swap); true if art drawn in the last frame
+ * became ready, so a frame is due. */
+bool bs_textures_pumping(const bs_textures *tc);
+bool bs_textures_pump(bs_textures *tc, double now_ms, double budget_ms);
 /* The framebuffer art is drawn on: it is decoded at the size it is drawn
  * at there (texture_rules.h; BIGSCREEN_ART_FIT=0: full size). Before
  * begin_frame, every frame. Art fitted to a smaller one loads again. */

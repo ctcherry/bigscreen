@@ -71,10 +71,12 @@ struct bs_textures {
     uint64_t frame;
     size_t resident, resident_bytes;
     bool fit;   /* art decoded at the size it is drawn (BIGSCREEN_ART_FIT=0: full size) */
+    bool pump;  /* uploads between frames (BIGSCREEN_UPLOAD_PUMP=0: a frame each step) */
     int fb_w, fb_h;           /* the framebuffer art is fitted to (loop) */
     int load_fb_w, load_fb_h; /* the same, for the loaders (under the lock) */
     double now_ms;            /* this frame's */
     size_t decoded_bytes;     /* pixels waiting for their upload (E_DECODED, and cur) */
+    size_t ready_shown;       /* became ready while on screen, since the last frame or pump */
     /* For the log: ms from a card coming on screen to its art being
      * ready, the peaks, decoded art dropped unwanted, and new storage. */
     double *lat;
@@ -284,8 +286,10 @@ bs_textures *bs_textures_create(const char *art_dir)
 {
     bs_textures *tc = bs_xcalloc(1, sizeof *tc);
     tc->fit = env_on("BIGSCREEN_ART_FIT");
-    if (!tc->fit)
-        BS_LOG_I("ui", "art at full size (BIGSCREEN_ART_FIT=0)");
+    tc->pump = env_on("BIGSCREEN_UPLOAD_PUMP");
+    if (!tc->fit || !tc->pump)
+        BS_LOG_I("ui", "art %s, %s", tc->fit ? "fitted to the framebuffer" : "at full size (BIGSCREEN_ART_FIT=0)",
+                 tc->pump ? "uploaded between frames" : "uploaded in frames only (BIGSCREEN_UPLOAD_PUMP=0)");
     tc->lat = bs_xcalloc(LAT_MAX, sizeof *tc->lat);
     pthread_mutex_init(&tc->lock, NULL);
     pthread_cond_init(&tc->work, NULL);
@@ -314,8 +318,11 @@ static void became_ready(bs_textures *tc, entry *e, double now_ms)
 {
     e->state = E_READY;
     e->tex.ready_ms = now_ms;
-    if (e->drawn == tc->frame && e->asked_ms > 0 && tc->lat_n < LAT_MAX) /* on screen in the last frame */
-        tc->lat[tc->lat_n++] = now_ms - e->asked_ms;
+    if (e->drawn == tc->frame) { /* on screen in the last frame */
+        tc->ready_shown++;
+        if (e->asked_ms > 0 && tc->lat_n < LAT_MAX)
+            tc->lat[tc->lat_n++] = now_ms - e->asked_ms;
+    }
     e->asked_ms = 0;
 }
 
@@ -1114,7 +1121,22 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms)
         loop_uploads(tc, now_ms, budget_ms);
 }
 
-void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms) { take_loads(tc, now_ms, budget_ms); }
+void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms)
+{
+    take_loads(tc, now_ms, budget_ms);
+    tc->ready_shown = 0;
+}
+
+bool bs_textures_pump(bs_textures *tc, double now_ms, double budget_ms)
+{
+    take_loads(tc, now_ms, budget_ms);
+    glFlush(); /* no swap follows: start the copies now */
+    bool shown = tc->ready_shown > 0;
+    tc->ready_shown = 0;
+    return shown;
+}
+
+bool bs_textures_pumping(const bs_textures *tc) { return tc->pump; }
 
 void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h)
 {

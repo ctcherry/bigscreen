@@ -379,11 +379,10 @@ static double dev_shot_due_ms(const loop *L)
 /* A playback session is on: the pointer hides after 1 s. */
 static bool playback_on(loop *L) { return L->core && bs_core_model(L->core)->playback.phase != BS_PLAYBACK_OFF; }
 
-static void sleep_until_needed(loop *L, double now)
+static void sleep_until_needed(loop *L, double now, double wake)
 {
-    double wake = -1;
     int64_t dl = bs_core_next_deadline_ms(L->core);
-    if (dl >= 0)
+    if (dl >= 0 && (wake < 0 || (double)dl < wake))
         wake = (double)dl;
     double shot = dev_shot_due_ms(L);
     if (shot >= 0 && (wake < 0 || shot < wake))
@@ -497,7 +496,18 @@ static void run(loop *L)
         if (L->devices)
             bs_devices_pass(L->devices, drawing, model->playback.phase != BS_PLAYBACK_OFF, now);
         if (!drawing) {
-            sleep_until_needed(L, now);
+            /* Art uploading between frames: a frame only once art on
+             * screen is ready (renderer.h). */
+            double pump = -1;
+            if (!hidden && !bs_display_follow_hidden(&L->follow, L->display_gone) && !L->stalled &&
+                bs_renderer_uploads_pending(L->renderer)) {
+                if (bs_renderer_pump_uploads(L->renderer, now)) {
+                    L->dirty = true;
+                    continue;
+                }
+                pump = now + BS_UPLOAD_PUMP_MS;
+            }
+            sleep_until_needed(L, now, pump);
             SDL_Event e;
             while (!L->quit && SDL_PollEvent(&e))
                 handle_event(L, &e);
