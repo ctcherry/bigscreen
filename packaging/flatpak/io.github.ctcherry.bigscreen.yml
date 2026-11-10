@@ -275,4 +275,5 @@ modules:
     post-install:
       - install -Dm755 "${FLATPAK_BUILDER_BUILDDIR}/packaging/flatpak/bigscreen-flatpak.sh" /app/bin/bigscreen-flatpak
       - install -Dm644 "${FLATPAK_BUILDER_BUILDDIR}/packaging/flatpak/io.github.ctcherry.bigscreen.desktop" /app/share/applications/io.github.ctcherry.bigscreen.desktop
-      - install -Dm644 "${FLATPAK_BUILDER_BUILDDIR}/assets/icon.svg" /app/share/icons/hicolor/scalable/apps/io.github.ctcherry.bigscreen.svg
+      # Icons: PNGs, scalable and symbolic, made by packaging/icons/update-icons.sh.
+      - for f in "${FLATPAK_BUILDER_BUILDDIR}"/packaging/icons/hicolor/*/apps/*; do d=${f#"${FLATPAK_BUILDER_BUILDDIR}"/packaging/icons/}; install -Dm644 "$f" "/app/share/icons/$d"; done

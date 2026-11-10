@@ -1,5 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0891b2"/>
-  <!-- The "B" is a path, not text: Flatpak's icon validator (and some renderers) have no fonts. -->
-  <path fill="#ffffff" fill-rule="evenodd" d="M20 14h14c7 0 11 3.6 11 9 0 3.6-1.900 6.200-5.200 7.400C44 31.600 47 34.800 47 39.500 47 45.800 42.400 50 34.500 50H20zM27 20v8h6.500c2.800 0 4.300-1.400 4.300-4s-1.500-4-4.300-4zM27 34v10h7.500c3.100 0 4.800-1.800 4.800-5s-1.700-5-4.800-5z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- bigscreen: "Couch View". For 48 px and up. Edges sit on multiples of 32. -->
+  <rect x="32" y="32" width="448" height="448" rx="104" fill="#241B3A"/>
+  <!-- Screen -->
+  <rect x="96" y="96" width="320" height="128" rx="28" fill="#E2D6FF"/>
+  <!-- Sofa: back, arms and feet in one silhouette -->
+  <path fill="#FFAD98" d="
+    M 96 320
+    Q 96 288 128 288
+    H 160 V 284
+    Q 160 256 188 256
+    H 324
+    Q 352 256 352 284
+    V 288 H 384
+    Q 416 288 416 320
+    V 360
+    Q 416 384 392 384
+    H 384 V 416 H 352 V 384 H 160 V 416 H 128 V 384 H 120
+    Q 96 384 96 360
+    Z"/>
+  <!-- Seat cushion slot -->
+  <rect x="160" y="320" width="192" height="32" rx="16" fill="#241B3A"/>
 </svg>

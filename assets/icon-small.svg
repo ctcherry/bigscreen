@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Couch View, 16 px master (also used at 32 px). Coordinates are 16 px grid pixels. -->
+  <g transform="scale(32)">
+    <rect x="1" y="1" width="14" height="14" rx="3" fill="#241B3A"/>
+    <!-- Screen: 12 x 6 -->
+    <rect x="2" y="2" width="12" height="6" rx="0.75" fill="#E2D6FF"/>
+    <!-- One dark row splits screen and sofa. -->
+    <!-- Sofa: back row, 3-row body, feet. No cushion slot. -->
+    <path fill="#FFAD98" d="M4 9 H12 V10 H14 V13 H13 V14 H11 V13 H5 V14 H3 V13 H2 V10 H4 Z"/>
+  </g>
+</svg>
