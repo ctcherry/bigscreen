@@ -1,0 +1,502 @@
+/* Display loss (Windows ticket 17; spec module 14 and its Testing
+ * Decisions): the TV going away and coming back, through the fake Display
+ * port, which reports gone and back by name and keeps the marker as the
+ * adapter does. Timing is the fake Clock's.
+ *   - loss mid-playback pauses, ends the switch and keeps the marker;
+ *   - the backstop runs on return, restoring or deleting the marker;
+ *   - play after return re-switches with Settle;
+ *   - removals during a switch or Settle are ignored;
+ *   - the 2 s grace, with a re-switch if the mode was lost inside it;
+ *   - loss away from playback only hides the window;
+ *   - late answers are ignored. */
+#include <sqlite3.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../test.h"
+#include "core/log.h"
+#include "core/tunables.h"
+#include "harness.h"
+
+#define FILM 24000.0 / 1001.0
+#define NO_ROW -2
+
+static const bs_display_mode DESKTOP = {3840, 2160, 60.0};
+static const bs_display_mode FILM_MODE = {3840, 2160, 23.976};
+
+/* ---- Driving it ------------------------------------------------------------ */
+
+static bs_core *start(test_env *env)
+{
+    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/movies\"\nto = \"%s\"\n", test_minimal_config,
+                              env->share_dir);
+    const bs_config_result *r = test_env_load_config(env, toml);
+    CHECK(r->config != NULL);
+    free(toml);
+    fake_movie movies[] = {
+        {.tmdb = 1001, .title = "Alien", .year = 1979, .file = "/movies/alien.mkv",
+         .date_added = "2026-01-01T00:00:00Z"},
+    };
+    test_env_write(env, "share/alien.mkv", "not really a video", 0644);
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core); /* the startup sync */
+    return core;
+}
+
+static void press(bs_core *core, bs_action action) { bs_core_on_action(core, &(bs_action_event){.action = action}); }
+static const bs_screen_model *model(bs_core *core) { return bs_core_model(core); }
+static bs_playback_phase phase(bs_core *core) { return model(core)->playback.phase; }
+static bool hidden(bs_core *core) { return model(core)->display_gone; }
+
+static void advance(test_env *env, int64_t ms)
+{
+    /* In steps, so deadlines that fall inside run in order. */
+    while (ms > 0) {
+        int64_t step = ms < 100 ? ms : 100;
+        fake_clock_advance(&env->clock, step);
+        ms -= step;
+        int64_t due = bs_core_next_deadline_ms(env->core);
+        if (due >= 0 && env->clock.monotonic_ms >= due)
+            bs_core_tick(env->core);
+    }
+}
+
+static void play(bs_core *core)
+{
+    press(core, BS_ACTION_SELECT); /* the page */
+    press(core, BS_ACTION_SELECT); /* Play */
+}
+
+static void loaded(bs_core *core, double fps)
+{
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_DURATION, .number = 7000});
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 2160, .fps = fps});
+}
+
+static void time_pos(bs_core *core, double s)
+{
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_TIME_POS, .number = s});
+}
+
+static void answer(test_env *env, bool applied) { fake_display_answer(&env->display, env->core, applied); }
+static void gone(test_env *env) { fake_display_gone(&env->display, env->core); }
+static void back(test_env *env, const bs_display_mode *at) { fake_display_back(&env->display, env->core, at); }
+
+static size_t calls(test_env *env, const char *prefix) { return fake_display_count(&env->display, prefix); }
+static size_t player(test_env *env, const char *prefix) { return fake_player_count(&env->player, prefix); }
+
+/* Plays the film past its hold (switched to 23.976), 20 min in. */
+static void playing_switched(test_env *env)
+{
+    play(env->core);
+    loaded(env->core, FILM);
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(env->core), BS_PLAYBACK_PLAYING);
+    time_pos(env->core, 1200);
+}
+
+static int64_t resume_of(test_env *env, const char *key)
+{
+    char *path = bs_dirs_state_db(&env->dirs);
+    sqlite3 *db = NULL;
+    sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL);
+    free(path);
+    int64_t out = NO_ROW;
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "SELECT resume_ms FROM watch_state WHERE key = ?1", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, key, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW)
+            out = sqlite3_column_type(st, 0) == SQLITE_NULL ? -1 : sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    return out;
+}
+
+/* ---- Loss mid-playback --------------------------------------------------------- */
+
+static void test_loss_mid_playback_pauses_ends_the_switch_and_keeps_the_marker(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    CHECK_INT(resume_of(env, "tmdb:1001"), NO_ROW);
+    gone(env);
+    advance(env, BS_DISPLAY_LOSS_GRACE_MS - 100);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING); /* the grace */
+    CHECK(!hidden(core));
+    advance(env, 100);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK_STR(fake_player_last(&env->player, "pause"), "pause yes");
+    CHECK(model(core)->playback.overlay);
+    CHECK(resume_of(env, "tmdb:1001") > 0); /* saved as on any pause */
+    CHECK(hidden(core));
+    CHECK(env->display.marker);
+    CHECK_INT(calls(env, "restore"), 0);
+    CHECK_INT(calls(env, "forget"), 0); /* nothing was in flight */
+    /* The switch is over: stopping asks for no restore against the
+     * missing Display, nor does closing. */
+    press(core, BS_ACTION_STOP);
+    CHECK_INT(model(core)->playback.phase, BS_PLAYBACK_OFF);
+    test_env_stop(env);
+    CHECK_INT(calls(env, "restore"), 0);
+    CHECK(env->display.marker);
+    test_env_free(env);
+}
+
+/* ---- Coming back -------------------------------------------------------------------- */
+
+static void test_the_backstop_runs_on_return_and_restores_the_marker(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    gone(env);
+    advance(env, BS_DISPLAY_LOSS_GRACE_MS);
+    CHECK(hidden(core));
+    back(env, NULL); /* the TV came back still at 23.976 */
+    CHECK_STR(fake_display_last(&env->display), "backstop restore 3840x2160@60");
+    CHECK(env->display.current.refresh_hz == 60.0);
+    CHECK(!env->display.marker);
+    CHECK(!hidden(core)); /* draws again */
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK(model(core)->playback.overlay);
+    CHECK_STR(fake_player_last(&env->player, "pause"), "pause yes");
+    /* Still paused, a while later: nothing starts by itself. */
+    advance(env, 10000);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK_INT(player(env, "pause no"), 1);
+    test_env_free(env);
+}
+
+static void test_the_backstop_deletes_the_marker_when_already_at_that_mode(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    gone(env);
+    advance(env, BS_DISPLAY_LOSS_GRACE_MS);
+    back(env, &DESKTOP); /* it forgot the switched mode */
+    CHECK_STR(fake_display_last(&env->display), "backstop already");
+    CHECK(!env->display.marker);
+    CHECK_INT(calls(env, "restore"), 0);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    test_env_free(env);
+}
+
+/* The overlay comes back undimmed even after the burn-in dim set in
+ * while the TV was off. */
+static void test_the_overlay_shows_on_return_after_a_long_absence(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    gone(env);
+    advance(env, BS_DISPLAY_LOSS_GRACE_MS + BS_BURN_IN_DIM_MS + 1000);
+    CHECK(model(core)->playback.dimmed);
+    back(env, &DESKTOP);
+    CHECK(!model(core)->playback.dimmed);
+    CHECK(model(core)->playback.overlay);
+    test_env_free(env);
+}
+
+/* ---- Play after return ------------------------------------------------------------------ */
+
+static void test_play_after_return_switches_again_with_settle(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    gone(env);
+    advance(env, BS_DISPLAY_LOSS_GRACE_MS);
+    back(env, NULL); /* restored to 60 */
+    CHECK_INT(calls(env, "switch"), 1);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK_INT(calls(env, "switch"), 2);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    CHECK(env->display.marker); /* written again before the switch */
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(player(env, "pause no"), 1); /* still only the first start */
+    answer(env, true);
+    advance(env, 5400);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD); /* the Settle hold */
+    advance(env, 100);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    size_t n = env->player.commands.count;
+    CHECK_STR(env->player.commands.items[n - 2], "display-fps-override 23.976");
+    CHECK_STR(env->player.commands.items[n - 1], "pause no");
+    /* And the end of the session puts the desktop back as usual. */
+    press(core, BS_ACTION_STOP);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
+/* A pause and resume with no loss doesn't touch the display. */
+static void test_an_ordinary_pause_and_play_does_not_switch_again(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(calls(env, ""), 1);
+    test_env_free(env);
+}
+
+/* ---- Removals during a switch or its Settle hold --------------------------------------------- */
+
+static void test_a_removal_during_a_switch_in_flight_is_ignored(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    play(core);
+    loaded(core, FILM);
+    gone(env); /* the TV blips while re-locking */
+    advance(env, 3000);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK(!hidden(core));
+    back(env, NULL);
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(calls(env, "forget"), 0);
+    CHECK_INT(calls(env, "switch"), 1);
+    test_env_free(env);
+}
+
+static void test_a_removal_during_the_settle_hold_is_ignored(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    play(core);
+    loaded(core, FILM);
+    answer(env, true);
+    advance(env, 1000);
+    gone(env);
+    advance(env, 3000); /* longer than the grace, inside the 5.5 s Settle */
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK(!hidden(core));
+    back(env, NULL); /* at the switched mode */
+    advance(env, 1500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(calls(env, ""), 1);
+    test_env_free(env);
+}
+
+/* Still gone once the Settle is over: then it is a real loss, counted
+ * after the grace from there. */
+static void test_still_gone_after_the_settle_counts_after_the_grace(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    play(core);
+    loaded(core, FILM);
+    answer(env, true);
+    advance(env, 1000);
+    gone(env);
+    advance(env, 4500); /* the Settle ends: it plays on, the grace starts */
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    advance(env, BS_DISPLAY_LOSS_GRACE_MS - 100);
+    CHECK(!hidden(core));
+    advance(env, 100);
+    CHECK(hidden(core));
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK(env->display.marker);
+    test_env_free(env);
+}
+
+/* ---- The grace ------------------------------------------------------------------------------- */
+
+static void test_back_inside_the_grace_at_the_switched_mode_changes_nothing(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    gone(env);
+    advance(env, 1500);
+    back(env, NULL);
+    advance(env, 5000);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK(!hidden(core));
+    CHECK_INT(calls(env, ""), 1);
+    CHECK_INT(player(env, "pause yes"), 0);
+    test_env_free(env);
+}
+
+static void test_back_inside_the_grace_at_another_mode_switches_again_and_holds(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    gone(env);
+    advance(env, 1500);
+    back(env, &DESKTOP); /* came back at 60 */
+    CHECK_INT(calls(env, "switch"), 2);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_STR(fake_player_last(&env->player, "pause"), "pause yes");
+    CHECK(!hidden(core));
+    /* A blip during the re-switch is ignored too. */
+    gone(env);
+    advance(env, 2500);
+    back(env, &DESKTOP);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    answer(env, true);
+    advance(env, 5400);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 100);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING); /* carries on */
+    CHECK_STR(fake_player_last(&env->player, "pause"), "pause no");
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 23.976");
+    CHECK(env->display.current.refresh_hz > FILM_MODE.refresh_hz - 0.001 &&
+          env->display.current.refresh_hz < FILM_MODE.refresh_hz + 0.001);
+    test_env_free(env);
+}
+
+static void test_a_re_switch_while_paused_stays_paused(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    gone(env);
+    advance(env, 1000);
+    back(env, &DESKTOP);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK_INT(player(env, "pause no"), 1); /* only the first start */
+    test_env_free(env);
+}
+
+/* ---- Away from playback ------------------------------------------------------------------------ */
+
+static void test_a_loss_away_from_playback_only_hides_the_window(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    bs_screen_kind top = bs_model_top(model(core))->kind;
+    gone(env);
+    advance(env, BS_DISPLAY_LOSS_GRACE_MS - 100);
+    CHECK(!hidden(core));
+    advance(env, 100);
+    CHECK(hidden(core));
+    CHECK_INT(bs_model_top(model(core))->kind, top);
+    CHECK_INT(env->player.commands.count, 0);
+    CHECK_INT(calls(env, ""), 0);
+    back(env, NULL);
+    CHECK(!hidden(core));
+    CHECK_STR(fake_display_last(&env->display), "backstop none");
+    test_env_free(env);
+}
+
+/* Play while the Display is lost: the first frame stays paused, nothing is
+ * switched; play once it is back switches then. */
+static void test_a_film_started_while_the_display_is_lost_waits_paused(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    gone(env);
+    advance(env, BS_DISPLAY_LOSS_GRACE_MS);
+    play(core);
+    loaded(core, FILM);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK_INT(calls(env, "switch"), 0);
+    CHECK_INT(player(env, "pause no"), 0);
+    back(env, NULL);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    test_env_free(env);
+}
+
+/* ---- Late answers ------------------------------------------------------------------------------ */
+
+/* The next film waits on the last one's restore; the Display goes: the
+ * restore is forgotten, the film stays paused, and the answer, when it
+ * comes, changes nothing. */
+static void test_late_answers_are_ignored_and_playback_stays_paused(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    press(core, BS_ACTION_STOP); /* restore asked */
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    play(core);
+    loaded(core, FILM);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD); /* waiting for the restore */
+    gone(env);
+    advance(env, BS_DISPLAY_LOSS_GRACE_MS);
+    CHECK_STR(fake_display_last(&env->display), "forget");
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK(env->display.marker);
+    size_t before = env->display.calls.count;
+    answer(env, true); /* the restore's answer, late */
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK_INT(env->display.calls.count, before); /* no switch asked for it */
+    CHECK_INT(player(env, "pause no"), 1);
+    /* The hold's safety timeout is gone with it. */
+    advance(env, BS_DISPLAY_ANSWER_TIMEOUT_MS);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    test_env_free(env);
+}
+
+/* ---- Logging ------------------------------------------------------------------------------------ */
+
+static char log_buf[4096];
+
+static void capture(void *self, bs_log_level level, const char *module, const char *message)
+{
+    size_t n = strlen(log_buf);
+    snprintf(log_buf + n, sizeof log_buf - n, "%s\n", message);
+}
+
+static void test_gone_and_back_log_the_name_and_the_time_in_ms(void)
+{
+    test_env *env = test_env_new();
+    start(env);
+    log_buf[0] = 0;
+    bs_log_set_sink(capture, NULL);
+    int64_t at = env->clock.monotonic_ms;
+    char *want_gone = bs_xasprintf("Display gone: HDMI-A-1 at %lld ms", (long long)at);
+    char *want_back = bs_xasprintf("Display back: HDMI-A-1 at %lld ms, after 300 ms", (long long)at + 300);
+    gone(env);
+    advance(env, 300);
+    back(env, NULL);
+    bs_log_set_sink(NULL, NULL);
+    CHECK_CONTAINS(log_buf, want_gone);
+    CHECK_CONTAINS(log_buf, want_back);
+    free(want_gone);
+    free(want_back);
+    test_env_free(env);
+}
+
+int main(void)
+{
+    test_start_section = BS_RAIL_MOVIES; /* these tests start on Movies */
+    RUN(test_loss_mid_playback_pauses_ends_the_switch_and_keeps_the_marker);
+    RUN(test_the_backstop_runs_on_return_and_restores_the_marker);
+    RUN(test_the_backstop_deletes_the_marker_when_already_at_that_mode);
+    RUN(test_the_overlay_shows_on_return_after_a_long_absence);
+    RUN(test_play_after_return_switches_again_with_settle);
+    RUN(test_an_ordinary_pause_and_play_does_not_switch_again);
+    RUN(test_a_removal_during_a_switch_in_flight_is_ignored);
+    RUN(test_a_removal_during_the_settle_hold_is_ignored);
+    RUN(test_still_gone_after_the_settle_counts_after_the_grace);
+    RUN(test_back_inside_the_grace_at_the_switched_mode_changes_nothing);
+    RUN(test_back_inside_the_grace_at_another_mode_switches_again_and_holds);
+    RUN(test_a_re_switch_while_paused_stays_paused);
+    RUN(test_a_loss_away_from_playback_only_hides_the_window);
+    RUN(test_a_film_started_while_the_display_is_lost_waits_paused);
+    RUN(test_late_answers_are_ignored_and_playback_stays_paused);
+    RUN(test_gone_and_back_log_the_name_and_the_time_in_ms);
+    return test_report();
+}

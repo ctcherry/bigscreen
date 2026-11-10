@@ -252,6 +252,11 @@ typedef struct bs_display_mode {
  * otherwise exactly one answer comes back later as
  * bs_core_on_display_result(core, applied), on the core's thread, in the
  * order asked. The core keeps at most one request in flight.
+ *
+ * Display loss (ticket 17): the adapter reports its Display gone and back,
+ * by name, through the same drain, as bs_core_on_display_gone and
+ * bs_core_on_display_back. The policy (the grace, pausing, the backstop on
+ * return) is the core's (core/playback_loss.c).
  */
 typedef struct bs_display_port {
     void *self;
@@ -263,6 +268,15 @@ typedef struct bs_display_port {
     /* Appended by ticket 10: puts back the mode the display had before the
      * first switch (`mode`); once applied the adapter deletes the marker. */
     bool (*restore_mode)(void *self, const bs_display_mode *mode);
+    /* Appended by ticket 17 (Display loss). The Display is gone: drop the
+     * request in flight, whose answer (if one ever comes) isn't delivered.
+     * The marker stays. */
+    void (*forget)(void *self);
+    /* The Display is back: the startup backstop against the marker (put
+     * back the mode it names, or delete it if the Display already has
+     * that mode). true when a mode was put back, `from` -> `to` (for the
+     * TV/AVR's re-lock). */
+    bool (*backstop)(void *self, bs_display_mode *from, bs_display_mode *to);
 } bs_display_port;
 
 /* ---- Artwork Pipeline ------------------------------------------------------- */

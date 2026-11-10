@@ -322,6 +322,10 @@ typedef struct bs_screen_model {
      * hands it to bs_core_on_text; the key table stops mapping letters,
      * digits and Space to Actions. */
     bool wants_text;
+    /* Appended by Windows ticket 17: the Display is lost (gone past its
+     * grace). The window counts as hidden: the loop doesn't draw until it
+     * is back. */
+    bool display_gone;
 } bs_screen_model;
 
 /* ---- Reading ------------------------------------------------------------ */

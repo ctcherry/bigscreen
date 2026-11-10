@@ -120,6 +120,9 @@ void bs_core_on_text(bs_core *core, const char *utf8);
 /* Answers from asynchronous ports, delivered on the core's thread. */
 void bs_core_on_player_event(bs_core *core, const bs_player_event *event);
 void bs_core_on_display_result(bs_core *core, bool applied);
+/* The Display went away, or came back (ticket 17), by name. */
+void bs_core_on_display_gone(bs_core *core, const char *name);
+void bs_core_on_display_back(bs_core *core, const char *name);
 /* The answer to an HTTP port `start` with this id. The core reads it (and
  * may take its body, leaving NULL); the caller clears it afterwards. */
 void bs_core_on_http_response(bs_core *core, uint64_t id, bs_http_response *response);

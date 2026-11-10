@@ -602,6 +602,18 @@ void bs_core_on_display_result(bs_core *core, bool applied)
         core->model_dirty = true;
 }
 
+void bs_core_on_display_gone(bs_core *core, const char *name)
+{
+    if (bs_playback_on_display_gone(core, core->playback, name ? name : ""))
+        core->model_dirty = true;
+}
+
+void bs_core_on_display_back(bs_core *core, const char *name)
+{
+    if (bs_playback_on_display_back(core, core->playback, name ? name : ""))
+        core->model_dirty = true;
+}
+
 /* ---- Time ------------------------------------------------------------------- */
 
 static int64_t earliest(int64_t a, int64_t b) { return a < 0 ? b : b < 0 ? a : a < b ? a : b; }
@@ -1166,6 +1178,7 @@ const bs_screen_model *bs_core_model(bs_core *core)
     bs_rail_build_model(core, &core->rail, &core->model);
     core->model.quit_requested = core->quit_requested;
     core->model.retry_requested = core->retry_requested;
+    core->model.display_gone = bs_playback_display_lost(core->playback); /* ticket 17 */
     for (size_t i = 0; i < bs_notices_count(core->notices); i++)
         bs_model_add_notice(&core->model, bs_notices_key_at(core->notices, i), bs_notices_sentence_at(core->notices, i));
     bs_model_set_toast(&core->model, bs_notices_toast(core->notices));

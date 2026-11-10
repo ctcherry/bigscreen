@@ -119,6 +119,13 @@ static void take_results(bs_display_os *os)
         snprintf(a.reason, sizeof a.reason, "%s", r.reason);
         bs_display_answers_push(os->answers, &a);
     }
+    /* Outputs gone and back (ticket 17). */
+    bs_display_change c;
+    while (bs_display_take_change(os->d, &c)) {
+        bs_display_answer a = {.kind = c.back ? BS_DISPLAY_ANSWER_BACK : BS_DISPLAY_ANSWER_GONE};
+        snprintf(a.display, sizeof a.display, "%s", c.name);
+        bs_display_answers_push(os->answers, &a);
+    }
 }
 
 int bs_display_os_pump(bs_display_os *os, uint32_t wait_id, int timeout_ms)

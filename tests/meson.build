@@ -22,6 +22,7 @@ core_tests = [
   'test_error_page',
   'test_failures',
   'test_display_switch',
+  'test_display_loss',
   'test_grid_sort_filter',
   'test_input_mapper',
   'test_pad_mouse',
