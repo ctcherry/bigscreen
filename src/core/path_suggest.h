@@ -12,6 +12,12 @@
  * --share-root, else /var/mnt on Linux, or the mapped drives and the
  * sources' hosts' shares on Windows. The policy is here: merging duplicates
  * by UNC, the order, and the search.
+ *
+ * A root bigscreen found on its own (a mapped or remembered drive, a share
+ * on a source's host) that can't be opened is only skipped, with a note:
+ * hosts list shares the account may not read. A root the admin named with
+ * --share-root, or a folder root (/var/mnt), that can't be opened is a
+ * problem, and `paths` exits 1.
  */
 #ifndef BS_PATH_SUGGEST_H
 #define BS_PATH_SUGGEST_H
@@ -35,6 +41,7 @@ typedef enum bs_share_root_kind {
 
 typedef struct bs_share_root {
     bs_share_root_kind kind;
+    bool given; /* named with --share-root (share_roots_os.h sets it) */
     char *path;  /* the core's form: "/var/mnt", "//nas/media", "D:/Media" */
     char *label; /* "Z:" for a mapped drive, else NULL */
 } bs_share_root;
@@ -47,6 +54,12 @@ typedef struct bs_share_roots {
 /* Copies path and label (label may be NULL). */
 void bs_share_roots_add(bs_share_roots *roots, bs_share_root_kind kind, const char *path, const char *label);
 void bs_share_roots_clear(bs_share_roots *roots);
+
+/* "vault" from "vault.lan." or "vault", the server name Windows users give
+ * an SMB host; NULL for an empty first label. Free it. */
+char *bs_host_first_label(const char *name);
+/* Is `host` an IPv4 or IPv6 literal ("192.0.2.20", "::1"), not a name? */
+bool bs_host_is_ip_literal(const char *host);
 
 /* The hosts in the Sonarr and Radarr URLs ("nas", "localhost",
  * "192.168.1.5"), Sonarr's first, without duplicates. char *; clear with
@@ -70,6 +83,7 @@ typedef struct bs_path_suggestions {
     size_t count;
     bs_share_roots searched; /* the roots, merged and in search order */
     bs_ptr_list problems;    /* char *: one sentence per source or share problem */
+    bs_ptr_list skipped;     /* char *: one note per found root that can't be opened */
     bool search_cut_short;   /* gave up after BS_PATHS_SEARCH_MAX_DIRS folders */
 } bs_path_suggestions;
 

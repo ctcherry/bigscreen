@@ -103,6 +103,13 @@ void bs_share_roots_add(bs_share_roots *r, bs_share_root_kind kind, const char *
     };
 }
 
+/* Adds a copy of `r`, keeping where it came from. */
+static void roots_add_copy(bs_share_roots *out, const bs_share_root *r, const char *path)
+{
+    bs_share_roots_add(out, r->kind, path, r->label);
+    out->items[out->count - 1].given = r->given;
+}
+
 void bs_share_roots_clear(bs_share_roots *r)
 {
     for (size_t i = 0; i < r->count; i++) {
@@ -160,7 +167,7 @@ static void merge_roots(bs_path_style style, const bs_share_roots *in, bs_share_
             for (size_t j = 0; j < out->count && !dup; j++)
                 dup = same_root(style, out->items[j].path, path);
             if (!dup)
-                bs_share_roots_add(out, r->kind, path, r->label);
+                roots_add_copy(out, r, path);
             free(path);
         }
         if (order[k] != BS_SHARE_ROOT_DRIVE && order[k] != BS_SHARE_ROOT_REMEMBERED)
@@ -194,7 +201,9 @@ static bool is_unreachable(int err)
            err == ECONNREFUSED || err == ECONNRESET;
 }
 
-/* One problem line for a root that can't be searched. */
+/* One line for a root that can't be searched: a skip note for one
+ * bigscreen found itself (a host lists shares the account can't read), a
+ * problem for one the admin named or a folder root. */
 static void root_problem(bs_path_suggestions *s, bs_path_style style, const bs_share_root *r, int err)
 {
     char *why = !err ? bs_xstrdup("isn't a folder")
@@ -202,6 +211,12 @@ static void root_problem(bs_path_suggestions *s, bs_path_style style, const bs_s
                 : is_unreachable(err) ? bs_xasprintf("can't be reached (%s)", strerror(err))
                                       : bs_xasprintf("can't be opened (%s)", strerror(err));
     char *shown = root_shown(style, r);
+    if (!r->given && r->kind != BS_SHARE_ROOT_FOLDER) {
+        bs_ptr_list_push(&s->skipped, bs_xasprintf("%s skipped: %s.", shown, why));
+        free(shown);
+        free(why);
+        return;
+    }
     const char *hint = r->kind != BS_SHARE_ROOT_FOLDER ? ""
                        : style == BS_PATH_WINDOWS
                            ? " Pass the drive or share the Media Share is on, such as Z: or \\\\nas\\media."
@@ -212,6 +227,39 @@ static void root_problem(bs_path_suggestions *s, bs_path_style style, const bs_s
 }
 
 /* ---- Hosts ------------------------------------------------------------------ */
+
+char *bs_host_first_label(const char *name)
+{
+    size_t n = name ? strcspn(name, ".") : 0;
+    return n ? bs_xstrndup(name, n) : NULL;
+}
+
+bool bs_host_is_ip_literal(const char *host)
+{
+    if (!host || !*host)
+        return false;
+    if (strchr(host, ':'))
+        return true; /* only IPv6 literals have colons (url_host drops the port) */
+    /* IPv4: four dot-separated decimal parts, 0-255. */
+    int parts = 0;
+    for (const char *p = host; *p;) {
+        int value = 0, digits = 0;
+        for (; *p >= '0' && *p <= '9'; p++, digits++)
+            value = value * 10 + (*p - '0');
+        if (!digits || digits > 3 || value > 255)
+            return false;
+        parts++;
+        if (*p == '.')
+            p++;
+        else if (*p)
+            return false;
+        else
+            break;
+        if (!*p)
+            return false; /* a trailing dot */
+    }
+    return parts == 4;
+}
 
 /* "http://user@nas:8989/sonarr" -> "nas"; "http://[::1]:8989" -> "::1". */
 static char *url_host(const char *url)
@@ -358,8 +406,8 @@ bs_path_suggestions *bs_path_suggest(const bs_config *config, const bs_fs_port *
     bs_path_suggestions *s = bs_xcalloc(1, sizeof *s);
     merge_roots(fs->path_style, roots, &s->searched);
 
-    /* A root that can't be opened is one problem line; the rest are still
-     * searched. */
+    /* A root that can't be opened is one problem line (or a skip note, for
+     * one bigscreen found itself); the rest are still searched. */
     bool *reachable = bs_xcalloc(s->searched.count + 1, sizeof *reachable);
     for (size_t r = 0; r < s->searched.count; r++) {
         bs_fs_stat st;
@@ -403,5 +451,6 @@ void bs_path_suggestions_free(bs_path_suggestions *s)
     free(s->items);
     bs_share_roots_clear(&s->searched);
     bs_ptr_list_clear(&s->problems, free);
+    bs_ptr_list_clear(&s->skipped, free);
     free(s);
 }

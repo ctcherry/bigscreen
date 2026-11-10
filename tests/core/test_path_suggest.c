@@ -178,7 +178,10 @@ static void test_one_search_across_roots(void)
     test_env_free(env);
 }
 
-static void test_unreachable_root_reported_once(void)
+/* Roots bigscreen found itself (drives, host shares) that can't be opened
+ * are skipped with a note, never a problem: a host lists shares the
+ * account can't read. */
+static void test_found_roots_that_cannot_be_opened_are_skipped(void)
 {
     test_env *env = test_env_new();
     fake_fs_windows(&env->fs, test_env_mkdir(env, "drives"));
@@ -190,11 +193,17 @@ static void test_unreachable_root_reported_once(void)
     bs_share_roots_add(&roots, BS_SHARE_ROOT_REMEMBERED, "//nas/gone", "Y:");
     bs_share_roots_add(&roots, BS_SHARE_ROOT_DRIVE, "//nas/media", "Z:");
     bs_share_roots_add(&roots, BS_SHARE_ROOT_HOST_SHARE, "//nas/missing", NULL);
+    fake_fs_fail(&env->fs, "//nas/private", EACCES);
+    bs_share_roots_add(&roots, BS_SHARE_ROOT_HOST_SHARE, "//nas/private", NULL);
     bs_path_suggestions *s = bs_path_suggest(config, &env->fs.port, &env->http.port, &roots);
-    CHECK_INT(s->problems.count, 2);
-    if (s->problems.count == 2) {
-        CHECK_CONTAINS(s->problems.items[0], "Y: (\\\\nas\\gone) can't be reached (");
-        CHECK_STR(s->problems.items[1], "\\\\nas\\missing doesn't exist.");
+    CHECK_INT(s->problems.count, 0);
+    CHECK_INT(s->skipped.count, 3);
+    if (s->skipped.count == 3) {
+        CHECK_CONTAINS(s->skipped.items[0], "Y: (\\\\nas\\gone) skipped: can't be reached (");
+        CHECK_STR(s->skipped.items[1], "\\\\nas\\missing skipped: doesn't exist.");
+        char *denied = bs_xasprintf("\\\\nas\\private skipped: can't be opened (%s).", strerror(EACCES));
+        CHECK_STR(s->skipped.items[2], denied);
+        free(denied);
     }
     /* The rest are still searched. */
     const bs_path_suggestion *sonarr = item(s, BS_SOURCE_SONARR), *radarr = item(s, BS_SOURCE_RADARR);
@@ -212,10 +221,23 @@ static void test_unreachable_root_reported_once(void)
 
     /* A --share-root that doesn't exist keeps its own sentence. */
     bs_share_roots_add(&roots, BS_SHARE_ROOT_FOLDER, "D:/Media", NULL);
+    roots.items[0].given = true;
     s = bs_path_suggest(config, &env->fs.port, &env->http.port, &roots);
     CHECK_INT(s->problems.count, 1);
+    CHECK_INT(s->skipped.count, 0);
     if (s->problems.count)
         CHECK_CONTAINS(s->problems.items[0], "The share root D:\\Media doesn't exist. Pass the drive or share");
+    bs_path_suggestions_free(s);
+    bs_share_roots_clear(&roots);
+
+    /* So does a mapped drive the admin named (--share-root Y:). */
+    bs_share_roots_add(&roots, BS_SHARE_ROOT_DRIVE, "//nas/gone", "Y:");
+    roots.items[0].given = true;
+    s = bs_path_suggest(config, &env->fs.port, &env->http.port, &roots);
+    CHECK_INT(s->problems.count, 1);
+    CHECK_INT(s->skipped.count, 0);
+    if (s->problems.count)
+        CHECK_CONTAINS(s->problems.items[0], "Y: (\\\\nas\\gone) can't be reached (");
     bs_path_suggestions_free(s);
     bs_share_roots_clear(&roots);
     test_env_free(env);
@@ -271,19 +293,56 @@ static void test_one_cap_for_every_root(void)
     CHECK_INT(s->problems.count, 0);
     bs_path_suggestions_free(s);
 
-    /* A root that opens but can't be listed: one problem line, and the
+    /* A found root that opens but can't be listed: one skip note, and the
      * other root is still searched. */
     fs = (tree_fs){.port = fs.port, .broken = "//a/s"};
     fs.port.self = &fs;
     s = bs_path_suggest(config, &fs.port, &env->http.port, &roots);
-    CHECK_INT(s->problems.count, 1);
-    if (s->problems.count)
-        CHECK_CONTAINS(s->problems.items[0], "A: (\\\\a\\s) can't be opened (");
+    CHECK_INT(s->problems.count, 0);
+    CHECK_INT(s->skipped.count, 1);
+    if (s->skipped.count)
+        CHECK_CONTAINS(s->skipped.items[0], "A: (\\\\a\\s) skipped: can't be opened (");
     CHECK_INT(fs.listed[0], 0);
     CHECK(fs.listed[1] > 0);
     bs_path_suggestions_free(s);
+
+    /* The same root named with --share-root: a problem. */
+    roots.items[0].given = true;
+    fs = (tree_fs){.port = fs.port, .broken = "//a/s"};
+    fs.port.self = &fs;
+    s = bs_path_suggest(config, &fs.port, &env->http.port, &roots);
+    CHECK_INT(s->problems.count, 1);
+    CHECK_INT(s->skipped.count, 0);
+    if (s->problems.count)
+        CHECK_CONTAINS(s->problems.items[0], "A: (\\\\a\\s) can't be opened (");
+    bs_path_suggestions_free(s);
     bs_share_roots_clear(&roots);
     test_env_free(env);
+}
+
+static void test_host_first_label(void)
+{
+    const char *cases[][2] = {{"vault.lan", "vault"}, {"Vault", "Vault"}, {"nas.home.arpa.", "nas"}};
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        char *label = bs_host_first_label(cases[i][0]);
+        CHECK_STR(label ? label : "(null)", cases[i][1]);
+        free(label);
+    }
+    CHECK(bs_host_first_label("") == NULL);
+    CHECK(bs_host_first_label(".lan") == NULL);
+    CHECK(bs_host_first_label(NULL) == NULL);
+}
+
+static void test_host_is_ip_literal(void)
+{
+    const char *ips[] = {"192.0.2.20", "10.0.0.1", "0.0.0.0", "255.255.255.255", "::1", "fe80::1"};
+    for (size_t i = 0; i < sizeof ips / sizeof *ips; i++)
+        CHECK_AT(bs_host_is_ip_literal(ips[i]), __FILE__, __LINE__, "%s", ips[i]);
+    const char *names[] = {"vault", "vault.lan", "1.2.3", "1.2.3.4.5", "256.1.1.1", "1.2.3.4.", "1..2.3",
+                           "192.168.1.9x", "", "localhost", "1234.1.1.1"};
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        CHECK_AT(!bs_host_is_ip_literal(names[i]), __FILE__, __LINE__, "%s", names[i]);
+    CHECK(!bs_host_is_ip_literal(NULL));
 }
 
 static void test_hosts_from_source_urls(void)
@@ -319,7 +378,9 @@ int main(void)
     RUN(test_as_is_needs_no_rule);
     RUN(test_roots_merge_by_unc_in_order);
     RUN(test_one_search_across_roots);
-    RUN(test_unreachable_root_reported_once);
+    RUN(test_found_roots_that_cannot_be_opened_are_skipped);
+    RUN(test_host_first_label);
+    RUN(test_host_is_ip_literal);
     RUN(test_one_cap_for_every_root);
     RUN(test_hosts_from_source_urls);
     return test_report();

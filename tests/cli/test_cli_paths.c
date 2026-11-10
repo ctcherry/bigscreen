@@ -184,9 +184,10 @@ static void test_same_path_needs_no_rule(void)
 }
 
 /* Without --share-root, Windows looks at the network drives and the
- * sources' hosts' shares. Wine has none to find, so this only proves the
- * discovery runs and reports cleanly; the PC run is in the hardware
- * checklist. On Linux it would search the real /var/mnt, so it is skipped. */
+ * sources' hosts' shares, a host given as an IP by its name first. Wine has
+ * none to find, so this only proves the discovery runs and reports
+ * cleanly; the PC run (skip notes for shares it can't open) is in the
+ * hardware checklist. On Linux it would search the real /var/mnt, so it is skipped. */
 static void test_without_share_root_on_windows(void)
 {
     if (cli_path_style() != BS_PATH_WINDOWS)
@@ -198,6 +199,9 @@ static void test_without_share_root_on_windows(void)
     CHECK(r.exit_code == 0 || r.exit_code == 1);
     CHECK(strncmp(r.out, "Searched: ", 10) == 0);
     CHECK_CONTAINS(r.out, "Sonarr root folder /tv/");
+    /* The fake sources are at 127.0.0.1: an IP, so its shares are asked
+     * for by its name from a reverse lookup first. */
+    CHECK(strstr(r.err, "paths: 127.0.0.1 is ") || strstr(r.err, "paths: 127.0.0.1 has no name in DNS"));
     cli_result_free(&r);
     sources_fixture_free(&f);
 }
@@ -245,6 +249,7 @@ static void test_bad_share_root_and_no_config(void)
                                   : "✗ The share root %s doesn't exist. Pass the folder the Media Share is mounted under, such as /var/mnt.",
                               shown);
     CHECK_CONTAINS(r.out, line);
+    CHECK_NOT_CONTAINS(r.out, "skipped"); /* named by the admin: a problem, not a skip */
     free(line);
     free(shown);
     free(nope);

@@ -15,13 +15,15 @@
  * `hosts` are the Catalog Sources' hosts (bs_path_suggest_hosts).
  *   Linux:   /var/mnt.
  *   Windows: the network drives (connected ones, then remembered ones)
- *            with their UNC paths, then the disk shares on each host.
+ *            with their UNC paths, then the disk shares on each host (a
+ *            host given as an IP by its reverse-lookup name first).
  *            Local fixed drives are never listed. */
 void bs_share_roots_os_find(const char *const *hosts, size_t host_count, bs_share_roots *out);
 
 /* --share-root as given (the core's form), appended to `out`. On Windows a
  * mapped drive letter ("Z:" or "Z:/") becomes its UNC path, labelled with
- * the letter; anything else is a folder searched as it is. */
+ * the letter; anything else is a folder searched as it is. Marked given,
+ * so one that can't be opened is a problem, not a skip. */
 void bs_share_roots_os_given(const char *path, bs_share_roots *out);
 
 #endif

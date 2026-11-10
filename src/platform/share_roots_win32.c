@@ -1,14 +1,19 @@
 /*
  * `bigscreen paths` share roots on Windows (share_roots_os.h): the network
  * drives from WNetOpenEnum (connected, then remembered), then the disk
- * shares NetShareEnum lists on each Catalog Source's host. Not unit tested
- * (Wine has no real network shares); the hardware checklist covers it.
+ * shares NetShareEnum lists on each Catalog Source's host. A host given as
+ * an IP address is first tried by its name from a reverse lookup ("vault"
+ * from vault.lan): Windows users name SMB servers that way, and a stored
+ * credential is tied to the name, not the IP. Not unit tested (Wine has no
+ * real network shares); the hardware checklist covers it.
  */
 #include "platform/share_roots_os.h"
 
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <lm.h>
 #include <winnetwk.h>
@@ -79,15 +84,17 @@ static wchar_t *wide(const char *utf8)
     return w;
 }
 
-/* The ordinary disk shares on `host` (no ADMIN$, C$ or IPC$). A host with
- * no file sharing (Sonarr in Docker on Linux, say) just adds none. */
-static void add_host_shares(const char *host, bs_share_roots *out)
+/* The ordinary disk shares on `host` (no ADMIN$, C$ or IPC$), as
+ * //<host>/<share>. A host with no file sharing (Sonarr in Docker on Linux,
+ * say) just adds none. How many it added. */
+static size_t add_shares(const char *host, bs_share_roots *out)
 {
+    size_t before = out->count;
     char *server = bs_xasprintf("\\\\%s", host);
     wchar_t *w = wide(server);
     free(server);
     if (!w)
-        return;
+        return 0;
     DWORD resume = 0;
     NET_API_STATUS st;
     do {
@@ -115,6 +122,45 @@ static void add_host_shares(const char *host, bs_share_roots *out)
             NetApiBufferFree(buf);
     } while (st == ERROR_MORE_DATA);
     free(w);
+    return out->count - before;
+}
+
+/* The first label of the name an IP address reverse-resolves to ("vault"
+ * from vault.lan), or NULL when it has none. Free it. */
+static char *name_of_address(const char *ip)
+{
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+        return NULL;
+    char *label = NULL;
+    struct addrinfo hints = {.ai_flags = AI_NUMERICHOST, .ai_family = AF_UNSPEC}, *ai = NULL;
+    if (getaddrinfo(ip, NULL, &hints, &ai) == 0 && ai) {
+        char name[NI_MAXHOST];
+        int err = getnameinfo(ai->ai_addr, (socklen_t)ai->ai_addrlen, name, sizeof name, NULL, 0, NI_NAMEREQD);
+        if (err == 0)
+            label = bs_host_first_label(name);
+        else
+            BS_LOG_I("paths", "%s has no name in DNS (error %d), so its shares are listed by address.", ip, err);
+        freeaddrinfo(ai);
+    }
+    WSACleanup();
+    return label;
+}
+
+/* A host's shares; for an IP address, by its name first and by the address
+ * only when the name lists none. */
+static void add_host_shares(const char *host, bs_share_roots *out)
+{
+    if (bs_host_is_ip_literal(host)) {
+        char *name = name_of_address(host);
+        size_t added = name ? add_shares(name, out) : 0;
+        if (name)
+            BS_LOG_I("paths", "%s is %s: %zu shares by that name.", host, name, added);
+        free(name);
+        if (added)
+            return;
+    }
+    add_shares(host, out);
 }
 
 void bs_share_roots_os_find(const char *const *hosts, size_t host_count, bs_share_roots *out)
@@ -139,10 +185,12 @@ void bs_share_roots_os_given(const char *path, bs_share_roots *out)
             char letter[3] = {(char)(path[0] & ~0x20), ':', 0};
             if (unc) {
                 bs_share_roots_add(out, BS_SHARE_ROOT_DRIVE, unc, letter);
+                out->items[out->count - 1].given = true;
                 free(unc);
                 return;
             }
         }
     }
     bs_share_roots_add(out, BS_SHARE_ROOT_FOLDER, path, NULL);
+    out->items[out->count - 1].given = true;
 }

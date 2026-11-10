@@ -347,6 +347,8 @@ static int run_paths(const bs_paths *paths, const bs_startup *startup, const cha
     else
         printf("Searched: nothing (no share root was found).\n");
     free(list);
+    for (size_t i = 0; i < s->skipped.count; i++)
+        printf("— %s\n", (const char *)s->skipped.items[i]);
     char *where = searched_where(&s->searched);
     size_t missing = 0, rules = 0;
     for (size_t i = 0; i < s->problems.count; i++)
@@ -402,7 +404,8 @@ static int run_paths(const bs_paths *paths, const bs_startup *startup, const cha
     }
     free(where);
     int rc = (missing || s->problems.count) ? BS_EXIT_FAILED : BS_EXIT_OK;
-    BS_LOG_I("paths", "%zu root folders, %zu not found, %zu problems", s->count, missing, s->problems.count);
+    BS_LOG_I("paths", "%zu root folders, %zu not found, %zu problems, %zu shares skipped", s->count, missing,
+             s->problems.count, s->skipped.count);
     bs_path_suggestions_free(s);
     return rc;
 }

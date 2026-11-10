@@ -12,4 +12,5 @@ void bs_share_roots_os_find(const char *const *hosts, size_t host_count, bs_shar
 void bs_share_roots_os_given(const char *path, bs_share_roots *out)
 {
     bs_share_roots_add(out, BS_SHARE_ROOT_FOLDER, path, NULL);
+    out->items[out->count - 1].given = true;
 }
