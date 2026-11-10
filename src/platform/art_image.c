@@ -231,6 +231,18 @@ void bs_image_bake_backdrop(bs_image *img, float base)
     free(col);
 }
 
+void bs_image_bake_foot(bs_image *img, float alpha)
+{
+    int c = img->channels;
+    for (int y = 0; y < img->h; y++) {
+        float s = 1 - alpha * ((float)y + 0.5f) / (float)img->h;
+        uint8_t *row = img->px + (size_t)y * img->w * c;
+        for (int x = 0; x < img->w; x++)
+            for (int ch = 0; ch < 3; ch++)
+                row[(size_t)x * c + ch] = to_byte(row[(size_t)x * c + ch] * s);
+    }
+}
+
 void bs_image_fill_gradient(bs_image *img, const uint8_t top[3], const uint8_t bottom[3])
 {
     int c = img->channels;

@@ -197,7 +197,8 @@ static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m,
                 const char *h = land && item->images[BS_IMAGE_FANART] ? item->images[BS_IMAGE_FANART]
                                                                        : item->images[BS_IMAGE_POSTER];
                 bs_textures_prefetch(ctx->textures, h,
-                                     land && !item->images[BS_IMAGE_FANART] ? BS_ART_BACKDROP : BS_ART_CARD);
+                                     land ? (item->images[BS_IMAGE_FANART] ? BS_ART_LANDSCAPE : BS_ART_BACKDROP)
+                                          : BS_ART_CARD);
             }
             continue;
         }

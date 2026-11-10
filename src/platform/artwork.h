@@ -40,9 +40,11 @@
 #include "core/ports.h"
 
 typedef enum bs_art_variant {
-    BS_ART_CARD,     /* poster card, title card or landscape fanart card (JPEG) */
+    BS_ART_CARD,     /* poster card or title card (JPEG); a fanart's unbaked 800x450 card before .card2.jpg */
     BS_ART_BACKDROP, /* full-screen backdrop, baked (JPEG) */
     BS_ART_LOGO,     /* clearlogo (PNG) */
+    BS_ART_LANDSCAPE, /* landscape fanart card, its foot shade baked (JPEG, .card2.jpg; made
+                       * from an old .card.jpg without a download when there is one) */
     BS_ART_VARIANT_COUNT
 } bs_art_variant;
 
@@ -56,6 +58,7 @@ typedef enum bs_art_variant {
 #define BS_ART_FALLBACK_H 540
 #define BS_ART_LOGO_W 800
 #define BS_ART_LOGO_H 310
+#define BS_ART_LANDSCAPE_FOOT 0.72f /* the landscape card's foot shade, baked */
 
 /* <art_dir>/<name>.<variant>.<jpg|png>, where name is the handle made safe
  * for a file name plus a hash of it. malloc'd. */

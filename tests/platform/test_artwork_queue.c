@@ -18,6 +18,7 @@
 #include "core/util.h"
 #include "platform/art_codec.h"
 #include "platform/artwork.h"
+#include "osfile/osfile.h"
 #include "osfile_test_os.h"
 
 #define JOBS 12
@@ -381,6 +382,58 @@ static void test_a_hurried_request_comes_before_downloads_waiting_to_decode(void
     stop_after(art, 0);
 }
 
+/* ---- The baked landscape card (.card2.jpg) ------------------------------------ */
+
+static void write_solid_jpeg(bs_art_variant v, const char *handle, int w, int h)
+{
+    bs_image img = bs_image_new(w, h, 3);
+    memset(img.px, 200, (size_t)w * h * 3);
+    char *path = bs_art_variant_path(art_dir, handle, v), *error = NULL;
+    CHECK(bs_image_write_jpeg(path, &img, 90, &error));
+    free(error);
+    free(path);
+    bs_image_free(&img);
+}
+
+static bool exists(bs_art_variant v, const char *handle)
+{
+    char *path = bs_art_variant_path(art_dir, handle, v);
+    long long size = 0;
+    bool there = bs_osfile_size(path, &size) == 0 && size > 0;
+    free(path);
+    return there;
+}
+
+/* A cache from before the foot shade was baked: the fanart's 800x450
+ * .card.jpg becomes .card2.jpg, shaded toward the foot, with no download. */
+static void test_an_old_landscape_card_is_baked_without_a_download(void)
+{
+    bs_artwork *art = start();
+    const char *h = "radarr:2:fanart:6";
+    write_solid_jpeg(BS_ART_CARD, h, BS_ART_LANDSCAPE_W, BS_ART_LANDSCAPE_H);
+    write_solid_jpeg(BS_ART_BACKDROP, h, 320, 180);
+    const bs_artwork_port *port = bs_artwork_port_of(art);
+    port->request(port->self,
+                  &(bs_artwork_job){.handle = h, .role = BS_ARTWORK_FANART, .url = "http://radarr.test/fanart.jpg"});
+    bs_artwork_wait_idle(art);
+    CHECK_INT(wait_started(0), 0);
+    CHECK(exists(BS_ART_LANDSCAPE, h));
+    CHECK(!exists(BS_ART_CARD, h));
+    bs_image card = {0};
+    char *path = bs_art_variant_path(art_dir, h, BS_ART_LANDSCAPE), *error = NULL;
+    CHECK(bs_image_load(path, 0, 0, &card, &error));
+    if (card.px) {
+        CHECK_INT(card.w, BS_ART_LANDSCAPE_W);
+        int top = card.px[0], foot = card.px[((size_t)(card.h - 1) * card.w) * card.channels];
+        CHECK(top >= 195);
+        CHECK(foot >= 52 && foot <= 62); /* 200 * (1 - 0.72) */
+    }
+    bs_image_free(&card);
+    free(error);
+    free(path);
+    stop_after(art, 0);
+}
+
 int main(void)
 {
     RUN(test_without_a_hurry_downloads_start_in_the_order_asked);
@@ -389,6 +442,7 @@ int main(void)
     RUN(test_a_handle_hurried_before_the_sync_asks_for_it_is_urgent_when_it_comes);
     RUN(test_hurrying_a_handle_nobody_asks_for_changes_nothing);
     RUN(test_a_hurried_request_comes_before_downloads_waiting_to_decode);
+    RUN(test_an_old_landscape_card_is_baked_without_a_download);
     reset_fetches();
     return test_report();
 }

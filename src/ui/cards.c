@@ -106,7 +106,7 @@ double bs_card_draw_landscape(bs_paint_ctx *ctx, const bs_model_item *item, bs_r
 {
     double fade_end = -1;
     const char *fanart = item->images[BS_IMAGE_FANART];
-    const bs_texture *art = fanart ? bs_textures_get(ctx->textures, fanart, BS_ART_CARD)
+    const bs_texture *art = fanart ? bs_textures_get(ctx->textures, fanart, BS_ART_LANDSCAPE)
                                    : item->images[BS_IMAGE_POSTER]
                                          ? bs_textures_get(ctx->textures, item->images[BS_IMAGE_POSTER], BS_ART_BACKDROP)
                                          : NULL;
@@ -115,8 +115,12 @@ double bs_card_draw_landscape(bs_paint_ctx *ctx, const bs_model_item *item, bs_r
         bs_gfx_rrect(r, BS_CARD_RADIUS, (bs_color){0.17f, 0.17f, 0.19f, 1}, (bs_color){0.095f, 0.095f, 0.11f, 1});
     if (art)
         bs_gfx_image(r, BS_CARD_RADIUS, art->id, art_alpha);
-    /* Shade toward the foot so the line reads over bright art. */
-    bs_gfx_rrect(r, BS_CARD_RADIUS, (bs_color){0, 0, 0, 0}, (bs_color){0, 0, 0, 0.72f});
+    /* Shade toward the foot so the line reads over bright art. The fanart
+     * card has it baked in (artwork.h), so it is drawn only over what the
+     * art doesn't cover yet. */
+    float foot = fanart ? 1 - art_alpha : 1;
+    if (foot > 0)
+        bs_gfx_rrect(r, BS_CARD_RADIUS, (bs_color){0, 0, 0, 0}, (bs_color){0, 0, 0, BS_ART_LANDSCAPE_FOOT * foot});
     /* A Missing card is dimmed: there is nothing to play yet. */
     bool missing = item->card == BS_CARD_MISSING;
     if (missing)
