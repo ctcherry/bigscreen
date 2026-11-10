@@ -195,7 +195,7 @@ static void handle_event(loop *L, const SDL_Event *e)
             double t0 = L->bench ? bs_mono_ms() : 0;
             if (L->core && bs_workers_on_wake(L->core, L->renderer, L->opt))
                 L->dirty = true;
-            bs_ui_raise_take(L->window, L->opt->raise); /* a second launch */
+            bs_ui_raise_take(L->window); /* a second launch */
             if (L->bench)
                 bs_bench_wake(L->bench, t0, bs_mono_ms());
         }

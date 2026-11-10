@@ -78,6 +78,33 @@ artwork_dep = declare_dependency(
   dependencies: artwork_deps,
 )
 
+# Single instance, raise and closing (instance.h): the shared policy over
+# the per-OS primitives (instance_os.h; ADR 0011, ADR 0012). On Linux libc
+# and threads only, so main() runs it before SDL, GL or libmpv; linked by
+# the binary, the loop and the watcher. On Windows a named mutex and a
+# window message (instance_os_win32.c), keyed by the data folder from the
+# folder lookup.
+if host_system == 'windows'
+  instance_os_sources = files('instance_os_win32.c')
+  instance_deps = [threads_dep, osfile_dep, platform_dep, cc.find_library('comctl32'),
+                   cc.find_library('advapi32')]
+else
+  instance_os_sources = files('instance_os_posix.c')
+  instance_deps = [threads_dep, osfile_dep]
+endif
+
+bigscreen_instance = static_library('bigscreen_instance',
+  files('instance.c') + instance_os_sources,
+  include_directories: src_inc,
+  dependencies: instance_deps,
+)
+
+instance_dep = declare_dependency(
+  link_with: bigscreen_instance,
+  include_directories: src_inc,
+  dependencies: instance_deps,
+)
+
 # The Display port: the shared restore policy (the marker rules, the
 # backstop, Settle, the answer queue) over the Display backend
 # (src/display/display_os.h). Built against the shared part only, so
@@ -94,23 +121,4 @@ display_port_dep = declare_dependency(
   link_with: bigscreen_display_port,
   include_directories: src_inc,
   dependencies: [core_dep, display_dep, threads_dep, m_dep],
-)
-
-if host_system == 'windows'
-  # The raise listener is Linux-only: Windows gets its own with ticket 12.
-  subdir_done()
-endif
-
-# The app's side of single instance (ticket 11): accepts "raise" requests
-# on the Supervisor's socket. Plain POSIX; linked by the binary and the loop.
-bigscreen_raise = static_library('bigscreen_raise',
-  files('raise_listener.c'),
-  include_directories: src_inc,
-  dependencies: threads_dep,
-)
-
-raise_dep = declare_dependency(
-  link_with: bigscreen_raise,
-  include_directories: src_inc,
-  dependencies: threads_dep,
 )

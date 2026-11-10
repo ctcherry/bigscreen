@@ -140,9 +140,17 @@ if host_system != 'windows'
 endif
 
 # Windows always has a display: `keys` opens its window there, and
-# WM_CLOSE ends it; `display-modes` lists Wine's fake monitor.
+# WM_CLOSE ends it; `display-modes` lists Wine's fake monitor. Single
+# instance runs the real instance layer in a fake app with an SDL window of
+# bigscreen's class (fake_instance_app.c), for test_cli_instance_win32.
 if host_system == 'windows'
-  cli_tests += ['test_cli_display_modes_win32', 'test_cli_keys_win32']
+  cli_tests += ['test_cli_display_modes_win32', 'test_cli_keys_win32', 'test_cli_instance_win32']
+  fake_instance_app = executable('fake_instance_app', files('cli/fake_instance_app.c'),
+    include_directories: src_inc,
+    dependencies: [instance_dep, sdl3_dep],
+  )
+  cli_depends += [fake_instance_app]
+  cli_env += {'FAKE_APP_BIN': host_drive + fake_instance_app.full_path()}
 endif
 
 # The forking Supervisor is Linux only: the real Supervisor around a fake
@@ -151,7 +159,7 @@ if host_system == 'linux'
   cli_tests += ['test_cli_flatpak_linux', 'test_cli_supervisor']
   fake_supervised_app = executable('fake_supervised_app', files('cli/fake_supervised_app.c'),
     include_directories: src_inc,
-    dependencies: [supervisor_dep, raise_dep],
+    dependencies: [watcher_dep, instance_dep],
   )
   cli_depends += [fake_supervised_app]
   cli_env += {'FAKE_APP_BIN': fake_supervised_app.full_path()}
