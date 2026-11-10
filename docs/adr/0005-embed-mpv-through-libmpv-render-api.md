@@ -13,3 +13,13 @@ bigscreen plays video with libmpv's OpenGL render API inside its own window, not
 ## Amendment: mpv can't be stopped during a blocked read
 
 Checked in ticket 21 on the dev box, with a FUSE file whose reads block (a stand-in for a hung CIFS mount), using libmpv 2.5. While a read is blocked in the kernel, an async `stop` returns at once, but the file never ends, a new `loadfile` on that handle never starts, and `mpv_terminate_destroy` blocks until the read returns. The client API stays responsive throughout. So the adapter treats a handle as stuck when `stop`'s end-file hasn't arrived within 2 s. The next Play leaves the stuck handle (and its render context) behind and starts a fresh mpv, and quitting skips the blocking destroy. The UI never blocks, and Back always works. The one limit is outside userspace: the process can't finish exiting while a thread is still in the kernel read. On linuxbox's `soft` mount that's up to about 180 s, until the read fails with EIO. The display is put back before that (the app restores it in-process), but the supervisor, and with it the single-instance lock, waits for the exit. Ticket 28 handles that.
+
+## Amendment: GL UI everywhere, hwdec chosen per platform (Windows port)
+
+Decided in the wayfinder ticket "Choose the Windows video path". Embedding through the OpenGL render API holds on every platform. Only the hardware decoder changes, and it becomes a per-platform default instead of a hardcoded `vaapi`:
+
+- **Linux:** `vaapi`, zero-copy into GL, as before.
+- **Windows:** `d3d11va-copy`, the same choice Jellyfin Media Player ships. Plain WGL has no zero-copy d3d11va interop in mpv, so every decoded frame goes from the GPU to RAM and back: about 25 MB per 4K 10-bit frame, which is about 0.6 GB/s each way at 24 fps. It works on every GPU vendor and keeps 10-bit. The cost doesn't shrink on a 1080p display, because mpv scales after the copy. So a 4K HEVC 10-bit file on a 1080p TV is the case that has to be measured on real hardware.
+- **macOS:** `videotoolbox`, zero-copy through CGL (IINA's model).
+
+If the copy proves too slow on Windows, two fixes would be tried in order, both inside the player adapter: first a GPU downscale before the copy (for example `d3d11vpp` scaling, not yet verified under the GL render API), then the D3D11 render API (mpv 0.42 or later) shared into GL with `WGL_NV_DX_interop2`, checked at runtime with a fallback to copy. HDR is still out. On Windows too, the way back to HDR is a separate `mpv --vo=gpu-next` process.
