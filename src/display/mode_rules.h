@@ -9,7 +9,10 @@
  *   - a Display's mode list (sizes and rates, without duplicates) and
  *     picking a mode for a rate, with the same 0.5% rule as Wayland's;
  *   - which devices are skipped (mirror and virtual ones) and how a
- *     Display is named and matched.
+ *     Display is named and matched;
+ *   - why a switch failed when the screensaver or a secure desktop was in
+ *     front (Windows changes no modes then), rather than blaming the
+ *     driver.
  *
  * Plain C, like the rest of src/display/.
  */
@@ -51,5 +54,17 @@ void bs_display_device_name(char *out, size_t size, const char *friendly, const 
 /* Whether `wanted` names this Display: its name, or its device, ignoring
  * ASCII case. */
 bool bs_display_device_matches(const char *wanted, const char *name, const char *device);
+
+/* A refused mode change, when something is in front of the desktop: the
+ * screensaver (`screensaver` from SPI_GETSCREENSAVERRUNNING, or an input
+ * desktop called "Screen-saver"), a secure desktop (the input desktop
+ * "Winlogon", or `input_desktop` NULL: it couldn't be opened, as for the
+ * lock screen, sign-in, Ctrl+Alt+Del and UAC prompts), or another desktop.
+ * Writes the reason, ending in ChangeDisplaySettingsExW's `code`
+ * ("DISP_CHANGE_FAILED"), and returns true; false (out untouched) when the
+ * input desktop is "Default" and no screensaver runs, so the driver's
+ * reason stands. */
+bool bs_display_blocked_reason(char *out, size_t size, bool screensaver, const char *input_desktop,
+                               const char *code);
 
 #endif

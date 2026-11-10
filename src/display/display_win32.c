@@ -264,6 +264,59 @@ static const char *disp_change_reason(LONG rc)
     }
 }
 
+static const char *disp_change_code(LONG rc)
+{
+    switch (rc) {
+    case DISP_CHANGE_BADMODE:
+        return "DISP_CHANGE_BADMODE";
+    case DISP_CHANGE_FAILED:
+        return "DISP_CHANGE_FAILED";
+    case DISP_CHANGE_RESTART:
+        return "DISP_CHANGE_RESTART";
+    case DISP_CHANGE_BADPARAM:
+        return "DISP_CHANGE_BADPARAM";
+    case DISP_CHANGE_BADFLAGS:
+        return "DISP_CHANGE_BADFLAGS";
+    case DISP_CHANGE_NOTUPDATED:
+        return "DISP_CHANGE_NOTUPDATED";
+    case DISP_CHANGE_BADDUALVIEW:
+        return "DISP_CHANGE_BADDUALVIEW";
+    default:
+        return "ChangeDisplaySettingsExW failed";
+    }
+}
+
+/* The desktop taking input now ("Default", "Winlogon", "Screen-saver");
+ * false when it can't be opened, as for a secure desktop. */
+static bool input_desktop(char *out, size_t size)
+{
+    HDESK desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!desk)
+        return false;
+    wchar_t name[64];
+    DWORD need = 0;
+    bool ok = GetUserObjectInformationW(desk, UOI_NAME, name, sizeof name, &need);
+    CloseDesktop(desk);
+    if (ok)
+        to_utf8(out, size, name);
+    return ok && out[0];
+}
+
+/* A failed ChangeDisplaySettingsExW: the screensaver or a secure desktop
+ * in front makes every change fail (winbox's Mystify did), so that is
+ * named first (mode_rules.h); otherwise Windows' own reason. */
+static void failure_reason(LONG rc, char *reason, size_t reason_size)
+{
+    BOOL saver = FALSE;
+    if (!SystemParametersInfoW(SPI_GETSCREENSAVERRUNNING, 0, &saver, 0))
+        saver = FALSE;
+    char desktop[64];
+    bool named = input_desktop(desktop, sizeof desktop);
+    if (!bs_display_blocked_reason(reason, reason_size, saver != FALSE, named ? desktop : NULL,
+                                   disp_change_code(rc)))
+        snprintf(reason, reason_size, "%s", disp_change_reason(rc));
+}
+
 static void to_wide(wchar_t *out, size_t size, const char *text)
 {
     if (!MultiByteToWideChar(CP_UTF8, 0, text, -1, out, (int)size))
@@ -314,7 +367,7 @@ bool bs_display_win32_set_mode(const bs_display_win32 *d, const bs_display_os_mo
     dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_BITSPERPEL;
     LONG rc = ChangeDisplaySettingsExW(device, &dm, NULL, CDS_FULLSCREEN, NULL);
     if (rc != DISP_CHANGE_SUCCESSFUL) {
-        snprintf(reason, reason_size, "%s", disp_change_reason(rc));
+        failure_reason(rc, reason, reason_size);
         return false;
     }
     describe_now(d->device, reason, reason_size);
@@ -327,7 +380,7 @@ bool bs_display_win32_restore(const bs_display_win32 *d, char *reason, size_t re
     to_wide(device, CCHDEVICENAME, d->device);
     LONG rc = ChangeDisplaySettingsExW(device, NULL, NULL, 0, NULL);
     if (rc != DISP_CHANGE_SUCCESSFUL) {
-        snprintf(reason, reason_size, "%s", disp_change_reason(rc));
+        failure_reason(rc, reason, reason_size);
         return false;
     }
     describe_now(d->device, reason, reason_size);

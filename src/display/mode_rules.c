@@ -115,3 +115,19 @@ bool bs_display_device_matches(const char *wanted, const char *name, const char 
 {
     return equal_ignoring_case(wanted, name) || equal_ignoring_case(wanted, device);
 }
+
+bool bs_display_blocked_reason(char *out, size_t size, bool screensaver, const char *input_desktop,
+                               const char *code)
+{
+    if (screensaver || (input_desktop && equal_ignoring_case(input_desktop, "Screen-saver")))
+        snprintf(out, size, "the screensaver is up, and Windows changes no modes behind it (%s)", code);
+    else if (!input_desktop || equal_ignoring_case(input_desktop, "Winlogon"))
+        snprintf(out, size,
+                 "the lock screen or another secure desktop is up, and Windows changes no modes behind it (%s)", code);
+    else if (!equal_ignoring_case(input_desktop, "Default"))
+        snprintf(out, size, "another desktop (%s) is in front, and Windows changes no modes behind it (%s)",
+                 input_desktop, code);
+    else
+        return false;
+    return true;
+}

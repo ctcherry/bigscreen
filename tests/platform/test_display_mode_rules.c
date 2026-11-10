@@ -120,6 +120,38 @@ static void test_a_display_matches_its_name_or_device(void)
     CHECK(!bs_display_device_matches("\\\\.\\DISPLAY10", "KYREL-AVR", "\\\\.\\DISPLAY1"));
 }
 
+static void test_a_switch_refused_behind_the_screensaver_says_so(void)
+{
+    char why[128] = "unchanged";
+    CHECK(!bs_display_blocked_reason(why, sizeof why, false, "Default", "DISP_CHANGE_FAILED"));
+    CHECK_STR(why, "unchanged"); /* the driver's reason stands */
+    CHECK(!bs_display_blocked_reason(why, sizeof why, false, "default", "DISP_CHANGE_FAILED"));
+
+    /* Mystify, not secure: it runs on the Default desktop. */
+    CHECK(bs_display_blocked_reason(why, sizeof why, true, "Default", "DISP_CHANGE_FAILED"));
+    CHECK_STR(why, "the screensaver is up, and Windows changes no modes behind it (DISP_CHANGE_FAILED)");
+    CHECK(bs_display_blocked_reason(why, sizeof why, false, "Screen-saver", "DISP_CHANGE_FAILED"));
+    CHECK(strstr(why, "screensaver") != NULL);
+
+    CHECK(bs_display_blocked_reason(why, sizeof why, false, "Winlogon", "DISP_CHANGE_FAILED"));
+    CHECK_STR(why, "the lock screen or another secure desktop is up, and Windows changes no modes behind it "
+                   "(DISP_CHANGE_FAILED)");
+    CHECK(bs_display_blocked_reason(why, sizeof why, false, NULL, "DISP_CHANGE_BADMODE"));
+    CHECK(strstr(why, "secure desktop") != NULL && strstr(why, "(DISP_CHANGE_BADMODE)") != NULL);
+
+    CHECK(bs_display_blocked_reason(why, sizeof why, false, "Kiosk", "DISP_CHANGE_FAILED"));
+    CHECK_STR(why, "another desktop (Kiosk) is in front, and Windows changes no modes behind it (DISP_CHANGE_FAILED)");
+}
+
+static void test_a_blocked_reason_fits_the_answer(void)
+{
+    /* display_os.h's answer holds 128 bytes: the longest still ends. */
+    char why[128];
+    bs_display_blocked_reason(why, sizeof why, false, NULL, "DISP_CHANGE_NOTUPDATED");
+    CHECK(strlen(why) < sizeof why - 1);
+    CHECK(why[strlen(why) - 1] == ')');
+}
+
 int main(void)
 {
     RUN(test_whole_hz_rates_read_as_exact_rates);
@@ -130,5 +162,7 @@ int main(void)
     RUN(test_mirror_and_virtual_devices_are_skipped);
     RUN(test_a_display_is_named_by_its_friendly_name);
     RUN(test_a_display_matches_its_name_or_device);
+    RUN(test_a_switch_refused_behind_the_screensaver_says_so);
+    RUN(test_a_blocked_reason_fits_the_answer);
     return test_report();
 }
