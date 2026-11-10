@@ -15,6 +15,7 @@
 #include "display/backstop.h"
 #include "display/display_os.h"
 #include "display/marker.h"
+#include "display/presence.h"
 #include "platform/display_port.h"
 
 /* ---- The fake backend ------------------------------------------------------- */
@@ -32,6 +33,12 @@ static struct fake {
     bool silent;          /* never answer */
     bool refuse;          /* set_mode and restore_desktop ask nothing */
     bool next_fails;      /* the next answer is "failed" */
+    bool gone;            /* the Display is unplugged (ticket 17) */
+    bool reads_on_change; /* gone/back found by reading again when told (Windows, ticket 18) */
+    const char *other;    /* another Display, or NULL */
+    bool other_default;   /* the default is `other` (Windows: the window moved there) */
+    int changed_calls;
+    bs_display_presence present;
     /* What was asked. */
     int sets, restores;
     bs_display_os_mode last_asked;
@@ -69,7 +76,31 @@ static bool exists(const char *path)
     return stat(path, &st) == 0;
 }
 
-static bool names_ours(const char *display) { return !display || !display[0] || strcmp(display, fake.name) == 0; }
+/* The Display `display` names (NULL or "": the default), if it is there. */
+static const char *named(const char *display)
+{
+    if (!display || !display[0])
+        return fake.other_default && fake.other ? fake.other : fake.gone ? NULL : fake.name;
+    if (!fake.gone && strcmp(display, fake.name) == 0)
+        return fake.name;
+    if (fake.other && strcmp(display, fake.other) == 0)
+        return fake.other;
+    return NULL;
+}
+
+static bool names_ours(const char *display) { return named(display) != NULL; }
+
+/* The Displays there now, diffed into `q` (Windows' way, presence.h). */
+static size_t fake_read(bs_display_answers *q)
+{
+    const char *names[2];
+    size_t n = 0;
+    if (!fake.gone)
+        names[n++] = fake.name;
+    if (fake.other)
+        names[n++] = fake.other;
+    return bs_display_presence_update(&fake.present, names, n, q);
+}
 
 bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
 {
@@ -78,6 +109,7 @@ bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
         return NULL;
     }
     fake.answers = answers;
+    fake_read(NULL);
     return &the_os;
 }
 
@@ -90,7 +122,7 @@ bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_displ
     if (!names_ours(display))
         return false;
     *out = (bs_display_os_info){.current = fake.current, .mode_count = fake.mode_count};
-    snprintf(out->name, sizeof out->name, "%s", fake.name);
+    snprintf(out->name, sizeof out->name, "%s", named(display));
     snprintf(out->description, sizeof out->description, "Fake TV");
     return true;
 }
@@ -157,6 +189,13 @@ int bs_display_os_pump(bs_display_os *os, uint32_t wait_id, int timeout_ms)
     return 0;
 }
 
+void bs_display_os_displays_changed(bs_display_os *os)
+{
+    fake.changed_calls++;
+    if (fake.reads_on_change && fake_read(fake.answers) && fake.wake)
+        fake.wake();
+}
+
 bool bs_display_os_set_wake(bs_display_os *os, void (*wake)(void))
 {
     fake.wake = wake;
@@ -187,6 +226,7 @@ typedef struct world {
     bs_display_adapter *a;
     const bs_display_port *port;
     int applied, failed;
+    char changes[256]; /* "-NAME" gone, "+NAME" back, in order */
 } world;
 
 static void deliver(void *ctx, bool applied)
@@ -221,7 +261,22 @@ static void world_end(world *w)
     free(w->dir);
 }
 
-static size_t drain(world *w) { return bs_display_adapter_drain(w->a, deliver, w); }
+static void change(void *ctx, bool back, const char *display)
+{
+    world *w = ctx;
+    size_t n = strlen(w->changes);
+    snprintf(w->changes + n, sizeof w->changes - n, "%s%s", back ? "+" : "-", display);
+}
+
+static size_t drain(world *w) { return bs_display_adapter_drain(w->a, deliver, change, w); }
+
+/* The backend reports a Display gone or back. */
+static void hotplug(bool back, const char *display)
+{
+    bs_display_answer a = {.kind = back ? BS_DISPLAY_ANSWER_BACK : BS_DISPLAY_ANSWER_GONE};
+    snprintf(a.display, sizeof a.display, "%s", display);
+    bs_display_answers_push(fake.answers, &a);
+}
 
 static const bs_display_mode FILM = {3840, 2160, 23.976};
 static const bs_display_mode DESKTOP = {3840, 2160, 60};
@@ -513,6 +568,196 @@ static void test_the_backstop_over_a_fake_backend(void)
     free(dir);
 }
 
+/* ---- Display loss (ticket 17) ------------------------------------------------- */
+
+/* Gone and back come through the drain in order with the answers, only
+ * for the switched Display. */
+static void test_gone_and_back_are_drained_in_order_for_the_switched_display_only(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    hotplug(false, "DP-3"); /* another output */
+    bs_display_os_pump(NULL, 0, 0); /* the switch's answer, after it */
+    hotplug(false, "HDMI-A-2");
+    hotplug(true, "HDMI-A-2");
+    CHECK_INT((int)drain(&w), 3);
+    CHECK_INT(w.applied, 1);
+    CHECK_STR(w.changes, "-HDMI-A-2+HDMI-A-2");
+    /* The id queries see answers only. */
+    bs_display_answers q = {0};
+    bs_display_answers_push(&q, &(bs_display_answer){.kind = BS_DISPLAY_ANSWER_GONE});
+    CHECK(!bs_display_answers_has(&q, 0));
+    world_end(&w);
+}
+
+/* With no Display at startup, the first one to come back is ours. */
+static void test_a_display_found_later_is_adopted_when_it_comes(void)
+{
+    fake_reset();
+    fake.gone = true;
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    hotplug(false, "DP-3"); /* not ours: nothing is yet */
+    hotplug(true, "HDMI-A-2");
+    hotplug(true, "DP-3");
+    fake.gone = false;
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_STR(w.changes, "+HDMI-A-2");
+    world_end(&w);
+}
+
+/* While the Display is gone the adapter switches nothing in its place, a
+ * forgotten request's late answer isn't delivered, and the marker stays. */
+static void test_forget_drops_the_late_answer_and_keeps_the_marker(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK(exists(w.marker));
+    fake.gone = true;
+    w.port->forget(w.port->self);
+    bs_display_mode now;
+    CHECK(!w.port->current_mode(w.port->self, &now));
+    CHECK(!w.port->restore_mode(w.port->self, &DESKTOP));
+    CHECK_INT((int)drain(&w), 0); /* the late answer */
+    CHECK_INT(w.applied + w.failed, 0);
+    CHECK(exists(w.marker));
+    world_end(&w);
+}
+
+/* Windows (ticket 18): the loop hands SDL's display events to the adapter,
+ * the backend reads its Displays again, and what changed comes through the
+ * drain as on Wayland: a blip in order after the switch's answer, another
+ * Display's coming and going dropped. */
+static void test_displays_changed_reads_again_and_drains_gone_and_back(void)
+{
+    fake_reset();
+    fake.sync = true;
+    fake.reads_on_change = true;
+    fake.name = "KYREL-AVR";
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    bs_display_adapter_displays_changed(w.a); /* nothing changed */
+    CHECK_INT((int)drain(&w), 0);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    fake.gone = true; /* the re-lock blips hotplug */
+    bs_display_adapter_displays_changed(w.a);
+    fake.gone = false;
+    fake.other = "DELL U2720Q";
+    bs_display_adapter_displays_changed(w.a);
+    CHECK_INT((int)drain(&w), 3);
+    CHECK_INT(w.applied, 1);
+    CHECK_STR(w.changes, "-KYREL-AVR+KYREL-AVR");
+    CHECK_INT(fake.changed_calls, 3);
+    bs_display_adapter_displays_changed(NULL); /* no adapter: nothing */
+    world_end(&w);
+}
+
+/* Windows: the window moved to another Display (ui/display_target.h).
+ * While nothing is switched the adapter adopts it, and its gone/back
+ * count from then on; a request in flight or a switch made (the marker)
+ * keeps the Display switched until it is restored. */
+static void test_follow_default_adopts_the_windows_display_only_while_nothing_is_switched(void)
+{
+    fake_reset();
+    fake.other = "DELL U2720Q";
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    bs_display_adapter_follow_default(w.a); /* still on HDMI-A-2: nothing */
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_STR(fake.last_display, "HDMI-A-2");
+    fake.other_default = true;
+    bs_display_adapter_follow_default(w.a); /* in flight */
+    CHECK_INT((int)drain(&w), 1);
+    bs_display_adapter_follow_default(w.a); /* switched: the marker */
+    CHECK(w.port->restore_mode(w.port->self, &DESKTOP));
+    CHECK_STR(fake.last_display, "HDMI-A-2");
+    CHECK_INT((int)drain(&w), 1);
+    CHECK(!exists(w.marker));
+    bs_display_adapter_follow_default(w.a); /* nothing switched: adopted */
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_STR(fake.last_display, "DELL U2720Q");
+    bs_display_marker m;
+    CHECK_INT(bs_display_marker_read(w.marker, &m), 0);
+    CHECK_STR(m.display, "DELL U2720Q");
+    CHECK_INT((int)drain(&w), 1);
+    hotplug(false, "HDMI-A-2");
+    hotplug(false, "DELL U2720Q");
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_STR(w.changes, "-DELL U2720Q");
+    world_end(&w);
+}
+
+/* A Display that is gone stays ours (ticket 17), and `output` always wins. */
+static void test_follow_default_keeps_a_gone_display_and_an_output(void)
+{
+    fake_reset();
+    fake.other = "DELL U2720Q";
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    fake.gone = true;
+    fake.other_default = true;
+    bs_display_adapter_follow_default(w.a);
+    fake.gone = false;
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_STR(fake.last_display, "HDMI-A-2");
+    drain(&w);
+    world_end(&w);
+
+    fake_reset();
+    fake.other = "DELL U2720Q";
+    world_begin(&w);
+    w.a = bs_display_adapter_create(w.dir, "HDMI-A-2");
+    w.port = bs_display_adapter_port(w.a);
+    fake.other_default = true;
+    bs_display_adapter_follow_default(w.a);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_STR(fake.last_display, "HDMI-A-2");
+    drain(&w);
+    world_end(&w);
+    bs_display_adapter_follow_default(NULL); /* no adapter: nothing */
+}
+
+/* Back: the backstop restores to the marker, or deletes it if the Display
+ * is already at that mode. */
+static void test_the_backstop_on_return_restores_or_deletes_the_marker(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    drain(&w);
+    CHECK_INT(fake.current.refresh_mhz, 23976);
+    bs_display_mode from, to;
+    /* Came back still switched. */
+    CHECK(w.port->backstop(w.port->self, &from, &to));
+    CHECK(from.refresh_hz == 23.976);
+    CHECK(to.refresh_hz == 60);
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+    CHECK(!exists(w.marker));
+    /* Came back at the desktop mode ("already"). */
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    drain(&w);
+    fake.current = (bs_display_os_mode){3840, 2160, 60000};
+    int restores = fake.restores;
+    CHECK(!w.port->backstop(w.port->self, &from, &to));
+    CHECK_INT(fake.restores, restores);
+    CHECK(!exists(w.marker));
+    /* No marker: nothing. */
+    CHECK(!w.port->backstop(w.port->self, &from, &to));
+    world_end(&w);
+}
+
 /* Markers written before the Display's name was added: `output=`, or no
  * name at all (the default Display). Both are still put back. */
 static void test_an_old_format_marker_is_still_honoured(void)
@@ -563,5 +808,12 @@ int main(void)
     RUN(test_the_next_start_restores_a_leftover_marker);
     RUN(test_the_backstop_over_a_fake_backend);
     RUN(test_an_old_format_marker_is_still_honoured);
+    RUN(test_gone_and_back_are_drained_in_order_for_the_switched_display_only);
+    RUN(test_a_display_found_later_is_adopted_when_it_comes);
+    RUN(test_forget_drops_the_late_answer_and_keeps_the_marker);
+    RUN(test_the_backstop_on_return_restores_or_deletes_the_marker);
+    RUN(test_displays_changed_reads_again_and_drains_gone_and_back);
+    RUN(test_follow_default_adopts_the_windows_display_only_while_nothing_is_switched);
+    RUN(test_follow_default_keeps_a_gone_display_and_an_output);
     return test_report();
 }

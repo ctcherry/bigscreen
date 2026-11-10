@@ -119,6 +119,13 @@ static void take_results(bs_display_os *os)
         snprintf(a.reason, sizeof a.reason, "%s", r.reason);
         bs_display_answers_push(os->answers, &a);
     }
+    /* Outputs gone and back (ticket 17). */
+    bs_display_change c;
+    while (bs_display_take_change(os->d, &c)) {
+        bs_display_answer a = {.kind = c.back ? BS_DISPLAY_ANSWER_BACK : BS_DISPLAY_ANSWER_GONE};
+        snprintf(a.display, sizeof a.display, "%s", c.name);
+        bs_display_answers_push(os->answers, &a);
+    }
 }
 
 int bs_display_os_pump(bs_display_os *os, uint32_t wait_id, int timeout_ms)
@@ -193,6 +200,10 @@ static void stop_watching(bs_display_os *os)
     os->watching = false;
     os->stopping = false;
 }
+
+/* The Wayland library reports outputs gone and back itself, through the
+ * pump (ticket 17). */
+void bs_display_os_displays_changed(bs_display_os *os) { (void)os; }
 
 bool bs_display_os_set_wake(bs_display_os *os, void (*wake)(void))
 {

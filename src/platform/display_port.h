@@ -24,8 +24,17 @@
  *
  * The Display is the one named by `output` (dev: $BIGSCREEN_OUTPUT), else
  * the backend's default: on Linux the only enabled output, else the
- * primary; on Windows the one the window is on, else the primary. Main
- * thread only.
+ * primary; on Windows the one the window is on, else the primary. Once
+ * found, its name sticks: while it is gone the adapter doesn't switch
+ * another one in its place (ticket 17). It moves only when the loop says
+ * the window moved (bs_display_adapter_follow_default) and nothing is
+ * switched. Main thread only.
+ *
+ * Display loss (ticket 17): the backend's gone/back events for that
+ * Display are delivered by the drain, in order with the answers. The
+ * port's `forget` drops the request in flight (a late answer is then
+ * dropped here), and `backstop` runs the next-start backstop against the
+ * marker when the Display comes back.
  */
 #ifndef BS_PLATFORM_DISPLAY_PORT_H
 #define BS_PLATFORM_DISPLAY_PORT_H
@@ -53,8 +62,21 @@ const bs_display_port *bs_display_adapter_port(bs_display_adapter *a);
 /* Starts (or with NULL stops) the watcher thread that calls `wake` when
  * the compositor has sent something. */
 void bs_display_adapter_set_wake(bs_display_adapter *a, void (*wake)(void));
+/* The loop saw one of SDL's display events (ticket 18): the backend reads
+ * its Displays again where it can't watch them itself (Windows), and
+ * queues any gone or back for the drain. NULL is fine. */
+void bs_display_adapter_displays_changed(bs_display_adapter *a);
+/* The backend's default Display may have changed (Windows: the window is
+ * on another one, ui/display_target.h): makes it the adapter's Display,
+ * unless `output` names one, a switch is in flight or recorded (the
+ * marker: the restore must reach the Display switched), or the adapter's
+ * Display is gone (its name sticks until it is back, ticket 17). NULL is
+ * fine. */
+void bs_display_adapter_follow_default(bs_display_adapter *a);
 /* Reads what arrived and delivers each answer (applied or failed), in the
- * order asked. Returns how many. */
-size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx, bool applied), void *ctx);
+ * order asked, and the Display going and coming back (`change`, may be
+ * NULL), in order with them. Returns how many were delivered. */
+size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx, bool applied),
+                                void (*change)(void *ctx, bool back, const char *display), void *ctx);
 
 #endif

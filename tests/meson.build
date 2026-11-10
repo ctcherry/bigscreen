@@ -31,6 +31,7 @@ core_tests = [
   'test_error_page',
   'test_failures',
   'test_display_switch',
+  'test_display_loss',
   'test_grid_sort_filter',
   'test_input_mapper',
   'test_pad_mouse',
@@ -224,10 +225,22 @@ test('test_display_mode_rules',
   suite: 'platform',
 )
 
-# tests/ui/: the renderer's pure layout and tween math (no SDL, GL or
+# tests/platform/: the Displays gone and back by name (presence.c, ticket
+# 18), as the Win32 backend diffs them on SDL's display events; on every OS.
+test('test_display_presence',
+  executable('test_display_presence', files('platform/test_display_presence.c'),
+    include_directories: src_inc,
+    dependencies: display_shared_dep,
+  ),
+  suite: 'platform',
+)
+
+# tests/ui/: the renderer's pure layout and tween math, and where the
+# window counts as hidden while the Display is lost (no SDL, GL or
 # display), on every OS. The drawing itself is checked by screenshot
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
+  'test_display_follow',
   'test_ui_math',
 ]
 
@@ -240,6 +253,16 @@ foreach name : ui_tests
 endforeach
 
 if host_system == 'windows'
+  # tests/platform/: the Win32 Display backend's gone/back reading against
+  # the real Displays (Wine's fake monitor, or the PC's).
+  test('test_display_os_win32',
+    executable('test_display_os_win32', files('platform/test_display_os_win32.c'),
+      include_directories: src_inc,
+      dependencies: display_dep,
+    ),
+    suite: 'platform',
+  )
+
   # test_display covers the Wayland library and stays Linux-only.
   subdir_done()
 endif

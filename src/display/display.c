@@ -44,6 +44,7 @@ struct dout {
     size_t mode_count;
     dmode *current;
     bool gone;
+    bool announce; /* came after connecting: reported back at its first `done` */
     bs_display_mode_info *snapshot;
 };
 
@@ -75,6 +76,9 @@ struct bs_display {
     size_t result_count;
     uint32_t next_id;
     bool lost;
+    bool ready; /* connected: outputs from now on are changes */
+    bs_display_change changes[BS_DISPLAY_CHANGES_MAX];
+    size_t change_head, change_count;
 };
 
 static uint32_t min_u32(uint32_t a, uint32_t b) { return a < b ? a : b; }
@@ -188,10 +192,46 @@ static void out_free(dout *o)
     free(o);
 }
 
+static void push_change(bs_display *d, bool back, const char *name)
+{
+    if (d->change_count == BS_DISPLAY_CHANGES_MAX) {
+        d->change_head = (d->change_head + 1) % BS_DISPLAY_CHANGES_MAX;
+        d->change_count--;
+    }
+    bs_display_change *c = &d->changes[(d->change_head + d->change_count) % BS_DISPLAY_CHANGES_MAX];
+    c->back = back;
+    copy_str(c->name, sizeof c->name, name);
+    d->change_count++;
+}
+
+bool bs_display_take_change(bs_display *d, bs_display_change *out)
+{
+    if (!d->change_count)
+        return false;
+    *out = d->changes[d->change_head];
+    d->change_head = (d->change_head + 1) % BS_DISPLAY_CHANGES_MAX;
+    d->change_count--;
+    return true;
+}
+
+/* A new output's name and properties are in: it is back. */
+static void out_done(dout *o)
+{
+    if (!o->announce || o->gone || !o->name[0])
+        return;
+    o->announce = false;
+    push_change(o->d, true, o->name);
+}
+
 /* An output that went away stays listed as gone (so its proxy can't be
  * reused by mistake) until the connection closes. */
 static void out_gone(dout *o)
 {
+    if (o->gone)
+        return;
+    /* One never reported back (or with no name) goes unreported too. */
+    if (o->d->ready && !o->announce && o->name[0])
+        push_change(o->d, false, o->name);
     o->gone = true;
     o->enabled = false;
     o->current = NULL;
@@ -228,6 +268,8 @@ static int kde_device_dispatch(const void *impl, void *target, uint32_t opcode, 
     } else if (strcmp(e, "priority") == 0) {
         o->has_priority = true;
         o->priority = args[0].u;
+    } else if (strcmp(e, "done") == 0) {
+        out_done(o);
     } else if (strcmp(e, "removed") == 0) {
         out_gone(o);
     }
@@ -272,6 +314,7 @@ static dout *out_add(bs_display *d, struct wl_proxy *proxy, uint32_t global, wl_
     o->d = d;
     o->global = global;
     o->version = wl_proxy_get_version(proxy);
+    o->announce = d->ready;
     wl_proxy_add_dispatcher(proxy, dispatcher, NULL, o);
     d->outs = xrealloc_array(d->outs, d->out_count + 1, sizeof *d->outs);
     d->outs[d->out_count++] = o;
@@ -297,8 +340,11 @@ static int wlr_manager_dispatch(const void *impl, void *target, uint32_t opcode,
     bs_display *d = wl_proxy_get_user_data(target);
     if (strcmp(msg->name, "head") == 0 && args[0].o)
         out_add(d, (struct wl_proxy *)args[0].o, 0, wlr_head_dispatch);
-    else if (strcmp(msg->name, "done") == 0)
+    else if (strcmp(msg->name, "done") == 0) {
         d->wlr_serial = args[0].u;
+        for (size_t i = 0; i < d->out_count; i++)
+            out_done(d->outs[i]);
+    }
     else if (strcmp(msg->name, "finished") == 0) {
         wl_proxy_destroy(d->wlr_manager);
         d->wlr_manager = NULL;
@@ -390,6 +436,7 @@ bs_display *bs_display_connect(const char *socket, char **error)
     for (int i = 0; i < 3; i++)
         if (wl_display_roundtrip(wl) < 0)
             d->lost = true;
+    d->ready = true;
     return d;
 }
 

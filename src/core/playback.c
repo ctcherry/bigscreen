@@ -384,9 +384,11 @@ int64_t bs_pb_min_deadline(int64_t a, int64_t b)
 
 int64_t bs_playback_next_deadline_ms(const bs_playback *p)
 {
+    int64_t loss = bs_pb_loss_deadline(p); /* the Display's grace, also between sessions (ticket 17) */
     if (!p->active)
-        return -1;
+        return loss;
     int64_t due = p->phase == BS_PLAYBACK_PLAYING ? p->save_due_ms : -1;
+    due = bs_pb_min_deadline(due, loss);
     /* Later tickets fold their own deadlines in here with bs_pb_min_deadline
      * (10: the hold; 12: overlay hide, scrub, burn-in). */
     due = bs_pb_min_deadline(due, bs_pb_switch_deadline(p));
@@ -398,7 +400,8 @@ int64_t bs_playback_next_deadline_ms(const bs_playback *p)
 
 bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 {
-    bool changed = bs_pb_switch_tick(core, p, now_ms); /* the hold ending (ticket 10) */
+    bool changed = bs_pb_loss_tick(core, p, now_ms);  /* the Display's grace; may pause (ticket 17) */
+    changed |= bs_pb_switch_tick(core, p, now_ms);     /* the hold ending (ticket 10) */
     changed |= bs_pb_overlay_tick(core, p, now_ms);    /* may end the session (ticket 12) */
     changed |= bs_pb_autoplay_tick(core, p, now_ms);   /* the countdown; may start the next Episode (ticket 14) */
     changed |= bs_pb_fail_tick(core, p, now_ms);       /* the watchdog; may stop (ticket 21) */
@@ -424,6 +427,8 @@ void bs_playback_toggle_pause(bs_core *core, bs_playback *p)
     if (p->phase != BS_PLAYBACK_PLAYING && p->phase != BS_PLAYBACK_PAUSED)
         return; /* still starting */
     bool pause = p->phase == BS_PLAYBACK_PLAYING;
+    if (!pause && bs_pb_loss_resume(core, p))
+        return; /* after a Display loss: the play-start switch first (ticket 17) */
     const bs_player_port *player = bs_core_ports(core)->player;
     player->set_pause(player->self, pause);
     bs_pb_set_paused(core, p, pause);

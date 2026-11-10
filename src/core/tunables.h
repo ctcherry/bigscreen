@@ -27,6 +27,10 @@
 #define BS_DISPLAY_RATE_LOOSE 0.005      /* 0.5%: an estimated frame rate */
 #define BS_DISPLAY_RATE_MAX_MULTIPLE 5   /* a display rate up to 5x the frame rate matches */
 #define BS_DISPLAY_ANSWER_TIMEOUT_MS 10000 /* no applied()/failed() by then: play at the current rate */
+/* Display loss (ticket 17): the Display counts as gone only after this
+ * long absent (outside a switch and its Settle hold, where removals are
+ * ignored). The hardware checklist times real hotplug blips against it. */
+#define BS_DISPLAY_LOSS_GRACE_MS 2000
 /* Playback Overlay and seeking (ticket 12). BS_OVERLAY_HIDE_MS,
  * BS_SEEK_STEP_MS and the burn-in timers are above; the hold threshold is
  * the Input Mapper's BS_REPEAT_DELAY_MS, and the scrub steps at

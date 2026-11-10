@@ -19,6 +19,11 @@
  * default Display (on Linux: the only enabled output, else the primary; on
  * Windows: the one the window is on, else the primary).
  *
+ * Displays coming and going (ticket 17) are pushed into the same queue as
+ * GONE/BACK entries, by name: by the pump on Wayland (an output removed or
+ * added), and on Windows by bs_display_os_displays_changed, which the loop
+ * calls on SDL's display events (ticket 18).
+ *
  * Mode changes are asynchronous. set_mode and restore_desktop return a
  * request id (> 0), or 0 when nothing was asked. Each answer, applied or
  * failed, goes into the caller's answer queue (bs_display_answers): read in
@@ -53,16 +58,24 @@ typedef struct bs_display_os_info {
 
 /* ---- The answer queue (shared, answers.c) ------------------------------------ */
 
-/* One answer to a set_mode or restore_desktop.
- * Ticket 17 adds Display gone/back events (by name) to this queue, beside
- * the answers, so the loop's drain delivers both in order. */
+/* One entry of the queue: an answer to a set_mode or restore_desktop, or
+ * (ticket 17, Display loss) a Display gone or back, by name, so the loop's
+ * drain delivers both in the order they happened. */
+typedef enum bs_display_answer_kind {
+    BS_DISPLAY_ANSWER_RESULT, /* id, applied, reason */
+    BS_DISPLAY_ANSWER_GONE,   /* display: removed */
+    BS_DISPLAY_ANSWER_BACK,   /* display: added */
+} bs_display_answer_kind;
+
 typedef struct bs_display_answer {
     uint32_t id;
     bool applied;
     char reason[128]; /* the OS's failure reason, if it gave one */
+    bs_display_answer_kind kind;
+    char display[BS_DISPLAY_NAME_MAX]; /* GONE, BACK */
 } bs_display_answer;
 
-#define BS_DISPLAY_ANSWERS_MAX 8
+#define BS_DISPLAY_ANSWERS_MAX 32 /* room for a burst of hotplug events */
 
 typedef struct bs_display_answers {
     bs_display_answer items[BS_DISPLAY_ANSWERS_MAX];
@@ -73,7 +86,7 @@ typedef struct bs_display_answers {
 void bs_display_answers_push(bs_display_answers *q, const bs_display_answer *a);
 /* The oldest answer not yet taken. */
 bool bs_display_answers_take(bs_display_answers *q, bs_display_answer *out);
-/* Whether request `id`'s answer is queued. */
+/* Whether request `id`'s answer is queued (results only, as below). */
 bool bs_display_answers_has(const bs_display_answers *q, uint32_t id);
 /* The answer to request `id`, leaving the others queued. */
 bool bs_display_answers_take_id(bs_display_answers *q, uint32_t id, bs_display_answer *out);
@@ -113,6 +126,12 @@ uint32_t bs_display_os_restore_desktop(bs_display_os *os, const char *display, c
  * timeout_ms passes. 0, or -1 once the connection is lost. Also tells the
  * watcher the loop has read what woke it. */
 int bs_display_os_pump(bs_display_os *os, uint32_t wait_id, int timeout_ms);
+
+/* The Displays may have changed (the loop saw one of SDL's display
+ * events): a backend that can't watch them itself reads them again and
+ * queues each Display gone or back by name (presence.h), then wakes the
+ * loop. A no-op where the pump already reports them (Wayland). */
+void bs_display_os_displays_changed(bs_display_os *os);
 
 /* Starts (or with NULL stops) a watcher that calls `wake` from another
  * thread when something has arrived to pump. A backend that answers

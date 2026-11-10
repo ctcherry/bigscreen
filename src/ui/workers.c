@@ -47,6 +47,14 @@ static void deliver_player(void *ctx, const bs_player_event *event) { bs_core_on
 
 static void deliver_display(void *ctx, bool applied) { bs_core_on_display_result(ctx, applied); }
 
+static void deliver_display_change(void *ctx, bool back, const char *display)
+{
+    if (back)
+        bs_core_on_display_back(ctx, display);
+    else
+        bs_core_on_display_gone(ctx, display);
+}
+
 bool bs_workers_on_wake(bs_core *core, bs_renderer *renderer, const bs_ui_options *opt)
 {
     bs_curl_http_drain(deliver_http, core);
@@ -56,6 +64,6 @@ bool bs_workers_on_wake(bs_core *core, bs_renderer *renderer, const bs_ui_option
     if (opt->player)
         bs_mpv_player_drain(opt->player, deliver_player, core);
     if (opt->display)
-        bs_display_adapter_drain(opt->display, deliver_display, core);
+        bs_display_adapter_drain(opt->display, deliver_display, deliver_display_change, core);
     return true;
 }

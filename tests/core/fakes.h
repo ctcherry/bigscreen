@@ -159,6 +159,13 @@ typedef struct fake_display {
     bs_ptr_list calls;
     bs_display_mode last;    /* the mode last asked for */
     size_t unanswered;       /* asked, not yet answered */
+    /* Display loss (ticket 17). Calls also record "forget" and
+     * "backstop restore <w>x<h>@<hz>" / "backstop already" / "backstop none". */
+    const char *name;        /* "HDMI-A-1" */
+    bool gone;               /* current_mode and every request say no */
+    bool marker;             /* the marker, kept as the adapter keeps it */
+    bs_display_mode marker_mode;
+    bool last_restore, last_wrote; /* the last request: a restore; it wrote the marker */
 } fake_display;
 
 void fake_display_init(fake_display *display);
@@ -171,6 +178,10 @@ const char *fake_display_last(const fake_display *display);
  * applied the display is now at the mode asked for. Goes to the core with
  * bs_core_on_display_result(). */
 void fake_display_answer(fake_display *display, bs_core *core, bool applied);
+/* The Display goes away / comes back (at `mode`, the mode it comes back
+ * at; NULL = as it was), told to the core by name. */
+void fake_display_gone(fake_display *display, bs_core *core);
+void fake_display_back(fake_display *display, bs_core *core, const bs_display_mode *mode);
 
 /* ---- Artwork Pipeline: records what the core asks for ------------------ */
 

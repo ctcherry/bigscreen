@@ -86,6 +86,30 @@ bool bs_playback_on_fs_result(bs_core *core, bs_playback *p, uint64_t id, int er
  * when the Screen Model changed. (playback_switch.c, ticket 10) */
 bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied);
 
+/* Display loss (playback_loss.c, ticket 17; spec module 14). The Display
+ * port reports the Display gone and back, by name.
+ *   - A removal during a switch in flight or its Settle hold is ignored
+ *     (TVs and AVRs blip hotplug while re-locking); if the Display is still
+ *     absent once they are over, the grace starts then. Elsewhere the
+ *     Display counts as gone only after BS_DISPLAY_LOSS_GRACE_MS absent. If
+ *     it comes back sooner but no longer at the switched mode, the switch
+ *     is asked again and playback holds for Settle, then carries on.
+ *   - On loss: playback pauses (saving the Resume Point), a request in
+ *     flight or a hold is cancelled (a late answer is ignored), the switch
+ *     ends without a restore against the missing Display, the marker stays,
+ *     and the window counts as hidden. Away from playback only the window
+ *     hides.
+ *   - On return: the Display port's backstop runs against the marker
+ *     (restore, or delete it if already at that mode); the window draws
+ *     again; playback stays paused with the Playback Overlay.
+ *   - Play after that, with nothing switched, runs the play-start switch
+ *     for the current Title, with its Settle hold.
+ * True when the Screen Model changed. */
+bool bs_playback_on_display_gone(bs_core *core, bs_playback *p, const char *name);
+bool bs_playback_on_display_back(bs_core *core, bs_playback *p, const char *name);
+/* The Display is lost: the window counts as hidden. */
+bool bs_playback_display_lost(const bs_playback *p);
+
 /* For the playback screen. */
 bool bs_playback_active(const bs_playback *p);
 /* The hold: loaded and paused while the display switches and re-locks

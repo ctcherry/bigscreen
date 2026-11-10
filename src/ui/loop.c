@@ -9,7 +9,9 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "platform/display_port.h"
 #include "ui/devices.h"
+#include "ui/display_follow.h"
 #include "ui/display_target.h"
 #include "ui/bench.h"
 #include "ui/keys.h"
@@ -52,6 +54,9 @@ typedef struct loop {
     bs_renderer *renderer;
     int fb_w, fb_h;
     bool quit, dirty, visible, stalled;
+    bool display_gone; /* the core counts the Display lost: hidden (ticket 17) */
+    bs_display_follow follow; /* where the OS put the window meanwhile (ticket 18) */
+    bool fullscreen;   /* asked for: put back if a display change loses it */
     bool text_input; /* SDL text input is on: the model's wants_text */
     long frames;
     dev_phase dev;
@@ -137,6 +142,48 @@ static void follow_playback(loop *L, const bs_screen_model *model)
     }
 }
 
+/* SDL's display events (ticket 18): logged with the loop's time (the
+ * hardware checklist times hotplug blips from them, beside the core's
+ * "Display gone/back" lines), and handed to the Display adapter, which on
+ * Windows reads its Displays again and queues any gone or back by name for
+ * the drain. */
+static void on_display_event(loop *L, const SDL_Event *e)
+{
+    SDL_DisplayID id = e->display.displayID;
+    if (e->type == SDL_EVENT_DISPLAY_ADDED) {
+        const char *name = SDL_GetDisplayName(id);
+        BS_LOG_I("ui", "display %u added (%s) at %.0f ms", (unsigned)id, name ? name : "no name", bs_mono_ms());
+        bs_display_follow_added(&L->follow);
+        L->dirty = true;
+    } else if (e->type == SDL_EVENT_DISPLAY_REMOVED) {
+        /* SDL has already forgotten its name. */
+        BS_LOG_I("ui", "display %u removed at %.0f ms", (unsigned)id, bs_mono_ms());
+        bs_display_follow_removed(&L->follow);
+    } else {
+        BS_LOG_D("ui", "display %u changed (SDL event 0x%x) at %.0f ms", (unsigned)id, (unsigned)e->type,
+                 bs_mono_ms());
+    }
+    bs_display_adapter_displays_changed(L->opt->display);
+}
+
+/* The OS moved the window to another display (spec item 14: follow the
+ * OS, never move it back). Fullscreen is put back only if it was lost. */
+static void on_window_display_changed(loop *L)
+{
+    SDL_DisplayID id = SDL_GetDisplayForWindow(L->window);
+    const char *name = id ? SDL_GetDisplayName(id) : NULL;
+    BS_LOG_I("ui", "the window is now on display %u (%s) at %.0f ms", (unsigned)id, name ? name : "none",
+             bs_mono_ms());
+    bs_display_follow_moved(&L->follow, id != 0);
+    bs_ui_display_target(L->window, L->opt->display); /* the Display to switch moves with it */
+    if (L->fullscreen && !(SDL_GetWindowFlags(L->window) & SDL_WINDOW_FULLSCREEN)) {
+        BS_LOG_I("ui", "the window lost fullscreen on the move: putting it back");
+        if (!SDL_SetWindowFullscreen(L->window, true))
+            BS_LOG_W("ui", "couldn't make the window fullscreen again: %s", SDL_GetError());
+    }
+    L->dirty = true;
+}
+
 static void handle_event(loop *L, const SDL_Event *e)
 {
     /* Pads and the mouse (ticket 23). */
@@ -184,14 +231,18 @@ static void handle_event(loop *L, const SDL_Event *e)
         L->visible = true;
         L->dirty = true;
         break;
-    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
-        bs_ui_display_target(L->window); /* the Display to switch moves with it */
-        break;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
         SDL_GetWindowSizeInPixels(L->window, &L->fb_w, &L->fb_h);
         L->dirty = true;
         break;
+    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+        on_window_display_changed(L);
+        break;
     default:
+        if (e->type >= SDL_EVENT_DISPLAY_FIRST && e->type <= SDL_EVENT_DISPLAY_LAST) {
+            on_display_event(L, e);
+            break;
+        }
         if (e->type == atomic_load(&wake_type)) {
             atomic_store(&wake_pending, false);
             /* The pad watcher: SDL_UpdateJoysticks queues the pads' events. */
@@ -392,6 +443,17 @@ static void run(loop *L)
             bs_core_tick(L->core);
         after_input(L);
         const bs_screen_model *model = bs_core_model(L->core);
+        if (model->display_gone != L->display_gone) {
+            /* The Display is lost: the window counts as hidden until it is
+             * back (ticket 17), or the OS puts it on a live display
+             * (display_follow.h). */
+            L->display_gone = model->display_gone;
+            BS_LOG_I("ui", "%s", !L->display_gone ? "the Display is back: drawing"
+                                 : bs_display_follow_hidden(&L->follow, true)
+                                     ? "the Display is gone: not drawing"
+                                     : "the Display is gone, but the window is on another display: drawing");
+            L->dirty = true;
+        }
         follow_playback(L, model);
         sync_text_input(L, model);
         if (bs_renderer_update(L->renderer, model, now))
@@ -413,7 +475,8 @@ static void run(loop *L)
         }
 
         bool animating = bs_renderer_animations_end(L->renderer, now) > now;
-        bool drawing = (L->dirty || animating || every_vsync) && L->visible && !L->stalled;
+        bool drawing = (L->dirty || animating || every_vsync) && L->visible &&
+                       !bs_display_follow_hidden(&L->follow, L->display_gone) && !L->stalled;
         /* Pads: updated every frame while drawing, else on the watcher's
          * wake or the HIDAPI poll; and the pointer's hiding. */
         if (L->devices)
@@ -545,6 +608,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
             h = bounds.h;
         }
         flags |= SDL_WINDOW_FULLSCREEN;
+        L.fullscreen = true;
     }
     L.window = SDL_CreateWindow("bigscreen", w, h, flags);
     if (!L.window) {
@@ -569,7 +633,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         }
     }
     SDL_GetWindowSizeInPixels(L.window, &L.fb_w, &L.fb_h);
-    bs_ui_display_target(L.window); /* before any switch: the Display it is on */
+    bs_ui_display_target(L.window, opt->display); /* before any switch: the Display it is on */
     BS_LOG_I("ui", "SDL %d.%d.%d, %s, GL %s (%s), %dx%d pixels", SDL_MAJOR_VERSION, SDL_MINOR_VERSION,
              SDL_MICRO_VERSION, SDL_GetCurrentVideoDriver(), (const char *)glGetString(GL_VERSION),
              (const char *)glGetString(GL_RENDERER), L.fb_w, L.fb_h);

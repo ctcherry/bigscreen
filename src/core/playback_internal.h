@@ -47,11 +47,23 @@ struct bs_playback {
         bs_display_mode original;  /* the mode before the first switch */
         bs_display_mode from, to;  /* the change in flight */
         int64_t settled_ms;        /* monotonic: when the TV/AVR has re-locked after our last change */
+        /* Display loss (ticket 17, playback_loss.c). */
+        char name[64];             /* the Display's name, as last reported */
+        bool absent;               /* reported gone, not back yet */
+        bool lost;                 /* absent past the grace: the switch ended, the window counts as hidden */
+        bool grace;                /* the grace is running (not while a switch or its Settle hold is) */
+        int64_t absent_since_ms;
+        int64_t grace_due_ms;      /* when absence counts as loss, while `grace` */
     } display;
     double content_fps;     /* from LOADED; 0 = unknown */
     bool hold_waiting;      /* HOLD: waiting for the display's answer */
     int64_t hold_due_ms;    /* HOLD, not waiting: when audio and video start */
     char *hold_images[BS_IMAGE_ROLE_COUNT]; /* the hold screen's art */
+
+    /* -- Display loss (ticket 17, playback_loss.c) -- */
+    bool loss_paused;     /* paused by a loss: play runs the play-start switch again */
+    bool reswitch_hold;   /* HOLD re-applies the switch (the mode was lost inside the grace) */
+    bool reswitch_paused; /*   and it was paused before: it stays paused after */
 
     /* -- Playback Overlay, seeking, burn-in (ticket 12) -- */
     /* Set from bs_pb_overlay_begin on; every deadline below is -1 = none. */
@@ -181,6 +193,26 @@ void bs_pb_switch_restore(bs_core *core, bs_playback *p);
 void bs_pb_switch_build_model(const bs_playback *p, bs_screen_model *model);
 /* Frees the session's part (not the display's). */
 void bs_pb_switch_clear(bs_playback *p);
+/* For playback_loss.c (ticket 17): */
+bool bs_pb_switch_current_mode(const bs_core *core, bs_display_mode *out);
+/* Decides the play-start switch for the loaded file, as at its first frame. */
+void bs_pb_switch_decide(bs_core *core, bs_playback *p);
+/* Holds until the Display port answers (with the safety timeout). */
+void bs_pb_switch_hold_waiting(bs_core *core, bs_playback *p);
+
+/* Display loss (playback_loss.c, ticket 17): the grace, pausing, the
+ * backstop on return and the switch again on play. */
+int64_t bs_pb_loss_deadline(const bs_playback *p);
+bool bs_pb_loss_tick(bs_core *core, bs_playback *p, int64_t now_ms);
+/* The first frame is ready while the Display is lost: it stays paused,
+ * with nothing switched. True when taken. */
+bool bs_pb_loss_on_loaded(bs_core *core, bs_playback *p);
+/* Play pressed while paused: after a loss, the play-start switch runs
+ * again (with its Settle hold). True when taken. */
+bool bs_pb_loss_resume(bs_core *core, bs_playback *p);
+/* A re-switch hold is over: back to how it was before, paused or playing.
+ * True when taken (the start's own hold isn't). */
+bool bs_pb_loss_hold_over(bs_core *core, bs_playback *p);
 
 /* playback_tracks.c (ticket 13). */
 /* BS_PLAYER_LOADED arrived (p->loaded is set), before the hold or the
