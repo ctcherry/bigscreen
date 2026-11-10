@@ -9,9 +9,12 @@ Requirements
 ------------
 
 - Windows 10 22H2 or later, 64-bit (Windows 11 works too).
-- A GPU driver that provides Vulkan (it puts vulkan-1.dll in
-  C:\Windows\System32). Current NVIDIA, AMD and Intel drivers do. Without
-  it, Windows refuses to start bigscreen.exe and names the missing file.
+- A GPU driver that installs the Vulkan loader (vulkan-1.dll in
+  C:\Windows\System32). bigscreen draws with OpenGL, but the bundled
+  video library, libmpv-2.dll, links vulkan-1.dll, so Windows won't start
+  bigscreen.exe without it and names the missing file. Current NVIDIA, AMD
+  and Intel drivers install it; if it's missing, install or update the GPU
+  driver.
 
 Where to put it
 ---------------
