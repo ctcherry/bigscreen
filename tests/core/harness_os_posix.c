@@ -32,6 +32,4 @@ void harness_os_remove_tree(const char *root) { nftw(root, remove_entry, 16, FTW
 
 bool harness_os_set_mode(const char *path, unsigned mode) { return chmod(path, (mode_t)mode) == 0; }
 
-bool harness_os_unix_modes(void) { return true; }
-
 const bs_fs_port *harness_os_real_fs(void) { return bs_posix_fs(); }

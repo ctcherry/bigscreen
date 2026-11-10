@@ -453,7 +453,7 @@ static int run_keys(const char *config_path)
     bs_config_result *loaded = NULL;
     bs_fs_stat st;
     if (bs_posix_fs()->stat(bs_posix_fs()->self, config_path, &st) == 0) {
-        loaded = bs_config_load(bs_posix_fs(), NULL, config_path);
+        loaded = bs_config_load(bs_posix_fs(), NULL, NULL, config_path);
         cr = loaded;
     }
     const bs_config *config = cr ? cr->config : NULL;

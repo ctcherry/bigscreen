@@ -4,7 +4,6 @@
 
 #include "../test.h"
 #include "harness.h"
-#include "harness_os.h"
 
 #define SOURCES                                                                            \
     "[sonarr]\nurl = \"http://nas:8989\"\napi_key = \"sonarrkey\"\n"                         \
@@ -296,34 +295,50 @@ static void test_api_key_file_denied_by_the_fs_is_an_error(void)
 }
 
 /* ---- Permissions ------------------------------------------------------------ */
-/* Unix mode bits only: Windows checks the file's DACL instead (ticket 06). */
+/* Through the fake fs's others_can_read, so the same tests run on every OS;
+ * the path style picks the fix. The Windows ones are with the windows paths
+ * below. */
 
 static void test_readable_config_warns_but_loads(void)
 {
-    if (!harness_os_unix_modes())
-        return;
     test_env *env = test_env_new();
-    const char *path = test_env_write(env, "config/bigscreen/config.toml", SOURCES, 0644);
-    bs_config_result *r = bs_config_load(&env->fs.port, NULL, path);
+    const char *path = test_env_write(env, "config/bigscreen/config.toml", SOURCES, 0600);
+    fake_fs_readable_by_others(&env->fs, path);
+    bs_config_result *r = bs_config_load(&env->fs.port, NULL, NULL, path);
     EXPECT_OK(r);
-    char *fix = bs_xasprintf("is readable by other users, who can see your API keys. Run chmod 600 %s", path);
-    EXPECT_DIAG(r, BS_WARNING, "", fix);
-    free(fix);
+    char *want = bs_xasprintf("The config file %s is readable by other users, who can see your API keys. "
+                              "Run chmod 600 %s.", path, path);
+    EXPECT_DIAG(r, BS_WARNING, "", want);
+    free(want);
     bs_config_result_free(r);
     test_env_free(env);
 }
 
 static void test_readable_key_file_warns(void)
 {
-    if (!harness_os_unix_modes())
-        return;
     test_env *env = test_env_new();
-    const char *key = test_env_write(env, "world.key", "k", 0604);
+    const char *key = test_env_write(env, "world.key", "k", 0600);
+    fake_fs_readable_by_others(&env->fs, key);
     char *toml = bs_xasprintf("[sonarr]\nurl = \"http://nas:8989\"\napi_key_file = \"%s\"\n"
                               "[radarr]\nurl = \"http://nas:7878\"\napi_key = \"k\"\n", key);
     const bs_config_result *r = load(env, toml);
     EXPECT_OK(r);
-    EXPECT_DIAG(r, BS_WARNING, "sonarr.api_key_file", "is readable by other users. Run chmod 600");
+    char *want = bs_xasprintf("sonarr.api_key_file \"%s\" is readable by other users. Run chmod 600 \"%s\".", key, key);
+    EXPECT_DIAG(r, BS_WARNING, "sonarr.api_key_file", want);
+    free(want);
+    free(toml);
+    test_env_free(env);
+}
+
+static void test_private_files_do_not_warn(void)
+{
+    test_env *env = test_env_new();
+    const char *key = test_env_write(env, "private.key", "k", 0600);
+    char *toml = bs_xasprintf("[sonarr]\nurl = \"http://nas:8989\"\napi_key_file = \"%s\"\n"
+                              "[radarr]\nurl = \"http://nas:7878\"\napi_key = \"k\"\n", key);
+    const bs_config_result *r = load(env, toml);
+    EXPECT_OK(r);
+    CHECK_INT(bs_diags_count(&r->diags, BS_WARNING), 0);
     free(toml);
     test_env_free(env);
 }
@@ -546,6 +561,8 @@ static void test_path_map_rule_errors(void)
 
 #define WIN_HOME "C:/Users/ann"
 #define WIN_CONFIG WIN_HOME "/AppData/Roaming/bigscreen/config.toml"
+#define WIN_CONFIG_SHOWN "C:\\Users\\ann\\AppData\\Roaming\\bigscreen\\config.toml"
+#define WIN_ACCOUNT "PC\\ann"
 #define SONARR_URL "[sonarr]\nurl = \"http://nas:8989\"\n"
 #define RADARR_URL "[radarr]\nurl = \"http://nas:7878\"\n"
 
@@ -554,8 +571,50 @@ static const bs_config_result *load_windows(test_env *env, const char *toml)
     fake_fs_windows(&env->fs, test_env_mkdir(env, "drives"));
     test_env_write(env, "drives/C/Users/ann/AppData/Roaming/bigscreen/config.toml", toml, 0600);
     bs_config_result_free(env->config_result);
-    env->config_result = bs_config_load(&env->fs.port, WIN_HOME, WIN_CONFIG);
+    env->config_result = bs_config_load(&env->fs.port, WIN_HOME, WIN_ACCOUNT, WIN_CONFIG);
     return env->config_result;
+}
+
+/* The icacls fix names the file in backslashes and the real account, so it
+ * works pasted as-is in cmd or PowerShell. */
+static void test_windows_readable_config_warns_with_icacls(void)
+{
+    test_env *env = test_env_new();
+    fake_fs_readable_by_others(&env->fs, WIN_CONFIG);
+    const bs_config_result *r = load_windows(env, SOURCES);
+    EXPECT_OK(r);
+    EXPECT_DIAG(r, BS_WARNING, "",
+                "The config file " WIN_CONFIG_SHOWN " is readable by other users, who can see your API keys. "
+                "Run icacls \"" WIN_CONFIG_SHOWN "\" /inheritance:r /grant:r \"PC\\ann:F\".");
+    test_env_free(env);
+}
+
+static void test_windows_readable_key_file_warns_with_icacls(void)
+{
+    test_env *env = test_env_new();
+    test_env_write(env, "drives/D/keys/sonarr.key", "s-key\n", 0600);
+    fake_fs_readable_by_others(&env->fs, "D:/keys/sonarr.key");
+    const bs_config_result *r = load_windows(env,
+        SONARR_URL "api_key_file = 'D:\\keys\\sonarr.key'\n"
+        RADARR_URL "api_key = \"k\"\n");
+    EXPECT_OK(r);
+    CHECK_INT(bs_diags_count(&r->diags, BS_WARNING), 1);
+    EXPECT_DIAG(r, BS_WARNING, "sonarr.api_key_file",
+                "sonarr.api_key_file \"D:\\keys\\sonarr.key\" is readable by other users. "
+                "Run icacls \"D:\\keys\\sonarr.key\" /inheritance:r /grant:r \"PC\\ann:F\".");
+    test_env_free(env);
+}
+
+/* No account from the platform: cmd's variables stand in for it. */
+static void test_windows_fix_without_an_account_uses_cmd_variables(void)
+{
+    test_env *env = test_env_new();
+    load_windows(env, SOURCES);
+    fake_fs_readable_by_others(&env->fs, WIN_CONFIG);
+    bs_config_result *r = bs_config_load(&env->fs.port, WIN_HOME, NULL, WIN_CONFIG);
+    EXPECT_DIAG(r, BS_WARNING, "", "/grant:r \"%USERDOMAIN%\\%USERNAME%:F\".");
+    bs_config_result_free(r);
+    test_env_free(env);
 }
 
 static void test_windows_drive_and_unc_paths_are_absolute(void)
@@ -740,7 +799,7 @@ static void test_missing_config_file_is_an_error(void)
 {
     test_env *env = test_env_new();
     char *path = bs_path_join(BS_PATH_POSIX, env->root, "absent.toml");
-    bs_config_result *r = bs_config_load(&env->fs.port, NULL, path);
+    bs_config_result *r = bs_config_load(&env->fs.port, NULL, NULL, path);
     CHECK(r->config == NULL);
     EXPECT_DIAG(r, BS_ERROR, "", "can't be read (No such file or directory)");
     bs_config_result_free(r);
@@ -818,6 +877,7 @@ int main(void)
     RUN(test_api_key_file_denied_by_the_fs_is_an_error);
     RUN(test_readable_config_warns_but_loads);
     RUN(test_readable_key_file_warns);
+    RUN(test_private_files_do_not_warn);
     RUN(test_unknown_keys_warn_and_do_not_fail);
     RUN(test_unknown_key_in_source_section_warns);
     RUN(test_top_level_key_inside_a_section_says_to_move_it);
@@ -834,6 +894,9 @@ int main(void)
     RUN(test_mpv_values_must_be_scalars);
     RUN(test_mpv_must_be_a_table);
     RUN(test_path_map_rule_errors);
+    RUN(test_windows_readable_config_warns_with_icacls);
+    RUN(test_windows_readable_key_file_warns_with_icacls);
+    RUN(test_windows_fix_without_an_account_uses_cmd_variables);
     RUN(test_windows_drive_and_unc_paths_are_absolute);
     RUN(test_windows_home_and_relative_key_files);
     RUN(test_windows_rootless_and_drive_relative_paths_are_rejected);

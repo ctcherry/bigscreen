@@ -17,6 +17,7 @@
 #include "core/util.h"
 #include "osfile/osfile.h"
 #include "osfile/osfile_win32.h"
+#include "platform/dacl_win32.h"
 #include "platform/fs_probe.h"
 
 #define MAX_SMALL_FILE (4 * 1024 * 1024)
@@ -31,16 +32,19 @@ static int fs_stat(void *self, const char *path, bs_fs_stat *out)
     WIN32_FILE_ATTRIBUTE_DATA data;
     bool ok = GetFileAttributesExW(w, GetFileExInfoStandard, &data);
     int err = ok ? 0 : last_error();
-    free(w);
-    if (err)
+    if (err) {
+        free(w);
         return err;
+    }
     bool dir = data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
     *out = (bs_fs_stat){
         .is_dir = dir,
         .size = dir ? 0 : (int64_t)(((uint64_t)data.nFileSizeHigh << 32) | data.nFileSizeLow),
-        /* Owner-only until the DACL check replaces mode (ticket 06). */
-        .mode = dir ? 0700 : 0600,
+        /* Only files are asked about (the config and key files), and the
+         * DACL is one more round trip on a share, so folders skip it. */
+        .others_can_read = !dir && bs_dacl_file_others_can_read(w),
     };
+    free(w);
     return 0;
 }
 
@@ -91,6 +95,7 @@ static int fs_read_file(void *self, const char *path, char **data, size_t *len)
     return 0;
 }
 
+/* 0600 gets the private DACL (bs_osfile_create_new). */
 static int fs_create_file(void *self, const char *path, const char *data, size_t len, unsigned mode)
 {
     FILE *f = bs_osfile_create_new(path, mode);
@@ -115,14 +120,16 @@ static bool is_dir(const wchar_t *w)
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-/* Creates one folder; fine if it is already there. */
-static int make_dir(const char *path)
+/* Creates one folder; fine if it is already there. `sd` (may be NULL) is
+ * the new folder's security descriptor. */
+static int make_dir(const char *path, void *sd)
 {
     wchar_t *w = bs_win32_wide_path(path);
     if (!w)
         return errno;
     int err = 0;
-    if (!CreateDirectoryW(w, NULL)) {
+    SECURITY_ATTRIBUTES sa = {.nLength = sizeof sa, .lpSecurityDescriptor = sd, .bInheritHandle = FALSE};
+    if (!CreateDirectoryW(w, sd ? &sa : NULL)) {
         DWORD code = GetLastError();
         /* Some servers answer "access denied" for a folder that exists. */
         if (!is_dir(w))
@@ -132,9 +139,12 @@ static int make_dir(const char *path)
     return err;
 }
 
+/* A mode with no group or other bits (0700) makes private folders (a
+ * protected DACL: the current user, SYSTEM and Administrators); any other
+ * mode inherits the parent's ACL. */
 static int fs_make_dirs(void *self, const char *path, unsigned mode)
 {
-    (void)mode; /* the parent's ACL; ticket 06 adds the private DACL */
+    void *sd = (mode & 077) ? NULL : bs_win32_private_sd(true);
     char *p = bs_xstrdup(path);
     int err = 0;
     /* Never create the root ("C:/", "//server/share", or "/" on the
@@ -146,7 +156,7 @@ static int fs_make_dirs(void *self, const char *path, unsigned mode)
         char saved = *q;
         *q = '\0';
         if (q > p + root && !is_sep(q[-1]))
-            err = make_dir(p);
+            err = make_dir(p, sd);
         *q = saved;
         if (err || !saved)
             break;

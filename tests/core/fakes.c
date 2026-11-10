@@ -62,7 +62,26 @@ static char *real_path(const fake_fs *fs, const char *path)
     free(real);                                                                            \
     return err
 
-static int fs_stat(void *self, const char *path, bs_fs_stat *out) { DELEGATE(stat, path, real, out); }
+static int real_stat(fake_fs *fs, const char *path, bs_fs_stat *out)
+{
+    int err = injected(fs, path);
+    if (err)
+        return err;
+    char *real = real_path(fs, path);
+    err = fs->real->stat(fs->real->self, real, out);
+    free(real);
+    return err;
+}
+
+static int fs_stat(void *self, const char *path, bs_fs_stat *out)
+{
+    fake_fs *fs = self;
+    int err = real_stat(fs, path, out);
+    for (size_t i = 0; !err && i < fs->readable_count; i++)
+        if (strcmp(path, fs->readable[i]) == 0)
+            out->others_can_read = true;
+    return err;
+}
 static int fs_read_file(void *self, const char *path, char **data, size_t *len)
 {
     DELEGATE(read_file, path, real, data, len);
@@ -167,6 +186,12 @@ void fake_fs_fail(fake_fs *fs, const char *path, int error)
     fs->failures[fs->failure_count++] = (fake_fs_failure){.path = bs_xstrdup(path), .error = error};
 }
 
+void fake_fs_readable_by_others(fake_fs *fs, const char *path)
+{
+    fs->readable = bs_xrealloc(fs->readable, (fs->readable_count + 1) * sizeof *fs->readable);
+    fs->readable[fs->readable_count++] = bs_xstrdup(path);
+}
+
 void fake_fs_hang(fake_fs *fs, const char *path)
 {
     fs->hung = bs_xrealloc(fs->hung, (fs->hung_count + 1) * sizeof *fs->hung);
@@ -200,6 +225,11 @@ void fake_fs_free(fake_fs *fs)
     fs->hung_count = 0;
     free(fs->windows_root);
     fs->windows_root = NULL;
+    for (size_t i = 0; i < fs->readable_count; i++)
+        free(fs->readable[i]);
+    free(fs->readable);
+    fs->readable = NULL;
+    fs->readable_count = 0;
     fs->probes = NULL;
     fs->probe_count = 0;
     fs->held = NULL;

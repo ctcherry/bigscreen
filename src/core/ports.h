@@ -47,7 +47,9 @@ typedef struct bs_clock_port {
 typedef struct bs_fs_stat {
     bool is_dir;
     int64_t size;
-    unsigned mode; /* permission bits, e.g. 0644 */
+    /* Can anyone but the owner (and the OS's own accounts) read it? POSIX:
+     * any group or other bit; Windows: the file's DACL (fs_win32.c). */
+    bool others_can_read;
 } bs_fs_stat;
 
 typedef struct bs_fs_port {

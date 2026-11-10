@@ -19,7 +19,7 @@ Warnings are errors in the default (dev) build. For a sanitizer run:
 
 ### Windows (cross build on the dev box)
 
-Windows x86-64 (UCRT) is cross-built with llvm-mingw, pinned in `mise.toml`, and its tests run under Wine (`/usr/bin/wine`). So far the core, `src/osfile/` and the Win32 fs and clock ports build for Windows, with the core tests, `test_osfile` and `test_fs_win32`; the rest follows the Windows port tickets.
+Windows x86-64 (UCRT) is cross-built with llvm-mingw, pinned in `mise.toml`, and its tests run under Wine (`/usr/bin/wine`). So far the core, `src/osfile/` and the Win32 fs and clock ports build for Windows, with the core tests, `test_osfile`, `test_fs_win32` and `test_dacl_win32`; the rest follows the Windows port tickets.
 
 ```sh
 mise install                                           # once: llvm-mingw
@@ -51,7 +51,7 @@ mise exec -- meson test -C build-win                   # under Wine, via meson/c
 - `src/display/` — the Display Mode Switcher's Wayland side as a standalone library over libwayland-client only (no SDL, no core headers), so the supervisor can link it: backend from the registry (`kde_output_management_v2`, else `zwlr_output_manager_v1`, else none), outputs and modes, mode requests with their `applied()`/`failed()`, and the marker (`marker.h`, ADR 0006). The protocol XML is vendored in `protocols/` and run through `wayland-scanner` by Meson.
 - `src/osfile/` — platform file I/O (`osfile.h`): open for read, open for append, create new, and write-temp-then-atomically-replace, every handle non-inheritable. Every file written outside the core goes through it (marker, log, artwork, screenshots, `--bench` output); never `fopen` with `"e"` or a bare `rename`. Plain libc, no core headers, so the display library and the supervisor link it. `osfile_win32.h` is the Win32 edge the Win32 adapters share: UTF-8 `/` paths to UTF-16 `\` (with `\\?\` for long ones) and Win32 errors to errno values.
 - `src/platform/` — real port adapters. Heavy ones (libcurl, libmpv, Wayland, SDL) get their own static library so core tests never link them.
-  - `fs_posix.c`/`fs_win32.c` and `clock_posix.c`/`clock_win32.c` — the fs and clock ports, one pair per OS (`bs_posix_fs()`, `bs_win32_fs()`, ...); `fs_probe.c` is their shared `probe_start` threads, drained by `bs_fs_probe_drain`.
+  - `fs_posix.c`/`fs_win32.c` and `clock_posix.c`/`clock_win32.c` — the fs and clock ports, one pair per OS (`bs_posix_fs()`, `bs_win32_fs()`, ...); `fs_probe.c` is their shared `probe_start` threads, drained by `bs_fs_probe_drain`. `dacl_win32.c` is the Windows `others_can_read`: a pure classifier over a file's DACL (tested with SDDL strings); files and folders created 0600/0700 get a protected DACL (the user, SYSTEM, Administrators) in `osfile_win32.c`.
   - `net_curl.c` — the one network thread (libcurl multi), shared by `http_curl.c` (the HTTP port: synchronous `get` for CLI-only paths, asynchronous `start` for the app) and the Artwork Pipeline.
   - `display_port.c` — the Display port over `src/display/`: its own Wayland connection, a watcher thread that wakes the loop, the marker written before every switch and deleted after a restore, a leftover one restored at start-up and at exit.
   - `artwork.c` — the real Artwork port: workers that fetch originals through mediacover, decode them (`art_codec.c`: scaled JPEG, WebP, PNG), resize and bake the variants (`art_image.c`, pure and unit-tested), make title cards (`art_titlecard.c`), and write them to `$XDG_CACHE_HOME/bigscreen/art/` named after the handle (`bs_art_variant_path`).

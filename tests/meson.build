@@ -91,6 +91,16 @@ if host_system == 'windows'
     suite: 'platform',
   )
 
+  # tests/platform/: the DACL classifier behind others_can_read, fed SDDL
+  # strings, then the real files fs_win32 makes and reads.
+  test('test_dacl_win32',
+    executable('test_dacl_win32', files('platform/test_dacl_win32.c', 'platform/osfile_test_os_win32.c'),
+      include_directories: src_inc,
+      dependencies: platform_dep,
+    ),
+    suite: 'platform',
+  )
+
   # Only the core and platform tests above run on Windows so far: the CLI
   # tests come with the Windows CLI (ticket 08), tests/ui/ with src/ui/
   # (ticket 15), and the Artwork tests in tests/platform/ with the other

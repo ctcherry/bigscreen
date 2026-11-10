@@ -98,15 +98,13 @@ void harness_os_remove_tree(const char *root)
     free(w);
 }
 
-/* Windows files have no group/other bits: fs_win32 reports owner-only
- * modes, and the permission tests wait for the DACL check (ticket 06). */
+/* Windows files have no mode bits; who may read them is their DACL. The
+ * permission tests use fake_fs_readable_by_others instead. */
 bool harness_os_set_mode(const char *path, unsigned mode)
 {
     (void)path;
     (void)mode;
     return true;
 }
-
-bool harness_os_unix_modes(void) { return false; }
 
 const bs_fs_port *harness_os_real_fs(void) { return bs_win32_fs(); }

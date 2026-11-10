@@ -7,10 +7,11 @@
 platform_deps = [core_dep, osfile_dep, threads_dep]
 
 if host_system == 'windows'
-  # Only the Win32 fs and clock ports so far; the log sink and the other
-  # adapters follow with the Windows CLI (ticket 08).
+  # Only the Win32 fs and clock ports so far (with the fs port's DACL
+  # classifier); the log sink and the other adapters follow with the
+  # Windows CLI (ticket 08).
   bigscreen_platform = static_library('bigscreen_platform',
-    files('clock_win32.c', 'fs_probe.c', 'fs_win32.c'),
+    files('clock_win32.c', 'dacl_win32.c', 'fs_probe.c', 'fs_win32.c'),
     include_directories: src_inc,
     dependencies: platform_deps,
   )

@@ -35,6 +35,7 @@
 typedef struct parser {
     const bs_fs_port *fs;
     const char *home;
+    const char *account;
     const char *path;
     char *config_dir;
     bs_config *config;
@@ -306,6 +307,18 @@ static char *resolve_path(parser *p, const char *key, toml_datum_t d)
     return out;
 }
 
+/* The command that makes a file private, by path style: chmod on POSIX
+ * (quoted or not, as each message has always shown it), icacls on Windows
+ * with the account, so it works pasted as-is in cmd or PowerShell. With no
+ * account known, cmd's own variables stand in for it. */
+static char *private_command(bs_path_style style, const char *shown, const char *account, bool quoted)
+{
+    if (style == BS_PATH_WINDOWS)
+        return bs_xasprintf("icacls \"%s\" /inheritance:r /grant:r \"%s:F\"", shown,
+                            account && *account ? account : "%USERDOMAIN%\\%USERNAME%");
+    return bs_xasprintf(quoted ? "chmod 600 \"%s\"" : "chmod 600 %s", shown);
+}
+
 static void read_key_file(parser *p, const source_info *src, bs_source_config *out, toml_datum_t d)
 {
     char *key = bs_xasprintf("%s.api_key_file", src->section);
@@ -333,8 +346,11 @@ static void read_key_file(parser *p, const source_info *src, bs_source_config *o
         } else {
             out->api_key = value;
         }
-        if (st.mode & 077)
-            WARN(p, key, d, "%s \"%s\" is readable by other users. Run chmod 600 \"%s\".", key, shown, shown);
+        if (st.others_can_read) {
+            char *fix = private_command(p->fs->path_style, shown, p->account, true);
+            WARN(p, key, d, "%s \"%s\" is readable by other users. Run %s.", key, shown, fix);
+            free(fix);
+        }
     }
     free(shown);
     free(data);
@@ -692,7 +708,7 @@ static void config_free(bs_config *c)
     free(c);
 }
 
-bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const char *path)
+bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const char *account, const char *path)
 {
     bs_config_result *result = bs_xcalloc(1, sizeof *result);
     bs_fs_stat st;
@@ -709,10 +725,12 @@ bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const c
         free(shown);
         return result;
     }
-    if (st.mode & 077)
+    if (st.others_can_read) {
+        char *fix = private_command(fs->path_style, shown, account, false);
         bs_diags_add(&result->diags, BS_WARNING, "", 0,
-                     "The config file %s is readable by other users, who can see your API keys. Run chmod 600 %s.",
-                     shown, shown);
+                     "The config file %s is readable by other users, who can see your API keys. Run %s.", shown, fix);
+        free(fix);
+    }
 
     toml_option_t opt = toml_default_option();
     opt.check_utf8 = true;
@@ -736,6 +754,7 @@ bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const c
     parser p = {
         .fs = fs,
         .home = home,
+        .account = account,
         .path = path,
         .config_dir = bs_path_dirname(fs->path_style, path),
         .config = config,
