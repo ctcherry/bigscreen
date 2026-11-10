@@ -29,8 +29,7 @@
  *
  * The baseline is sampled at create, before the renderer, its upload
  * context and the workers exist (3 s, 1 s short). The idle phase starts
- * once no frame has been drawn for BS_TEXTURES_UPLOAD_IDLE_S + 1 s, so the
- * upload thread has parked its context.
+ * once no frame has been drawn for 3 s.
  *
  * Environment (read here; the CLI only has --bench):
  *   BIGSCREEN_BENCH_JSON=<file>   where the JSON goes (default ./bigscreen-bench.json)

@@ -7,7 +7,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "core/log.h"
 #include "core/util.h"
@@ -62,9 +61,13 @@ struct bs_textures {
     /* For the log. Evicted textures were off screen and go back to
      * E_WANTED, so they load again if asked for; missing = loads that
      * found no file (the card keeps its placeholder until art_ready). */
-    size_t uploads, evictions, missing;
-    double upload_ms_total, upload_ms_max; /* each upload on the loop; each batch on the upload thread */
-    size_t batches;
+    size_t evictions, missing;
+    /* Uploads on the upload thread (timed a batch at a time) and on the
+     * loop thread (timed each), counted apart. */
+    size_t thread_uploads, batches;
+    double batch_ms_total, batch_ms_max;
+    size_t loop_uploads;
+    double loop_ms_total, loop_ms_max;
     size_t decoded; /* E_DECODED count */
     /* Shared with the loaders. */
     pthread_mutex_t lock;
@@ -86,7 +89,6 @@ struct bs_textures {
     entry *upq;
     bs_upload_context *up_ctx; /* its context (upload_context_os.h) */
     int up_started; /* 0 starting, 1 its context is current, -1 it isn't */
-    bool up_lost;   /* its context couldn't be made again: the loop uploads */
 };
 
 static unsigned hash(const char *handle, bs_art_variant v)
@@ -151,7 +153,7 @@ static void *loader_main(void *arg)
         free(error);
         free(path);
         pthread_mutex_lock(&tc->lock);
-        if (tc->gl_thread && !tc->up_lost && e->pixels.px) {
+        if (tc->gl_thread && e->pixels.px) {
             e->job_next = tc->upq;
             tc->upq = e;
             pthread_cond_signal(&tc->up_work);
@@ -231,15 +233,18 @@ void bs_textures_destroy(bs_textures *tc)
         tc->up_ctx = NULL;
     }
     /* The threads are done with the counts. */
+    if (tc->thread_uploads || tc->loop_uploads)
+        BS_LOG_I("ui", "art textures: %zu uploads (with mipmaps), %zu on the upload thread and %zu on the loop thread",
+                 tc->thread_uploads + tc->loop_uploads, tc->thread_uploads, tc->loop_uploads);
     if (tc->batches)
         BS_LOG_I("ui",
-                 "art textures: %zu uploads (with mipmaps) on the upload thread in %zu batches, each waited out on "
-                 "the GPU: %.2f ms mean, %.2f ms max a batch",
-                 tc->uploads, tc->batches, tc->upload_ms_total / tc->batches, tc->upload_ms_max);
-    else if (tc->uploads)
-        BS_LOG_I("ui", "art textures: %zu uploads (with mipmaps) on the loop thread, %.2f ms mean, %.2f ms max",
-                 tc->uploads, tc->upload_ms_total / tc->uploads, tc->upload_ms_max);
-    if (tc->uploads || tc->missing)
+                 "art textures, upload thread: %zu batches, each waited out on the GPU: %.2f ms mean, %.2f ms max a "
+                 "batch",
+                 tc->batches, tc->batch_ms_total / tc->batches, tc->batch_ms_max);
+    if (tc->loop_uploads)
+        BS_LOG_I("ui", "art textures, loop thread: %.2f ms mean, %.2f ms max an upload",
+                 tc->loop_ms_total / tc->loop_uploads, tc->loop_ms_max);
+    if (tc->thread_uploads || tc->loop_uploads || tc->missing)
         BS_LOG_I("ui",
                  "art textures: %zu evicted off screen over the %d-texture cap (loaded again when wanted), "
                  "%zu loads found no file yet (placeholder until the art is made); no upload is skipped or lost",
@@ -378,13 +383,6 @@ static GLuint gl_upload(bs_textures *tc, const bs_image *img)
     return id;
 }
 
-static void count_upload(bs_textures *tc, size_t n, double took)
-{
-    tc->uploads += n;
-    tc->upload_ms_total += took;
-    if (took > tc->upload_ms_max)
-        tc->upload_ms_max = took;
-}
 
 /* On the loop thread, without the upload thread. */
 static void upload(bs_textures *tc, entry *e, double now_ms)
@@ -397,40 +395,11 @@ static void upload(bs_textures *tc, entry *e, double now_ms)
     bs_image_free(img);
     tc->resident++;
     tc->decoded--;
-    count_upload(tc, 1, bs_mono_ms() - t0);
-}
-
-/* Upload thread: until something comes to upload or `stop`, at most
- * BS_TEXTURES_UPLOAD_IDLE_S if `timed`; false if that time ran out. Under the lock. */
-static bool upload_wait(bs_textures *tc, bool timed)
-{
-    if (!timed) {
-        while (!tc->stop && !tc->upq)
-            pthread_cond_wait(&tc->up_work, &tc->lock);
-        return true;
-    }
-    struct timespec until;
-    timespec_get(&until, TIME_UTC); /* the condition variable's clock */
-    until.tv_sec += BS_TEXTURES_UPLOAD_IDLE_S;
-    while (!tc->stop && !tc->upq)
-        if (pthread_cond_timedwait(&tc->up_work, &tc->lock, &until) != 0) /* ETIMEDOUT */
-            return tc->stop || tc->upq;
-    return true;
-}
-
-/* Upload thread, its context gone: everything queued goes to the loop with
- * its pixels, as do the loaders' results from now on. Under the lock. */
-static void upload_give_up(bs_textures *tc)
-{
-    BS_LOG_W("ui", "uploading art on the loop thread from now on");
-    tc->up_lost = true;
-    for (entry *e = tc->upq, *next; e; e = next) {
-        next = e->job_next;
-        e->job_next = tc->results;
-        tc->results = e;
-    }
-    tc->upq = NULL;
-    __atomic_store_n(&tc->results_waiting, true, __ATOMIC_RELEASE);
+    double took = bs_mono_ms() - t0;
+    tc->loop_uploads++;
+    tc->loop_ms_total += took;
+    if (took > tc->loop_ms_max)
+        tc->loop_ms_max = took;
 }
 
 static void *upload_main(void *arg)
@@ -445,39 +414,14 @@ static void *upload_main(void *arg)
         bs_upload_context_release(tc->up_ctx);
         return NULL;
     }
-    /* Idle: after BS_TEXTURES_UPLOAD_IDLE_S with nothing to upload, the context is
-     * parked (destroyed on Windows) and the thread blocks with no timeout
-     * until the next upload, which makes it again. */
-    bool idle = false, parked = false;
-    double last_ms = bs_mono_ms();
+    /* Its context stays for the process's life: NVIDIA keeps a driver
+     * thread for every context that has existed, and won't make one again
+     * sharing a context current on another thread (ticket 24). */
     while (!tc->stop) {
         if (!tc->upq) {
-            if (!upload_wait(tc, !idle)) {
-                idle = true;
-                pthread_mutex_unlock(&tc->lock);
-                parked = bs_upload_context_park(tc->up_ctx);
-                if (parked)
-                    BS_LOG_I("ui", "upload context released after %.1f s idle", (bs_mono_ms() - last_ms) / 1000.0);
-                pthread_mutex_lock(&tc->lock);
-            }
+            pthread_cond_wait(&tc->up_work, &tc->lock);
             continue;
         }
-        if (parked) {
-            pthread_mutex_unlock(&tc->lock);
-            double t0 = bs_mono_ms();
-            bool ok = bs_upload_context_make_current(tc->up_ctx);
-            if (ok)
-                BS_LOG_I("ui", "upload context made again in %.1f ms", bs_mono_ms() - t0);
-            pthread_mutex_lock(&tc->lock);
-            if (!ok) {
-                upload_give_up(tc);
-                pthread_mutex_unlock(&tc->lock);
-                bs_ui_wake();
-                return NULL;
-            }
-            parked = false;
-        }
-        idle = false;
         /* All that is queued (at most MAX_QUEUED), then one wait on the GPU
          * for the lot, rather than a round trip each. */
         entry *batch = tc->upq;
@@ -501,10 +445,13 @@ static void *upload_main(void *arg)
             bs_image_free(&e->pixels);
             last = e;
         }
-        last_ms = bs_mono_ms();
+        double took = bs_mono_ms() - t0;
         pthread_mutex_lock(&tc->lock);
-        count_upload(tc, n, last_ms - t0);
+        tc->thread_uploads += n;
         tc->batches++;
+        tc->batch_ms_total += took;
+        if (took > tc->batch_ms_max)
+            tc->batch_ms_max = took;
         last->job_next = tc->results;
         tc->results = batch;
         __atomic_store_n(&tc->results_waiting, true, __ATOMIC_RELEASE);

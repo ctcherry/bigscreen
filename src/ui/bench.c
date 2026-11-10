@@ -17,7 +17,6 @@
 #include "ui/bench_rules.h"
 #include "ui/gfx.h"
 #include "ui/mono.h"
-#include "ui/textures.h"
 
 #define COLD_START_BAR_MS 1000.0
 #define COLD_START_GIVE_UP_MS 30000.0
@@ -27,9 +26,8 @@
 #define HIDE_GRACE_MS 600.0 /* the window needs a moment to be hidden / the output to stall */
 #define MISSED_BAR_PCT 1.0
 /* The idle phase starts once no frame has been drawn for this long, so the
- * upload thread has parked its GL context (textures.h; on Windows that
- * ends the driver's thread for it). */
-#define UPLOADS_PARKED_MS ((BS_TEXTURES_UPLOAD_IDLE_S + 1) * 1000.0)
+ * art has finished loading and the last frame's work has settled. */
+#define IDLE_SETTLE_MS 3000.0
 /* The driver baseline: one plain GL window and context, idle, sampled at
  * create before the renderer, its upload context and the workers exist. */
 #define DRIVER_BASELINE_SETTLE_MS 500.0
@@ -457,7 +455,7 @@ bool bs_bench_poll(bs_bench *b, bs_core *core, double now)
             b->rev_changed_at = now;
         }
         bool quiet = now - b->rev_changed_at >= QUIET_BEFORE_SCRIPT_MS &&
-                     (!b->have_prev || now - b->last_swap >= UPLOADS_PARKED_MS);
+                     (!b->have_prev || now - b->last_swap >= IDLE_SETTLE_MS);
         bool settled = now >= b->cold_abs + SETTLE_AFTER_HOME_MS &&
                        (quiet || now >= b->cold_abs + QUIET_GIVE_UP_AFTER_HOME_MS);
         if (b->cold_ms >= 0 && settled) {
@@ -492,8 +490,8 @@ double bs_bench_next_deadline_ms(const bs_bench *b)
         double due = b->cold_abs + SETTLE_AFTER_HOME_MS;
         if (b->rev_changed_at + QUIET_BEFORE_SCRIPT_MS > due)
             due = b->rev_changed_at + QUIET_BEFORE_SCRIPT_MS;
-        if (b->have_prev && b->last_swap + UPLOADS_PARKED_MS > due)
-            due = b->last_swap + UPLOADS_PARKED_MS;
+        if (b->have_prev && b->last_swap + IDLE_SETTLE_MS > due)
+            due = b->last_swap + IDLE_SETTLE_MS;
         double cap = b->cold_abs + QUIET_GIVE_UP_AFTER_HOME_MS;
         return due < cap ? due : cap;
     }
