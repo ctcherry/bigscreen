@@ -25,7 +25,8 @@
  *     the Artwork Pipeline to make it first; bs_textures_art_ready, called
  *     when the Artwork Pipeline finishes a handle, makes it look again.
  *   - Textures not wanted lately are dropped once more than
- *     BS_TEXTURES_MAX_MB are resident (the files stay on disk).
+ *     BS_TEXTURES_MAX_MB are resident at 1080p, twice that at 4K (the
+ *     files stay on disk).
  *
  * Main thread only, with the GL context current, except the loaders.
  */
@@ -36,8 +37,9 @@
 
 #include "platform/artwork.h"
 
-/* Resident textures, at most: about 400 posters at 1080p (240x360 with
- * mipmaps, 0.45 MB), 100 at 4K (1.8 MB); a backdrop is 8 MB. */
+/* Resident textures, at most, at 1080p: about 400 posters (240x360 with
+ * mipmaps, 0.45 MB); a backdrop is 8 MB. Scaled with the framebuffer's
+ * area up to twice this at 4K (about 200 full-size posters, 1.8 MB). */
 #define BS_TEXTURES_MAX_MB 192
 #define BS_ART_FADE_MS 300.0
 

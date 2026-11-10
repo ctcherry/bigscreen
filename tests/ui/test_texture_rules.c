@@ -120,6 +120,18 @@ static void test_over_cap_drops_the_first_until_under(void)
     CHECK(bs_fit_over_cap(50, 100, NULL, 0) == 0);
 }
 
+static void test_caps_grow_with_the_framebuffer_up_to_a_limit(void)
+{
+    size_t mb = 1u << 20;
+    CHECK(bs_fit_scale_cap(192 * mb, 1920, 1080, 2) == 192 * mb);
+    CHECK(bs_fit_scale_cap(192 * mb, 1280, 720, 2) == 192 * mb); /* never below the 1080p cap */
+    CHECK(bs_fit_scale_cap(192 * mb, 3840, 2160, 2) == 384 * mb);
+    CHECK(bs_fit_scale_cap(48 * mb, 3840, 2160, 4) == 192 * mb);
+    CHECK(bs_fit_scale_cap(48 * mb, 2560, 1440, 4) > 85 * mb); /* 1.78x */
+    CHECK(bs_fit_scale_cap(48 * mb, 2560, 1440, 4) < 86 * mb);
+    CHECK(bs_fit_scale_cap(48 * mb, 0, 0, 4) == 48 * mb);
+}
+
 int main(void)
 {
     RUN(test_a_poster_at_1080p_decodes_at_half);
@@ -132,5 +144,6 @@ int main(void)
     RUN(test_texture_bytes);
     RUN(test_decoded_art_goes_stale_after_keep_frames);
     RUN(test_over_cap_drops_the_first_until_under);
+    RUN(test_caps_grow_with_the_framebuffer_up_to_a_limit);
     return test_report();
 }

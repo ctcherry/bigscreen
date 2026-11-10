@@ -62,6 +62,12 @@ size_t bs_fit_texture_bytes(int w, int h, bool mips);
  * asked") once no painter has asked for it for keep_frames frames. */
 bool bs_fit_stale(uint64_t frame, uint64_t last_wanted, uint64_t keep_frames);
 
+/* A byte cap set for a 1080p framebuffer, for this one: scaled by the
+ * framebuffer's area over 1080p's (fitted art grows with it, up to the
+ * file's size), from 1 up to max_factor. A degenerate framebuffer counts
+ * as 1080p. */
+size_t bs_fit_scale_cap(size_t cap_1080p, int fb_w, int fb_h, double max_factor);
+
 /* Of n textures ordered first to drop first, with their sizes, how many to
  * drop to bring `total` bytes to at most `cap`. */
 size_t bs_fit_over_cap(size_t total, size_t cap, const size_t *bytes, size_t n);

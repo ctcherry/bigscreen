@@ -21,7 +21,11 @@
 #define MAX_QUEUED 6 /* loads handed to the loaders at once */
 #define POOL 16      /* dropped textures kept for reuse by the next of the same size and levels */
 #define STALE_FRAMES 30 /* decoded art nobody asked for in this many frames is dropped before its upload */
-#define DECODED_CAP (48u << 20) /* decoded art waiting for upload, at most (bytes) */
+/* Decoded art waiting for upload, at most (bytes) at 1080p; 4x that at 4K,
+ * where the art isn't fitted smaller. */
+#define DECODED_CAP_1080P (48u << 20)
+#define DECODED_CAP_MAX_FACTOR 4.0
+#define RESIDENT_CAP_MAX_FACTOR 2.0 /* BS_TEXTURES_MAX_MB at 1080p, twice that at 4K */
 #define UP_RING_BYTES (32u << 20) /* the upload thread's staging buffer */
 #define LAT_MAX 8192 /* art-ready samples kept for the log */
 #define HURRY_EVERY_MS 1000.0 /* a missing texture on screen asks the Artwork Pipeline again after this */
@@ -415,7 +419,9 @@ void bs_textures_destroy(bs_textures *tc)
         BS_LOG_I("ui",
                  "art textures: %zu evicted off screen over the %d MB cap (loaded again when wanted), "
                  "%zu loads found no file yet (placeholder until the art is made); no upload is skipped or lost",
-                 tc->evictions, BS_TEXTURES_MAX_MB, tc->missing);
+                 tc->evictions, (int)(bs_fit_scale_cap((size_t)BS_TEXTURES_MAX_MB << 20, tc->fb_w, tc->fb_h,
+                                                       RESIDENT_CAP_MAX_FACTOR) >> 20),
+                 tc->missing);
     for (size_t i = 0; i < BUCKETS; i++) {
         for (entry *e = tc->buckets[i], *next; e; e = next) {
             next = e->next;
@@ -995,7 +1001,16 @@ static int cmp_last_wanted(const void *a, const void *b)
     return x->last_wanted < y->last_wanted ? -1 : x->last_wanted > y->last_wanted;
 }
 
-static bool over_cap(const bs_textures *tc) { return tc->resident_bytes > (size_t)BS_TEXTURES_MAX_MB << 20; }
+static bool over_cap(const bs_textures *tc)
+{
+    return tc->resident_bytes >
+           bs_fit_scale_cap((size_t)BS_TEXTURES_MAX_MB << 20, tc->fb_w, tc->fb_h, RESIDENT_CAP_MAX_FACTOR);
+}
+
+static size_t decoded_cap(const bs_textures *tc)
+{
+    return bs_fit_scale_cap(DECODED_CAP_1080P, tc->fb_w, tc->fb_h, DECODED_CAP_MAX_FACTOR);
+}
 
 /* Drops the least recently wanted textures (not wanted this frame) while
  * over the cap. */
@@ -1048,13 +1063,14 @@ static void prune_waiting(bs_textures *tc)
             tc->waiting.items[kept++] = e;
     }
     tc->waiting.count = kept;
-    if (tc->decoded_bytes <= DECODED_CAP)
+    size_t cap = decoded_cap(tc);
+    if (tc->decoded_bytes <= cap)
         return;
     qsort(tc->waiting.items, tc->waiting.count, sizeof *tc->waiting.items, cmp_least_wanted);
     size_t *bytes = bs_xcalloc(tc->waiting.count, sizeof *bytes);
     for (size_t i = 0; i < tc->waiting.count; i++)
         bytes[i] = ((entry *)tc->waiting.items[i])->bytes;
-    size_t drop = bs_fit_over_cap(tc->decoded_bytes, DECODED_CAP, bytes, tc->waiting.count);
+    size_t drop = bs_fit_over_cap(tc->decoded_bytes, cap, bytes, tc->waiting.count);
     free(bytes);
     for (size_t i = 0; i < drop; i++)
         forget_decoded(tc, tc->waiting.items[i]);
@@ -1182,7 +1198,7 @@ void bs_textures_end_frame(bs_textures *tc)
     /* The loads asked for while drawing, visible ones first; prefetches
      * wait while decoded art piles up. */
     dispatch(tc, &tc->want_now);
-    if (tc->decoded_bytes < DECODED_CAP)
+    if (tc->decoded_bytes < decoded_cap(tc))
         dispatch(tc, &tc->want_soon);
     bs_ptr_list_clear(&tc->want_now, NULL);
     bs_ptr_list_clear(&tc->want_soon, NULL);

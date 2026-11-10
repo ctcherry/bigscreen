@@ -65,6 +65,13 @@ bool bs_fit_stale(uint64_t frame, uint64_t last_wanted, uint64_t keep_frames)
     return frame > last_wanted + keep_frames;
 }
 
+size_t bs_fit_scale_cap(size_t cap_1080p, int fb_w, int fb_h, double max_factor)
+{
+    double f = fb_w > 0 && fb_h > 0 ? (double)fb_w * fb_h / (BS_CANVAS_W * BS_CANVAS_H) : 1;
+    f = f < 1 ? 1 : f > max_factor ? max_factor : f;
+    return (size_t)((double)cap_1080p * f);
+}
+
 size_t bs_fit_over_cap(size_t total, size_t cap, const size_t *bytes, size_t n)
 {
     size_t i = 0;
