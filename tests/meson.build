@@ -140,9 +140,12 @@ if host_system != 'windows'
 endif
 
 # Windows always has a display: `keys` opens its window there, and
-# WM_CLOSE ends it.
+# WM_CLOSE ends it. bigscreen.com, the console launcher, passes output,
+# exit codes and arguments through.
 if host_system == 'windows'
-  cli_tests += ['test_cli_keys_win32']
+  cli_tests += ['test_cli_keys_win32', 'test_cli_launcher_win32']
+  cli_depends += [bigscreen_com]
+  cli_env += {'BIGSCREEN_COM': host_drive + bigscreen_com.full_path()}
 endif
 
 # The forking Supervisor is Linux only: the real Supervisor around a fake

@@ -2,7 +2,9 @@
  * The `bigscreen` entry on Windows: wmain, so the arguments arrive as
  * UTF-16 whatever the code page, converted here to the UTF-8 the rest of
  * bigscreen uses. No Supervisor on Windows (ADR 0011); single instance
- * comes with ticket 12.
+ * comes with ticket 12. bigscreen.exe is a GUI-subsystem exe: from a
+ * console it is run through bigscreen.com (launcher_win32.c), which hands
+ * it pipes for stdout and stderr.
  */
 #include <stdio.h>
 #include <stdlib.h>

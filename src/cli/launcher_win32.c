@@ -1,0 +1,209 @@
+/*
+ * `bigscreen.com`, the console launcher (spec, module 11; ADR 0011).
+ * bigscreen.exe is a GUI-subsystem exe, so a shortcut or a double-click
+ * opens no console. Typed in cmd or PowerShell, `bigscreen` finds this
+ * console exe first (PATHEXT lists .COM before .EXE). It runs bigscreen.exe
+ * from its own folder with the same command line, copies the app's stdout
+ * and stderr to its own, waits, and exits with the app's exit code.
+ *
+ * The app writes into pipes, not into the console: a GUI process holds no
+ * console of its own, and is never sent the console's Ctrl+C. Ctrl+C and
+ * Ctrl+Break come here instead: they post WM_CLOSE to the app's visible
+ * windows (the app then closes as it does for Alt+F4), or, with no window
+ * (a CLI command), end it with TerminateProcess.
+ *
+ * Windows only, Win32 and the CRT only: no core, no SDL.
+ */
+#include <stdbool.h>
+#include <stdlib.h>
+#include <wchar.h>
+#include <windows.h>
+
+/* As a shell reports a Ctrl+C on Linux (128 + SIGINT). */
+#define EXIT_INTERRUPTED 130
+
+static HANDLE app_process;
+static DWORD app_pid;
+
+/* Writes a message to our stderr (UTF-16 to UTF-8; there is no app yet
+ * whose output it could mix with). */
+static void say(const wchar_t *text)
+{
+    char buf[1024];
+    int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, buf, sizeof buf, NULL, NULL);
+    DWORD written;
+    if (n > 1)
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), buf, (DWORD)(n - 1), &written, NULL);
+}
+
+/* bigscreen.exe beside this exe: our own path with its extension swapped.
+ * NULL if it can't be had. */
+static wchar_t *app_path(void)
+{
+    for (DWORD cap = MAX_PATH;; cap *= 2) {
+        wchar_t *path = malloc((cap + 4) * sizeof *path);
+        if (!path)
+            return NULL;
+        DWORD n = GetModuleFileNameW(NULL, path, cap);
+        if (n == 0) {
+            free(path);
+            return NULL;
+        }
+        if (n < cap) {
+            wchar_t *dot = wcsrchr(path, L'.');
+            wchar_t *slash = wcsrchr(path, L'\\');
+            if (!dot || (slash && dot < slash))
+                dot = path + n;
+            wcscpy(dot, L".exe");
+            return path;
+        }
+        free(path);
+        if (cap >= 32768)
+            return NULL;
+    }
+}
+
+/* ---- Output ------------------------------------------------------------- */
+
+typedef struct relay {
+    HANDLE from; /* our end of the app's pipe */
+    HANDLE to;   /* our stdout or stderr (may be NULL: discarded) */
+    HANDLE thread;
+} relay;
+
+/* Copies one pipe to one of our outputs until the app closes it. Bytes go
+ * through untouched (UTF-8 stays UTF-8). */
+static DWORD WINAPI relay_main(void *arg)
+{
+    relay *r = arg;
+    char buf[4096];
+    DWORD got, written;
+    while (ReadFile(r->from, buf, sizeof buf, &got, NULL) && got > 0) {
+        if (r->to && r->to != INVALID_HANDLE_VALUE)
+            WriteFile(r->to, buf, got, &written, NULL);
+    }
+    return 0;
+}
+
+/* ---- Ctrl+C ------------------------------------------------------------- */
+
+typedef struct close_ctx {
+    DWORD pid;
+    bool posted;
+} close_ctx;
+
+static BOOL CALLBACK close_window(HWND hwnd, LPARAM arg)
+{
+    close_ctx *c = (close_ctx *)arg;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == c->pid && IsWindowVisible(hwnd) && PostMessageW(hwnd, WM_CLOSE, 0, 0))
+        c->posted = true;
+    return TRUE;
+}
+
+/* Runs on a thread of its own that Windows starts for the event. TRUE:
+ * handled, so this launcher stays and keeps waiting for the app's exit. */
+static BOOL WINAPI on_console_event(DWORD event)
+{
+    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT)
+        return FALSE;
+    close_ctx c = {.pid = app_pid};
+    EnumWindows(close_window, (LPARAM)&c);
+    if (!c.posted)
+        TerminateProcess(app_process, EXIT_INTERRUPTED);
+    return TRUE;
+}
+
+/* ---- Main --------------------------------------------------------------- */
+
+int wmain(void)
+{
+    wchar_t *exe = app_path();
+    if (!exe) {
+        say(L"bigscreen: couldn't find its own folder.\n");
+        return 1;
+    }
+
+    /* The app's stdout and stderr are pipes we read; its stdin is the null
+     * device. It inherits exactly these three handles. */
+    SECURITY_ATTRIBUTES inherit = {.nLength = sizeof inherit, .bInheritHandle = TRUE};
+    relay relays[2] = {{.to = GetStdHandle(STD_OUTPUT_HANDLE)}, {.to = GetStdHandle(STD_ERROR_HANDLE)}};
+    HANDLE child_ends[2];
+    for (int i = 0; i < 2; i++) {
+        if (!CreatePipe(&relays[i].from, &child_ends[i], &inherit, 0)) {
+            say(L"bigscreen: couldn't make a pipe for its output.\n");
+            return 1;
+        }
+        SetHandleInformation(relays[i].from, HANDLE_FLAG_INHERIT, 0);
+    }
+    HANDLE in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0, NULL);
+    if (in == INVALID_HANDLE_VALUE) {
+        say(L"bigscreen: couldn't open the null device.\n");
+        return 1;
+    }
+
+    HANDLE handles[3] = {in, child_ends[0], child_ends[1]};
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs = malloc(size);
+    if (!attrs || !InitializeProcThreadAttributeList(attrs, 1, 0, &size) ||
+        !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof handles, NULL, NULL)) {
+        say(L"bigscreen: couldn't set up the app's handles.\n");
+        return 1;
+    }
+    STARTUPINFOEXW si = {.StartupInfo = {.cb = sizeof si}};
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = in;
+    si.StartupInfo.hStdOutput = child_ends[0];
+    si.StartupInfo.hStdError = child_ends[1];
+    si.lpAttributeList = attrs;
+
+    /* Our command line as typed, UTF-16 and untouched, so the app parses
+     * the same arguments we were given (its argv[0] is whatever was
+     * typed; the app finds its folder from its own module path). */
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(exe, GetCommandLineW(), NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL,
+                        &si.StartupInfo, &pi)) {
+        DWORD err = GetLastError();
+        wchar_t msg[64];
+        say(L"bigscreen: couldn't start ");
+        say(exe);
+        swprintf(msg, sizeof msg / sizeof *msg, L" (Windows error %lu).\n", (unsigned long)err);
+        say(msg);
+        return 1;
+    }
+    DeleteProcThreadAttributeList(attrs);
+    free(attrs);
+    free(exe);
+    CloseHandle(pi.hThread);
+    CloseHandle(in);
+    CloseHandle(child_ends[0]);
+    CloseHandle(child_ends[1]);
+    app_process = pi.hProcess;
+    app_pid = pi.dwProcessId;
+    SetConsoleCtrlHandler(on_console_event, TRUE);
+
+    for (int i = 0; i < 2; i++) {
+        relays[i].thread = CreateThread(NULL, 0, relay_main, &relays[i], 0, NULL);
+        if (!relays[i].thread) {
+            say(L"bigscreen: couldn't start a thread for its output.\n");
+            TerminateProcess(app_process, 1);
+            return 1;
+        }
+    }
+
+    WaitForSingleObject(app_process, INFINITE);
+    /* The pipes end when the app (and anything it passed them to) has
+     * gone; whatever it wrote last is still on its way here. */
+    for (int i = 0; i < 2; i++) {
+        WaitForSingleObject(relays[i].thread, INFINITE);
+        CloseHandle(relays[i].thread);
+        CloseHandle(relays[i].from);
+    }
+
+    DWORD code = 1;
+    GetExitCodeProcess(app_process, &code);
+    CloseHandle(app_process);
+    return (int)code;
+}

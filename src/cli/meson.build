@@ -40,6 +40,18 @@ if host_system == 'windows'
     # The debug symbols as bigscreen.pdb beside the exe (kept on the dev box
     # per build; the zip's exe is stripped).
     link_args: ['-municode', '-Wl,--pdb='],
+    # GUI subsystem: a shortcut or double-click opens no console, and the
+    # logs go to the log file. Consoles run bigscreen.com instead.
+    win_subsystem: 'windows',
+    install: true,
+  )
+  # bigscreen.com, the console launcher (launcher_win32.c): beside the exe,
+  # so `bigscreen` typed in a console finds it first (PATHEXT has .COM
+  # before .EXE). Win32 only, no core.
+  bigscreen_com = executable('bigscreen', files('launcher_win32.c'),
+    name_suffix: 'com',
+    link_args: ['-municode'],
+    win_subsystem: 'console',
     install: true,
   )
   # Shipped data sits beside the exe (bs_data_root_next_to_binary).
