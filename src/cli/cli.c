@@ -141,8 +141,6 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
 
 static bool g_bench; /* --bench: handed to the window by run_window */
 
-static const char *env_lookup(const char *name) { return getenv(name); }
-
 /* How this host spells paths: the fs port says (util.h). */
 static bs_path_style host_style(void) { return bs_posix_fs()->path_style; }
 
@@ -706,7 +704,7 @@ int bs_cli_main(int argc, char **argv)
     bs_log_file_sink_install(&sink);
 
     bs_paths paths;
-    if (!bs_paths_from_env(env_lookup, &paths)) {
+    if (!bs_host_paths(&paths)) {
         BS_LOG_E("startup", "HOME isn't set and neither are the XDG_*_HOME variables, so bigscreen doesn't know where its files go. Set HOME.");
         return BS_EXIT_FAILED;
     }

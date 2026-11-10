@@ -30,6 +30,7 @@ core_tests = [
   'test_notices',
   'test_path_map',
   'test_path_style',
+  'test_paths',
   'test_playback',
   'test_home',
   'test_follow_marks',

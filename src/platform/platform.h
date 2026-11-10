@@ -10,7 +10,12 @@
 #include <stdio.h>
 
 #include "core/log.h"
+#include "core/paths.h"
 #include "core/ports.h"
+
+/* This host's folders (core/paths.h): its flavour, its environment lookup
+ * and fallback, and the account name. False when they can't be found. */
+bool bs_host_paths(bs_paths *out);
 
 const bs_fs_port *bs_posix_fs(void);
 /* The fs port's asynchronous probe_start (ports.h) answers on a worker
