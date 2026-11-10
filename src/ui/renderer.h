@@ -42,9 +42,17 @@ void bs_renderer_destroy(bs_renderer *r);
 bool bs_renderer_update(bs_renderer *r, const bs_screen_model *model, double now_ms);
 /* Draws one frame of the last model into the current framebuffer. */
 void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, int fb_h, double now_ms);
-/* Monotonic ms when the last running animation ends, or -1 if none. Art
- * waiting to upload counts as an animation ending next millisecond. */
+/* Monotonic ms when the last running animation ends, or -1 if none. With
+ * BIGSCREEN_UPLOAD_PUMP=0, art waiting to upload counts as an animation
+ * ending next millisecond. */
 double bs_renderer_animations_end(const bs_renderer *r, double now_ms);
+/* Art uploads between frames (textures.h): while they are pending, the
+ * loop calls bs_renderer_pump_uploads every BS_UPLOAD_PUMP_MS without
+ * drawing, and draws when it returns true (art on screen is ready). Not
+ * pending with BIGSCREEN_UPLOAD_PUMP=0: then uploads keep frames coming. */
+bool bs_renderer_uploads_pending(const bs_renderer *r);
+bool bs_renderer_pump_uploads(bs_renderer *r, double now_ms);
+#define BS_UPLOAD_PUMP_MS 8.0 /* between pumps */
 /* The Artwork Pipeline (may be NULL), which art on screen and not made yet
  * asks to hurry (textures.h). */
 void bs_renderer_set_artwork(bs_renderer *r, struct bs_artwork *artwork);

@@ -181,6 +181,21 @@ static void test_the_baked_backdrop_darkens_toward_the_left_and_bottom(void)
     CHECK(bs_backdrop_shade(0.6f, 0, 1) < bs_backdrop_shade(0.6f, 0.5f, 0.5f));
 }
 
+/* The landscape card's foot shade, as cards.c drew it: nothing at the top,
+ * 72% black at the foot, each row by its centre; colour only. */
+static void test_the_baked_foot_darkens_toward_the_bottom(void)
+{
+    bs_image img = solid(8, 100, 4, 200, 100, 50);
+    bs_image_bake_foot(&img, 0.72f);
+    CHECK_INT(px(&img, 3, 0)[0], 199); /* 200 * (1 - 0.72 * 0.005) */
+    CHECK_INT(px(&img, 3, 50)[0], 127); /* 200 * (1 - 0.72 * 0.505) */
+    CHECK_INT(px(&img, 3, 99)[0], 57);  /* 200 * (1 - 0.72 * 0.995) */
+    CHECK_INT(px(&img, 3, 99)[1], 28);
+    CHECK_INT(px(&img, 3, 99)[3], 255);
+    CHECK_INT(px(&img, 0, 70)[2], px(&img, 7, 70)[2]); /* the same across a row */
+    bs_image_free(&img);
+}
+
 static void test_gradient_runs_top_to_bottom(void)
 {
     bs_image img = bs_image_new(3, 11, 3);
@@ -236,6 +251,7 @@ int main(void)
     RUN(test_blur_spreads_a_point_and_keeps_flat_areas);
     RUN(test_darken_scales_colour_not_alpha);
     RUN(test_the_baked_backdrop_darkens_toward_the_left_and_bottom);
+    RUN(test_the_baked_foot_darkens_toward_the_bottom);
     RUN(test_gradient_runs_top_to_bottom);
     RUN(test_mip_chain_matches_gl_sizes_and_averages);
     return test_report();

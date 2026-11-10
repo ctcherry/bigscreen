@@ -29,7 +29,8 @@ static char *shown_path(const char *path) { return bs_path_display(bs_host_fs()-
 
 /* ---- Names ---------------------------------------------------------------------- */
 
-static const char *const variant_suffix[BS_ART_VARIANT_COUNT] = {"card.jpg", "backdrop.jpg", "logo.png"};
+static const char *const variant_suffix[BS_ART_VARIANT_COUNT] = {"card.jpg", "backdrop.jpg", "logo.png",
+                                                                        "card2.jpg"};
 
 char *bs_art_variant_path(const char *art_dir, const char *handle, bs_art_variant variant)
 {
@@ -58,7 +59,7 @@ static int variants_for(bs_artwork_role role, bool fallback, bs_art_variant out[
         return fallback ? 2 : 1;
     case BS_ARTWORK_FANART:
         out[0] = BS_ART_BACKDROP;
-        out[1] = BS_ART_CARD;
+        out[1] = BS_ART_LANDSCAPE;
         return 2;
     case BS_ARTWORK_CLEARLOGO:
         out[0] = BS_ART_LOGO;
@@ -420,9 +421,36 @@ static bool make_fanart(bs_artwork *a, const op *o, const bs_image *img)
     bs_image_free(&backdrop);
     if (ok) {
         bs_image card = bs_image_cover(img, BS_ART_LANDSCAPE_W, BS_ART_LANDSCAPE_H);
-        ok = write_variant(a, o->handle, BS_ART_CARD, &card);
+        bs_image_bake_foot(&card, BS_ART_LANDSCAPE_FOOT);
+        ok = write_variant(a, o->handle, BS_ART_LANDSCAPE, &card);
         bs_image_free(&card);
     }
+    return ok;
+}
+
+/* A fanart card made before the foot shade was baked (.card.jpg): baked
+ * from that file into .card2.jpg, which replaces it, with no download.
+ * False if there is none, or it can't be read. */
+static bool convert_landscape(bs_artwork *a, const op *o)
+{
+    char *old = bs_art_variant_path(a->dir, o->handle, BS_ART_CARD);
+    char *backdrop = bs_art_variant_path(a->dir, o->handle, BS_ART_BACKDROP);
+    long long size = 0;
+    bool ok = bs_osfile_size(backdrop, &size) == 0 && size > 0;
+    bs_image card = {0};
+    char *error = NULL;
+    ok = ok && bs_image_load(old, 0, 0, &card, &error);
+    ok = ok && card.w == BS_ART_LANDSCAPE_W && card.h == BS_ART_LANDSCAPE_H;
+    if (ok) {
+        bs_image_bake_foot(&card, BS_ART_LANDSCAPE_FOOT);
+        ok = write_variant(a, o->handle, BS_ART_LANDSCAPE, &card);
+    }
+    if (ok)
+        bs_osfile_remove(old);
+    bs_image_free(&card);
+    free(error);
+    free(backdrop);
+    free(old);
     return ok;
 }
 
@@ -483,6 +511,10 @@ static bool do_request(bs_artwork *a, op *o)
 {
     if (have_all(a, o)) {
         finish(a, o->handle, false);
+        return false;
+    }
+    if (o->role == BS_ARTWORK_FANART && convert_landscape(a, o)) {
+        finish(a, o->handle, true);
         return false;
     }
     if (o->role == BS_ARTWORK_TITLE_CARD) {

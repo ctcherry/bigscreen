@@ -126,6 +126,7 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
     /* Art uploads first, under the per-frame budget: tight while something
      * moves, so an upload never costs a vsync. */
     bool animating = tweens_end(r, now_ms) > now_ms;
+    bs_textures_set_framebuffer(r->textures, fb_w, fb_h);
     bs_textures_begin_frame(r->textures, now_ms, animating ? BS_UPLOAD_BUDGET_ANIMATING_MS : BS_UPLOAD_BUDGET_IDLE_MS);
     bs_hits_begin(); /* the painters and the rail report where items go (hit.h) */
     /* Playback: the loop has rendered the video into the framebuffer, so
@@ -185,10 +186,21 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
 double bs_renderer_animations_end(const bs_renderer *r, double now_ms)
 {
     double end = tweens_end(r, now_ms);
-    /* Decoded art waiting for upload keeps frames coming. */
-    if (bs_textures_uploads_pending(r->textures) && end < now_ms + 1)
+    /* Decoded art waiting for upload keeps frames coming, unless it is
+     * pumped between frames (bs_renderer_pump_uploads). */
+    if (!bs_textures_pumping(r->textures) && bs_textures_uploads_pending(r->textures) && end < now_ms + 1)
         end = now_ms + 1;
     return end;
+}
+
+bool bs_renderer_uploads_pending(const bs_renderer *r)
+{
+    return bs_textures_pumping(r->textures) && bs_textures_uploads_pending(r->textures);
+}
+
+bool bs_renderer_pump_uploads(bs_renderer *r, double now_ms)
+{
+    return bs_textures_pump(r->textures, now_ms, BS_UPLOAD_BUDGET_IDLE_MS);
 }
 
 void bs_renderer_art_ready(bs_renderer *r, const char *handle) { bs_textures_art_ready(r->textures, handle); }

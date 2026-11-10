@@ -44,6 +44,10 @@ void bs_image_darken(bs_image *img, float factor);
  * GPU headroom): dimmed overall to `base`, and darkened further toward the
  * left (where text sits) and the bottom (where rows sit). */
 void bs_image_bake_backdrop(bs_image *img, float base);
+/* The landscape card's foot shade (cards.c drew it over the art every
+ * frame): black from 0 at the top to `alpha` at the bottom, blended over,
+ * so each row is multiplied by 1 - alpha * (y + 0.5) / h. */
+void bs_image_bake_foot(bs_image *img, float alpha);
 /* The darkening factor bs_image_bake_backdrop applies at (x, y), for tests
  * and for anything that must match it. */
 float bs_backdrop_shade(float base, float fx, float fy);

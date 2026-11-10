@@ -257,6 +257,7 @@ ui_tests = [
   'test_dev_aids',
   'test_display_follow',
   'test_pace_rules',
+  'test_texture_rules',
   'test_ui_math',
   'test_visibility',
 ]

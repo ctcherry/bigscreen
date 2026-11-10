@@ -1,0 +1,149 @@
+/* The texture cache's pure rules (src/ui/texture_rules.c): the size art is
+ * decoded at for the framebuffer, which art gets mip levels, and the
+ * pruning and byte caps. */
+#include "../test.h"
+#include "ui/texture_rules.h"
+
+static void fit(bs_fit_kind kind, int w, int h, int fb_w, int fb_h, int *scale)
+{
+    int min_w, min_h;
+    bs_fit_min_size(kind, w, h, fb_w, fb_h, &min_w, &min_h);
+    *scale = bs_fit_jpeg_scale(w, h, min_w, min_h);
+}
+
+static void test_a_poster_at_1080p_decodes_at_half(void)
+{
+    int min_w, min_h, m;
+    bs_fit_min_size(BS_FIT_CARD, 480, 720, 1920, 1080, &min_w, &min_h);
+    /* The biggest poster card (224x336) and a margin, no more. */
+    CHECK(min_w >= 224 && min_h >= 336);
+    CHECK(min_w <= 240 && min_h <= 360);
+    fit(BS_FIT_CARD, 480, 720, 1920, 1080, &m);
+    CHECK_INT(m, 4); /* 240x360 */
+}
+
+static void test_a_landscape_card_at_1080p_decodes_at_five_eighths(void)
+{
+    int m;
+    fit(BS_FIT_CARD, 800, 450, 1920, 1080, &m);
+    CHECK_INT(m, 5); /* 500x281 covers 420x236 and the margin */
+}
+
+static void test_4k_keeps_the_full_size(void)
+{
+    int m;
+    fit(BS_FIT_CARD, 480, 720, 3840, 2160, &m);
+    CHECK_INT(m, 8);
+    fit(BS_FIT_CARD, 800, 450, 3840, 2160, &m);
+    CHECK_INT(m, 8);
+    fit(BS_FIT_BACKDROP, 1920, 1080, 3840, 2160, &m);
+    CHECK_INT(m, 8);
+    /* The dev box's 3840x2015 window: still full size. */
+    fit(BS_FIT_CARD, 480, 720, 3840, 2015, &m);
+    CHECK_INT(m, 8);
+}
+
+static void test_backdrops_and_logos_stay_full_at_1080p(void)
+{
+    int m;
+    fit(BS_FIT_BACKDROP, 1920, 1080, 1920, 1080, &m);
+    CHECK_INT(m, 8);
+    fit(BS_FIT_BACKDROP, 960, 540, 1920, 1080, &m); /* the fallback: drawn full screen too */
+    CHECK_INT(m, 8);
+    int min_w, min_h;
+    bs_fit_min_size(BS_FIT_LOGO, 800, 310, 1920, 1080, &min_w, &min_h);
+    CHECK(min_w >= 720); /* the playback hold's 720x280 box */
+}
+
+static void test_a_small_window_decodes_smaller_still(void)
+{
+    int m;
+    fit(BS_FIT_CARD, 480, 720, 960, 540, &m);
+    CHECK_INT(m, 2); /* 120x180 covers 112x168 and the margin */
+    fit(BS_FIT_BACKDROP, 1920, 1080, 1280, 720, &m);
+    CHECK_INT(m, 6);
+    /* Letterboxed: the cards follow the fitted canvas, the backdrop the window. */
+    fit(BS_FIT_CARD, 480, 720, 3840, 1080, &m);
+    CHECK_INT(m, 4);
+    fit(BS_FIT_BACKDROP, 1920, 1080, 3840, 1080, &m);
+    CHECK_INT(m, 8);
+}
+
+static void test_a_degenerate_framebuffer_or_image_is_full_size(void)
+{
+    int min_w, min_h;
+    bs_fit_min_size(BS_FIT_CARD, 480, 720, 0, 0, &min_w, &min_h);
+    CHECK_INT(min_w, 480);
+    CHECK_INT(min_h, 720);
+    bs_fit_min_size(BS_FIT_CARD, 0, 720, 1920, 1080, &min_w, &min_h);
+    CHECK_INT(min_w, 0);
+    CHECK_INT(bs_fit_jpeg_scale(480, 720, 480, 720), 8);
+    CHECK_INT(bs_fit_jpeg_scale(480, 720, 1, 1), 1);
+}
+
+static void test_only_full_size_backdrops_go_without_mips(void)
+{
+    CHECK(!bs_fit_needs_mips(BS_FIT_BACKDROP, 1920));
+    CHECK(!bs_fit_needs_mips(BS_FIT_BACKDROP, 1280));
+    CHECK(bs_fit_needs_mips(BS_FIT_BACKDROP, 960)); /* the fallback is a landscape card's art too */
+    CHECK(bs_fit_needs_mips(BS_FIT_CARD, 480));
+    CHECK(bs_fit_needs_mips(BS_FIT_CARD, 800));
+    CHECK(bs_fit_needs_mips(BS_FIT_LOGO, 800));
+}
+
+static void test_texture_bytes(void)
+{
+    CHECK(bs_fit_texture_bytes(1920, 1080, false) == (size_t)1920 * 1080 * 4);
+    /* A chain is about a third more. */
+    size_t with = bs_fit_texture_bytes(480, 720, true), without = bs_fit_texture_bytes(480, 720, false);
+    CHECK(with > without * 13 / 10 && with <= without * 4 / 3);
+    CHECK(bs_fit_texture_bytes(1, 1, true) == 4);
+    CHECK(bs_fit_texture_bytes(2, 1, true) == 12);
+}
+
+static void test_decoded_art_goes_stale_after_keep_frames(void)
+{
+    CHECK(!bs_fit_stale(100, 100, 10));
+    CHECK(!bs_fit_stale(110, 100, 10));
+    CHECK(bs_fit_stale(111, 100, 10));
+    CHECK(!bs_fit_stale(5, 0, 10)); /* early frames */
+}
+
+static void test_over_cap_drops_the_first_until_under(void)
+{
+    size_t bytes[] = {10, 20, 30, 40};
+    CHECK(bs_fit_over_cap(100, 100, bytes, 4) == 0);
+    CHECK(bs_fit_over_cap(101, 100, bytes, 4) == 1);
+    CHECK(bs_fit_over_cap(111, 100, bytes, 4) == 2);
+    CHECK(bs_fit_over_cap(200, 100, bytes, 4) == 4);
+    CHECK(bs_fit_over_cap(1000, 100, bytes, 4) == 4); /* can't get under: drops all it has */
+    CHECK(bs_fit_over_cap(50, 100, NULL, 0) == 0);
+}
+
+static void test_caps_grow_with_the_framebuffer_up_to_a_limit(void)
+{
+    size_t mb = 1u << 20;
+    CHECK(bs_fit_scale_cap(192 * mb, 1920, 1080, 2) == 192 * mb);
+    CHECK(bs_fit_scale_cap(192 * mb, 1280, 720, 2) == 192 * mb); /* never below the 1080p cap */
+    CHECK(bs_fit_scale_cap(192 * mb, 3840, 2160, 2) == 384 * mb);
+    CHECK(bs_fit_scale_cap(48 * mb, 3840, 2160, 4) == 192 * mb);
+    CHECK(bs_fit_scale_cap(48 * mb, 2560, 1440, 4) > 85 * mb); /* 1.78x */
+    CHECK(bs_fit_scale_cap(48 * mb, 2560, 1440, 4) < 86 * mb);
+    CHECK(bs_fit_scale_cap(48 * mb, 0, 0, 4) == 48 * mb);
+}
+
+int main(void)
+{
+    RUN(test_a_poster_at_1080p_decodes_at_half);
+    RUN(test_a_landscape_card_at_1080p_decodes_at_five_eighths);
+    RUN(test_4k_keeps_the_full_size);
+    RUN(test_backdrops_and_logos_stay_full_at_1080p);
+    RUN(test_a_small_window_decodes_smaller_still);
+    RUN(test_a_degenerate_framebuffer_or_image_is_full_size);
+    RUN(test_only_full_size_backdrops_go_without_mips);
+    RUN(test_texture_bytes);
+    RUN(test_decoded_art_goes_stale_after_keep_frames);
+    RUN(test_over_cap_drops_the_first_until_under);
+    RUN(test_caps_grow_with_the_framebuffer_up_to_a_limit);
+    return test_report();
+}
