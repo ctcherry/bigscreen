@@ -21,6 +21,17 @@ bool bs_image_decode(const unsigned char *data, size_t len, int min_w, int min_h
 /* The same for a file. */
 bool bs_image_load(const char *path, int min_w, int min_h, bs_image *out, char **error);
 
+/* For the texture loader: the file's own size goes to `fit` (if any),
+ * which says the smallest size it may be decoded at (a JPEG then scales
+ * while decoding, as above; PNG and WebP come out full size), and `rgba`
+ * decodes a JPEG straight to opaque RGBA. */
+typedef struct bs_image_want {
+    void (*fit)(void *ctx, int w, int h, int *min_w, int *min_h);
+    void *ctx;
+    bool rgba;
+} bs_image_want;
+bool bs_image_load_as(const char *path, const bs_image_want *want, bs_image *out, char **error);
+
 /* Writes `img` as a JPEG (RGB; any alpha is dropped) or a PNG (RGB or RGBA)
  * to `path`, through a temporary file renamed into place, so a reader never
  * sees half a file. false + *error on failure. */

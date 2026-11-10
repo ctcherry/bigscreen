@@ -32,7 +32,8 @@ static void jpeg_fail(j_common_ptr cinfo)
 
 static void jpeg_quiet(j_common_ptr cinfo, int level) { (void)cinfo, (void)level; }
 
-static bool decode_jpeg(const unsigned char *data, size_t len, int min_w, int min_h, bs_image *out, char **error)
+static bool decode_jpeg(const unsigned char *data, size_t len, int min_w, int min_h, const bs_image_want *want,
+                        bs_image *out, char **error)
 {
     struct jpeg_decompress_struct cinfo;
     jpeg_err err;
@@ -49,7 +50,10 @@ static bool decode_jpeg(const unsigned char *data, size_t len, int min_w, int mi
     jpeg_create_decompress(&cinfo);
     jpeg_mem_src(&cinfo, data, (unsigned long)len);
     jpeg_read_header(&cinfo, TRUE);
-    cinfo.out_color_space = JCS_RGB;
+    bool rgba = want && want->rgba;
+    cinfo.out_color_space = rgba ? JCS_EXT_RGBA : JCS_RGB;
+    if (want && want->fit)
+        want->fit(want->ctx, (int)cinfo.image_width, (int)cinfo.image_height, &min_w, &min_h);
     /* The smallest M/8 scale that still covers min_w x min_h. */
     cinfo.scale_denom = 8;
     cinfo.scale_num = 8;
@@ -63,10 +67,11 @@ static bool decode_jpeg(const unsigned char *data, size_t len, int min_w, int mi
     }
     cinfo.dct_method = JDCT_ISLOW;
     jpeg_start_decompress(&cinfo);
-    bs_image img = bs_image_new((int)cinfo.output_width, (int)cinfo.output_height, 3);
+    int c = rgba ? 4 : 3;
+    bs_image img = bs_image_new((int)cinfo.output_width, (int)cinfo.output_height, c);
     err.owned = img.px;
     while (cinfo.output_scanline < cinfo.output_height) {
-        JSAMPROW row = img.px + (size_t)cinfo.output_scanline * img.w * 3;
+        JSAMPROW row = img.px + (size_t)cinfo.output_scanline * img.w * c;
         jpeg_read_scanlines(&cinfo, &row, 1);
     }
     jpeg_finish_decompress(&cinfo);
@@ -120,12 +125,13 @@ static bool decode_webp(const unsigned char *data, size_t len, bs_image *out, ch
     return true;
 }
 
-bool bs_image_decode(const unsigned char *data, size_t len, int min_w, int min_h, bs_image *out, char **error)
+static bool decode(const unsigned char *data, size_t len, int min_w, int min_h, const bs_image_want *want, bs_image *out,
+                   char **error)
 {
     *out = (bs_image){0};
     *error = NULL;
     if (len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF)
-        return decode_jpeg(data, len, min_w, min_h, out, error);
+        return decode_jpeg(data, len, min_w, min_h, want, out, error);
     if (len >= 8 && memcmp(data, "\x89PNG\r\n\x1a\n", 8) == 0)
         return decode_png(data, len, out, error);
     if (len >= 12 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP", 4) == 0)
@@ -134,7 +140,12 @@ bool bs_image_decode(const unsigned char *data, size_t len, int min_w, int min_h
     return false;
 }
 
-bool bs_image_load(const char *path, int min_w, int min_h, bs_image *out, char **error)
+bool bs_image_decode(const unsigned char *data, size_t len, int min_w, int min_h, bs_image *out, char **error)
+{
+    return decode(data, len, min_w, min_h, NULL, out, error);
+}
+
+static bool load(const char *path, int min_w, int min_h, const bs_image_want *want, bs_image *out, char **error)
 {
     *out = (bs_image){0};
     FILE *f = bs_osfile_open_read(path);
@@ -156,11 +167,21 @@ bool bs_image_load(const char *path, int min_w, int min_h, bs_image *out, char *
     }
     bool read_ok = !ferror(f);
     fclose(f);
-    bool ok = read_ok && bs_image_decode(data, len, min_w, min_h, out, error);
+    bool ok = read_ok && decode(data, len, min_w, min_h, want, out, error);
     if (!read_ok)
         *error = bs_xstrdup("read error");
     free(data);
     return ok;
+}
+
+bool bs_image_load(const char *path, int min_w, int min_h, bs_image *out, char **error)
+{
+    return load(path, min_w, min_h, NULL, out, error);
+}
+
+bool bs_image_load_as(const char *path, const bs_image_want *want, bs_image *out, char **error)
+{
+    return load(path, 0, 0, want, out, error);
 }
 
 /* ---- Writing ------------------------------------------------------------------ */

@@ -126,6 +126,7 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
     /* Art uploads first, under the per-frame budget: tight while something
      * moves, so an upload never costs a vsync. */
     bool animating = tweens_end(r, now_ms) > now_ms;
+    bs_textures_set_framebuffer(r->textures, fb_w, fb_h);
     bs_textures_begin_frame(r->textures, now_ms, animating ? BS_UPLOAD_BUDGET_ANIMATING_MS : BS_UPLOAD_BUDGET_IDLE_MS);
     bs_hits_begin(); /* the painters and the rail report where items go (hit.h) */
     /* Playback: the loop has rendered the video into the framebuffer, so

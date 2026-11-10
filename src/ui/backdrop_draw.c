@@ -1,5 +1,8 @@
 /* Putting the backdrop's layers (backdrop.h) on screen. */
 #include "ui/backdrop.h"
+
+#include <math.h>
+
 #include "ui/gfx.h"
 #include "ui/textures.h"
 
@@ -16,10 +19,18 @@ static const bs_texture *texture_of(bs_textures *textures, const char *handle, b
     return handle ? bs_textures_get(textures, handle, standin ? BS_ART_CARD : BS_ART_BACKDROP) : NULL;
 }
 
+/* The level as blurred as STANDIN_LOD of a 480-wide poster, whatever size
+ * the card was decoded at (textures.h fits it to the framebuffer). */
+static float standin_lod(const bs_texture *t)
+{
+    float lod = STANDIN_LOD + log2f((float)t->w / (float)BS_ART_POSTER_W);
+    return lod > 0.01f ? lod : 0.01f;
+}
+
 static void draw_layer(const bs_texture *t, bool standin, float opacity)
 {
     if (t)
-        bs_gfx_backdrop(t->id, t->w, t->h, opacity, standin ? STANDIN_SHADE : 1, standin ? STANDIN_LOD : 0);
+        bs_gfx_backdrop(t->id, t->w, t->h, opacity, standin ? STANDIN_SHADE : 1, standin ? standin_lod(t) : 0);
 }
 
 void bs_backdrop_draw(bs_backdrop *b, bs_textures *textures, double now_ms)
