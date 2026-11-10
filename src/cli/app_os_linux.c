@@ -180,7 +180,7 @@ int bs_app_os_display_modes(const bs_paths *paths)
     else
         printf("\nDisplay-mode marker: %s, put %s back to %dx%d@%.3f Hz. bigscreen restores it when it exits, "
                "or at the next start.\n",
-               marker, mk.output[0] ? mk.output : "the default output", (int)mk.width, (int)mk.height,
+               marker, mk.display[0] ? mk.display : "the default output", (int)mk.width, (int)mk.height,
                mk.refresh_mhz / 1000.0);
     free(marker);
     bs_display_disconnect(d);

@@ -1,0 +1,567 @@
+/* The shared Display restore policy (ADR 0011, ADR 0012) over a fake
+ * Display backend: the marker rules (src/platform/display_port.c), the
+ * next-start backstop (src/display/backstop.c) and the answer queue
+ * (src/display/answers.c). The fake stands in for display_os_linux.c (or
+ * Windows' backend): it answers on the next pump, as Wayland does, or at
+ * once, as Windows does. */
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "../test.h"
+#include "display/backstop.h"
+#include "display/display_os.h"
+#include "display/marker.h"
+#include "platform/display_port.h"
+
+/* ---- The fake backend ------------------------------------------------------- */
+
+#define MAX_MODES 8
+
+static struct fake {
+    bool fail_open;
+    bool can_switch;
+    const char *name;     /* the one Display; also the default */
+    bs_display_os_mode current;
+    bs_display_os_mode modes[MAX_MODES];
+    size_t mode_count;
+    bool sync;            /* answer inside set_mode (Windows) instead of on the next pump */
+    bool silent;          /* never answer */
+    bool refuse;          /* set_mode and restore_desktop ask nothing */
+    bool next_fails;      /* the next answer is "failed" */
+    /* What was asked. */
+    int sets, restores;
+    bs_display_os_mode last_asked;
+    char last_display[BS_DISPLAY_NAME_MAX];
+    bool marker_there_when_asked;
+    const char *marker_path; /* checked at each ask */
+    /* An answer on its way. */
+    bool in_flight;
+    bs_display_answer wire;
+    uint32_t next_id;
+    bs_display_answers *answers;
+    void (*wake)(void);
+} fake;
+
+struct bs_display_os {
+    int unused;
+};
+static bs_display_os the_os;
+
+static void fake_reset(void)
+{
+    fake = (struct fake){
+        .can_switch = true,
+        .name = "HDMI-A-2",
+        .current = {3840, 2160, 60000},
+        .modes = {{3840, 2160, 60000}, {3840, 2160, 59940}, {3840, 2160, 24000}, {3840, 2160, 23976}},
+        .mode_count = 4,
+        .next_id = 1,
+    };
+}
+
+static bool exists(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0;
+}
+
+static bool names_ours(const char *display) { return !display || !display[0] || strcmp(display, fake.name) == 0; }
+
+bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
+{
+    if (fake.fail_open) {
+        *error = strdup("no compositor");
+        return NULL;
+    }
+    fake.answers = answers;
+    return &the_os;
+}
+
+void bs_display_os_close(bs_display_os *os) { fake.answers = NULL; }
+const char *bs_display_os_label(bs_display_os *os) { return "fake"; }
+bool bs_display_os_can_switch(bs_display_os *os) { return fake.can_switch; }
+
+bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_display_os_info *out)
+{
+    if (!names_ours(display))
+        return false;
+    *out = (bs_display_os_info){.current = fake.current, .mode_count = fake.mode_count};
+    snprintf(out->name, sizeof out->name, "%s", fake.name);
+    snprintf(out->description, sizeof out->description, "Fake TV");
+    return true;
+}
+
+bool bs_display_os_find_mode(bs_display_os *os, const char *display, const bs_display_os_mode *want,
+                             bs_display_os_mode *out)
+{
+    if (!names_ours(display))
+        return false;
+    for (size_t i = 0; i < fake.mode_count; i++) {
+        const bs_display_os_mode *m = &fake.modes[i];
+        if (m->width == want->width && m->height == want->height && m->refresh_mhz == want->refresh_mhz) {
+            *out = *m;
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint32_t asked(const char *display, const bs_display_os_mode *mode)
+{
+    if (fake.refuse)
+        return 0;
+    fake.last_asked = *mode;
+    snprintf(fake.last_display, sizeof fake.last_display, "%s", display ? display : "");
+    fake.marker_there_when_asked = fake.marker_path && exists(fake.marker_path);
+    uint32_t id = fake.next_id++;
+    bool applied = !fake.next_fails;
+    fake.next_fails = false;
+    if (applied)
+        fake.current = *mode;
+    if (fake.silent)
+        return id;
+    bs_display_answer a = {.id = id, .applied = applied};
+    if (!applied)
+        snprintf(a.reason, sizeof a.reason, "nope");
+    if (fake.sync) {
+        bs_display_answers_push(fake.answers, &a);
+    } else {
+        fake.wire = a;
+        fake.in_flight = true;
+    }
+    return id;
+}
+
+uint32_t bs_display_os_set_mode(bs_display_os *os, const char *display, const bs_display_os_mode *mode)
+{
+    fake.sets++;
+    return asked(display, mode);
+}
+
+uint32_t bs_display_os_restore_desktop(bs_display_os *os, const char *display, const bs_display_os_mode *old)
+{
+    fake.restores++;
+    return asked(display, old);
+}
+
+int bs_display_os_pump(bs_display_os *os, uint32_t wait_id, int timeout_ms)
+{
+    if (fake.in_flight) {
+        bs_display_answers_push(fake.answers, &fake.wire);
+        fake.in_flight = false;
+    }
+    return 0;
+}
+
+bool bs_display_os_set_wake(bs_display_os *os, void (*wake)(void))
+{
+    fake.wake = wake;
+    return true;
+}
+
+/* ---- Helpers ---------------------------------------------------------------- */
+
+static char *temp_dir(void)
+{
+    char tmpl[] = "/tmp/bs-display-adapter-XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    CHECK(dir != NULL);
+    return strdup(dir);
+}
+
+static void write_text(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL);
+    fputs(text, f);
+    fclose(f);
+}
+
+typedef struct world {
+    char *dir;
+    char *marker;
+    bs_display_adapter *a;
+    const bs_display_port *port;
+    int applied, failed;
+} world;
+
+static void deliver(void *ctx, bool applied)
+{
+    world *w = ctx;
+    if (applied)
+        w->applied++;
+    else
+        w->failed++;
+}
+
+static void world_begin(world *w)
+{
+    *w = (world){0};
+    w->dir = temp_dir();
+    w->marker = bs_display_marker_path(w->dir);
+    fake.marker_path = w->marker;
+}
+
+static void world_create(world *w)
+{
+    w->a = bs_display_adapter_create(w->dir, NULL);
+    w->port = bs_display_adapter_port(w->a);
+}
+
+static void world_end(world *w)
+{
+    bs_display_adapter_destroy(w->a);
+    unlink(w->marker);
+    rmdir(w->dir);
+    free(w->marker);
+    free(w->dir);
+}
+
+static size_t drain(world *w) { return bs_display_adapter_drain(w->a, deliver, w); }
+
+static const bs_display_mode FILM = {3840, 2160, 23.976};
+static const bs_display_mode DESKTOP = {3840, 2160, 60};
+
+/* ---- The marker rules ------------------------------------------------------- */
+
+static void test_a_switch_writes_the_display_and_old_mode_before_asking(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    bs_display_mode now;
+    CHECK(w.port->current_mode(w.port->self, &now));
+    CHECK_INT(now.refresh_hz == 60, 1);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK(fake.marker_there_when_asked);
+    CHECK_INT(fake.last_asked.refresh_mhz, 23976);
+    CHECK_STR(fake.last_display, "HDMI-A-2");
+    bs_display_marker m;
+    CHECK_INT(bs_display_marker_read(w.marker, &m), 0);
+    CHECK_STR(m.display, "HDMI-A-2");
+    CHECK_INT(m.refresh_mhz, 60000);
+    CHECK_INT(m.width, 3840);
+    /* One request at a time. */
+    CHECK(!w.port->request_mode(w.port->self, &DESKTOP));
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.applied, 1);
+    CHECK(exists(w.marker)); /* switched: the marker stays until the restore */
+    /* A second switch keeps the mode from before the first. */
+    bs_display_mode pal = {3840, 2160, 24};
+    CHECK(w.port->request_mode(w.port->self, &pal));
+    drain(&w);
+    CHECK_INT(bs_display_marker_read(w.marker, &m), 0);
+    CHECK_INT(m.refresh_mhz, 60000);
+    /* The restore deletes it once applied. */
+    CHECK(w.port->restore_mode(w.port->self, &DESKTOP));
+    CHECK(exists(w.marker));
+    CHECK_INT((int)drain(&w), 1);
+    CHECK(!exists(w.marker));
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+    world_end(&w);
+}
+
+static void test_a_marker_that_cannot_be_written_refuses_the_switch(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    w.a = bs_display_adapter_create("/nonexistent-bigscreen-dir", NULL);
+    w.port = bs_display_adapter_port(w.a);
+    CHECK(!w.port->request_mode(w.port->self, &FILM));
+    CHECK_INT(fake.sets, 0);
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+    world_end(&w);
+}
+
+static void test_a_failed_switch_deletes_the_marker_it_wrote(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    fake.next_fails = true;
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK(exists(w.marker));
+    drain(&w);
+    CHECK_INT(w.failed, 1);
+    CHECK(!exists(w.marker)); /* nothing changed */
+    /* And a switch nothing was asked for leaves none either. */
+    fake.refuse = true;
+    CHECK(!w.port->request_mode(w.port->self, &FILM));
+    CHECK(!exists(w.marker));
+    world_end(&w);
+}
+
+static void test_no_switch_and_no_marker_when_the_mode_is_already_set_or_missing(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(!w.port->request_mode(w.port->self, &DESKTOP)); /* already there */
+    bs_display_mode none = {1920, 1080, 50};
+    CHECK(!w.port->request_mode(w.port->self, &none)); /* no such mode */
+    CHECK_INT(fake.sets, 0);
+    CHECK(!exists(w.marker));
+    world_end(&w);
+}
+
+static void test_nothing_is_switched_where_the_backend_cannot(void)
+{
+    fake_reset();
+    fake.can_switch = false;
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    bs_display_mode now;
+    CHECK(!w.port->current_mode(w.port->self, &now));
+    CHECK(!w.port->request_mode(w.port->self, &FILM));
+    CHECK_INT(fake.sets, 0);
+    world_end(&w);
+
+    fake_reset();
+    fake.fail_open = true;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(!w.port->current_mode(w.port->self, &now));
+    CHECK(!w.port->request_mode(w.port->self, &FILM));
+    CHECK_INT((int)drain(&w), 0);
+    world_end(&w);
+}
+
+/* ---- The answer queue ------------------------------------------------------- */
+
+static void test_answers_given_at_once_are_delivered_by_the_drain(void)
+{
+    fake_reset();
+    fake.sync = true; /* as Windows answers */
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_INT(w.applied, 0); /* not from inside the request */
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.applied, 1);
+    CHECK(w.port->restore_mode(w.port->self, &DESKTOP));
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.applied, 2);
+    CHECK(!exists(w.marker));
+    world_end(&w);
+}
+
+static void test_answers_to_requests_not_in_flight_are_dropped(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    bs_display_answer stray = {.id = 99, .applied = true};
+    bs_display_answers_push(fake.answers, &stray);
+    CHECK_INT((int)drain(&w), 0);
+    CHECK_INT(w.applied, 0);
+    world_end(&w);
+}
+
+static void test_the_queue_keeps_order_and_drops_the_oldest_when_full(void)
+{
+    bs_display_answers q = {0};
+    bs_display_answer a;
+    CHECK(!bs_display_answers_take(&q, &a));
+    for (uint32_t id = 1; id <= BS_DISPLAY_ANSWERS_MAX + 2; id++)
+        bs_display_answers_push(&q, &(bs_display_answer){.id = id, .applied = id % 2});
+    CHECK(!bs_display_answers_has(&q, 2)); /* the two oldest went */
+    CHECK(bs_display_answers_has(&q, 3));
+    CHECK(bs_display_answers_take_id(&q, 5, &a));
+    CHECK_INT((int)a.id, 5);
+    CHECK(!bs_display_answers_has(&q, 5));
+    uint32_t expect = 3;
+    while (bs_display_answers_take(&q, &a)) {
+        CHECK_INT((int)a.id, (int)expect);
+        expect += expect == 4 ? 2 : 1;
+    }
+    CHECK_INT((int)expect, BS_DISPLAY_ANSWERS_MAX + 3);
+}
+
+/* ---- Settle and destroy ----------------------------------------------------- */
+
+static void test_settle_waits_for_a_switch_in_flight_then_puts_the_mode_back(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    bs_display_adapter_settle(w.a); /* the quit path, before "closing" */
+    CHECK_INT(fake.restores, 1);
+    CHECK_INT(fake.last_asked.refresh_mhz, 60000);
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+    CHECK(!exists(w.marker));
+    /* Repeatable: nothing is left to do. */
+    bs_display_adapter_settle(w.a);
+    CHECK_INT(fake.restores, 1);
+    world_end(&w);
+}
+
+static void test_destroy_puts_back_a_mode_still_switched(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    drain(&w);
+    CHECK_INT(fake.current.refresh_mhz, 23976);
+    bs_display_adapter_destroy(w.a);
+    w.a = NULL;
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+    CHECK(!exists(w.marker));
+    world_end(&w);
+}
+
+static void test_a_failed_restore_at_exit_keeps_the_marker(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    drain(&w);
+    fake.silent = true; /* a stuck compositor */
+    bs_display_adapter_settle(w.a);
+    CHECK(exists(w.marker)); /* for the supervisor, or the next start */
+    world_end(&w);
+}
+
+/* ---- The next-start backstop ------------------------------------------------ */
+
+static void test_the_next_start_restores_a_leftover_marker(void)
+{
+    fake_reset();
+    fake.current = (bs_display_os_mode){3840, 2160, 23976}; /* left switched by a crash */
+    world w;
+    world_begin(&w);
+    bs_display_marker m = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
+    CHECK_INT(bs_display_marker_write(w.marker, &m), 0);
+    world_create(&w);
+    CHECK_INT(fake.restores, 1);
+    CHECK_STR(fake.last_display, "HDMI-A-2");
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+    CHECK(!exists(w.marker));
+    CHECK_INT((int)drain(&w), 0); /* startup's restore took its own answer */
+    world_end(&w);
+}
+
+static void test_the_backstop_over_a_fake_backend(void)
+{
+    fake_reset();
+    bs_display_answers q = {0};
+    char *err = NULL;
+    bs_display_os *os = bs_display_os_open(&q, &err);
+    char *dir = temp_dir();
+    char *path = bs_display_marker_path(dir);
+    char detail[256];
+    bs_display_marker m = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
+
+    /* Already at that mode: deleted without asking. */
+    CHECK_INT(bs_display_marker_write(path, &m), 0);
+    CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_ALREADY);
+    CHECK_INT(fake.restores, 0);
+    CHECK(!exists(path));
+
+    /* Switched: put back, answered at once or on the next pump. */
+    fake.current = (bs_display_os_mode){3840, 2160, 23976};
+    CHECK_INT(bs_display_marker_write(path, &m), 0);
+    CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_DONE);
+    CHECK_CONTAINS(detail, "put HDMI-A-2 back to 3840x2160@60.000 Hz");
+    CHECK(!exists(path));
+    fake.sync = true;
+    fake.current = (bs_display_os_mode){3840, 2160, 23976};
+    CHECK_INT(bs_display_marker_write(path, &m), 0);
+    CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_DONE);
+    CHECK(!exists(path));
+
+    /* Refused, or no answer: the marker stays. */
+    fake.current = (bs_display_os_mode){3840, 2160, 23976};
+    CHECK_INT(bs_display_marker_write(path, &m), 0);
+    fake.next_fails = true;
+    CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_FAILED);
+    CHECK_CONTAINS(detail, "failed: nope");
+    CHECK(exists(path));
+    fake.silent = true;
+    CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_FAILED);
+    CHECK_CONTAINS(detail, "got no answer");
+    CHECK(exists(path));
+    fake.silent = false;
+
+    /* A Display that isn't there: the marker stays for later. */
+    snprintf(m.display, sizeof m.display, "DP-1");
+    CHECK_INT(bs_display_marker_write(path, &m), 0);
+    CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_FAILED);
+    CHECK_CONTAINS(detail, "DP-1, which isn't connected");
+    CHECK(exists(path));
+
+    bs_display_marker_remove(path);
+    bs_display_os_close(os);
+    rmdir(dir);
+    free(path);
+    free(dir);
+}
+
+/* Markers written before the Display's name was added: `output=`, or no
+ * name at all (the default Display). Both are still put back. */
+static void test_an_old_format_marker_is_still_honoured(void)
+{
+    fake_reset();
+    bs_display_answers q = {0};
+    char *err = NULL;
+    bs_display_os *os = bs_display_os_open(&q, &err);
+    char *dir = temp_dir();
+    char *path = bs_display_marker_path(dir);
+    char detail[256];
+
+    fake.current = (bs_display_os_mode){3840, 2160, 23976};
+    write_text(path, "# bigscreen: the display mode to put back (ADR 0006)\n"
+                     "version=1\noutput=HDMI-A-2\nwidth=3840\nheight=2160\nrefresh_mhz=60000\n");
+    CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_DONE);
+    CHECK_STR(fake.last_display, "HDMI-A-2");
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+    CHECK(!exists(path));
+
+    fake.current = (bs_display_os_mode){3840, 2160, 23976};
+    write_text(path, "version=1\nwidth=3840\nheight=2160\nrefresh_mhz=60000\n");
+    CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_DONE);
+    CHECK_STR(fake.last_display, ""); /* the default Display */
+    CHECK_CONTAINS(detail, "the default output");
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+    CHECK(!exists(path));
+
+    bs_display_os_close(os);
+    rmdir(dir);
+    free(path);
+    free(dir);
+}
+
+int main(void)
+{
+    RUN(test_a_switch_writes_the_display_and_old_mode_before_asking);
+    RUN(test_a_marker_that_cannot_be_written_refuses_the_switch);
+    RUN(test_a_failed_switch_deletes_the_marker_it_wrote);
+    RUN(test_no_switch_and_no_marker_when_the_mode_is_already_set_or_missing);
+    RUN(test_nothing_is_switched_where_the_backend_cannot);
+    RUN(test_answers_given_at_once_are_delivered_by_the_drain);
+    RUN(test_answers_to_requests_not_in_flight_are_dropped);
+    RUN(test_the_queue_keeps_order_and_drops_the_oldest_when_full);
+    RUN(test_settle_waits_for_a_switch_in_flight_then_puts_the_mode_back);
+    RUN(test_destroy_puts_back_a_mode_still_switched);
+    RUN(test_a_failed_restore_at_exit_keeps_the_marker);
+    RUN(test_the_next_start_restores_a_leftover_marker);
+    RUN(test_the_backstop_over_a_fake_backend);
+    RUN(test_an_old_format_marker_is_still_honoured);
+    return test_report();
+}

@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "../test.h"
+#include "display/backstop.h"
 #include "display/display.h"
 #include "display/marker.h"
 
@@ -60,16 +61,17 @@ static void test_the_marker_lives_in_the_cache_dir(void)
 
 static void test_the_marker_round_trips_as_key_value_lines(void)
 {
-    bs_display_marker m = {.output = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
+    bs_display_marker m = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
     char *text = bs_display_marker_format(&m);
     CHECK_CONTAINS(text, "version=1\n");
-    CHECK_CONTAINS(text, "output=HDMI-A-2\n");
+    CHECK_CONTAINS(text, "display=HDMI-A-2\n");
+    CHECK_NOT_CONTAINS(text, "output=");
     CHECK_CONTAINS(text, "width=3840\n");
     CHECK_CONTAINS(text, "height=2160\n");
     CHECK_CONTAINS(text, "refresh_mhz=60000\n");
     bs_display_marker back;
     CHECK_INT(bs_display_marker_parse(text, &back), 0);
-    CHECK_STR(back.output, "HDMI-A-2");
+    CHECK_STR(back.display, "HDMI-A-2");
     CHECK_INT(back.width, 3840);
     CHECK_INT(back.height, 2160);
     CHECK_INT(back.refresh_mhz, 60000);
@@ -82,8 +84,34 @@ static void test_a_marker_parse_ignores_comments_unknown_keys_and_crlf(void)
     CHECK_INT(bs_display_marker_parse("# hi\r\nversion=1\r\nfuture=x\r\nwidth=1920\r\nheight=1080\r\nrefresh_mhz=59940\r\n",
                                       &m),
               0);
-    CHECK_STR(m.output, ""); /* the default output */
+    CHECK_STR(m.display, ""); /* the default output */
     CHECK_INT(m.refresh_mhz, 59940);
+}
+
+/* Markers from before `display=`: the Display's name came as `output=`, or
+ * not at all (the default Display). */
+static void test_an_old_format_marker_still_parses(void)
+{
+    bs_display_marker m;
+    CHECK_INT(bs_display_marker_parse("# bigscreen: the display mode to put back (ADR 0006)\nversion=1\n"
+                                      "output=HDMI-A-2\nwidth=3840\nheight=2160\nrefresh_mhz=60000\n",
+                                      &m),
+              0);
+    CHECK_STR(m.display, "HDMI-A-2");
+    CHECK_INT(m.refresh_mhz, 60000);
+    CHECK_INT(bs_display_marker_parse("version=1\nwidth=3840\nheight=2160\nrefresh_mhz=60000\n", &m), 0);
+    CHECK_STR(m.display, "");
+    /* `display` wins over `output`, in either order. */
+    CHECK_INT(bs_display_marker_parse("version=1\ndisplay=KYREL-AVR\noutput=HDMI-A-2\nwidth=1920\nheight=1080\n"
+                                      "refresh_mhz=60000\n",
+                                      &m),
+              0);
+    CHECK_STR(m.display, "KYREL-AVR");
+    CHECK_INT(bs_display_marker_parse("version=1\noutput=HDMI-A-2\ndisplay=KYREL-AVR\nwidth=1920\nheight=1080\n"
+                                      "refresh_mhz=60000\n",
+                                      &m),
+              0);
+    CHECK_STR(m.display, "KYREL-AVR");
 }
 
 static void test_a_broken_marker_is_rejected(void)
@@ -103,10 +131,10 @@ static void test_writing_reading_and_removing_the_marker_file(void)
     char *path = bs_display_marker_path(dir);
     bs_display_marker m;
     CHECK_INT(bs_display_marker_read(path, &m), ENOENT);
-    bs_display_marker w = {.output = "DP-1", .width = 2560, .height = 1440, .refresh_mhz = 143998};
+    bs_display_marker w = {.display = "DP-1", .width = 2560, .height = 1440, .refresh_mhz = 143998};
     CHECK_INT(bs_display_marker_write(path, &w), 0);
     CHECK_INT(bs_display_marker_read(path, &m), 0);
-    CHECK_STR(m.output, "DP-1");
+    CHECK_STR(m.display, "DP-1");
     CHECK_INT(m.refresh_mhz, 143998);
     /* Atomically: no temp file left beside it. */
     CHECK_INT(count_entries(dir), 1);
@@ -132,7 +160,7 @@ static void test_restoring_with_no_marker_does_nothing(void)
     char *dir = temp_dir();
     char *path = bs_display_marker_path(dir);
     char detail[256];
-    CHECK_INT(bs_display_restore_marker(NULL, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_NONE);
+    CHECK_INT(bs_display_restore_marker(NULL, NULL, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_NONE);
     rmdir(dir);
     free(path);
     free(dir);
@@ -144,7 +172,7 @@ static void test_an_unreadable_marker_is_deleted(void)
     char *path = bs_display_marker_path(dir);
     write_text(path, "not a marker\n");
     char detail[256];
-    CHECK_INT(bs_display_restore_marker(NULL, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_INVALID);
+    CHECK_INT(bs_display_restore_marker(NULL, NULL, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_INVALID);
     CHECK(!exists(path));
     rmdir(dir);
     free(path);
@@ -155,10 +183,10 @@ static void test_a_marker_with_nowhere_to_restore_stays(void)
 {
     char *dir = temp_dir();
     char *path = bs_display_marker_path(dir);
-    bs_display_marker w = {.output = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
+    bs_display_marker w = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
     CHECK_INT(bs_display_marker_write(path, &w), 0);
     char detail[256];
-    CHECK_INT(bs_display_restore_marker(NULL, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_FAILED);
+    CHECK_INT(bs_display_restore_marker(NULL, NULL, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_FAILED);
     CHECK_CONTAINS(detail, "HDMI-A-2");
     CHECK(exists(path)); /* for the next start, or the supervisor */
     unlink(path);
@@ -209,6 +237,7 @@ int main(void)
     RUN(test_the_marker_lives_in_the_cache_dir);
     RUN(test_the_marker_round_trips_as_key_value_lines);
     RUN(test_a_marker_parse_ignores_comments_unknown_keys_and_crlf);
+    RUN(test_an_old_format_marker_still_parses);
     RUN(test_a_broken_marker_is_rejected);
     RUN(test_writing_reading_and_removing_the_marker_file);
     RUN(test_restoring_with_no_marker_does_nothing);

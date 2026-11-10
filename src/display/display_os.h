@@ -1,0 +1,120 @@
+/*
+ * The Display backend (ADR 0011, ADR 0012): the few primitives the shared
+ * Display restore policy needs from each OS. The policy itself (the marker
+ * rules, the next-start backstop, Settle and destroy, the answer queue) is
+ * written once over these, in src/display/backstop.c and
+ * src/platform/display_port.c.
+ *
+ * Implementations, one per OS, picked in Meson:
+ *   - display_os_linux.c: Wayland (kde_output_management_v2, wlr), over the
+ *     library in display.h;
+ *   - Windows (ticket 14): ChangeDisplaySettingsExW.
+ *
+ * Plain C over libc, like the rest of src/display/: no core headers, so the
+ * supervisor can link it.
+ *
+ * The Display is named as the OS names it: the Wayland output name on
+ * Linux, the CCD friendly name on Windows. A NULL or "" name means the
+ * default Display (on Linux: the only enabled output, else the primary).
+ *
+ * Mode changes are asynchronous. set_mode and restore_desktop return a
+ * request id (> 0), or 0 when nothing was asked. Each answer, applied or
+ * failed, goes into the caller's answer queue (bs_display_answers): read in
+ * by bs_display_os_pump on Wayland, pushed at once by a backend that answers
+ * synchronously. Single-threaded: one thread calls everything here; the
+ * backend's own watcher only calls `wake`.
+ */
+#ifndef BS_DISPLAY_OS_H
+#define BS_DISPLAY_OS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define BS_DISPLAY_NAME_MAX 64
+
+/* A mode as the OS has it. Refresh rates are integers in mHz
+ * (23976 = 23.976 Hz); 0 = not a fixed rate. */
+typedef struct bs_display_os_mode {
+    int32_t width;
+    int32_t height;
+    int32_t refresh_mhz;
+} bs_display_os_mode;
+
+/* One Display as it is now. */
+typedef struct bs_display_os_info {
+    char name[BS_DISPLAY_NAME_MAX]; /* "" if the OS gives none */
+    char description[128];          /* make and model, for the log */
+    bs_display_os_mode current;
+    size_t mode_count;
+} bs_display_os_info;
+
+/* ---- The answer queue (shared, answers.c) ------------------------------------ */
+
+/* One answer to a set_mode or restore_desktop.
+ * Ticket 17 adds Display gone/back events (by name) to this queue, beside
+ * the answers, so the loop's drain delivers both in order. */
+typedef struct bs_display_answer {
+    uint32_t id;
+    bool applied;
+    char reason[128]; /* the OS's failure reason, if it gave one */
+} bs_display_answer;
+
+#define BS_DISPLAY_ANSWERS_MAX 8
+
+typedef struct bs_display_answers {
+    bs_display_answer items[BS_DISPLAY_ANSWERS_MAX];
+    size_t head, count;
+} bs_display_answers;
+
+/* Appends; when full, the oldest answer is dropped. */
+void bs_display_answers_push(bs_display_answers *q, const bs_display_answer *a);
+/* The oldest answer not yet taken. */
+bool bs_display_answers_take(bs_display_answers *q, bs_display_answer *out);
+/* Whether request `id`'s answer is queued. */
+bool bs_display_answers_has(const bs_display_answers *q, uint32_t id);
+/* The answer to request `id`, leaving the others queued. */
+bool bs_display_answers_take_id(bs_display_answers *q, uint32_t id, bs_display_answer *out);
+
+/* ---- The primitives (one implementation per OS) ------------------------------ */
+
+typedef struct bs_display_os bs_display_os;
+
+/* Connects; answers go into `answers`, which must outlive the connection.
+ * NULL with *error set to a malloc'd sentence when there is nothing to talk
+ * to (no compositor). */
+bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error);
+void bs_display_os_close(bs_display_os *os);
+
+/* "KDE (kde_output_management_v2 v21)", "wlroots (...)" or "none". */
+const char *bs_display_os_label(bs_display_os *os);
+/* false when Displays may be listed but no mode can be set (gamescope,
+ * X11, ...). */
+bool bs_display_os_can_switch(bs_display_os *os);
+
+/* The Display called `display` (NULL/"": the default) and its mode now.
+ * false when there is no such Display or it is off. */
+bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_display_os_info *out);
+/* The Display's mode that set_mode would set for `want`: same size, the
+ * nearest rate within 0.5%. false when it has none. */
+bool bs_display_os_find_mode(bs_display_os *os, const char *display, const bs_display_os_mode *want,
+                             bs_display_os_mode *out);
+/* Asks for `mode` (as find_mode picks it). The request id, or 0. */
+uint32_t bs_display_os_set_mode(bs_display_os *os, const char *display, const bs_display_os_mode *mode);
+/* Puts the Display back to its desktop mode. `old` is the mode the marker
+ * recorded: the Wayland backend asks for it; an OS that keeps the desktop
+ * mode itself (Windows' registry mode) may ignore it. The request id, or 0. */
+uint32_t bs_display_os_restore_desktop(bs_display_os *os, const char *display, const bs_display_os_mode *old);
+
+/* Reads in what has arrived, without blocking, into the answer queue; with
+ * wait_id > 0 it keeps reading until that request is answered or
+ * timeout_ms passes. 0, or -1 once the connection is lost. Also tells the
+ * watcher the loop has read what woke it. */
+int bs_display_os_pump(bs_display_os *os, uint32_t wait_id, int timeout_ms);
+
+/* Starts (or with NULL stops) a watcher that calls `wake` from another
+ * thread when something has arrived to pump. A backend that answers
+ * synchronously may have none. false when the watcher couldn't start. */
+bool bs_display_os_set_wake(bs_display_os *os, void (*wake)(void));
+
+#endif

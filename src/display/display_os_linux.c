@@ -1,0 +1,215 @@
+/*
+ * The Display backend on Linux (display_os.h): Wayland, over the library in
+ * display.h (kde_output_management_v2, or wlr). A Display is an output,
+ * named by its connector ("HDMI-A-2").
+ *
+ * The watcher is a small thread that polls the connection's fd and calls
+ * `wake` when something arrives, then waits until the loop has pumped it,
+ * so it never spins on unread data.
+ */
+#include "display/display_os.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "display/display.h"
+
+typedef void (*wake_fn)(void);
+
+struct bs_display_os {
+    bs_display *d;
+    bs_display_answers *answers;
+
+    /* The watcher. */
+    _Atomic(wake_fn) wake;
+    bool watching;
+    pthread_t thread;
+    int stop_pipe[2];
+    pthread_mutex_t lock;
+    pthread_cond_t drained;
+    uint64_t drain_gen;
+    bool stopping;
+};
+
+bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
+{
+    bs_display *d = bs_display_connect(NULL, error);
+    if (!d)
+        return NULL;
+    bs_display_os *os = calloc(1, sizeof *os);
+    if (!os)
+        abort();
+    os->d = d;
+    os->answers = answers;
+    pthread_mutex_init(&os->lock, NULL);
+    pthread_cond_init(&os->drained, NULL);
+    return os;
+}
+
+static void stop_watching(bs_display_os *os);
+
+void bs_display_os_close(bs_display_os *os)
+{
+    if (!os)
+        return;
+    stop_watching(os);
+    bs_display_disconnect(os->d);
+    pthread_cond_destroy(&os->drained);
+    pthread_mutex_destroy(&os->lock);
+    free(os);
+}
+
+const char *bs_display_os_label(bs_display_os *os) { return bs_display_backend_label(os->d); }
+
+bool bs_display_os_can_switch(bs_display_os *os) { return bs_display_backend_of(os->d) != BS_DISPLAY_BACKEND_NONE; }
+
+bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_display_os_info *out)
+{
+    bs_display_output o;
+    if (!bs_display_output_find(os->d, display, &o))
+        return false;
+    *out = (bs_display_os_info){.mode_count = o.mode_count};
+    snprintf(out->name, sizeof out->name, "%s", o.name);
+    snprintf(out->description, sizeof out->description, "%s", o.description);
+    if (o.current >= 0) {
+        const bs_display_mode_info *m = &o.modes[o.current];
+        out->current = (bs_display_os_mode){.width = m->width, .height = m->height, .refresh_mhz = m->refresh_mhz};
+    }
+    return true;
+}
+
+bool bs_display_os_find_mode(bs_display_os *os, const char *display, const bs_display_os_mode *want,
+                             bs_display_os_mode *out)
+{
+    bs_display_output o;
+    if (!bs_display_output_find(os->d, display, &o))
+        return false;
+    int pick = bs_display_pick_mode(o.modes, o.mode_count, want->width, want->height, want->refresh_mhz);
+    if (pick < 0)
+        return false;
+    const bs_display_mode_info *m = &o.modes[pick];
+    *out = (bs_display_os_mode){.width = m->width, .height = m->height, .refresh_mhz = m->refresh_mhz};
+    return true;
+}
+
+uint32_t bs_display_os_set_mode(bs_display_os *os, const char *display, const bs_display_os_mode *mode)
+{
+    return bs_display_request_mode(os->d, display, mode->width, mode->height, mode->refresh_mhz);
+}
+
+/* KWin keeps no desktop mode of its own to go back to: ask for the one the
+ * marker recorded. */
+uint32_t bs_display_os_restore_desktop(bs_display_os *os, const char *display, const bs_display_os_mode *old)
+{
+    return bs_display_os_set_mode(os, display, old);
+}
+
+static void take_results(bs_display_os *os)
+{
+    bs_display_result r;
+    while (bs_display_take_result(os->d, &r)) {
+        bs_display_answer a = {.id = r.id, .applied = r.applied};
+        snprintf(a.reason, sizeof a.reason, "%s", r.reason);
+        bs_display_answers_push(os->answers, &a);
+    }
+}
+
+int bs_display_os_pump(bs_display_os *os, uint32_t wait_id, int timeout_ms)
+{
+    int rc = bs_display_dispatch(os->d);
+    pthread_mutex_lock(&os->lock);
+    os->drain_gen++;
+    pthread_cond_broadcast(&os->drained);
+    pthread_mutex_unlock(&os->lock);
+    take_results(os);
+    if (rc < 0 || !wait_id)
+        return rc;
+    if (bs_display_answers_has(os->answers, wait_id))
+        return 0;
+    bs_display_result r = {0};
+    int w = bs_display_wait(os->d, wait_id, timeout_ms, &r);
+    take_results(os); /* anything that came in while waiting */
+    if (w >= 0) {
+        bs_display_answer a = {.id = r.id, .applied = r.applied};
+        snprintf(a.reason, sizeof a.reason, "%s", r.reason);
+        bs_display_answers_push(os->answers, &a);
+    }
+    return 0;
+}
+
+/* ---- The watcher ------------------------------------------------------------ */
+
+static void *watch(void *arg)
+{
+    bs_display_os *os = arg;
+    for (;;) {
+        struct pollfd fds[2] = {{.fd = bs_display_fd(os->d), .events = POLLIN},
+                                {.fd = os->stop_pipe[0], .events = POLLIN}};
+        int n = poll(fds, 2, -1);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 || fds[1].revents)
+            break;
+        if (!fds[0].revents)
+            continue;
+        pthread_mutex_lock(&os->lock);
+        uint64_t gen = os->drain_gen;
+        pthread_mutex_unlock(&os->lock);
+        wake_fn wake = atomic_load(&os->wake);
+        if (wake)
+            wake();
+        /* Until the loop has read it, the fd stays readable. */
+        pthread_mutex_lock(&os->lock);
+        while (os->drain_gen == gen && !os->stopping)
+            pthread_cond_wait(&os->drained, &os->lock);
+        bool stop = os->stopping;
+        pthread_mutex_unlock(&os->lock);
+        if (stop || (fds[0].revents & (POLLERR | POLLHUP)))
+            break;
+    }
+    return NULL;
+}
+
+static void stop_watching(bs_display_os *os)
+{
+    if (!os->watching)
+        return;
+    pthread_mutex_lock(&os->lock);
+    os->stopping = true;
+    pthread_cond_broadcast(&os->drained);
+    pthread_mutex_unlock(&os->lock);
+    ssize_t w = write(os->stop_pipe[1], "x", 1);
+    (void)w;
+    pthread_join(os->thread, NULL);
+    close(os->stop_pipe[0]);
+    close(os->stop_pipe[1]);
+    os->watching = false;
+    os->stopping = false;
+}
+
+bool bs_display_os_set_wake(bs_display_os *os, void (*wake)(void))
+{
+    atomic_store(&os->wake, wake);
+    if (!wake) {
+        stop_watching(os);
+        return true;
+    }
+    if (os->watching || !bs_display_os_can_switch(os))
+        return true;
+    if (pipe2(os->stop_pipe, O_CLOEXEC) != 0)
+        return false;
+    if (pthread_create(&os->thread, NULL, watch, os) != 0) {
+        close(os->stop_pipe[0]);
+        close(os->stop_pipe[1]);
+        return false;
+    }
+    os->watching = true;
+    return true;
+}

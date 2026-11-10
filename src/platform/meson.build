@@ -84,13 +84,16 @@ if host_system == 'windows'
   subdir_done()
 endif
 
-# The Display port over the Wayland library (src/display/): its own
-# wl_display connection, a watcher thread, and the marker. Linked by the
-# binary and the loop's workers; core tests use the fake instead.
+# The Display port: the shared restore policy (the marker rules, the
+# backstop, Settle, the answer queue) over the Display backend
+# (src/display/display_os.h). Built against the shared part only, so
+# tests/platform/ can link it with a fake backend; the binary and the
+# loop's workers get this OS's backend through display_port_dep. Core
+# tests use the core's fake port instead.
 bigscreen_display_port = static_library('bigscreen_display_port',
   files('display_port.c'),
   include_directories: src_inc,
-  dependencies: [core_dep, display_dep, threads_dep, m_dep],
+  dependencies: [core_dep, display_shared_dep, m_dep],
 )
 
 display_port_dep = declare_dependency(

@@ -1,27 +1,29 @@
 /*
- * The Display port (core/ports.h) over the Wayland library in src/display/.
+ * The Display port (core/ports.h): the shared Display restore policy
+ * (ADR 0011, ADR 0012), written once over the per-OS Display backend in
+ * display/display_os.h (Wayland on Linux). No Wayland or OS calls here.
  *
- * It has its own wl_display connection, not SDL's, so it works the same
- * before the window exists and needs nothing from the loop but a wake: a
- * small thread polls the connection's fd and calls the wake function
- * (bs_ui_wake) when something arrives, then waits until the loop has
- * drained it (bs_display_adapter_drain, from workers.c), so it never spins
- * on unread data.
+ * The backend reaches the loop only through a wake: its watcher calls the
+ * wake function (bs_ui_wake) when something arrives, and the loop drains
+ * the answer queue (bs_display_adapter_drain, from workers.c).
  *
- * The marker (display/marker.h, ADR 0006) is kept here:
- *   - request_mode writes the current mode to it first, unless a marker is
- *     already there (it holds the mode from before the first switch, which
- *     is what the restore must reach); a write that fails refuses the
- *     switch, so the desktop is never left at 24 Hz with no record;
+ * The marker (display/marker.h, ADR 0006) is kept here, the same on every
+ * OS:
+ *   - request_mode writes the Display's name and its current mode to it
+ *     first, unless a marker is already there (it holds the mode from
+ *     before the first switch, which is what the restore must reach); a
+ *     write that fails refuses the switch, so the desktop is never left at
+ *     24 Hz with no record;
  *   - restore_mode deletes it once applied (and a switch that failed
  *     deletes the marker it had just written);
- *   - bs_display_adapter_create restores a leftover one (the supervisor
- *     was killed, or the power went), and destroy puts back whatever is
- *     still switched, so a normal exit never leaves one behind.
+ *   - bs_display_adapter_create restores a leftover one (the next-start
+ *     backstop, display/backstop.h: the supervisor was killed, or the
+ *     power went), and settle and destroy put back whatever is still
+ *     switched, so a normal exit never leaves one behind.
  *
- * The output is the one named by `output` (dev: $BIGSCREEN_OUTPUT), else
- * the library's default: the only enabled output, else the primary.
- * Main thread only, except the watcher.
+ * The Display is the one named by `output` (dev: $BIGSCREEN_OUTPUT), else
+ * the backend's default: on Linux the only enabled output, else the
+ * primary. Main thread only.
  */
 #ifndef BS_PLATFORM_DISPLAY_PORT_H
 #define BS_PLATFORM_DISPLAY_PORT_H

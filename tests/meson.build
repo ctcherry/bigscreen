@@ -225,3 +225,15 @@ test('test_display',
   ),
   suite: 'platform',
 )
+
+# tests/platform/: the shared Display restore policy (ADR 0011): the
+# marker rules, Settle, the answer queue and the next-start backstop, over
+# a fake Display backend in place of Wayland's.
+test('test_display_adapter',
+  executable('test_display_adapter', files('platform/test_display_adapter.c'),
+    include_directories: src_inc,
+    link_with: bigscreen_display_port,
+    dependencies: [core_dep, display_shared_dep, m_dep],
+  ),
+  suite: 'platform',
+)

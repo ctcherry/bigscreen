@@ -17,7 +17,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "display/display.h"
+#include "display/backstop.h"
+#include "display/display_os.h"
 #include "display/marker.h"
 #include "osfile/osfile.h"
 
@@ -177,12 +178,13 @@ static void restore_leftover_mode(void)
     char *marker = bs_display_marker_path(cache);
     struct stat st;
     if (stat(marker, &st) == 0) {
-        bs_display *d = bs_display_connect(NULL, &error);
-        bs_display_restore r =
-            bs_display_restore_marker(d, marker, BS_SUPERVISOR_RESTORE_TIMEOUT_MS, detail, sizeof detail);
+        bs_display_answers answers = {0};
+        bs_display_os *os = bs_display_os_open(&answers, &error);
+        bs_display_restore r = bs_display_restore_marker(os, &answers, marker, BS_SUPERVISOR_RESTORE_TIMEOUT_MS,
+                                                         detail, sizeof detail);
         say(r == BS_DISPLAY_RESTORE_FAILED ? "warn" : "info", "after the app exited: %s%s%s", detail,
             error ? "; " : "", error ? error : "");
-        bs_display_disconnect(d);
+        bs_display_os_close(os);
         free(error);
     }
     free(marker);

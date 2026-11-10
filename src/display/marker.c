@@ -24,11 +24,11 @@ char *bs_display_marker_format(const bs_display_marker *m)
     int n = snprintf(buf, sizeof buf,
                      "# bigscreen: the display mode to put back (ADR 0006)\n"
                      "version=1\n"
-                     "output=%s\n"
+                     "display=%s\n"
                      "width=%d\n"
                      "height=%d\n"
                      "refresh_mhz=%d\n",
-                     m->output, (int)m->width, (int)m->height, (int)m->refresh_mhz);
+                     m->display, (int)m->width, (int)m->height, (int)m->refresh_mhz);
     char *out = malloc((size_t)n + 1);
     if (!out)
         abort();
@@ -50,7 +50,7 @@ static bool parse_int(const char *s, int32_t *out)
 int bs_display_marker_parse(const char *text, bs_display_marker *out)
 {
     *out = (bs_display_marker){0};
-    bool version = false, width = false, height = false, refresh = false;
+    bool version = false, width = false, height = false, refresh = false, named = false;
     const char *p = text;
     while (*p) {
         const char *eol = strchr(p, '\n');
@@ -74,10 +74,12 @@ int bs_display_marker_parse(const char *text, bs_display_marker *out)
             if (strcmp(value, "1") != 0)
                 return EINVAL;
             version = true;
-        } else if (strcmp(key, "output") == 0) {
-            if (strlen(value) >= sizeof out->output)
+        } else if (strcmp(key, "display") == 0 || (strcmp(key, "output") == 0 && !named)) {
+            /* `output` is the older spelling; `display` wins over it. */
+            if (strlen(value) >= sizeof out->display)
                 return EINVAL;
-            snprintf(out->output, sizeof out->output, "%s", value);
+            snprintf(out->display, sizeof out->display, "%s", value);
+            named = strcmp(key, "display") == 0;
         } else if (strcmp(key, "width") == 0) {
             if (!(width = parse_int(value, &out->width)))
                 return EINVAL;
@@ -135,55 +137,4 @@ int bs_display_marker_remove(const char *path)
 {
     int err = bs_osfile_remove(path);
     return err == ENOENT ? 0 : err;
-}
-
-bs_display_restore bs_display_restore_marker(bs_display *d, const char *path, int timeout_ms, char *detail,
-                                             size_t detail_size)
-{
-    bs_display_marker m;
-    int err = bs_display_marker_read(path, &m);
-    if (err == ENOENT) {
-        snprintf(detail, detail_size, "no display-mode marker");
-        return BS_DISPLAY_RESTORE_NONE;
-    }
-    if (err) {
-        snprintf(detail, detail_size, "the display-mode marker %s is unreadable (%s), so it was deleted", path,
-                 strerror(err));
-        bs_display_marker_remove(path);
-        return BS_DISPLAY_RESTORE_INVALID;
-    }
-    const char *name = m.output[0] ? m.output : "the default output";
-    bs_display_output out;
-    if (!d || !bs_display_output_find(d, m.output, &out)) {
-        snprintf(detail, detail_size, "the display-mode marker names %s, which isn't connected; it stays for later",
-                 name);
-        return BS_DISPLAY_RESTORE_FAILED;
-    }
-    if (out.current >= 0) {
-        const bs_display_mode_info *cur = &out.modes[out.current];
-        if (cur->width == m.width && cur->height == m.height && cur->refresh_mhz == m.refresh_mhz) {
-            bs_display_marker_remove(path);
-            snprintf(detail, detail_size, "%s is already at %dx%d@%.3f Hz; marker deleted", name, (int)m.width,
-                     (int)m.height, m.refresh_mhz / 1000.0);
-            return BS_DISPLAY_RESTORE_ALREADY;
-        }
-    }
-    uint32_t id = bs_display_request_mode(d, m.output, m.width, m.height, m.refresh_mhz);
-    if (!id) {
-        snprintf(detail, detail_size, "can't put %s back to %dx%d@%.3f Hz (no such mode, or the compositor can't "
-                 "switch); the marker stays", name, (int)m.width, (int)m.height, m.refresh_mhz / 1000.0);
-        return BS_DISPLAY_RESTORE_FAILED;
-    }
-    bs_display_result result = {0};
-    int rc = bs_display_wait(d, id, timeout_ms, &result);
-    if (rc == 1) {
-        bs_display_marker_remove(path);
-        snprintf(detail, detail_size, "put %s back to %dx%d@%.3f Hz; marker deleted", name, (int)m.width,
-                 (int)m.height, m.refresh_mhz / 1000.0);
-        return BS_DISPLAY_RESTORE_DONE;
-    }
-    snprintf(detail, detail_size, "putting %s back to %dx%d@%.3f Hz %s%s%s; the marker stays", name, (int)m.width,
-             (int)m.height, m.refresh_mhz / 1000.0, rc == 0 ? "failed" : "got no answer",
-             result.reason[0] ? ": " : "", result.reason);
-    return BS_DISPLAY_RESTORE_FAILED;
 }
