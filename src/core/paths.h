@@ -77,7 +77,8 @@ void bs_paths_free(bs_paths *paths);
  * ~/.var/app/<id>/{config,cache,data}/bigscreen show under their host names
  * (~/.config/bigscreen, ~/.cache/bigscreen, ~/.local/share/bigscreen): same
  * directory, the one the admin edits (ADR 0006). Under the windows style,
- * with backslashes (bs_path_display). */
+ * the whole path with backslashes (bs_path_display), never "~\": cmd
+ * doesn't know "~", and Windows users don't write it. */
 char *bs_paths_display(const bs_paths *paths, bs_path_style style, const char *path);
 
 char *bs_dirs_catalog_db(const bs_dirs *dirs);

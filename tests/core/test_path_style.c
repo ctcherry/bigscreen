@@ -122,6 +122,7 @@ static void test_display_and_internal_forms(void)
     CHECK_OWNED(bs_path_internal(W, "~\\bigscreen\\key.txt"), "~/bigscreen/key.txt");
 }
 
+/* Home becomes "~" on Linux only: Windows shows the whole path. */
 static void test_paths_display_shortens_home_then_uses_the_style(void)
 {
     bs_paths posix = {.home = "/home/ann"};
@@ -131,7 +132,7 @@ static void test_paths_display_shortens_home_then_uses_the_style(void)
 
     bs_paths windows = {.home = "C:/Users/ann"};
     CHECK_OWNED(bs_paths_display(&windows, W, "C:/Users/ann/AppData/Roaming/bigscreen/config.toml"),
-                "~\\AppData\\Roaming\\bigscreen\\config.toml");
+                "C:\\Users\\ann\\AppData\\Roaming\\bigscreen\\config.toml");
     CHECK_OWNED(bs_paths_display(&windows, W, "D:/bigscreen.toml"), "D:\\bigscreen.toml");
 }
 

@@ -45,8 +45,8 @@ typedef struct cli_env {
                         * localappdata/bigscreen/cache on Windows */
     /* How bigscreen shows its folders, for expected strings: "~/.config/
      * bigscreen/config.toml", "~/.cache/bigscreen", "~/.local/share/
-     * bigscreen" and "~/.local/state/bigscreen" on POSIX; under
-     * ~\AppData\ on Windows. */
+     * bigscreen" and "~/.local/state/bigscreen" on POSIX; the whole
+     * path (C:\...\AppData\...) on Windows. */
     char *shown_config;
     char *shown_cache;
     char *shown_data;

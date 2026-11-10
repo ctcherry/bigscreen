@@ -157,6 +157,10 @@ static char *home_relative(const bs_paths *paths, const char *path)
 
 char *bs_paths_display(const bs_paths *paths, bs_path_style style, const char *path)
 {
+    /* Windows shows the whole path: cmd doesn't know "~", and Windows users
+     * don't write it (the config still accepts "~\" as input, ADR 0012). */
+    if (style == BS_PATH_WINDOWS)
+        return bs_path_display(style, path);
     char *internal = home_relative(paths, path);
     char *shown = bs_path_display(style, internal);
     free(internal);

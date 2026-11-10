@@ -170,10 +170,13 @@ void cli_os_env_layout(cli_env *env)
     env->config_path = bs_path_join(BS_PATH_WINDOWS, env->appdata, "bigscreen/config.toml");
     env->log_path = bs_path_join(BS_PATH_WINDOWS, env->localappdata, "bigscreen/bigscreen.log");
     env->cache_dir = bs_path_join(BS_PATH_WINDOWS, env->localappdata, "bigscreen/cache");
-    env->shown_config = bs_xstrdup("~\\AppData\\Roaming\\bigscreen\\config.toml");
-    env->shown_cache = bs_xstrdup("~\\AppData\\Local\\bigscreen\\cache");
-    env->shown_data = bs_xstrdup("~\\AppData\\Local\\bigscreen");
-    env->shown_state = bs_xstrdup("~\\AppData\\Local\\bigscreen");
+    /* Shown whole, with backslashes: Windows never shortens home to "~". */
+    char *data = bs_path_join(BS_PATH_WINDOWS, env->localappdata, "bigscreen");
+    env->shown_config = bs_path_display(BS_PATH_WINDOWS, env->config_path);
+    env->shown_cache = bs_path_display(BS_PATH_WINDOWS, env->cache_dir);
+    env->shown_data = bs_path_display(BS_PATH_WINDOWS, data);
+    env->shown_state = bs_path_display(BS_PATH_WINDOWS, data);
+    free(data);
     /* Windows always has a display (Wine's null driver too), so "no
      * display" is SDL's dummy driver. */
     env->no_display = true;
