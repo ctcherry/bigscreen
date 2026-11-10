@@ -26,8 +26,9 @@
  *   BIGSCREEN_BENCH_JSON=<file>   where the JSON goes (default ./bigscreen-bench.json)
  *   BIGSCREEN_BENCH_STANDBY_S=<n> add a standby phase of n seconds: the operator turns
  *                                 the TV off meanwhile (see the ticket), 0/unset = skip
- *   BIGSCREEN_BENCH_DPMS=1        run `kscreen-doctor --dpms off` at the start of the
- *                                 standby phase and `--dpms on` at its end
+ *   BIGSCREEN_BENCH_DPMS=1        turn the display off at the start of the standby phase
+ *                                 and on at its end (bench_os.h: `kscreen-doctor --dpms`
+ *                                 on Linux; SC_MONITORPOWER, then a SendInput move, on Windows)
  *   BIGSCREEN_BENCH_SHORT=1       a quarter-length script, for mechanics checks
  *   BIGSCREEN_BENCH_LAYERS=1      GPU time per layer (gfx.h's timestamps) in the report and JSON
  *   BIGSCREEN_BENCH_TRACE=<file>  one line per frame: phase, CPU/GPU ms, swap interval, the wait

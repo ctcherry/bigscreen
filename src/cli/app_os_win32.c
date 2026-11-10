@@ -103,12 +103,6 @@ void bs_app_os_add_ports(bs_app_os *os, const char *font_dir, bs_ports *ports)
 
 int bs_app_os_run_window(bs_app_os *os, bs_core *core, const bs_app_window *window)
 {
-    if (window->bench) {
-        const char *msg = "bigscreen --bench isn't available in this Windows build yet.";
-        BS_LOG_E("app", "%s", msg);
-        printf("%s\n", msg);
-        return BS_EXIT_FAILED;
-    }
     return bs_app_window_run(core, window, os->player, os->display);
 }
 

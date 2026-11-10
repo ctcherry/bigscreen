@@ -1,0 +1,117 @@
+/* `--bench` on Linux; see bench_os.h. /proc makes this Linux, not POSIX
+ * (macOS gets its own file). */
+#include "ui/bench_os.h"
+
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "core/log.h"
+
+const char bs_bench_os_switches_label[] = "voluntary context switches";
+const char bs_bench_os_wakeup_bar[] = "idle wakeups per second (all threads)";
+const char bs_bench_os_display_off_how[] = "kscreen-doctor";
+const char bs_bench_os_manual_hint[] = " (second terminal: kscreen-doctor --dpms off)";
+
+static bool read_stat(double *cpu_ms, double *start_s)
+{
+    FILE *f = fopen("/proc/self/stat", "r");
+    if (!f)
+        return false;
+    char buf[2048];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    char *p = strrchr(buf, ')');
+    if (!p)
+        return false;
+    /* After ")": state is field 3; utime 14, stime 15, starttime 22. */
+    unsigned long long ut = 0, st = 0, start = 0;
+    int field = 3;
+    char *save = NULL;
+    for (char *tok = strtok_r(p + 2, " ", &save); tok; tok = strtok_r(NULL, " ", &save), field++) {
+        if (field == 14)
+            ut = strtoull(tok, NULL, 10);
+        else if (field == 15)
+            st = strtoull(tok, NULL, 10);
+        else if (field == 22) {
+            start = strtoull(tok, NULL, 10);
+            break;
+        }
+    }
+    double tck = (double)sysconf(_SC_CLK_TCK);
+    if (cpu_ms)
+        *cpu_ms = (double)(ut + st) * 1000.0 / tck;
+    if (start_s)
+        *start_s = (double)start / tck;
+    return true;
+}
+
+double bs_bench_os_cpu_ms(void)
+{
+    double ms = 0;
+    read_stat(&ms, NULL);
+    return ms;
+}
+
+/* starttime in /proc/self/stat is clock ticks since boot, so the clock to
+ * hold it against is CLOCK_BOOTTIME. */
+double bs_bench_os_since_start_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_BOOTTIME, &ts);
+    double start_s = 0;
+    read_stat(NULL, &start_s);
+    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6 - start_s * 1000.0;
+}
+
+int bs_bench_os_thread_switches(bs_bench_os_switches *out, int max)
+{
+    DIR *d = opendir("/proc/self/task");
+    if (!d)
+        return 0;
+    int n = 0;
+    struct dirent *e;
+    while (n < max && (e = readdir(d))) {
+        int tid = atoi(e->d_name);
+        if (tid <= 0)
+            continue;
+        char path[64];
+        snprintf(path, sizeof path, "/proc/self/task/%d/status", tid);
+        FILE *f = fopen(path, "r");
+        if (!f)
+            continue;
+        char line[256];
+        while (fgets(line, sizeof line, f)) {
+            if (strncmp(line, "voluntary_ctxt_switches:", 24) == 0) {
+                out[n].tid = (unsigned long)tid;
+                out[n].count = atoll(line + 24);
+                n++;
+                break;
+            }
+        }
+        fclose(f);
+    }
+    closedir(d);
+    return n;
+}
+
+/* The loop runs on the main thread, whose tid is the pid. */
+unsigned long bs_bench_os_main_thread_id(void) { return (unsigned long)getpid(); }
+
+void bs_bench_os_display_off(SDL_Window *window)
+{
+    BS_LOG_I("bench", "kscreen-doctor --dpms off");
+    if (system("kscreen-doctor --dpms off >/dev/null 2>&1 &"))
+        BS_LOG_W("bench", "couldn't run kscreen-doctor");
+}
+
+void bs_bench_os_display_on(SDL_Window *window)
+{
+    BS_LOG_I("bench", "kscreen-doctor --dpms on");
+    if (system("kscreen-doctor --dpms on >/dev/null 2>&1 &"))
+        BS_LOG_W("bench", "couldn't run kscreen-doctor");
+}
