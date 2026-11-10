@@ -28,6 +28,9 @@
 #define SHAPED_SETS 1024 /* power of two */
 #define WRAP_SETS 512    /* power of two */
 #define ELLIPSIS "\xe2\x80\xa6"
+/* Faces bigger than this (a page's heading at 4K) aren't prewarmed: their
+ * Latin-1 would take much of the atlas for a handful of strings. */
+#define PREWARM_MAX_PX 64
 
 static const char *const font_files[BS_FONT_WEIGHT_COUNT] = {
     "Inter-Regular.ttf",
@@ -48,7 +51,6 @@ typedef struct glyph {
     uint32_t key; /* face index << 16 | glyph id; 0 = empty slot */
     short x, y, w, h;
     short left, top;
-    short shelf; /* atlas_alloc's; -1 = nothing in the atlas (no pixels) */
 } glyph;
 
 /* A shaped run, cached: every frame draws the same strings, and HarfBuzz
@@ -265,23 +267,22 @@ static glyph *glyph_slot(bs_text *t, uint32_t key)
     return NULL;
 }
 
-/* An atlas shelf was emptied: its glyphs go, and the table is rebuilt
- * (open addressing has no deletes), and its pixels are zeroed so no old
+/* Atlas rows [y0, y1) were emptied: their glyphs go, the table is rebuilt
+ * (open addressing has no deletes), and the rows are zeroed so no old
  * glyph bleeds into a new one's filtering. */
-static void drop_shelf(bs_text *t, int shelf)
+static void drop_rows(bs_text *t, int y0, int y1)
 {
     glyph *old = t->glyphs;
     t->glyphs = bs_xcalloc(GLYPH_SLOTS, sizeof(glyph));
     t->glyph_count = 0;
     for (int i = 0; i < GLYPH_SLOTS; i++) {
-        if (!old[i].key || old[i].shelf == shelf)
+        if (!old[i].key || (old[i].w && old[i].h && old[i].y >= y0 && old[i].y < y1))
             continue;
         *glyph_slot(t, old[i].key) = old[i];
         t->glyph_count++;
     }
     free(old);
-    const bs_atlas_shelf *s = &t->alloc.shelves[shelf];
-    atlas_zero(t, s->y, s->h + t->alloc.gap);
+    atlas_zero(t, y0, y1 - y0);
     t->shelves_emptied++;
 }
 
@@ -293,8 +294,8 @@ static const glyph *glyph_get(bs_text *t, int face, unsigned gid, long frame)
     uint32_t key = ((uint32_t)(face + 1) << 16) | (gid & 0xffff);
     glyph *g = glyph_slot(t, key);
     if (g && g->key == key) {
-        if (frame >= 0)
-            bs_atlas_alloc_touch(&t->alloc, g->shelf, frame);
+        if (frame >= 0 && g->w && g->h)
+            bs_atlas_alloc_touch(&t->alloc, g->y, frame);
         return g;
     }
     if (frame < 0 && t->glyph_count >= GLYPH_SLOTS / 2)
@@ -305,10 +306,13 @@ static const glyph *glyph_get(bs_text *t, int face, unsigned gid, long frame)
         return NULL;
     FT_Bitmap *bm = &ff->glyph->bitmap;
     int w = (int)bm->width, hgt = (int)bm->rows;
-    bs_atlas_place at = {0, 0, -1, -1};
+    bs_atlas_place at = {0};
     if (w && hgt) {
-        /* Ahead of need, as frame 0: no shelf is older, so none is emptied. */
-        bool placed = bs_atlas_alloc_place(&t->alloc, w, hgt, frame < 0 ? 0 : frame, &at);
+        /* Ahead of need: free room only, and never past half the atlas,
+         * which is left for what is drawn. */
+        if (frame < 0 && t->alloc.next_y + hgt > ATLAS_SIZE / 2)
+            return NULL;
+        bool placed = bs_atlas_alloc_place(&t->alloc, w, hgt, frame < 0 ? 0 : frame, frame >= 0, &at);
         if (frame < 0 && !placed)
             return NULL;
         if (!placed || t->glyph_count >= GLYPH_SLOTS / 2) {
@@ -316,10 +320,10 @@ static const glyph *glyph_get(bs_text *t, int face, unsigned gid, long frame)
             BS_LOG_D("ui", "glyph atlas full; clearing it");
             t->atlas_clears++;
             atlas_clear(t);
-            if (!bs_atlas_alloc_place(&t->alloc, w, hgt, frame, &at))
+            if (!bs_atlas_alloc_place(&t->alloc, w, hgt, frame, true, &at))
                 return NULL;
-        } else if (at.emptied >= 0) {
-            drop_shelf(t, at.emptied);
+        } else if (at.empty_y1 > at.empty_y0) {
+            drop_rows(t, at.empty_y0, at.empty_y1);
         }
         glBindTexture(GL_TEXTURE_2D, t->atlas);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -331,7 +335,7 @@ static const glyph *glyph_get(bs_text *t, int face, unsigned gid, long frame)
     if (!g)
         return NULL;
     *g = (glyph){.key = key, .x = (short)at.x, .y = (short)at.y, .w = (short)w, .h = (short)hgt,
-                 .left = (short)ff->glyph->bitmap_left, .top = (short)ff->glyph->bitmap_top, .shelf = (short)at.shelf};
+                 .left = (short)ff->glyph->bitmap_left, .top = (short)ff->glyph->bitmap_top};
     t->glyph_count++;
     t->glyphs_n++;
     t->raster_ms += bs_mono_ms() - t0;
@@ -552,6 +556,8 @@ bool bs_text_prewarm(bs_text *t, double budget_ms)
     double t0 = bs_mono_ms();
     for (int f = 0; f < t->face_count; f++) {
         sized_face *sf = &t->faces[f];
+        if (sf->px > PREWARM_MAX_PX)
+            continue;
         /* Printable ASCII and Latin-1: what titles mostly are. */
         while (sf->warmed <= 0xff) {
             unsigned cp = sf->warmed < 0x20 ? 0x20 : (unsigned)sf->warmed;
@@ -566,7 +572,7 @@ bool bs_text_prewarm(bs_text *t, double budget_ms)
             if (g && g->key == key)
                 continue;
             if (!glyph_get(t, f, gid, -1)) {
-                sf->warmed = 0x100; /* no free room: done with this face */
+                sf->warmed = 0x100; /* no room to spare: done with this face */
                 break;
             }
             t->warmed_n++;
