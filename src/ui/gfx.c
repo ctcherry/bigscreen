@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "core/util.h"
 #include "ui/cold_start.h"
+#include "ui/mono.h"
 
 enum { MODE_RRECT = 0, MODE_GLYPH = 1, MODE_RING = 2, MODE_IMAGE = 3, MODE_SOFT = 4 };
 
@@ -543,7 +544,9 @@ static const base_prog *base_program(const char *sig, const int *kinds, const in
     }
     append(src, sizeof src, "%s", base_fs_tail);
     char *error = NULL;
+    double t0 = bs_mono_ms();
     GLuint prog = link(base_vs_src, src, &error);
+    BS_LOG_D("ui", "base program \"%s\" linked in %.1f ms", sig, bs_mono_ms() - t0);
     if (!prog) {
         BS_LOG_E("ui", "%s", error);
         free(error);
@@ -575,6 +578,68 @@ static const base_prog *base_program(const char *sig, const int *kinds, const in
     bp->k = glGetUniformLocation(prog, "uK");
     tint_locations(prog, bp->tint);
     return bp;
+}
+
+/* The layer lists the browse screens and the playback hold draw (the
+ * backdrop alone, a cross-fade, the stand-in and fades to or from it, the
+ * tint alone, the hold's black and dim over the video), linked ahead of
+ * need (bs_gfx_prewarm) so the first cross-fade doesn't stall on the
+ * compiler: 5 ms warm, 46 ms with a cold shader cache on the dev box. */
+static const char *const prewarm_sigs[] = {
+    "i0r0", "i0r0i1r0", "", "b0r0", "i0r0b1r1", "b0r0i1r1",
+};
+static int prewarmed;
+
+/* A signature back into its layer list (base_emit writes them); false if
+ * it isn't one. */
+static bool sig_parse(const char *sig, int *kinds, int *units, int *rects, bool *lods, int *n, int *nrects)
+{
+    *n = *nrects = 0;
+    for (const char *c = sig; *c;) {
+        if (*n == BASE_MAX)
+            return false;
+        int i = *n;
+        if ((c[0] == 'i' || c[0] == 'b') && c[1] >= '0' && c[1] < '0' + BASE_IMAGES && c[2] == 'r') {
+            kinds[i] = 2, units[i] = c[1] - '0', lods[i] = c[0] == 'b';
+            c += 3;
+        } else if ((c[0] == 'h' || c[0] == 'v') && c[1] == 'r') {
+            kinds[i] = c[0] == 'h' ? 0 : 1, units[i] = 0, lods[i] = false;
+            c += 2;
+        } else {
+            return false;
+        }
+        if (*c < '0' || *c >= '0' + BASE_MAX)
+            return false;
+        rects[i] = *c++ - '0';
+        if (rects[i] > *nrects)
+            return false; /* rects are numbered in order of first use */
+        if (rects[i] == *nrects)
+            (*nrects)++;
+        (*n)++;
+    }
+    return true;
+}
+
+bool bs_gfx_prewarm(void)
+{
+    const char *exp = getenv("BIGSCREEN_EXP_PREWARM");
+    if (exp && strcmp(exp, "0") == 0)
+        return false;
+    int n_sigs = (int)(sizeof prewarm_sigs / sizeof *prewarm_sigs);
+    while (prewarmed < n_sigs) {
+        const char *sig = prewarm_sigs[prewarmed++];
+        bool have = false;
+        for (int i = 0; i < BP.count; i++)
+            have = have || strcmp(BP.p[i].sig, sig) == 0;
+        int kinds[BASE_MAX], units[BASE_MAX], rects[BASE_MAX], n, nr;
+        bool lods[BASE_MAX];
+        if (have || !sig_parse(sig, kinds, units, rects, lods, &n, &nr))
+            continue;
+        base_program(sig, kinds, units, rects, lods, n, nr);
+        glUseProgram(G.prog);
+        break; /* one a call */
+    }
+    return prewarmed < n_sigs;
 }
 
 static void tex_size(GLuint t, int *w, int *h)

@@ -14,6 +14,7 @@
 #include "ui/devices.h"
 #include "ui/display_follow.h"
 #include "ui/display_target.h"
+#include "ui/gfx.h"
 #include "ui/bench.h"
 #include "ui/bench_os.h"
 #include "ui/cold_start.h"
@@ -80,6 +81,7 @@ typedef struct loop {
     bool pads_later;        /* SDL_INIT_GAMEPAD waits for the first frame (O14) */
     double first_frame_ms;  /* when the first frame was swapped; 0 = not yet */
     bool cold_logged;       /* the cold start's stages are in the log */
+    bool prewarm;           /* base-pass programs still to link while idle (gfx.h) */
 } loop;
 
 /* The loop while run() runs, for bs_ui_end_session (loop thread only). */
@@ -543,6 +545,15 @@ static void run(loop *L)
             start_pads(L);
         if (L->devices)
             bs_devices_pass(L->devices, drawing, model->playback.phase != BS_PLAYBACK_OFF, now);
+        if (!drawing && L->prewarm && L->first_frame_ms > 0) {
+            /* Idle after the first frame: link the next base-pass program
+             * the screens will want, then look at events and come back. */
+            L->prewarm = bs_gfx_prewarm();
+            SDL_Event e;
+            while (!L->quit && SDL_PollEvent(&e))
+                handle_event(L, &e);
+            continue;
+        }
         if (!drawing) {
             sleep_until_needed(L, now);
             SDL_Event e;
@@ -638,7 +649,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         return 1;
     }
     bs_cold_mark(BS_COLD_SDL);
-    loop L = {.core = core, .opt = opt, .dirty = true};
+    loop L = {.core = core, .opt = opt, .dirty = true, .prewarm = true};
     /* BIGSCREEN_EXP_LATE_PADS=0: the gamepad subsystem before the window,
      * as before O14. */
     const char *late = getenv("BIGSCREEN_EXP_LATE_PADS");
