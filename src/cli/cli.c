@@ -18,6 +18,7 @@
 #include "platform/artwork.h"
 #include "platform/http_curl.h"
 #include "platform/platform.h"
+#include "platform/share_roots_os.h"
 #include "ui/keys.h"
 #include "ui/keys_viewer.h"
 
@@ -27,7 +28,7 @@ typedef struct cli_options {
     bool files;             /* --check --files (ticket 21) */
     bool help;
     bool paths;             /* the `paths` subcommand */
-    const char *share_root; /* paths --share-root; default /var/mnt */
+    const char *share_root; /* paths --share-root; NULL: share_roots_os.h finds them */
     bool sync_once;         /* dev: fetch the catalog headless, then exit */
     bool display_modes;     /* the `display-modes` subcommand */
     bool keys;              /* the `keys` subcommand */
@@ -49,7 +50,10 @@ static const char usage_text[] =
     "                   grouped by reason; never changes anything\n"
     "  paths            suggest [[path_map]] rules for every Sonarr and Radarr\n"
     "                   root folder; never changes the config\n"
-    "  --share-root <dir>  where the Media Share is mounted (default /var/mnt)\n"
+    "  --share-root <dir>  where to search for the Media Share instead (by default\n"
+    "                   /var/mnt on Linux; on Windows the mapped drives and the\n"
+    "                   Sonarr and Radarr hosts' shares); a drive letter or UNC\n"
+    "                   path on Windows\n"
     "  keys             show each key press at TV size with its kernel code, the\n"
     "                   Action it maps to and a [keys] line to paste; close the\n"
     "                   window to quit (no key does)\n"
@@ -268,6 +272,36 @@ static void print_toml_string(const char *s)
 static const char *source_name(bs_source_scope s) { return s == BS_SOURCE_SONARR ? "Sonarr" : "Radarr"; }
 static const char *source_key(bs_source_scope s) { return s == BS_SOURCE_SONARR ? "sonarr" : "radarr"; }
 
+/* "Z: = \\nas\media, \\nas\tv": the roots in search order, as a person
+ * reads them. Free it. */
+static char *searched_list(const bs_share_roots *roots)
+{
+    char *list = bs_xstrdup("");
+    for (size_t i = 0; i < roots->count; i++) {
+        const bs_share_root *r = &roots->items[i];
+        char *path = shown_path(r->path);
+        char *next = r->label ? bs_xasprintf("%s%s%s = %s", list, i ? ", " : "", r->label, path)
+                              : bs_xasprintf("%s%s%s", list, i ? ", " : "", path);
+        free(path);
+        free(list);
+        list = next;
+    }
+    return list;
+}
+
+/* "under /var/mnt" (one root) or "in the searched shares". Free it. */
+static char *searched_where(const bs_share_roots *roots)
+{
+    if (!roots->count)
+        return bs_xstrdup("(nothing was searched)");
+    if (roots->count > 1)
+        return bs_xstrdup("in the searched shares");
+    char *path = shown_path(roots->items[0].path);
+    char *where = bs_xasprintf("under %s", path);
+    free(path);
+    return where;
+}
+
 static int run_paths(const bs_paths *paths, const bs_startup *startup, const char *config_path, const char *share_root)
 {
     const bs_check_report *r = &startup->report;
@@ -281,24 +315,45 @@ static int run_paths(const bs_paths *paths, const bs_startup *startup, const cha
         return BS_EXIT_FAILED;
     }
 
-    bs_path_suggestions *s = bs_path_suggest(config, bs_host_fs(), bs_curl_http(), share_root);
-    char *root = shown_path(share_root);
-    size_t missing = 0;
+    /* --share-root replaces the platform's list on every OS. */
+    bs_share_roots roots = {0};
+    if (share_root) {
+        bs_share_roots_os_given(share_root, &roots);
+    } else {
+        bs_ptr_list hosts = {0};
+        bs_path_suggest_hosts(config, &hosts);
+        bs_share_roots_os_find((const char *const *)hosts.items, hosts.count, &roots);
+        bs_ptr_list_clear(&hosts, free);
+    }
+    bs_path_suggestions *s = bs_path_suggest(config, bs_host_fs(), bs_curl_http(), &roots);
+    bs_share_roots_clear(&roots);
+
+    char *list = searched_list(&s->searched);
+    if (s->searched.count)
+        printf("Searched: %s\n", list);
+    else
+        printf("Searched: nothing (no share root was found).\n");
+    free(list);
+    char *where = searched_where(&s->searched);
+    size_t missing = 0, rules = 0;
     for (size_t i = 0; i < s->problems.count; i++)
         printf("✗ %s\n", (const char *)s->problems.items[i]);
     for (size_t i = 0; i < s->count; i++) {
         const bs_path_suggestion *it = &s->items[i];
         const char *name = source_name(it->source);
         char *to = it->to ? shown_path(it->to) : NULL;
-        if (to && it->by_name)
+        rules += !it->as_is;
+        if (it->as_is)
+            printf("✓ %s root folder %s is the same path on this machine; no rule needed.\n", name, it->root_folder);
+        else if (to && it->by_name)
             printf("✓ %s root folder %s looks like %s (matched by folder name; it has no files yet).\n", name,
                    it->root_folder, to);
         else if (to)
             printf("✓ %s root folder %s is %s on this machine.\n", name, it->root_folder, to);
         else {
             missing++;
-            printf("✗ %s root folder %s wasn't found under %s (looked for \"%s\").\n", name, it->root_folder,
-                   root, it->looked_for);
+            printf("✗ %s root folder %s wasn't found %s (looked for \"%s\").\n", name, it->root_folder, where,
+                   it->looked_for);
         }
         free(to);
     }
@@ -306,7 +361,7 @@ static int run_paths(const bs_paths *paths, const bs_startup *startup, const cha
         printf("! The search stopped after %d folders. Pass a --share-root closer to the media.\n",
                BS_PATHS_SEARCH_MAX_DIRS);
 
-    if (s->count) {
+    if (rules) {
         char *shown = bs_paths_display(paths, host_style(), config_path);
         printf("\nbigscreen never changes the config itself. Paste these rules into %s,\n"
                "replacing any [[path_map]] rules there, then run bigscreen --check:\n",
@@ -314,21 +369,25 @@ static int run_paths(const bs_paths *paths, const bs_startup *startup, const cha
         free(shown);
         for (size_t i = 0; i < s->count; i++) {
             const bs_path_suggestion *it = &s->items[i];
+            if (it->as_is)
+                continue;
             const char *c = it->to ? "" : "#";
             putchar('\n');
             if (!it->to)
-                printf("# %s root folder %s wasn't found under %s: set to by hand.\n", source_name(it->source),
-                       it->root_folder, root);
+                printf("# %s root folder %s wasn't found %s: set to by hand.\n", source_name(it->source),
+                       it->root_folder, where);
             printf("%s[[path_map]]\n%sfrom = ", c, c);
             print_toml_string(it->from);
             printf("\n%sto = ", c);
             char *to = shown_path(it->to ? it->to : "");
             print_toml_string(to);
             free(to);
+            if (it->drive)
+                printf(" # %s on this PC", it->drive);
             printf("\n%ssource = \"%s\"\n", c, source_key(it->source));
         }
     }
-    free(root);
+    free(where);
     int rc = (missing || s->problems.count) ? BS_EXIT_FAILED : BS_EXIT_OK;
     BS_LOG_I("paths", "%zu root folders, %zu not found, %zu problems", s->count, missing, s->problems.count);
     bs_path_suggestions_free(s);
@@ -575,7 +634,7 @@ int bs_cli_main(int argc, char **argv)
     }
     /* --config and --share-root as the admin wrote them, in the core's form. */
     char *config_path = bs_path_internal(host_style(), opt.config_path ? opt.config_path : paths.config_file);
-    char *share_root = bs_path_internal(host_style(), opt.share_root ? opt.share_root : "/var/mnt");
+    char *share_root = opt.share_root ? bs_path_internal(host_style(), opt.share_root) : NULL;
     if (opt.keys) {
         /* Needs no config, no lock, no supervisor. */
         int rc = run_keys(config_path);

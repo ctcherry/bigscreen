@@ -39,6 +39,7 @@ core_tests = [
   'test_notices',
   'test_path_map',
   'test_path_style',
+  'test_path_suggest',
   'test_paths',
   'test_playback',
   'test_home',
