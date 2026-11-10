@@ -10,6 +10,7 @@
 #include "core/log.h"
 #include "core/util.h"
 #include "ui/devices.h"
+#include "ui/display_target.h"
 #include "ui/bench.h"
 #include "ui/keys.h"
 #include "ui/mono.h"
@@ -179,6 +180,9 @@ static void handle_event(loop *L, const SDL_Event *e)
     case SDL_EVENT_WINDOW_MAXIMIZED:
         L->visible = true;
         L->dirty = true;
+        break;
+    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+        bs_ui_display_target(L->window); /* the Display to switch moves with it */
         break;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
         SDL_GetWindowSizeInPixels(L->window, &L->fb_w, &L->fb_h);
@@ -543,6 +547,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         }
     }
     SDL_GetWindowSizeInPixels(L.window, &L.fb_w, &L.fb_h);
+    bs_ui_display_target(L.window); /* before any switch: the Display it is on */
     BS_LOG_I("ui", "SDL %d.%d.%d, %s, GL %s (%s), %dx%d pixels", SDL_MAJOR_VERSION, SDL_MINOR_VERSION,
              SDL_MICRO_VERSION, SDL_GetCurrentVideoDriver(), (const char *)glGetString(GL_VERSION),
              (const char *)glGetString(GL_RENDERER), L.fb_w, L.fb_h);

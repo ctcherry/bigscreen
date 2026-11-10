@@ -37,13 +37,16 @@ ui_keys_dep = declare_dependency(
 # The Platform Loop's per-OS parts (ADR 0012). Linux: Wayland frame-callback
 # pacing (pacer_linux.c), the pad watcher, xdg-activation for a second
 # launch's raise, the bench's /proc readings, the clock style from
-# LC_TIME, and the upload thread's surfaceless EGL context. Windows: swap interval 1, no pad watcher (open pads are polled),
-# the raise message's window subclass, the clock style from the Region
-# settings, art uploaded on the loop thread (no shared WGL context yet),
-# and no --bench until its split (ticket 20).
+# LC_TIME, and the upload thread's surfaceless EGL context. Windows: swap
+# interval 1, no pad watcher (open pads are polled), the raise message's
+# window subclass, the clock style from the Region settings, art uploaded
+# on the loop thread (no shared WGL context yet), the window's monitor as
+# the Display to switch (display_target_win32.c), and no --bench until its
+# split (ticket 20).
 if host_system == 'windows'
   ui_os_sources = files(
     'bench_win32.c',
+    'display_target_win32.c',
     'locale_win32.c',
     'pacer_win32.c',
     'pad_watcher_win32.c',
@@ -56,6 +59,7 @@ else
   ui_protocol_xml = meson.project_source_root() / 'protocols' / 'xdg-activation-v1.xml'
   ui_os_sources = files(
     'bench.c',
+    'display_target_linux.c',
     'locale_posix.c',
     'pacer_linux.c',
     'pad_watcher_linux.c',
