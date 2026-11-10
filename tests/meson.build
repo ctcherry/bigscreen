@@ -143,14 +143,20 @@ endif
 # WM_CLOSE ends it; `display-modes` lists Wine's fake monitor. Single
 # instance runs the real instance layer in a fake app with an SDL window of
 # bigscreen's class (fake_instance_app.c), for test_cli_instance_win32.
+# bigscreen.com, the console launcher, passes output, exit codes and
+# arguments through.
 if host_system == 'windows'
-  cli_tests += ['test_cli_display_modes_win32', 'test_cli_keys_win32', 'test_cli_instance_win32']
+  cli_tests += ['test_cli_display_modes_win32', 'test_cli_keys_win32', 'test_cli_instance_win32',
+                'test_cli_launcher_win32']
   fake_instance_app = executable('fake_instance_app', files('cli/fake_instance_app.c'),
     include_directories: src_inc,
     dependencies: [instance_dep, sdl3_dep],
   )
-  cli_depends += [fake_instance_app]
-  cli_env += {'FAKE_APP_BIN': host_drive + fake_instance_app.full_path()}
+  cli_depends += [fake_instance_app, bigscreen_com]
+  cli_env += {
+    'FAKE_APP_BIN': host_drive + fake_instance_app.full_path(),
+    'BIGSCREEN_COM': host_drive + bigscreen_com.full_path(),
+  }
 endif
 
 # The forking Supervisor is Linux only: the real Supervisor around a fake
@@ -214,6 +220,10 @@ test('test_display_mode_rules',
 )
 
 if host_system == 'windows'
+  # tests/tools/: crash.exe <pid>, the hardware checklist's crash tool. Not a
+  # test and not installed: build-zip.sh puts it in the test zip only.
+  executable('crash', files('tools/crash_win32.c'))
+
   # tests/ui/ comes to Windows with src/ui/ (ticket 15); test_display
   # covers the Wayland library and stays Linux-only.
   subdir_done()

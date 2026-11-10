@@ -1,3 +1,4 @@
 .claude/worktrees/
 /build*/
 /packaging/flatpak/out/
+/packaging/windows/out/

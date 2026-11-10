@@ -4,7 +4,9 @@
  * bigscreen uses. A plain launch takes the single instance first
  * (platform/instance.h): a second launch raises the running window and
  * exits 0. There is no Supervisor on Windows (ADR 0011), and the CLI
- * subcommands never take the lock.
+ * subcommands never take the lock. bigscreen.exe is a GUI-subsystem exe:
+ * from a console it is run through bigscreen.com (launcher_win32.c),
+ * which hands it pipes for stdout and stderr.
  */
 #include <stdio.h>
 #include <stdlib.h>

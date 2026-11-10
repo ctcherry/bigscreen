@@ -1,6 +1,8 @@
-# Installing bigscreen on linuxbox
+# Installing bigscreen
 
-This is for the Household admin. bigscreen runs on linuxbox (Bazzite, KDE Plasma on Wayland) as a Flatpak. linuxbox never compiles anything: you build a bundle on the dev box, linuxbox downloads it and installs it for your user only (`--user`, no sudo).
+This is for the Household admin. It covers linuxbox (Linux, a Flatpak) first; a Windows PC is under [Windows](#windows).
+
+bigscreen runs on linuxbox (Bazzite, KDE Plasma on Wayland) as a Flatpak. linuxbox never compiles anything: you build a bundle on the dev box, linuxbox downloads it and installs it for your user only (`--user`, no sudo).
 
 ## 1. Build the bundle (dev box)
 
@@ -103,3 +105,80 @@ Neither of these has been tested; they are here for when you want to try.
 
 - **cage:** `cage -- flatpak run io.github.ctcherry.bigscreen`. Display mode switching goes through wlr-output-management (untested).
 - **gamescope:** `gamescope -- flatpak run io.github.ctcherry.bigscreen`. bigscreen runs, but there is no refresh rate switching, and under Xwayland hardware video decoding may be lost.
+
+## Windows
+
+On Windows, bigscreen is a plain folder: no installer, no admin rights, nothing written outside your user folders. The dev box builds two zips and serves them; the PC downloads and unpacks the first one. (`bigscreen-windows-x86_64-tests.zip` is the developer's test suite; you don't need it.)
+
+**Requirements:** Windows 10 22H2 or later, 64-bit, and a GPU driver that provides Vulkan (it puts `vulkan-1.dll` in `C:\Windows\System32`; current NVIDIA, AMD and Intel drivers do). bigscreen doesn't ship that file. Without it, Windows refuses to start `bigscreen.exe` and names the missing file: install or update the GPU driver.
+
+### 1. Build the zips (dev box)
+
+```sh
+packaging/windows/build-zip.sh     # makes packaging/windows/out/bigscreen-windows-x86_64.zip and the test zip
+packaging/flatpak/serve.sh         # serves them under /windows/ on port 8787 (next to the Flatpak, if built)
+```
+
+`build-zip.sh` builds the working tree as it is (uncommitted changes included), runs the tests under Wine, and stops if anything fails. `out/BUILD.txt` says which commit it is, with the SDL and libmpv versions. It keeps `out/pdb/<commit>/bigscreen.pdb` (the debug symbols) for each build; back those up if you want a crash on the PC to be readable later. The first run needs the dependency prefix: see "Windows (cross build on the dev box)" in the README.
+
+### 2. Install or update (the PC, PowerShell)
+
+```powershell
+$dev = 'http://192.0.2.10:8787/windows'
+cd $env:TEMP
+curl.exe -fO "$dev/bigscreen-windows-x86_64.zip" -fO "$dev/SHA256SUMS"
+$want = ((Select-String -Path SHA256SUMS -Pattern ' bigscreen-windows-x86_64\.zip$').Line -split ' ')[0]
+$got = (Get-FileHash -Algorithm SHA256 bigscreen-windows-x86_64.zip).Hash
+if ($got -eq $want) { 'sha256 OK' } else { 'sha256 MISMATCH: do not install' }
+```
+
+Only go on if it says `sha256 OK`. Then close bigscreen if it is running, and replace the folder:
+
+```powershell
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\bigscreen" -ErrorAction SilentlyContinue
+Expand-Archive bigscreen-windows-x86_64.zip "$env:LOCALAPPDATA\Programs"
+Get-Content "$env:LOCALAPPDATA\Programs\bigscreen\BUILD.txt"
+```
+
+The zip holds one `bigscreen` folder, so this makes `%LOCALAPPDATA%\Programs\bigscreen\bigscreen.exe`. The same commands install the first time and every update: your config, watch state and cache live elsewhere and are kept. To remove bigscreen, delete that folder (and `%APPDATA%\bigscreen` and `%LOCALAPPDATA%\bigscreen` to remove your settings and data too).
+
+Use `curl.exe`, not a browser or `Invoke-WebRequest`: a browser download marks the zip as coming from the internet, and Windows then shows SmartScreen and "unblock" prompts for the exe and DLLs inside.
+
+### 3. First setup
+
+So that `bigscreen` works in any PowerShell or cmd window, add the folder to your PATH once (open a new window afterwards):
+
+```powershell
+[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ";$env:LOCALAPPDATA\Programs\bigscreen", 'User')
+```
+
+Typed in a console, `bigscreen` runs `bigscreen.com`, which shows bigscreen's output and returns its exit code. Then:
+
+```powershell
+bigscreen --check                              # edits nothing; the first run writes a config template
+notepad "$env:APPDATA\bigscreen\config.toml"   # Sonarr and Radarr URLs and API keys
+bigscreen paths                                # finds the Media Share and prints [[path_map]] rules to paste into the config
+bigscreen --check                              # until it says "Startup checks passed"
+```
+
+Write `[[path_map]]` `to` paths as UNC paths (`\\server\share\...`); no drive needs to be mapped.
+
+| What | Path |
+| --- | --- |
+| program | `%LOCALAPPDATA%\Programs\bigscreen\` |
+| config | `%APPDATA%\bigscreen\config.toml` |
+| watch state (`state.db`) and log (`bigscreen.log`) | `%LOCALAPPDATA%\bigscreen\` |
+| catalog cache and artwork | `%LOCALAPPDATA%\bigscreen\cache\` |
+
+### A shortcut
+
+There is no Start-menu entry until you make one. In Explorer, open `%LOCALAPPDATA%\Programs\bigscreen`, right-click `bigscreen.exe` and choose **Pin to Start**, or **Send to > Desktop (create shortcut)**. A shortcut opens no console window; bigscreen's messages go to the log. To start it at login, put a shortcut in `shell:startup` (type that into Explorer's address bar).
+
+### Game controllers: Game Bar and Steam Input
+
+- **Xbox Game Bar** owns the Xbox (Guide) button: pressing it opens Game Bar over bigscreen. bigscreen doesn't use that button for anything, so this is harmless. To stop it, turn off "Open Xbox Game Bar using this button on a controller" in Settings > Gaming > Xbox Game Bar.
+- **Steam Input:** if Steam is running, it can hide a pad, show it twice, or turn it into a keyboard and mouse, so bigscreen may see doubled or missing presses. Either turn Steam Input off for that kind of controller (Steam > Settings > Controller), or add bigscreen to Steam as a non-Steam game and start it from Steam with the gamepad template.
+
+### Logs (Windows)
+
+`%LOCALAPPDATA%\bigscreen\bigscreen.log`. Check it first when something looks wrong: `Get-Content -Tail 50 "$env:LOCALAPPDATA\bigscreen\bigscreen.log"`.
