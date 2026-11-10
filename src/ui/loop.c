@@ -21,6 +21,7 @@
 #include "ui/keep_awake_os.h"
 #include "ui/keys.h"
 #include "ui/mono.h"
+#include "ui/pace_rules.h"
 #include "ui/pacer.h"
 #include "ui/raise.h"
 #include "ui/player_mpv.h"
@@ -82,6 +83,9 @@ typedef struct loop {
     double first_frame_ms;  /* when the first frame was swapped; 0 = not yet */
     bool cold_logged;       /* the cold start's stages are in the log */
     bool prewarm;           /* idle work ahead of need left (bs_renderer_prewarm) */
+    double last_swap_ms;    /* the last swap; 0 = none */
+    bool slept;             /* the loop slept since it (the next frame isn't back to back) */
+    bs_pace_lie lie;        /* the swap not waiting for vsync (pace_rules.h) */
 } loop;
 
 /* The loop while run() runs, for bs_ui_end_session (loop thread only). */
@@ -401,6 +405,7 @@ static void sleep_until_needed(loop *L, double now)
             wake = bd;
         bs_bench_slept(L->bench);
     }
+    L->slept = true;
     if (L->stalled && (wake < 0 || now + BS_PACE_STALLED_POLL_MS < wake))
         wake = now + BS_PACE_STALLED_POLL_MS;
     double dev = L->devices ? bs_devices_next_ms(L->devices, playback_on(L)) : -1;
@@ -492,6 +497,25 @@ static void start_pads(loop *L)
     bs_devices_enable_pads(L->devices);
 }
 
+/* After a swap: frames back to back faster than the display refreshes
+ * mean the swap doesn't wait for vsync (pace_rules.h); logged, as nothing
+ * else would show it. */
+static void check_vsync_lie(loop *L, double now)
+{
+    double interval = L->last_swap_ms > 0 && !L->slept ? now - L->last_swap_ms : -1;
+    L->last_swap_ms = now;
+    L->slept = false;
+    double period = -1;
+    if (interval >= 0) {
+        const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(L->window));
+        period = dm && dm->refresh_rate > 1 ? 1000.0 / dm->refresh_rate : -1;
+    }
+    if (bs_pace_lie_feed(&L->lie, interval, period))
+        BS_LOG_W("ui", "frames are going out faster than the display's %.0f Hz (%d in a row at under %.1f ms): the "
+                       "swap isn't waiting for vsync (a driver setting forcing it off, or the display asleep)",
+                 1000.0 / period, 2 * BS_PACE_LIE_FRAMES, period / BS_PACE_LIE_RATIO);
+}
+
 static void run(loop *L)
 {
     running = L;
@@ -574,6 +598,7 @@ static void run(loop *L)
                 BS_LOG_I("ui", "no frame callback for %.0f ms: the output isn't presenting, so drawing stops",
                          BS_PACE_STALL_MS);
                 L->stalled = true;
+                L->slept = true;
                 continue;
             }
         }
@@ -607,6 +632,7 @@ static void run(loop *L)
         bs_pacer_before_swap(L->pacer, bs_mono_ms());
         SDL_GL_SwapWindow(L->window);
         bs_pacer_after_swap(L->pacer); /* Windows: DwmFlush (pacer_win32.c) */
+        check_vsync_lie(L, bs_mono_ms());
         if (!L->first_frame_ms)
             L->first_frame_ms = bs_mono_ms();
         if (!L->cold_logged)
