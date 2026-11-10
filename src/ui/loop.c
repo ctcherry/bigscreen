@@ -65,6 +65,9 @@ typedef struct loop {
     bs_bench *bench;        /* --bench's hooks (bench.c); NULL otherwise */
 } loop;
 
+/* The loop while run() runs, for bs_ui_end_session (loop thread only). */
+static loop *running;
+
 /* Try again: the CLI starts over and hands back a new core. */
 static void restart_core(loop *L)
 {
@@ -365,8 +368,21 @@ static bool showing_video(const loop *L, const bs_screen_model *model)
     return L->opt->player && model->playback.video;
 }
 
+/* Closing mid-film: stop it as Back would (the Resume Point is saved),
+ * while the Player can still take the command. Again is harmless. */
+static void stop_for_closing(loop *L)
+{
+    if (L->core && bs_core_model(L->core)->playback.phase != BS_PLAYBACK_OFF)
+        bs_core_on_action(L->core, &(bs_action_event){.action = BS_ACTION_STOP});
+    if (L->core)
+        follow_playback(L, bs_core_model(L->core));
+    else if (L->screensaver_off)
+        SDL_EnableScreenSaver();
+}
+
 static void run(loop *L)
 {
+    running = L;
     while (!L->quit) {
         double now = bs_mono_ms();
         if (L->bench && !bs_bench_poll(L->bench, L->core, now))
@@ -458,16 +474,22 @@ static void run(loop *L)
         if (video)
             bs_mpv_player_report_swap(L->opt->player);
     }
-    /* Closing mid-film: stop it as Back would (the Resume Point is saved),
-     * while the Player can still take the command. */
-    if (L->core && bs_core_model(L->core)->playback.phase != BS_PLAYBACK_OFF)
-        bs_core_on_action(L->core, &(bs_action_event){.action = BS_ACTION_STOP});
-    if (L->core)
-        follow_playback(L, bs_core_model(L->core));
-    else if (L->screensaver_off)
-        SDL_EnableScreenSaver();
+    stop_for_closing(L);
+    running = NULL;
     free(L->dev_actions);
     L->dev_actions = NULL;
+}
+
+bool bs_ui_end_session(void)
+{
+    loop *L = running;
+    if (!L)
+        return false;
+    BS_LOG_I("ui", "the session is ending: stopping as the window closes");
+    stop_for_closing(L);
+    L->quit = true;
+    bs_ui_wake(); /* the loop may be asleep in SDL_WaitEvent, which this message didn't end */
+    return true;
 }
 
 int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
