@@ -1,93 +1,65 @@
+/* The shared half of the CLI test seam: the env's tree, files, and running
+ * bigscreen. Anything per-OS goes through cli_harness_os.h; the fake source
+ * is fake_source.c. */
 #include "cli_harness.h"
 
 #include <errno.h>
-#include <fcntl.h>
-#include <ftw.h>
-#include <poll.h>
-#include <stdbool.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <signal.h>
-#include <sys/socket.h>
-#include <sys/wait.h>
-#include <time.h>
-#include <unistd.h>
 
+#include "cli_harness_os.h"
 #include "core/util.h"
 
-static void die(const char *what)
+/* How long a run may take after its output ends before it counts as hung
+ * (Meson's own timeout for a whole test file is 30 s). */
+#define WAIT_MS 20000
+
+_Noreturn void cli_die(const char *what)
 {
-    perror(what);
+    if (errno)
+        perror(what);
+    else
+        fprintf(stderr, "%s\n", what);
     exit(99);
 }
 
-static void mkdirs(const char *path)
+void cli_mkdirs(const char *path)
 {
     char *p = bs_xstrdup(path);
     for (char *q = p + 1; *q; q++) {
-        if (*q != '/')
+        if (*q != '/' && *q != '\\')
             continue;
+        char sep = *q;
         *q = '\0';
-        if (mkdir(p, 0700) != 0 && errno != EEXIST)
-            die(p);
-        *q = '/';
+        if (!cli_os_mkdir(p))
+            cli_die(p);
+        *q = sep;
     }
-    if (mkdir(p, 0700) != 0 && errno != EEXIST)
-        die(p);
+    if (!cli_os_mkdir(p))
+        cli_die(p);
     free(p);
 }
 
 cli_env *cli_env_new(void)
 {
     cli_env *env = bs_xcalloc(1, sizeof *env);
-    const char *tmp = getenv("TMPDIR");
-    env->root = bs_xasprintf("%s/bigscreen-cli-XXXXXX", tmp && *tmp ? tmp : "/tmp");
-    if (!mkdtemp(env->root))
-        die("mkdtemp");
+    env->root = cli_os_make_temp_dir();
     env->home = bs_path_join(env->root, "home");
-    env->config_home = bs_path_join(env->home, ".config");
-    env->cache_home = bs_path_join(env->home, ".cache");
-    env->data_home = bs_path_join(env->home, ".local/share");
-    env->state_home = bs_path_join(env->home, ".local/state");
-    env->config_path = bs_path_join(env->config_home, "bigscreen/config.toml");
-    env->log_path = bs_path_join(env->state_home, "bigscreen/bigscreen.log");
     env->runtime_dir = bs_path_join(env->root, "run");
-    mkdirs(env->home);
-    mkdirs(env->runtime_dir);
+    cli_os_env_layout(env);
+    cli_mkdirs(env->home);
+    cli_mkdirs(env->runtime_dir);
     return env;
 }
-
-static int remove_entry(const char *path, const struct stat *st, int flag, struct FTW *ftw)
-{
-    (void)st;
-    (void)flag;
-    (void)ftw;
-    chmod(path, 0700); /* tests may have made dirs unwritable */
-    return remove(path);
-}
-
-static int unlock_entry(const char *path, const struct stat *st, int flag, struct FTW *ftw)
-{
-    (void)ftw;
-    if (flag == FTW_D || flag == FTW_DNR)
-        chmod(path, 0700);
-    (void)st;
-    return 0;
-}
-
-static void cli_source_stop(cli_source *source);
 
 void cli_env_free(cli_env *env)
 {
     for (int i = 0; i < env->source_count; i++)
         cli_source_stop(env->sources[i]);
-    nftw(env->root, unlock_entry, 16, FTW_PHYS);
-    nftw(env->root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+    cli_os_delete_tree(env->root);
     free(env->root);
     free(env->home);
     free(env->config_home);
@@ -97,43 +69,46 @@ void cli_env_free(cli_env *env)
     free(env->config_path);
     free(env->log_path);
     free(env->runtime_dir);
+    free(env->appdata);
+    free(env->localappdata);
     free(env);
 }
 
-static void write_file(const char *path, const char *contents, unsigned mode)
+void cli_write_file(const char *path, const char *contents, unsigned mode)
 {
     char *dir = bs_path_dirname(path);
-    mkdirs(dir);
+    cli_mkdirs(dir);
     free(dir);
-    unlink(path);
-    FILE *f = fopen(path, "w");
+    cli_os_chmod(path, 0600); /* a test may have locked an earlier one */
+    remove(path);
+    FILE *f = fopen(path, "wb");
     if (!f)
-        die(path);
+        cli_die(path);
     fputs(contents, f);
-    fclose(f);
-    if (chmod(path, (mode_t)mode) != 0)
-        die("chmod");
+    if (fclose(f) != 0)
+        cli_die(path);
+    cli_os_chmod(path, mode);
 }
 
 char *cli_env_write(cli_env *env, const char *relpath, const char *contents, unsigned mode)
 {
     char *path = bs_path_join(env->root, relpath);
-    write_file(path, contents, mode);
+    cli_write_file(path, contents, mode);
     return path;
 }
 
-void cli_env_write_config(cli_env *env, const char *toml, unsigned mode) { write_file(env->config_path, toml, mode); }
+void cli_env_write_config(cli_env *env, const char *toml, unsigned mode) { cli_write_file(env->config_path, toml, mode); }
 
 char *cli_env_mkdir(cli_env *env, const char *relpath)
 {
     char *path = bs_path_join(env->root, relpath);
-    mkdirs(path);
+    cli_mkdirs(path);
     return path;
 }
 
 char *cli_read_file(const char *path)
 {
-    FILE *f = fopen(path, "r");
+    FILE *f = fopen(path, "rb");
     if (!f)
         return NULL;
     size_t cap = 4096, len = 0;
@@ -149,59 +124,40 @@ char *cli_read_file(const char *path)
     return buf;
 }
 
-typedef struct capture {
-    char *data;
-    size_t len, cap;
-} capture;
+char *cli_display_path(const char *path) { return cli_os_display_path(path); }
 
-static bool drain(int fd, capture *c)
-{
-    if (c->cap - c->len < 4097) {
-        c->cap = c->cap ? c->cap * 2 : 8192;
-        c->data = bs_xrealloc(c->data, c->cap);
-    }
-    ssize_t n = read(fd, c->data + c->len, c->cap - c->len - 1);
-    if (n > 0) {
-        c->len += (size_t)n;
-        c->data[c->len] = '\0';
-        return true;
-    }
-    return n < 0 && errno == EINTR;
-}
-
-/* The env's variables, then `extra` ("NAME=value"; NAME=- leaves NAME
- * out), NULL-terminated; free with free_envp. */
+/* The base variables, then the env's own, then `extra` ("NAME=value";
+ * NAME=- leaves NAME out); NULL-terminated, free with free_envp. A later
+ * one replaces an earlier one with the same NAME. */
 static char **build_envp(const cli_env *env, const char *const *extra)
 {
-    char *base[] = {
-        bs_xasprintf("HOME=%s", env->home),
-        bs_xasprintf("XDG_CONFIG_HOME=%s", env->config_home),
-        bs_xasprintf("XDG_CACHE_HOME=%s", env->cache_home),
-        bs_xasprintf("XDG_DATA_HOME=%s", env->data_home),
-        bs_xasprintf("XDG_STATE_HOME=%s", env->state_home),
-        bs_xasprintf("XDG_RUNTIME_DIR=%s", env->runtime_dir),
-        bs_xstrdup("PATH=/usr/bin:/bin"),
-        bs_xstrdup("LC_ALL=C.UTF-8"),
-    };
-    size_t nbase = sizeof base / sizeof base[0], nextra = 0;
+    char **base = cli_os_base_env(env);
+    size_t nbase = 0, nextra = 0;
+    while (base[nbase])
+        nbase++;
     while (extra && extra[nextra])
         nextra++;
-    char **envp = bs_xcalloc(nbase + nextra + 1, sizeof *envp);
+    const char *own[] = {env->no_display ? "SDL_VIDEO_DRIVER=dummy" : NULL};
+    size_t nown = own[0] ? 1 : 0;
+
+    char **envp = bs_xcalloc(nbase + nown + nextra + 1, sizeof *envp);
     size_t n = 0;
-    for (size_t i = 0; i < nbase; i++) {
-        bool replaced = false;
-        size_t key = strcspn(base[i], "=");
-        for (size_t j = 0; j < nextra; j++)
-            if (strncmp(extra[j], base[i], key + 1) == 0)
-                replaced = true;
-        if (replaced)
-            free(base[i]);
-        else
-            envp[n++] = base[i];
+    for (size_t i = 0; i < nbase + nown + nextra; i++) {
+        const char *var = i < nbase ? base[i] : i < nbase + nown ? own[i - nbase] : extra[i - nbase - nown];
+        size_t key = strcspn(var, "=") + 1;
+        for (size_t j = 0; j < n; j++)
+            if (strncmp(envp[j], var, key) == 0) {
+                free(envp[j]);
+                envp[j] = envp[--n];
+                break;
+            }
+        if (strcmp(var + key - 1, "=-") != 0)
+            envp[n++] = bs_xstrdup(var);
     }
-    for (size_t j = 0; j < nextra; j++)
-        if (strcmp(extra[j] + strcspn(extra[j], "="), "=-") != 0)
-            envp[n++] = bs_xstrdup(extra[j]);
+    envp[n] = NULL;
+    for (size_t i = 0; i < nbase; i++)
+        free(base[i]);
+    free(base);
     return envp;
 }
 
@@ -216,8 +172,21 @@ static const char *bigscreen_bin(void)
 {
     const char *bin = getenv("BIGSCREEN_BIN");
     if (!bin)
-        die("BIGSCREEN_BIN is not set");
+        cli_die("BIGSCREEN_BIN is not set");
     return bin;
+}
+
+/* Waits for p's exit code; a hung child is ended and counts as -1. */
+static int wait_exit(cli_os_proc *p)
+{
+    int code = -1;
+    if (!cli_os_proc_wait(p, WAIT_MS, &code)) {
+        fprintf(stderr, "cli_harness: the child didn't exit within %d ms; ending it\n", WAIT_MS);
+        cli_os_proc_terminate(p);
+        cli_os_proc_wait(p, -1, &code);
+        code = -1;
+    }
+    return code;
 }
 
 cli_result cli_run(cli_env *env, ...)
@@ -234,51 +203,13 @@ cli_result cli_run(cli_env *env, ...)
     argv[argc] = NULL;
 
     char **envp = build_envp(env, NULL);
-
-    int out_pipe[2], err_pipe[2];
-    if (pipe2(out_pipe, O_CLOEXEC) != 0 || pipe2(err_pipe, O_CLOEXEC) != 0)
-        die("pipe");
-    pid_t pid = fork();
-    if (pid < 0)
-        die("fork");
-    if (pid == 0) {
-        dup2(out_pipe[1], STDOUT_FILENO);
-        dup2(err_pipe[1], STDERR_FILENO);
-        execve(bin, (char *const *)argv, envp);
-        _exit(127);
-    }
-    close(out_pipe[1]);
-    close(err_pipe[1]);
-
-    capture out = {.data = bs_xcalloc(1, 8192), .cap = 8192};
-    capture err = {.data = bs_xcalloc(1, 8192), .cap = 8192};
-    struct pollfd fds[2] = {{.fd = out_pipe[0], .events = POLLIN}, {.fd = err_pipe[0], .events = POLLIN}};
-    int open_fds = 2;
-    while (open_fds > 0) {
-        if (poll(fds, 2, -1) < 0) {
-            if (errno == EINTR)
-                continue;
-            die("poll");
-        }
-        for (int i = 0; i < 2; i++) {
-            if (fds[i].fd < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR)))
-                continue;
-            if (!drain(fds[i].fd, i == 0 ? &out : &err)) {
-                close(fds[i].fd);
-                fds[i].fd = -1;
-                open_fds--;
-            }
-        }
-    }
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-    }
+    cli_os_proc *p = cli_os_spawn(&(cli_os_spawn_args){.bin = bin, .argv = argv, .envp = envp});
     free_envp(envp);
-    return (cli_result){
-        .exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1,
-        .out = out.data,
-        .err = err.data,
-    };
+    cli_result r = {0};
+    cli_os_proc_read_all(p, &r.out, &r.err);
+    r.exit_code = wait_exit(p);
+    cli_os_proc_free(p);
+    return r;
 }
 
 void cli_result_free(cli_result *result)
@@ -291,7 +222,7 @@ void cli_result_free(cli_result *result)
 /* ---- Background processes ------------------------------------------------ */
 
 struct cli_proc {
-    pid_t pid;
+    cli_os_proc *os;
     char *out_path;
     char *err_path;
 };
@@ -315,39 +246,27 @@ cli_proc *cli_spawn(cli_env *env, const char *bin, const char *const *extra_env,
     p->out_path = bs_xasprintf("%s/proc-%d.out", env->root, count);
     p->err_path = bs_xasprintf("%s/proc-%d.err", env->root, count++);
     char **envp = build_envp(env, extra_env);
-    p->pid = fork();
-    if (p->pid < 0)
-        die("fork");
-    if (p->pid == 0) {
-        int out = open(p->out_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        int err = open(p->err_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        int null = open("/dev/null", O_RDONLY);
-        if (out < 0 || err < 0 || null < 0)
-            _exit(126);
-        dup2(null, STDIN_FILENO);
-        dup2(out, STDOUT_FILENO);
-        dup2(err, STDERR_FILENO);
-        execve(bin, (char *const *)argv, envp);
-        _exit(127);
-    }
+    p->os = cli_os_spawn(&(cli_os_spawn_args){
+        .bin = bin, .argv = argv, .envp = envp, .out_path = p->out_path, .err_path = p->err_path});
     free_envp(envp);
     return p;
 }
 
-pid_t cli_proc_pid(const cli_proc *p) { return p->pid; }
+cli_os_proc *cli_proc_os(const cli_proc *p) { return p->os; }
 
 const char *cli_proc_err_path(const cli_proc *p) { return p->err_path; }
 
-void cli_proc_signal(cli_proc *p, int sig) { kill(p->pid, sig); }
+void cli_proc_close(cli_proc *p) { cli_os_proc_close(p->os); }
+
+void cli_proc_terminate(cli_proc *p) { cli_os_proc_terminate(p->os); }
 
 cli_result cli_proc_wait(cli_proc *p)
 {
-    int status = 0;
-    while (waitpid(p->pid, &status, 0) < 0 && errno == EINTR) {
-    }
+    int code = wait_exit(p->os);
+    cli_os_proc_free(p->os);
     char *out = cli_read_file(p->out_path), *err = cli_read_file(p->err_path);
     cli_result r = {
-        .exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1,
+        .exit_code = code,
         .out = out ? out : bs_xstrdup(""),
         .err = err ? err : bs_xstrdup(""),
     };
@@ -367,126 +286,8 @@ bool cli_wait_for(const char *path, const char *needle, int timeout_ms)
             return true;
         if (waited >= timeout_ms)
             return false;
-        nanosleep(&(struct timespec){.tv_nsec = 10 * 1000 * 1000}, NULL);
+        cli_os_sleep_ms(10);
     }
 }
 
-/* ---- Fake Catalog Source ------------------------------------------------ */
-
-struct cli_source {
-    pid_t pid;
-    char *dir;
-    char *routes;
-    char *log;
-    char *url;
-    int route_count;
-};
-
-cli_source *cli_source_start(cli_env *env, const char *api_key)
-{
-    const char *python = getenv("PYTHON3");
-    const char *script = getenv("FAKE_SOURCE_PY");
-    if (!python || !script)
-        die("PYTHON3 and FAKE_SOURCE_PY must be set (meson does this)");
-    if (env->source_count == (int)(sizeof env->sources / sizeof *env->sources))
-        die("too many fake sources");
-    cli_source *s = bs_xcalloc(1, sizeof *s);
-    char *rel = bs_xasprintf("source-%d", env->source_count);
-    s->dir = bs_path_join(env->root, rel);
-    free(rel);
-    s->routes = bs_path_join(s->dir, "routes");
-    s->log = bs_path_join(s->dir, "requests.log");
-    mkdirs(s->routes);
-    char *port_file = bs_path_join(s->dir, "port");
-    write_file(s->log, "", 0600);
-
-    s->pid = fork();
-    if (s->pid < 0)
-        die("fork");
-    if (s->pid == 0) {
-        execl(python, python, "-I", script, "--api-key", api_key, "--routes", s->routes, "--log", s->log,
-              "--port-file", port_file, (char *)NULL);
-        _exit(127);
-    }
-    char *port = NULL;
-    for (int i = 0; i < 500 && !port; i++) { /* up to 10 s */
-        port = cli_read_file(port_file);
-        if (!port) {
-            int status;
-            if (waitpid(s->pid, &status, WNOHANG) == s->pid)
-                die("fake_source.py exited");
-            nanosleep(&(struct timespec){.tv_nsec = 20 * 1000 * 1000}, NULL);
-        }
-    }
-    if (!port)
-        die("fake_source.py didn't start");
-    s->url = bs_xasprintf("http://127.0.0.1:%s", port);
-    free(port);
-    free(port_file);
-    env->sources[env->source_count++] = s;
-    return s;
-}
-
-const char *cli_source_url(const cli_source *source) { return source->url; }
-
-void cli_source_route(cli_source *source, const char *path, int status, const char *body)
-{
-    char *name = bs_xasprintf("%06d.route", source->route_count++);
-    char *file = bs_path_join(source->routes, name);
-    char *contents = bs_xasprintf("%s %d\n%s", path, status, body);
-    write_file(file, contents, 0600);
-    free(contents);
-    free(file);
-    free(name);
-}
-
-void cli_source_route_file(cli_source *source, const char *path, int status, const char *body_file)
-{
-    FILE *in = fopen(body_file, "rb");
-    if (!in) {
-        perror(body_file);
-        exit(99);
-    }
-    char *name = bs_xasprintf("%06d.route", source->route_count++);
-    char *file = bs_path_join(source->routes, name);
-    FILE *out = fopen(file, "wb");
-    if (!out) {
-        perror(file);
-        exit(99);
-    }
-    fprintf(out, "%s %d\n", path, status);
-    char buf[65536];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof buf, in)) > 0)
-        fwrite(buf, 1, n, out);
-    fclose(in);
-    fclose(out);
-    free(file);
-    free(name);
-}
-
-char *cli_source_requests(const cli_source *source) { return cli_read_file(source->log); }
-
-static void cli_source_stop(cli_source *source)
-{
-    kill(source->pid, SIGTERM);
-    while (waitpid(source->pid, NULL, 0) < 0 && errno == EINTR) {
-    }
-    free(source->dir);
-    free(source->routes);
-    free(source->log);
-    free(source->url);
-    free(source);
-}
-
-char *cli_unreachable_url(void)
-{
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-    socklen_t len = sizeof addr;
-    if (fd < 0 || bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0 ||
-        getsockname(fd, (struct sockaddr *)&addr, &len) != 0)
-        die("socket");
-    close(fd); /* nothing listens there now */
-    return bs_xasprintf("http://127.0.0.1:%d", ntohs(addr.sin_port));
-}
+char *cli_unreachable_url(void) { return bs_xasprintf("http://127.0.0.1:%d", cli_os_free_port()); }

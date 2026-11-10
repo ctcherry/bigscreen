@@ -11,7 +11,7 @@
 #include <unistd.h>
 
 #include "../test.h"
-#include "cli_harness.h"
+#include "cli_harness_posix.h"
 
 static const char *fake_bin(void)
 {

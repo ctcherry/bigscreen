@@ -1,8 +1,9 @@
 /*
  * The CLI test seam: runs the real `bigscreen` binary as a subprocess with
- * HOME and the XDG_*_HOME variables pointing into a temp tree, and captures
- * stdout, stderr and the exit code. Meson passes the binary's path in
- * $BIGSCREEN_BIN.
+ * its folders pointing into a temp tree (HOME and XDG_*_HOME on POSIX;
+ * USERPROFILE, APPDATA and LOCALAPPDATA on Windows), and captures stdout,
+ * stderr and the exit code. Meson passes the binary's path in
+ * $BIGSCREEN_BIN. The per-OS half is cli_harness_os.h.
  *
  *     cli_env *env = cli_env_new();
  *     cli_env_write_config(env, "...", 0600);
@@ -12,7 +13,8 @@
  *     cli_result_free(&r);
  *     cli_env_free(env);
  *
- * A fake Sonarr or Radarr (tests/cli/fake_source.py) can run beside it:
+ * A fake Sonarr or Radarr (fake_source.c, a thread in the test) can run
+ * beside it:
  *
  *     cli_source *sonarr = cli_source_start(env, "sonarr-key");
  *     cli_source_route(sonarr, "/api/v3/rootfolder", 200, "[...]");
@@ -25,7 +27,6 @@
 #define BS_CLI_HARNESS_H
 
 #include <stdbool.h>
-#include <sys/types.h>
 
 #include "core/util.h" /* bs_xasprintf, bs_path_join for tests */
 
@@ -41,6 +42,13 @@ typedef struct cli_env {
     char *config_path; /* config_home/bigscreen/config.toml */
     char *log_path;    /* state_home/bigscreen/bigscreen.log */
     char *runtime_dir; /* root/run: XDG_RUNTIME_DIR, for the single-instance lock */
+    char *appdata;     /* Windows only (else NULL): root/home/AppData/Roaming */
+    char *localappdata; /* Windows only: root/home/AppData/Local */
+    /* True: the child gets SDL_VIDEO_DRIVER=dummy, so a plain launch can't
+     * open its window. On POSIX it starts false: the child has no
+     * WAYLAND_DISPLAY or DISPLAY, so it has no display anyway. Windows
+     * always has one, so there cli_env_new turns it on. */
+    bool no_display;
     cli_source *sources[4];
     int source_count;
 } cli_env;
@@ -62,6 +70,9 @@ void cli_env_write_config(cli_env *env, const char *toml, unsigned mode);
 char *cli_env_mkdir(cli_env *env, const char *relpath);
 /* Reads a whole file, or NULL. */
 char *cli_read_file(const char *path);
+/* `path` as bigscreen shows it (core's bs_path_display), for expected
+ * strings: the identity on POSIX, '\' separators on Windows. Free it. */
+char *cli_display_path(const char *path);
 
 /* Runs bigscreen with the NULL-terminated arguments. */
 cli_result cli_run(cli_env *env, ...);
@@ -69,17 +80,20 @@ void cli_result_free(cli_result *result);
 
 /* ---- Background processes ------------------------------------------------
  *
- * For the Supervisor's tests: a process started with the env's variables
- * (as cli_run) plus extra_env ("NAME=value", NULL-terminated, or NULL;
- * "NAME=-" removes one), stdin from /dev/null and its output in files. */
+ * A process started with the env's variables (as cli_run) plus extra_env
+ * ("NAME=value", NULL-terminated, or NULL; "NAME=-" removes one), stdin
+ * from the null device and its output in files. Signals by number are in
+ * cli_harness_posix.h. */
 typedef struct cli_proc cli_proc;
 
 /* bin NULL: bigscreen. The arguments end with NULL. */
 cli_proc *cli_spawn(cli_env *env, const char *bin, const char *const *extra_env, ...);
-pid_t cli_proc_pid(const cli_proc *p);
 /* Where its stderr goes, for cli_wait_for. */
 const char *cli_proc_err_path(const cli_proc *p);
-void cli_proc_signal(cli_proc *p, int sig);
+/* Asks it to close (SIGTERM; WM_CLOSE on Windows). */
+void cli_proc_close(cli_proc *p);
+/* Ends it at once (SIGKILL; TerminateProcess on Windows). */
+void cli_proc_terminate(cli_proc *p);
 /* Waits for it to exit; frees p. */
 cli_result cli_proc_wait(cli_proc *p);
 /* Polls `path` until it contains `needle`; false after timeout_ms. */
@@ -94,9 +108,9 @@ const char *cli_source_url(const cli_source *source);
 /* Answers GET `path` (with any query) with `status` and `body`. A later
  * route for the same path replaces an earlier one. */
 void cli_source_route(cli_source *source, const char *path, int status, const char *body);
-/* Every request so far, one "METHOD PATH key=<X-Api-Key or ->" per line. */
 /* The same, with the body copied from a file (binary is fine: images). */
 void cli_source_route_file(cli_source *source, const char *path, int status, const char *body_file);
+/* Every request so far, one "METHOD PATH key=<X-Api-Key or ->" per line. */
 char *cli_source_requests(const cli_source *source);
 /* A URL where nothing listens, for "can't reach" tests. */
 char *cli_unreachable_url(void);

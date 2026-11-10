@@ -56,6 +56,25 @@ static void test_a_bad_config_tries_the_window_and_prints_its_sentences(void)
     cli_env_free(env);
 }
 
+/* The harness's "no display" switch (on by default on Windows, where there
+ * is always a display): SDL's dummy driver has no OpenGL, so the window
+ * fails the same way. */
+static void test_the_dummy_video_driver_also_means_no_window(void)
+{
+    cli_env *env = cli_env_new();
+    env->no_display = true;
+    cli_env_write_config(env, "[sonarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"s\"\n"
+                              "[radarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"r\"\n",
+                         0600);
+    cli_result r = cli_run(env, NULL);
+    CHECK_INT(r.exit_code, 1);
+    CHECK_CONTAINS(r.out, "bigscreen couldn't open its window");
+    /* SDL itself started (on the dummy driver); only the window failed. */
+    CHECK_NOT_CONTAINS(r.out, "Start it from a desktop session.");
+    cli_result_free(&r);
+    cli_env_free(env);
+}
+
 static void test_sync_once_fills_the_catalog_without_a_window(void)
 {
     sources_fixture f;
@@ -134,6 +153,7 @@ int main(void)
 {
     RUN(test_a_launch_without_a_display_fails_with_a_sentence);
     RUN(test_a_bad_config_tries_the_window_and_prints_its_sentences);
+    RUN(test_the_dummy_video_driver_also_means_no_window);
     RUN(test_sync_once_fills_the_catalog_without_a_window);
     RUN(test_sync_once_fetches_art_into_the_cache);
     RUN(test_sync_once_is_not_for_check_or_paths);

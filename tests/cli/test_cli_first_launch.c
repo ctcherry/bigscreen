@@ -1,17 +1,11 @@
-/* First launch: no config file means the commented template is written. */
+/* First launch: no config file means the commented template is written.
+ * Its mode (0600) is checked in test_cli_permissions_posix.c. */
 #include <stdlib.h>
-#include <sys/stat.h>
 
 #include "../test.h"
 #include "cli_harness.h"
 
 #define NEEDS_SETUP "bigscreen needs setting up: edit ~/.config/bigscreen/config.toml, then run bigscreen paths."
-
-static unsigned file_mode(const char *path)
-{
-    struct stat st;
-    return stat(path, &st) == 0 ? (unsigned)(st.st_mode & 0777) : 0;
-}
 
 static void test_first_launch_writes_the_template(void)
 {
@@ -25,7 +19,6 @@ static void test_first_launch_writes_the_template(void)
     CHECK_CONTAINS(written, "#url = \"http://nas:8989\"");
     CHECK_CONTAINS(written, "[[path_map]]");
     CHECK_CONTAINS(written, "#watched_threshold = 90");
-    CHECK_INT(file_mode(env->config_path), 0600);
     free(written);
     cli_result_free(&r);
     cli_env_free(env);
@@ -84,7 +77,9 @@ static void test_config_flag_writes_the_template_at_that_path(void)
     cli_result r = cli_run(env, "--config", path, NULL);
     CHECK_INT(r.exit_code, 1);
     CHECK_CONTAINS(r.out, "bigscreen needs setting up: edit ");
-    CHECK_CONTAINS(r.out, path);
+    char *shown = cli_display_path(path);
+    CHECK_CONTAINS(r.out, shown);
+    free(shown);
     char *written = cli_read_file(path);
     CHECK(written != NULL);
     char *default_config = cli_read_file(env->config_path);

@@ -1,7 +1,6 @@
-/* `bigscreen --check`: the blocking tier, printed, with the exit code. */
+/* `bigscreen --check`: the blocking tier, printed, with the exit code.
+ * The permission cases are in test_cli_permissions_posix.c. */
 #include <stdlib.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 #include "../test.h"
 #include "cli_harness.h"
@@ -69,7 +68,9 @@ static void test_missing_to_fails(void)
     cli_env_write_config(env, toml, 0600);
     cli_result r = cli_run(env, "--check", NULL);
     CHECK_INT(r.exit_code, 1);
-    char *expected = bs_xasprintf("✗ [[path_map]] rule 1 to \"%s\" doesn't exist. Check that the Media Share is mounted, or fix the path.", missing);
+    char *shown = cli_display_path(missing);
+    char *expected = bs_xasprintf("✗ [[path_map]] rule 1 to \"%s\" doesn't exist. Check that the Media Share is mounted, or fix the path.", shown);
+    free(shown);
     CHECK_CONTAINS(r.out, expected);
     CHECK_CONTAINS(r.out, "Startup checks failed: 1 problem.");
     free(expected);
@@ -100,13 +101,11 @@ static void test_warnings_alone_pass(void)
 {
     cli_env *env = cli_env_new();
     char *toml = config_with_share(env, "colour = \"amber\"\n");
-    cli_env_write_config(env, toml, 0644);
+    cli_env_write_config(env, toml, 0600);
     cli_result r = cli_run(env, "--check", NULL);
     CHECK_INT(r.exit_code, 0);
     CHECK_CONTAINS(r.out, "! Unknown key colour is ignored. Check its spelling against the template. (line 1)");
-    CHECK_CONTAINS(r.out, "! The config file ");
-    CHECK_CONTAINS(r.out, "is readable by other users, who can see your API keys. Run chmod 600 ");
-    CHECK_CONTAINS(r.out, "Startup checks passed with 2 warnings.");
+    CHECK_CONTAINS(r.out, "Startup checks passed with 1 warning.");
     free(toml);
     cli_result_free(&r);
     cli_env_free(env);
@@ -141,24 +140,6 @@ static void test_toml_syntax_error_fails(void)
     cli_result r = cli_run(env, "--check", NULL);
     CHECK_INT(r.exit_code, 1);
     CHECK_CONTAINS(r.out, "isn't valid TOML");
-    cli_result_free(&r);
-    cli_env_free(env);
-}
-
-static void test_unwritable_cache_dir_fails(void)
-{
-    if (geteuid() == 0)
-        return; /* root can write anywhere */
-    cli_env *env = cli_env_new();
-    char *toml = config_with_share(env, "");
-    cli_env_write_config(env, toml, 0600);
-    char *cache = cli_env_mkdir(env, "home/.cache/bigscreen");
-    chmod(cache, 0500);
-    cli_result r = cli_run(env, "--check", NULL);
-    CHECK_INT(r.exit_code, 1);
-    CHECK_CONTAINS(r.out, "✗ bigscreen can't write to its cache folder ~/.cache/bigscreen (Permission denied). Check that folder's permissions.");
-    free(cache);
-    free(toml);
     cli_result_free(&r);
     cli_env_free(env);
 }
@@ -237,7 +218,6 @@ int main(void)
     RUN(test_warnings_alone_pass);
     RUN(test_every_config_problem_is_listed);
     RUN(test_toml_syntax_error_fails);
-    RUN(test_unwritable_cache_dir_fails);
     RUN(test_config_flag_is_honoured);
     RUN(test_keys_problems_are_reported);
     RUN(test_bad_usage_exits_2);
