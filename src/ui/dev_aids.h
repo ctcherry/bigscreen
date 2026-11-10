@@ -1,0 +1,23 @@
+/*
+ * The window's dev aids' pure parts (loop.c drives them):
+ * BIGSCREEN_SCREENSHOT writes a settled frame and ends the app;
+ * BIGSCREEN_ACTIONS sends Actions or keys once the first frame settles,
+ * on its own or before the screenshot. Pure, so tests/ui/ runs it on
+ * every OS.
+ */
+#ifndef BS_UI_DEV_AIDS_H
+#define BS_UI_DEV_AIDS_H
+
+#include <stdbool.h>
+
+/* Whether the loop runs the dev aids at all: a screenshot path or actions
+ * (either may be NULL or empty). */
+bool bs_dev_aids_wanted(const char *screenshot_path, const char *actions);
+
+/* The next BIGSCREEN_ACTIONS token (split at commas and spaces, in place),
+ * or NULL at the end; *next is where the one after starts. Not strtok_r:
+ * mingw-w64's sets its place to NULL after the last token, and a list
+ * resumed after a "wait:" would then start over. */
+char *bs_dev_next_token(char **next);
+
+#endif

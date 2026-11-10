@@ -1,10 +1,10 @@
 # The Platform Loop and the Renderer: everything that needs SDL, GL,
 # HarfBuzz/FreeType or (on Linux) Wayland. Core tests never link it.
 
-# Pure layout and tween math, with no SDL or GL, so tests/ui/ can link it
+# Pure layout and tween math (and the dev aids' parsing), with no SDL or GL, so tests/ui/ can link it
 # on its own.
 bigscreen_ui_math = static_library('bigscreen_ui_math',
-  files('backdrop.c', 'display_follow.c', 'grid_layout.c', 'hit.c', 'tween.c'),
+  files('backdrop.c', 'dev_aids.c', 'display_follow.c', 'grid_layout.c', 'hit.c', 'tween.c'),
   include_directories: src_inc,
   dependencies: m_dep,
 )
