@@ -35,15 +35,17 @@ typedef struct cli_options {
     bool bench;             /* --bench: the scripted performance run */
 } cli_options;
 
-static const char usage_text[] =
+/* The help, in two halves around the default config path, which differs
+ * by OS (usage() puts it in). */
+static const char usage_head[] =
     "Usage: bigscreen [--config <path>]\n"
     "       bigscreen --check [--files] [--config <path>]\n"
     "       bigscreen paths [--share-root <dir>] [--config <path>]\n"
     "       bigscreen display-modes\n"
     "       bigscreen keys [--config <path>]\n"
     "\n"
-    "  --config <path>  use this config file instead of\n"
-    "                   $XDG_CONFIG_HOME/bigscreen/config.toml\n"
+    "  --config <path>  use this config file instead of\n";
+static const char usage_tail[] =
     "  --check          run the startup checks and exit non-zero on failure\n"
     "  --files          with --check: open every Movie and Episode file the\n"
     "                   sources list and print the ones that can't be read,\n"
@@ -66,6 +68,17 @@ static const char usage_text[] =
     "  --sync-once      fetch the Radarr catalog into the local catalog, then\n"
     "                   exit without opening the window (for development)\n"
     "  --help           show this help\n";
+
+static bs_path_style host_style(void);
+
+static void usage(FILE *to)
+{
+    fputs(usage_head, to);
+    fputs(host_style() == BS_PATH_WINDOWS ? "                   %APPDATA%\\bigscreen\\config.toml\n"
+                                          : "                   $XDG_CONFIG_HOME/bigscreen/config.toml\n",
+          to);
+    fputs(usage_tail, to);
+}
 
 static bool parse_args(int argc, char **argv, cli_options *opt)
 {
@@ -611,11 +624,11 @@ int bs_cli_main(int argc, char **argv)
 {
     cli_options opt;
     if (!parse_args(argc, argv, &opt)) {
-        fputs(usage_text, stderr);
+        usage(stderr);
         return BS_EXIT_USAGE;
     }
     if (opt.help) {
-        fputs(usage_text, stdout);
+        usage(stdout);
         return BS_EXIT_OK;
     }
     bs_input_set_key_name_known(bs_keys_name_known); /* [keys] validation asks SDL's tables; no video needed */

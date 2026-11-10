@@ -809,10 +809,17 @@ static void test_missing_config_file_is_an_error(void)
 
 /* ---- Template --------------------------------------------------------------- */
 
-static void test_template_needs_only_the_required_keys(void)
+/* The template under a path style: loaded through a windows fs for the
+ * windows one. */
+static const bs_config_result *load_template(test_env *env, bs_path_style style, const char *tpl)
+{
+    return style == BS_PATH_WINDOWS ? load_windows(env, tpl) : load(env, tpl);
+}
+
+static void template_needs_only_the_required_keys(bs_path_style style)
 {
     test_env *env = test_env_new();
-    const bs_config_result *r = load(env, bs_config_template());
+    const bs_config_result *r = load_template(env, style, bs_config_template(style));
     CHECK(r->config == NULL);
     CHECK_INT(bs_diags_count(&r->diags, BS_WARNING), 0);
     EXPECT_DIAG(r, BS_ERROR, "sonarr.url", "sonarr.url is missing");
@@ -823,12 +830,18 @@ static void test_template_needs_only_the_required_keys(void)
     test_env_free(env);
 }
 
+static void test_template_needs_only_the_required_keys(void)
+{
+    template_needs_only_the_required_keys(BS_PATH_POSIX);
+    template_needs_only_the_required_keys(BS_PATH_WINDOWS);
+}
+
 /* Uncommenting every "# key = value" line of the template must give a
  * valid config with no warnings: the template documents real keys with
  * their real defaults. */
-static void test_template_documents_real_keys_and_defaults(void)
+static void template_documents_real_keys_and_defaults(bs_path_style style)
 {
-    const char *tpl = bs_config_template();
+    const char *tpl = bs_config_template(style);
     char *out = bs_xmalloc(strlen(tpl) + 1);
     char *o = out;
     for (const char *line = tpl; *line;) {
@@ -847,7 +860,7 @@ static void test_template_documents_real_keys_and_defaults(void)
     }
     *o = '\0';
     test_env *env = test_env_new();
-    const bs_config_result *r = load(env, out);
+    const bs_config_result *r = load_template(env, style, out);
     EXPECT_OK(r);
     CHECK_INT(r->diags.count, 0);
     if (r->diags.count)
@@ -857,9 +870,32 @@ static void test_template_documents_real_keys_and_defaults(void)
         CHECK_INT(r->config->quick_check_interval_ms, 15LL * 60 * 1000);
         CHECK_INT(r->config->playback.relock_delay_film_ms, 5500);
         CHECK(r->config->path_map_count >= 1);
+        if (r->config->path_map_count)
+            CHECK_STR(r->config->path_map[0].to, style == BS_PATH_WINDOWS ? "Z:/TV" : "/var/mnt/nas/tv");
     }
     free(out);
     test_env_free(env);
+}
+
+static void test_template_documents_real_keys_and_defaults(void)
+{
+    template_documents_real_keys_and_defaults(BS_PATH_POSIX);
+    template_documents_real_keys_and_defaults(BS_PATH_WINDOWS);
+}
+
+/* The prose names this OS's folders and commands, not the other's. */
+static void test_template_prose_follows_the_path_style(void)
+{
+    const char *posix = bs_config_template(BS_PATH_POSIX);
+    CHECK_CONTAINS(posix, "chmod 600");
+    CHECK_CONTAINS(posix, "$XDG_STATE_HOME/bigscreen");
+    CHECK_CONTAINS(posix, "--share-root /var/mnt");
+    const char *win = bs_config_template(BS_PATH_WINDOWS);
+    CHECK_CONTAINS(win, "%LOCALAPPDATA%\\bigscreen");
+    CHECK_CONTAINS(win, "#to = 'Z:\\TV'");
+    CHECK(strstr(win, "chmod") == NULL);
+    CHECK(strstr(win, "XDG") == NULL);
+    CHECK(strstr(win, "/var/mnt") == NULL);
 }
 
 int main(void)
@@ -910,5 +946,6 @@ int main(void)
     RUN(test_missing_config_file_is_an_error);
     RUN(test_template_needs_only_the_required_keys);
     RUN(test_template_documents_real_keys_and_defaults);
+    RUN(test_template_prose_follows_the_path_style);
     return test_report();
 }

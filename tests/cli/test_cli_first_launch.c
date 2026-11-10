@@ -25,6 +25,8 @@ static void test_first_launch_writes_the_template(void)
     CHECK_CONTAINS(written, "#url = \"http://nas:8989\"");
     CHECK_CONTAINS(written, "[[path_map]]");
     CHECK_CONTAINS(written, "#watched_threshold = 90");
+    /* The prose names this OS's log folder. */
+    CHECK_CONTAINS(written, cli_path_style() == BS_PATH_WINDOWS ? "%LOCALAPPDATA%\\bigscreen" : "$XDG_STATE_HOME");
     free(written);
     cli_result_free(&r);
     cli_env_free(env);

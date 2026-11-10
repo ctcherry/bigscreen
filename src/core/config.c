@@ -787,6 +787,6 @@ int bs_config_write_template(const bs_fs_port *fs, const char *path)
     free(dir);
     if (err)
         return err;
-    const char *tpl = bs_config_template();
+    const char *tpl = bs_config_template(fs->path_style);
     return fs->create_file(fs->self, path, tpl, strlen(tpl), 0600);
 }

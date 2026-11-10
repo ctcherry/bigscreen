@@ -1,6 +1,7 @@
 /* `bigscreen --check`: the blocking tier, printed, with the exit code.
  * The permission cases are in test_cli_permissions_posix.c. */
 #include <stdlib.h>
+#include <string.h>
 
 #include "../test.h"
 #include "cli_harness.h"
@@ -192,6 +193,27 @@ static void test_keys_problems_are_reported(void)
     cli_env_free(env);
 }
 
+/* --help names this OS's default config file, in its own spelling. */
+static void test_help_names_the_default_config_for_this_os(void)
+{
+    cli_env *env = cli_env_new();
+    cli_result r = cli_run(env, "--help", NULL);
+    CHECK_INT(r.exit_code, 0);
+    if (cli_path_style() == BS_PATH_WINDOWS) {
+        CHECK_CONTAINS(r.out, "%APPDATA%\\bigscreen\\config.toml");
+        CHECK(strstr(r.out, "XDG") == NULL);
+    } else {
+        CHECK_CONTAINS(r.out, "$XDG_CONFIG_HOME/bigscreen/config.toml");
+        CHECK(strstr(r.out, "APPDATA") == NULL);
+    }
+    cli_result_free(&r);
+    /* The usage on a bad option says the same. */
+    r = cli_run(env, "--frobnicate", NULL);
+    CHECK_CONTAINS(r.err, cli_path_style() == BS_PATH_WINDOWS ? "%APPDATA%" : "$XDG_CONFIG_HOME");
+    cli_result_free(&r);
+    cli_env_free(env);
+}
+
 static void test_bad_usage_exits_2(void)
 {
     cli_env *env = cli_env_new();
@@ -229,5 +251,6 @@ int main(void)
     RUN(test_config_flag_is_honoured);
     RUN(test_keys_problems_are_reported);
     RUN(test_bad_usage_exits_2);
+    RUN(test_help_names_the_default_config_for_this_os);
     return test_report();
 }

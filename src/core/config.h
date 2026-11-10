@@ -94,8 +94,9 @@ typedef struct bs_config_result {
 bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const char *account, const char *path);
 void bs_config_result_free(bs_config_result *result);
 
-/* The fully commented first-launch template. */
-const char *bs_config_template(void);
+/* The fully commented first-launch template, its prose (folders, chmod,
+ * examples) in the path style's terms. */
+const char *bs_config_template(bs_path_style style);
 /* Writes the template (mode 0600, parent dirs 0700). 0 or errno. */
 int bs_config_write_template(const bs_fs_port *fs, const char *path);
 
