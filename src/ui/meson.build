@@ -42,7 +42,7 @@ ui_keys_dep = declare_dependency(
 # Windows: swap interval 1 and DwmFlush, no pad watcher (open pads are polled), the raise
 # message's window subclass, the bench's GetProcessTimes, per-thread
 # context switches and SC_MONITORPOWER, the clock style from the Region
-# settings, the upload thread's second WGL context (made by SDL),
+# settings, the upload thread's second WGL context (destroyed while idle),
 # the window's monitor as the Display to switch (display_target_win32.c),
 # and the window minimised or the display off counting as hidden
 # (window_os_win32.c; nothing on Linux), and ES_SYSTEM_REQUIRED beside
@@ -59,7 +59,8 @@ if host_system == 'windows'
     'upload_context_win32.c',
     'window_os_win32.c',
   )
-  ui_os_deps = [cc.find_library('dwmapi'), cc.find_library('comctl32'), cc.find_library('user32')]
+  ui_os_deps = [cc.find_library('dwmapi'), cc.find_library('comctl32'), cc.find_library('user32'),
+                cc.find_library('opengl32')]
 else
   # xdg-activation (raise_linux.c): activating the window with a second launch's token.
   ui_protocol_xml = meson.project_source_root() / 'protocols' / 'xdg-activation-v1.xml'

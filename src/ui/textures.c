@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "core/log.h"
 #include "core/util.h"
@@ -20,6 +21,7 @@
 #define MAX_QUEUED 6 /* loads handed to the loaders at once */
 #define POOL 16      /* dropped textures kept for reuse by the next of the same size */
 #define HURRY_EVERY_MS 1000.0 /* a missing texture on screen asks the Artwork Pipeline again after this */
+#define UPLOAD_IDLE_S 2 /* the upload thread parks its GL context after this long with nothing to upload */
 
 typedef enum entry_state {
     E_WANTED,  /* not loaded; load when asked for */
@@ -81,6 +83,7 @@ struct bs_textures {
     entry *upq;
     bs_upload_context *up_ctx; /* its context (upload_context_os.h) */
     int up_started; /* 0 starting, 1 its context is current, -1 it isn't */
+    bool up_lost;   /* its context couldn't be made again: the loop uploads */
 };
 
 static unsigned hash(const char *handle, bs_art_variant v)
@@ -145,7 +148,7 @@ static void *loader_main(void *arg)
         free(error);
         free(path);
         pthread_mutex_lock(&tc->lock);
-        if (tc->gl_thread && e->pixels.px) {
+        if (tc->gl_thread && !tc->up_lost && e->pixels.px) {
             e->job_next = tc->upq;
             tc->upq = e;
             pthread_cond_signal(&tc->up_work);
@@ -384,6 +387,39 @@ static void upload(bs_textures *tc, entry *e, double now_ms)
     count_upload(tc, bs_mono_ms() - t0);
 }
 
+/* Upload thread: until something comes to upload or `stop`, at most
+ * UPLOAD_IDLE_S if `timed`; false if that time ran out. Under the lock. */
+static bool upload_wait(bs_textures *tc, bool timed)
+{
+    if (!timed) {
+        while (!tc->stop && !tc->upq)
+            pthread_cond_wait(&tc->up_work, &tc->lock);
+        return true;
+    }
+    struct timespec until;
+    timespec_get(&until, TIME_UTC); /* the condition variable's clock */
+    until.tv_sec += UPLOAD_IDLE_S;
+    while (!tc->stop && !tc->upq)
+        if (pthread_cond_timedwait(&tc->up_work, &tc->lock, &until) != 0) /* ETIMEDOUT */
+            return tc->stop || tc->upq;
+    return true;
+}
+
+/* Upload thread, its context gone: everything queued goes to the loop with
+ * its pixels, as do the loaders' results from now on. Under the lock. */
+static void upload_give_up(bs_textures *tc)
+{
+    BS_LOG_W("ui", "uploading art on the loop thread from now on");
+    tc->up_lost = true;
+    for (entry *e = tc->upq, *next; e; e = next) {
+        next = e->job_next;
+        e->job_next = tc->results;
+        tc->results = e;
+    }
+    tc->upq = NULL;
+    __atomic_store_n(&tc->results_waiting, true, __ATOMIC_RELEASE);
+}
+
 static void *upload_main(void *arg)
 {
     bs_textures *tc = arg;
@@ -396,12 +432,40 @@ static void *upload_main(void *arg)
         bs_upload_context_release(tc->up_ctx);
         return NULL;
     }
+    /* Idle: after UPLOAD_IDLE_S with nothing to upload, the context is
+     * parked (destroyed on Windows) and the thread blocks with no timeout
+     * until the next upload, which makes it again. */
+    bool idle = false, parked = false;
+    double last_ms = bs_mono_ms();
     while (!tc->stop) {
-        entry *e = tc->upq;
-        if (!e) {
-            pthread_cond_wait(&tc->up_work, &tc->lock);
+        if (!tc->upq) {
+            if (!upload_wait(tc, !idle)) {
+                idle = true;
+                pthread_mutex_unlock(&tc->lock);
+                parked = bs_upload_context_park(tc->up_ctx);
+                if (parked)
+                    BS_LOG_I("ui", "upload context released after %.1f s idle", (bs_mono_ms() - last_ms) / 1000.0);
+                pthread_mutex_lock(&tc->lock);
+            }
             continue;
         }
+        if (parked) {
+            pthread_mutex_unlock(&tc->lock);
+            double t0 = bs_mono_ms();
+            bool ok = bs_upload_context_make_current(tc->up_ctx);
+            if (ok)
+                BS_LOG_I("ui", "upload context made again in %.1f ms", bs_mono_ms() - t0);
+            pthread_mutex_lock(&tc->lock);
+            if (!ok) {
+                upload_give_up(tc);
+                pthread_mutex_unlock(&tc->lock);
+                bs_ui_wake();
+                return NULL;
+            }
+            parked = false;
+        }
+        idle = false;
+        entry *e = tc->upq;
         tc->upq = e->job_next;
         pthread_mutex_unlock(&tc->lock);
         double t0 = bs_mono_ms();
@@ -417,7 +481,8 @@ static void *upload_main(void *arg)
         glDeleteSync(fence);
         e->tex = (bs_texture){.id = id, .w = e->pixels.w, .h = e->pixels.h};
         bs_image_free(&e->pixels);
-        double took = bs_mono_ms() - t0;
+        last_ms = bs_mono_ms();
+        double took = last_ms - t0;
         pthread_mutex_lock(&tc->lock);
         count_upload(tc, took);
         e->job_next = tc->results;

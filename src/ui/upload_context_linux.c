@@ -48,6 +48,12 @@ bool bs_upload_context_make_current(bs_upload_context *u)
     return u->current;
 }
 
+bool bs_upload_context_park(bs_upload_context *u)
+{
+    (void)u; /* Mesa has no thread per context to stop */
+    return false;
+}
+
 void bs_upload_context_release(bs_upload_context *u)
 {
     if (u->current)
