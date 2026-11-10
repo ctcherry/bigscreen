@@ -349,11 +349,15 @@ void bs_instance_os_raise_listen_stop(void)
 void bs_instance_os_say(const char *level, const char *msg)
 {
     char stamp[32];
-    time_t now = time(NULL);
+    struct timespec ts;
+    if (!timespec_get(&ts, TIME_UTC))
+        ts = (struct timespec){.tv_sec = time(NULL)};
+    time_t now = ts.tv_sec;
     struct tm tm;
-    if (bs_localtime_r(&now, &tm))
-        strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &tm);
-    else
+    if (bs_localtime_r(&now, &tm)) {
+        size_t n = strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &tm);
+        snprintf(stamp + n, sizeof stamp - n, ".%03ld", ts.tv_nsec / 1000000);
+    } else
         snprintf(stamp, sizeof stamp, "-");
     fprintf(stderr, "%s %-5s supervisor: %s\n", stamp, level, msg);
     identity();

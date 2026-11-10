@@ -40,16 +40,16 @@ static void write_utf8_path(const char *path, const char *contents)
     }
 }
 
-/* The log lines in `text` without their leading "2026-11-10T01:24:24 "
+/* The log lines in `text` without their leading "2026-11-10T01:24:24.123 "
  * times, so two runs a second apart compare equal. Free it. */
 static char *untimed(const char *text)
 {
     char *out = bs_xstrdup(text);
     char *w = out;
     for (const char *r = text; *r;) {
-        if (strlen(r) > 20 && r[4] == '-' && r[7] == '-' && r[10] == 'T' && r[13] == ':' && r[16] == ':' &&
-            r[19] == ' ')
-            r += 20;
+        if (strlen(r) > 24 && r[4] == '-' && r[7] == '-' && r[10] == 'T' && r[13] == ':' && r[16] == ':' &&
+            r[19] == '.' && r[23] == ' ')
+            r += 24;
         while (*r && *r != '\n')
             *w++ = *r++;
         if (*r)
