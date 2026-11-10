@@ -397,33 +397,68 @@ const char *fake_player_last(const fake_player *player, const char *prefix)
 static bool display_current(void *self, bs_display_mode *out)
 {
     fake_display *d = self;
-    if (d->can_switch)
+    if (d->can_switch && !d->gone)
         *out = d->current;
-    return d->can_switch;
+    return d->can_switch && !d->gone;
 }
 
 static bool display_ask(fake_display *d, const char *verb, const bs_display_mode *mode)
 {
-    if (!d->can_switch || d->refuse)
+    if (!d->can_switch || d->refuse || d->gone)
         return false;
     bs_ptr_list_push(&d->calls, bs_xasprintf("%s %dx%d@%.5g", verb, mode->width, mode->height, mode->refresh_hz));
     d->last = *mode;
     d->unanswered++;
+    d->last_restore = verb[0] == 'r';
+    d->last_wrote = false;
+    if (!d->last_restore && !d->marker) {
+        d->marker = true;
+        d->marker_mode = d->current;
+        d->last_wrote = true;
+    }
     return true;
 }
 
 static bool display_request(void *self, const bs_display_mode *mode) { return display_ask(self, "switch", mode); }
 static bool display_restore(void *self, const bs_display_mode *mode) { return display_ask(self, "restore", mode); }
 
+static void display_forget(void *self)
+{
+    fake_display *d = self;
+    bs_ptr_list_push(&d->calls, bs_xstrdup("forget"));
+}
+
+static bool display_backstop(void *self, bs_display_mode *from, bs_display_mode *to)
+{
+    fake_display *d = self;
+    if (!d->marker || d->gone) {
+        bs_ptr_list_push(&d->calls, bs_xstrdup("backstop none"));
+        return false;
+    }
+    d->marker = false;
+    const bs_display_mode *m = &d->marker_mode;
+    if (d->current.width == m->width && d->current.height == m->height && d->current.refresh_hz == m->refresh_hz) {
+        bs_ptr_list_push(&d->calls, bs_xstrdup("backstop already"));
+        return false;
+    }
+    bs_ptr_list_push(&d->calls, bs_xasprintf("backstop restore %dx%d@%.5g", m->width, m->height, m->refresh_hz));
+    *from = d->current;
+    *to = *m;
+    d->current = *m;
+    return true;
+}
 void fake_display_init(fake_display *display)
 {
     *display = (fake_display){
         .port = {.self = display,
                  .current_mode = display_current,
                  .request_mode = display_request,
-                 .restore_mode = display_restore},
+                 .restore_mode = display_restore,
+                 .forget = display_forget,
+                 .backstop = display_backstop},
         .can_switch = true,
         .current = {.width = 3840, .height = 2160, .refresh_hz = 60.0},
+        .name = "HDMI-A-1",
     };
 }
 
@@ -449,7 +484,25 @@ void fake_display_answer(fake_display *display, bs_core *core, bool applied)
     display->unanswered--;
     if (applied)
         display->current = display->last;
+    /* The marker as the adapter keeps it: gone once a restore applied, or
+     * when a failed switch wrote it. */
+    if ((applied && display->last_restore) || (!applied && display->last_wrote))
+        display->marker = false;
     bs_core_on_display_result(core, applied);
+}
+
+void fake_display_gone(fake_display *display, bs_core *core)
+{
+    display->gone = true;
+    bs_core_on_display_gone(core, display->name);
+}
+
+void fake_display_back(fake_display *display, bs_core *core, const bs_display_mode *mode)
+{
+    display->gone = false;
+    if (mode)
+        display->current = *mode;
+    bs_core_on_display_back(core, display->name);
 }
 
 /* ---- Artwork Pipeline ----------------------------------------------------------- */

@@ -29,6 +29,8 @@ static bool current_mode(const bs_core *core, bs_display_mode *out)
     return d && d->current_mode && d->current_mode(d->self, out) && out->refresh_hz > 0;
 }
 
+bool bs_pb_switch_current_mode(const bs_core *core, bs_display_mode *out) { return current_mode(core, out); }
+
 /* ---- The hold screen's art ------------------------------------------------ */
 
 void bs_pb_switch_on_play(bs_core *core, bs_playback *p)
@@ -83,6 +85,8 @@ void bs_pb_switch_build_model(const bs_playback *p, bs_screen_model *model)
 /* Audio and video start together, at the display's rate as it is now. */
 static void start_playing(bs_core *core, bs_playback *p)
 {
+    if (bs_pb_loss_hold_over(core, p))
+        return; /* a re-switch's hold (ticket 17): carry on as before it */
     p->hold_waiting = false;
     p->hold_due_ms = -1;
     bs_display_mode mode;
@@ -94,6 +98,9 @@ static void start_playing(bs_core *core, bs_playback *p)
         BS_LOG_D("display", "the display's rate is unknown: mpv measures it itself");
     }
     bs_pb_begin_playing(core, p);
+    /* Playing again after a Display loss (ticket 17): a Next Episode
+     * countdown held by the pause carries on. */
+    bs_pb_autoplay_paused_changed(core, p);
 }
 
 /* Holds paused until `due_ms` (monotonic), then starts. */
@@ -113,6 +120,8 @@ static void hold_waiting(bs_core *core, bs_playback *p)
     p->hold_waiting = true;
     p->hold_due_ms = bs_pb_monotonic_now(core) + BS_DISPLAY_ANSWER_TIMEOUT_MS;
 }
+
+void bs_pb_switch_hold_waiting(bs_core *core, bs_playback *p) { hold_waiting(core, p); }
 
 /* No switch: start now, or once the TV/AVR has settled after our last
  * change (a restore moments ago). */
@@ -181,9 +190,13 @@ static void decide(bs_core *core, bs_playback *p)
     hold_waiting(core, p);
 }
 
+void bs_pb_switch_decide(bs_core *core, bs_playback *p) { decide(core, p); }
+
 void bs_pb_switch_on_loaded(bs_core *core, bs_playback *p, double fps)
 {
     p->content_fps = fps > 0 ? fps : 0;
+    if (bs_pb_loss_on_loaded(core, p))
+        return; /* the Display is lost (ticket 17): no switch, paused */
     decide(core, p);
 }
 
@@ -284,7 +297,8 @@ bool bs_pb_switch_tick(bs_core *core, bs_playback *p, int64_t now_ms)
         start_playing(core, p);
         return true;
     }
-    BS_LOG_I("display", "the hold is over: audio and video start");
+    if (!p->reswitch_hold)
+        BS_LOG_I("display", "the hold is over: audio and video start");
     start_playing(core, p);
     return true;
 }

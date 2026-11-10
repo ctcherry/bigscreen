@@ -51,6 +51,7 @@ typedef struct loop {
     bs_renderer *renderer;
     int fb_w, fb_h;
     bool quit, dirty, visible, stalled;
+    bool display_gone; /* the core counts the Display lost: hidden (ticket 17) */
     bool text_input; /* SDL text input is on: the model's wants_text */
     long frames;
     dev_phase dev;
@@ -372,6 +373,13 @@ static void run(loop *L)
             bs_core_tick(L->core);
         after_input(L);
         const bs_screen_model *model = bs_core_model(L->core);
+        if (model->display_gone != L->display_gone) {
+            /* The Display is lost: the window counts as hidden until it is
+             * back (ticket 17). */
+            L->display_gone = model->display_gone;
+            BS_LOG_I("ui", "%s", L->display_gone ? "the Display is gone: not drawing" : "the Display is back: drawing");
+            L->dirty = true;
+        }
         follow_playback(L, model);
         sync_text_input(L, model);
         if (bs_renderer_update(L->renderer, model, now))
@@ -393,7 +401,7 @@ static void run(loop *L)
         }
 
         bool animating = bs_renderer_animations_end(L->renderer, now) > now;
-        bool drawing = (L->dirty || animating || every_vsync) && L->visible && !L->stalled;
+        bool drawing = (L->dirty || animating || every_vsync) && L->visible && !L->display_gone && !L->stalled;
         /* Pads: updated every frame while drawing, else on the watcher's
          * wake or the HIDAPI poll; and the pointer's hiding. */
         if (L->devices)

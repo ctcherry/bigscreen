@@ -109,4 +109,19 @@ bool bs_display_take_result(bs_display *d, bs_display_result *out);
  * timeout_ms passes. 1 applied, 0 failed, -1 timed out or lost. */
 int bs_display_wait(bs_display *d, uint32_t id, int timeout_ms, bs_display_result *out);
 
+/* Outputs coming and going after connecting (ticket 17, Display loss): an
+ * output removed (KDE `removed`, wlr `finished`, or its registry global
+ * going away) is gone; an output announced later is back once its name and
+ * properties have arrived (`done`). Collected by bs_display_dispatch; the
+ * oldest is dropped past BS_DISPLAY_CHANGES_MAX untaken. */
+typedef struct bs_display_change {
+    bool back; /* else gone */
+    char name[BS_DISPLAY_NAME_MAX];
+} bs_display_change;
+
+#define BS_DISPLAY_CHANGES_MAX 16
+
+/* The oldest change not yet taken. */
+bool bs_display_take_change(bs_display *d, bs_display_change *out);
+
 #endif

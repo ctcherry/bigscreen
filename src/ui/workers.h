@@ -10,7 +10,8 @@
  *     bs_core_on_player_event (its render updates are read by the loop);
  *   - the Display port's watcher (platform/display_port.h): the
  *     compositor's applied()/failed() go into the core with
- *     bs_core_on_display_result;
+ *     bs_core_on_display_result, and the Display going and coming back
+ *     with bs_core_on_display_gone/back (ticket 17);
  *   - the single instance's raise listener (platform/instance.h): a second
  *     launch's request, which the loop takes itself (raise.h);
  *   - the texture loaders (textures.h) wake the loop themselves; their
