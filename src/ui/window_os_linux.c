@@ -1,0 +1,10 @@
+/* The window's OS state on Linux; see window_os.h. Nothing beyond SDL's
+ * events: the loop behaves as it did before window_os.h. */
+#include "ui/window_os.h"
+
+#include <stddef.h>
+
+bs_window_os *bs_window_os_attach(SDL_Window *window) { return NULL; }
+void bs_window_os_detach(bs_window_os *w) {}
+bool bs_window_os_minimized(const bs_window_os *w) { return false; }
+bool bs_window_os_display_off(const bs_window_os *w) { return false; }

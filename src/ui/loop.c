@@ -22,6 +22,8 @@
 #include "ui/renderer.h"
 #include "ui/screenshot.h"
 #include "ui/ui.h"
+#include "ui/visibility.h"
+#include "ui/window_os.h"
 #include "ui/workers.h"
 
 static atomic_uint wake_type;    /* 0 until registered */
@@ -53,7 +55,10 @@ typedef struct loop {
     bs_pacer *pacer;
     bs_renderer *renderer;
     int fb_w, fb_h;
-    bool quit, dirty, visible, stalled;
+    bool quit, dirty, stalled;
+    bs_visibility vis;   /* SDL's window events and the OS's say (visibility.h) */
+    bool hidden;         /* as of the last pass */
+    bs_window_os *winos; /* the OS's minimised and display-off (window_os.h) */
     bool display_gone; /* the core counts the Display lost: hidden (ticket 17) */
     bs_display_follow follow; /* where the OS put the window meanwhile (ticket 18) */
     bool fullscreen;   /* asked for: put back if a display change loses it */
@@ -220,15 +225,15 @@ static void handle_event(loop *L, const SDL_Event *e)
     case SDL_EVENT_WINDOW_HIDDEN:
     case SDL_EVENT_WINDOW_MINIMIZED:
     case SDL_EVENT_WINDOW_OCCLUDED:
-        if (L->visible)
+        if (!L->vis.event_hidden)
             BS_LOG_D("ui", "window hidden: not drawing");
-        L->visible = false;
+        bs_visibility_event(&L->vis, false);
         break;
     case SDL_EVENT_WINDOW_SHOWN:
     case SDL_EVENT_WINDOW_RESTORED:
     case SDL_EVENT_WINDOW_EXPOSED:
     case SDL_EVENT_WINDOW_MAXIMIZED:
-        L->visible = true;
+        bs_visibility_event(&L->vis, true);
         L->dirty = true;
         break;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
@@ -413,6 +418,20 @@ static void sleep_until_needed(loop *L, double now)
         handle_event(L, &e);
 }
 
+/* Whether the window can be seen: SDL's events, and on Windows the OS's
+ * minimised state and the display's power (visibility.h). Seen again:
+ * draw. */
+static bool window_hidden(loop *L)
+{
+    L->vis.minimized = bs_window_os_minimized(L->winos);
+    L->vis.display_off = bs_window_os_display_off(L->winos);
+    bool hidden = bs_visibility_hidden(&L->vis);
+    if (hidden != L->hidden && !hidden)
+        L->dirty = true;
+    L->hidden = hidden;
+    return hidden;
+}
+
 /* The playback screen shows the Player's picture. */
 static bool showing_video(const loop *L, const bs_screen_model *model)
 {
@@ -475,7 +494,8 @@ static void run(loop *L)
         }
 
         bool animating = bs_renderer_animations_end(L->renderer, now) > now;
-        bool drawing = (L->dirty || animating || every_vsync) && L->visible &&
+        bool hidden = window_hidden(L);
+        bool drawing = (L->dirty || animating || every_vsync) && !hidden &&
                        !bs_display_follow_hidden(&L->follow, L->display_gone) && !L->stalled;
         /* Pads: updated every frame while drawing, else on the watcher's
          * wake or the HIDAPI poll; and the pointer's hiding. */
@@ -573,7 +593,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     bool pads = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     if (!pads)
         BS_LOG_W("ui", "no gamepad support (%s): keyboard, remote and mouse only", SDL_GetError());
-    loop L = {.core = core, .opt = opt, .visible = true, .dirty = true};
+    loop L = {.core = core, .opt = opt, .dirty = true};
     L.dev = opt->screenshot_path ? DEV_WAIT_SETTLE : DEV_OFF;
     int rc = 1;
     SDL_GLContext ctx = NULL;
@@ -647,6 +667,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     bs_workers_start(opt);
     L.devices = bs_devices_start(L.window, pads);
     bs_ui_raise_attach(L.window); /* a second launch can now raise it */
+    L.winos = bs_window_os_attach(L.window);
 
     if (opt->bench) {
         L.bench = bs_bench_create(L.window, bs_pacer_owns_frames(L.pacer), bs_pacer_label(L.pacer, false),
@@ -661,6 +682,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         rc = 1; /* a bar failed (the report says which) */
 
 out:
+    bs_window_os_detach(L.winos);
     bs_ui_raise_detach();
     bs_devices_stop(L.devices);
     bs_workers_stop(opt);

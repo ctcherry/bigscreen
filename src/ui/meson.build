@@ -4,7 +4,7 @@
 # Pure layout and tween math, with no SDL or GL, so tests/ui/ can link it
 # on its own.
 bigscreen_ui_math = static_library('bigscreen_ui_math',
-  files('backdrop.c', 'display_follow.c', 'grid_layout.c', 'hit.c', 'pace_rules.c', 'tween.c'),
+  files('backdrop.c', 'display_follow.c', 'grid_layout.c', 'hit.c', 'pace_rules.c', 'tween.c', 'visibility.c'),
   include_directories: src_inc,
   dependencies: m_dep,
 )
@@ -42,8 +42,9 @@ ui_keys_dep = declare_dependency(
 # message's window subclass, the bench's GetProcessTimes, per-thread
 # context switches and SC_MONITORPOWER, the clock style from the Region
 # settings, art uploaded on the loop thread (no shared WGL context yet),
-# and the window's monitor as the Display to switch
-# (display_target_win32.c).
+# the window's monitor as the Display to switch (display_target_win32.c),
+# and the window minimised or the display off counting as hidden
+# (window_os_win32.c; nothing on Linux).
 if host_system == 'windows'
   ui_os_sources = files(
     'bench_os_win32.c',
@@ -53,8 +54,9 @@ if host_system == 'windows'
     'pad_watcher_win32.c',
     'raise_win32.c',
     'upload_context_win32.c',
+    'window_os_win32.c',
   )
-  ui_os_deps = [cc.find_library('dwmapi')]
+  ui_os_deps = [cc.find_library('dwmapi'), cc.find_library('comctl32'), cc.find_library('user32')]
 else
   # xdg-activation (raise_linux.c): activating the window with a second launch's token.
   ui_protocol_xml = meson.project_source_root() / 'protocols' / 'xdg-activation-v1.xml'
@@ -66,6 +68,7 @@ else
     'pad_watcher_linux.c',
     'raise_linux.c',
     'upload_context_linux.c',
+    'window_os_linux.c',
   ) + [
     custom_target('xdg-activation-v1-client-header',
       input: ui_protocol_xml,
