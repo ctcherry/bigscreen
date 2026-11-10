@@ -240,7 +240,9 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
                      (long long)delay);
         } else {
             d->switched = d->switched_before;
-            BS_LOG_W("display", "the compositor refused %.3f Hz: playing at %.3f Hz", d->to.refresh_hz,
+            /* Neutral on every OS: the adapter's line before ("switch
+             * failed: ...") gives the compositor's or Windows' reason. */
+            BS_LOG_W("display", "couldn't switch to %.3f Hz: playing at %.3f Hz", d->to.refresh_hz,
                      d->from.refresh_hz);
         }
         if (d->restore_when_answered) {
@@ -271,7 +273,7 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
             d->settled_ms = now + delay;
             BS_LOG_I("display", "put back to %.3f Hz", d->to.refresh_hz);
         } else {
-            BS_LOG_W("display", "the compositor refused to put the display back to %.3f Hz; the marker stays for "
+            BS_LOG_W("display", "couldn't put the display back to %.3f Hz; the marker stays for "
                      "the next start", d->to.refresh_hz);
         }
         if (!waiting)
