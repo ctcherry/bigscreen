@@ -16,7 +16,7 @@ ui_math_dep = declare_dependency(
 )
 
 ui_deps = [core_dep, ui_math_dep, sdl3_dep, epoxy_dep, harfbuzz_dep, freetype_dep, wayland_client_dep, png_dep,
-           http_curl_dep, artwork_dep, threads_dep, mpv_dep, display_port_dep, raise_dep]
+           http_curl_dep, artwork_dep, threads_dep, mpv_dep, display_port_dep, instance_dep]
 
 # xdg-activation (raise.c): activating the window with a second launch's token.
 ui_protocol_xml = meson.project_source_root() / 'protocols' / 'xdg-activation-v1.xml'

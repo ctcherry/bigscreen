@@ -4,8 +4,8 @@
 #include "platform/artwork.h"
 #include "platform/display_port.h"
 #include "platform/http_curl.h"
+#include "platform/instance.h"
 #include "platform/platform.h"
-#include "platform/raise_listener.h"
 #include "ui/player_mpv.h"
 
 void bs_workers_start(const bs_ui_options *opt)
@@ -18,7 +18,7 @@ void bs_workers_start(const bs_ui_options *opt)
         bs_mpv_player_set_wake(opt->player, bs_ui_wake);
     if (opt->display)
         bs_display_adapter_set_wake(opt->display, bs_ui_wake);
-    bs_raise_listener_set_wake(opt->raise, bs_ui_wake);
+    bs_instance_set_wake(bs_ui_wake);
 }
 
 void bs_workers_stop(const bs_ui_options *opt)
@@ -31,7 +31,7 @@ void bs_workers_stop(const bs_ui_options *opt)
         bs_mpv_player_set_wake(opt->player, NULL);
     if (opt->display)
         bs_display_adapter_set_wake(opt->display, NULL);
-    bs_raise_listener_set_wake(opt->raise, NULL);
+    bs_instance_set_wake(NULL);
 }
 
 static void deliver_http(void *ctx, uint64_t id, bs_http_response *response)

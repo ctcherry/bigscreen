@@ -75,16 +75,19 @@ display_port_dep = declare_dependency(
   dependencies: [core_dep, display_dep, threads_dep, m_dep],
 )
 
-# The app's side of single instance (ticket 11): accepts "raise" requests
-# on the Supervisor's socket. Plain POSIX; linked by the binary and the loop.
-bigscreen_raise = static_library('bigscreen_raise',
-  files('raise_listener.c'),
+# Single instance, raise and closing (instance.h): the shared policy over
+# the per-OS primitives (instance_os.h; ADR 0011, ADR 0012). libc and
+# threads only, so main() runs it before SDL, GL or libmpv; linked by the
+# binary, the loop and the watcher. instance_os_win32.c comes with the
+# Windows instance ticket.
+bigscreen_instance = static_library('bigscreen_instance',
+  files('instance.c', 'instance_os_posix.c'),
   include_directories: src_inc,
   dependencies: threads_dep,
 )
 
-raise_dep = declare_dependency(
-  link_with: bigscreen_raise,
+instance_dep = declare_dependency(
+  link_with: bigscreen_instance,
   include_directories: src_inc,
   dependencies: threads_dep,
 )

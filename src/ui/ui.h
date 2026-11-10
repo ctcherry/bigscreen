@@ -64,9 +64,6 @@ typedef struct bs_ui_options {
     /* The Display port's adapter (may be NULL): its watcher wakes the loop,
      * its answers are drained into the core on wake (ticket 10). */
     struct bs_display_adapter *display;
-    /* The raise listener (may be NULL): a second launch wakes the loop,
-     * which raises the window (raise.h; ticket 11). */
-    struct bs_raise_listener *raise;
 } bs_ui_options;
 
 /* Runs until the window is closed. 0, or 1 with *error set to a sentence. */
