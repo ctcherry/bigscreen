@@ -4,7 +4,7 @@
 # Pure layout and tween math, with no SDL or GL, so tests/ui/ can link it
 # on its own.
 bigscreen_ui_math = static_library('bigscreen_ui_math',
-  files('backdrop.c', 'display_follow.c', 'grid_layout.c', 'hit.c', 'tween.c'),
+  files('backdrop.c', 'display_follow.c', 'grid_layout.c', 'hit.c', 'pace_rules.c', 'tween.c'),
   include_directories: src_inc,
   dependencies: m_dep,
 )
@@ -38,7 +38,7 @@ ui_keys_dep = declare_dependency(
 # pacing (pacer_linux.c), the pad watcher, xdg-activation for a second
 # launch's raise, the bench's /proc readings and kscreen-doctor, the clock
 # style from LC_TIME, and the upload thread's surfaceless EGL context.
-# Windows: swap interval 1, no pad watcher (open pads are polled), the raise
+# Windows: swap interval 1 and DwmFlush, no pad watcher (open pads are polled), the raise
 # message's window subclass, the bench's GetProcessTimes, per-thread
 # context switches and SC_MONITORPOWER, the clock style from the Region
 # settings, art uploaded on the loop thread (no shared WGL context yet),
@@ -54,7 +54,7 @@ if host_system == 'windows'
     'raise_win32.c',
     'upload_context_win32.c',
   )
-  ui_os_deps = []
+  ui_os_deps = [cc.find_library('dwmapi')]
 else
   # xdg-activation (raise_linux.c): activating the window with a second launch's token.
   ui_protocol_xml = meson.project_source_root() / 'protocols' / 'xdg-activation-v1.xml'

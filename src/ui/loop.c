@@ -532,6 +532,7 @@ static void run(loop *L)
         }
         bs_pacer_before_swap(L->pacer, bs_mono_ms());
         SDL_GL_SwapWindow(L->window);
+        bs_pacer_after_swap(L->pacer); /* Windows: DwmFlush (pacer_win32.c) */
         if (L->bench)
             bs_bench_swapped(L->bench, bs_mono_ms(), model);
         if (video)
@@ -648,7 +649,8 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     bs_ui_raise_attach(L.window); /* a second launch can now raise it */
 
     if (opt->bench) {
-        L.bench = bs_bench_create(L.window, bs_pacer_owns_frames(L.pacer));
+        L.bench = bs_bench_create(L.window, bs_pacer_owns_frames(L.pacer), bs_pacer_label(L.pacer, false),
+                                  bs_pacer_label(L.pacer, true));
         bs_pacer_set_observer(L.pacer, bs_bench_frame_callback, L.bench);
     }
     run(&L);

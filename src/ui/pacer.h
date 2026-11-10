@@ -4,9 +4,10 @@
  * On Wayland bigscreen paces from its own wl_surface.frame callback: swap
  * interval 0, a frame callback requested on a private event queue before
  * each swap, and no new frame until it is answered. Elsewhere (X11,
- * gamescope, and Windows) it is swap interval 1 and the pacer does
- * nothing. Per OS (ADR 0012): pacer_linux.c has the Wayland frame
- * callback and the X11 fallback, pacer_win32.c only swap interval 1.
+ * gamescope, and Windows) it is swap interval 1. Per OS (ADR 0012):
+ * pacer_linux.c has the Wayland frame callback and the X11 fallback, where
+ * the pacer does nothing more; pacer_win32.c adds a DwmFlush after each
+ * swap, so DWM's vblank, not the driver's queue, paces the loop.
  *
  * Dev flag BIGSCREEN_FRAMES_IN_FLIGHT=2 (ADR 0004 amendment, ticket 24):
  * the next frame may start while one callback is still unanswered; only
@@ -37,8 +38,14 @@ void bs_pacer_destroy(bs_pacer *p);
 void bs_pacer_set_observer(bs_pacer *p, void (*fn)(void *user, uint32_t time_ms), void *user);
 /* True when bigscreen owns the frame callback (Wayland). */
 bool bs_pacer_owns_frames(const bs_pacer *p);
+/* How it paces, for the bench's report ("swap interval 1") or its JSON
+ * (`json`: "swap_interval_1"). */
+const char *bs_pacer_label(const bs_pacer *p, bool json);
 /* Call right before SDL_GL_SwapWindow: requests the next frame callback. */
 void bs_pacer_before_swap(bs_pacer *p, double now_ms);
+/* Call right after it. Windows: waits for DWM's next composition; nothing
+ * elsewhere. */
+void bs_pacer_after_swap(bs_pacer *p);
 /* A requested callback hasn't been answered yet. */
 bool bs_pacer_pending(const bs_pacer *p);
 /* When the pending callback was requested. */

@@ -247,12 +247,13 @@ test('test_display_presence',
   suite: 'platform',
 )
 
-# tests/ui/: the renderer's pure layout and tween math, and where the
-# window counts as hidden while the Display is lost (no SDL, GL or
-# display), on every OS. The drawing itself is checked by screenshot
+# tests/ui/: the renderer's pure layout and tween math, where the window
+# counts as hidden while the Display is lost, and the Windows pacer's
+# vblank arithmetic (no SDL, GL or display), on every OS. The drawing itself is checked by screenshot
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
   'test_display_follow',
+  'test_pace_rules',
   'test_ui_math',
 ]
 

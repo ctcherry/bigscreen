@@ -45,8 +45,9 @@
 typedef struct bs_bench bs_bench;
 
 /* Needs the GL context current. `owns_frames`: the pacer paces from the
- * Wayland frame callback (its timestamps then measure the vsyncs). */
-bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames);
+ * Wayland frame callback (its timestamps then measure the vsyncs).
+ * `pacing`, `pacing_json`: how, for the report (bs_pacer_label). */
+bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *pacing, const char *pacing_json);
 /* Prints the report and writes the JSON; true when every bar held. */
 bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, int fb_w, int fb_h);
 void bs_bench_destroy(bs_bench *b);

@@ -74,6 +74,15 @@ void bs_pacer_destroy(bs_pacer *p)
 }
 
 bool bs_pacer_owns_frames(const bs_pacer *p) { return p->own; }
+
+const char *bs_pacer_label(const bs_pacer *p, bool json)
+{
+    if (json)
+        return p->own ? "frame_callback" : "swap_interval_1";
+    return p->own ? "Wayland frame callback" : "swap interval 1";
+}
+
+void bs_pacer_after_swap(bs_pacer *p) {}
 /* Pending = at the limit: the next frame has to wait for an answer. */
 bool bs_pacer_pending(const bs_pacer *p) { return p->count >= p->max_in_flight; }
 double bs_pacer_requested_ms(const bs_pacer *p) { return p->count ? p->requested[0] : 0; }

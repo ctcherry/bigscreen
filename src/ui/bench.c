@@ -124,6 +124,7 @@ typedef struct trace_rec {
 struct bs_bench {
     SDL_Window *win;
     bool owns;
+    const char *pacing, *pacing_json; /* bs_pacer_label */
     double hz, period_ms;
     bool short_run;
     int standby_s;
@@ -429,11 +430,13 @@ double bs_bench_next_deadline_ms(const bs_bench *b)
 
 /* ---- Create / hooks ----------------------------------------------------- */
 
-bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames)
+bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *pacing, const char *pacing_json)
 {
     bs_bench *b = bs_xcalloc(1, sizeof *b);
     b->win = window;
     b->owns = owns_frames;
+    b->pacing = pacing;
+    b->pacing_json = pacing_json;
     b->base = -1;
     b->cold_ms = -1;
     b->cur = -1;
@@ -719,8 +722,8 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
 
     printf("\nbigscreen --bench: %s, %dx%d at %.3f Hz (vsync budget %.2f ms, half %.2f ms)\n", backend, fb_w, fb_h,
            b->hz, budget, budget / 2);
-    printf("GL: %s; pacing: %s; timer queries: %s\n\n", gl_renderer,
-           b->owns ? "Wayland frame callback" : "swap interval 1", b->timer_queries ? "on" : "unavailable");
+    printf("GL: %s; pacing: %s; timer queries: %s\n\n", gl_renderer, b->pacing,
+           b->timer_queries ? "on" : "unavailable");
     printf("%-12s %6s %6s | %7s %7s %6s | %6s %6s %6s %6s | %6s %6s | %5s %5s %6s %4s\n", "phase", "secs", "frames",
            "int p50", "int p99", "miss%", "cpu50", "cpu95", "gpu95", "c+g95", "lat50", "lat99", "cpu%", "sw/s",
            "mainsw", "late");
@@ -730,7 +733,7 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         fprintf(jf, "{\n  \"backend\": \"%s\", \"gl_renderer\": \"%s\", \"width\": %d, \"height\": %d,\n", backend,
                 gl_renderer, fb_w, fb_h);
         fprintf(jf, "  \"refresh_hz\": %.3f, \"vsync_budget_ms\": %.3f, \"pacing\": \"%s\", \"timer_queries\": %s,\n",
-                b->hz, budget, b->owns ? "frame_callback" : "swap_interval_1", b->timer_queries ? "true" : "false");
+                b->hz, budget, b->pacing_json, b->timer_queries ? "true" : "false");
         if (b->cold_ms < 0)
             fprintf(jf, "  \"cold_start_ms\": null,\n  \"phases\": [\n");
         else
