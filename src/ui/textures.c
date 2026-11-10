@@ -22,6 +22,7 @@
 #define POOL 16      /* dropped textures kept for reuse by the next of the same size and levels */
 #define STALE_FRAMES 30 /* decoded art nobody asked for in this many frames is dropped before its upload */
 #define DECODED_CAP (48u << 20) /* decoded art waiting for upload, at most (bytes) */
+#define UP_RING_BYTES (32u << 20) /* the upload thread's staging buffer */
 #define LAT_MAX 8192 /* art-ready samples kept for the log */
 #define HURRY_EVERY_MS 1000.0 /* a missing texture on screen asks the Artwork Pipeline again after this */
 /* Uploads on the loop thread (no upload thread): */
@@ -122,6 +123,13 @@ struct bs_textures {
     bs_upload_context *up_ctx; /* its context (upload_context_os.h) */
     int up_started; /* 0 starting, 1 its context is current, -1 it isn't */
     bool up_storage; /* immutable texture storage, in its context */
+    /* Its staging buffer, made once (no buffer a texture, ticket 27: 3-10
+     * ms each for a 1080p backdrop on iris); all of it is free again after
+     * each batch's wait. */
+    bool up_ring_tried;
+    GLuint up_ring;
+    uint8_t *up_map; /* mapped for good (GL_ARB_buffer_storage), else NULL: glBufferSubData */
+    size_t up_head;
     /* Without it (Windows' default, ticket 24: a second context costs a
      * driver thread for good on NVIDIA), the loop uploads. The loaders make
      * the mip levels, and each frame the loop stages a few chunks of rows
@@ -493,6 +501,31 @@ void bs_textures_art_ready(bs_textures *tc, const char *handle)
 
 /* ---- Each frame ----------------------------------------------------------------- */
 
+/* The upload thread's staging buffer: made once, mapped for good
+ * where GL_ARB_buffer_storage is; NULL map = written with glBufferSubData. */
+static bool up_ring_ready(bs_textures *tc)
+{
+    if (tc->up_ring_tried)
+        return tc->up_ring != 0;
+    tc->up_ring_tried = true;
+    glGenBuffers(1, &tc->up_ring);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, tc->up_ring);
+    if (epoxy_gl_version() >= 44 || epoxy_has_gl_extension("GL_ARB_buffer_storage")) {
+        GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+        glBufferStorage(GL_PIXEL_UNPACK_BUFFER, UP_RING_BYTES, NULL, flags);
+        tc->up_map = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, UP_RING_BYTES, flags);
+    }
+    if (!tc->up_map) {
+        glDeleteBuffers(1, &tc->up_ring);
+        glGenBuffers(1, &tc->up_ring);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, tc->up_ring);
+        glBufferData(GL_PIXEL_UNPACK_BUFFER, UP_RING_BYTES, NULL, GL_STREAM_DRAW);
+    }
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    tc->up_head = 0;
+    return tc->up_ring != 0;
+}
+
 /* Waits for everything the upload thread issued. */
 static void up_wait_gpu(void)
 {
@@ -548,17 +581,33 @@ static GLuint gl_upload(bs_textures *tc, entry *e)
      * converts. Through a pixel buffer: the driver only copies the bytes
      * into it, and the copy into the (tiled) texture happens on the GPU.
      * Straight from client memory, Mesa tiles on the CPU: 1.5-5 ms per
-     * poster here. */
-    GLuint pbo;
-    glGenBuffers(1, &pbo);
-    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
-    glBufferData(GL_PIXEL_UNPACK_BUFFER, (GLsizeiptr)((size_t)img->w * img->h * 4), img->px, GL_STREAM_DRAW);
+     * poster here. The staging buffer is free again after each batch's
+     * wait; what doesn't fit in what is left of it (a batch of 4K
+     * backdrops), or if it can't be made, gets a buffer of its own rather
+     * than a wait on the GPU mid-batch. */
+    size_t n = (size_t)img->w * img->h * 4, off = 0;
+    GLuint pbo = 0;
+    if (up_ring_ready(tc) && tc->up_head + n <= UP_RING_BYTES) {
+        off = tc->up_head;
+        tc->up_head = (tc->up_head + n + RING_ALIGN - 1) / RING_ALIGN * RING_ALIGN;
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, tc->up_ring);
+        if (tc->up_map)
+            memcpy(tc->up_map + off, img->px, n);
+        else
+            glBufferSubData(GL_PIXEL_UNPACK_BUFFER, (GLintptr)off, (GLsizeiptr)n, img->px);
+    } else {
+        glGenBuffers(1, &pbo);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+        glBufferData(GL_PIXEL_UNPACK_BUFFER, (GLsizeiptr)n, img->px, GL_STREAM_DRAW);
+    }
+    const void *at = (const void *)(uintptr_t)off;
     if (storage)
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, img->w, img->h, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, img->w, img->h, GL_RGBA, GL_UNSIGNED_BYTE, at);
     else
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, img->w, img->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, img->w, img->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, at);
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-    glDeleteBuffers(1, &pbo);
+    if (pbo)
+        glDeleteBuffers(1, &pbo);
     if (levels > 1) /* the GPU makes the rest */
         glGenerateMipmap(GL_TEXTURE_2D);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels - 1);
@@ -870,6 +919,7 @@ static void *upload_main(void *arg)
             e->tex = (bs_texture){.id = gl_upload(tc, e), .w = e->pixels.w, .h = e->pixels.h};
         /* On the GPU before the loop may draw them. */
         up_wait_gpu();
+        tc->up_head = 0;
         entry *last = batch;
         for (entry *e = batch; e; e = e->job_next) {
             bs_image_free(&e->pixels);
@@ -890,6 +940,8 @@ static void *upload_main(void *arg)
         pthread_mutex_lock(&tc->lock);
     }
     pthread_mutex_unlock(&tc->lock);
+    if (tc->up_ring)
+        glDeleteBuffers(1, &tc->up_ring); /* unmaps it */
     bs_upload_context_release(tc->up_ctx);
     return NULL;
 }

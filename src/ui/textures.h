@@ -12,8 +12,8 @@
  *     is drawn on this framebuffer (texture_rules.h: at 1080p a 480x720
  *     poster decodes at 240x360; at 4K at full size). Full-size backdrops
  *     get no mip chain (never drawn smaller). Then either an upload thread
- *     with a second GL context puts them on the GPU (Linux's
- *     default), or bs_textures_begin_frame (start of each
+ *     with a second GL context puts them on the GPU through one staging
+ *     buffer (Linux's default), or bs_textures_begin_frame (start of each
  *     frame, main thread) does, a few
  *     chunks at a time under a budget of CPU plus estimated GPU time
  *     (Windows' default, one GL context; the loaders make the mip levels).
