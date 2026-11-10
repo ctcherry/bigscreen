@@ -94,12 +94,15 @@ src_inc = include_directories('src')
 # The headless core: all product behaviour. It must never depend on SDL, GL
 # or libmpv; it reaches the outside world only through its ports.
 subdir('src/core')
+# Platform file I/O (osfile.h): every file written outside the core.
+subdir('src/osfile')
 if host_system == 'windows'
-  # Only the core builds for Windows so far. Later tickets add the rest:
-  # src/platform/ (fs and clock ports: ticket 05; HTTP and artwork with the
-  # CLI: ticket 08), src/cli/ (ticket 08), src/ui/ (ticket 15). src/display/
-  # is the Wayland library and stays Linux-only; the Win32 Display backend
-  # comes with tickets 13 and 14.
+  # Only the core, osfile and the Win32 fs and clock ports (src/platform/)
+  # build for Windows so far. Later tickets add the rest: the other
+  # platform adapters with the CLI (ticket 08), src/cli/ (ticket 08),
+  # src/ui/ (ticket 15). src/display/ is the Wayland library and stays
+  # Linux-only; the Win32 Display backend comes with tickets 13 and 14.
+  subdir('src/platform')
 else
   # The Display Mode Switcher's Wayland library (wayland-client only).
   subdir('src/display')

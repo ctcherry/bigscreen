@@ -2,11 +2,11 @@
 #include "display/marker.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+
+#include "osfile/osfile.h"
 
 char *bs_display_marker_path(const char *cache_dir)
 {
@@ -96,46 +96,26 @@ int bs_display_marker_parse(const char *text, bs_display_marker *out)
 
 int bs_display_marker_write(const char *path, const bs_display_marker *m)
 {
-    size_t n = strlen(path) + 8;
-    char *tmp = malloc(n);
-    if (!tmp)
-        abort();
-    snprintf(tmp, n, "%s.tmp", path);
     char *text = bs_display_marker_format(m);
-    int err = 0;
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) {
-        err = errno;
-        goto out;
-    }
-    size_t len = strlen(text), done = 0;
-    while (done < len) {
-        ssize_t w = write(fd, text + done, len - done);
-        if (w < 0 && errno == EINTR)
-            continue;
-        if (w <= 0) {
-            err = w < 0 ? errno : EIO;
-            break;
+    bs_osfile_replace r;
+    int err = bs_osfile_replace_begin(&r, path, 0644);
+    if (!err) {
+        size_t len = strlen(text);
+        errno = 0;
+        if (fwrite(text, 1, len, r.file) != len) {
+            err = errno ? errno : EIO;
+            bs_osfile_replace_abort(&r);
+        } else {
+            err = bs_osfile_replace_commit(&r, true);
         }
-        done += (size_t)w;
     }
-    if (!err && fsync(fd) != 0)
-        err = errno;
-    if (close(fd) != 0 && !err)
-        err = errno;
-    if (!err && rename(tmp, path) != 0)
-        err = errno;
-    if (err)
-        unlink(tmp);
-out:
     free(text);
-    free(tmp);
     return err;
 }
 
 int bs_display_marker_read(const char *path, bs_display_marker *out)
 {
-    FILE *f = fopen(path, "re");
+    FILE *f = bs_osfile_open_read(path);
     if (!f)
         return errno;
     char buf[1024];
@@ -153,9 +133,8 @@ int bs_display_marker_read(const char *path, bs_display_marker *out)
 
 int bs_display_marker_remove(const char *path)
 {
-    if (unlink(path) == 0 || errno == ENOENT)
-        return 0;
-    return errno;
+    int err = bs_osfile_remove(path);
+    return err == ENOENT ? 0 : err;
 }
 
 bs_display_restore bs_display_restore_marker(bs_display *d, const char *path, int timeout_ms, char *detail,

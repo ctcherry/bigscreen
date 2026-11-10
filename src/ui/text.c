@@ -14,6 +14,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "osfile/osfile.h"
 #include "platform/platform.h"
 
 #define ATLAS_SIZE 2048
@@ -85,7 +86,7 @@ static void runs_clear(bs_text *t)
 
 static bool read_whole(const char *path, char **data, long *len)
 {
-    FILE *f = fopen(path, "rb");
+    FILE *f = bs_osfile_open_read(path);
     if (!f)
         return false;
     bool ok = fseek(f, 0, SEEK_END) == 0 && (*len = ftell(f)) > 0 && fseek(f, 0, SEEK_SET) == 0;

@@ -2,7 +2,7 @@
  * Real adapters for the core's ports, and the platform-side services the
  * binary needs. Adapters that pull in heavy libraries (libcurl, libmpv,
  * Wayland, SDL) get their own static library so the core tests never link
- * them; this one stays POSIX-only.
+ * them.
  */
 #ifndef BS_PLATFORM_H
 #define BS_PLATFORM_H
@@ -12,14 +12,18 @@
 #include "core/log.h"
 #include "core/ports.h"
 
+/* The fs and clock ports, per OS (fs_posix.c / fs_win32.c, clock_posix.c /
+ * clock_win32.c); each build has one pair. */
 const bs_fs_port *bs_posix_fs(void);
-/* The fs port's asynchronous probe_start (ports.h) answers on a worker
- * thread: the wake function is called (from that thread) when an answer is
- * queued, and the loop calls bs_posix_fs_drain on the core's thread to
- * deliver each one (bs_core_on_fs_result). Returns how many. */
-void bs_posix_fs_set_wake(void (*wake)(void));
-size_t bs_posix_fs_drain(void (*deliver)(void *ctx, uint64_t id, int err), void *ctx);
 const bs_clock_port *bs_posix_clock(void);
+const bs_fs_port *bs_win32_fs(void);
+const bs_clock_port *bs_win32_clock(void);
+/* The fs port's asynchronous probe_start (ports.h) answers on a worker
+ * thread (fs_probe.c): the wake function is called (from that thread) when
+ * an answer is queued, and the loop calls bs_fs_probe_drain on the core's
+ * thread to deliver each one (bs_core_on_fs_result). Returns how many. */
+void bs_fs_probe_set_wake(void (*wake)(void));
+size_t bs_fs_probe_drain(void (*deliver)(void *ctx, uint64_t id, int err), void *ctx);
 
 /* Log sink writing every message to stderr and, once opened, to a file. */
 typedef struct bs_log_file_sink {

@@ -6,15 +6,13 @@
 # To add a test file, add its name to the matching list below.
 
 # The harness's OS calls (temp tree, modes, the real fs the fake wraps) are
-# per OS. On Windows the real fs is a stand-in in harness_os_win32.c until
-# ticket 05 adds src/platform/fs_win32.c, so core tests link only the core.
+# per OS. The real fs is fs_posix or fs_win32, from platform_dep.
 if host_system == 'windows'
   test_support_core_sources = files('core/harness_os_win32.c')
-  test_support_core_dep = core_dep
 else
   test_support_core_sources = files('core/harness_os_posix.c')
-  test_support_core_dep = platform_dep
 endif
+test_support_core_dep = platform_dep
 
 test_support_core = static_library('test_support_core',
   files('core/fakes.c', 'core/harness.c') + test_support_core_sources,
@@ -64,11 +62,39 @@ foreach name : core_tests
   test(name, exe, suite: 'core')
 endforeach
 
+# tests/platform/: platform file I/O (src/osfile/), on every OS: atomic
+# replace over an existing file, non-inheritable handles, create-new,
+# append. Its few OS calls are per OS, like the core harness's.
 if host_system == 'windows'
-  # Only the core tests run on Windows so far: the CLI tests come with the
-  # Windows CLI (ticket 08), tests/ui/ with src/ui/ (ticket 15), and the
-  # Artwork tests in tests/platform/ with the platform adapters (ticket 08).
-  # test_display covers the Wayland library and stays Linux-only.
+  osfile_test_os = files('platform/osfile_test_os_win32.c')
+else
+  osfile_test_os = files('platform/osfile_test_os_posix.c')
+endif
+
+test('test_osfile',
+  executable('test_osfile', files('platform/test_osfile.c') + osfile_test_os,
+    include_directories: src_inc,
+    dependencies: osfile_dep,
+  ),
+  suite: 'platform',
+)
+
+if host_system == 'windows'
+  # tests/platform/: the Win32 fs and clock ports and their edge (UTF-16
+  # paths, Win32 errors), on a real disk under Wine or on the PC.
+  test('test_fs_win32',
+    executable('test_fs_win32', files('platform/test_fs_win32.c', 'platform/osfile_test_os_win32.c'),
+      include_directories: src_inc,
+      dependencies: platform_dep,
+    ),
+    suite: 'platform',
+  )
+
+  # Only the core and platform tests above run on Windows so far: the CLI
+  # tests come with the Windows CLI (ticket 08), tests/ui/ with src/ui/
+  # (ticket 15), and the Artwork tests in tests/platform/ with the other
+  # platform adapters (ticket 08). test_display covers the Wayland library
+  # and stays Linux-only.
   subdir_done()
 endif
 

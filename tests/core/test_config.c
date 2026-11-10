@@ -666,13 +666,15 @@ static void test_posix_style_has_no_drive_letters(void)
                  "[[path_map]] rule 2 to \"\\Media\" must be an absolute path, such as \"/var/mnt/nas/tv\".");
     test_env_free(env);
 
+    /* "~\" is a name next to the config, not home. The error names the
+     * path it resolved to. (No file is written there: a Windows host can't
+     * have a backslash in a file name.) */
     env = test_env_new();
-    test_env_write(env, "config/bigscreen/~\\key.txt", "s-key", 0600);
     r = load(env, "[sonarr]\nurl = \"http://nas:8989\"\napi_key_file = '~\\key.txt'\n"
                   "[radarr]\nurl = \"http://nas:7878\"\napi_key = \"k\"\n");
-    EXPECT_OK(r); /* "~\" is a folder name next to the config, not home */
-    if (r->config)
-        CHECK_STR(r->config->sonarr.api_key, "s-key");
+    char *want = bs_xasprintf("sonarr.api_key_file \"%s/config/bigscreen/~\\key.txt\" can't be read (", env->root);
+    EXPECT_ERROR(r, "sonarr.api_key_file", want);
+    free(want);
     test_env_free(env);
 }
 

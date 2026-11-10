@@ -11,7 +11,7 @@
 void bs_workers_start(const bs_ui_options *opt)
 {
     bs_curl_http_set_wake(bs_ui_wake);
-    bs_posix_fs_set_wake(bs_ui_wake);
+    bs_fs_probe_set_wake(bs_ui_wake);
     if (opt->artwork)
         bs_artwork_set_wake(opt->artwork, bs_ui_wake);
     if (opt->player)
@@ -24,7 +24,7 @@ void bs_workers_start(const bs_ui_options *opt)
 void bs_workers_stop(const bs_ui_options *opt)
 {
     bs_curl_http_set_wake(NULL);
-    bs_posix_fs_set_wake(NULL);
+    bs_fs_probe_set_wake(NULL);
     if (opt->artwork)
         bs_artwork_set_wake(opt->artwork, NULL);
     if (opt->player)
@@ -50,7 +50,7 @@ static void deliver_display(void *ctx, bool applied) { bs_core_on_display_result
 bool bs_workers_on_wake(bs_core *core, bs_renderer *renderer, const bs_ui_options *opt)
 {
     bs_curl_http_drain(deliver_http, core);
-    bs_posix_fs_drain(deliver_fs, core);
+    bs_fs_probe_drain(deliver_fs, core);
     if (opt->artwork)
         bs_artwork_drain_ready(opt->artwork, art_ready, renderer);
     if (opt->player)

@@ -1,16 +1,38 @@
-# POSIX-only adapters. Adapters with heavy dependencies (libcurl HTTP,
+# Real port adapters. Adapters with heavy dependencies (libcurl HTTP,
 # libmpv Player, Wayland Display Mode Switcher, SDL loop and renderer) go in
 # their own static libraries here so core tests never link them.
+#
+# The light ones: the fs and clock ports (per OS, ADR 0012), with the fs
+# port's probe threads (fs_probe.c, pthreads on every OS).
+platform_deps = [core_dep, osfile_dep, threads_dep]
+
+if host_system == 'windows'
+  # Only the Win32 fs and clock ports so far; the log sink and the other
+  # adapters follow with the Windows CLI (ticket 08).
+  bigscreen_platform = static_library('bigscreen_platform',
+    files('clock_win32.c', 'fs_probe.c', 'fs_win32.c'),
+    include_directories: src_inc,
+    dependencies: platform_deps,
+  )
+
+  platform_dep = declare_dependency(
+    link_with: bigscreen_platform,
+    include_directories: src_inc,
+    dependencies: platform_deps,
+  )
+  subdir_done()
+endif
+
 bigscreen_platform = static_library('bigscreen_platform',
-  files('clock_posix.c', 'fs_posix.c', 'log_sink.c'),
+  files('clock_posix.c', 'fs_posix.c', 'fs_probe.c', 'log_sink.c'),
   include_directories: src_inc,
-  dependencies: [core_dep, threads_dep],
+  dependencies: platform_deps,
 )
 
 platform_dep = declare_dependency(
   link_with: bigscreen_platform,
   include_directories: src_inc,
-  dependencies: [core_dep, threads_dep],
+  dependencies: platform_deps,
 )
 
 # The Catalog Source HTTP port over libcurl, kept apart so core tests never
@@ -46,7 +68,7 @@ art_image_dep = declare_dependency(
 # cards (FreeType), downloads on the network thread. Linked by the binary
 # and by the renderer (whose texture loader decodes the cached variants).
 artwork_deps = [core_dep, platform_dep, http_curl_dep, art_image_dep, jpeg_dep, webp_dep, png_dep,
-                freetype_dep, threads_dep]
+                freetype_dep, threads_dep, osfile_dep]
 
 bigscreen_artwork = static_library('bigscreen_artwork',
   files('art_codec.c', 'art_titlecard.c', 'artwork.c'),

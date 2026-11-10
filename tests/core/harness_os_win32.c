@@ -1,27 +1,22 @@
 /*
- * The core test harness's OS calls on Windows; see harness_os.h.
- *
- * Until ticket 05 brings the real Win32 fs port (fs_win32.c), the fake fs
- * wraps a small stand-in here, over the UCRT's low-level file calls. Test
- * paths are the harness's own temp tree, so narrow paths are enough. When
- * fs_win32.c lands, harness_os_real_fs returns it and the stand-in goes.
+ * The core test harness's OS calls on Windows; see harness_os.h. The fake
+ * fs wraps the real Win32 fs port (src/platform/fs_win32.c). The temp tree
+ * is the harness's own, with an ASCII name, so the UCRT's narrow _mkdir is
+ * enough to make it.
  */
 #include "harness_os.h"
 
 #include <direct.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <io.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
+#include <wchar.h>
 #include <windows.h>
 
 #include "core/util.h"
-
-#define MAX_SMALL_FILE (4 * 1024 * 1024)
+#include "osfile/osfile_win32.h"
+#include "platform/platform.h"
 
 /* ---- Temp tree ------------------------------------------------------------- */
 
@@ -38,11 +33,13 @@ char *harness_os_temp_root(void)
     for (char *p = base; *p; p++)
         if (*p == '\\')
             *p = '/';
-    /* Until the core has the Windows path style (ticket 02), it only takes
-     * paths that start with '/' as absolute. So the tree is named without
-     * its drive ("/users/.../Temp/..."), and that drive is made current so
-     * Windows resolves the name there. Ticket 02 drops this: config then
-     * rejects rootless paths, and the drive stays in. */
+    /* The tree is named without its drive ("/users/.../Temp/..."), and
+     * that drive is made current so Windows resolves the name there. The
+     * core tests run the core in the posix path style (the fake fs's
+     * default), so their paths must start with '/', and the paths they
+     * expect in messages are spelled that way. The windows style is
+     * tested through fake_fs_windows, which maps "C:/..." and UNC paths
+     * into this tree. fs_win32 takes a drive-less path as Windows does. */
     const char *rooted = base;
     if (base[0] && base[1] == ':' && base[2] == '/') {
         char drive[4] = {base[0], ':', '\\', '\0'};
@@ -66,29 +63,42 @@ char *harness_os_temp_root(void)
     exit(99);
 }
 
-void harness_os_remove_tree(const char *root)
+/* Wide calls, so the UTF-8 names tests write are found and deleted too. */
+static void remove_tree(const wchar_t *dir)
 {
-    char *pattern = bs_path_join(BS_PATH_POSIX, root, "*");
-    struct __finddata64_t e;
-    intptr_t h = _findfirst64(pattern, &e);
+    size_t len = wcslen(dir);
+    wchar_t *pattern = bs_xmalloc((len + 3) * sizeof *pattern);
+    swprintf(pattern, len + 3, L"%ls\\*", dir);
+    WIN32_FIND_DATAW e;
+    HANDLE h = FindFirstFileW(pattern, &e);
     free(pattern);
-    if (h != -1) {
+    if (h != INVALID_HANDLE_VALUE) {
         do {
-            if (strcmp(e.name, ".") == 0 || strcmp(e.name, "..") == 0)
+            if (wcscmp(e.cFileName, L".") == 0 || wcscmp(e.cFileName, L"..") == 0)
                 continue;
-            char *path = bs_path_join(BS_PATH_POSIX, root, e.name);
-            if (e.attrib & _A_SUBDIR)
-                harness_os_remove_tree(path);
+            size_t plen = len + wcslen(e.cFileName) + 2;
+            wchar_t *path = bs_xmalloc(plen * sizeof *path);
+            swprintf(path, plen, L"%ls\\%ls", dir, e.cFileName);
+            if (e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                remove_tree(path);
             else
-                remove(path);
+                DeleteFileW(path);
             free(path);
-        } while (_findnext64(h, &e) == 0);
-        _findclose(h);
+        } while (FindNextFileW(h, &e));
+        FindClose(h);
     }
-    _rmdir(root);
+    RemoveDirectoryW(dir);
 }
 
-/* Windows files have no group/other bits: the stand-in fs reports owner-only
+void harness_os_remove_tree(const char *root)
+{
+    wchar_t *w = bs_win32_wide_path(root);
+    if (w)
+        remove_tree(w);
+    free(w);
+}
+
+/* Windows files have no group/other bits: fs_win32 reports owner-only
  * modes, and the permission tests wait for the DACL check (ticket 06). */
 bool harness_os_set_mode(const char *path, unsigned mode)
 {
@@ -99,183 +109,4 @@ bool harness_os_set_mode(const char *path, unsigned mode)
 
 bool harness_os_unix_modes(void) { return false; }
 
-/* ---- Stand-in fs port -------------------------------------------------------- */
-
-static int fs_stat(void *self, const char *path, bs_fs_stat *out)
-{
-    struct _stat64 st;
-    if (_stat64(path, &st) != 0)
-        return errno;
-    *out = (bs_fs_stat){
-        .is_dir = (st.st_mode & _S_IFMT) == _S_IFDIR,
-        .size = (int64_t)st.st_size,
-        .mode = (unsigned)(st.st_mode & 0700),
-    };
-    return 0;
-}
-
-static int fs_read_file(void *self, const char *path, char **data, size_t *len)
-{
-    int fd = _open(path, _O_RDONLY | _O_BINARY | _O_NOINHERIT);
-    if (fd < 0)
-        return errno;
-    size_t cap = 4096, used = 0;
-    char *buf = bs_xmalloc(cap + 1);
-    for (;;) {
-        if (used == cap) {
-            if (cap >= MAX_SMALL_FILE) {
-                free(buf);
-                _close(fd);
-                return EFBIG;
-            }
-            cap *= 2;
-            buf = bs_xrealloc(buf, cap + 1);
-        }
-        int n = _read(fd, buf + used, (unsigned)(cap - used));
-        if (n < 0) {
-            int err = errno;
-            free(buf);
-            _close(fd);
-            return err;
-        }
-        if (n == 0)
-            break;
-        used += (size_t)n;
-    }
-    _close(fd);
-    buf[used] = '\0';
-    *data = buf;
-    *len = used;
-    return 0;
-}
-
-static int fs_create_file(void *self, const char *path, const char *data, size_t len, unsigned mode)
-{
-    int fd = _open(path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
-    if (fd < 0)
-        return errno;
-    int err = 0;
-    while (len && !err) {
-        int n = _write(fd, data, (unsigned)len);
-        if (n < 0) {
-            err = errno;
-            break;
-        }
-        data += n;
-        len -= (size_t)n;
-    }
-    if (_close(fd) != 0 && !err)
-        err = errno;
-    if (err)
-        remove(path);
-    return err;
-}
-
-static bool is_sep(char c) { return c == '/' || c == '\\'; }
-
-static int fs_make_dirs(void *self, const char *path, unsigned mode)
-{
-    char *p = bs_xstrdup(path);
-    int err = 0;
-    /* Skip a drive ("C:/") so the first mkdir is a real folder. */
-    char *q = p + 1;
-    if (p[0] && p[1] == ':')
-        q = is_sep(p[2]) ? p + 3 : p + 2;
-    for (;; q++) {
-        if (!is_sep(*q) && *q != '\0')
-            continue;
-        char saved = *q;
-        *q = '\0';
-        if (*p && _mkdir(p) != 0 && errno != EEXIST) {
-            err = errno;
-            break;
-        }
-        *q = saved;
-        if (!saved)
-            break;
-    }
-    if (!err) {
-        struct _stat64 st;
-        if (_stat64(p, &st) != 0)
-            err = errno;
-        else if ((st.st_mode & _S_IFMT) != _S_IFDIR)
-            err = ENOTDIR;
-    }
-    free(p);
-    return err;
-}
-
-static int fs_probe_writable_dir(void *self, const char *path)
-{
-    static unsigned counter;
-    for (int attempt = 0; attempt < 100; attempt++) {
-        char *name = bs_xasprintf(".bigscreen-write-test-%lu-%u", (unsigned long)GetCurrentProcessId(), counter++);
-        char *probe = bs_path_join(BS_PATH_POSIX, path, name);
-        free(name);
-        int fd = _open(probe, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
-        int err = fd < 0 ? errno : 0;
-        if (fd >= 0) {
-            _close(fd);
-            remove(probe);
-        }
-        free(probe);
-        if (err != EEXIST)
-            return err;
-    }
-    return EEXIST;
-}
-
-static int fs_probe_readable(void *self, const char *path)
-{
-    int fd = _open(path, _O_RDONLY | _O_BINARY | _O_NOINHERIT);
-    if (fd < 0)
-        return errno;
-    char buf[4096];
-    int err = _read(fd, buf, sizeof buf) < 0 ? errno : 0;
-    _close(fd);
-    return err;
-}
-
-static int fs_list_subdirs(void *self, const char *path, char ***names, size_t *count)
-{
-    *names = NULL;
-    *count = 0;
-    struct _stat64 st;
-    if (_stat64(path, &st) != 0)
-        return errno;
-    if ((st.st_mode & _S_IFMT) != _S_IFDIR)
-        return ENOTDIR;
-    char *pattern = bs_path_join(BS_PATH_POSIX, path, "*");
-    struct __finddata64_t e;
-    intptr_t h = _findfirst64(pattern, &e);
-    free(pattern);
-    if (h == -1)
-        return errno == ENOENT ? 0 : errno;
-    size_t cap = 0;
-    do {
-        if (!(e.attrib & _A_SUBDIR) || strcmp(e.name, ".") == 0 || strcmp(e.name, "..") == 0)
-            continue;
-        if (*count == cap) {
-            cap = cap ? cap * 2 : 16;
-            *names = bs_xrealloc(*names, cap * sizeof **names);
-        }
-        (*names)[(*count)++] = bs_xstrdup(e.name);
-    } while (_findnext64(h, &e) == 0);
-    _findclose(h);
-    return 0;
-}
-
-static const bs_fs_port standin_fs = {
-    .self = NULL,
-    .stat = fs_stat,
-    .read_file = fs_read_file,
-    .create_file = fs_create_file,
-    .make_dirs = fs_make_dirs,
-    .probe_writable_dir = fs_probe_writable_dir,
-    .probe_readable = fs_probe_readable,
-    .list_subdirs = fs_list_subdirs,
-    /* fake_fs answers probes itself, through probe_readable. */
-    .probe_start = NULL,
-};
-
-const bs_fs_port *harness_os_real_fs(void) { return &standin_fs; }
+const bs_fs_port *harness_os_real_fs(void) { return bs_win32_fs(); }

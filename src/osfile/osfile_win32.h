@@ -1,0 +1,33 @@
+/*
+ * The Win32 edge, shared by osfile_win32.c and the Win32 ports
+ * (src/platform/fs_win32.c): UTF-8 '/' paths in, UTF-16 '\' paths out, and
+ * Win32 error codes as the errno values the core classifies (ports.h).
+ * Windows-only; include it only from _win32 files.
+ */
+#ifndef BS_OSFILE_WIN32_H
+#define BS_OSFILE_WIN32_H
+
+#include <wchar.h>
+
+/* A path for the W APIs: UTF-8 to UTF-16 with every '/' a '\'. A path
+ * near or over MAX_PATH is made absolute and given the \\?\ form
+ * (\\?\UNC\server\share\... for UNC), so long paths work. malloc'd; NULL
+ * with errno EINVAL for a path that isn't valid UTF-8. */
+wchar_t *bs_win32_wide_path(const char *path);
+
+/* UTF-16 to UTF-8 (a file name from FindFirstFileW). malloc'd; NULL with
+ * errno EINVAL if it can't be converted. */
+char *bs_win32_utf8(const wchar_t *text);
+
+/* A Win32 error code (GetLastError) as an errno value, so the core's
+ * reasons work unchanged:
+ *   not found          ENOENT (ENOTDIR for "not a folder")
+ *   permission denied  EACCES
+ *   unreachable share  EHOSTUNREACH (ERROR_BAD_NETPATH,
+ *                      ERROR_NETNAME_DELETED and the like)
+ *   read error         EIO, and anything not listed
+ * plus a few the platform tells apart (EEXIST, ENOSPC, ENAMETOOLONG, ...).
+ * Pure: a table, tested on its own. */
+int bs_win32_errno(unsigned long code);
+
+#endif

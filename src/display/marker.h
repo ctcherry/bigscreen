@@ -43,7 +43,7 @@ char *bs_display_marker_format(const bs_display_marker *m);
 /* 0, or EINVAL when the text isn't a version-1 marker with a whole mode. */
 int bs_display_marker_parse(const char *text, bs_display_marker *out);
 
-/* Atomically (a temp file, then rename). 0 or an errno value. */
+/* Atomically and durably (osfile.h's replace, synced). 0 or an errno value. */
 int bs_display_marker_write(const char *path, const bs_display_marker *m);
 /* 0, ENOENT when there is none, EINVAL when it is unreadable as a marker,
  * or another errno value. */

@@ -19,6 +19,7 @@
 
 #include "display/display.h"
 #include "display/marker.h"
+#include "osfile/osfile.h"
 
 static volatile sig_atomic_t child_pid;
 static int listen_fd = -1;
@@ -80,7 +81,7 @@ static void say(const char *level, const char *fmt, ...)
     fprintf(stderr, "%s %-5s supervisor: %s\n", stamp, level, msg);
     xdg_dir(log, sizeof log - 16, "XDG_STATE_HOME", ".local/state");
     strcat(log, "/bigscreen.log");
-    FILE *f = fopen(log, "ae");
+    FILE *f = bs_osfile_open_append(log);
     if (f) {
         fprintf(f, "%s %-5s supervisor: %s\n", stamp, level, msg);
         fclose(f);

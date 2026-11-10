@@ -7,12 +7,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include <jpeglib.h>
 #include <webp/decode.h>
 
 #include "core/util.h"
+#include "osfile/osfile.h"
 
 /* ---- JPEG ------------------------------------------------------------------- */
 
@@ -137,7 +137,7 @@ bool bs_image_decode(const unsigned char *data, size_t len, int min_w, int min_h
 bool bs_image_load(const char *path, int min_w, int min_h, bs_image *out, char **error)
 {
     *out = (bs_image){0};
-    FILE *f = fopen(path, "rb");
+    FILE *f = bs_osfile_open_read(path);
     if (!f) {
         *error = bs_xstrdup(strerror(errno));
         return false;
@@ -165,29 +165,34 @@ bool bs_image_load(const char *path, int min_w, int min_h, bs_image *out, char *
 
 /* ---- Writing ------------------------------------------------------------------ */
 
-static char *temp_path(const char *path) { return bs_xasprintf("%s.tmp%ld", path, (long)gettid()); }
-
-static bool finish_write(char *tmp, const char *path, bool ok, char **error)
+/* Variants are written through osfile's replace, so a reader (the texture
+ * loader) never sees half a file. Not synced: a variant lost to a crash is
+ * simply made again. */
+static bool begin_write(bs_osfile_replace *r, const char *path, char **error)
 {
-    if (ok && rename(tmp, path) != 0) {
-        *error = bs_xstrdup(strerror(errno));
-        ok = false;
+    int err = bs_osfile_replace_begin(r, path, 0666);
+    if (err)
+        *error = bs_xstrdup(strerror(err));
+    return !err;
+}
+
+static bool finish_write(bs_osfile_replace *r, bool ok, char **error)
+{
+    if (!ok) {
+        bs_osfile_replace_abort(r);
+        return false;
     }
-    if (!ok)
-        unlink(tmp);
-    free(tmp);
-    return ok;
+    int err = bs_osfile_replace_commit(r, false);
+    if (err)
+        *error = bs_xstrdup(strerror(err));
+    return !err;
 }
 
 bool bs_image_write_jpeg(const char *path, const bs_image *img, int quality, char **error)
 {
-    char *tmp = temp_path(path);
-    FILE *f = fopen(tmp, "wb");
-    if (!f) {
-        *error = bs_xstrdup(strerror(errno));
-        free(tmp);
+    bs_osfile_replace r;
+    if (!begin_write(&r, path, error))
         return false;
-    }
     struct jpeg_compress_struct cinfo;
     jpeg_err err;
     cinfo.err = jpeg_std_error(&err.mgr);
@@ -196,13 +201,12 @@ bool bs_image_write_jpeg(const char *path, const bs_image *img, int quality, cha
     err.owned = NULL;
     if (setjmp(err.jump)) {
         jpeg_destroy_compress(&cinfo);
-        fclose(f);
         free(err.owned);
         *error = bs_xasprintf("JPEG: %s", err.message);
-        return finish_write(tmp, path, false, error);
+        return finish_write(&r, false, error);
     }
     jpeg_create_compress(&cinfo);
-    jpeg_stdio_dest(&cinfo, f);
+    jpeg_stdio_dest(&cinfo, r.file);
     cinfo.image_width = (JDIMENSION)img->w;
     cinfo.image_height = (JDIMENSION)img->h;
     cinfo.input_components = 3;
@@ -221,24 +225,23 @@ bool bs_image_write_jpeg(const char *path, const bs_image *img, int quality, cha
     jpeg_finish_compress(&cinfo);
     jpeg_destroy_compress(&cinfo);
     free(rgb);
-    bool ok = fclose(f) == 0;
-    if (!ok)
-        *error = bs_xstrdup(strerror(errno));
-    return finish_write(tmp, path, ok, error);
+    return finish_write(&r, true, error);
 }
 
 bool bs_image_write_png(const char *path, const bs_image *img, char **error)
 {
-    char *tmp = temp_path(path);
+    bs_osfile_replace r;
+    if (!begin_write(&r, path, error))
+        return false;
     png_image png = {
         .version = PNG_IMAGE_VERSION,
         .width = (png_uint_32)img->w,
         .height = (png_uint_32)img->h,
         .format = img->channels == 4 ? PNG_FORMAT_RGBA : PNG_FORMAT_RGB,
     };
-    bool ok = png_image_write_to_file(&png, tmp, 0, img->px, 0, NULL);
+    bool ok = png_image_write_to_stdio(&png, r.file, 0, img->px, 0, NULL);
     if (!ok)
         *error = bs_xasprintf("PNG: %s", png.message);
     png_image_free(&png);
-    return finish_write(tmp, path, ok, error);
+    return finish_write(&r, ok, error);
 }

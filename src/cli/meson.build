@@ -4,13 +4,13 @@
 bigscreen_supervisor = static_library('bigscreen_supervisor',
   files('supervisor.c'),
   include_directories: src_inc,
-  dependencies: display_dep,
+  dependencies: [display_dep, osfile_dep],
 )
 
 supervisor_dep = declare_dependency(
   link_with: bigscreen_supervisor,
   include_directories: src_inc,
-  dependencies: display_dep,
+  dependencies: [display_dep, osfile_dep],
 )
 
 bigscreen_exe = executable('bigscreen',

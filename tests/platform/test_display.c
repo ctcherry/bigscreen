@@ -2,6 +2,7 @@
  * files, what restoring finds with no compositor to ask, and picking an
  * output's mode for a rate. No compositor is needed: the live Wayland side
  * is checked with `bigscreen display-modes` (and on linuxbox). */
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +28,19 @@ static void write_text(const char *path, const char *text)
     CHECK(f != NULL);
     fputs(text, f);
     fclose(f);
+}
+
+static int count_entries(const char *dir)
+{
+    DIR *d = opendir(dir);
+    if (!d)
+        return -1;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)))
+        n += strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0;
+    closedir(d);
+    return n;
 }
 
 static bool exists(const char *path)
@@ -95,9 +109,7 @@ static void test_writing_reading_and_removing_the_marker_file(void)
     CHECK_STR(m.output, "DP-1");
     CHECK_INT(m.refresh_mhz, 143998);
     /* Atomically: no temp file left beside it. */
-    char *tmp = malloc(strlen(path) + 8);
-    sprintf(tmp, "%s.tmp", path);
-    CHECK(!exists(tmp));
+    CHECK_INT(count_entries(dir), 1);
     /* Overwriting replaces it whole. */
     w.refresh_mhz = 60000;
     CHECK_INT(bs_display_marker_write(path, &w), 0);
@@ -110,7 +122,6 @@ static void test_writing_reading_and_removing_the_marker_file(void)
     char *nowhere = bs_display_marker_path("/nonexistent-bigscreen-dir");
     CHECK_INT(bs_display_marker_write(nowhere, &w), ENOENT);
     free(nowhere);
-    free(tmp);
     rmdir(dir);
     free(path);
     free(dir);

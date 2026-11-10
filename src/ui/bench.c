@@ -15,6 +15,7 @@
 #include "core/input_mapper.h"
 #include "core/log.h"
 #include "core/util.h"
+#include "osfile/osfile.h"
 #include "ui/gfx.h"
 #include "ui/mono.h"
 
@@ -801,7 +802,8 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
     printf("%-12s %6s %6s | %7s %7s %6s | %6s %6s %6s %6s | %6s %6s | %5s %5s %6s %4s\n", "phase", "secs", "frames",
            "int p50", "int p99", "miss%", "cpu50", "cpu95", "gpu95", "c+g95", "lat50", "lat99", "cpu%", "sw/s",
            "mainsw", "late");
-    FILE *jf = fopen(b->json_path, "w");
+    bs_osfile_replace json;
+    FILE *jf = bs_osfile_replace_begin(&json, b->json_path, 0666) == 0 ? json.file : NULL;
     if (jf) {
         fprintf(jf, "{\n  \"backend\": \"%s\", \"gl_renderer\": \"%s\", \"width\": %d, \"height\": %d,\n", backend,
                 gl_renderer, fb_w, fb_h);
@@ -935,8 +937,9 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
                 "not run: set BIGSCREEN_BENCH_STANDBY_S on the machine with the TV");
 
     if (b->trace_path) {
-        FILE *tf = fopen(b->trace_path, "w");
-        if (tf) {
+        bs_osfile_replace trace;
+        if (bs_osfile_replace_begin(&trace, b->trace_path, 0666) == 0) {
+            FILE *tf = trace.file;
             fprintf(tf, "phase begin_ms cpu_ms gpu_ms swap_ms interval_ms wait_from_ms wait_to_ms\n");
             for (size_t i = 0; i < b->trace_n; i++) {
                 const trace_rec *t = &b->trace[i];
@@ -946,7 +949,7 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
                     fprintf(tf, " %s=%.2f", bs_gfx_layer_names[l], t->layer[l]);
                 fprintf(tf, "\n");
             }
-            fclose(tf);
+            bs_osfile_replace_commit(&trace, false);
         }
     }
     bool all = true;
@@ -974,9 +977,9 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         }
     }
     printf("\n%s\n", all ? "bench: all bars held" : "bench: BARS FAILED");
-    if (jf) {
+    if (jf)
         fprintf(jf, "  ],\n  \"pass\": %s\n}\n", all ? "true" : "false");
-        fclose(jf);
+    if (jf && bs_osfile_replace_commit(&json, false) == 0) {
         printf("JSON written to %s\n", b->json_path);
     } else {
         printf("couldn't write %s\n", b->json_path);

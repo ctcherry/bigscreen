@@ -5,7 +5,6 @@
 #include <stdbool.h>
 #include <dirent.h>
 #include <fcntl.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +12,7 @@
 #include <unistd.h>
 
 #include "core/util.h"
+#include "platform/fs_probe.h"
 
 #define MAX_SMALL_FILE (4 * 1024 * 1024)
 
@@ -184,95 +184,9 @@ static int fs_list_subdirs(void *self, const char *path, char ***names, size_t *
     return err;
 }
 
-/* ---- probe_start: one short-lived thread per probe --------------------------
- * A probe on a hung CIFS mount can block for minutes; it must not freeze the
- * window or each other, so each runs on its own detached thread, queues its
- * answer, and wakes the loop (bs_posix_fs_set_wake), which drains the queue
- * into the core (bs_posix_fs_drain). */
-
-typedef struct probe_job {
-    char *path;
-    uint64_t id;
-} probe_job;
-
-typedef struct probe_answer {
-    uint64_t id;
-    int err;
-} probe_answer;
-
-static pthread_mutex_t probe_lock = PTHREAD_MUTEX_INITIALIZER;
-static probe_answer *answers;
-static size_t answer_count, answer_cap;
-static void (*probe_wake)(void);
-
-void bs_posix_fs_set_wake(void (*wake)(void))
-{
-    pthread_mutex_lock(&probe_lock);
-    probe_wake = wake;
-    pthread_mutex_unlock(&probe_lock);
-}
-
-static void *probe_thread(void *arg)
-{
-    probe_job *job = arg;
-    int err = fs_probe_readable(NULL, job->path);
-    pthread_mutex_lock(&probe_lock);
-    if (answer_count == answer_cap) {
-        answer_cap = answer_cap ? answer_cap * 2 : 8;
-        answers = bs_xrealloc(answers, answer_cap * sizeof *answers);
-    }
-    answers[answer_count++] = (probe_answer){job->id, err};
-    void (*wake)(void) = probe_wake;
-    pthread_mutex_unlock(&probe_lock);
-    if (wake)
-        wake();
-    free(job->path);
-    free(job);
-    return NULL;
-}
-
 static void fs_probe_start(void *self, const char *path, uint64_t id)
 {
-    probe_job *job = bs_xmalloc(sizeof *job);
-    *job = (probe_job){.path = bs_xstrdup(path), .id = id};
-    pthread_t thread;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    int rc = pthread_create(&thread, &attr, probe_thread, job);
-    pthread_attr_destroy(&attr);
-    if (rc != 0) {
-        /* Can't start a thread: answer with the failure rather than never. */
-        free(job->path);
-        free(job);
-        pthread_mutex_lock(&probe_lock);
-        if (answer_count == answer_cap) {
-            answer_cap = answer_cap ? answer_cap * 2 : 8;
-            answers = bs_xrealloc(answers, answer_cap * sizeof *answers);
-        }
-        answers[answer_count++] = (probe_answer){id, rc};
-        void (*wake)(void) = probe_wake;
-        pthread_mutex_unlock(&probe_lock);
-        if (wake)
-            wake();
-    }
-}
-
-size_t bs_posix_fs_drain(void (*deliver)(void *ctx, uint64_t id, int err), void *ctx)
-{
-    size_t n = 0;
-    for (;;) {
-        pthread_mutex_lock(&probe_lock);
-        if (!answer_count) {
-            pthread_mutex_unlock(&probe_lock);
-            return n;
-        }
-        probe_answer a = answers[0];
-        memmove(answers, answers + 1, --answer_count * sizeof *answers);
-        pthread_mutex_unlock(&probe_lock);
-        deliver(ctx, a.id, a.err);
-        n++;
-    }
+    bs_fs_probe_start(fs_probe_readable, path, id);
 }
 
 static const bs_fs_port posix_fs = {

@@ -6,6 +6,7 @@
 
 #include "core/util.h"
 #include "harness_os.h"
+#include "osfile/osfile.h"
 
 const char test_minimal_config[] =
     "[sonarr]\nurl = \"http://sonarr.test:8989\"\napi_key = \"sonarr-key\"\n"
@@ -103,12 +104,14 @@ const char *test_env_write(test_env *env, const char *relpath, const char *conte
     char *dir = bs_path_dirname(BS_PATH_POSIX, path);
     make_dirs(dir);
     free(dir);
-    remove(path);
-    FILE *f = fopen(path, "wb");
-    if (!f)
-        die(path);
-    fputs(contents, f);
-    fclose(f);
+    /* Through the real fs port, so UTF-8 names work on every OS. */
+    const bs_fs_port *real = harness_os_real_fs();
+    bs_osfile_remove(path);
+    int err = real->create_file(real->self, path, contents, strlen(contents), 0600);
+    if (err) {
+        fprintf(stderr, "create %s: %s\n", path, strerror(err));
+        exit(99);
+    }
     if (!harness_os_set_mode(path, mode))
         die("chmod");
     bs_ptr_list_push(&owned_paths, path);

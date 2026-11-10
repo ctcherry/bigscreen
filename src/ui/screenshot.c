@@ -7,14 +7,15 @@
 #include <stdlib.h>
 
 #include "core/util.h"
+#include "osfile/osfile.h"
 
 bool bs_screenshot_write(const char *path, int w, int h)
 {
     unsigned char *px = bs_xmalloc((size_t)w * (size_t)h * 4);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
-    FILE *f = fopen(path, "wb");
-    if (!f) {
+    bs_osfile_replace r;
+    if (bs_osfile_replace_begin(&r, path, 0666) != 0) {
         free(px);
         return false;
     }
@@ -22,7 +23,7 @@ bool bs_screenshot_write(const char *path, int w, int h)
     png_infop info = png ? png_create_info_struct(png) : NULL;
     bool ok = false;
     if (png && info && !setjmp(png_jmpbuf(png))) {
-        png_init_io(png, f);
+        png_init_io(png, r.file);
         png_set_IHDR(png, info, (png_uint_32)w, (png_uint_32)h, 8, PNG_COLOR_TYPE_RGBA, PNG_INTERLACE_NONE,
                      PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
         png_write_info(png, info);
@@ -32,7 +33,10 @@ bool bs_screenshot_write(const char *path, int w, int h)
         ok = true;
     }
     png_destroy_write_struct(&png, &info);
-    fclose(f);
+    if (ok)
+        ok = bs_osfile_replace_commit(&r, false) == 0;
+    else
+        bs_osfile_replace_abort(&r);
     free(px);
     return ok;
 }

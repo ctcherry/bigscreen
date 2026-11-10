@@ -1,0 +1,65 @@
+/*
+ * Platform file I/O (spec module 6, ADR 0012): every file bigscreen writes
+ * outside the core (the display-mode marker, the log, artwork, screenshots,
+ * --bench output) is opened here. Every handle is non-inheritable, so a
+ * child process never holds one open. Paths are UTF-8 with '/' separators;
+ * the win32 side converts them to UTF-16 at the edge.
+ *
+ * osfile_posix.c: open() with O_CLOEXEC, rename().
+ * osfile_win32.c: CreateFileW, MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH).
+ *
+ * Plain libc only, no core headers, so the display library and the
+ * supervisor can link it too. Functions that return a FILE * return NULL
+ * with errno set on failure; the others return 0 or an errno value.
+ */
+#ifndef BS_OSFILE_H
+#define BS_OSFILE_H
+
+#include <stdbool.h>
+#include <stdio.h>
+
+/* Opens an existing file for reading (binary). */
+FILE *bs_osfile_open_read(const char *path);
+
+/* Opens a file for appending, creating it if needed. On posix a new file
+ * gets 0666 less the umask, as fopen's "a" does. */
+FILE *bs_osfile_open_append(const char *path);
+
+/* Creates a new file for writing; fails with EEXIST if it is already
+ * there. `mode` is the posix permission bits for it; win32 ignores it and
+ * the file inherits its folder's ACL. */
+FILE *bs_osfile_create_new(const char *path, unsigned mode);
+
+/* Write a temp file beside `path`, then put it in place in one step:
+ * readers see the old file or the whole new one, never a part.
+ *
+ *     bs_osfile_replace r;
+ *     int err = bs_osfile_replace_begin(&r, path, 0644);
+ *     if (!err) { fwrite(..., r.file); err = bs_osfile_replace_commit(&r, false); }
+ *
+ * After begin succeeds, call exactly one of commit or abort.
+ *
+ * On posix a reader that has the old file open keeps reading the old
+ * contents. Windows may refuse to replace a file while anything has it
+ * open (Wine does): the commit retries for about 100 ms, then fails with
+ * EACCES and leaves the old file. */
+typedef struct bs_osfile_replace {
+    FILE *file; /* write to this */
+    char *path;
+    char *tmp;
+} bs_osfile_replace;
+
+/* Creates the temp file (`mode` as for bs_osfile_create_new). */
+int bs_osfile_replace_begin(bs_osfile_replace *r, const char *path, unsigned mode);
+/* Closes the temp file and moves it over `path`. `sync` flushes the data
+ * to the disk first (fsync / FlushFileBuffers), for files that must
+ * survive a crash. On failure the temp file is deleted and `path` is left
+ * as it was. */
+int bs_osfile_replace_commit(bs_osfile_replace *r, bool sync);
+/* Closes and deletes the temp file; `path` is left as it was. */
+void bs_osfile_replace_abort(bs_osfile_replace *r);
+
+/* Deletes a file. ENOENT if it isn't there. */
+int bs_osfile_remove(const char *path);
+
+#endif

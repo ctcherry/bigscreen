@@ -16,6 +16,7 @@
 #include "platform/art_image.h"
 #include "platform/art_titlecard.h"
 #include "platform/net_curl.h"
+#include "osfile/osfile.h"
 #include "platform/platform.h"
 
 /* `path` as a person reads it, for the log. Free it. */
@@ -512,8 +513,8 @@ static void do_forget(bs_artwork *a, const op *o)
 {
     for (int v = 0; v < BS_ART_VARIANT_COUNT; v++) {
         char *path = bs_art_variant_path(a->dir, o->handle, (bs_art_variant)v);
-        if (unlink(path) != 0 && errno != ENOENT) {
-            int err = errno;
+        int err = bs_osfile_remove(path);
+        if (err && err != ENOENT) {
             char *shown = shown_path(path);
             BS_LOG_W("artwork", "couldn't delete %s: %s", shown, strerror(err));
             free(shown);

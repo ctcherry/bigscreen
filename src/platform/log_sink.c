@@ -4,6 +4,8 @@
 #include <errno.h>
 #include <time.h>
 
+#include "osfile/osfile.h"
+
 static void write_line(FILE *out, const char *stamp, bs_log_level level, const char *module, const char *message)
 {
     fprintf(out, "%s %-5s %s: %s\n", stamp, bs_log_level_name(level), module, message);
@@ -28,7 +30,7 @@ void bs_log_file_sink_install(bs_log_file_sink *sink) { bs_log_set_sink(sink_fn,
 int bs_log_file_sink_open(bs_log_file_sink *sink, const char *path)
 {
     bs_log_file_sink_close(sink);
-    sink->file = fopen(path, "ae");
+    sink->file = bs_osfile_open_append(path);
     return sink->file ? 0 : errno;
 }
 
