@@ -142,7 +142,7 @@ endif
 # Windows always has a display: `keys` opens its window there, and
 # WM_CLOSE ends it.
 if host_system == 'windows'
-  cli_tests += ['test_cli_keys_win32', 'test_cli_manifest_win32']
+  cli_tests += ['test_cli_keys_win32', 'test_cli_manifest_win32', 'test_cli_harness_win32']
 endif
 
 # The forking Supervisor is Linux only: the real Supervisor around a fake
