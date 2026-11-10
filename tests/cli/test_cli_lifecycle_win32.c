@@ -224,11 +224,34 @@ static void test_a_crash_ends_bigscreen_at_once_and_the_next_start_clears_the_ma
     cli_env_free(env);
 }
 
+/* First launch (no config, so the template is written and the window
+ * opens on the setup message): the log has every line so far, and stdout
+ * the setup sentence, while the window is still open. The checklist PC
+ * saw an empty log until exit at first launch (W3). */
+static void test_first_launch_logs_while_the_window_is_open(void)
+{
+    cli_env *env = cli_env_new();
+    env->no_display = false;
+    cli_proc *p = cli_spawn(env, NULL, NULL, NULL);
+    CHECK(cli_wait_for(env->log_path, "ui: SDL ", 15000));
+    CHECK(at(env->log_path, "error startup: bigscreen needs setting up") >= 0);
+    CHECK(at(env->log_path, "info  core: opened in error mode") >= 0);
+    CHECK(cli_wait_for(cli_proc_out_path(p), "bigscreen needs setting up", 5000));
+    int code = 0;
+    CHECK(!cli_os_proc_wait(cli_proc_os(p), 0, &code)); /* the window is still open */
+    cli_proc_close(p);
+    cli_result r = cli_proc_wait(p);
+    CHECK_INT(r.exit_code, 0);
+    cli_result_free(&r);
+    cli_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_the_session_end_is_never_blocked_and_closes_before_it_returns);
     RUN(test_bigscreen_saves_and_puts_back_before_the_session_end_returns);
     RUN(test_bigscreen_closes_on_wm_close);
+    RUN(test_first_launch_logs_while_the_window_is_open);
     RUN(test_a_crash_ends_bigscreen_at_once_and_the_next_start_clears_the_marker);
     return test_report();
 }

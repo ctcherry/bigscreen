@@ -1,4 +1,5 @@
-/* Log sink: stderr plus $XDG_STATE_HOME/bigscreen/bigscreen.log. */
+/* Log sink: stderr plus bigscreen.log in the state folder
+ * ($XDG_STATE_HOME/bigscreen, %LOCALAPPDATA%\bigscreen). */
 #include "platform/platform.h"
 
 #include <errno.h>
@@ -7,6 +8,8 @@
 #include "compat.h"
 #include "osfile/osfile.h"
 
+/* Flushed per line, so the file has each line as it is logged, on every
+ * OS, however the stream is buffered (log lines are rare). */
 static void write_line(FILE *out, const char *stamp, bs_log_level level, const char *module, const char *message)
 {
     fprintf(out, "%s %-5s %s: %s\n", stamp, bs_log_level_name(level), module, message);

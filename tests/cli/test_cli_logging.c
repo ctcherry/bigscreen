@@ -3,6 +3,7 @@
 
 #include "../test.h"
 #include "cli_harness.h"
+#include "cli_harness_os.h"
 
 #define SOURCES                                                                            \
     "[sonarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"s\"\n"                                 \
@@ -72,11 +73,37 @@ static void test_log_file_is_appended(void)
     cli_env_free(env);
 }
 
+/* Each line is in the file as it is logged, not when bigscreen exits: a
+ * --check held by a Catalog Source that never answers (a listener nobody
+ * accepts on; the request times out after 10 s) has logged its start line
+ * while it is still running. */
+static void test_log_lines_reach_the_file_while_running(void)
+{
+    cli_env *env = cli_env_new();
+    int port = 0;
+    cli_sock silent = cli_os_listen(&port);
+    char *toml = bs_xasprintf("[sonarr]\nurl = \"http://127.0.0.1:%d\"\napi_key = \"s\"\n"
+                              "[radarr]\nurl = \"http://127.0.0.1:%d\"\napi_key = \"r\"\n",
+                              port, port);
+    cli_env_write_config(env, toml, 0600);
+    cli_proc *p = cli_spawn(env, NULL, NULL, "--check", NULL);
+    CHECK(cli_wait_for(env->log_path, "info  startup: bigscreen ", 8000));
+    int code = 0;
+    CHECK(!cli_os_proc_wait(cli_proc_os(p), 0, &code)); /* still waiting on the source */
+    cli_proc_terminate(p);
+    cli_result r = cli_proc_wait(p);
+    cli_result_free(&r);
+    cli_os_close(silent);
+    free(toml);
+    cli_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_launch_logs_to_stderr_and_the_log_file);
     RUN(test_log_level_filters_messages);
     RUN(test_startup_failures_are_logged);
     RUN(test_log_file_is_appended);
+    RUN(test_log_lines_reach_the_file_while_running);
     return test_report();
 }

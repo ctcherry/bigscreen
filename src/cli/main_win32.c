@@ -61,6 +61,11 @@ int wmain(int argc, wchar_t **wargv)
                                 "current folder or PATH",
                         GetLastError());
     crash_quietly();
+    /* stdout is a pipe from bigscreen.com or a file, which the CRT buffers
+     * whole until exit (it has no line buffering), so the first-launch
+     * sentence or a long --check would show only at the end. Unbuffered,
+     * each printf is one write. stderr is unbuffered already. */
+    setvbuf(stdout, NULL, _IONBF, 0);
     char **argv = calloc((size_t)argc + 1, sizeof *argv);
     if (!argv)
         return BS_EXIT_FAILED;
