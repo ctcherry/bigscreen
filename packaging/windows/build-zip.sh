@@ -96,6 +96,21 @@ mpv_build="$(sed -n 's/^Description: .*(\(.*\))$/\1/p' "$prefix/lib/pkgconfig/mp
 } > "$stage/BUILD.txt"
 cp "$stage/BUILD.txt" "$product/"
 
+# No configure_file placeholder ("@VERSION4@") left in the text we ship,
+# nor in the exe's embedded manifest: real Windows refuses to start an exe
+# whose manifest version isn't four numbers (error 14001), and Wine doesn't.
+for f in "$product/BUILD.txt" "$product/README.txt"; do
+    if grep -qE '@[A-Za-z0-9_]+@' "$f"; then
+        echo "build-zip.sh: $(basename "$f") holds an unfilled @...@ placeholder" >&2
+        exit 1
+    fi
+done
+manifest="$(LC_ALL=C grep -aoE '<assemblyIdentity[^>]*>' "$product/bigscreen.exe" | head -n 1)"
+if ! printf '%s' "$manifest" | grep -qE 'version="[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}"'; then
+    echo "build-zip.sh: bigscreen.exe's manifest has no four-part version: ${manifest:-none found}" >&2
+    exit 1
+fi
+
 # Nothing but the agreed layout goes in the zip (an install rule that adds
 # a file shows up here first).
 expected="BUILD.txt README.txt SDL3.dll bigscreen.com bigscreen.exe fonts libmpv-2.dll"
