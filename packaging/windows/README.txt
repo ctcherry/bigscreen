@@ -1,0 +1,49 @@
+bigscreen for Windows
+=====================
+
+A 10-foot media browser and player for a TV. This folder is the whole
+program: nothing is installed anywhere else, and it needs no admin rights.
+BUILD.txt says which build this is.
+
+Requirements
+------------
+
+- Windows 10 22H2 or later, 64-bit (Windows 11 works too).
+- A GPU driver that provides Vulkan (it puts vulkan-1.dll in
+  C:\Windows\System32). Current NVIDIA, AMD and Intel drivers do. Without
+  it, Windows refuses to start bigscreen.exe and names the missing file.
+
+Where to put it
+---------------
+
+Keep this folder at %LOCALAPPDATA%\Programs\bigscreen. To update, close
+bigscreen and replace the whole folder with the new one. Your settings and
+watch state live elsewhere and are kept:
+
+  config     %APPDATA%\bigscreen\config.toml
+  state      %LOCALAPPDATA%\bigscreen\ (state.db, bigscreen.log)
+  cache      %LOCALAPPDATA%\bigscreen\cache\
+
+Running it
+----------
+
+Double-click bigscreen.exe, or make a shortcut to it:
+
+- Start menu: right-click bigscreen.exe, choose "Pin to Start".
+- Desktop: right-click bigscreen.exe, choose "Send to" > "Desktop (create
+  shortcut)".
+
+From a command prompt or PowerShell, run "bigscreen" in this folder (or add
+the folder to your PATH). That runs bigscreen.com, which shows the output:
+
+  bigscreen --check     checks the config and the sources; changes nothing
+  bigscreen paths       helps write the [[path_map]] rules
+  bigscreen keys        shows what each key or remote button does
+  bigscreen --help      everything else
+
+The first run writes a config template to %APPDATA%\bigscreen\config.toml.
+Fill in the Sonarr and Radarr URLs and API keys, then run
+"bigscreen --check" until it says the startup checks passed.
+
+The log is %LOCALAPPDATA%\bigscreen\bigscreen.log. Check it first when
+something looks wrong.

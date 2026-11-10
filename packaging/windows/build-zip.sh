@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# Builds the Windows zips of the current working tree (ticket 10).
+#
+#   packaging/windows/build-zip.sh   # -> packaging/windows/out/
+#
+# Writes, for packaging/flatpak/serve.sh to serve under /windows/ on :8787:
+#   bigscreen-windows-x86_64.zip        the product: one flat bigscreen/ folder
+#   bigscreen-windows-x86_64-tests.zip  the tests, product and run-tests.ps1,
+#                                       flat, plus crash.exe (test zip only)
+#   BUILD.txt, SHA256SUMS
+#   pdb/<commit>/bigscreen.pdb          the exe's symbols, kept per commit
+#
+# Steps: meson setup (both machine files) and compile in $BIGSCREEN_WINDOWS_BUILD
+# (default build-win), meson test under Wine, meson install into a staging
+# folder, copy in SDL3.dll and libmpv-2.dll, strip, check every PE's imports
+# with objdump, zip. Runs itself under `mise exec` (llvm-mingw). Needs the
+# dependency prefix from packaging/windows/build-deps.sh, wine, 7z and
+# python3. $BIGSCREEN_WINDOWS_OUT overrides the output folder.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+repo_root="$(cd "$here/../.." && pwd)"
+
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+        *) echo "build-zip.sh: unknown argument: $arg" >&2; exit 2 ;;
+    esac
+done
+
+# The toolchain is pinned in mise.toml: run under it if it isn't on PATH yet.
+if ! command -v x86_64-w64-mingw32-clang >/dev/null; then
+    if [ -n "${BIGSCREEN_ZIP_UNDER_MISE:-}" ]; then
+        echo "build-zip.sh: llvm-mingw isn't on PATH even under mise; run 'mise install'" >&2
+        exit 1
+    fi
+    mise="$(command -v mise || echo "$HOME/.local/bin/mise")"
+    BIGSCREEN_ZIP_UNDER_MISE=1 exec "$mise" exec -C "$repo_root" -- "$0" "$@"
+fi
+
+build="${BIGSCREEN_WINDOWS_BUILD:-$repo_root/build-win}"
+out="${BIGSCREEN_WINDOWS_OUT:-$here/out}"
+win_root="${BIGSCREEN_WIN_ROOT:-$HOME/.cache/bigscreen-win}"
+prefix="$win_root/x86_64"
+zip_name=bigscreen-windows-x86_64.zip
+tests_zip_name=bigscreen-windows-x86_64-tests.zip
+
+if [ ! -f "$prefix/prefix.ini" ]; then
+    echo "build-zip.sh: no $prefix/prefix.ini; run 'mise exec -- packaging/windows/build-deps.sh' first" >&2
+    exit 1
+fi
+start=$(date +%s)
+
+# 1. Configure (first time) and compile.
+if [ ! -f "$build/build.ninja" ]; then
+    meson setup "$build" "$repo_root" \
+        --cross-file "$repo_root/meson/cross/windows-x86_64.ini" \
+        --cross-file "$prefix/prefix.ini"
+fi
+meson compile -C "$build"
+
+# 2. The whole suite under Wine.
+meson test -C "$build" --print-errorlogs
+
+# 3. Install into a staging folder; only bigscreen's own files.
+stage="$(mktemp -d "${TMPDIR:-/tmp}/bigscreen-zip.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+meson install -C "$build" --no-rebuild --skip-subprojects --destdir "$stage/install" >/dev/null
+installed_exe="$(find "$stage/install" -name bigscreen.exe -print -quit)"
+if [ -z "$installed_exe" ]; then
+    echo "build-zip.sh: meson install put no bigscreen.exe in $stage/install" >&2
+    exit 1
+fi
+bindir="$(dirname "$installed_exe")"
+
+# The product folder: both exes, both DLLs, fonts/, README.txt, BUILD.txt.
+product="$stage/zip/bigscreen"
+mkdir -p "$product"
+cp "$bindir/bigscreen.exe" "$bindir/bigscreen.com" "$prefix/bin/SDL3.dll" "$prefix/bin/libmpv-2.dll" "$product/"
+cp -r "$bindir/fonts" "$product/"
+# Our binaries lose their symbols (they are in the PDB); the DLLs ship as built.
+llvm-strip --strip-all "$product/bigscreen.exe" "$product/bigscreen.com"
+cp "$here/README.txt" "$product/"
+
+rev="$(git -C "$repo_root" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+if [ -n "$(git -C "$repo_root" status --porcelain 2>/dev/null)" ]; then rev="$rev+dirty"; fi
+pc() { PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig" pkg-config "$@"; }
+version="$(meson introspect --projectinfo "$build" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
+mpv_build="$(sed -n 's/^Description: .*(\(.*\))$/\1/p' "$prefix/lib/pkgconfig/mpv.pc")"
+{
+    echo "app:     bigscreen $version, Windows x86-64"
+    echo "commit:  $rev"
+    echo "built:   $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(hostname)"
+    echo "SDL:     $(pc --modversion sdl3)"
+    echo "libmpv:  client API $(pc --modversion mpv), ${mpv_build:-unknown build}"
+} > "$stage/BUILD.txt"
+cp "$stage/BUILD.txt" "$product/"
+
+# Nothing but the agreed layout goes in the zip (an install rule that adds
+# a file shows up here first).
+expected="BUILD.txt README.txt SDL3.dll bigscreen.com bigscreen.exe fonts libmpv-2.dll"
+got="$(cd "$product" && LC_ALL=C ls | tr '\n' ' ' | sed 's/ $//')"
+if [ "$got" != "$expected" ]; then
+    echo "build-zip.sh: the product folder holds [$got], expected [$expected]" >&2
+    exit 1
+fi
+
+# 4. The test folder, flat: the product's files, every bigscreen test exe,
+# crash.exe, the fixtures the tests name, run-tests.ps1 and tests.json
+# (Meson's test list with paths made relative to the folder).
+tests="$stage/tests"
+mkdir -p "$tests"
+cp -r "$product/." "$tests/"
+rm "$tests/README.txt"
+cp "$build/tests/crash.exe" "$here/run-tests.ps1" "$tests/"
+meson introspect --tests "$build" > "$stage/tests-introspect.json"
+python3 -I - "$stage/tests-introspect.json" "$build" "$repo_root" "$tests" <<'PY'
+import json, os, shutil, sys
+
+introspect, build, repo, dest = sys.argv[1:]
+build = os.path.realpath(build)
+repo = os.path.realpath(repo)
+
+def local(path):
+    """A path as Meson wrote it (Wine's Z: prefix for Windows-side ones)."""
+    if path[:2] in ("Z:", "z:"):
+        path = path[2:]
+    return os.path.realpath(path)
+
+def place(path, what):
+    """Copies a built file or a source fixture into the test folder and
+    returns the {root}-relative Windows path run-tests.ps1 uses."""
+    p = local(path)
+    if p == os.path.join(build, "src", "cli", "bigscreen.exe"):
+        rel = "bigscreen.exe"  # already there, stripped
+    elif p == os.path.join(build, "src", "cli", "bigscreen.com"):
+        rel = "bigscreen.com"
+    elif p.startswith(os.path.join(build, "tests") + os.sep) and p.endswith(".exe"):
+        rel = os.path.basename(p)
+        shutil.copy2(p, os.path.join(dest, rel))
+    elif p.startswith(os.path.join(repo, "tests", "fixtures") + os.sep) and os.path.isdir(p):
+        rel = os.path.relpath(p, os.path.join(repo, "tests"))
+        shutil.copytree(p, os.path.join(dest, rel), dirs_exist_ok=True)
+    else:
+        sys.exit("build-zip.sh: %s: don't know how to ship %s for the test zip" % (what, path))
+    return "{root}\\" + rel.replace("/", "\\")
+
+tests = []
+for t in json.load(open(introspect)):
+    if not any(s.startswith("bigscreen:") for s in t["suite"]):
+        continue  # a subproject's own tests (zlib, utf8proc, libpng)
+    if len(t["cmd"]) != 1 or t.get("workdir"):
+        sys.exit("build-zip.sh: %s takes arguments or a workdir; run-tests.ps1 can't run it" % t["name"])
+    env = {}
+    for name, value in t["env"].items():
+        if name == "WINEPATH":
+            continue  # the DLLs sit beside the exes in the test zip
+        env[name] = place(value, t["name"] + " " + name)
+    tests.append({
+        "name": t["name"],
+        "suite": [s.split(":", 1)[1] for s in t["suite"] if s.startswith("bigscreen:")][0],
+        "exe": place(t["cmd"][0], t["name"])[len("{root}\\"):],
+        "timeout": t["timeout"] or 30,
+        "env": env,
+    })
+with open(os.path.join(dest, "tests.json"), "w") as f:
+    json.dump({"tests": tests}, f, indent=1)
+print("test zip: %d tests" % len(tests))
+PY
+llvm-strip --strip-all "$tests"/*.exe
+
+# 5. Every PE in both folders imports only the two shipped DLLs and Windows
+# system/UCRT DLLs. vulkan-1.dll (imported by libmpv) comes with the GPU
+# driver and is not shipped; anything else new must be added here on purpose.
+system_dlls='^(api-ms-win-crt-.*|api-ms-win-core-.*|kernel32|user32|gdi32|advapi32|shell32|ole32|oleaut32|shlwapi|shcore|secur32|crypt32|bcrypt|bcryptprimitives|ws2_32|iphlpapi|normaliz|wldap32|ntdll|version|setupapi|winmm|imm32|avrt|dwmapi|uxtheme|opengl32|dwrite|d2d1|avicap32|vulkan-1)\.dll$'
+bad=0
+while IFS= read -r -d '' pe; do
+    while read -r dll; do
+        dll="${dll,,}"
+        case "$dll" in
+            sdl3.dll|libmpv-2.dll) ;;
+            *) if ! [[ "$dll" =~ $system_dlls ]]; then
+                   echo "build-zip.sh: ${pe#"$stage"/} imports $dll, which is neither shipped nor a Windows DLL" >&2
+                   bad=1
+               fi ;;
+        esac
+    done < <(llvm-objdump -p "$pe" | sed -n 's/^ *DLL Name: //p')
+done < <(find "$stage/zip" "$tests" -type f \( -iname '*.exe' -o -iname '*.com' -o -iname '*.dll' \) -print0)
+if [ "$bad" != 0 ]; then exit 1; fi
+echo "imports: every exe and DLL imports only SDL3.dll, libmpv-2.dll and Windows DLLs"
+
+# 6. Zip, then swap into $out with the sums and this commit's PDB.
+(cd "$stage/zip" && 7z a -tzip -bd -bso0 "$stage/$zip_name" bigscreen)
+(cd "$tests" && 7z a -tzip -bd -bso0 "$stage/$tests_zip_name" .)
+mkdir -p "$out/pdb/$rev"
+cp "$build/src/cli/bigscreen.pdb" "$out/pdb/$rev/"
+cp "$stage/$zip_name" "$stage/$tests_zip_name" "$stage/BUILD.txt" "$out/"
+(cd "$out" && sha256sum "$zip_name" "$tests_zip_name" BUILD.txt > SHA256SUMS)
+
+echo "Built $out ($rev) in $(( $(date +%s) - start ))s"
+ls -l "$out/$zip_name" "$out/$tests_zip_name" "$out/pdb/$rev/bigscreen.pdb"
+cat "$out/SHA256SUMS"

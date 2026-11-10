@@ -243,6 +243,7 @@ modules:
           - build
           - build-win
           - packaging/flatpak/out
+          - packaging/windows/out
           - subprojects/packagecache
           - subprojects/tomlc17-R261003
           - subprojects/yyjson-0.12.0

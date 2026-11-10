@@ -7,7 +7,7 @@ Files here:
 - `io.github.ctcherry.bigscreen.yml` — the manifest (runtime `org.freedesktop.Platform//26.08`). It builds utf8proc, libmpv and FFmpeg (trimmed from Flathub's `io.mpv.Mpv`), and bigscreen from the working tree. yyjson and tomlc17 come from the repo's Meson wraps.
 - `bigscreen-flatpak.sh` — the Flatpak's command. It points `XDG_STATE_HOME` at the host's `~/.local/state`, then runs `/app/bin/bigscreen` (see "Where files live").
 - `build-bundle.sh` — builds `out/bigscreen.flatpak`, `out/BUILD.txt` and `out/SHA256SUMS`.
-- `serve.sh` — serves `out/` on `0.0.0.0:8787` in the foreground.
+- `serve.sh` — serves `out/` on `0.0.0.0:8787` in the foreground, and the Windows zips (`packaging/windows/out/`, if built) under `/windows/`.
 
 ## On the dev box
 

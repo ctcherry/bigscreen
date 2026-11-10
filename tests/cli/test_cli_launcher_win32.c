@@ -40,6 +40,25 @@ static void write_utf8_path(const char *path, const char *contents)
     }
 }
 
+/* The log lines in `text` without their leading "2026-11-10T01:24:24 "
+ * times, so two runs a second apart compare equal. Free it. */
+static char *untimed(const char *text)
+{
+    char *out = bs_xstrdup(text);
+    char *w = out;
+    for (const char *r = text; *r;) {
+        if (strlen(r) > 20 && r[4] == '-' && r[7] == '-' && r[10] == 'T' && r[13] == ':' && r[16] == ':' &&
+            r[19] == ' ')
+            r += 20;
+        while (*r && *r != '\n')
+            *w++ = *r++;
+        if (*r)
+            *w++ = *r++;
+    }
+    *w = '\0';
+    return out;
+}
+
 /* Runs the launcher with output in files (cli_spawn) and waits. */
 #define RUN_COM(env, ...) cli_proc_wait(cli_spawn((env), com_path(), NULL, __VA_ARGS__, NULL))
 
@@ -67,7 +86,12 @@ static void test_stderr_exit_code_and_utf8_args_pass_through(void)
     CHECK_INT(via.exit_code, 2);
     char *expected = bs_xasprintf("bigscreen: unknown option \"%s\".", arg);
     CHECK_CONTAINS(via.err, expected);
-    CHECK_STR(via.err, direct.err);
+    {
+        char *a = untimed(via.err), *b = untimed(direct.err);
+        CHECK_STR(a, b);
+        free(a);
+        free(b);
+    }
     CHECK_STR(via.out, "");
     free(expected);
     cli_result_free(&direct);
@@ -88,7 +112,12 @@ static void test_utf8_path_argument_opens_the_file(void)
     CHECK_INT(direct.exit_code, 1);
     CHECK_INT(via.exit_code, 1);
     CHECK_STR(via.out, direct.out);
-    CHECK_STR(via.err, direct.err);
+    {
+        char *a = untimed(via.err), *b = untimed(direct.err);
+        CHECK_STR(a, b);
+        free(a);
+        free(b);
+    }
     /* Read and refused for its syntax, not reported missing. */
     CHECK_NOT_CONTAINS(via.out, "not found");
     char *shown = cli_display_path(config);

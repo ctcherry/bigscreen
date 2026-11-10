@@ -199,6 +199,10 @@ test('test_artwork_queue',
 )
 
 if host_system == 'windows'
+  # tests/tools/: crash.exe <pid>, the hardware checklist's crash tool. Not a
+  # test and not installed: build-zip.sh puts it in the test zip only.
+  executable('crash', files('tools/crash_win32.c'))
+
   # tests/ui/ comes to Windows with src/ui/ (ticket 15); test_display
   # covers the Wayland library and stays Linux-only.
   subdir_done()
