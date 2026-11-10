@@ -5,10 +5,21 @@
 #   tests/ui/    pure renderer math (layout, tweens); no display needed.
 # To add a test file, add its name to the matching list below.
 
+# The harness's OS calls (temp tree, modes, the real fs the fake wraps) are
+# per OS. On Windows the real fs is a stand-in in harness_os_win32.c until
+# ticket 05 adds src/platform/fs_win32.c, so core tests link only the core.
+if host_system == 'windows'
+  test_support_core_sources = files('core/harness_os_win32.c')
+  test_support_core_dep = core_dep
+else
+  test_support_core_sources = files('core/harness_os_posix.c')
+  test_support_core_dep = platform_dep
+endif
+
 test_support_core = static_library('test_support_core',
-  files('core/fakes.c', 'core/harness.c'),
+  files('core/fakes.c', 'core/harness.c') + test_support_core_sources,
   include_directories: src_inc,
-  dependencies: platform_dep,
+  dependencies: test_support_core_dep,
 )
 
 core_tests = [
@@ -47,10 +58,18 @@ foreach name : core_tests
   exe = executable(name, files('core/' + name + '.c'),
     include_directories: src_inc,
     link_with: test_support_core,
-    dependencies: [platform_dep, sqlite_dep],
+    dependencies: [test_support_core_dep, sqlite_dep],
   )
   test(name, exe, suite: 'core')
 endforeach
+
+if host_system == 'windows'
+  # Only the core tests run on Windows so far: the CLI tests come with the
+  # Windows CLI (ticket 08), tests/ui/ with src/ui/ (ticket 15), and the
+  # Artwork tests in tests/platform/ with the platform adapters (ticket 08).
+  # test_display covers the Wayland library and stays Linux-only.
+  subdir_done()
+endif
 
 test_support_cli = static_library('test_support_cli',
   files('cli/cli_harness.c'),

@@ -2,3 +2,6 @@
 meson = "1.12.1"
 node = "lts"
 uv = "latest"
+# The Windows cross toolchain (UCRT). Only the Windows build uses it; its
+# tools are found by name on the PATH that `mise exec` sets up.
+"github:mstorsjo/llvm-mingw" = { version = "20261104", asset_pattern = "llvm-mingw-20261104-ucrt-ubuntu-22.04-x86_64.tar.xz" }

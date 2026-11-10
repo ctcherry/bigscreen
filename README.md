@@ -17,6 +17,22 @@ mise exec -- meson test -C build      # all tests; --suite core, cli or ui for o
 Warnings are errors in the default (dev) build. For a sanitizer run:
 `mise exec -- meson setup build-asan -Db_sanitize=address,undefined`.
 
+### Windows (cross build on the dev box)
+
+Windows x86-64 (UCRT) is cross-built with llvm-mingw, pinned in `mise.toml`, and its tests run under Wine (`/usr/bin/wine`). So far only the core and the core tests build for Windows; the rest follows the Windows port tickets.
+
+```sh
+mise install                                           # once: llvm-mingw
+mise exec -- packaging/windows/build-deps.sh           # once: SDL3, libepoxy, libmpv into ~/.cache/bigscreen-win/x86_64
+mise exec -- meson setup build-win \
+  --cross-file meson/cross/windows-x86_64.ini \
+  --cross-file ~/.cache/bigscreen-win/x86_64/prefix.ini
+mise exec -- meson compile -C build-win
+mise exec -- meson test -C build-win                   # under Wine, via meson/cross/wine-wrapper.sh
+```
+
+`build-deps.sh` checks every download's sha256 and keeps the pinned libmpv 7z in `~/.cache/bigscreen-win/mirror/`, the only copy that outlives upstream (shinchiro deletes releases after about 30 days), so back that folder up. The other libraries are WrapDB wraps in `subprojects/`, built statically (the first setup downloads them). The Wine prefix is `~/.cache/bigscreen-win/wineprefix`, made on first use with no display driver. `build-deps.sh` also needs `cmake`, `ninja` and `7z`.
+
 ## Where things go
 
 - `src/core/` — the headless core: all product behaviour, no SDL, GL or libmpv (ADR 0008).

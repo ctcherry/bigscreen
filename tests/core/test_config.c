@@ -4,6 +4,7 @@
 
 #include "../test.h"
 #include "harness.h"
+#include "harness_os.h"
 
 #define SOURCES                                                                            \
     "[sonarr]\nurl = \"http://nas:8989\"\napi_key = \"sonarrkey\"\n"                         \
@@ -295,9 +296,12 @@ static void test_api_key_file_denied_by_the_fs_is_an_error(void)
 }
 
 /* ---- Permissions ------------------------------------------------------------ */
+/* Unix mode bits only: Windows checks the file's DACL instead (ticket 06). */
 
 static void test_readable_config_warns_but_loads(void)
 {
+    if (!harness_os_unix_modes())
+        return;
     test_env *env = test_env_new();
     const char *path = test_env_write(env, "config/bigscreen/config.toml", SOURCES, 0644);
     bs_config_result *r = bs_config_load(&env->fs.port, NULL, path);
@@ -311,6 +315,8 @@ static void test_readable_config_warns_but_loads(void)
 
 static void test_readable_key_file_warns(void)
 {
+    if (!harness_os_unix_modes())
+        return;
     test_env *env = test_env_new();
     const char *key = test_env_write(env, "world.key", "k", 0604);
     char *toml = bs_xasprintf("[sonarr]\nurl = \"http://nas:8989\"\napi_key_file = \"%s\"\n"

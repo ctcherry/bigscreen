@@ -1,14 +1,11 @@
 #include "harness.h"
 
-#include <ftw.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 #include "core/util.h"
-#include "platform/platform.h"
+#include "harness_os.h"
 
 const char test_minimal_config[] =
     "[sonarr]\nurl = \"http://sonarr.test:8989\"\napi_key = \"sonarr-key\"\n"
@@ -23,26 +20,9 @@ static void die(const char *what)
     exit(99); /* Meson treats 99 as a hard error */
 }
 
-static char *make_temp_root(void)
-{
-    const char *tmp = getenv("TMPDIR");
-    char *tmpl = bs_xasprintf("%s/bigscreen-test-XXXXXX", tmp && *tmp ? tmp : "/tmp");
-    if (!mkdtemp(tmpl))
-        die("mkdtemp");
-    return tmpl;
-}
-
-static int remove_entry(const char *path, const struct stat *st, int flag, struct FTW *ftw)
-{
-    (void)st;
-    (void)flag;
-    (void)ftw;
-    return remove(path);
-}
-
 static void make_dirs(const char *path)
 {
-    int err = bs_posix_fs()->make_dirs(NULL, path, 0700);
+    int err = harness_os_real_fs()->make_dirs(NULL, path, 0700);
     if (err) {
         fprintf(stderr, "make_dirs %s: %s\n", path, strerror(err));
         exit(99);
@@ -57,7 +37,7 @@ test_env *test_env_new(void)
 {
     bs_input_set_key_name_known(fake_key_name_known);
     test_env *env = bs_xcalloc(1, sizeof *env);
-    env->root = make_temp_root();
+    env->root = harness_os_temp_root();
     env->config_path = bs_path_join(env->root, "config/bigscreen/config.toml");
     env->share_dir = bs_path_join(env->root, "share");
     env->dirs.cache = bs_path_join(env->root, "cache/bigscreen");
@@ -98,7 +78,7 @@ void test_env_free(test_env *env)
     fake_player_free(&env->player);
     fake_display_free(&env->display);
     fake_artwork_free(&env->artwork);
-    nftw(env->root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+    harness_os_remove_tree(env->root);
     free(env->root);
     free(env->config_path);
     free(env->share_dir);
@@ -123,13 +103,13 @@ const char *test_env_write(test_env *env, const char *relpath, const char *conte
     char *dir = bs_path_dirname(path);
     make_dirs(dir);
     free(dir);
-    unlink(path);
-    FILE *f = fopen(path, "w");
+    remove(path);
+    FILE *f = fopen(path, "wb");
     if (!f)
         die(path);
     fputs(contents, f);
     fclose(f);
-    if (chmod(path, (mode_t)mode) != 0)
+    if (!harness_os_set_mode(path, mode))
         die("chmod");
     bs_ptr_list_push(&owned_paths, path);
     return path;

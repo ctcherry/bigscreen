@@ -14,7 +14,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 #include "../test.h"
 #include "core/tunables.h"
@@ -49,9 +48,8 @@ static const char *days_ago(double days)
     static char pool[64][32];
     static size_t next;
     char *out = pool[next++ % 64];
-    time_t t = (time_t)((NOW - (int64_t)(days * DAY_MS)) / 1000);
     struct tm tm;
-    gmtime_r(&t, &tm);
+    bs_gmtime((NOW - (int64_t)(days * DAY_MS)) / 1000, &tm);
     strftime(out, 32, "%Y-%m-%dT%H:%M:%SZ", &tm);
     return out;
 }
@@ -534,10 +532,10 @@ static void test_a_later_launch_shows_home_at_once_even_with_both_sources_down(v
 
 static void remove_file(char *path)
 {
-    unlink(path);
+    remove(path);
     char *wal = bs_xasprintf("%s-wal", path), *shm = bs_xasprintf("%s-shm", path);
-    unlink(wal);
-    unlink(shm);
+    remove(wal);
+    remove(shm);
     free(wal);
     free(shm);
     free(path);

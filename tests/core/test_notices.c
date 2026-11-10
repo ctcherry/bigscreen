@@ -8,7 +8,6 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "../test.h"
 #include "core/notices.h"
@@ -190,7 +189,7 @@ static void serve_healthy_sources(test_env *env)
 static void remove_share_file(test_env *env, const char *relpath)
 {
     char *path = bs_path_join(env->root, relpath);
-    unlink(path);
+    remove(path);
     free(path);
 }
 

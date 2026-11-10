@@ -22,9 +22,8 @@ static const char *iso(int64_t ms)
     static char pool[64][32];
     static size_t next;
     char *out = pool[next++ % 64];
-    time_t t = (time_t)(ms / 1000);
     struct tm tm;
-    gmtime_r(&t, &tm);
+    bs_gmtime(ms / 1000, &tm);
     strftime(out, 32, "%Y-%m-%dT%H:%M:%SZ", &tm);
     return out;
 }

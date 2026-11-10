@@ -7,7 +7,7 @@
 #include <string.h>
 
 #include "core/core.h"
-#include "platform/platform.h"
+#include "harness_os.h"
 
 /* ---- Clock -------------------------------------------------------------- */
 
@@ -126,7 +126,7 @@ void fake_fs_init(fake_fs *fs)
                 .list_subdirs = fs_list_subdirs,
                 .probe_start = fs_probe_start,
             },
-        .real = bs_posix_fs(),
+        .real = harness_os_real_fs(),
     };
 }
 

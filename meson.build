@@ -22,49 +22,93 @@ add_project_arguments(
   language: 'c',
 )
 
-sqlite_dep = dependency('sqlite3')
-tomlc17_dep = dependency('tomlc17')
+# One branch on the host OS (ADR 0012). Linux is the reference build and uses
+# system libraries. Windows is cross-built with llvm-mingw (meson/cross/,
+# see README.md): the libraries below come from the WrapDB wraps in
+# subprojects/ as static subprojects (the cross file sets forcefallback),
+# and SDL3, libepoxy and libmpv from the prefix packaging/windows/build-deps.sh
+# makes. The options below apply only to those subprojects.
+host_system = host_machine.system()
+if host_system == 'windows'
+  # Their code, their warnings: our -Werror would otherwise reach them.
+  wrap_options = ['werror=false']
+  # zlib is only pulled in by curl and libpng; ask for it first so it gets
+  # wrap_options too.
+  dependency('zlib', default_options: wrap_options)
+  curl_options = wrap_options + [
+    'schannel=enabled', 'ssl=enabled', 'openssl=disabled',
+    'tool=disabled', 'tests=disabled', 'unittests=disabled',
+    'psl=disabled', 'brotli=disabled', 'zstd=disabled', 'idn=disabled',
+    'http2=disabled', 'ssh=disabled', 'ldap=disabled', 'ldaps=disabled',
+  ]
+  # As harfbuzz asks for it: without harfbuzz, which would pull in glib.
+  freetype_options = wrap_options + ['harfbuzz=disabled']
+  harfbuzz_options = wrap_options + [
+    'freetype=enabled',
+    'tests=disabled', 'utilities=disabled', 'docs=disabled',
+    'glib=disabled', 'gobject=disabled', 'cairo=disabled',
+    'icu=disabled', 'chafa=disabled', 'introspection=disabled',
+  ]
+else
+  wrap_options = []
+  curl_options = []
+  freetype_options = []
+  harfbuzz_options = []
+  # Wayland (the UI's xdg-activation and src/display/) is Linux-only.
+  wayland_client_dep = dependency('wayland-client')
+
+  # Shipped data (the Inter font). Installed under <datadir>/bigscreen; a dev
+  # build finds it in the source tree instead (see find_font_dir in src/cli/cli.c).
+  # Windows puts fonts/ beside the exe instead (ticket 08/10).
+  bs_data_dir = get_option('prefix') / get_option('datadir') / 'bigscreen'
+  install_data(
+    files('assets/fonts/Inter-Regular.ttf', 'assets/fonts/Inter-Medium.ttf',
+          'assets/fonts/Inter-SemiBold.ttf', 'assets/fonts/OFL.txt'),
+    install_dir: bs_data_dir / 'fonts',
+  )
+endif
+
+sqlite_dep = dependency('sqlite3', default_options: wrap_options)
+tomlc17_dep = dependency('tomlc17', default_options: wrap_options)
 # System yyjson when present, else the WrapDB subproject.
-yyjson_dep = dependency('yyjson', version: '>= 0.10')
-utf8proc_dep = dependency('libutf8proc')
-curl_dep = dependency('libcurl')
+yyjson_dep = dependency('yyjson', version: '>= 0.10', default_options: wrap_options)
+utf8proc_dep = dependency('libutf8proc', default_options: wrap_options)
+curl_dep = dependency('libcurl', default_options: curl_options)
 # The window, GL and text (src/ui/ only).
 m_dep = cc.find_library('m', required: false)
 sdl3_dep = dependency('sdl3', version: '>= 3.4')
 epoxy_dep = dependency('epoxy')
-harfbuzz_dep = dependency('harfbuzz')
-freetype_dep = dependency('freetype2')
-wayland_client_dep = dependency('wayland-client')
+png_dep = dependency('libpng', default_options: wrap_options)
+freetype_dep = dependency('freetype2', default_options: freetype_options)
+harfbuzz_dep = dependency('harfbuzz', default_options: harfbuzz_options)
 # The Player (src/ui/player_mpv.c): libmpv's client and render API. 2.5 is
 # the dev box's, the Flatpak ships 2.6; use nothing newer than 2.5.
 mpv_dep = dependency('mpv', version: '>= 2.5')
-png_dep = dependency('libpng')
 # The Artwork Pipeline (src/platform/artwork*.c).
-jpeg_dep = dependency('libjpeg')
-webp_dep = dependency('libwebp')
+jpeg_dep = dependency('libjpeg', default_options: wrap_options)
+webp_dep = dependency('libwebp', default_options: wrap_options)
 threads_dep = dependency('threads')
-
-# Shipped data (the Inter font). Installed under <datadir>/bigscreen; a dev
-# build finds it in the source tree instead (see find_font_dir in src/cli/cli.c).
-bs_data_dir = get_option('prefix') / get_option('datadir') / 'bigscreen'
-install_data(
-  files('assets/fonts/Inter-Regular.ttf', 'assets/fonts/Inter-Medium.ttf',
-        'assets/fonts/Inter-SemiBold.ttf', 'assets/fonts/OFL.txt'),
-  install_dir: bs_data_dir / 'fonts',
-)
 
 src_inc = include_directories('src')
 
 # The headless core: all product behaviour. It must never depend on SDL, GL
 # or libmpv; it reaches the outside world only through its ports.
 subdir('src/core')
-# The Display Mode Switcher's Wayland library (wayland-client only).
-subdir('src/display')
-# Real port adapters (POSIX filesystem, clock, log sink, ...).
-subdir('src/platform')
-# The Platform Loop and Renderer (SDL3, GL, HarfBuzz, Wayland).
-subdir('src/ui')
-# The `bigscreen` binary.
-subdir('src/cli')
+if host_system == 'windows'
+  # Only the core builds for Windows so far. Later tickets add the rest:
+  # src/platform/ (fs and clock ports: ticket 05; HTTP and artwork with the
+  # CLI: ticket 08), src/cli/ (ticket 08), src/ui/ (ticket 15). src/display/
+  # is the Wayland library and stays Linux-only; the Win32 Display backend
+  # comes with tickets 13 and 14.
+else
+  # The Display Mode Switcher's Wayland library (wayland-client only).
+  subdir('src/display')
+  # Real port adapters (POSIX filesystem, clock, log sink, ...).
+  subdir('src/platform')
+  # The Platform Loop and Renderer (SDL3, GL, HarfBuzz, Wayland).
+  subdir('src/ui')
+  # The `bigscreen` binary.
+  subdir('src/cli')
+endif
 
 subdir('tests')
