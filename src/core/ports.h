@@ -240,8 +240,9 @@ typedef struct bs_display_mode {
 } bs_display_mode;
 
 /*
- * The Display Mode Switcher (spec module 14): the Wayland adapter
- * (src/platform/display_port.c over src/display/) or the test fake. The
+ * The Display Mode Switcher (spec module 14): the shared adapter
+ * (src/platform/display_port.c over the per-OS backend in
+ * src/display/display_os.h, Wayland on Linux) or the test fake. The
  * core decides when and to what rate (core/display_rules.h,
  * core/playback_switch.c); the adapter finds the output's mode, keeps the
  * marker (ADR 0006) and talks to the compositor.

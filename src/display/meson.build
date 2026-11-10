@@ -1,6 +1,21 @@
-# The Display Mode Switcher's Wayland side (display.h, marker.h): links
-# only libwayland-client, so the supervisor (ticket 11) can link it before
-# SDL, GL or libmpv load. No core headers.
+# The Display library: plain C, no core headers, so the supervisor
+# (ticket 11) can link it before SDL, GL or libmpv load.
+#
+# The shared part, for every OS (ADR 0011, ADR 0012): the marker, the
+# answer queue and the next-start backstop, over the backend primitives in
+# display_os.h. It names no implementation, so tests link it with a fake.
+bigscreen_display_shared = static_library('bigscreen_display_shared',
+  files('answers.c', 'backstop.c', 'marker.c'),
+  include_directories: src_inc,
+)
+
+display_shared_dep = declare_dependency(
+  link_with: bigscreen_display_shared,
+  include_directories: src_inc,
+)
+
+# The Linux backend: Wayland (display.h, display_os_linux.c), linking only
+# libwayland-client.
 wayland_scanner = find_program(
   dependency('wayland-scanner', native: true).get_variable(pkgconfig: 'wayland_scanner'),
   native: true,
@@ -23,13 +38,14 @@ foreach proto : ['kde-output-device-v2', 'kde-output-management-v2', 'wlr-output
 endforeach
 
 bigscreen_display = static_library('bigscreen_display',
-  files('display.c', 'marker.c') + display_protocol_sources + display_protocol_headers,
+  files('display.c', 'display_os_linux.c') + display_protocol_sources + display_protocol_headers,
   include_directories: src_inc,
-  dependencies: wayland_client_dep,
+  dependencies: [display_shared_dep, wayland_client_dep, threads_dep],
 )
 
+# The shared part with this OS's backend.
 display_dep = declare_dependency(
   link_with: bigscreen_display,
   include_directories: src_inc,
-  dependencies: wayland_client_dep,
+  dependencies: [display_shared_dep, wayland_client_dep, threads_dep],
 )

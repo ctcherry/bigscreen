@@ -68,7 +68,7 @@ static void write_marker(const char *rate)
             fclose(f);
         }
     } else {
-        bs_display_marker m = {.output = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = atoi(rate)};
+        bs_display_marker m = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = atoi(rate)};
         bs_display_marker_write(path, &m);
     }
     free(path);
