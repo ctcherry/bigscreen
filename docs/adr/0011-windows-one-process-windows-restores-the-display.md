@@ -1,0 +1,18 @@
+# Windows: one process, and Windows restores the display
+
+On Windows bigscreen runs as a single process with no supervisor. ADR 0006's forking supervisor exists to put the display mode back after any exit, crash included. On Windows the OS does that itself: a mode set with `ChangeDisplaySettingsExW(..., CDS_FULLSCREEN)` is reverted to the registry (desktop) mode when the last process that set it ends. Microsoft documents the mode only as "temporary", but Wine's user32 conformance tests, which pass on real Windows, show the revert, and MPC-HC and MPC-BE rely on it. Decided in the wayfinder ticket "Choose the Windows process model".
+
+Restore-on-crash stays a guarantee. It rests on that revert, plus the same marker, next-start backstop and early restore at Settle that Linux has. That a crash and a `TerminateProcess` revert the mode is a must-pass check on the Windows test PC. If it fails, a watcher is added: the exe spawns itself with a hidden `--supervised` argument, inheriting only the single-instance mutex and a "closing" event; it restores from the marker when the app exits and never restarts it. Fork isn't an option on Windows, and fork-without-exec into AppKit is unsafe on macOS, so spawn-self is the non-Linux shape of a watcher.
+
+We considered building that watcher from the start, for symmetry with Linux. We didn't, because its one job is probably done by Windows already, and it would be a second process to start, raise through and debug.
+
+## Consequences
+
+- **Single instance:** a named mutex `Local\bigscreen-<SID>`, judged by whether it exists, not who owns it. The window class is registered with `SDL_RegisterApp("bigscreen")`.
+- **Raise:** a second launch finds the window with `FindWindowW`, grants foreground with `AllowSetForegroundWindow(pid)` (Windows' counterpart of the xdg-activation token), and sends a registered message with `SendMessageTimeoutW`. A subclass of SDL's HWND receives it. There is no pipe and no listener thread. If the mutex exists but nothing answers, the second launch waits for it as on Linux.
+- **Closing** keeps its meaning from ADR 0006's ticket-28 amendment: once the Resume Point is saved and the display is back, the window subclass goes and the app closes its mutex handle, so a relaunch starts fresh while a slow exit finishes.
+- **Logoff and shutdown:** SDL3 drops `WM_QUERYENDSESSION`/`WM_ENDSESSION`, so the subclass handles them: never block, and on `WM_ENDSESSION` save the Resume Point and restore the display before returning.
+- **Crashes** end the process at once: `SEM_NOGPFAULTERRORBOX` and `WER_FAULT_REPORTING_NO_UI`, so no error dialog holds the process, and with it the mode, alive.
+- **Two executables:** a GUI-subsystem `bigscreen.exe`, and a console `bigscreen.com` launcher (found first through `PATHEXT`) that passes output and exit code through and turns Ctrl+C into `WM_CLOSE`.
+- **Layering:** the parts common to every platform are written once over small per-OS interfaces. Single instance is a shared `instance.c` over `instance_os.h` (`lock_try`, `lock_release`, `raise_send`, `raise_listen_start`/`stop`; an opaque activation token rides on the request), with posix and win32 implementations. Display restore is one shared adapter (marker rules, backstop, settle, the answer queue) over a backend with `current_mode`, `set_mode` and `restore_desktop`, with Wayland and Win32 implementations. The watcher is platform-private: Linux keeps fork, Windows has none, macOS decides later.
+- On Windows the TV is named by its CCD friendly name, the string `SDL_GetDisplayName` returns, and resolved to a `\\.\DISPLAYn` device when used, since those numbers move across reboots and hotplug.
