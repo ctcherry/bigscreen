@@ -3,7 +3,6 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #include "core/path_map.h"
 #include "core/sources/radarr.h"
@@ -19,7 +18,7 @@ static bool check_status(bs_check_report *report, const bs_source_client *c)
     bool ok = bs_source_system_status(c, &st, &reply);
     if (!ok) {
         bs_check_report_add(report, BS_CHECK_FAIL, c->key, "%s", reply.message);
-    } else if (st.app_name && strcasecmp(st.app_name, c->name) != 0) {
+    } else if (st.app_name && bs_strcasecmp(st.app_name, c->name) != 0) {
         bs_check_report_add(report, BS_CHECK_FAIL, c->key, "%s.url %s points at %s, not %s. Fix %s.url.", c->key,
                             c->config->url, st.app_name, c->name, c->key);
         ok = false;

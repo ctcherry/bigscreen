@@ -120,7 +120,7 @@ static bool contains_ci(const char *haystack, const char *needle)
 {
     size_t n = strlen(needle);
     for (const char *h = haystack ? haystack : ""; *h; h++)
-        if (strncasecmp(h, needle, n) == 0)
+        if (bs_strncasecmp(h, needle, n) == 0)
             return true;
     return false;
 }
@@ -130,7 +130,7 @@ static bool has_word_ci(const char *haystack, const char *word)
 {
     size_t n = strlen(word);
     for (const char *h = haystack ? haystack : ""; *h; h++) {
-        if (strncasecmp(h, word, n) != 0)
+        if (bs_strncasecmp(h, word, n) != 0)
             continue;
         bool before = h == haystack || !isalnum((unsigned char)h[-1]);
         bool after = !isalnum((unsigned char)h[n]);

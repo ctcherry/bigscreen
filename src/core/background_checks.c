@@ -3,7 +3,6 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #include "core/core_internal.h"
 #include "core/log.h"
@@ -311,7 +310,7 @@ static void on_answer(bs_core *core, bs_bg_checks *checks, run *r, bs_http_respo
         case STEP_STATUS: {
             bs_system_status st;
             ok = bs_source_system_status_parse(&c, &st, &reply);
-            if (ok && st.app_name && strcasecmp(st.app_name, c.name) != 0) {
+            if (ok && st.app_name && bs_strcasecmp(st.app_name, c.name) != 0) {
                 free(reply.message);
                 reply.message = bs_xasprintf("%s.url %s points at %s, not %s. Fix %s.url.", c.key, c.config->url,
                                              st.app_name, c.name, c.key);

@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <time.h>
 
+#include "core/util.h"
+
 bool bs_parse_iso8601_ms(const char *text, int64_t *out)
 {
     if (!text)
@@ -49,8 +51,7 @@ bool bs_parse_iso8601_ms(const char *text, int64_t *out)
         .tm_min = min,
         .tm_sec = sec,
     };
-    time_t t = timegm(&tm);
-    *out = ((int64_t)t - offset_s) * 1000 + ms;
+    *out = (bs_timegm(&tm) - offset_s) * 1000 + ms;
     return true;
 }
 
@@ -89,9 +90,8 @@ bool bs_format_day_month(const char *ymd, int64_t now_ms, char *buf, size_t size
     int year, mon, day;
     if (!parse_ymd(ymd, &year, &mon, &day))
         return false;
-    time_t now = (time_t)(now_ms / 1000);
     struct tm tm;
-    if (gmtime_r(&now, &tm) && tm.tm_year + 1900 == year)
+    if (bs_gmtime(now_ms / 1000, &tm) && tm.tm_year + 1900 == year)
         snprintf(buf, size, "%d %s", day, month_names[mon - 1]);
     else
         snprintf(buf, size, "%d %s %d", day, month_names[mon - 1], year);
@@ -116,8 +116,10 @@ void bs_format_age(int64_t ms, char *buf, size_t size)
 
 void bs_format_iso8601(int64_t ms, char *buf, size_t size)
 {
-    time_t t = (time_t)(ms / 1000);
     struct tm tm;
-    if (!gmtime_r(&t, &tm) || !strftime(buf, size, "%Y-%m-%dT%H:%M:%SZ", &tm))
+    if (bs_gmtime(ms / 1000, &tm))
+        snprintf(buf, size, "%04d-%02d-%02dT%02d:%02d:%02dZ", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                 tm.tm_hour, tm.tm_min, tm.tm_sec);
+    else
         snprintf(buf, size, "1970-01-01T00:00:00Z");
 }

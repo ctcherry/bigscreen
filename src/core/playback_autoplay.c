@@ -32,7 +32,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #include "core/core_internal.h"
 #include "core/library.h"
@@ -178,7 +177,7 @@ static bool auto_play_on(const bs_core *core, const bs_playback *p)
 /* "Credits", "End Credits", "Closing credits"; not "Opening Credits". */
 static bool credits_title(const char *title)
 {
-    return title && strcasestr(title, "credit") && !strcasestr(title, "open");
+    return title && bs_strcasestr(title, "credit") && !bs_strcasestr(title, "open");
 }
 
 /* When the prompt comes; -1 while the duration is unknown. */

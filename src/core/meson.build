@@ -76,6 +76,8 @@ core_deps = [sqlite_dep, tomlc17_dep, yyjson_dep, utf8proc_dep, m_dep]
 bigscreen_core = static_library('bigscreen_core', core_sources,
   include_directories: src_inc,
   dependencies: core_deps,
+  # Strict ISO C17 (ADR 0012): any POSIX/GNU-only libc call fails to compile.
+  c_args: ['-U_GNU_SOURCE'],
 )
 
 core_dep = declare_dependency(

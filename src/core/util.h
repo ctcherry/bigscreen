@@ -3,13 +3,12 @@
 #define BS_UTIL_H
 
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <time.h>
 
-#if defined(__GNUC__)
-#define BS_PRINTF(fmt, args) __attribute__((format(printf, fmt, args)))
-#else
-#define BS_PRINTF(fmt, args)
-#endif
+#include "compat.h"
 
 /* Allocation helpers abort on out-of-memory; there is no sensible recovery. */
 void *bs_xmalloc(size_t size);
@@ -19,6 +18,19 @@ char *bs_xstrdup(const char *s);
 char *bs_xstrndup(const char *s, size_t n);
 char *bs_xasprintf(const char *fmt, ...) BS_PRINTF(1, 2);
 char *bs_xvasprintf(const char *fmt, va_list ap) BS_PRINTF(1, 0);
+
+/* Seconds since the epoch for a UTC broken-down time, like timegm(): out of
+ * range fields (Feb 31, second 60) roll over. Does not modify tm. */
+int64_t bs_timegm(const struct tm *tm);
+/* The UTC broken-down time for secs, like gmtime_r(). False only when the
+ * year does not fit in an int. */
+bool bs_gmtime(int64_t secs, struct tm *out);
+
+/* ASCII-only case-insensitive compares: only 'A'-'Z' fold, no locale. */
+int bs_strcasecmp(const char *a, const char *b);
+int bs_strncasecmp(const char *a, const char *b, size_t n);
+/* The first case-insensitive match of needle in haystack, or NULL. */
+char *bs_strcasestr(const char *haystack, const char *needle);
 
 /* Joins two path parts with exactly one '/'. */
 char *bs_path_join(const char *dir, const char *name);

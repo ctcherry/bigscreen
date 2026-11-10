@@ -3,13 +3,13 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #include "core/path_map.h"
 #include "core/sources/radarr.h"
 #include "core/sources/sample_files.h"
 #include "core/sources/sonarr.h"
 #include "core/tunables.h"
+#include "core/util.h"
 
 static void problem(bs_path_suggestions *s, char *sentence) { bs_ptr_list_push(&s->problems, sentence); }
 
@@ -104,7 +104,7 @@ static void try_dir(bs_path_suggestions *s, const bs_fs_port *fs, const char *di
             if (fs->stat(fs->self, candidate, &st) == 0 && !st.is_dir)
                 it->to = bs_xstrdup(dir);
             free(candidate);
-        } else if (name && *it->looked_for && strcasecmp(name, it->looked_for) == 0) {
+        } else if (name && *it->looked_for && bs_strcasecmp(name, it->looked_for) == 0) {
             it->to = bs_xstrdup(dir);
             it->by_name = true;
         }

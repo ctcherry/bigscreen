@@ -40,6 +40,7 @@ core_tests = [
   'test_source_checks',
   'test_track_rules',
   'test_tracks',
+  'test_util',
 ]
 
 foreach name : core_tests
