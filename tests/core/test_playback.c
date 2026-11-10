@@ -10,6 +10,7 @@
 #include <stdlib.h>
 
 #include "../test.h"
+#include "core/log.h"
 #include "core/tunables.h"
 #include "harness.h"
 
@@ -666,6 +667,41 @@ static void test_the_end_of_the_file_returns_to_the_page_watched(void)
     test_env_free(env);
 }
 
+/* The log says why a film's playback ended: "ended" only when it played
+ * to its end, else who closed it. */
+static char log_buf[4096];
+
+static void capture(void *self, bs_log_level level, const char *module, const char *message)
+{
+    (void)self, (void)level, (void)module;
+    size_t n = strlen(log_buf);
+    snprintf(log_buf + n, sizeof log_buf - n, "%s\n", message);
+}
+
+static void test_the_log_tells_a_stop_from_the_end_of_the_file(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    open_page(core, 0);
+    log_buf[0] = 0;
+    bs_log_set_sink(capture, NULL);
+    press(core, BS_ACTION_SELECT);
+    loaded(core, 5400);
+    play_to(core, 200, 5400);
+    press(core, BS_ACTION_STOP);
+    CHECK_CONTAINS(log_buf, "stopped by the user: tmdb:1001 closed");
+    CHECK(!strstr(log_buf, "tmdb:1001 ended"));
+
+    log_buf[0] = 0;
+    press(core, BS_ACTION_SELECT);
+    loaded(core, 1000);
+    play_to(core, 999.9, 1000);
+    end_file(core, BS_PLAYER_END_EOF, NULL);
+    bs_log_set_sink(NULL, NULL);
+    CHECK_CONTAINS(log_buf, "end of file: tmdb:1001 ended");
+    test_env_free(env);
+}
+
 /* Story 116: stopping partway on a failure keeps the last good position
  * and never marks it Watched. */
 static void test_a_failure_mid_play_saves_the_last_good_position(void)
@@ -750,6 +786,7 @@ int main(void)
     RUN(test_percent_pos_alone_reaches_the_threshold);
     RUN(test_the_threshold_comes_from_the_config);
     RUN(test_the_end_of_the_file_returns_to_the_page_watched);
+    RUN(test_the_log_tells_a_stop_from_the_end_of_the_file);
     RUN(test_a_failure_mid_play_saves_the_last_good_position);
     RUN(test_playback_takes_every_action);
     RUN(test_the_model_carries_the_position_in_whole_seconds);

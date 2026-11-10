@@ -287,7 +287,9 @@ void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, con
     set_art_paused(core, p, false);
     p->chain.played |= p->played;
     bool changed = p->played;
-    BS_LOG_I("playback", "%s: %s ended", why, p->key);
+    /* "ended" only for a file that played to its end; else it was closed
+     * (by the user, at closing, after a failure). */
+    BS_LOG_I("playback", "%s: %s %s", why, p->key, strcmp(why, "end of file") == 0 ? "ended" : "closed");
     /* The original display mode (ticket 10), unless the next Episode
      * follows at once (ticket 14): it finds the rate matching. */
     bool continuing = p->chain.continuing;
@@ -436,7 +438,7 @@ void bs_playback_toggle_pause(bs_core *core, bs_playback *p)
 
 void bs_playback_stop(bs_core *core, bs_playback *p)
 {
-    bs_pb_finish(core, p, true, true, p->phase == BS_PLAYBACK_MESSAGE ? "message dismissed" : "stopped");
+    bs_pb_finish(core, p, true, true, p->phase == BS_PLAYBACK_MESSAGE ? "message dismissed" : "stopped by the user");
 }
 
 void bs_playback_abandon(bs_core *core, bs_playback *p) { bs_pb_finish(core, p, true, false, "closing"); }
