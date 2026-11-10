@@ -26,7 +26,7 @@ typedef enum bs_cold_stage {
     BS_COLD_WORKERS,     /* the workers, devices and raise listener started */
     BS_COLD_FIRST_FRAME, /* the first frame swapped */
     BS_COLD_HOME,        /* the first Home frame with cards swapped: the cold start */
-    BS_COLD_GAMEPAD,     /* SDL's gamepad subsystem up */
+    BS_COLD_GAMEPAD,     /* SDL's gamepad subsystem up (after the first frame by default) */
     BS_COLD_COUNT
 } bs_cold_stage;
 

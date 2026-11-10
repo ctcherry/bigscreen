@@ -34,14 +34,20 @@ bs_devices *bs_devices_start(SDL_Window *window, bool pads)
 {
     bs_devices *d = bs_xcalloc(1, sizeof *d);
     d->window = window;
-    d->pads_on = pads;
     d->recheck_ms = -1;
-    if (pads) {
-        d->watcher = bs_pad_watcher_start();
-        SDL_UpdateJoysticks(); /* the pads already plugged in arrive as ADDED events */
-    }
+    if (pads)
+        bs_devices_enable_pads(d);
     SDL_HideCursor(); /* until the mouse moves */
     return d;
+}
+
+void bs_devices_enable_pads(bs_devices *d)
+{
+    if (!d || d->pads_on)
+        return;
+    d->pads_on = true;
+    d->watcher = bs_pad_watcher_start();
+    SDL_UpdateJoysticks(); /* the pads already plugged in arrive as ADDED events */
 }
 
 void bs_devices_stop(bs_devices *d)

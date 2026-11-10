@@ -77,6 +77,8 @@ typedef struct loop {
     bs_devices *devices;    /* pads, mouse, the pointer's hiding (devices.c) */
     int sub_pos;            /* mpv sub-pos as last set; 0 = not yet */
     bs_bench *bench;        /* --bench's hooks (bench.c); NULL otherwise */
+    bool pads_later;        /* SDL_INIT_GAMEPAD waits for the first frame (O14) */
+    double first_frame_ms;  /* when the first frame was swapped; 0 = not yet */
     bool cold_logged;       /* the cold start's stages are in the log */
 } loop;
 
@@ -469,6 +471,25 @@ static void cold_start_frame(loop *L, const bs_screen_model *model)
     L->cold_logged = true;
 }
 
+/* SDL's gamepad subsystem (HIDAPI, and on Windows XInput, RawInput and
+ * Windows.Gaming.Input) can take tens of ms to start: it waits until the
+ * first frame is up and the loop has nothing to draw, or a second after the
+ * first frame at the latest (O14). */
+static void start_pads(loop *L)
+{
+    L->pads_later = false;
+    double t0 = bs_mono_ms();
+    bool pads = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (!pads) {
+        BS_LOG_W("ui", "no gamepad support (%s): keyboard, remote and mouse only", SDL_GetError());
+        return;
+    }
+    bs_cold_mark(BS_COLD_GAMEPAD);
+    BS_LOG_I("ui", "gamepad support started in %.0f ms, %.0f ms after the first frame", bs_mono_ms() - t0,
+             t0 - L->first_frame_ms);
+    bs_devices_enable_pads(L->devices);
+}
+
 static void run(loop *L)
 {
     running = L;
@@ -518,6 +539,8 @@ static void run(loop *L)
                        !bs_display_follow_hidden(&L->follow, L->display_gone) && !L->stalled;
         /* Pads: updated every frame while drawing, else on the watcher's
          * wake or the HIDAPI poll; and the pointer's hiding. */
+        if (L->pads_later && L->first_frame_ms > 0 && (!drawing || now >= L->first_frame_ms + 1000))
+            start_pads(L);
         if (L->devices)
             bs_devices_pass(L->devices, drawing, model->playback.phase != BS_PLAYBACK_OFF, now);
         if (!drawing) {
@@ -572,6 +595,8 @@ static void run(loop *L)
         bs_pacer_before_swap(L->pacer, bs_mono_ms());
         SDL_GL_SwapWindow(L->window);
         bs_pacer_after_swap(L->pacer); /* Windows: DwmFlush (pacer_win32.c) */
+        if (!L->first_frame_ms)
+            L->first_frame_ms = bs_mono_ms();
         if (!L->cold_logged)
             cold_start_frame(L, model);
         if (L->bench)
@@ -613,12 +638,19 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         return 1;
     }
     bs_cold_mark(BS_COLD_SDL);
-    bool pads = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
-    if (!pads)
-        BS_LOG_W("ui", "no gamepad support (%s): keyboard, remote and mouse only", SDL_GetError());
-    else
-        bs_cold_mark(BS_COLD_GAMEPAD);
     loop L = {.core = core, .opt = opt, .dirty = true};
+    /* BIGSCREEN_EXP_LATE_PADS=0: the gamepad subsystem before the window,
+     * as before O14. */
+    const char *late = getenv("BIGSCREEN_EXP_LATE_PADS");
+    L.pads_later = !late || strcmp(late, "0") != 0;
+    bool pads = false;
+    if (!L.pads_later) {
+        pads = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+        if (!pads)
+            BS_LOG_W("ui", "no gamepad support (%s): keyboard, remote and mouse only", SDL_GetError());
+        else
+            bs_cold_mark(BS_COLD_GAMEPAD);
+    }
     L.dev = bs_dev_aids_wanted(opt->screenshot_path, opt->actions) ? DEV_WAIT_SETTLE : DEV_OFF;
     int rc = 1;
     SDL_GLContext ctx = NULL;
