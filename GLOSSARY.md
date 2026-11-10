@@ -101,3 +101,7 @@ _Avoid_: Binge mode, continuous play
 **Next Episode prompt**:
 The card offered near the end of an Episode, counting down to Auto-play of the following Episode.
 _Avoid_: Up next, autoplay countdown
+
+**Display**:
+The screen bigscreen is shown on and whose mode it switches during playback, normally the Household's TV.
+_Avoid_: Output, monitor, screen
