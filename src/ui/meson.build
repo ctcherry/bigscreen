@@ -51,6 +51,7 @@ if host_system == 'windows'
   ui_os_sources = files(
     'bench_os_win32.c',
     'display_target_win32.c',
+    'dynlib_win32.c',
     'keep_awake_win32.c',
     'locale_win32.c',
     'pacer_win32.c',
@@ -66,6 +67,7 @@ else
   ui_os_sources = files(
     'bench_os_linux.c',
     'display_target_linux.c',
+    'dynlib_posix.c',
     'keep_awake_linux.c',
     'locale_posix.c',
     'pacer_linux.c',
@@ -85,11 +87,13 @@ else
       command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'],
     ),
   ]
-  ui_os_deps = [wayland_client_dep]
+  ui_os_deps = [wayland_client_dep, dependency('dl')]
 endif
 
+# libmpv's headers only: it is opened on the first Play (mpv_lazy.c, dynlib.h), not linked.
 ui_deps = [core_dep, ui_math_dep, ui_keys_dep, sdl3_dep, epoxy_dep, harfbuzz_dep, freetype_dep, png_dep,
-           http_curl_dep, artwork_dep, threads_dep, mpv_dep, display_port_dep, instance_dep, osfile_dep] + ui_os_deps
+           http_curl_dep, artwork_dep, threads_dep, mpv_dep.partial_dependency(compile_args: true, includes: true),
+           display_port_dep, instance_dep, osfile_dep] + ui_os_deps
 
 bigscreen_ui = static_library('bigscreen_ui',
   ui_os_sources + files(
@@ -100,6 +104,7 @@ bigscreen_ui = static_library('bigscreen_ui',
     'devices.c',
     'info_area.c',
     'loop.c',
+    'mpv_lazy.c',
     'playback_hold.c',
     'playback_overlay.c',
     'playback_prompt.c',
