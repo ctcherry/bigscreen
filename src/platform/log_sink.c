@@ -20,10 +20,15 @@ static void sink_fn(void *self, bs_log_level level, const char *module, const ch
 {
     bs_log_file_sink *sink = self;
     char stamp[32];
-    time_t now = time(NULL);
+    struct timespec ts;
+    if (!timespec_get(&ts, TIME_UTC))
+        ts = (struct timespec){.tv_sec = time(NULL)};
+    time_t now = ts.tv_sec;
     struct tm tm;
     bs_localtime_r(&now, &tm);
-    strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &tm);
+    /* Local time to the millisecond: 2026-11-10T01:24:25.123 */
+    size_t n = strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &tm);
+    snprintf(stamp + n, sizeof stamp - n, ".%03ld", ts.tv_nsec / 1000000);
     write_line(stderr, stamp, level, module, message);
     if (sink->file)
         write_line(sink->file, stamp, level, module, message);

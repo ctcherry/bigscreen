@@ -65,8 +65,9 @@ static const char usage_tail[] =
     "                   cross-fades, pages, hidden), print per-phase frame timing\n"
     "                   against the bars and write bigscreen-bench.json; exits\n"
     "                   non-zero if a bar fails (needs a synced catalog)\n"
-    "  --sync-once      fetch the Radarr catalog into the local catalog, then\n"
-    "                   exit without opening the window (for development)\n"
+    "  --sync-once      sync the Sonarr and Radarr catalogs into the local catalog\n"
+    "                   and fetch their art, then exit without opening the window\n"
+    "                   (for development)\n"
     "  --help           show this help\n";
 
 static bs_path_style host_style(void);

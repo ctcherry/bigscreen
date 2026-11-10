@@ -61,10 +61,14 @@ static void xdg_dir(char *out, size_t size, const char *var, const char *fallbac
 void bs_instance_os_say(const char *level, const char *msg)
 {
     char stamp[32], log[4096];
-    time_t now = time(NULL);
+    struct timespec ts;
+    if (!timespec_get(&ts, TIME_UTC))
+        ts = (struct timespec){.tv_sec = time(NULL)};
+    time_t now = ts.tv_sec;
     struct tm tm;
     localtime_r(&now, &tm);
-    strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &tm);
+    size_t n = strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &tm);
+    snprintf(stamp + n, sizeof stamp - n, ".%03ld", ts.tv_nsec / 1000000);
     fprintf(stderr, "%s %-5s supervisor: %s\n", stamp, level, msg);
     xdg_dir(log, sizeof log - 16, "XDG_STATE_HOME", ".local/state");
     strcat(log, "/bigscreen.log");

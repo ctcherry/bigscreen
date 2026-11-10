@@ -1,0 +1,57 @@
+/* The window's dev aids' pure parts (src/ui/dev_aids.c): when they run,
+ * and how BIGSCREEN_ACTIONS splits. The window itself (BIGSCREEN_ACTIONS
+ * driving it, the screenshot ending it) is checked by hand. */
+#include <string.h>
+
+#include "../test.h"
+#include "ui/dev_aids.h"
+
+static void test_actions_alone_turn_the_dev_aids_on(void)
+{
+    CHECK(bs_dev_aids_wanted(NULL, "down,right"));
+    CHECK(bs_dev_aids_wanted("", "down"));
+    CHECK(bs_dev_aids_wanted("out.png", NULL));
+    CHECK(bs_dev_aids_wanted("out.png", "down"));
+    CHECK(!bs_dev_aids_wanted(NULL, NULL));
+    CHECK(!bs_dev_aids_wanted("", ""));
+}
+
+static void test_tokens_split_at_commas_and_spaces(void)
+{
+    char list[] = " down,, right key:Down ,wait:500";
+    char *next = list;
+    const char *want[] = {"down", "right", "key:Down", "wait:500"};
+    for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
+        char *tok = bs_dev_next_token(&next);
+        CHECK(tok && strcmp(tok, want[i]) == 0);
+    }
+    CHECK(bs_dev_next_token(&next) == NULL);
+    CHECK(bs_dev_next_token(&next) == NULL);
+}
+
+static void test_a_list_resumes_after_a_wait(void)
+{
+    /* The loop stops at the wait and carries on later from the same place. */
+    char list[] = "select,wait:3000,hold:right";
+    char *next = list;
+    CHECK(strcmp(bs_dev_next_token(&next), "select") == 0);
+    CHECK(strcmp(bs_dev_next_token(&next), "wait:3000") == 0);
+    CHECK(strcmp(bs_dev_next_token(&next), "hold:right") == 0);
+    CHECK(bs_dev_next_token(&next) == NULL);
+}
+
+static void test_an_empty_list_has_no_tokens(void)
+{
+    char list[] = " , ";
+    char *next = list;
+    CHECK(bs_dev_next_token(&next) == NULL);
+}
+
+int main(void)
+{
+    RUN(test_actions_alone_turn_the_dev_aids_on);
+    RUN(test_tokens_split_at_commas_and_spaces);
+    RUN(test_a_list_resumes_after_a_wait);
+    RUN(test_an_empty_list_has_no_tokens);
+    return test_report();
+}

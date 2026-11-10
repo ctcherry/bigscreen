@@ -10,6 +10,7 @@
 #include "core/log.h"
 #include "core/util.h"
 #include "platform/display_port.h"
+#include "ui/dev_aids.h"
 #include "ui/devices.h"
 #include "ui/display_follow.h"
 #include "ui/display_target.h"
@@ -43,7 +44,7 @@ void bs_ui_wake(void)
 }
 
 typedef enum dev_phase {
-    DEV_OFF,          /* no screenshot asked for */
+    DEV_OFF,          /* no dev aids asked for, or the actions are all sent */
     DEV_WAIT_SETTLE,  /* waiting for the first settled frame */
     DEV_SENDING,      /* sending the actions, paused at a "wait:<ms>" */
     DEV_WAIT_SHOT,    /* actions sent; waiting for the frame to shoot */
@@ -284,18 +285,6 @@ static bool dev_key(loop *L, const char *name, bool down)
     return true;
 }
 
-/* The next BIGSCREEN_ACTIONS token (split at commas and spaces, in place),
- * or NULL at the end. Not strtok_r: mingw-w64's sets its place to NULL
- * after the last token, and a resumed list would then start over. */
-static char *next_dev_token(char **next)
-{
-    char *tok = *next + strspn(*next, ", ");
-    char *end = tok + strcspn(tok, ", ");
-    *next = *end ? end + 1 : end;
-    *end = '\0';
-    return *tok ? tok : NULL;
-}
-
 /* BIGSCREEN_ACTIONS tokens: "right" (an Action: press and release),
  * "hold:right" / "release:right" (one edge), "key:Down" (a key tapped
  * through the key table), "keydown:Right" / "keyup:Right", and
@@ -308,7 +297,7 @@ static bool send_dev_actions(loop *L, double now)
         L->dev_next = L->dev_actions;
     }
     char *tok;
-    while ((tok = next_dev_token(&L->dev_next))) {
+    while ((tok = bs_dev_next_token(&L->dev_next))) {
         bs_action a;
         bool ok = true;
         if (strncmp(tok, "wait:", 5) == 0) {
@@ -341,8 +330,9 @@ static bool send_dev_actions(loop *L, double now)
     return true;
 }
 
-/* After drawing a frame (before the swap): the screenshot dev aid. Returns
- * true when the frame was written and the loop should end. */
+/* After drawing a frame (before the swap): the dev aids. Returns true when
+ * the screenshot was written and the loop should end; with actions alone,
+ * the app keeps running once they are sent. */
 static bool dev_after_draw(loop *L, double now, bool settled)
 {
     if (L->dev == DEV_WAIT_SETTLE && settled) {
@@ -358,7 +348,7 @@ static bool dev_after_draw(loop *L, double now, bool settled)
             return false;
         if (send_dev_actions(L, now)) {
             L->actions_at_ms = now;
-            L->dev = DEV_WAIT_SHOT;
+            L->dev = L->opt->screenshot_path ? DEV_WAIT_SHOT : DEV_OFF;
         }
         return false; /* the actions' frames come next */
     }
@@ -599,7 +589,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     if (!pads)
         BS_LOG_W("ui", "no gamepad support (%s): keyboard, remote and mouse only", SDL_GetError());
     loop L = {.core = core, .opt = opt, .dirty = true};
-    L.dev = opt->screenshot_path ? DEV_WAIT_SETTLE : DEV_OFF;
+    L.dev = bs_dev_aids_wanted(opt->screenshot_path, opt->actions) ? DEV_WAIT_SETTLE : DEV_OFF;
     int rc = 1;
     SDL_GLContext ctx = NULL;
 

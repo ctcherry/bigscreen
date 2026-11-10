@@ -26,6 +26,38 @@ static void test_launch_logs_to_stderr_and_the_log_file(void)
     cli_env_free(env);
 }
 
+/* Whether `line` starts with a local time to the millisecond and a space:
+ * "2026-11-10T01:24:25.123 ". */
+static bool stamped_to_the_ms(const char *line)
+{
+    const char *shape = "dddd-dd-ddTdd:dd:dd.ddd ";
+    for (size_t i = 0; shape[i]; i++) {
+        if (shape[i] == 'd' ? !(line[i] >= '0' && line[i] <= '9') : line[i] != shape[i])
+            return false;
+    }
+    return true;
+}
+
+static void test_log_lines_are_stamped_to_the_millisecond(void)
+{
+    cli_env *env = cli_env_new();
+    cli_env_write_config(env, SOURCES, 0600);
+    cli_result r = cli_run(env, NULL);
+    char *log = cli_read_file(env->log_path);
+    CHECK(log != NULL);
+    CHECK(log && log[0] && stamped_to_the_ms(log));
+    CHECK(r.err && stamped_to_the_ms(r.err));
+    /* Every line in the file, not only the first. */
+    for (const char *line = log; line && *line;) {
+        CHECK(stamped_to_the_ms(line));
+        const char *nl = strchr(line, '\n');
+        line = nl ? nl + 1 : NULL;
+    }
+    free(log);
+    cli_result_free(&r);
+    cli_env_free(env);
+}
+
 static void test_log_level_filters_messages(void)
 {
     cli_env *env = cli_env_new();
@@ -101,6 +133,7 @@ static void test_log_lines_reach_the_file_while_running(void)
 int main(void)
 {
     RUN(test_launch_logs_to_stderr_and_the_log_file);
+    RUN(test_log_lines_are_stamped_to_the_millisecond);
     RUN(test_log_level_filters_messages);
     RUN(test_startup_failures_are_logged);
     RUN(test_log_file_is_appended);
