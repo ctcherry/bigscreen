@@ -239,8 +239,10 @@ void bs_pb_load(bs_core *core, bs_playback *p)
         return;
     }
     p->player_loaded = true;
+    char *shown = bs_core_shown_path(core, path);
     BS_LOG_I("playback", "%s %s from %lld ms: %s", from_start ? "play from start" : "play", p->key,
-             (long long)start_ms, path);
+             (long long)start_ms, shown);
+    free(shown);
 }
 
 /* ---- Running ------------------------------------------------------------------ */

@@ -13,6 +13,7 @@
 #include "display/backstop.h"
 #include "display/display_os.h"
 #include "display/marker.h"
+#include "platform/platform.h"
 
 #define ANSWER_TIMEOUT_MS 3000 /* KWin answers in ~10 ms; this is for a stuck compositor */
 
@@ -21,6 +22,7 @@ struct bs_display_adapter {
     bs_display_os *os; /* NULL: nothing to talk to */
     bs_display_answers answers;
     char *marker_path;
+    char *shown_marker; /* marker_path as the host shows paths, for the log */
     char *output; /* NULL: the default */
     /* The Display's name once found (ticket 17): it is the one switched,
      * and the one whose going and coming back counts. "" = not found yet. */
@@ -100,7 +102,7 @@ static bool ask(bs_display_adapter *a, const bs_display_mode *mode, bool restore
             int werr = bs_display_marker_write(a->marker_path, &m);
             if (werr) {
                 BS_LOG_E("display", "can't write the display-mode marker %s (%s), so the display isn't switched",
-                         a->marker_path, strerror(werr));
+                         a->shown_marker, strerror(werr));
                 return false;
             }
             wrote = true;
@@ -132,7 +134,7 @@ static void settle_marker(bs_display_adapter *a, bool applied)
     if (applied && a->pending_restore) {
         int err = bs_display_marker_remove(a->marker_path);
         if (err)
-            BS_LOG_W("display", "can't delete the display-mode marker %s: %s", a->marker_path, strerror(err));
+            BS_LOG_W("display", "can't delete the display-mode marker %s: %s", a->shown_marker, strerror(err));
     } else if (!applied && !a->pending_restore && a->pending_wrote_marker) {
         bs_display_marker_remove(a->marker_path); /* nothing changed */
     }
@@ -254,7 +256,7 @@ static bs_display_restore restore_leftover(bs_display_adapter *a, const char *wh
         bs_display_marker m;
         if (bs_display_marker_read(a->marker_path, &m) == 0)
             BS_LOG_W("display", "%s: a display-mode marker is left in %s, but this session can't switch modes",
-                     when, a->marker_path);
+                     when, a->shown_marker);
         return BS_DISPLAY_RESTORE_NONE;
     }
     bs_display_restore r =
@@ -309,6 +311,7 @@ bs_display_adapter *bs_display_adapter_create(const char *cache_dir, const char 
         .backstop = port_backstop,
     };
     a->marker_path = bs_display_marker_path(cache_dir);
+    a->shown_marker = bs_path_display(bs_host_fs()->path_style, a->marker_path);
     a->output = output && output[0] ? bs_xstrdup(output) : NULL;
     char *error = NULL;
     a->os = bs_display_os_open(&a->answers, &error);
@@ -342,6 +345,7 @@ void bs_display_adapter_destroy(bs_display_adapter *a)
     bs_display_adapter_settle(a);
     bs_display_os_close(a->os);
     free(a->marker_path);
+    free(a->shown_marker);
     free(a->output);
     free(a);
 }

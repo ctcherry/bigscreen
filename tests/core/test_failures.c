@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "../test.h"
+#include "core/log.h"
 #include "harness.h"
 
 #define NO_ROW (-2)
@@ -285,6 +286,41 @@ static void test_on_windows_the_message_and_notice_show_backslashes(void)
     play(core, 0);
     CHECK_STR(pb(core)->message, SHARE_GONE_PREFIX "D:\\Movies.");
     CHECK_STR(notice(core, "media-share"), SHARE_GONE_PREFIX "D:\\Movies.");
+    test_env_free(env);
+}
+
+/* The play line in the log shows the file as the host shows paths. */
+static char log_buf[4096];
+
+static void capture(void *self, bs_log_level level, const char *module, const char *message)
+{
+    (void)self, (void)level, (void)module;
+    size_t n = strlen(log_buf);
+    snprintf(log_buf + n, sizeof log_buf - n, "%s\n", message);
+}
+
+static void test_on_windows_the_play_log_line_shows_backslashes(void)
+{
+    test_env *env = test_env_new();
+    fake_fs_windows(&env->fs, test_env_mkdir(env, "drives"));
+    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/movies\"\nto = '\\\\Vault\\Public\\Movies'\n",
+                              test_minimal_config);
+    CHECK(test_env_load_config(env, toml)->config != NULL);
+    free(toml);
+    fake_movie movies[] = {{.tmdb = 1001, .title = "Movie 01", .year = 2000, .file = "/movies/m01.mkv",
+                            .date_added = "2026-01-01T00:00:00Z", .size = 1000}};
+    test_env_write(env, "drives/UNC/Vault/Public/Movies/m01.mkv", "not really a video", 0644);
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    test_open_section(core, BS_RAIL_MOVIES);
+    log_buf[0] = 0;
+    bs_log_set_sink(capture, NULL);
+    play(core, 0);
+    bs_log_set_sink(NULL, NULL);
+    CHECK_INT(fake_player_count(&env->player, "load"), 1);
+    CHECK_CONTAINS(log_buf, "play tmdb:1001 from 0 ms: \\\\Vault\\Public\\Movies\\m01.mkv");
+    CHECK(!strstr(log_buf, "//Vault"));
     test_env_free(env);
 }
 
@@ -739,6 +775,7 @@ int main(void)
     RUN(test_an_empty_mount_point_is_the_share_being_unavailable_not_a_missing_file);
     RUN(test_an_unavailable_share_raises_the_notice_and_marks_nothing);
     RUN(test_on_windows_the_message_and_notice_show_backslashes);
+    RUN(test_on_windows_the_play_log_line_shows_backslashes);
     RUN(test_each_player_reason_at_the_start);
     RUN(test_a_mark_shows_on_the_poster_and_page_and_play_clears_it);
     RUN(test_an_upgraded_file_starts_clean);
