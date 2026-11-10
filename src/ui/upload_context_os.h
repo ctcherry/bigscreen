@@ -1,9 +1,9 @@
 /*
  * The texture cache's upload thread needs a GL context that shares the
  * loop's (textures.c, ticket 27). Making one is per OS (ADR 0012):
- * upload_context_linux.c makes a surfaceless EGL context;
- * upload_context_win32.c makes none, so on Windows art is uploaded on the
- * loop thread under the frame budget (the fallback every OS already has).
+ * upload_context_linux.c makes a surfaceless EGL context,
+ * upload_context_win32.c a second WGL context through SDL. Without one,
+ * art is uploaded on the loop thread under the frame budget.
  */
 #ifndef BS_UI_UPLOAD_CONTEXT_OS_H
 #define BS_UI_UPLOAD_CONTEXT_OS_H

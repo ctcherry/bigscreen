@@ -42,7 +42,7 @@ ui_keys_dep = declare_dependency(
 # Windows: swap interval 1 and DwmFlush, no pad watcher (open pads are polled), the raise
 # message's window subclass, the bench's GetProcessTimes, per-thread
 # context switches and SC_MONITORPOWER, the clock style from the Region
-# settings, art uploaded on the loop thread (no shared WGL context yet),
+# settings, the upload thread's second WGL context (made by SDL),
 # the window's monitor as the Display to switch (display_target_win32.c),
 # and the window minimised or the display off counting as hidden
 # (window_os_win32.c; nothing on Linux), and ES_SYSTEM_REQUIRED beside

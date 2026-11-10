@@ -433,7 +433,7 @@ static void *upload_main(void *arg)
 }
 
 /* A context sharing the current one, for the upload thread; false = none
- * (upload_context_os.h: no surfaceless EGL contexts, not EGL, or Windows). */
+ * (upload_context_os.h: no surfaceless EGL contexts, not EGL, or WGL refused it). */
 static bool start_upload_thread(bs_textures *tc)
 {
     if (getenv("BIGSCREEN_UPLOAD_THREAD") && strcmp(getenv("BIGSCREEN_UPLOAD_THREAD"), "0") == 0)
