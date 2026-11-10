@@ -1,8 +1,11 @@
 /* The upload thread's GL context on Windows: a second WGL context made by
  * SDL, sharing the loop's (SDL_GL_SHARE_WITH_CURRENT_CONTEXT); see
- * upload_context_os.h. winbox (GTX 9xx, DwmFlush pacing) spent up to
- * 5 ms of GPU per frame on art uploaded on the loop thread, over the frame
- * budget's bar.
+ * upload_context_os.h. Only with BIGSCREEN_UPLOAD_THREAD=1: on winbox
+ * (GTX 9xx) it took art off the loop's frames, but NVIDIA then keeps a
+ * second driver thread waking 10 times a second for the process's life,
+ * even after the context is destroyed, and won't make one again sharing
+ * a context current on another thread (ticket 24). So it is made once and
+ * kept, and the default is one context.
  *
  * WGL needs a device context to make a context current, so the upload
  * thread uses the window's: wglMakeCurrent takes any DC of the same pixel
@@ -23,6 +26,8 @@ struct bs_upload_context {
     SDL_GLContext ctx;
     bool current;
 };
+
+bool bs_upload_thread_by_default(void) { return false; }
 
 bs_upload_context *bs_upload_context_create(void)
 {

@@ -247,3 +247,44 @@ void bs_image_fill_gradient(bs_image *img, const uint8_t top[3], const uint8_t b
         }
     }
 }
+
+int bs_image_mip_levels(int w, int h)
+{
+    int levels = 1;
+    for (int d = w > h ? w : h; d > 1; d /= 2)
+        levels++;
+    return levels;
+}
+
+size_t bs_image_mip_offset(int w, int h, int level)
+{
+    size_t off = 0;
+    for (int l = 0; l < level; l++) {
+        size_t lw = w >> l > 0 ? (size_t)(w >> l) : 1, lh = h >> l > 0 ? (size_t)(h >> l) : 1;
+        off += lw * lh * 4;
+    }
+    return off;
+}
+
+int bs_image_add_mips(bs_image *img)
+{
+    int levels = bs_image_mip_levels(img->w, img->h);
+    img->px = bs_xrealloc(img->px, bs_image_mip_offset(img->w, img->h, levels));
+    for (int l = 1; l < levels; l++) {
+        int sw = img->w >> (l - 1) > 0 ? img->w >> (l - 1) : 1, sh = img->h >> (l - 1) > 0 ? img->h >> (l - 1) : 1;
+        int dw = sw / 2 > 0 ? sw / 2 : 1, dh = sh / 2 > 0 ? sh / 2 : 1;
+        const uint8_t *src = img->px + bs_image_mip_offset(img->w, img->h, l - 1);
+        uint8_t *dst = img->px + bs_image_mip_offset(img->w, img->h, l);
+        for (int y = 0; y < dh; y++) {
+            const uint8_t *r0 = src + (size_t)(2 * y) * sw * 4;
+            const uint8_t *r1 = src + (size_t)(2 * y + 1 < sh ? 2 * y + 1 : 2 * y) * sw * 4;
+            for (int x = 0; x < dw; x++) {
+                size_t x0 = (size_t)(2 * x) * 4, x1 = (size_t)(2 * x + 1 < sw ? 2 * x + 1 : 2 * x) * 4;
+                for (int c = 0; c < 4; c++)
+                    dst[((size_t)y * dw + x) * 4 + c] =
+                        (uint8_t)((r0[x0 + c] + r0[x1 + c] + r1[x0 + c] + r1[x1 + c] + 2) / 4);
+            }
+        }
+    }
+    return levels;
+}

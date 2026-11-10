@@ -16,6 +16,8 @@ struct bs_upload_context {
     bool current;
 };
 
+bool bs_upload_thread_by_default(void) { return true; }
+
 bs_upload_context *bs_upload_context_create(void)
 {
     EGLDisplay dpy = (EGLDisplay)SDL_EGL_GetCurrentDisplay();

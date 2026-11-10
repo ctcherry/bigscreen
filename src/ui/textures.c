@@ -20,11 +20,19 @@
 #define MAX_QUEUED 6 /* loads handed to the loaders at once */
 #define POOL 16      /* dropped textures kept for reuse by the next of the same size */
 #define HURRY_EVERY_MS 1000.0 /* a missing texture on screen asks the Artwork Pipeline again after this */
+/* Uploads on the loop thread (no upload thread): */
+#define CHUNK_BYTES (256 * 1024) /* rows of one mip level staged and uploaded at a time */
+#define RING_BYTES (16u << 20)   /* the staging pixel buffer, reused as frames' fences signal */
+#define RING_ALIGN 256
+#define FRAMES 8                 /* frames whose uploads may be on the GPU at once */
+#define MIB (1024.0 * 1024.0)
+#define GPU_MS_PER_MIB_PRIOR 0.5 /* until GL timestamps have measured it */
 
 typedef enum entry_state {
     E_WANTED,  /* not loaded; load when asked for */
     E_QUEUED,  /* with a loader */
     E_DECODED, /* pixels waiting for upload */
+    E_UPLOADING, /* loop thread: its storage made, chunks going up; drawn once its fence signals */
     E_READY,   /* on the GPU */
     E_MISSING, /* no file (yet) or unreadable; waits for art_ready */
 } entry_state;
@@ -34,8 +42,11 @@ typedef struct entry {
     bs_art_variant variant;
     entry_state state;
     bs_texture tex;
-    bs_image pixels;        /* E_DECODED */
+    bs_image pixels;        /* E_DECODED; for the loop thread with its mip levels after (levels) */
+    int levels;             /* mip levels in pixels: 0 = level 0 only (the GPU makes the rest) */
+    int up_level, up_row;   /* E_UPLOADING: the next chunk */
     uint64_t last_wanted;   /* frame number */
+    uint64_t drawn;         /* frame number + 1 a painter last asked for it to draw; 0 = never */
     uint64_t listed;        /* frame number + 1 it went on a want list; 0 = never */
     bool recheck;           /* art_ready came while queued: a miss isn't final */
     double hurried_ms;      /* monotonic ms it last asked the pipeline to hurry; 0 = never */
@@ -66,9 +77,9 @@ struct bs_textures {
      * loop thread (timed each), counted apart. */
     size_t thread_uploads, batches;
     double batch_ms_total, batch_ms_max;
-    size_t loop_uploads;
-    double loop_ms_total, loop_ms_max;
-    size_t decoded; /* E_DECODED count */
+    size_t loop_uploads, loop_frames, loop_makes;
+    double loop_ms_total, loop_ms_max; /* CPU a frame */
+    double make_ms_total, make_ms_max; /* CPU making a new texture's storage */
     /* Shared with the loaders. */
     pthread_mutex_t lock;
     pthread_cond_t work;
@@ -89,6 +100,30 @@ struct bs_textures {
     entry *upq;
     bs_upload_context *up_ctx; /* its context (upload_context_os.h) */
     int up_started; /* 0 starting, 1 its context is current, -1 it isn't */
+    /* Without it (Windows' default, ticket 24: a second context costs a
+     * driver thread for good on NVIDIA), the loop uploads. The loaders make
+     * the mip levels, and each frame the loop stages a few chunks of rows
+     * in a pixel buffer ring and copies them into the texture from there
+     * (glTexSubImage2D from a buffer: a DMA on the GPU), until the frame's
+     * upload budget of CPU time plus estimated GPU time is spent, so one
+     * poster may take a few frames. On-screen art goes first. A texture is
+     * drawn only once the fence after its last chunk has signalled. */
+    bs_ptr_list waiting; /* E_DECODED */
+    entry *cur;          /* E_UPLOADING with chunks left */
+    bool ring_tried;
+    GLuint ring;          /* 0 = none (couldn't make it) */
+    uint8_t *ring_map;    /* mapped for good (GL_ARB_buffer_storage), else NULL: mapped per chunk */
+    size_t ring_head, ring_used;
+    bool storage;         /* immutable texture storage */
+    struct up_frame {
+        GLsync fence;     /* after the frame's chunks */
+        GLuint q[2];      /* GL timestamps around them */
+        size_t bytes;     /* pixels uploaded */
+        size_t ring_bytes; /* ring space used, padding included */
+        entry *done;      /* textures whose last chunk went in this frame */
+    } frames[FRAMES];
+    int frame_first, frame_count;
+    double gpu_ms_per_mib; /* the uploads' GPU time, measured */
 };
 
 static unsigned hash(const char *handle, bs_art_variant v)
@@ -150,6 +185,10 @@ static void *loader_main(void *arg)
             e->pixels = (bs_image){0};
         else if (e->pixels.channels == 3)
             expand_rgba(&e->pixels);
+        /* The loop uploads the mip levels too, rather than glGenerateMipmap
+         * in its frame (gl_thread never changes while loaders run). */
+        if (!tc->gl_thread && e->pixels.px)
+            e->levels = bs_image_add_mips(&e->pixels);
         free(error);
         free(path);
         pthread_mutex_lock(&tc->lock);
@@ -182,6 +221,8 @@ bs_textures *bs_textures_create(const char *art_dir)
         tc->art_dir = bs_xstrdup(art_dir);
         if (start_upload_thread(tc))
             BS_LOG_I("ui", "art uploads on their own thread (a shared GL context)");
+        else
+            BS_LOG_I("ui", "art uploads on the loop thread (one GL context), under the frame's upload budget");
         for (int i = 0; i < LOADERS; i++)
             if (pthread_create(&tc->threads[tc->thread_count], NULL, loader_main, tc) == 0)
                 tc->thread_count++;
@@ -241,9 +282,12 @@ void bs_textures_destroy(bs_textures *tc)
                  "art textures, upload thread: %zu batches, each waited out on the GPU: %.2f ms mean, %.2f ms max a "
                  "batch",
                  tc->batches, tc->batch_ms_total / tc->batches, tc->batch_ms_max);
-    if (tc->loop_uploads)
-        BS_LOG_I("ui", "art textures, loop thread: %.2f ms mean, %.2f ms max an upload",
-                 tc->loop_ms_total / tc->loop_uploads, tc->loop_ms_max);
+    if (tc->loop_frames)
+        BS_LOG_I("ui",
+                 "art textures, loop thread: %zu frames uploading, CPU %.2f ms mean, %.2f ms max a frame; "
+                 "new storage %zu times, %.2f ms mean, %.2f ms max; GPU about %.2f ms a MB (GL timestamps)",
+                 tc->loop_frames, tc->loop_ms_total / tc->loop_frames, tc->loop_ms_max, tc->loop_makes,
+                 tc->loop_makes ? tc->make_ms_total / tc->loop_makes : 0.0, tc->make_ms_max, tc->gpu_ms_per_mib);
     if (tc->thread_uploads || tc->loop_uploads || tc->missing)
         BS_LOG_I("ui",
                  "art textures: %zu evicted off screen over the %d-texture cap (loaded again when wanted), "
@@ -258,6 +302,14 @@ void bs_textures_destroy(bs_textures *tc)
             free(e);
         }
     }
+    for (; tc->frame_count; tc->frame_count--, tc->frame_first = (tc->frame_first + 1) % FRAMES)
+        glDeleteSync(tc->frames[tc->frame_first].fence);
+    if (tc->ring_tried) {
+        for (int i = 0; i < FRAMES; i++)
+            glDeleteQueries(2, tc->frames[i].q);
+        glDeleteBuffers(1, &tc->ring); /* unmaps it */
+    }
+    bs_ptr_list_clear(&tc->waiting, NULL);
     for (int i = 0; i < tc->pool_count; i++) {
         GLuint id = tc->pool[i].id;
         glDeleteTextures(1, &id);
@@ -291,6 +343,8 @@ static entry *want(bs_textures *tc, const char *handle, bs_art_variant v, bs_ptr
 const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_variant v)
 {
     entry *e = want(tc, handle, v, &tc->want_now);
+    if (e)
+        e->drawn = tc->frame + 1;
     if (e && e->state == E_MISSING && tc->artwork) {
         /* On screen and not made yet: ahead of the off-screen art. Again
          * now and then, in case the pipeline wasn't asked for it yet or
@@ -324,8 +378,8 @@ void bs_textures_art_ready(bs_textures *tc, const char *handle)
 
 /* ---- Each frame ----------------------------------------------------------------- */
 
-/* The GL work of an upload: a texture with the image and its mipmaps. On
- * the upload thread (pool under the lock) or the loop's. */
+/* The GL work of an upload on the upload thread: a texture with the image
+ * and its mipmaps (pool under the lock). */
 static GLuint gl_upload(bs_textures *tc, const bs_image *img)
 {
     bool storage = epoxy_gl_version() >= 42 || epoxy_has_gl_extension("GL_ARB_texture_storage");
@@ -384,19 +438,269 @@ static GLuint gl_upload(bs_textures *tc, const bs_image *img)
 }
 
 
-/* On the loop thread, without the upload thread. */
-static void upload(bs_textures *tc, entry *e, double now_ms)
+/* ---- Uploads on the loop thread ----------------------------------------------- */
+
+/* The staging ring, made the first time the loop has art to upload; false
+ * if it can't be (then nothing uploads: logged). */
+static bool ring_ready(bs_textures *tc)
 {
-    double t0 = bs_mono_ms();
-    bs_image *img = &e->pixels;
-    GLuint id = gl_upload(tc, img);
-    e->tex = (bs_texture){.id = id, .w = img->w, .h = img->h, .ready_ms = now_ms};
-    e->state = E_READY;
-    bs_image_free(img);
+    if (tc->ring_tried)
+        return tc->ring != 0;
+    tc->ring_tried = true;
+    tc->storage = epoxy_gl_version() >= 42 || epoxy_has_gl_extension("GL_ARB_texture_storage");
+    tc->gpu_ms_per_mib = GPU_MS_PER_MIB_PRIOR;
+    for (int i = 0; i < FRAMES; i++)
+        glGenQueries(2, tc->frames[i].q);
+    glGenBuffers(1, &tc->ring);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, tc->ring);
+    if (epoxy_gl_version() >= 44 || epoxy_has_gl_extension("GL_ARB_buffer_storage")) {
+        /* Mapped once for good, coherent: a chunk is a memcpy and the copy
+         * into the texture reads it on the GPU. */
+        GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+        glBufferStorage(GL_PIXEL_UNPACK_BUFFER, RING_BYTES, NULL, flags);
+        tc->ring_map = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, RING_BYTES, flags);
+    }
+    if (!tc->ring_map) {
+        /* Mapped per chunk, unsynchronised: the fences say what's free. */
+        glDeleteBuffers(1, &tc->ring);
+        glGenBuffers(1, &tc->ring);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, tc->ring);
+        glBufferData(GL_PIXEL_UNPACK_BUFFER, RING_BYTES, NULL, GL_STREAM_DRAW);
+    }
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    if (!tc->ring) {
+        BS_LOG_E("ui", "no pixel buffer to upload art through: no art");
+        return false;
+    }
+    BS_LOG_I("ui", "art staged through a %u MB pixel buffer, %s", RING_BYTES >> 20,
+             tc->ring_map ? "mapped for good (GL_ARB_buffer_storage)" : "mapped a chunk at a time");
+    return true;
+}
+
+/* n bytes of the ring for this frame's chunk, at *off; false if the
+ * frames still on the GPU hold too much of it. */
+static bool ring_take(bs_textures *tc, struct up_frame *f, size_t n, size_t *off)
+{
+    n = (n + RING_ALIGN - 1) / RING_ALIGN * RING_ALIGN;
+    size_t head = tc->ring_head, skip = 0;
+    if (head + n > RING_BYTES) { /* wrap: the end is left unused until this frame retires */
+        skip = RING_BYTES - head;
+        head = 0;
+    }
+    if (tc->ring_used + skip + n > RING_BYTES)
+        return false;
+    tc->ring_used += skip + n;
+    f->ring_bytes += skip + n;
+    tc->ring_head = head + n;
+    *off = head;
+    return true;
+}
+
+/* A dropped texture of this size in the pool, or -1. */
+static int pooled(const bs_textures *tc, int w, int h)
+{
+    for (int i = 0; tc->storage && i < tc->pool_count; i++)
+        if (tc->pool[i].w == w && tc->pool[i].h == h)
+            return i;
+    return -1;
+}
+
+/* The waiting texture to upload next: on screen most lately, then wanted
+ * most lately (prefetched); NULL if none, or if it would need new storage
+ * and `fresh` is false. */
+static entry *next_waiting(bs_textures *tc, bool fresh)
+{
+    if (!tc->waiting.count)
+        return NULL;
+    size_t best = 0;
+    for (size_t i = 1; i < tc->waiting.count; i++) {
+        const entry *x = tc->waiting.items[i], *b = tc->waiting.items[best];
+        if (x->drawn > b->drawn || (x->drawn == b->drawn && x->last_wanted > b->last_wanted))
+            best = i;
+    }
+    entry *e = tc->waiting.items[best];
+    if (!fresh && pooled(tc, e->pixels.w, e->pixels.h) < 0)
+        return NULL;
+    tc->waiting.items[best] = tc->waiting.items[--tc->waiting.count];
+    return e;
+}
+
+/* Its texture, with storage for every level (a dropped one of the same
+ * size if there is one: making storage is the costly part, 1-3 ms under
+ * Mesa). True if it made new storage. */
+static bool start_upload(bs_textures *tc, entry *e)
+{
+    const bs_image *img = &e->pixels;
+    GLuint id = 0;
+    int i = pooled(tc, img->w, img->h);
+    if (i >= 0) {
+        id = tc->pool[i].id; /* one context: no fence to wait on */
+        tc->pool_count--;
+        tc->pool[i] = tc->pool[tc->pool_count];
+        tc->pool_fence[i] = tc->pool_fence[tc->pool_count];
+    }
+    bool reused = id != 0;
+    if (!reused)
+        glGenTextures(1, &id);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0); /* NULL below is "no pixels", not an offset */
+    glBindTexture(GL_TEXTURE_2D, id);
+    if (!reused && tc->storage)
+        glTexStorage2D(GL_TEXTURE_2D, e->levels, GL_RGBA8, img->w, img->h);
+    for (int l = 0; !tc->storage && l < e->levels; l++) {
+        int w = img->w >> l > 0 ? img->w >> l : 1, h = img->h >> l > 0 ? img->h >> l : 1;
+        glTexImage2D(GL_TEXTURE_2D, l, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, e->levels - 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    e->tex = (bs_texture){.id = id, .w = img->w, .h = img->h};
+    e->state = E_UPLOADING;
+    e->up_level = e->up_row = 0;
     tc->resident++;
-    tc->decoded--;
+    return !reused;
+}
+
+/* The next rows of tc->cur's current level, at most CHUNK_BYTES, staged
+ * and copied into the texture; false if the ring is full. */
+static bool upload_chunk(bs_textures *tc, struct up_frame *f)
+{
+    entry *e = tc->cur;
+    int l = e->up_level;
+    int w = e->pixels.w >> l > 0 ? e->pixels.w >> l : 1, h = e->pixels.h >> l > 0 ? e->pixels.h >> l : 1;
+    size_t row = (size_t)w * 4;
+    int rows = (int)(CHUNK_BYTES / row);
+    if (rows < 1)
+        rows = 1;
+    if (rows > h - e->up_row)
+        rows = h - e->up_row;
+    size_t n = row * (size_t)rows, off;
+    if (!ring_take(tc, f, n, &off))
+        return false;
+    const uint8_t *src =
+        e->pixels.px + bs_image_mip_offset(e->pixels.w, e->pixels.h, l) + row * (size_t)e->up_row;
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, tc->ring);
+    void *dst = tc->ring_map ? tc->ring_map + off
+                             : glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, (GLintptr)off, (GLsizeiptr)n,
+                                                GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT |
+                                                    GL_MAP_UNSYNCHRONIZED_BIT);
+    if (dst) {
+        memcpy(dst, src, n);
+        if (!tc->ring_map)
+            glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+    } else {
+        glBufferSubData(GL_PIXEL_UNPACK_BUFFER, (GLintptr)off, (GLsizeiptr)n, src);
+    }
+    glBindTexture(GL_TEXTURE_2D, e->tex.id);
+    glTexSubImage2D(GL_TEXTURE_2D, l, 0, e->up_row, w, rows, GL_RGBA, GL_UNSIGNED_BYTE,
+                    (const void *)(uintptr_t)off);
+    f->bytes += n;
+    e->up_row += rows;
+    if (e->up_row == h) {
+        e->up_level++;
+        e->up_row = 0;
+    }
+    if (e->up_level == e->levels) { /* all of it: drawn once this frame's fence signals */
+        bs_image_free(&e->pixels);
+        e->job_next = f->done;
+        f->done = e;
+        tc->cur = NULL;
+    }
+    return true;
+}
+
+/* Frames whose fence has signalled: their textures can be drawn, their
+ * ring space reused, and their GPU time is known. */
+static void retire_frames(bs_textures *tc, double now_ms)
+{
+    while (tc->frame_count) {
+        struct up_frame *f = &tc->frames[tc->frame_first];
+        GLenum r = glClientWaitSync(f->fence, 0, 0);
+        if (r == GL_TIMEOUT_EXPIRED)
+            break;
+        if (r == GL_WAIT_FAILED) /* can't happen with a valid fence; be sure anyway */
+            glFinish();
+        glDeleteSync(f->fence);
+        GLint have = 0;
+        glGetQueryObjectiv(f->q[1], GL_QUERY_RESULT_AVAILABLE, &have);
+        if (have && f->bytes) {
+            GLuint64 t0 = 0, t1 = 0;
+            glGetQueryObjectui64v(f->q[0], GL_QUERY_RESULT, &t0);
+            glGetQueryObjectui64v(f->q[1], GL_QUERY_RESULT, &t1);
+            double per_mib = (double)(t1 - t0) / 1e6 / ((double)f->bytes / MIB);
+            if (t1 >= t0 && per_mib < 50.0) /* else a stall elsewhere, not the copy */
+                tc->gpu_ms_per_mib = 0.8 * tc->gpu_ms_per_mib + 0.2 * per_mib;
+        }
+        for (entry *e = f->done; e; e = e->job_next) {
+            e->state = E_READY;
+            e->tex.ready_ms = now_ms;
+            tc->loop_uploads++;
+        }
+        tc->ring_used -= f->ring_bytes;
+        if (!tc->ring_used)
+            tc->ring_head = 0;
+        tc->frame_first = (tc->frame_first + 1) % FRAMES;
+        tc->frame_count--;
+    }
+}
+
+/* This frame's uploads: chunks until CPU time plus estimated GPU time
+ * reaches budget_ms, after at least one step (a chunk, or a texture's
+ * storage). New storage is made only as a frame's first step, so at most
+ * once a frame and never on top of chunks. */
+static void loop_uploads(bs_textures *tc, double now_ms, double budget_ms)
+{
+    if (tc->frame_count)
+        retire_frames(tc, now_ms);
+    if ((!tc->cur && !tc->waiting.count) || tc->frame_count == FRAMES)
+        return;
+    if (!ring_ready(tc)) { /* logged: the cards keep their placeholders */
+        for (size_t i = 0; i < tc->waiting.count; i++) {
+            entry *e = tc->waiting.items[i];
+            bs_image_free(&e->pixels);
+            e->state = E_MISSING;
+        }
+        tc->waiting.count = 0;
+        return;
+    }
+    double t0 = bs_mono_ms();
+    struct up_frame *f = &tc->frames[(tc->frame_first + tc->frame_count) % FRAMES];
+    f->bytes = f->ring_bytes = 0;
+    f->done = NULL;
+    glQueryCounter(f->q[0], GL_TIMESTAMP);
+    bool stepped = false;
+    for (;;) {
+        double cost = bs_mono_ms() - t0 + (double)f->bytes / MIB * tc->gpu_ms_per_mib;
+        if (stepped && cost >= budget_ms)
+            break;
+        if (!tc->cur) {
+            tc->cur = next_waiting(tc, !stepped);
+            if (!tc->cur)
+                break;
+            double m0 = bs_mono_ms();
+            if (start_upload(tc, tc->cur)) {
+                double took = bs_mono_ms() - m0;
+                tc->loop_makes++;
+                tc->make_ms_total += took;
+                if (took > tc->make_ms_max)
+                    tc->make_ms_max = took;
+            }
+            stepped = true;
+            continue;
+        }
+        if (!upload_chunk(tc, f))
+            break;
+        stepped = true;
+    }
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    if (f->bytes) {
+        glQueryCounter(f->q[1], GL_TIMESTAMP);
+        f->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        tc->frame_count++;
+    }
     double took = bs_mono_ms() - t0;
-    tc->loop_uploads++;
+    tc->loop_frames++;
     tc->loop_ms_total += took;
     if (took > tc->loop_ms_max)
         tc->loop_ms_max = took;
@@ -465,10 +769,13 @@ static void *upload_main(void *arg)
 }
 
 /* A context sharing the current one, for the upload thread; false = none
- * (upload_context_os.h: no surfaceless EGL contexts, not EGL, or WGL refused it). */
+ * (BIGSCREEN_UPLOAD_THREAD=0, or =1 / unset where it isn't the default;
+ * upload_context_os.h: no surfaceless EGL contexts, not EGL, or WGL refused
+ * it). */
 static bool start_upload_thread(bs_textures *tc)
 {
-    if (getenv("BIGSCREEN_UPLOAD_THREAD") && strcmp(getenv("BIGSCREEN_UPLOAD_THREAD"), "0") == 0)
+    const char *env = getenv("BIGSCREEN_UPLOAD_THREAD");
+    if (env && *env ? strcmp(env, "0") == 0 : !bs_upload_thread_by_default())
         return false;
     tc->up_ctx = bs_upload_context_create();
     if (!tc->up_ctx)
@@ -557,27 +864,15 @@ void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms)
             tc->resident++;
         } else if (e->pixels.px) {
             e->state = E_DECODED;
-            tc->decoded++;
+            bs_ptr_list_push(&tc->waiting, e);
         } else {
             e->state = e->recheck ? E_WANTED : E_MISSING;
             tc->missing += !e->recheck;
         }
         e->recheck = false;
     }
-    /* Uploads under the budget. Everything decoded was wanted within the
-     * last few frames, so order doesn't matter much. */
-    double start = bs_mono_ms();
-    bool first = true;
-    for (size_t i = 0; i < BUCKETS && tc->decoded; i++) {
-        for (entry *e = tc->buckets[i]; e; e = e->next) {
-            if (e->state != E_DECODED)
-                continue;
-            if (!first && bs_mono_ms() - start >= budget_ms)
-                return;
-            upload(tc, e, now_ms);
-            first = false;
-        }
-    }
+    if (!tc->gl_thread)
+        loop_uploads(tc, now_ms, budget_ms);
 }
 
 void bs_textures_end_frame(bs_textures *tc)
@@ -593,5 +888,6 @@ void bs_textures_end_frame(bs_textures *tc)
 
 bool bs_textures_uploads_pending(bs_textures *tc)
 {
-    return tc->decoded || __atomic_load_n(&tc->results_waiting, __ATOMIC_ACQUIRE);
+    return tc->waiting.count || tc->cur || tc->frame_count ||
+           __atomic_load_n(&tc->results_waiting, __ATOMIC_ACQUIRE);
 }

@@ -8,10 +8,13 @@
  *     draw, and bs_textures_prefetch for rows just out of view, so 2,000
  *     posters never load at once.
  *   - Two loader threads read and decode the variant files (loads start
- *     at bs_textures_end_frame); results wait until bs_textures_begin_frame
- *     (start of each frame, main thread)
- *     uploads them, with mipmaps, under a time budget (2 ms while
- *     animating). Each finished load wakes the loop (bs_ui_wake).
+ *     at bs_textures_end_frame). Then either an upload thread with a
+ *     second GL context puts them on the GPU (Linux's default), or
+ *     bs_textures_begin_frame (start of each frame, main thread) does, a
+ *     few chunks a frame under a budget of CPU plus estimated GPU time
+ *     (Windows' default, one GL context; the loaders make the mip levels).
+ *     BIGSCREEN_UPLOAD_THREAD=0/1 picks. Each finished load wakes the loop
+ *     (bs_ui_wake).
  *   - A file that isn't there yet (still downloading, or the download
  *     failed) leaves the card's placeholder and, if it's on screen, asks
  *     the Artwork Pipeline to make it first; bs_textures_art_ready, called
@@ -46,8 +49,9 @@ void bs_textures_destroy(bs_textures *tc);
 const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_variant variant);
 void bs_textures_prefetch(bs_textures *tc, const char *handle, bs_art_variant variant);
 
-/* Before drawing: uploads finished loads for up to budget_ms (at least
- * one). */
+/* Before drawing: takes finished loads and, without the upload thread,
+ * uploads for up to budget_ms of CPU plus estimated GPU time (at least
+ * one step). */
 void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms);
 /* After drawing: starts the loads asked for while drawing (visible first)
  * and drops far-off textures over the cap. */

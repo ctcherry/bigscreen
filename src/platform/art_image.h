@@ -10,6 +10,7 @@
 #define BS_PLATFORM_ART_IMAGE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct bs_image {
@@ -46,6 +47,19 @@ void bs_image_bake_backdrop(bs_image *img, float base);
 /* The darkening factor bs_image_bake_backdrop applies at (x, y), for tests
  * and for anything that must match it. */
 float bs_backdrop_shade(float base, float fx, float fy);
+
+/* GL's mip chain for a w x h image: level l is max(1, w >> l) by
+ * max(1, h >> l), down to 1 x 1, so this many levels. */
+int bs_image_mip_levels(int w, int h);
+/* Where level `level` starts in a chain of RGBA levels laid end to end,
+ * in bytes (the chain's size for level == bs_image_mip_levels). */
+size_t bs_image_mip_offset(int w, int h, int level);
+/* Appends the mip levels after an RGBA image's pixels (px grows to the
+ * whole chain), each a 2x2 box average of the one before (rounded; at an
+ * odd edge the last row or column is left out, at a size of 1 it is
+ * repeated), so the renderer needn't make them on the GPU. Returns
+ * bs_image_mip_levels. */
+int bs_image_add_mips(bs_image *img);
 
 /* A vertical gradient from `top` to `bottom` (RGB), for generated cards. */
 void bs_image_fill_gradient(bs_image *img, const uint8_t top[3], const uint8_t bottom[3]);

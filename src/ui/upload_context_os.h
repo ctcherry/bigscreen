@@ -12,6 +12,12 @@
 
 typedef struct bs_upload_context bs_upload_context;
 
+/* Whether art goes up on the upload thread unless BIGSCREEN_UPLOAD_THREAD
+ * says (0 or 1): yes on Linux; no on Windows, where NVIDIA keeps a driver
+ * thread waking 10 times a second for every context that has existed
+ * (ticket 24), so one context is the default there. */
+bool bs_upload_thread_by_default(void);
+
 /* On the loop thread, with its context current: a context sharing it, or
  * NULL (logged where it is a surprise) to upload on the loop thread. */
 bs_upload_context *bs_upload_context_create(void);

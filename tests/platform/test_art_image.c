@@ -192,6 +192,39 @@ static void test_gradient_runs_top_to_bottom(void)
     bs_image_free(&img);
 }
 
+static void test_mip_chain_matches_gl_sizes_and_averages(void)
+{
+    CHECK_INT(bs_image_mip_levels(480, 720), 10);
+    CHECK_INT(bs_image_mip_levels(1, 1), 1);
+    CHECK_INT(bs_image_mip_levels(5, 3), 3);
+    /* 5x3, 2x1, 1x1 */
+    CHECK_INT((int)bs_image_mip_offset(5, 3, 1), 60);
+    CHECK_INT((int)bs_image_mip_offset(5, 3, 2), 68);
+    CHECK_INT((int)bs_image_mip_offset(5, 3, 3), 72);
+    bs_image img = solid(5, 3, 4, 0, 0, 0);
+    for (int y = 0; y < 3; y++)
+        for (int x = 0; x < 5; x++)
+            px(&img, x, y)[0] = (uint8_t)(10 * x + 100 * y);
+    px(&img, 1, 1)[3] = 0;
+    CHECK_INT(bs_image_add_mips(&img), 3);
+    const uint8_t *l1 = img.px + 60, *l2 = img.px + 68;
+    CHECK_INT(l1[0], 55);  /* (0 + 10 + 100 + 110) / 4: rows 0-1, columns 0-1 */
+    CHECK_INT(l1[4], 75);  /* columns 2-3; column 4 and row 2 are left out */
+    CHECK_INT(l1[3], 191); /* one transparent pixel of four: (3 * 255 + 2) / 4 */
+    CHECK_INT(l2[0], 65);  /* the 1x1 averages the 2x1 */
+    CHECK_INT(l1[7], 255);
+    bs_image_free(&img);
+    /* A flat colour stays flat all the way down. */
+    bs_image flat = solid(37, 53, 4, 200, 100, 50);
+    int levels = bs_image_add_mips(&flat);
+    const uint8_t *last = flat.px + bs_image_mip_offset(37, 53, levels - 1);
+    CHECK_INT(last[0], 200);
+    CHECK_INT(last[1], 100);
+    CHECK_INT(last[2], 50);
+    CHECK_INT(last[3], 255);
+    bs_image_free(&flat);
+}
+
 int main(void)
 {
     RUN(test_fit_keeps_the_aspect_and_never_upscales);
@@ -204,5 +237,6 @@ int main(void)
     RUN(test_darken_scales_colour_not_alpha);
     RUN(test_the_baked_backdrop_darkens_toward_the_left_and_bottom);
     RUN(test_gradient_runs_top_to_bottom);
+    RUN(test_mip_chain_matches_gl_sizes_and_averages);
     return test_report();
 }

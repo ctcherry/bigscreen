@@ -21,9 +21,13 @@
 #include "core/screen_model.h"
 
 #define BS_SCREEN_FADE_MS 150.0
-/* Art texture uploads per frame (spec module 10). */
-#define BS_UPLOAD_BUDGET_ANIMATING_MS 2.0
-#define BS_UPLOAD_BUDGET_IDLE_MS 8.0
+/* Art texture uploads per frame (spec module 10) when the loop uploads
+ * (Windows' default: textures.h): the loop's CPU time plus the GPU time
+ * the uploads are estimated to take, in ms. Tight enough that a frame with
+ * uploads stays within half a 60 Hz vsync (8.33 ms) also when nothing
+ * moves, as a bench phase counts every frame (ticket 24). */
+#define BS_UPLOAD_BUDGET_ANIMATING_MS 1.0
+#define BS_UPLOAD_BUDGET_IDLE_MS 3.0
 
 typedef struct bs_renderer bs_renderer;
 struct bs_artwork;
