@@ -60,6 +60,10 @@ const bs_display_port *bs_display_adapter_port(bs_display_adapter *a);
 /* Starts (or with NULL stops) the watcher thread that calls `wake` when
  * the compositor has sent something. */
 void bs_display_adapter_set_wake(bs_display_adapter *a, void (*wake)(void));
+/* The loop saw one of SDL's display events (ticket 18): the backend reads
+ * its Displays again where it can't watch them itself (Windows), and
+ * queues any gone or back for the drain. NULL is fine. */
+void bs_display_adapter_displays_changed(bs_display_adapter *a);
 /* Reads what arrived and delivers each answer (applied or failed), in the
  * order asked, and the Display going and coming back (`change`, may be
  * NULL), in order with them. Returns how many were delivered. */

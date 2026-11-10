@@ -20,8 +20,9 @@
  * Windows: the one the window is on, else the primary).
  *
  * Displays coming and going (ticket 17) are pushed into the same queue as
- * GONE/BACK entries, by name, by the pump (Wayland: an output removed or
- * added; Windows: SDL's display events handed to the backend).
+ * GONE/BACK entries, by name: by the pump on Wayland (an output removed or
+ * added), and on Windows by bs_display_os_displays_changed, which the loop
+ * calls on SDL's display events (ticket 18).
  *
  * Mode changes are asynchronous. set_mode and restore_desktop return a
  * request id (> 0), or 0 when nothing was asked. Each answer, applied or
@@ -125,6 +126,12 @@ uint32_t bs_display_os_restore_desktop(bs_display_os *os, const char *display, c
  * timeout_ms passes. 0, or -1 once the connection is lost. Also tells the
  * watcher the loop has read what woke it. */
 int bs_display_os_pump(bs_display_os *os, uint32_t wait_id, int timeout_ms);
+
+/* The Displays may have changed (the loop saw one of SDL's display
+ * events): a backend that can't watch them itself reads them again and
+ * queues each Display gone or back by name (presence.h), then wakes the
+ * loop. A no-op where the pump already reports them (Wayland). */
+void bs_display_os_displays_changed(bs_display_os *os);
 
 /* Starts (or with NULL stops) a watcher that calls `wake` from another
  * thread when something has arrived to pump. A backend that answers

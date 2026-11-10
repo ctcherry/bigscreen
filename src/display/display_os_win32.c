@@ -3,7 +3,10 @@
  * Display is named by its CCD friendly name and resolved to its
  * \\.\DISPLAYn device at every call. Switch and restore are synchronous:
  * the answer goes into the queue before the call returns, and the wake
- * (if any) tells the loop to drain it. There is no watcher thread.
+ * (if any) tells the loop to drain it. There is no watcher thread: the
+ * Displays going and coming back (ticket 18) are read again when the loop
+ * hands over one of SDL's display events, and diffed by name against the
+ * last read (presence.h).
  */
 #include "display/display_os.h"
 
@@ -12,12 +15,29 @@
 
 #include "display/display_win32.h"
 #include "display/mode_rules.h"
+#include "display/presence.h"
 
 struct bs_display_os {
     bs_display_answers *answers;
     uint32_t next_id;
     void (*wake)(void);
+    bs_display_presence present; /* the Displays at the last read */
 };
+
+/* Reads the Displays' names into `present`, queueing what changed when
+ * `q` is set. How many changed. */
+static size_t read_present(bs_display_os *os, bs_display_answers *q)
+{
+    bs_display_win32_list list;
+    bs_display_win32_list_read(&list);
+    const char *names[BS_DISPLAY_PRESENCE_MAX];
+    size_t n = 0;
+    for (size_t i = 0; i < list.count && n < BS_DISPLAY_PRESENCE_MAX; i++)
+        names[n++] = list.items[i].name;
+    size_t changed = bs_display_presence_update(&os->present, names, n, q);
+    bs_display_win32_list_free(&list);
+    return changed;
+}
 
 bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
 {
@@ -26,6 +46,7 @@ bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
     if (!os)
         abort();
     os->answers = answers;
+    read_present(os, NULL);
     return os;
 }
 
@@ -121,6 +142,12 @@ int bs_display_os_pump(bs_display_os *os, uint32_t wait_id, int timeout_ms)
     (void)wait_id;
     (void)timeout_ms;
     return 0;
+}
+
+void bs_display_os_displays_changed(bs_display_os *os)
+{
+    if (read_present(os, os->answers) && os->wake)
+        os->wake();
 }
 
 bool bs_display_os_set_wake(bs_display_os *os, void (*wake)(void))

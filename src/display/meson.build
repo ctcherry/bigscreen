@@ -7,10 +7,10 @@
 # link it with a fake.
 #
 # mode_rules.c is the Win32 backend's pure part (exact rates, the mode
-# list, which devices are skipped), built everywhere so its tests run on
-# every OS.
+# list, which devices are skipped), and presence.c its Displays gone and
+# back by name (ticket 18), built everywhere so their tests run on every OS.
 bigscreen_display_shared = static_library('bigscreen_display_shared',
-  files('answers.c', 'backstop.c', 'marker.c', 'mode_rules.c'),
+  files('answers.c', 'backstop.c', 'marker.c', 'mode_rules.c', 'presence.c'),
   include_directories: src_inc,
   dependencies: [osfile_dep],
 )

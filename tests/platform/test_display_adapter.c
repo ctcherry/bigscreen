@@ -15,6 +15,7 @@
 #include "display/backstop.h"
 #include "display/display_os.h"
 #include "display/marker.h"
+#include "display/presence.h"
 #include "platform/display_port.h"
 
 /* ---- The fake backend ------------------------------------------------------- */
@@ -33,6 +34,10 @@ static struct fake {
     bool refuse;          /* set_mode and restore_desktop ask nothing */
     bool next_fails;      /* the next answer is "failed" */
     bool gone;            /* the Display is unplugged (ticket 17) */
+    bool reads_on_change; /* gone/back found by reading again when told (Windows, ticket 18) */
+    const char *other;    /* another Display, or NULL */
+    int changed_calls;
+    bs_display_presence present;
     /* What was asked. */
     int sets, restores;
     bs_display_os_mode last_asked;
@@ -75,6 +80,18 @@ static bool names_ours(const char *display)
     return !fake.gone && (!display || !display[0] || strcmp(display, fake.name) == 0);
 }
 
+/* The Displays there now, diffed into `q` (Windows' way, presence.h). */
+static size_t fake_read(bs_display_answers *q)
+{
+    const char *names[2];
+    size_t n = 0;
+    if (!fake.gone)
+        names[n++] = fake.name;
+    if (fake.other)
+        names[n++] = fake.other;
+    return bs_display_presence_update(&fake.present, names, n, q);
+}
+
 bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
 {
     if (fake.fail_open) {
@@ -82,6 +99,7 @@ bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
         return NULL;
     }
     fake.answers = answers;
+    fake_read(NULL);
     return &the_os;
 }
 
@@ -159,6 +177,13 @@ int bs_display_os_pump(bs_display_os *os, uint32_t wait_id, int timeout_ms)
         fake.in_flight = false;
     }
     return 0;
+}
+
+void bs_display_os_displays_changed(bs_display_os *os)
+{
+    fake.changed_calls++;
+    if (fake.reads_on_change && fake_read(fake.answers) && fake.wake)
+        fake.wake();
 }
 
 bool bs_display_os_set_wake(bs_display_os *os, void (*wake)(void))
@@ -596,6 +621,35 @@ static void test_forget_drops_the_late_answer_and_keeps_the_marker(void)
     world_end(&w);
 }
 
+/* Windows (ticket 18): the loop hands SDL's display events to the adapter,
+ * the backend reads its Displays again, and what changed comes through the
+ * drain as on Wayland: a blip in order after the switch's answer, another
+ * Display's coming and going dropped. */
+static void test_displays_changed_reads_again_and_drains_gone_and_back(void)
+{
+    fake_reset();
+    fake.sync = true;
+    fake.reads_on_change = true;
+    fake.name = "KYREL-AVR";
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    bs_display_adapter_displays_changed(w.a); /* nothing changed */
+    CHECK_INT((int)drain(&w), 0);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    fake.gone = true; /* the re-lock blips hotplug */
+    bs_display_adapter_displays_changed(w.a);
+    fake.gone = false;
+    fake.other = "DELL U2720Q";
+    bs_display_adapter_displays_changed(w.a);
+    CHECK_INT((int)drain(&w), 3);
+    CHECK_INT(w.applied, 1);
+    CHECK_STR(w.changes, "-KYREL-AVR+KYREL-AVR");
+    CHECK_INT(fake.changed_calls, 3);
+    bs_display_adapter_displays_changed(NULL); /* no adapter: nothing */
+    world_end(&w);
+}
+
 /* Back: the backstop restores to the marker, or deletes it if the Display
  * is already at that mode. */
 static void test_the_backstop_on_return_restores_or_deletes_the_marker(void)
@@ -681,5 +735,6 @@ int main(void)
     RUN(test_a_display_found_later_is_adopted_when_it_comes);
     RUN(test_forget_drops_the_late_answer_and_keeps_the_marker);
     RUN(test_the_backstop_on_return_restores_or_deletes_the_marker);
+    RUN(test_displays_changed_reads_again_and_drains_gone_and_back);
     return test_report();
 }

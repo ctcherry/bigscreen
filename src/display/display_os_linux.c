@@ -201,6 +201,10 @@ static void stop_watching(bs_display_os *os)
     os->stopping = false;
 }
 
+/* The Wayland library reports outputs gone and back itself, through the
+ * pump (ticket 17). */
+void bs_display_os_displays_changed(bs_display_os *os) { (void)os; }
+
 bool bs_display_os_set_wake(bs_display_os *os, void (*wake)(void))
 {
     atomic_store(&os->wake, wake);

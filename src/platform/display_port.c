@@ -148,6 +148,12 @@ void bs_display_adapter_set_wake(bs_display_adapter *a, void (*wake)(void))
         BS_LOG_E("display", "can't start the display watcher");
 }
 
+void bs_display_adapter_displays_changed(bs_display_adapter *a)
+{
+    if (a && a->os)
+        bs_display_os_displays_changed(a->os);
+}
+
 /* Whether a gone/back event is about our Display. Before one was found, a
  * Display coming back (with no `output` set) becomes ours. */
 static bool ours(bs_display_adapter *a, const bs_display_answer *r)
