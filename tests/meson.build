@@ -249,10 +249,11 @@ test('test_display_presence',
 
 # tests/ui/: the renderer's pure layout and tween math, where the window
 # counts as hidden (the Display lost, minimised, the display off), the
-# Windows pacer's vblank arithmetic and the dev aids' parsing (no SDL, GL
-# or display), on every OS. The drawing itself is checked by screenshot
+# Windows pacer's vblank arithmetic, the dev aids' parsing and the bench's
+# idle wakeup rules (no SDL, GL or display), on every OS. The drawing itself is checked by screenshot
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
+  'test_bench_rules',
   'test_dev_aids',
   'test_display_follow',
   'test_pace_rules',

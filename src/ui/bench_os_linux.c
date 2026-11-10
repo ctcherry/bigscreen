@@ -10,9 +10,10 @@
 #include <unistd.h>
 
 #include "core/log.h"
+#include "ui/bench_rules.h"
 
 const char bs_bench_os_switches_label[] = "voluntary context switches";
-const char bs_bench_os_wakeup_bar[] = "idle wakeups per second (all threads)";
+const char bs_bench_os_wakeup_bar[] = "idle wakeups per second, bigscreen's own threads";
 const char bs_bench_os_display_off_how[] = "kscreen-doctor";
 const char bs_bench_os_manual_hint[] = " (second terminal: kscreen-doctor --dpms off)";
 
@@ -99,16 +100,18 @@ int bs_bench_os_thread_switches(bs_bench_os_switches *out, int max)
     return n;
 }
 
-void bs_bench_os_thread_name(unsigned long tid, char *out, size_t size)
+void bs_bench_os_thread_info(unsigned long tid, bs_bench_os_thread *out)
 {
     char path[64];
     snprintf(path, sizeof path, "/proc/self/task/%lu/comm", tid);
     FILE *f = fopen(path, "r");
-    if (!f || !fgets(out, (int)size, f))
-        snprintf(out, size, "?");
+    if (!f || !fgets(out->name, (int)sizeof out->name, f))
+        snprintf(out->name, sizeof out->name, "?");
     if (f)
         fclose(f);
-    out[strcspn(out, "\n")] = '\0';
+    out->name[strcspn(out->name, "\n")] = '\0';
+    snprintf(out->origin, sizeof out->origin, "%.63s", out->name); /* comm is 15 at most */
+    out->ours = !bs_bench_comm_is_driver(out->name);
 }
 
 /* The loop runs on the main thread, whose tid is the pid. */

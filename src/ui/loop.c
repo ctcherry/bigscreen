@@ -653,6 +653,13 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     BS_LOG_I("ui", "SDL %d.%d.%d, %s, GL %s (%s), %dx%d pixels", SDL_MAJOR_VERSION, SDL_MINOR_VERSION,
              SDL_MICRO_VERSION, SDL_GetCurrentVideoDriver(), (const char *)glGetString(GL_VERSION),
              (const char *)glGetString(GL_RENDERER), L.fb_w, L.fb_h);
+    /* Before the renderer (its upload context) and the workers: the bench
+     * samples one plain GL window and context as the driver baseline. */
+    if (opt->bench) {
+        L.bench = bs_bench_create(L.window, bs_pacer_owns_frames(L.pacer), bs_pacer_label(L.pacer, false),
+                                  bs_pacer_label(L.pacer, true));
+        bs_pacer_set_observer(L.pacer, bs_bench_frame_callback, L.bench);
+    }
     L.renderer = bs_renderer_create(opt->font_dir, opt->art_dir, error);
     if (!L.renderer)
         goto out;
@@ -664,11 +671,6 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     bs_ui_raise_attach(L.window); /* a second launch can now raise it */
     L.winos = bs_window_os_attach(L.window);
 
-    if (opt->bench) {
-        L.bench = bs_bench_create(L.window, bs_pacer_owns_frames(L.pacer), bs_pacer_label(L.pacer, false),
-                                  bs_pacer_label(L.pacer, true));
-        bs_pacer_set_observer(L.pacer, bs_bench_frame_callback, L.bench);
-    }
     run(&L);
     BS_LOG_I("ui", "window closed after %ld frames", L.frames);
     rc = 0;

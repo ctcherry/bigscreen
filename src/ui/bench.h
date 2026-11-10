@@ -19,8 +19,18 @@
  *   frame CPU+GPU p95 <= half the vsync budget        (animating phases)
  *   missed vsyncs <= 1%, none ahead of the display    (animating phases)
  *   0 frames while hidden or in standby
- *   idle: 0 frames, < 1 wakeup/s over all threads
- *   cold start to Home < 1000 ms
+ *   idle: 0 frames, < 1 wakeup/s on bigscreen's own threads (the loop, our
+ *         workers, SDL's and mpv's), with the driver's and the OS's threads
+ *         listed beside it by module and not judged; but no more driver/OS
+ *         threads waking >= 1/s, and no materially higher driver/OS rate,
+ *         than a baseline of one plain GL window and context (bench_rules.h;
+ *         ticket 24's amendment, 2026-11-10)
+ *   cold start to Home < 1000 ms (less the baseline's sample)
+ *
+ * The baseline is sampled at create, before the renderer, its upload
+ * context and the workers exist (3 s, 1 s short). The idle phase starts
+ * once no frame has been drawn for BS_TEXTURES_UPLOAD_IDLE_S + 1 s, so the
+ * upload thread has parked its context.
  *
  * Environment (read here; the CLI only has --bench):
  *   BIGSCREEN_BENCH_JSON=<file>   where the JSON goes (default ./bigscreen-bench.json)
@@ -31,6 +41,9 @@
  *                                 on Linux; SC_MONITORPOWER, then a SendInput move, on Windows)
  *   BIGSCREEN_BENCH_SHORT=1       a quarter-length script, for mechanics checks
  *   BIGSCREEN_BENCH_LAYERS=1      GPU time per layer (gfx.h's timestamps) in the report and JSON
+ *   BIGSCREEN_BENCH_DRIVER_BASELINE="threads=<n>,rate=<per s>"
+ *                                 a stored baseline for this machine instead of the sample at
+ *                                 create; "baseline unknown" (the guard skipped) with neither
  *   BIGSCREEN_BENCH_TRACE=<file>  one line per frame: phase, CPU/GPU ms, swap interval, the wait
  *                                 for the frame callback (and the layers, with the above)
  */
@@ -44,7 +57,8 @@
 
 typedef struct bs_bench bs_bench;
 
-/* Needs the GL context current. `owns_frames`: the pacer paces from the
+/* Needs the GL context current, and is called before the renderer and the
+ * workers start: it samples the driver baseline first. `owns_frames`: the pacer paces from the
  * Wayland frame callback (its timestamps then measure the vsyncs).
  * `pacing`, `pacing_json`: how, for the report (bs_pacer_label). */
 bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *pacing, const char *pacing_json);

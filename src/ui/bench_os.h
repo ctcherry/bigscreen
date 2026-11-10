@@ -8,6 +8,9 @@
  *   bench_os_win32.c  GetProcessTimes, NtQuerySystemInformation's per-thread
  *                     ContextSwitches, GetThreadDescription and each
  *                     thread's start module, SC_MONITORPOWER and SendInput
+ *
+ * Each sorts its threads into bigscreen's own and a driver's or the OS's
+ * with bench_rules.h: Windows by start module, Linux by comm.
  */
 #ifndef BS_UI_BENCH_OS_H
 #define BS_UI_BENCH_OS_H
@@ -25,7 +28,8 @@ typedef struct bs_bench_os_switches {
 /* What bs_bench_os_thread_switches counts, for the report: "voluntary
  * context switches" on Linux, "context switches (all)" on Windows. */
 extern const char bs_bench_os_switches_label[];
-/* The idle wakeup bar's wording, naming what is counted. */
+/* The idle wakeup bar's wording, naming what is counted: bigscreen's own
+ * threads (bench_rules.h). */
 extern const char bs_bench_os_wakeup_bar[];
 /* How the display is turned off with BIGSCREEN_BENCH_DPMS=1, for the
  * standby prompt ("kscreen-doctor"). */
@@ -44,11 +48,20 @@ int bs_bench_os_thread_switches(bs_bench_os_switches *out, int max);
 /* The calling thread's id, as bs_bench_os_thread_switches names it. Call it
  * on the loop thread (bench.c does, at create). */
 unsigned long bs_bench_os_main_thread_id(void);
-/* A thread of this process, named for the report: its name ("art-0";
- * Linux: comm, Windows: GetThreadDescription) and, on Windows, the module
- * it started in ("nvoglv64.dll"), which tells a driver's thread from ours.
- * "?" when the OS won't say (it may have ended). */
-void bs_bench_os_thread_name(unsigned long tid, char *out, size_t size);
+/* A thread of this process, named for the report and sorted into ours or
+ * a driver's/the OS's (bench_rules.h). */
+typedef struct bs_bench_os_thread {
+    /* Its name ("art-0"; Linux: comm, Windows: GetThreadDescription) and,
+     * on Windows, the module it started in: "art-0 (ucrtbase.dll)". "?"
+     * when the OS won't say (it may have ended). */
+    char name[96];
+    /* What tells a driver's thread from ours, and groups the driver/OS
+     * threads in the report: Windows the start module ("nvoglv64.dll"),
+     * Linux the comm. "?" when unknown. */
+    char origin[64];
+    bool ours; /* unknown counts as ours */
+} bs_bench_os_thread;
+void bs_bench_os_thread_info(unsigned long tid, bs_bench_os_thread *out);
 /* Turn the display off and back on (BIGSCREEN_BENCH_DPMS=1). They return
  * at once; failures are logged. */
 void bs_bench_os_display_off(SDL_Window *window);

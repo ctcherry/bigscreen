@@ -14,8 +14,10 @@
 #include "core/util.h"
 #include "osfile/osfile.h"
 #include "ui/bench_os.h"
+#include "ui/bench_rules.h"
 #include "ui/gfx.h"
 #include "ui/mono.h"
+#include "ui/textures.h"
 
 #define COLD_START_BAR_MS 1000.0
 #define COLD_START_GIVE_UP_MS 30000.0
@@ -24,7 +26,15 @@
 #define QUIET_GIVE_UP_AFTER_HOME_MS 25000.0
 #define HIDE_GRACE_MS 600.0 /* the window needs a moment to be hidden / the output to stall */
 #define MISSED_BAR_PCT 1.0
-#define IDLE_WAKE_BAR_PER_S 1.0
+/* The idle phase starts once no frame has been drawn for this long, so the
+ * upload thread has parked its GL context (textures.h; on Windows that
+ * ends the driver's thread for it). */
+#define UPLOADS_PARKED_MS ((BS_TEXTURES_UPLOAD_IDLE_S + 1) * 1000.0)
+/* The driver baseline: one plain GL window and context, idle, sampled at
+ * create before the renderer, its upload context and the workers exist. */
+#define DRIVER_BASELINE_SETTLE_MS 500.0
+#define DRIVER_BASELINE_MS 3000.0
+#define DRIVER_BASELINE_SHORT_MS 1000.0
 #define QRING 4
 
 enum { P_LOAD, P_IDLE, P_HOME_SCROLL, P_HOME_FANART, P_MOVIES_GRID, P_PAGES, P_STANDBY, P_HIDDEN, P_COUNT };
@@ -85,7 +95,7 @@ static double pct(dv *d, double p)
 typedef struct thread_wakes {
     unsigned long tid;
     long n;
-    char name[96];
+    bs_bench_os_thread who;
 } thread_wakes;
 
 typedef struct phase {
@@ -101,6 +111,8 @@ typedef struct phase {
     long sleeps; /* the loop went to sleep (and so woke again) */
     thread_wakes top[TOP_THREADS]; /* idle phases: the threads that switched most */
     int top_n;
+    bool switches_known;  /* the OS gave both snapshots */
+    bs_bench_split split; /* idle phases: ours against the driver's/the OS's (bench_rules.h) */
     double cont_ms; /* sum of the back-to-back swap intervals */
     double wake_max_ms;
     double grace_ms; /* frames this far into the phase are not yet counted as "late" */
@@ -145,6 +157,14 @@ struct bs_bench {
 
     double t_create;
     unsigned long main_tid; /* the loop thread, for the main thread's switches */
+    /* The driver baseline (bench_rules.h): measured here, or from
+     * BIGSCREEN_BENCH_DRIVER_BASELINE; base_from NULL = unknown. */
+    const char *base_from;
+    bs_bench_driver drv_base;
+    bs_bench_split base_split; /* when measured here */
+    double base_pause_ms;      /* the sample's time, taken off the cold start */
+    char guard_what[160], guard_note[96];
+    char modules_note[512];
     double cold_ms, cold_abs;
     bool gave_up;
     uint64_t seen_rev;
@@ -181,8 +201,18 @@ struct bs_bench {
 
 /* ---- Phases ------------------------------------------------------------- */
 
+/* A thread's switches since `snap`. One missing there started in between
+ * (or took an ended thread's id), so all of its count is new. */
+static long switched(const bs_bench_os_switches *snap, int snap_n, const bs_bench_os_switches *now)
+{
+    for (int j = 0; j < snap_n; j++)
+        if (snap[j].tid == now->tid)
+            return now->count >= snap[j].count ? (long)(now->count - snap[j].count) : (long)now->count;
+    return (long)now->count;
+}
+
 /* An idle phase's busiest threads, named while they still run. */
-static void note_thread(phase *p, unsigned long tid, long n)
+static void note_thread(phase *p, unsigned long tid, long n, const bs_bench_os_thread *who)
 {
     if (n <= 0)
         return;
@@ -194,7 +224,7 @@ static void note_thread(phase *p, unsigned long tid, long n)
     int last = p->top_n < TOP_THREADS ? p->top_n : TOP_THREADS - 1;
     for (int k = last; k > at; k--)
         p->top[k] = p->top[k - 1];
-    p->top[at] = (thread_wakes){.tid = tid, .n = n};
+    p->top[at] = (thread_wakes){.tid = tid, .n = n, .who = *who};
     if (p->top_n < TOP_THREADS)
         p->top_n++;
 }
@@ -208,19 +238,24 @@ static void phase_end(bs_bench *b, double now)
     p->cpu1_ms = bs_bench_os_cpu_ms();
     bs_bench_os_switches end[MAX_TIDS];
     int en = bs_bench_os_thread_switches(end, MAX_TIDS);
-    for (int i = 0; i < en; i++)
-        for (int j = 0; j < p->snap_n; j++)
-            if (p->snap[j].tid == end[i].tid) {
-                long d = (long)(end[i].count - p->snap[j].count);
-                p->sw_all += d;
-                if (end[i].tid == b->main_tid)
-                    p->sw_main += d;
-                if (defs[b->cur].idle)
-                    note_thread(p, end[i].tid, d);
-                break;
-            }
-    for (int k = 0; k < p->top_n; k++)
-        bs_bench_os_thread_name(p->top[k].tid, p->top[k].name, sizeof p->top[k].name);
+    bool idle = defs[b->cur].idle;
+    p->switches_known = en > 0 && p->snap_n > 0;
+    bs_bench_split_init(&p->split, (p->t1 - p->t0) / 1000.0);
+    for (int i = 0; i < en; i++) {
+        long d = switched(p->snap, p->snap_n, &end[i]);
+        p->sw_all += d;
+        if (end[i].tid == b->main_tid)
+            p->sw_main += d;
+        if (idle && d > 0) {
+            /* Named while they still run. */
+            bs_bench_os_thread who;
+            bs_bench_os_thread_info(end[i].tid, &who);
+            if (end[i].tid == b->main_tid)
+                who.ours = true;
+            bs_bench_split_add(&p->split, who.origin, who.ours, d);
+            note_thread(p, end[i].tid, d, &who);
+        }
+    }
 }
 
 static void set_phase(bs_bench *b, int idx, double now)
@@ -421,13 +456,15 @@ bool bs_bench_poll(bs_bench *b, bs_core *core, double now)
             b->seen_rev = rev;
             b->rev_changed_at = now;
         }
+        bool quiet = now - b->rev_changed_at >= QUIET_BEFORE_SCRIPT_MS &&
+                     (!b->have_prev || now - b->last_swap >= UPLOADS_PARKED_MS);
         bool settled = now >= b->cold_abs + SETTLE_AFTER_HOME_MS &&
-                       (now - b->rev_changed_at >= QUIET_BEFORE_SCRIPT_MS ||
-                        now >= b->cold_abs + QUIET_GIVE_UP_AFTER_HOME_MS);
+                       (quiet || now >= b->cold_abs + QUIET_GIVE_UP_AFTER_HOME_MS);
         if (b->cold_ms >= 0 && settled) {
             b->base = now;
             build_script(b);
-            BS_LOG_I("bench", "script starts: %zu steps", b->nsteps);
+            BS_LOG_I("bench", "script starts: %zu steps%s", b->nsteps,
+                     quiet ? "" : " (gave up waiting for the model and the frames to hold still)");
         } else if (b->cold_ms < 0 && now - b->t_create > COLD_START_GIVE_UP_MS) {
             BS_LOG_E("bench", "no Home with cards after %.0f s: sync the catalog first (--sync-once)",
                      COLD_START_GIVE_UP_MS / 1000);
@@ -455,6 +492,8 @@ double bs_bench_next_deadline_ms(const bs_bench *b)
         double due = b->cold_abs + SETTLE_AFTER_HOME_MS;
         if (b->rev_changed_at + QUIET_BEFORE_SCRIPT_MS > due)
             due = b->rev_changed_at + QUIET_BEFORE_SCRIPT_MS;
+        if (b->have_prev && b->last_swap + UPLOADS_PARKED_MS > due)
+            due = b->last_swap + UPLOADS_PARKED_MS;
         double cap = b->cold_abs + QUIET_GIVE_UP_AFTER_HOME_MS;
         return due < cap ? due : cap;
     }
@@ -462,6 +501,67 @@ double bs_bench_next_deadline_ms(const bs_bench *b)
 }
 
 /* ---- Create / hooks ----------------------------------------------------- */
+
+/* Sleeps, keeping the window's messages moving (Windows calls a window
+ * that doesn't take them for 5 s hung). */
+static void pause_ms(double ms)
+{
+    double until = bs_mono_ms() + ms;
+    for (double left = ms; left > 0; left = until - bs_mono_ms()) {
+        SDL_PumpEvents();
+        SDL_Delay((Uint32)(left < 250 ? ceil(left) : 250));
+    }
+}
+
+/* The driver baseline (bench_rules.h): BIGSCREEN_BENCH_DRIVER_BASELINE, or
+ * a sample of this process with one plain GL window and context, before
+ * the renderer (and its upload context) and the workers exist. */
+static void driver_baseline(bs_bench *b)
+{
+    const char *e = getenv("BIGSCREEN_BENCH_DRIVER_BASELINE");
+    if (e && e[0]) {
+        if (bs_bench_parse_driver_baseline(e, &b->drv_base)) {
+            b->base_from = "BIGSCREEN_BENCH_DRIVER_BASELINE";
+            BS_LOG_I("bench", "driver baseline from BIGSCREEN_BENCH_DRIVER_BASELINE: %d threads, %.2f/s",
+                     b->drv_base.threads, b->drv_base.rate);
+            return;
+        }
+        BS_LOG_W("bench", "BIGSCREEN_BENCH_DRIVER_BASELINE=\"%s\" isn't \"threads=<n>,rate=<per s>\": "
+                 "measuring it here", e);
+    }
+    double t0 = bs_mono_ms();
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    SDL_GL_SwapWindow(b->win);
+    pause_ms(DRIVER_BASELINE_SETTLE_MS);
+    static bs_bench_os_switches start[MAX_TIDS], end[MAX_TIDS];
+    int sn = bs_bench_os_thread_switches(start, MAX_TIDS);
+    double s0 = bs_mono_ms();
+    pause_ms(b->short_run ? DRIVER_BASELINE_SHORT_MS : DRIVER_BASELINE_MS);
+    int en = bs_bench_os_thread_switches(end, MAX_TIDS);
+    double s1 = bs_mono_ms();
+    b->base_pause_ms = s1 - t0;
+    if (!sn || !en) {
+        BS_LOG_W("bench", "driver baseline unknown: the OS wouldn't list the threads");
+        return;
+    }
+    bs_bench_split_init(&b->base_split, (s1 - s0) / 1000.0);
+    for (int i = 0; i < en; i++) {
+        long d = switched(start, sn, &end[i]);
+        if (d <= 0)
+            continue;
+        bs_bench_os_thread who;
+        bs_bench_os_thread_info(end[i].tid, &who);
+        if (end[i].tid == b->main_tid)
+            who.ours = true;
+        bs_bench_split_add(&b->base_split, who.origin, who.ours, d);
+    }
+    b->drv_base = bs_bench_split_driver(&b->base_split);
+    b->base_from = "in-process";
+    BS_LOG_I("bench", "driver baseline (one plain GL window and context, %.1f s): %d driver/OS threads at >= %.0f/s, "
+             "%.2f/s in all",
+             b->base_split.secs, b->drv_base.threads, BS_BENCH_DRIVER_ACTIVE_PER_S, b->drv_base.rate);
+}
 
 bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *pacing, const char *pacing_json)
 {
@@ -500,8 +600,9 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
     if (e && e[0])
         b->trace_path = bs_xstrdup(e);
 
-    b->t_create = bs_mono_ms();
     b->main_tid = bs_bench_os_main_thread_id();
+    driver_baseline(b);
+    b->t_create = bs_mono_ms();
     set_phase(b, P_LOAD, b->t_create);
     BS_LOG_I("bench", "%.3f Hz (%.2f ms budget), pacing %s, timer queries %s", b->hz, b->period_ms,
              b->owns ? "from the frame callback" : "by swap interval 1", b->timer_queries ? "on" : "unavailable");
@@ -623,7 +724,7 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
             for (size_t i = 0; i < model->section_count; i++)
                 cards = cards || model->sections[i].item_count > 0;
         if (cards) {
-            b->cold_ms = bs_bench_os_since_start_ms();
+            b->cold_ms = bs_bench_os_since_start_ms() - b->base_pause_ms; /* not the baseline's sample */
             b->cold_abs = now;
             BS_LOG_I("bench", "first Home frame with cards, %.0f ms after the process started", b->cold_ms);
         }
@@ -720,7 +821,7 @@ void bs_bench_frame_callback(void *user, uint32_t time_ms)
 
 /* ---- Report ------------------------------------------------------------- */
 
-typedef enum verdict { V_PASS, V_FAIL, V_SKIP } verdict;
+typedef enum verdict { V_PASS, V_FAIL, V_SKIP, V_INFO } verdict; /* info: reported, not judged */
 typedef struct bar {
     const char *phase;
     const char *what;
@@ -765,6 +866,76 @@ static void json_num(FILE *f, const char *key, double v, bool last)
         fprintf(f, "\"%s\": %.3f%s", key, v, last ? "" : ", ");
 }
 
+/* "nvoglv64.dll 10.02/s (1 thread, 1 at >= 1/s); ntdll.dll 0.03/s (2 threads)" */
+static void modules_text(const bs_bench_split *s, char *out, size_t size)
+{
+    size_t used = 0;
+    out[0] = '\0';
+    for (int m = 0; m < s->module_n && used < size; m++) {
+        const bs_bench_module *mod = &s->modules[m];
+        int w = snprintf(out + used, size - used, "%s%s %.2f/s (%d thread%s", m ? "; " : "", mod->name,
+                         s->secs > 0 ? (double)mod->n / s->secs : 0, mod->threads, mod->threads == 1 ? "" : "s");
+        if (w > 0 && (size_t)w < size - used && mod->active)
+            w += snprintf(out + used + (size_t)w, size - used - (size_t)w, ", %d at >= %.0f/s", mod->active,
+                          BS_BENCH_DRIVER_ACTIVE_PER_S);
+        if (w > 0 && (size_t)w < size - used)
+            w += snprintf(out + used + (size_t)w, size - used - (size_t)w, ")");
+        used += w > 0 ? (size_t)w : 0;
+    }
+    if (!s->module_n)
+        snprintf(out, size, "none");
+}
+
+static void json_modules(FILE *f, const bs_bench_split *s)
+{
+    fprintf(f, "[");
+    for (int m = 0; m < s->module_n; m++) {
+        const bs_bench_module *mod = &s->modules[m];
+        fprintf(f, "%s{\"module\": ", m ? ", " : "");
+        json_str(f, mod->name);
+        fprintf(f, ", \"threads\": %d, \"active_threads\": %d, \"ctx_switches\": %ld, ", mod->threads, mod->active,
+                mod->n);
+        json_num(f, "per_s", s->secs > 0 ? (double)mod->n / s->secs : NAN, true);
+        fprintf(f, "}");
+    }
+    fprintf(f, "]");
+}
+
+/* The idle phase's bar on bigscreen's own threads, the driver/OS threads
+ * beside it (info), and the guard against the driver baseline. */
+static void idle_wakeup_bars(bs_bench *b, const phase *p, const char *pname, bar *bars, int *nb)
+{
+    double own = p->switches_known ? bs_bench_split_ours_per_s(&p->split) : NAN;
+    add_bar(bars, nb, pname, bs_bench_os_wakeup_bar, own, BS_BENCH_IDLE_WAKE_BAR_PER_S, "/s",
+            p->switches_known && own < BS_BENCH_IDLE_WAKE_BAR_PER_S ? V_PASS : V_FAIL,
+            p->switches_known ? NULL : "the OS wouldn't list the threads");
+    if (p->switches_known) {
+        modules_text(&p->split, b->modules_note, sizeof b->modules_note);
+        add_bar(bars, nb, pname, "driver/OS threads by module (reported, not judged)", NAN, NAN, "", V_INFO,
+                b->modules_note);
+    }
+    bs_bench_driver idle = p->switches_known ? bs_bench_split_driver(&p->split) : (bs_bench_driver){0};
+    bs_bench_guard g = bs_bench_driver_guard(idle, b->base_from ? b->drv_base : (bs_bench_driver){0});
+    if (g == BS_BENCH_GUARD_UNKNOWN) {
+        snprintf(b->guard_what, sizeof b->guard_what, "driver threads vs baseline: %s",
+                 b->base_from ? "no idle reading" : "baseline unknown");
+        add_bar(bars, nb, pname, b->guard_what, NAN, NAN, "/s", V_SKIP,
+                b->base_from ? "the OS wouldn't list the threads"
+                             : "set BIGSCREEN_BENCH_DRIVER_BASELINE=\"threads=<n>,rate=<per s>\"");
+        return;
+    }
+    snprintf(b->guard_what, sizeof b->guard_what, "driver threads vs baseline: %d vs %d, rate %.2f vs %.2f/s",
+             idle.threads, b->drv_base.threads, idle.rate, b->drv_base.rate);
+    if (g == BS_BENCH_GUARD_MORE_THREADS)
+        snprintf(b->guard_note, sizeof b->guard_note, "more driver/OS threads waking >= %.0f/s than the baseline",
+                 BS_BENCH_DRIVER_ACTIVE_PER_S);
+    else
+        snprintf(b->guard_note, sizeof b->guard_note, "driver/OS rate over baseline x %.2f + %.1f/s",
+                 BS_BENCH_DRIVER_RATE_FACTOR, BS_BENCH_DRIVER_RATE_SLACK_PER_S);
+    add_bar(bars, nb, pname, b->guard_what, idle.rate, bs_bench_driver_rate_limit(b->drv_base.rate), "/s",
+            g == BS_BENCH_GUARD_PASS ? V_PASS : V_FAIL, g == BS_BENCH_GUARD_PASS ? NULL : b->guard_note);
+}
+
 bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, int fb_w, int fb_h)
 {
     set_phase(b, -1, bs_mono_ms());
@@ -789,9 +960,29 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         fprintf(jf, "  \"refresh_hz\": %.3f, \"vsync_budget_ms\": %.3f, \"pacing\": \"%s\", \"timer_queries\": %s,\n",
                 b->hz, budget, b->pacing_json, b->timer_queries ? "true" : "false");
         if (b->cold_ms < 0)
-            fprintf(jf, "  \"cold_start_ms\": null,\n  \"phases\": [\n");
+            fprintf(jf, "  \"cold_start_ms\": null,\n");
         else
-            fprintf(jf, "  \"cold_start_ms\": %.1f,\n  \"phases\": [\n", b->cold_ms);
+            fprintf(jf, "  \"cold_start_ms\": %.1f,\n", b->cold_ms);
+        fprintf(jf, "  \"driver_baseline\": {\"source\": ");
+        if (b->base_from)
+            json_str(jf, b->base_from);
+        else
+            fprintf(jf, "null");
+        fprintf(jf, ", \"pause_ms\": %.1f, ", b->base_pause_ms);
+        json_num(jf, "seconds", b->base_from && b->base_split.secs > 0 ? b->base_split.secs : NAN, false);
+        if (b->base_from)
+            fprintf(jf, "\"threads\": %d, ", b->drv_base.threads);
+        else
+            fprintf(jf, "\"threads\": null, ");
+        json_num(jf, "ctx_switches_per_s", b->base_from ? b->drv_base.rate : NAN, false);
+        json_num(jf, "rate_limit_per_s", b->base_from ? bs_bench_driver_rate_limit(b->drv_base.rate) : NAN, false);
+        fprintf(jf, "\"by_module\": ");
+        json_modules(jf, &b->base_split);
+        fprintf(jf, "},\n");
+        fprintf(jf, "  \"driver_rate_factor\": %.2f, \"driver_rate_slack_per_s\": %.2f, "
+                "\"driver_active_per_s\": %.2f,\n",
+                BS_BENCH_DRIVER_RATE_FACTOR, BS_BENCH_DRIVER_RATE_SLACK_PER_S, BS_BENCH_DRIVER_ACTIVE_PER_S);
+        fprintf(jf, "  \"phases\": [\n");
     }
     bool first_json = true;
     for (int i = 0; i < P_COUNT; i++) {
@@ -830,8 +1021,7 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         if (d->idle) {
             add_bar(bars, &nb, d->name, "frames drawn", (double)p->frames, 0, "", p->frames == 0 ? V_PASS : V_FAIL,
                     NULL);
-            add_bar(bars, &nb, d->name, bs_bench_os_wakeup_bar, sw_s, IDLE_WAKE_BAR_PER_S, "/s",
-                    sw_s < IDLE_WAKE_BAR_PER_S ? V_PASS : V_FAIL, NULL);
+            idle_wakeup_bars(b, p, d->name, bars, &nb);
         }
         if (d->silent)
             add_bar(bars, &nb, d->name, "frames drawn after the grace period", (double)p->late_frames, 0, "",
@@ -865,11 +1055,23 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
                 fprintf(jf, "\"ctx_switches_by_thread\": [");
                 for (int k = 0; k < p->top_n; k++) {
                     fprintf(jf, "%s{\"tid\": %lu, \"name\": ", k ? ", " : "", p->top[k].tid);
-                    json_str(jf, p->top[k].name);
-                    fprintf(jf, ", \"ctx_switches\": %ld, \"loop\": %s}", p->top[k].n,
+                    json_str(jf, p->top[k].who.name);
+                    fprintf(jf, ", \"origin\": ");
+                    json_str(jf, p->top[k].who.origin);
+                    fprintf(jf, ", \"ours\": %s, \"ctx_switches\": %ld, \"loop\": %s}",
+                            p->top[k].who.ours ? "true" : "false", p->top[k].n,
                             p->top[k].tid == b->main_tid ? "true" : "false");
                 }
                 fprintf(jf, "], ");
+                bool known = p->switches_known;
+                fprintf(jf, "\"own_ctx_switches\": %ld, ", p->split.ours);
+                json_num(jf, "own_ctx_switches_per_s", known ? bs_bench_split_ours_per_s(&p->split) : NAN, false);
+                fprintf(jf, "\"driver_ctx_switches\": %ld, ", p->split.driver);
+                json_num(jf, "driver_ctx_switches_per_s", known ? bs_bench_split_driver_per_s(&p->split) : NAN,
+                         false);
+                fprintf(jf, "\"driver_threads\": %d, \"driver_threads_by_module\": ", p->split.driver_threads);
+                json_modules(jf, &p->split);
+                fprintf(jf, ", ");
             }
             json_num(jf, "process_cpu_pct", cpu_pct, !b->layers);
             if (b->layers) {
@@ -925,12 +1127,37 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         if (!p->top_n)
             printf("  none\n");
         for (int k = 0; k < p->top_n; k++)
-            printf("  %6ld  %6.2f/s  tid %-8lu %s%s\n", p->top[k].n, s > 0 ? (double)p->top[k].n / s : 0,
-                   p->top[k].tid, p->top[k].name, p->top[k].tid == b->main_tid ? " [the loop]" : "");
+            printf("  %6ld  %6.2f/s  tid %-8lu %s [%s]%s\n", p->top[k].n, s > 0 ? (double)p->top[k].n / s : 0,
+                   p->top[k].tid, p->top[k].who.name, p->top[k].who.ours ? "ours" : "driver/OS",
+                   p->top[k].tid == b->main_tid ? " [the loop]" : "");
+        if (p->switches_known) {
+            char mods[512];
+            modules_text(&p->split, mods, sizeof mods);
+            printf("  bigscreen's own threads %.2f/s; driver/OS threads %.2f/s, %d at >= %.0f/s: %s\n",
+                   bs_bench_split_ours_per_s(&p->split), bs_bench_split_driver_per_s(&p->split),
+                   p->split.driver_threads, BS_BENCH_DRIVER_ACTIVE_PER_S, mods);
+        }
     }
+    printf("\ndriver baseline (one plain GL window and context, before the renderer and workers): ");
+    if (!b->base_from) {
+        printf("baseline unknown\n");
+    } else if (b->base_split.secs > 0) {
+        char mods[512];
+        modules_text(&b->base_split, mods, sizeof mods);
+        printf("%d driver/OS threads at >= %.0f/s, %.2f/s in all, over %.1f s here: %s\n", b->drv_base.threads,
+               BS_BENCH_DRIVER_ACTIVE_PER_S, b->drv_base.rate, b->base_split.secs, mods);
+    } else {
+        printf("%d driver/OS threads, %.2f/s, from %s\n", b->drv_base.threads, b->drv_base.rate, b->base_from);
+    }
+    if (b->base_from)
+        printf("  the guard fails on more such threads while idle, or a rate over baseline x %.2f + %.1f/s (%.2f/s)\n",
+               BS_BENCH_DRIVER_RATE_FACTOR, BS_BENCH_DRIVER_RATE_SLACK_PER_S,
+               bs_bench_driver_rate_limit(b->drv_base.rate));
     printf("\ncold start to the first Home frame with cards: ");
     if (b->cold_ms < 0)
         printf("never reached Home with cards\n");
+    else if (b->base_pause_ms > 0)
+        printf("%.0f ms (less the %.0f ms driver baseline sample)\n", b->cold_ms, b->base_pause_ms);
     else
         printf("%.0f ms\n", b->cold_ms);
     add_bar(bars, &nb, "load", "cold start to Home", b->cold_ms < 0 ? NAN : b->cold_ms, COLD_START_BAR_MS, "ms",
@@ -960,8 +1187,15 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
     printf("\nbars:\n");
     if (jf)
         fprintf(jf, "  \"bars\": [\n");
+    int json_bars = 0;
+    for (int i = 0; i < nb; i++)
+        json_bars += bars[i].v != V_INFO;
     for (int i = 0; i < nb; i++) {
         const bar *r = &bars[i];
+        if (r->v == V_INFO) {
+            printf("  info  %-12s %s: %s\n", r->phase, r->what, r->note);
+            continue;
+        }
         const char *vs = r->v == V_PASS ? "PASS" : r->v == V_FAIL ? "FAIL" : "skip";
         if (r->v == V_FAIL)
             all = false;
@@ -974,10 +1208,12 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             printf("  [%s]", r->note);
         printf("\n");
         if (jf) {
-            fprintf(jf, "    {\"phase\": \"%s\", \"bar\": \"%s\", ", r->phase, r->what);
+            fprintf(jf, "    {\"phase\": \"%s\", \"bar\": ", r->phase);
+            json_str(jf, r->what);
+            fprintf(jf, ", ");
             json_num(jf, "value", r->value, false);
             json_num(jf, "limit", r->limit, false);
-            fprintf(jf, "\"result\": \"%s\"}%s\n", vs, i + 1 < nb ? "," : "");
+            fprintf(jf, "\"result\": \"%s\"}%s\n", vs, --json_bars > 0 ? "," : "");
         }
     }
     printf("\n%s\n", all ? "bench: all bars held" : "bench: BARS FAILED");

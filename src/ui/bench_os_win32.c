@@ -1,6 +1,8 @@
 /* `--bench` on Windows; see bench_os.h. Windows counts every context
  * switch, not only the voluntary ones; in the idle phase the two are
- * nearly the same, so the < 1/s bar stands, labelled for what it counts. */
+ * nearly the same, so the < 1/s bar stands, labelled for what it counts.
+ * A thread is ours or a driver's/the OS's by the module it started in
+ * (bench_rules.h). */
 #include "ui/bench_os.h"
 
 #include <stddef.h>
@@ -12,9 +14,10 @@
 #include <winternl.h>
 
 #include "core/log.h"
+#include "ui/bench_rules.h"
 
 const char bs_bench_os_switches_label[] = "context switches (all)";
-const char bs_bench_os_wakeup_bar[] = "idle wakeups per second, context switches (all)";
+const char bs_bench_os_wakeup_bar[] = "idle wakeups per second, bigscreen's own threads, context switches (all)";
 const char bs_bench_os_display_off_how[] = "SC_MONITORPOWER";
 const char bs_bench_os_manual_hint[] = "";
 
@@ -108,14 +111,17 @@ typedef NTSTATUS(NTAPI *thread_query_fn)(HANDLE, THREADINFOCLASS, PVOID, ULONG, 
 
 /* GetThreadDescription (Windows 10 1607 on), and the module holding the
  * thread's Win32 start address: SDL3.dll, nvoglv64.dll, ntdll.dll (the
- * thread pool), or bigscreen.exe. */
-void bs_bench_os_thread_name(unsigned long tid, char *out, size_t size)
+ * thread pool), bigscreen.exe, or ucrtbase.dll (_beginthreadex: our
+ * pthreads, SDL's and mpv's threads). */
+void bs_bench_os_thread_info(unsigned long tid, bs_bench_os_thread *out)
 {
-    snprintf(out, size, "?");
+    snprintf(out->name, sizeof out->name, "?");
+    snprintf(out->origin, sizeof out->origin, "?");
+    out->ours = true;
     HANDLE h = OpenThread(THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)tid);
     if (!h)
         return;
-    char name[64] = "", module[MAX_PATH] = "";
+    char name[64] = "", module[64] = "";
     describe_fn describe =
         (describe_fn)(void (*)(void))GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetThreadDescription");
     PWSTR desc = NULL;
@@ -139,9 +145,12 @@ void bs_bench_os_thread_name(unsigned long tid, char *out, size_t size)
     }
     CloseHandle(h);
     if (name[0] && module[0])
-        snprintf(out, size, "%s (%s)", name, module);
+        snprintf(out->name, sizeof out->name, "%s (%s)", name, module);
     else if (name[0] || module[0])
-        snprintf(out, size, "%s", name[0] ? name : module);
+        snprintf(out->name, sizeof out->name, "%s", name[0] ? name : module);
+    if (module[0])
+        snprintf(out->origin, sizeof out->origin, "%s", module);
+    out->ours = bs_bench_module_is_ours(out->origin);
 }
 
 /* SDL swallows SC_MONITORPOWER only while it inhibits the screensaver, which

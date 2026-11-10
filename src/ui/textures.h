@@ -29,6 +29,9 @@
 #include "platform/artwork.h"
 
 #define BS_TEXTURES_MAX 160 /* resident textures; a 480x720 poster with mipmaps is ~1.8 MB */
+/* The upload thread parks its GL context after this long with nothing to
+ * upload (upload_context_os.h); --bench starts its idle phase after it. */
+#define BS_TEXTURES_UPLOAD_IDLE_S 2
 #define BS_ART_FADE_MS 300.0
 
 typedef struct bs_texture {

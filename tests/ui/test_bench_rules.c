@@ -1,0 +1,219 @@
+/* The idle wakeup bar's rules (src/ui/bench_rules.c; ticket 24's
+ * amendment): which threads are ours, the split by module, the stored
+ * baseline's parsing and the guard against the driver baseline. What the
+ * real threads are called on winbox is on the hardware checklist (W13). */
+#include <math.h>
+
+#include "../test.h"
+#include "ui/bench_rules.h"
+
+static void test_our_windows_modules_are_ours_in_any_case_or_path(void)
+{
+    CHECK(bs_bench_module_is_ours("bigscreen.exe"));
+    CHECK(bs_bench_module_is_ours("SDL3.dll"));
+    CHECK(bs_bench_module_is_ours("sdl3.DLL"));
+    CHECK(bs_bench_module_is_ours("libmpv-2.dll"));
+    CHECK(bs_bench_module_is_ours("ucrtbase.dll")); /* _beginthreadex: our pthreads */
+    CHECK(bs_bench_module_is_ours("C:\\Users\\tv\\bigscreen\\BIGSCREEN.EXE"));
+    CHECK(bs_bench_module_is_ours("Z:/home/x/build-win/src/bigscreen.exe"));
+}
+
+static void test_unknown_modules_count_as_ours(void)
+{
+    CHECK(bs_bench_module_is_ours(""));
+    CHECK(bs_bench_module_is_ours("?"));
+    CHECK(bs_bench_module_is_ours(NULL));
+}
+
+static void test_driver_and_os_modules_are_not_ours(void)
+{
+    CHECK(!bs_bench_module_is_ours("nvoglv64.dll"));
+    CHECK(!bs_bench_module_is_ours("atio6axx.dll"));
+    CHECK(!bs_bench_module_is_ours("ig9icd64.dll"));
+    CHECK(!bs_bench_module_is_ours("ntdll.dll"));
+    CHECK(!bs_bench_module_is_ours("combase.dll"));
+    CHECK(!bs_bench_module_is_ours("CRYPT32.dll"));
+    CHECK(!bs_bench_module_is_ours("C:\\Windows\\System32\\ntdll.dll"));
+    CHECK(!bs_bench_module_is_ours("bigscreen.exe.bak"));
+    CHECK(!bs_bench_module_is_ours("SDL3.dl"));
+}
+
+static void test_mesa_queue_threads_are_drivers(void)
+{
+    CHECK(bs_bench_comm_is_driver("plasmash:gdrv0"));
+    CHECK(bs_bench_comm_is_driver("bigscree:gdrv0"));
+    CHECK(bs_bench_comm_is_driver("kwin_w:traceq0"));
+    CHECK(bs_bench_comm_is_driver("kwin_wa:disk$0"));
+    CHECK(bs_bench_comm_is_driver("kwin_wayla:sh0"));
+    CHECK(bs_bench_comm_is_driver("bigscr:shlo12"));
+    CHECK(bs_bench_comm_is_driver("llvmpipe-0"));
+    CHECK(bs_bench_comm_is_driver("llvmpipe-15"));
+}
+
+static void test_our_linux_threads_are_ours(void)
+{
+    CHECK(!bs_bench_comm_is_driver("bigscreen"));
+    CHECK(!bs_bench_comm_is_driver("padwatch"));
+    CHECK(!bs_bench_comm_is_driver("SDLTimer"));
+    CHECK(!bs_bench_comm_is_driver("mpv/vo"));
+    CHECK(!bs_bench_comm_is_driver("art-0"));
+    CHECK(!bs_bench_comm_is_driver("llvmpipe-"));
+    CHECK(!bs_bench_comm_is_driver(":gdrv0"));     /* no process name */
+    CHECK(!bs_bench_comm_is_driver("bigscree:gdrv")); /* no index */
+    CHECK(!bs_bench_comm_is_driver("bigscree:0"));    /* no queue */
+    CHECK(!bs_bench_comm_is_driver("a:B1"));
+    CHECK(!bs_bench_comm_is_driver(""));
+    CHECK(!bs_bench_comm_is_driver(NULL));
+}
+
+static void test_split_counts_ours_and_driver_threads_by_module(void)
+{
+    /* winbox on c36c5a9: two NVIDIA threads, one per GL context, and a
+     * little of ours and the OS's, over 10 s. */
+    bs_bench_split s;
+    bs_bench_split_init(&s, 10.0);
+    bs_bench_split_add(&s, "bigscreen.exe", true, 1);
+    bs_bench_split_add(&s, "CRYPT32.dll", false, 1);
+    bs_bench_split_add(&s, "nvoglv64.dll", false, 101);
+    bs_bench_split_add(&s, "ucrtbase.dll", true, 1);
+    bs_bench_split_add(&s, "nvoglv64.dll", false, 100);
+    bs_bench_split_add(&s, "ntdll.dll", false, 0); /* didn't wake: not listed */
+    CHECK_INT(s.ours, 2);
+    CHECK_INT(s.driver, 202);
+    CHECK_INT(s.driver_threads, 2);
+    CHECK(fabs(bs_bench_split_ours_per_s(&s) - 0.2) < 1e-9);
+    CHECK(fabs(bs_bench_split_driver_per_s(&s) - 20.2) < 1e-9);
+    CHECK_INT(s.module_n, 2);
+    CHECK_STR(s.modules[0].name, "nvoglv64.dll");
+    CHECK_INT(s.modules[0].threads, 2);
+    CHECK_INT(s.modules[0].active, 2);
+    CHECK_INT(s.modules[0].n, 201);
+    CHECK_STR(s.modules[1].name, "CRYPT32.dll");
+    CHECK_INT(s.modules[1].active, 0);
+    bs_bench_driver d = bs_bench_split_driver(&s);
+    CHECK(d.known);
+    CHECK_INT(d.threads, 2);
+    CHECK(fabs(d.rate - 20.2) < 1e-9);
+}
+
+static void test_split_keeps_modules_most_first_and_folds_the_rest(void)
+{
+    bs_bench_split s;
+    bs_bench_split_init(&s, 1.0);
+    bs_bench_split_add(&s, "a.dll", false, 1);
+    bs_bench_split_add(&s, "b.dll", false, 5);
+    bs_bench_split_add(&s, "a.dll", false, 7);
+    CHECK_STR(s.modules[0].name, "a.dll");
+    CHECK_STR(s.modules[1].name, "b.dll");
+    bs_bench_split_add(&s, "", false, 1);
+    CHECK_STR(s.modules[2].name, "?");
+    char name[16];
+    for (int i = 0; i < BS_BENCH_MAX_MODULES + 4; i++) {
+        snprintf(name, sizeof name, "m%d.dll", i);
+        bs_bench_split_add(&s, name, false, 1);
+    }
+    CHECK_INT(s.module_n, BS_BENCH_MAX_MODULES);
+    /* One "(others)", holding the least module and every one past the
+     * last slot, and nothing lost; still most first. */
+    int others = 0, threads = 0;
+    long n = 0;
+    for (int m = 0; m < s.module_n; m++) {
+        others += strcmp(s.modules[m].name, "(others)") == 0;
+        threads += s.modules[m].threads;
+        n += s.modules[m].n;
+        if (m)
+            CHECK(s.modules[m - 1].n >= s.modules[m].n);
+    }
+    CHECK_INT(others, 1);
+    CHECK_INT(threads, 4 + BS_BENCH_MAX_MODULES + 4);
+    CHECK_INT(n, 14 + BS_BENCH_MAX_MODULES + 4);
+    CHECK_INT(s.driver, 14 + BS_BENCH_MAX_MODULES + 4);
+    CHECK_STR(s.modules[1].name, "(others)"); /* 8, after a.dll's 8 */
+}
+
+static void test_a_thread_counts_as_active_at_one_per_second(void)
+{
+    bs_bench_split s;
+    bs_bench_split_init(&s, 3.0);
+    bs_bench_split_add(&s, "x.dll", false, 2); /* 0.67/s */
+    bs_bench_split_add(&s, "x.dll", false, 3); /* 1/s */
+    CHECK_INT(s.driver_threads, 1);
+    bs_bench_split_init(&s, 0);
+    bs_bench_split_add(&s, "x.dll", false, 3);
+    CHECK_INT(s.driver_threads, 0);
+    CHECK(!bs_bench_split_driver(&s).known);
+}
+
+static void test_stored_baseline_parses(void)
+{
+    bs_bench_driver d = {0};
+    CHECK(bs_bench_parse_driver_baseline("threads=1,rate=10.0", &d));
+    CHECK(d.known);
+    CHECK_INT(d.threads, 1);
+    CHECK(fabs(d.rate - 10.0) < 1e-9);
+    CHECK(bs_bench_parse_driver_baseline(" rate = 0.5 , threads = 0 ", &d));
+    CHECK_INT(d.threads, 0);
+    CHECK(fabs(d.rate - 0.5) < 1e-9);
+}
+
+static void test_bad_stored_baselines_are_refused(void)
+{
+    bs_bench_driver d = {.known = false, .threads = 7};
+    CHECK(!bs_bench_parse_driver_baseline(NULL, &d));
+    CHECK(!bs_bench_parse_driver_baseline("", &d));
+    CHECK(!bs_bench_parse_driver_baseline("threads=1", &d));
+    CHECK(!bs_bench_parse_driver_baseline("rate=10", &d));
+    CHECK(!bs_bench_parse_driver_baseline("threads=x,rate=10", &d));
+    CHECK(!bs_bench_parse_driver_baseline("threads=1,rate=", &d));
+    CHECK(!bs_bench_parse_driver_baseline("threads=-1,rate=10", &d));
+    CHECK(!bs_bench_parse_driver_baseline("threads=1,rate=-2", &d));
+    CHECK(!bs_bench_parse_driver_baseline("threads=1;rate=10", &d));
+    CHECK(!bs_bench_parse_driver_baseline("threads=1,rate=10,cores=4", &d));
+    CHECK(!bs_bench_parse_driver_baseline("threads 1,rate=10", &d));
+    CHECK(!d.known);
+    CHECK_INT(d.threads, 7);
+}
+
+static void test_rate_limit_is_a_quarter_over_plus_one(void)
+{
+    CHECK(fabs(bs_bench_driver_rate_limit(0) - 1.0) < 1e-9);
+    CHECK(fabs(bs_bench_driver_rate_limit(10.0) - 13.5) < 1e-9);
+}
+
+static void test_guard(void)
+{
+    bs_bench_driver base = {.known = true, .threads = 1, .rate = 10.0};
+    /* One context parked: what the plain window does. */
+    CHECK_INT(bs_bench_driver_guard((bs_bench_driver){true, 1, 10.3}, base), BS_BENCH_GUARD_PASS);
+    CHECK_INT(bs_bench_driver_guard((bs_bench_driver){true, 0, 0.1}, base), BS_BENCH_GUARD_PASS);
+    CHECK_INT(bs_bench_driver_guard((bs_bench_driver){true, 1, 13.5}, base), BS_BENCH_GUARD_PASS);
+    /* The upload context left alive: a second NVIDIA thread. */
+    CHECK_INT(bs_bench_driver_guard((bs_bench_driver){true, 2, 20.2}, base), BS_BENCH_GUARD_MORE_THREADS);
+    /* Our design making the driver's thread busier. */
+    CHECK_INT(bs_bench_driver_guard((bs_bench_driver){true, 1, 13.6}, base), BS_BENCH_GUARD_HIGHER_RATE);
+    /* Linux on Mesa: nothing on either side. */
+    bs_bench_driver none = {.known = true, .threads = 0, .rate = 0};
+    CHECK_INT(bs_bench_driver_guard((bs_bench_driver){true, 0, 0.9}, none), BS_BENCH_GUARD_PASS);
+    CHECK_INT(bs_bench_driver_guard((bs_bench_driver){true, 0, 1.1}, none), BS_BENCH_GUARD_HIGHER_RATE);
+    CHECK_INT(bs_bench_driver_guard((bs_bench_driver){true, 1, 1.0}, none), BS_BENCH_GUARD_MORE_THREADS);
+    /* Unknown on either side. */
+    CHECK_INT(bs_bench_driver_guard((bs_bench_driver){true, 5, 50}, (bs_bench_driver){0}), BS_BENCH_GUARD_UNKNOWN);
+    CHECK_INT(bs_bench_driver_guard((bs_bench_driver){0}, base), BS_BENCH_GUARD_UNKNOWN);
+}
+
+int main(void)
+{
+    RUN(test_our_windows_modules_are_ours_in_any_case_or_path);
+    RUN(test_unknown_modules_count_as_ours);
+    RUN(test_driver_and_os_modules_are_not_ours);
+    RUN(test_mesa_queue_threads_are_drivers);
+    RUN(test_our_linux_threads_are_ours);
+    RUN(test_split_counts_ours_and_driver_threads_by_module);
+    RUN(test_split_keeps_modules_most_first_and_folds_the_rest);
+    RUN(test_a_thread_counts_as_active_at_one_per_second);
+    RUN(test_stored_baseline_parses);
+    RUN(test_bad_stored_baselines_are_refused);
+    RUN(test_rate_limit_is_a_quarter_over_plus_one);
+    RUN(test_guard);
+    return test_report();
+}

@@ -21,7 +21,6 @@
 #define MAX_QUEUED 6 /* loads handed to the loaders at once */
 #define POOL 16      /* dropped textures kept for reuse by the next of the same size */
 #define HURRY_EVERY_MS 1000.0 /* a missing texture on screen asks the Artwork Pipeline again after this */
-#define UPLOAD_IDLE_S 2 /* the upload thread parks its GL context after this long with nothing to upload */
 
 typedef enum entry_state {
     E_WANTED,  /* not loaded; load when asked for */
@@ -402,7 +401,7 @@ static void upload(bs_textures *tc, entry *e, double now_ms)
 }
 
 /* Upload thread: until something comes to upload or `stop`, at most
- * UPLOAD_IDLE_S if `timed`; false if that time ran out. Under the lock. */
+ * BS_TEXTURES_UPLOAD_IDLE_S if `timed`; false if that time ran out. Under the lock. */
 static bool upload_wait(bs_textures *tc, bool timed)
 {
     if (!timed) {
@@ -412,7 +411,7 @@ static bool upload_wait(bs_textures *tc, bool timed)
     }
     struct timespec until;
     timespec_get(&until, TIME_UTC); /* the condition variable's clock */
-    until.tv_sec += UPLOAD_IDLE_S;
+    until.tv_sec += BS_TEXTURES_UPLOAD_IDLE_S;
     while (!tc->stop && !tc->upq)
         if (pthread_cond_timedwait(&tc->up_work, &tc->lock, &until) != 0) /* ETIMEDOUT */
             return tc->stop || tc->upq;
@@ -446,7 +445,7 @@ static void *upload_main(void *arg)
         bs_upload_context_release(tc->up_ctx);
         return NULL;
     }
-    /* Idle: after UPLOAD_IDLE_S with nothing to upload, the context is
+    /* Idle: after BS_TEXTURES_UPLOAD_IDLE_S with nothing to upload, the context is
      * parked (destroyed on Windows) and the thread blocks with no timeout
      * until the next upload, which makes it again. */
     bool idle = false, parked = false;
