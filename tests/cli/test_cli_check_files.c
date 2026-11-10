@@ -1,11 +1,11 @@
 /* `bigscreen --check --files` (ticket 21): against a fake Sonarr and Radarr
- * over real HTTP and a temp Media Share with chmod'd and missing files.
+ * over real HTTP and a temp Media Share with missing and unmapped files.
  * Every file is opened through Path Mapping; failures are grouped by
- * reason with their paths; nothing is written. */
+ * reason with their paths; nothing is written. Unreadable (chmod'd) files
+ * are in test_cli_permissions_posix.c. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include "../test.h"
@@ -42,7 +42,7 @@ static const char episodes_json[] =
     "{\"id\":93,\"seriesId\":9,\"tvdbId\":993,\"episodeFileId\":2,\"seasonNumber\":1,\"episodeNumber\":3,"
     "\"hasFile\":true,\"monitored\":true,\"episodeFile\":{\"id\":2,\"seriesId\":9,\"path\":\"/tv/Bluey/S01E02.mkv\"}}]";
 
-static void test_unreadable_files_are_grouped_by_reason(void)
+static void test_failing_files_are_grouped_by_reason(void)
 {
     sources_fixture f;
     sources_fixture_init(&f);
@@ -51,42 +51,35 @@ static void test_unreadable_files_are_grouped_by_reason(void)
     cli_source_route(f.sonarr, "/api/v3/series", 200, series_json);
     cli_source_route(f.sonarr, "/api/v3/episode?seriesId=9&includeEpisodeFile=true", 200, episodes_json);
     free(cli_env_write(f.env, "share/nas/Public/Movies/Good/good.mkv", "video", 0644));
-    char *locked = cli_env_write(f.env, "share/nas/Public/Movies/Locked/locked.mkv", "video", 0000);
+    free(cli_env_write(f.env, "share/nas/Public/Movies/Locked/locked.mkv", "video", 0644));
     free(cli_env_write(f.env, "share/nas/Public/TV/Bluey/S01E01.mkv", "video", 0644));
-    char *locked_ep = cli_env_write(f.env, "share/nas/Public/TV/Bluey/S01E02.mkv", "video", 0000);
-    chmod(locked, 0000);
-    chmod(locked_ep, 0000);
+    free(cli_env_write(f.env, "share/nas/Public/TV/Bluey/S01E02.mkv", "video", 0644));
     char *gone = bs_path_join(BS_PATH_POSIX, f.movies, "Gone/gone.mkv");
+    char *gone_shown = cli_display_path(gone);
 
     cli_result r = cli_run(f.env, "--check", "--files", NULL);
     CHECK_INT(r.exit_code, 1);
     CHECK_CONTAINS(r.out, "Checked 6 files (4 Movie, 2 Episode).");
     CHECK_CONTAINS(r.out, "✗ Not found: 1 file.");
-    char *line = bs_xasprintf("\n  %s\n", gone);
+    char *line = bs_xasprintf("\n  %s\n", gone_shown);
     CHECK_CONTAINS(r.out, line);
     free(line);
-    CHECK_CONTAINS(r.out, "✗ Permission denied: 2 files. bigscreen isn't allowed to read these. "
-                          "Check their permissions on the NAS.");
-    line = bs_xasprintf("\n  %s\n  %s\n", locked, locked_ep); /* sorted: Movies before TV */
-    CHECK_CONTAINS(r.out, line);
-    free(line);
+    CHECK_NOT_CONTAINS(r.out, "Permission denied");
     CHECK_NOT_CONTAINS(r.out, "Read error");
     CHECK_CONTAINS(r.out, "✗ No path mapping: 1 file.");
     CHECK_CONTAINS(r.out, "\n  /films/e.mkv\n");
     CHECK_NOT_CONTAINS(r.out, "good.mkv");
     CHECK_NOT_CONTAINS(r.out, "S01E01.mkv");
-    CHECK_CONTAINS(r.out, "4 of 6 files can't be played.");
+    CHECK_NOT_CONTAINS(r.out, "locked.mkv");
+    CHECK_CONTAINS(r.out, "2 of 6 files can't be played.");
     /* It never writes marks: not even a catalog.db. */
     char *catalog = bs_path_join(BS_PATH_POSIX, f.env->cache_home, "bigscreen/catalog.db");
     CHECK(access(catalog, F_OK) != 0);
     free(catalog);
     cli_result_free(&r);
 
-    chmod(locked, 0644);
-    chmod(locked_ep, 0644);
-    free(locked);
-    free(locked_ep);
     free(gone);
+    free(gone_shown);
     sources_fixture_free(&f);
 }
 
@@ -164,11 +157,7 @@ static void test_files_needs_check(void)
 
 int main(void)
 {
-    if (geteuid() == 0) {
-        printf("skipped: root reads chmod 000 files\n");
-        return 77;
-    }
-    RUN(test_unreadable_files_are_grouped_by_reason);
+    RUN(test_failing_files_are_grouped_by_reason);
     RUN(test_every_file_readable_passes);
     RUN(test_a_source_that_cant_be_reached_fails);
     RUN(test_a_long_run_prints_progress_on_stderr);

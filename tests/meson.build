@@ -99,10 +99,13 @@ if host_system == 'windows'
   subdir_done()
 endif
 
+# The CLI harness: shared cli_harness.c and fake_source.c (the fake
+# Sonarr/Radarr, a thread in the test) over a per-OS cli_harness_os_*.c.
+cli_os = host_machine.system() == 'windows' ? 'win32' : 'posix'
 test_support_cli = static_library('test_support_cli',
-  files('cli/cli_harness.c'),
+  files('cli/cli_harness.c', 'cli/fake_source.c', 'cli/cli_harness_os_' + cli_os + '.c'),
   include_directories: src_inc,
-  dependencies: core_dep,
+  dependencies: [core_dep, threads_dep],
 )
 
 cli_tests = [
@@ -113,17 +116,29 @@ cli_tests = [
   'test_cli_check_files',
   'test_cli_paths',
   'test_cli_launch',
-  'test_cli_supervisor',
 ]
+cli_depends = [bigscreen_exe]
+cli_env = {
+  'BIGSCREEN_BIN': bigscreen_exe.full_path(),
+  'FIXTURE_ART_DIR': meson.current_source_dir() / 'fixtures' / 'radarr' / 'art',
+}
 
-# The real Supervisor around a fake app, for test_cli_supervisor.
-fake_supervised_app = executable('fake_supervised_app', files('cli/fake_supervised_app.c'),
-  include_directories: src_inc,
-  dependencies: [supervisor_dep, raise_dep],
-)
+# chmod, file modes and geteuid: POSIX only.
+if host_machine.system() != 'windows'
+  cli_tests += ['test_cli_permissions_posix']
+endif
 
-python3 = find_program('python3')
-fake_source_py = meson.current_source_dir() / 'cli' / 'fake_source.py'
+# The forking Supervisor is Linux only: the real Supervisor around a fake
+# app (fake_supervised_app.c), for test_cli_supervisor.
+if host_machine.system() == 'linux'
+  cli_tests += ['test_cli_supervisor']
+  fake_supervised_app = executable('fake_supervised_app', files('cli/fake_supervised_app.c'),
+    include_directories: src_inc,
+    dependencies: [supervisor_dep, raise_dep],
+  )
+  cli_depends += [fake_supervised_app]
+  cli_env += {'FAKE_APP_BIN': fake_supervised_app.full_path()}
+endif
 
 foreach name : cli_tests
   exe = executable(name, files('cli/' + name + '.c'),
@@ -133,14 +148,8 @@ foreach name : cli_tests
   )
   test(name, exe,
     suite: 'cli',
-    depends: [bigscreen_exe, fake_supervised_app],
-    env: {
-      'BIGSCREEN_BIN': bigscreen_exe.full_path(),
-      'FAKE_APP_BIN': fake_supervised_app.full_path(),
-      'PYTHON3': python3.full_path(),
-      'FAKE_SOURCE_PY': fake_source_py,
-      'FIXTURE_ART_DIR': meson.current_source_dir() / 'fixtures' / 'radarr' / 'art',
-    },
+    depends: cli_depends,
+    env: cli_env,
   )
 endforeach
 

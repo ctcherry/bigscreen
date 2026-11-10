@@ -1,9 +1,9 @@
 /* `bigscreen --check`, non-blocking tier: against a fake Sonarr and Radarr
- * over real HTTP, and a temp Media Share. */
+ * over real HTTP, and a temp Media Share. An unreadable sample file is in
+ * test_cli_permissions_posix.c. */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 #include "../test.h"
 #include "sources_fixture.h"
@@ -50,12 +50,15 @@ static void test_healthy_sources_pass(void)
     char *line = bs_xasprintf("✓ Sonarr 4.0.20.1 at %s answered.", cli_source_url(f.sonarr));
     CHECK_CONTAINS(r.out, line);
     free(line);
-    line = bs_xasprintf("✓ Sonarr root folder /tv/ maps to %s, and a sample file there is readable.", f.tv);
+    char *tv = cli_display_path(f.tv), *movies = cli_display_path(f.movies);
+    line = bs_xasprintf("✓ Sonarr root folder /tv/ maps to %s, and a sample file there is readable.", tv);
     CHECK_CONTAINS(r.out, line);
     free(line);
-    line = bs_xasprintf("✓ Radarr root folder /movies/ maps to %s, and a sample file there is readable.", f.movies);
+    line = bs_xasprintf("✓ Radarr root folder /movies/ maps to %s, and a sample file there is readable.", movies);
     CHECK_CONTAINS(r.out, line);
     free(line);
+    free(tv);
+    free(movies);
     CHECK_CONTAINS(r.out, "Startup checks passed.");
     check_requests_are_safe(f.sonarr, "sonarr-key");
     check_requests_are_safe(f.radarr, "radarr-key");
@@ -130,36 +133,20 @@ static void test_unmapped_root_folder_and_missing_sample(void)
     sources_fixture_init(&f);
     cli_source_route(f.sonarr, "/api/v3/rootfolder", 200, "[{\"path\":\"/tv/\"},{\"path\":\"/anime/\"}]");
     char *dune = bs_path_join(BS_PATH_POSIX, f.movies, "Dune (2021)/Dune (2021).mkv");
-    unlink(dune);
+    remove(dune);
     write_config(&f, "sonarr-key", "radarr-key", "");
     cli_result r = cli_run(f.env, "--check", NULL);
     CHECK_INT(r.exit_code, 1);
     CHECK_CONTAINS(r.out, "✗ Sonarr root folder /anime/ has no path mapping. Run bigscreen paths on this machine.");
+    char *movies = cli_display_path(f.movies), *shown = cli_display_path(dune);
     char *line = bs_xasprintf("✗ Radarr root folder /movies/ maps to %s, but its sample file isn't there: %s. Check the [[path_map]] rule for /movies/, or run bigscreen paths.",
-                              f.movies, dune);
+                              movies, shown);
     CHECK_CONTAINS(r.out, line);
     CHECK_CONTAINS(r.out, "Startup checks failed: 2 problems.");
     free(line);
+    free(movies);
+    free(shown);
     free(dune);
-    cli_result_free(&r);
-    sources_fixture_free(&f);
-}
-
-static void test_unreadable_sample(void)
-{
-    if (geteuid() == 0)
-        return; /* root reads anything */
-    sources_fixture f;
-    sources_fixture_init(&f);
-    char *ep = bs_path_join(BS_PATH_POSIX, f.tv, "Bluey/Season 1/Bluey - S01E01.mkv");
-    chmod(ep, 0000);
-    write_config(&f, "sonarr-key", "radarr-key", "");
-    cli_result r = cli_run(f.env, "--check", NULL);
-    CHECK_INT(r.exit_code, 1);
-    char *line = bs_xasprintf("✗ bigscreen isn't allowed to read Sonarr's sample file %s. Check its permissions on the NAS.", ep);
-    CHECK_CONTAINS(r.out, line);
-    free(line);
-    free(ep);
     cli_result_free(&r);
     sources_fixture_free(&f);
 }
@@ -171,6 +158,5 @@ int main(void)
     RUN(test_wrong_key_from_key_file);
     RUN(test_unreachable_source);
     RUN(test_unmapped_root_folder_and_missing_sample);
-    RUN(test_unreadable_sample);
     return test_report();
 }
