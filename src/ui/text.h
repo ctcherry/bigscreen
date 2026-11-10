@@ -4,7 +4,11 @@
  *
  * Sizes and positions are canvas units; glyphs are rasterised at
  * size x view scale so they are crisp at 1080p and 4K alike. The atlas is a
- * cache: when it fills up it is cleared and refilled from what is drawn next.
+ * cache of shelves (atlas_alloc.h): when it fills up, the shelf used longest
+ * ago (not this frame) is emptied for the new glyph; only when a single
+ * frame needs more than the atlas holds is it all cleared. Shaped runs and
+ * wraps are cached too (least recently used out), so a frame that draws
+ * what the last one drew shapes nothing.
  *
  * Main thread only, with the GL context current.
  */
@@ -44,5 +48,10 @@ void bs_text_draw(bs_text *text, bs_font_weight weight, float size, float x, flo
  * doesn't fit. Returns the number of lines drawn. */
 int bs_text_draw_wrapped(bs_text *text, bs_font_weight weight, float size, float x, float baseline, float width,
                          float line_height, int max_lines, bs_text_align align, const char *s, bs_color color);
+/* Rasterises printable ASCII and Latin-1 of every face drawn so far into
+ * free atlas room, for about budget_ms (the loop, while idle after the
+ * first frame), so new titles mostly find their glyphs there. True while
+ * there is more to do. */
+bool bs_text_prewarm(bs_text *text, double budget_ms);
 
 #endif

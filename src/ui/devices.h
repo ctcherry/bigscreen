@@ -35,6 +35,9 @@ typedef struct bs_devices bs_devices;
  * the pad watcher and hides the pointer until the mouse moves. */
 bs_devices *bs_devices_start(SDL_Window *window, bool pads);
 void bs_devices_stop(bs_devices *d);
+/* SDL_INIT_GAMEPAD came up after the start (the loop defers it past the
+ * first frame): the pads from now on. */
+void bs_devices_enable_pads(bs_devices *d);
 
 /* A pad or mouse event: hands it to the core and returns true; false for
  * any other event (untouched). `fb_w`/`fb_h` are the framebuffer's size,

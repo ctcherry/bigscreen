@@ -1,6 +1,7 @@
 #include "ui/renderer.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "core/util.h"
 #include "ui/gfx.h"
@@ -49,6 +50,14 @@ bs_renderer *bs_renderer_create(const char *font_dir, const char *art_dir, char 
     bs_tween_snap(&r->fade, 1);
     bs_tween_snap(&r->overlay_fade, 1);
     return r;
+}
+
+bool bs_renderer_prewarm(bs_renderer *r)
+{
+    if (bs_gfx_prewarm())
+        return true;
+    const char *exp = getenv("BIGSCREEN_EXP_GLYPH_PREWARM");
+    return !(exp && strcmp(exp, "0") == 0) && bs_text_prewarm(r->text, 2.0);
 }
 
 void bs_renderer_destroy(bs_renderer *r)

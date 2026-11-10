@@ -202,6 +202,19 @@ foreach name : cli_tests
   )
 endforeach
 
+# libmpv opened on first use (src/ui/mpv_lazy.c, dynlib.h): the shim
+# against the real library, which nothing links. Under Wine it is found on
+# the PATH Wine builds from WINEPATH, as the exe finds it.
+mpv_lazy_os = host_system == 'windows' ? files('../src/ui/dynlib_win32.c') : files('../src/ui/dynlib_posix.c')
+test_mpv_lazy = executable('test_mpv_lazy', files('ui/test_mpv_lazy.c', '../src/ui/mpv_lazy.c') + mpv_lazy_os,
+  include_directories: src_inc,
+  dependencies: [core_dep, mpv_dep.partial_dependency(compile_args: true, includes: true)] +
+                (host_system == 'windows' ? [] : [dependency('dl')]),
+)
+test('test_mpv_lazy', test_mpv_lazy, suite: 'ui',
+  env: host_system == 'windows' ? {'WINEPATH': host_drive + (mpv_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
+)
+
 # tests/platform/: the Artwork Pipeline's pure pixel work (resize, crop,
 # blur, the baked backdrop); no codecs, files, threads or GL.
 platform_tests = [
@@ -253,10 +266,13 @@ test('test_display_presence',
 # idle wakeup rules (no SDL, GL or display), on every OS. The drawing itself is checked by screenshot
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
+  'test_atlas_alloc',
   'test_bench_rules',
+  'test_cold_start',
   'test_dev_aids',
   'test_display_follow',
   'test_pace_rules',
+  'test_text_wrap',
   'test_texture_rules',
   'test_ui_math',
   'test_visibility',

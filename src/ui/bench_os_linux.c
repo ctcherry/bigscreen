@@ -17,9 +17,9 @@ const char bs_bench_os_wakeup_bar[] = "idle wakeups per second, bigscreen's own 
 const char bs_bench_os_display_off_how[] = "kscreen-doctor";
 const char bs_bench_os_manual_hint[] = " (second terminal: kscreen-doctor --dpms off)";
 
-static bool read_stat(double *cpu_ms, double *start_s)
+static bool read_stat_of(const char *path, double *cpu_ms, double *start_s)
 {
-    FILE *f = fopen("/proc/self/stat", "r");
+    FILE *f = fopen(path, "r");
     if (!f)
         return false;
     char buf[2048];
@@ -51,6 +51,22 @@ static bool read_stat(double *cpu_ms, double *start_s)
     return true;
 }
 
+static bool read_stat(double *cpu_ms, double *start_s) { return read_stat_of("/proc/self/stat", cpu_ms, start_s); }
+
+/* A plain launch forks off the watcher (cli/watcher.h) after the exe and
+ * its libraries are loaded, and carries on in the child: the launch began
+ * when the parent, the same exe, started. */
+static bool launch_start(double *start_s)
+{
+    char self[512], parent[512], path[64];
+    snprintf(path, sizeof path, "/proc/%ld/exe", (long)getppid());
+    ssize_t a = readlink("/proc/self/exe", self, sizeof self - 1), b = readlink(path, parent, sizeof parent - 1);
+    if (a <= 0 || a != b || memcmp(self, parent, (size_t)a) != 0)
+        return false;
+    snprintf(path, sizeof path, "/proc/%ld/stat", (long)getppid());
+    return read_stat_of(path, NULL, start_s);
+}
+
 double bs_bench_os_cpu_ms(void)
 {
     double ms = 0;
@@ -65,7 +81,8 @@ double bs_bench_os_since_start_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_BOOTTIME, &ts);
     double start_s = 0;
-    read_stat(NULL, &start_s);
+    if (!launch_start(&start_s))
+        read_stat(NULL, &start_s);
     return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6 - start_s * 1000.0;
 }
 

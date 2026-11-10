@@ -14,10 +14,14 @@
 #include "ui/devices.h"
 #include "ui/display_follow.h"
 #include "ui/display_target.h"
+#include "ui/gfx.h"
 #include "ui/bench.h"
+#include "ui/bench_os.h"
+#include "ui/cold_start.h"
 #include "ui/keep_awake_os.h"
 #include "ui/keys.h"
 #include "ui/mono.h"
+#include "ui/pace_rules.h"
 #include "ui/pacer.h"
 #include "ui/raise.h"
 #include "ui/player_mpv.h"
@@ -75,6 +79,13 @@ typedef struct loop {
     bs_devices *devices;    /* pads, mouse, the pointer's hiding (devices.c) */
     int sub_pos;            /* mpv sub-pos as last set; 0 = not yet */
     bs_bench *bench;        /* --bench's hooks (bench.c); NULL otherwise */
+    bool pads_later;        /* SDL_INIT_GAMEPAD waits for the first frame (O14) */
+    double first_frame_ms;  /* when the first frame was swapped; 0 = not yet */
+    bool cold_logged;       /* the cold start's stages are in the log */
+    bool prewarm;           /* idle work ahead of need left (bs_renderer_prewarm) */
+    double last_swap_ms;    /* the last swap; 0 = none */
+    bool slept;             /* the loop slept since it (the next frame isn't back to back) */
+    bs_pace_lie lie;        /* the swap not waiting for vsync (pace_rules.h) */
 } loop;
 
 /* The loop while run() runs, for bs_ui_end_session (loop thread only). */
@@ -393,6 +404,7 @@ static void sleep_until_needed(loop *L, double now, double wake)
             wake = bd;
         bs_bench_slept(L->bench);
     }
+    L->slept = true;
     if (L->stalled && (wake < 0 || now + BS_PACE_STALLED_POLL_MS < wake))
         wake = now + BS_PACE_STALLED_POLL_MS;
     double dev = L->devices ? bs_devices_next_ms(L->devices, playback_on(L)) : -1;
@@ -444,6 +456,65 @@ static void stop_for_closing(loop *L)
     }
 }
 
+/* The cold start ends at the first Home frame with cards (as --bench
+ * counts it): its stages go to the log once. */
+static void cold_start_frame(loop *L, const bs_screen_model *model)
+{
+    bs_cold_mark(BS_COLD_FIRST_FRAME);
+    if (L->cold_logged)
+        return;
+    const bs_model_screen *top = model->screen_count ? &model->screens[model->screen_count - 1] : NULL;
+    bool cards = false;
+    if (top && top->kind == BS_SCREEN_home)
+        for (size_t i = 0; i < model->section_count; i++)
+            cards = cards || model->sections[i].item_count > 0;
+    if (!cards)
+        return;
+    bs_cold_mark(BS_COLD_HOME);
+    char stages[512];
+    bs_cold_format(stages, sizeof stages);
+    BS_LOG_I("ui", "cold start, ms since the process started: %s", stages);
+    L->cold_logged = true;
+}
+
+/* SDL's gamepad subsystem (HIDAPI, and on Windows XInput, RawInput and
+ * Windows.Gaming.Input) can take tens of ms to start: it waits until the
+ * first frame is up and the loop has nothing to draw, or a second after the
+ * first frame at the latest (O14). */
+static void start_pads(loop *L)
+{
+    L->pads_later = false;
+    double t0 = bs_mono_ms();
+    bool pads = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (!pads) {
+        BS_LOG_W("ui", "no gamepad support (%s): keyboard, remote and mouse only", SDL_GetError());
+        return;
+    }
+    bs_cold_mark(BS_COLD_GAMEPAD);
+    BS_LOG_I("ui", "gamepad support started in %.0f ms, %.0f ms after the first frame", bs_mono_ms() - t0,
+             t0 - L->first_frame_ms);
+    bs_devices_enable_pads(L->devices);
+}
+
+/* After a swap: frames back to back faster than the display refreshes
+ * mean the swap doesn't wait for vsync (pace_rules.h); logged, as nothing
+ * else would show it. */
+static void check_vsync_lie(loop *L, double now)
+{
+    double interval = L->last_swap_ms > 0 && !L->slept ? now - L->last_swap_ms : -1;
+    L->last_swap_ms = now;
+    L->slept = false;
+    double period = -1;
+    if (interval >= 0) {
+        const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(L->window));
+        period = dm && dm->refresh_rate > 1 ? 1000.0 / dm->refresh_rate : -1;
+    }
+    if (bs_pace_lie_feed(&L->lie, interval, period))
+        BS_LOG_W("ui", "frames are going out faster than the display's %.0f Hz (%d in a row at under %.1f ms): the "
+                       "swap isn't waiting for vsync (a driver setting forcing it off, or the display asleep)",
+                 1000.0 / period, 2 * BS_PACE_LIE_FRAMES, period / BS_PACE_LIE_RATIO);
+}
+
 static void run(loop *L)
 {
     running = L;
@@ -493,8 +564,20 @@ static void run(loop *L)
                        !bs_display_follow_hidden(&L->follow, L->display_gone) && !L->stalled;
         /* Pads: updated every frame while drawing, else on the watcher's
          * wake or the HIDAPI poll; and the pointer's hiding. */
+        if (L->pads_later && L->first_frame_ms > 0 && (!drawing || now >= L->first_frame_ms + 1000))
+            start_pads(L);
         if (L->devices)
             bs_devices_pass(L->devices, drawing, model->playback.phase != BS_PLAYBACK_OFF, now);
+        if (!drawing && L->prewarm && L->first_frame_ms > 0) {
+            /* Idle after the first frame: a little of the renderer's work
+             * ahead of need (base-pass programs, common glyphs), then look
+             * at events and come back. */
+            L->prewarm = bs_renderer_prewarm(L->renderer);
+            SDL_Event e;
+            while (!L->quit && SDL_PollEvent(&e))
+                handle_event(L, &e);
+            continue;
+        }
         if (!drawing) {
             /* Art uploading between frames: a frame only once art on
              * screen is ready (renderer.h). */
@@ -525,6 +608,7 @@ static void run(loop *L)
                 BS_LOG_I("ui", "no frame callback for %.0f ms: the output isn't presenting, so drawing stops",
                          BS_PACE_STALL_MS);
                 L->stalled = true;
+                L->slept = true;
                 continue;
             }
         }
@@ -558,6 +642,11 @@ static void run(loop *L)
         bs_pacer_before_swap(L->pacer, bs_mono_ms());
         SDL_GL_SwapWindow(L->window);
         bs_pacer_after_swap(L->pacer); /* Windows: DwmFlush (pacer_win32.c) */
+        check_vsync_lie(L, bs_mono_ms());
+        if (!L->first_frame_ms)
+            L->first_frame_ms = bs_mono_ms();
+        if (!L->cold_logged)
+            cold_start_frame(L, model);
         if (L->bench)
             bs_bench_swapped(L->bench, bs_mono_ms(), model);
         if (video)
@@ -590,15 +679,32 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     /* ADR 0004: SDL never polls the pads behind the loop's back; the pad
      * watcher wakes it and it calls SDL_UpdateJoysticks (devices.c). */
     SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0");
+    /* Windows: SDL would hold the system timer at 1 ms (timeBeginPeriod)
+     * for as long as it runs, which costs power while idle (research #6).
+     * Frames are paced by the swap and DwmFlush, not by timers.
+     * BIGSCREEN_EXP_TIMER_RES=1 asks for it as before. */
+    const char *res = getenv("BIGSCREEN_EXP_TIMER_RES");
+    SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, res && res[0] ? res : "0");
+    bs_cold_set_origin(bs_mono_ms() - bs_bench_os_since_start_ms());
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         *error = bs_xasprintf("bigscreen couldn't open its window (%s). Start it from a desktop session.",
                               SDL_GetError());
         return 1;
     }
-    bool pads = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
-    if (!pads)
-        BS_LOG_W("ui", "no gamepad support (%s): keyboard, remote and mouse only", SDL_GetError());
-    loop L = {.core = core, .opt = opt, .dirty = true};
+    bs_cold_mark(BS_COLD_SDL);
+    loop L = {.core = core, .opt = opt, .dirty = true, .prewarm = true};
+    /* BIGSCREEN_EXP_LATE_PADS=0: the gamepad subsystem before the window,
+     * as before O14. */
+    const char *late = getenv("BIGSCREEN_EXP_LATE_PADS");
+    L.pads_later = !late || strcmp(late, "0") != 0;
+    bool pads = false;
+    if (!L.pads_later) {
+        pads = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+        if (!pads)
+            BS_LOG_W("ui", "no gamepad support (%s): keyboard, remote and mouse only", SDL_GetError());
+        else
+            bs_cold_mark(BS_COLD_GAMEPAD);
+    }
     L.dev = bs_dev_aids_wanted(opt->screenshot_path, opt->actions) ? DEV_WAIT_SETTLE : DEV_OFF;
     int rc = 1;
     SDL_GLContext ctx = NULL;
@@ -641,11 +747,13 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         *error = bs_xasprintf("bigscreen couldn't open its window (%s).", SDL_GetError());
         goto out;
     }
+    bs_cold_mark(BS_COLD_WINDOW);
     ctx = SDL_GL_CreateContext(L.window);
     if (!ctx) {
         *error = bs_xasprintf("bigscreen needs OpenGL 3.3, and the driver refused it (%s).", SDL_GetError());
         goto out;
     }
+    bs_cold_mark(BS_COLD_CONTEXT);
     L.pacer = bs_pacer_create(L.window);
     SDL_SyncWindow(L.window);
     if (fixed) {
@@ -673,6 +781,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     L.renderer = bs_renderer_create(opt->font_dir, opt->art_dir, error);
     if (!L.renderer)
         goto out;
+    bs_cold_mark(BS_COLD_RENDERER);
     bs_renderer_set_artwork(L.renderer, opt->artwork);
     if (opt->player)
         bs_mpv_player_attach(opt->player, L.window);
@@ -680,6 +789,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     L.devices = bs_devices_start(L.window, pads);
     bs_ui_raise_attach(L.window); /* a second launch can now raise it */
     L.winos = bs_window_os_attach(L.window);
+    bs_cold_mark(BS_COLD_WORKERS);
 
     run(&L);
     BS_LOG_I("ui", "window closed after %ld frames", L.frames);

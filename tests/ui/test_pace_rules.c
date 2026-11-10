@@ -54,8 +54,48 @@ static void test_flush_is_skipped_only_after_two_spans_in_a_row(void)
     CHECK(!bs_pace_skip_flush(&prev, false));
 }
 
+/* 60 Hz: 16.67 ms. Feeds n intervals of `ms`; true if any reported. */
+static bool feed(bs_pace_lie *l, int n, double ms)
+{
+    bool seen = false;
+    for (int i = 0; i < n; i++)
+        seen = bs_pace_lie_feed(l, ms, 1000.0 / 60) || seen;
+    return seen;
+}
+
+static void test_paced_frames_are_no_lie(void)
+{
+    bs_pace_lie l = {0};
+    CHECK(!feed(&l, 200, 16.7));
+    CHECK(!feed(&l, 200, 13.0)); /* a little fast (120% of 60 Hz) is no lie */
+}
+
+static void test_two_fast_windows_in_a_row_are_reported_once(void)
+{
+    bs_pace_lie l = {0};
+    CHECK(!feed(&l, BS_PACE_LIE_FRAMES, 2.0)); /* one fast window: could be a burst */
+    CHECK(feed(&l, BS_PACE_LIE_FRAMES, 2.0));
+    CHECK(!feed(&l, 10 * BS_PACE_LIE_FRAMES, 2.0)); /* once */
+    CHECK(!feed(&l, BS_PACE_LIE_FRAMES, 16.7));    /* paced again */
+    CHECK(!feed(&l, BS_PACE_LIE_FRAMES, 2.0));
+    CHECK(feed(&l, BS_PACE_LIE_FRAMES, 2.0)); /* a new run: reported again */
+}
+
+static void test_pauses_restart_the_window(void)
+{
+    bs_pace_lie l = {0};
+    for (int i = 0; i < 10; i++) {
+        CHECK(!feed(&l, BS_PACE_LIE_FRAMES - 1, 2.0));
+        CHECK(!bs_pace_lie_feed(&l, -1, 1000.0 / 60)); /* the loop slept */
+    }
+    CHECK(!bs_pace_lie_feed(&l, 2.0, 0)); /* refresh unknown */
+}
+
 int main(void)
 {
+    RUN(test_paced_frames_are_no_lie);
+    RUN(test_two_fast_windows_in_a_row_are_reported_once);
+    RUN(test_pauses_restart_the_window);
     RUN(test_a_quick_swap_between_vblanks_does_not_span_one);
     RUN(test_a_swap_that_returns_at_the_vblank_spans_it);
     RUN(test_a_swap_starting_on_a_vblank_only_counts_the_next);

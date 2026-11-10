@@ -1,0 +1,72 @@
+/* The cold start's stages (src/ui/cold_start.c): times since the process
+ * started, the bench's baseline sample left out, and the log line. */
+#include "../test.h"
+#include "ui/cold_start.h"
+
+static void test_stages_count_from_the_process_start(void)
+{
+    bs_cold_reset();
+    bs_cold_mark_at(BS_COLD_MAIN, 1050);
+    bs_cold_mark_at(BS_COLD_SDL, 1100);
+    CHECK(bs_cold_ms(BS_COLD_MAIN) < 0); /* no origin yet */
+    bs_cold_set_origin(1000);
+    CHECK(bs_cold_ms(BS_COLD_MAIN) == 50);
+    CHECK(bs_cold_ms(BS_COLD_SDL) == 100);
+    CHECK(bs_cold_ms(BS_COLD_WINDOW) < 0);
+}
+
+static void test_the_first_mark_wins(void)
+{
+    bs_cold_reset();
+    bs_cold_set_origin(0);
+    bs_cold_mark_at(BS_COLD_FIRST_FRAME, 200);
+    bs_cold_mark_at(BS_COLD_FIRST_FRAME, 300);
+    CHECK(bs_cold_ms(BS_COLD_FIRST_FRAME) == 200);
+}
+
+static void test_a_pause_is_left_out_of_later_stages_only(void)
+{
+    bs_cold_reset();
+    bs_cold_set_origin(0);
+    bs_cold_mark_at(BS_COLD_CONTEXT, 100);
+    bs_cold_pause(3000); /* the bench's driver baseline sample */
+    bs_cold_mark_at(BS_COLD_HOME, 3250);
+    CHECK(bs_cold_ms(BS_COLD_CONTEXT) == 100);
+    CHECK(bs_cold_ms(BS_COLD_HOME) == 250);
+}
+
+static void test_the_log_line_is_in_time_order_with_steps(void)
+{
+    bs_cold_reset();
+    bs_cold_set_origin(0);
+    bs_cold_mark_at(BS_COLD_MAIN, 10);
+    bs_cold_mark_at(BS_COLD_GAMEPAD, 400); /* after the first frame */
+    bs_cold_mark_at(BS_COLD_WINDOW, 60);
+    bs_cold_mark_at(BS_COLD_HOME, 200);
+    char buf[256];
+    bs_cold_format(buf, sizeof buf);
+    CHECK_STR(buf, "main 10 (+10), window 60 (+50), home 200 (+140), gamepad 400 (+200)");
+    char tiny[20];
+    bs_cold_format(tiny, sizeof tiny);
+    CHECK_STR(tiny, "main 10 (+10)");
+    bs_cold_reset();
+    bs_cold_format(buf, sizeof buf);
+    CHECK_STR(buf, "");
+}
+
+static void test_names(void)
+{
+    CHECK_STR(bs_cold_name(BS_COLD_FIRST_FRAME), "first_frame");
+    CHECK_STR(bs_cold_name(BS_COLD_GAMEPAD), "gamepad");
+    CHECK_STR(bs_cold_name(BS_COLD_COUNT), "?");
+}
+
+int main(void)
+{
+    RUN(test_stages_count_from_the_process_start);
+    RUN(test_the_first_mark_wins);
+    RUN(test_a_pause_is_left_out_of_later_stages_only);
+    RUN(test_the_log_line_is_in_time_order_with_steps);
+    RUN(test_names);
+    return test_report();
+}

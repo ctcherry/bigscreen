@@ -22,4 +22,22 @@ bool bs_pace_swap_spans_vblank(int64_t start, int64_t end, int64_t vblank, int64
  * early and is queued. `prev` carries the last swap's answer. */
 bool bs_pace_skip_flush(bool *prev, bool spanned);
 
+/* The vsync lie (research #7, after CUI's app loop): a driver setting can
+ * force vsync off, or a sleeping TV make DwmFlush return at once, and the
+ * loop then draws as fast as the GPU goes. The loop feeds every swap's
+ * interval from the one before when the frames ran back to back (-1 when
+ * not); two windows of BS_PACE_LIE_FRAMES such frames in a row, each
+ * faster on average than BS_PACE_LIE_RATIO times the refresh rate, mean
+ * the swap isn't waiting. Logged, once per run of them. */
+#define BS_PACE_LIE_FRAMES 20
+#define BS_PACE_LIE_RATIO 1.3
+typedef struct bs_pace_lie {
+    int n;         /* back-to-back intervals in this window */
+    double sum;    /* their total, ms */
+    int fast;      /* fast windows in a row */
+    bool reported; /* this run of fast windows has been reported */
+} bs_pace_lie;
+/* True once when the lie is seen; `period_ms` is the refresh period. */
+bool bs_pace_lie_feed(bs_pace_lie *l, double interval_ms, double period_ms);
+
 #endif

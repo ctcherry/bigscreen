@@ -11,6 +11,8 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "ui/cold_start.h"
+#include "ui/mono.h"
 
 enum { MODE_RRECT = 0, MODE_GLYPH = 1, MODE_RING = 2, MODE_IMAGE = 3, MODE_SOFT = 4 };
 
@@ -62,6 +64,7 @@ typedef struct base_layer {
     int kind;      /* 0 = gradient across, 1 = gradient down, 2 = image */
     int unit;      /* image: which of the base pass's texture units */
     GLuint tex;    /* image */
+    int tw, th;    /* image: the texture's size, if known (0 = not) */
 } base_layer;
 
 /* A cross-fade's two images mixed at their own size (premix): the 4K pass
@@ -327,6 +330,7 @@ bool bs_gfx_init(char **error)
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     G.alpha = 1;
+    bs_cold_mark(BS_COLD_SHADERS);
     return true;
 }
 
@@ -541,7 +545,9 @@ static const base_prog *base_program(const char *sig, const int *kinds, const in
     }
     append(src, sizeof src, "%s", base_fs_tail);
     char *error = NULL;
+    double t0 = bs_mono_ms();
     GLuint prog = link(base_vs_src, src, &error);
+    BS_LOG_D("ui", "base program \"%s\" linked in %.1f ms", sig, bs_mono_ms() - t0);
     if (!prog) {
         BS_LOG_E("ui", "%s", error);
         free(error);
@@ -575,18 +581,89 @@ static const base_prog *base_program(const char *sig, const int *kinds, const in
     return bp;
 }
 
-static void tex_size(GLuint t, int *w, int *h)
+/* The layer lists the browse screens and the playback hold draw (the
+ * backdrop alone, a cross-fade, the stand-in and fades to or from it, the
+ * tint alone, the hold's black and dim over the video), linked ahead of
+ * need (bs_gfx_prewarm) so the first cross-fade doesn't stall on the
+ * compiler: 5 ms warm, 46 ms with a cold shader cache on the dev box. */
+static const char *const prewarm_sigs[] = {
+    "i0r0", "i0r0i1r0", "", "b0r0", "i0r0b1r1", "b0r0i1r1",
+};
+static int prewarmed;
+
+/* A signature back into its layer list (base_emit writes them); false if
+ * it isn't one. */
+static bool sig_parse(const char *sig, int *kinds, int *units, int *rects, bool *lods, int *n, int *nrects)
 {
-    glBindTexture(GL_TEXTURE_2D, t);
-    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, w);
-    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, h);
+    *n = *nrects = 0;
+    for (const char *c = sig; *c;) {
+        if (*n == BASE_MAX)
+            return false;
+        int i = *n;
+        if ((c[0] == 'i' || c[0] == 'b') && c[1] >= '0' && c[1] < '0' + BASE_IMAGES && c[2] == 'r') {
+            kinds[i] = 2, units[i] = c[1] - '0', lods[i] = c[0] == 'b';
+            c += 3;
+        } else if ((c[0] == 'h' || c[0] == 'v') && c[1] == 'r') {
+            kinds[i] = c[0] == 'h' ? 0 : 1, units[i] = 0, lods[i] = false;
+            c += 2;
+        } else {
+            return false;
+        }
+        if (*c < '0' || *c >= '0' + BASE_MAX)
+            return false;
+        rects[i] = *c++ - '0';
+        if (rects[i] > *nrects)
+            return false; /* rects are numbered in order of first use */
+        if (rects[i] == *nrects)
+            (*nrects)++;
+        (*n)++;
+    }
+    return true;
+}
+
+bool bs_gfx_prewarm(void)
+{
+    const char *exp = getenv("BIGSCREEN_EXP_PREWARM");
+    if (exp && strcmp(exp, "0") == 0)
+        return false;
+    int n_sigs = (int)(sizeof prewarm_sigs / sizeof *prewarm_sigs);
+    while (prewarmed < n_sigs) {
+        const char *sig = prewarm_sigs[prewarmed++];
+        bool have = false;
+        for (int i = 0; i < BP.count; i++)
+            have = have || strcmp(BP.p[i].sig, sig) == 0;
+        int kinds[BASE_MAX], units[BASE_MAX], rects[BASE_MAX], n, nr;
+        bool lods[BASE_MAX];
+        if (have || !sig_parse(sig, kinds, units, rects, lods, &n, &nr))
+            continue;
+        base_program(sig, kinds, units, rects, lods, n, nr);
+        glUseProgram(G.prog);
+        break; /* one a call */
+    }
+    return prewarmed < n_sigs;
+}
+
+/* How much bigger than the images the quad must be for premix to pay
+ * (O6): the mix pass reads two texels and writes one per texel, which the
+ * full-screen pass then saves one fetch per pixel. At 1:1 (a 1080p window
+ * over 1920x1080 art, the PC) that is a loss; at 4K over the same art the
+ * quad is 4x. BIGSCREEN_EXP_PREMIX_MIN overrides (1 = as before O6). */
+static float premix_min_area(void)
+{
+    static float min = -1;
+    if (min < 0) {
+        const char *e = getenv("BIGSCREEN_EXP_PREMIX_MIN");
+        min = e && e[0] ? (float)atof(e) : 1.5f;
+    }
+    return min;
 }
 
 /* Two images in a row over the same quad (a cross-fade), the same size and
- * magnified (so only level 0 is sampled): mixed into M at that size, they
- * become one layer. Bilinear filtering is linear, so filtering the mix is
- * mixing the filtered images: the same picture, rounded to 8 bits once
- * more. Then the texture units are handed out again. */
+ * magnified (so only level 0 is sampled) well past their size: mixed into
+ * M at that size, they become one layer. Bilinear filtering is linear, so
+ * filtering the mix is mixing the filtered images: the same picture,
+ * rounded to 8 bits once more. Then the texture units are handed out
+ * again. */
 static void premix(void)
 {
     for (int i = 0; i + 1 < B.n; i++) {
@@ -596,11 +673,10 @@ static void premix(void)
             memcmp(a->sdf, b->sdf, sizeof a->sdf) != 0 || a->lod > 0 || b->lod > 0 || a->c0[0] != a->c0[3] ||
             b->c0[0] != b->c0[3])
             continue;
-        int aw, ah, bw, bh;
-        tex_size(a->tex, &aw, &ah);
-        tex_size(b->tex, &bw, &bh);
-        if (aw != bw || ah != bh || aw <= 0 || ah <= 0 || a->quad[2] - a->quad[0] < (float)aw ||
-            a->quad[3] - a->quad[1] < (float)ah)
+        int aw = a->tw, ah = a->th;
+        float qw = a->quad[2] - a->quad[0], qh = a->quad[3] - a->quad[1];
+        if (aw != b->tw || ah != b->th || aw <= 0 || ah <= 0 || qw < (float)aw || qh < (float)ah ||
+            qw * qh < premix_min_area() * (float)aw * (float)ah)
             continue;
         if (!M.fbo)
             glGenFramebuffers(1, &M.fbo);
@@ -910,6 +986,8 @@ void bs_gfx_end(void)
 
 bs_view bs_gfx_view(void) { return G.view; }
 
+long bs_gfx_frame_number(void) { return G.frames; }
+
 void bs_gfx_set_alpha(float alpha) { G.alpha = alpha; }
 float bs_gfx_alpha(void) { return G.alpha; }
 
@@ -1164,7 +1242,7 @@ void bs_gfx_backdrop(unsigned texture, int tex_w, int tex_h, float opacity, floa
     float x0 = c.x, y0 = c.y, x1 = c.x + c.w, y1 = c.y + c.h;
     bs_color col = {shade, shade, shade, opacity};
     base_layer l = {.quad = {x0, y0, x1, y1}, .sdf = {(x0 + x1) / 2, (y0 + y1) / 2, c.w / 2, c.h / 2},
-                    .span = {x0, y0, x1, y1}, .kind = 2, .lod = lod > 0 ? lod : 0};
+                    .span = {x0, y0, x1, y1}, .kind = 2, .lod = lod > 0 ? lod : 0, .tw = tex_w, .th = tex_h};
     premul(col, l.c0);
     if (base_take(&l, texture))
         return;
