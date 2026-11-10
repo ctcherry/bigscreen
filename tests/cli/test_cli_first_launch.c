@@ -5,14 +5,20 @@
 #include "../test.h"
 #include "cli_harness.h"
 
-#define NEEDS_SETUP "bigscreen needs setting up: edit ~/.config/bigscreen/config.toml, then run bigscreen paths."
+/* The first-launch sentence, with the config path as bigscreen shows it. */
+static void check_needs_setup(const cli_env *env, const char *out)
+{
+    char *line = bs_xasprintf("bigscreen needs setting up: edit %s, then run bigscreen paths.", env->shown_config);
+    CHECK_CONTAINS(out, line);
+    free(line);
+}
 
 static void test_first_launch_writes_the_template(void)
 {
     cli_env *env = cli_env_new();
     cli_result r = cli_run(env, NULL);
     CHECK_INT(r.exit_code, 1);
-    CHECK_CONTAINS(r.out, NEEDS_SETUP);
+    check_needs_setup(env, r.out);
     char *written = cli_read_file(env->config_path);
     CHECK(written != NULL);
     CHECK_CONTAINS(written, "[sonarr]");
@@ -44,7 +50,7 @@ static void test_check_with_no_config_also_writes_the_template(void)
     cli_env *env = cli_env_new();
     cli_result r = cli_run(env, "--check", NULL);
     CHECK_INT(r.exit_code, 1);
-    CHECK_CONTAINS(r.out, NEEDS_SETUP);
+    check_needs_setup(env, r.out);
     char *written = cli_read_file(env->config_path);
     CHECK(written != NULL);
     free(written);
@@ -73,7 +79,7 @@ static void test_config_flag_writes_the_template_at_that_path(void)
 {
     cli_env *env = cli_env_new();
     char *dir = cli_env_mkdir(env, "elsewhere");
-    char *path = bs_path_join(BS_PATH_POSIX, dir, "bs.toml");
+    char *path = bs_path_join(cli_path_style(), dir, "bs.toml");
     cli_result r = cli_run(env, "--config", path, NULL);
     CHECK_INT(r.exit_code, 1);
     CHECK_CONTAINS(r.out, "bigscreen needs setting up: edit ");

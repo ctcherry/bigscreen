@@ -132,7 +132,7 @@ static void test_unmapped_root_folder_and_missing_sample(void)
     sources_fixture f;
     sources_fixture_init(&f);
     cli_source_route(f.sonarr, "/api/v3/rootfolder", 200, "[{\"path\":\"/tv/\"},{\"path\":\"/anime/\"}]");
-    char *dune = bs_path_join(BS_PATH_POSIX, f.movies, "Dune (2021)/Dune (2021).mkv");
+    char *dune = bs_path_join(cli_path_style(), f.movies, "Dune (2021)/Dune (2021).mkv");
     remove(dune);
     write_config(&f, "sonarr-key", "radarr-key", "");
     cli_result r = cli_run(f.env, "--check", NULL);

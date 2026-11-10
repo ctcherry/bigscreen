@@ -317,3 +317,47 @@ int bs_osfile_remove(const char *path)
     free(w);
     return err;
 }
+
+int bs_osfile_size(const char *path, long long *size)
+{
+    wchar_t *w = bs_win32_wide_path(path);
+    if (!w)
+        return errno;
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    BOOL ok = GetFileAttributesExW(w, GetFileExInfoStandard, &a);
+    free(w);
+    if (!ok)
+        return bs_win32_errno(GetLastError());
+    if (a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        return EISDIR;
+    *size = (long long)(((uint64_t)a.nFileSizeHigh << 32) | a.nFileSizeLow);
+    return 0;
+}
+
+int bs_osfile_dir_usage(const char *dir, size_t *files, long long *bytes)
+{
+    *files = 0;
+    *bytes = 0;
+    size_t n = strlen(dir);
+    char *pattern = xmalloc(n + 3);
+    memcpy(pattern, dir, n);
+    memcpy(pattern + n, "/*", 3);
+    wchar_t *w = bs_win32_wide_path(pattern);
+    free(pattern);
+    if (!w)
+        return errno;
+    WIN32_FIND_DATAW e;
+    HANDLE h = FindFirstFileW(w, &e);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE)
+        return bs_win32_errno(GetLastError());
+    do {
+        if (e.cFileName[0] == L'.' || (e.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+            continue;
+        (*files)++;
+        *bytes += (long long)(((uint64_t)e.nFileSizeHigh << 32) | e.nFileSizeLow);
+    } while (FindNextFileW(h, &e));
+    DWORD code = GetLastError();
+    FindClose(h);
+    return code == ERROR_NO_MORE_FILES ? 0 : bs_win32_errno(code);
+}

@@ -1,14 +1,11 @@
 /* The real Artwork port; see artwork.h. */
 #include "platform/artwork.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 #include "core/log.h"
 #include "core/util.h"
@@ -20,7 +17,7 @@
 #include "platform/platform.h"
 
 /* `path` as a person reads it, for the log. Free it. */
-static char *shown_path(const char *path) { return bs_path_display(bs_posix_fs()->path_style, path); }
+static char *shown_path(const char *path) { return bs_path_display(bs_host_fs()->path_style, path); }
 
 #define MAX_FETCHES 4            /* downloads out at once */
 #define FETCH_TIMEOUT_MS 60000
@@ -79,9 +76,9 @@ typedef struct set_node {
     struct set_node *next;
 } set_node;
 
-typedef struct strset {
+typedef struct name_set {
     set_node *buckets[SET_BUCKETS];
-} strset;
+} name_set;
 
 static unsigned set_hash(const char *s)
 {
@@ -92,7 +89,7 @@ static unsigned set_hash(const char *s)
 }
 
 /* Adds `key`; false if it was there already. */
-static bool set_add(strset *set, const char *key)
+static bool set_add(name_set *set, const char *key)
 {
     set_node **b = &set->buckets[set_hash(key)];
     for (set_node *n = *b; n; n = n->next)
@@ -105,7 +102,7 @@ static bool set_add(strset *set, const char *key)
     return true;
 }
 
-static void set_remove(strset *set, const char *key)
+static void set_remove(name_set *set, const char *key)
 {
     for (set_node **p = &set->buckets[set_hash(key)]; *p; p = &(*p)->next) {
         if (strcmp((*p)->key, key) == 0) {
@@ -118,7 +115,7 @@ static void set_remove(strset *set, const char *key)
     }
 }
 
-static void set_clear(strset *set)
+static void set_clear(name_set *set)
 {
     for (size_t i = 0; i < SET_BUCKETS; i++) {
         for (set_node *n = set->buckets[i], *next; n; n = next) {
@@ -240,7 +237,7 @@ struct bs_artwork {
     int in_flight;       /* downloads out */
     int busy;            /* items a worker is on */
     bool paused, stop;
-    strset active;       /* handles queued or in progress */
+    name_set active;       /* handles queued or in progress */
     /* Handles hurried while not waiting in a queue (not asked for yet, or
      * between queues): the next request or download of one is urgent.
      * char *, oldest first, at most MAX_EARLY. */
@@ -472,8 +469,8 @@ static bool have_all(bs_artwork *a, const op *o)
     int n = variants_for(o->role, o->fallback, v);
     for (int i = 0; i < n; i++) {
         char *path = bs_art_variant_path(a->dir, o->handle, v[i]);
-        struct stat st;
-        bool there = stat(path, &st) == 0 && st.st_size > 0;
+        long long size = 0;
+        bool there = bs_osfile_size(path, &size) == 0 && size > 0;
         free(path);
         if (!there)
             return false;
@@ -528,19 +525,10 @@ static void do_forget(bs_artwork *a, const op *o)
 
 static void log_cache(bs_artwork *a, const char *when)
 {
-    DIR *d = opendir(a->dir);
-    if (!d)
-        return;
     size_t files = 0;
     long long bytes = 0;
-    for (struct dirent *e; (e = readdir(d));) {
-        struct stat st;
-        if (e->d_name[0] == '.' || fstatat(dirfd(d), e->d_name, &st, 0) != 0 || !S_ISREG(st.st_mode))
-            continue;
-        files++;
-        bytes += st.st_size;
-    }
-    closedir(d);
+    if (bs_osfile_dir_usage(a->dir, &files, &bytes) != 0)
+        return;
     pthread_mutex_lock(&a->lock);
     size_t made = a->made, failed = a->failed;
     pthread_mutex_unlock(&a->lock);
@@ -677,7 +665,7 @@ static void port_set_paused(void *self, bool paused)
 
 bs_artwork *bs_artwork_create(const bs_artwork_options *opt)
 {
-    int err = bs_posix_fs()->make_dirs(NULL, opt->art_dir, 0700);
+    int err = bs_host_fs()->make_dirs(NULL, opt->art_dir, 0700);
     if (err) {
         char *shown = shown_path(opt->art_dir);
         BS_LOG_W("artwork", "can't create %s (%s); no art this time", shown, strerror(err));

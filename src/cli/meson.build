@@ -1,3 +1,56 @@
+# The `bigscreen` binary: cli.c (every command, the same on every OS) over a
+# per-OS entry point (main_*.c) and a plain launch's surroundings
+# (app_os_*.c, app_os.h).
+# Dev builds run from the build tree and find the font in the sources. A
+# Windows build cross-compiled on Linux runs under Wine, which sees the
+# Linux side through drive Z:.
+source_assets = meson.project_source_root() / 'assets'
+if host_system == 'windows' and build_machine.system() != 'windows'
+  source_assets = 'Z:' + source_assets
+endif
+cli_args = [
+  '-DBS_VERSION="' + meson.project_version() + '"',
+  '-DBS_SOURCE_ASSETS_DIR="' + source_assets + '"',
+]
+
+if host_system == 'windows'
+  # Until tickets 12, 14 and 15: no Supervisor, Display, raise listener,
+  # pad watcher, bench or window (app_os_win32.c is the stub). wmain takes
+  # UTF-16 arguments (-municode).
+  version_parts = (meson.project_version() + '.0.0.0').split('.')
+  version4 = '.'.join(version_parts[0], version_parts[1], version_parts[2], version_parts[3])
+  version_conf = configuration_data({
+    'VERSION4': version4,
+    'BS_VERSION_COMMAS': ','.join(version_parts[0], version_parts[1], version_parts[2], version_parts[3]),
+    'BS_VERSION_STRING': '"' + meson.project_version() + '"',
+  })
+  manifest = configure_file(input: 'bigscreen.manifest', output: 'bigscreen.manifest', configuration: version_conf)
+  version_h = configure_file(output: 'bigscreen_version.h', configuration: version_conf)
+  windows = import('windows')
+  cli_resources = windows.compile_resources('bigscreen.rc',
+    depend_files: [manifest, files('../../assets/icon.ico')],
+    include_directories: include_directories('.', '../../assets'),
+  )
+
+  bigscreen_exe = executable('bigscreen',
+    files('main_win32.c', 'cli.c', 'app_os_win32.c') + cli_resources,
+    include_directories: src_inc,
+    dependencies: [platform_dep, http_curl_dep, artwork_dep, ui_keys_dep],
+    c_args: cli_args,
+    # The debug symbols as bigscreen.pdb beside the exe (kept on the dev box
+    # per build; the zip's exe is stripped).
+    link_args: ['-municode', '-Wl,--pdb='],
+    install: true,
+  )
+  # Shipped data sits beside the exe (bs_data_root_next_to_binary).
+  install_data(
+    files('../../assets/fonts/Inter-Regular.ttf', '../../assets/fonts/Inter-Medium.ttf',
+          '../../assets/fonts/Inter-SemiBold.ttf', '../../assets/fonts/OFL.txt'),
+    install_dir: get_option('bindir') / 'fonts',
+  )
+  subdir_done()
+endif
+
 # The Supervisor (supervisor.c): libc and the display library only, so a
 # plain launch can fork before SDL, GL or libmpv are initialised. Its own
 # library so tests/cli/ can run it around a fake app.
@@ -14,14 +67,9 @@ supervisor_dep = declare_dependency(
 )
 
 bigscreen_exe = executable('bigscreen',
-  files('main.c', 'cli.c'),
+  files('main_linux.c', 'cli.c', 'app_os_linux.c'),
   include_directories: src_inc,
   dependencies: [supervisor_dep, raise_dep, platform_dep, http_curl_dep, ui_dep, display_port_dep],
-  c_args: [
-    '-DBS_VERSION="' + meson.project_version() + '"',
-    '-DBS_DATADIR="' + bs_data_dir + '"',
-    # Dev builds run from the build tree and find the font in the sources.
-    '-DBS_SOURCE_ASSETS_DIR="' + (meson.project_source_root() / 'assets') + '"',
-  ],
+  c_args: cli_args,
   install: true,
 )

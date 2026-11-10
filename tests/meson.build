@@ -91,21 +91,25 @@ if host_system == 'windows'
     suite: 'platform',
   )
 
-  # Only the core and platform tests above run on Windows so far: the CLI
-  # tests come with the Windows CLI (ticket 08), tests/ui/ with src/ui/
-  # (ticket 15), and the Artwork tests in tests/platform/ with the other
-  # platform adapters (ticket 08). test_display covers the Wayland library
-  # and stays Linux-only.
-  subdir_done()
+  # tests/platform/: the data root next to the binary (the exe's folder)
+  # and the folder lookup (environment first, then the known folders).
+  test('test_host_win32',
+    executable('test_host_win32', files('platform/test_host_win32.c'),
+      include_directories: src_inc,
+      dependencies: platform_dep,
+    ),
+    suite: 'platform',
+  )
 endif
 
 # The CLI harness: shared cli_harness.c and fake_source.c (the fake
 # Sonarr/Radarr, a thread in the test) over a per-OS cli_harness_os_*.c.
-cli_os = host_machine.system() == 'windows' ? 'win32' : 'posix'
+cli_os = host_system == 'windows' ? 'win32' : 'posix'
+cli_os_deps = host_system == 'windows' ? [cc.find_library('ws2_32')] : []
 test_support_cli = static_library('test_support_cli',
   files('cli/cli_harness.c', 'cli/fake_source.c', 'cli/cli_harness_os_' + cli_os + '.c'),
   include_directories: src_inc,
-  dependencies: [core_dep, threads_dep],
+  dependencies: [core_dep, threads_dep] + cli_os_deps,
 )
 
 cli_tests = [
@@ -118,20 +122,33 @@ cli_tests = [
   'test_cli_launch',
 ]
 cli_depends = [bigscreen_exe]
+# Under Wine, the Linux side's paths are seen through drive Z:, and the
+# child finds SDL3.dll on the PATH Wine builds from WINEPATH. (The PC's
+# test zip puts the DLLs beside the exe instead; ticket 10.)
+host_drive = host_system == 'windows' ? 'Z:' : ''
 cli_env = {
-  'BIGSCREEN_BIN': bigscreen_exe.full_path(),
-  'FIXTURE_ART_DIR': meson.current_source_dir() / 'fixtures' / 'radarr' / 'art',
+  'BIGSCREEN_BIN': host_drive + bigscreen_exe.full_path(),
+  'FIXTURE_ART_DIR': host_drive + (meson.current_source_dir() / 'fixtures' / 'radarr' / 'art'),
 }
+if host_system == 'windows'
+  cli_env += {'WINEPATH': host_drive + (sdl3_dep.get_variable(pkgconfig: 'prefix') / 'bin')}
+endif
 
 # chmod, file modes and geteuid: POSIX only.
-if host_machine.system() != 'windows'
+if host_system != 'windows'
   cli_tests += ['test_cli_permissions_posix']
+endif
+
+# Windows always has a display: `keys` opens its window there, and
+# WM_CLOSE ends it.
+if host_system == 'windows'
+  cli_tests += ['test_cli_keys_win32']
 endif
 
 # The forking Supervisor is Linux only: the real Supervisor around a fake
 # app (fake_supervised_app.c), for test_cli_supervisor.
-if host_machine.system() == 'linux'
-  cli_tests += ['test_cli_supervisor']
+if host_system == 'linux'
+  cli_tests += ['test_cli_flatpak_linux', 'test_cli_supervisor']
   fake_supervised_app = executable('fake_supervised_app', files('cli/fake_supervised_app.c'),
     include_directories: src_inc,
     dependencies: [supervisor_dep, raise_dep],
@@ -151,21 +168,6 @@ foreach name : cli_tests
     depends: cli_depends,
     env: cli_env,
   )
-endforeach
-
-# tests/ui/: the renderer's pure layout and tween math (no SDL, GL or
-# display). The drawing itself is checked by screenshot
-# (BIGSCREEN_SCREENSHOT), not here.
-ui_tests = [
-  'test_ui_math',
-]
-
-foreach name : ui_tests
-  exe = executable(name, files('ui/' + name + '.c'),
-    include_directories: src_inc,
-    dependencies: ui_math_dep,
-  )
-  test(name, exe, suite: 'ui')
 endforeach
 
 # tests/platform/: the Artwork Pipeline's pure pixel work (resize, crop,
@@ -192,6 +194,27 @@ test('test_artwork_queue',
   ),
   suite: 'platform',
 )
+
+if host_system == 'windows'
+  # tests/ui/ comes to Windows with src/ui/ (ticket 15); test_display
+  # covers the Wayland library and stays Linux-only.
+  subdir_done()
+endif
+
+# tests/ui/: the renderer's pure layout and tween math (no SDL, GL or
+# display). The drawing itself is checked by screenshot
+# (BIGSCREEN_SCREENSHOT), not here.
+ui_tests = [
+  'test_ui_math',
+]
+
+foreach name : ui_tests
+  exe = executable(name, files('ui/' + name + '.c'),
+    include_directories: src_inc,
+    dependencies: ui_math_dep,
+  )
+  test(name, exe, suite: 'ui')
+endforeach
 
 # tests/platform/: the display library's marker and mode picking
 # (src/display/); no compositor needed.

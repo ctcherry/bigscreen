@@ -123,7 +123,7 @@ bs_text *bs_text_create(const char *font_dir, char **error)
         return NULL;
     }
     for (int i = 0; i < BS_FONT_WEIGHT_COUNT; i++) {
-        bs_path_style style = bs_posix_fs()->path_style;
+        bs_path_style style = bs_host_fs()->path_style;
         char *path = bs_path_join(style, font_dir, font_files[i]);
         bool ok = read_whole(path, &t->data[i], &t->data_len[i]);
         if (!ok) {

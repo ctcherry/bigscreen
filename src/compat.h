@@ -13,4 +13,23 @@
 #define BS_PRINTF(fmt, args)
 #endif
 
+/* A socket error as libcurl reports it (CURLINFO_OS_ERRNO): an errno
+ * value on POSIX, a Winsock WSAE* code on Windows. */
+#if defined(_WIN32)
+#define BS_SOCKERR_CONNREFUSED 10061 /* WSAECONNREFUSED */
+#define BS_SOCKERR_HOSTUNREACH 10065 /* WSAEHOSTUNREACH */
+#define BS_SOCKERR_NETUNREACH 10051  /* WSAENETUNREACH */
+#else
+#define BS_SOCKERR_CONNREFUSED ECONNREFUSED
+#define BS_SOCKERR_HOSTUNREACH EHOSTUNREACH
+#define BS_SOCKERR_NETUNREACH ENETUNREACH
+#endif
+
+/* localtime_r: POSIX's name, UCRT's localtime_s (arguments swapped). */
+#if defined(_WIN32)
+#define bs_localtime_r(t, tm) (localtime_s((tm), (t)) == 0 ? (tm) : NULL)
+#else
+#define bs_localtime_r(t, tm) localtime_r((t), (tm))
+#endif
+
 #endif

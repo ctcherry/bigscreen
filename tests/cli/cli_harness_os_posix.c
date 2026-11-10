@@ -76,6 +76,11 @@ void cli_os_env_layout(cli_env *env)
     env->state_home = bs_path_join(BS_PATH_POSIX, env->home, ".local/state");
     env->config_path = bs_path_join(BS_PATH_POSIX, env->config_home, "bigscreen/config.toml");
     env->log_path = bs_path_join(BS_PATH_POSIX, env->state_home, "bigscreen/bigscreen.log");
+    env->cache_dir = bs_path_join(BS_PATH_POSIX, env->cache_home, "bigscreen");
+    env->shown_config = bs_xstrdup("~/.config/bigscreen/config.toml");
+    env->shown_cache = bs_xstrdup("~/.cache/bigscreen");
+    env->shown_data = bs_xstrdup("~/.local/share/bigscreen");
+    env->shown_state = bs_xstrdup("~/.local/state/bigscreen");
 }
 
 char **cli_os_base_env(const cli_env *env)
@@ -97,6 +102,8 @@ char **cli_os_base_env(const cli_env *env)
 }
 
 char *cli_os_display_path(const char *path) { return bs_xstrdup(path); }
+
+bs_path_style cli_os_path_style(void) { return BS_PATH_POSIX; }
 
 /* ---- Processes ------------------------------------------------------------ */
 

@@ -55,7 +55,7 @@ static bool decode_jpeg(const unsigned char *data, size_t len, int min_w, int mi
     cinfo.scale_num = 8;
     if (min_w > 0 && min_h > 0) {
         for (unsigned m = 1; m <= 8; m++) {
-            if ((long)cinfo.image_width * m / 8 >= min_w && (long)cinfo.image_height * m / 8 >= min_h) {
+            if ((long long)cinfo.image_width * m / 8 >= min_w && (long long)cinfo.image_height * m / 8 >= min_h) {
                 cinfo.scale_num = m;
                 break;
             }

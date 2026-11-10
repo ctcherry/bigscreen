@@ -1,11 +1,13 @@
 /* Platform file I/O on POSIX; see osfile.h. */
 #include "osfile/osfile.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static FILE *open_stream(const char *path, int flags, unsigned mode, const char *fmode)
@@ -97,3 +99,32 @@ void bs_osfile_replace_abort(bs_osfile_replace *r)
 }
 
 int bs_osfile_remove(const char *path) { return unlink(path) == 0 ? 0 : errno; }
+
+int bs_osfile_size(const char *path, long long *size)
+{
+    struct stat st;
+    if (stat(path, &st) != 0)
+        return errno;
+    if (S_ISDIR(st.st_mode))
+        return EISDIR;
+    *size = (long long)st.st_size;
+    return 0;
+}
+
+int bs_osfile_dir_usage(const char *dir, size_t *files, long long *bytes)
+{
+    *files = 0;
+    *bytes = 0;
+    DIR *d = opendir(dir);
+    if (!d)
+        return errno;
+    for (struct dirent *e; (e = readdir(d));) {
+        struct stat st;
+        if (e->d_name[0] == '.' || fstatat(dirfd(d), e->d_name, &st, 0) != 0 || !S_ISREG(st.st_mode))
+            continue;
+        (*files)++;
+        *bytes += (long long)st.st_size;
+    }
+    closedir(d);
+    return 0;
+}

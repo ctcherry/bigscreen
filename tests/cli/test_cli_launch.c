@@ -86,7 +86,7 @@ static void test_sync_once_fills_the_catalog_without_a_window(void)
     char *requests = cli_source_requests(f.radarr);
     CHECK_CONTAINS(requests ? requests : "", "GET /api/v3/movie key=radarr-key");
     free(requests);
-    char *db = bs_path_join(BS_PATH_POSIX, f.env->cache_home, "bigscreen/catalog.db");
+    char *db = bs_path_join(cli_path_style(), f.env->cache_dir, "catalog.db");
     CHECK(access(db, R_OK) == 0);
     free(db);
     cli_result_free(&r);
@@ -107,8 +107,8 @@ static void test_sync_once_fetches_art_into_the_cache(void)
                      "{\"coverType\":\"poster\",\"url\":\"/MediaCover/2/poster.jpg?lastWrite=5\"},"
                      "{\"coverType\":\"fanart\",\"url\":\"/MediaCover/2/fanart.jpg?lastWrite=6\"},"
                      "{\"coverType\":\"clearlogo\",\"url\":\"/MediaCover/2/clearlogo.png?lastWrite=7\"}]}]");
-    char *poster = bs_path_join(BS_PATH_POSIX, getenv("FIXTURE_ART_DIR"), "poster-1.jpg");
-    char *logo = bs_path_join(BS_PATH_POSIX, getenv("FIXTURE_ART_DIR"), "clearlogo-0.png");
+    char *poster = bs_path_join(cli_path_style(), getenv("FIXTURE_ART_DIR"), "poster-1.jpg");
+    char *logo = bs_path_join(cli_path_style(), getenv("FIXTURE_ART_DIR"), "clearlogo-0.png");
     cli_source_route_file(f.radarr, "/api/v3/mediacover/2/poster.jpg", 200, poster);
     cli_source_route_file(f.radarr, "/api/v3/mediacover/2/clearlogo.png", 200, logo);
     char *toml = sources_fixture_sections(&f, "sonarr-key", "radarr-key");
@@ -121,7 +121,7 @@ static void test_sync_once_fetches_art_into_the_cache(void)
     CHECK_CONTAINS(requests ? requests : "", "GET /api/v3/mediacover/2/clearlogo.png key=radarr-key");
     CHECK_NOT_CONTAINS(requests ? requests : "", "/MediaCover/");
     free(requests);
-    char *art = bs_path_join(BS_PATH_POSIX, f.env->cache_home, "bigscreen/art");
+    char *art = bs_path_join(cli_path_style(), f.env->cache_dir, "art");
     char *listing = list_dir(art);
     CHECK_CONTAINS(listing, "radarr_2_poster_5-");
     CHECK_CONTAINS(listing, ".card.jpg");

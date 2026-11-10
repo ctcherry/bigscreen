@@ -62,4 +62,12 @@ void bs_osfile_replace_abort(bs_osfile_replace *r);
 /* Deletes a file. ENOENT if it isn't there. */
 int bs_osfile_remove(const char *path);
 
+/* The size of a regular file in bytes. ENOENT if it isn't there; EISDIR
+ * for a folder. */
+int bs_osfile_size(const char *path, long long *size);
+
+/* How many regular files sit directly in `dir` (none of its subfolders,
+ * no dot files), and their total size in bytes. */
+int bs_osfile_dir_usage(const char *dir, size_t *files, long long *bytes);
+
 #endif

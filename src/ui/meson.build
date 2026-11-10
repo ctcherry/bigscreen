@@ -15,8 +15,33 @@ ui_math_dep = declare_dependency(
   dependencies: m_dep,
 )
 
-ui_deps = [core_dep, ui_math_dep, sdl3_dep, epoxy_dep, harfbuzz_dep, freetype_dep, wayland_client_dep, png_dep,
-           http_curl_dep, artwork_dep, threads_dep, mpv_dep, display_port_dep, raise_dep, osfile_dep]
+# The `keys` window (keys_viewer.c) and what it draws with: the batch
+# drawer, text and screenshots, plus SDL's key names (keys.c), which
+# [keys] validation also asks. SDL, GL and HarfBuzz/FreeType, but none of
+# the Platform Loop, so it builds on every OS.
+ui_keys_deps = [core_dep, ui_math_dep, sdl3_dep, epoxy_dep, harfbuzz_dep, freetype_dep, png_dep, platform_dep,
+                osfile_dep, m_dep]
+
+bigscreen_ui_keys = static_library('bigscreen_ui_keys',
+  files('gfx.c', 'keys.c', 'keys_viewer.c', 'screenshot.c', 'text.c'),
+  include_directories: src_inc,
+  dependencies: ui_keys_deps,
+)
+
+ui_keys_dep = declare_dependency(
+  link_with: bigscreen_ui_keys,
+  include_directories: src_inc,
+  dependencies: ui_keys_deps,
+)
+
+if host_system == 'windows'
+  # Only the `keys` window so far: the Platform Loop, the Renderer and the
+  # Player come to Windows with ticket 15.
+  subdir_done()
+endif
+
+ui_deps = [core_dep, ui_math_dep, ui_keys_dep, sdl3_dep, epoxy_dep, harfbuzz_dep, freetype_dep, wayland_client_dep,
+           png_dep, http_curl_dep, artwork_dep, threads_dep, mpv_dep, display_port_dep, raise_dep, osfile_dep]
 
 # xdg-activation (raise.c): activating the window with a second launch's token.
 ui_protocol_xml = meson.project_source_root() / 'protocols' / 'xdg-activation-v1.xml'
@@ -40,10 +65,7 @@ bigscreen_ui = static_library('bigscreen_ui',
     'bench.c',
     'cards.c',
     'devices.c',
-    'gfx.c',
     'info_area.c',
-    'keys.c',
-    'keys_viewer.c',
     'loop.c',
     'pacer.c',
     'pad_watcher.c',
@@ -53,9 +75,7 @@ bigscreen_ui = static_library('bigscreen_ui',
     'player_mpv.c',
     'rail.c',
     'renderer.c',
-    'screenshot.c',
     'toast.c',
-    'text.c',
     'textures.c',
     'workers.c',
     'screens/error_page.c',

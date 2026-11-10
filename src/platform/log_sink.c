@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <time.h>
 
+#include "compat.h"
 #include "osfile/osfile.h"
 
 static void write_line(FILE *out, const char *stamp, bs_log_level level, const char *module, const char *message)
@@ -18,7 +19,7 @@ static void sink_fn(void *self, bs_log_level level, const char *module, const ch
     char stamp[32];
     time_t now = time(NULL);
     struct tm tm;
-    localtime_r(&now, &tm);
+    bs_localtime_r(&now, &tm);
     strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &tm);
     write_line(stderr, stamp, level, module, message);
     if (sink->file)

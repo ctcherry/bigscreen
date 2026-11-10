@@ -59,7 +59,7 @@ else
 
   # Shipped data (the Inter font). Installed under <datadir>/bigscreen; a dev
   # build finds it in the source tree instead (see find_font_dir in src/cli/cli.c).
-  # Windows puts fonts/ beside the exe instead (ticket 08/10).
+  # Windows puts fonts/ beside the exe instead (src/cli/meson.build).
   bs_data_dir = get_option('prefix') / get_option('datadir') / 'bigscreen'
   install_data(
     files('assets/fonts/Inter-Regular.ttf', 'assets/fonts/Inter-Medium.ttf',
@@ -96,22 +96,18 @@ src_inc = include_directories('src')
 subdir('src/core')
 # Platform file I/O (osfile.h): every file written outside the core.
 subdir('src/osfile')
-if host_system == 'windows'
-  # Only the core, osfile and the Win32 fs and clock ports (src/platform/)
-  # build for Windows so far. Later tickets add the rest: the other
-  # platform adapters with the CLI (ticket 08), src/cli/ (ticket 08),
-  # src/ui/ (ticket 15). src/display/ is the Wayland library and stays
-  # Linux-only; the Win32 Display backend comes with tickets 13 and 14.
-  subdir('src/platform')
-else
-  # The Display Mode Switcher's Wayland library (wayland-client only).
+# The Display Mode Switcher's Wayland library (wayland-client only),
+# Linux-only; the Win32 Display backend comes with tickets 13 and 14.
+if host_system != 'windows'
   subdir('src/display')
-  # Real port adapters (POSIX filesystem, clock, log sink, ...).
-  subdir('src/platform')
-  # The Platform Loop and Renderer (SDL3, GL, HarfBuzz, Wayland).
-  subdir('src/ui')
-  # The `bigscreen` binary.
-  subdir('src/cli')
 endif
+# Real port adapters (filesystem, clock, folders, log sink, HTTP, Artwork,
+# ...), per OS where they differ.
+subdir('src/platform')
+# The Platform Loop and Renderer (SDL3, GL, HarfBuzz, Wayland). Windows has
+# only the `keys` window from it until ticket 15.
+subdir('src/ui')
+# The `bigscreen` binary.
+subdir('src/cli')
 
 subdir('tests')

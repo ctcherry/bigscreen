@@ -47,8 +47,8 @@ cli_env *cli_env_new(void)
 {
     cli_env *env = bs_xcalloc(1, sizeof *env);
     env->root = cli_os_make_temp_dir();
-    env->home = bs_path_join(BS_PATH_POSIX, env->root, "home");
-    env->runtime_dir = bs_path_join(BS_PATH_POSIX, env->root, "run");
+    env->home = bs_path_join(cli_path_style(), env->root, "home");
+    env->runtime_dir = bs_path_join(cli_path_style(), env->root, "run");
     cli_os_env_layout(env);
     cli_mkdirs(env->home);
     cli_mkdirs(env->runtime_dir);
@@ -68,6 +68,11 @@ void cli_env_free(cli_env *env)
     free(env->state_home);
     free(env->config_path);
     free(env->log_path);
+    free(env->cache_dir);
+    free(env->shown_config);
+    free(env->shown_cache);
+    free(env->shown_data);
+    free(env->shown_state);
     free(env->runtime_dir);
     free(env->appdata);
     free(env->localappdata);
@@ -76,7 +81,7 @@ void cli_env_free(cli_env *env)
 
 void cli_write_file(const char *path, const char *contents, unsigned mode)
 {
-    char *dir = bs_path_dirname(BS_PATH_POSIX, path);
+    char *dir = bs_path_dirname(cli_path_style(), path);
     cli_mkdirs(dir);
     free(dir);
     cli_os_chmod(path, 0600); /* a test may have locked an earlier one */
@@ -92,7 +97,7 @@ void cli_write_file(const char *path, const char *contents, unsigned mode)
 
 char *cli_env_write(cli_env *env, const char *relpath, const char *contents, unsigned mode)
 {
-    char *path = bs_path_join(BS_PATH_POSIX, env->root, relpath);
+    char *path = bs_path_join(cli_path_style(), env->root, relpath);
     cli_write_file(path, contents, mode);
     return path;
 }
@@ -101,7 +106,7 @@ void cli_env_write_config(cli_env *env, const char *toml, unsigned mode) { cli_w
 
 char *cli_env_mkdir(cli_env *env, const char *relpath)
 {
-    char *path = bs_path_join(BS_PATH_POSIX, env->root, relpath);
+    char *path = bs_path_join(cli_path_style(), env->root, relpath);
     cli_mkdirs(path);
     return path;
 }
@@ -125,6 +130,8 @@ char *cli_read_file(const char *path)
 }
 
 char *cli_display_path(const char *path) { return cli_os_display_path(path); }
+
+bs_path_style cli_path_style(void) { return cli_os_path_style(); }
 
 /* The base variables, then the env's own, then `extra` ("NAME=value";
  * NAME=- leaves NAME out); NULL-terminated, free with free_envp. A later
@@ -189,6 +196,16 @@ static int wait_exit(cli_os_proc *p)
     return code;
 }
 
+/* Windows' text-mode stdout ends lines with CRLF; tests expect "\n". */
+static void lf_lines(char *text)
+{
+    char *o = text;
+    for (const char *p = text; *p; p++)
+        if (!(p[0] == '\r' && p[1] == '\n'))
+            *o++ = *p;
+    *o = '\0';
+}
+
 cli_result cli_run(cli_env *env, ...)
 {
     const char *bin = bigscreen_bin();
@@ -207,6 +224,8 @@ cli_result cli_run(cli_env *env, ...)
     free_envp(envp);
     cli_result r = {0};
     cli_os_proc_read_all(p, &r.out, &r.err);
+    lf_lines(r.out);
+    lf_lines(r.err);
     r.exit_code = wait_exit(p);
     cli_os_proc_free(p);
     return r;
@@ -256,6 +275,8 @@ cli_os_proc *cli_proc_os(const cli_proc *p) { return p->os; }
 
 const char *cli_proc_err_path(const cli_proc *p) { return p->err_path; }
 
+const char *cli_proc_out_path(const cli_proc *p) { return p->out_path; }
+
 void cli_proc_close(cli_proc *p) { cli_os_proc_close(p->os); }
 
 void cli_proc_terminate(cli_proc *p) { cli_os_proc_terminate(p->os); }
@@ -270,6 +291,8 @@ cli_result cli_proc_wait(cli_proc *p)
         .out = out ? out : bs_xstrdup(""),
         .err = err ? err : bs_xstrdup(""),
     };
+    lf_lines(r.out);
+    lf_lines(r.err);
     free(p->out_path);
     free(p->err_path);
     free(p);

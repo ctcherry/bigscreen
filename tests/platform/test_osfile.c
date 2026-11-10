@@ -206,6 +206,31 @@ static void test_non_ascii_names_round_trip(void)
     free(path);
 }
 
+/* The artwork cache's size and file count (bs_osfile_size and
+ * bs_osfile_dir_usage), and their errors. */
+static void test_sizes_and_dir_usage(void)
+{
+    char *a = path_in("a.jpg"), *b = path_in("b.png"), *missing = path_in("missing");
+    write_new(a, "abc");
+    write_new(b, "hello");
+    long long size = -1;
+    CHECK_INT(bs_osfile_size(a, &size), 0);
+    CHECK(size == 3);
+    CHECK_INT(bs_osfile_size(missing, &size), ENOENT);
+    CHECK_INT(bs_osfile_size(dir, &size), EISDIR);
+    size_t files = 0;
+    long long bytes = 0;
+    CHECK_INT(bs_osfile_dir_usage(dir, &files, &bytes), 0);
+    CHECK_INT((int)files, 2);
+    CHECK(bytes == 8);
+    CHECK_INT(bs_osfile_dir_usage(missing, &files, &bytes), ENOENT);
+    CHECK_INT(bs_osfile_remove(a), 0);
+    CHECK_INT(bs_osfile_remove(b), 0);
+    free(a);
+    free(b);
+    free(missing);
+}
+
 int main(void)
 {
     dir = osfile_test_temp_dir();
@@ -218,6 +243,7 @@ int main(void)
     RUN(test_missing_files_are_enoent);
     RUN(test_every_handle_is_non_inheritable);
     RUN(test_non_ascii_names_round_trip);
+    RUN(test_sizes_and_dir_usage);
     osfile_test_remove_dir(dir);
     free(dir);
     return test_report();

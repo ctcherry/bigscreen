@@ -1,0 +1,59 @@
+/*
+ * What a plain launch has around the core, per OS (ADR 0012). cli.c runs
+ * the startup checks, the core, --sync-once and the CLI commands the same
+ * on every OS; this is the rest, chosen in Meson:
+ *
+ *   app_os_linux.c  the Display Mode Switcher (src/display/ over Wayland),
+ *                   the raise listener under the Supervisor, libmpv and the
+ *                   SDL window (src/ui/), and `display-modes`.
+ *   app_os_win32.c  a stub until the Windows pieces land: single instance
+ *                   (ticket 12), the Display and `display-modes` (ticket
+ *                   14), the window and libmpv (ticket 15). A launch says
+ *                   the window isn't in this build yet and exits 1.
+ */
+#ifndef BS_CLI_APP_OS_H
+#define BS_CLI_APP_OS_H
+
+#include <stdbool.h>
+
+#include "core/core.h"
+#include "core/paths.h"
+#include "core/ports.h"
+
+struct bs_artwork;
+
+typedef struct bs_app_os bs_app_os;
+
+/* What the window needs from cli.c. */
+typedef struct bs_app_window {
+    const char *font_dir;
+    bool bench; /* --bench */
+    struct bs_artwork *artwork; /* may be NULL */
+    const char *art_dir;
+    /* Try again on the Error page: start over and return the new core
+     * (closing `old`), or NULL to give up. */
+    bs_core *(*restart)(void *ctx, bs_core *old);
+    void *restart_ctx;
+} bs_app_window;
+
+/* First thing in a launch, before the checks: the Display adapter (whose
+ * backstop puts back a mode a killed run left switched) and the raise
+ * listener. Never NULL. */
+bs_app_os *bs_app_os_start(const bs_paths *paths);
+/* Adds the OS's Player and Display ports to `ports` (NULL where there are
+ * none). The Player loads its subtitle font from font_dir. */
+void bs_app_os_add_ports(bs_app_os *os, const char *font_dir, bs_ports *ports);
+/* Runs the window until it closes. 0, or 1 once the reason has been
+ * logged and printed. */
+int bs_app_os_run_window(bs_app_os *os, bs_core *core, const bs_app_window *window);
+/* The window is gone and the Resume Point saved: puts the display back,
+ * stops taking raise requests and lets go of the single-instance lock,
+ * before the teardown that can block on a hung Media Share. */
+void bs_app_os_closing(bs_app_os *os);
+/* After the core is closed. NULL is fine. */
+void bs_app_os_free(bs_app_os *os);
+
+/* `display-modes`: what the Display Mode Switcher sees, read-only. */
+int bs_app_os_display_modes(const bs_paths *paths);
+
+#endif

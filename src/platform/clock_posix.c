@@ -20,3 +20,4 @@ static const bs_clock_port posix_clock = {
 };
 
 const bs_clock_port *bs_posix_clock(void) { return &posix_clock; }
+const bs_clock_port *bs_host_clock(void) { return &posix_clock; }

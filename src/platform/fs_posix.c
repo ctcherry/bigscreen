@@ -203,3 +203,4 @@ static const bs_fs_port posix_fs = {
 };
 
 const bs_fs_port *bs_posix_fs(void) { return &posix_fs; }
+const bs_fs_port *bs_host_fs(void) { return &posix_fs; }

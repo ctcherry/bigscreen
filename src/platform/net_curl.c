@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "compat.h"
+
 #include "core/log.h"
 #include "core/util.h"
 
@@ -93,9 +95,9 @@ static char *connect_detail(CURL *curl, CURLcode rc)
     long os_errno = 0;
     curl_easy_getinfo(curl, CURLINFO_OS_ERRNO, &os_errno);
     switch (os_errno) {
-    case ECONNREFUSED: return bs_xstrdup("connection refused");
-    case EHOSTUNREACH: return bs_xstrdup("host unreachable");
-    case ENETUNREACH: return bs_xstrdup("network unreachable");
+    case BS_SOCKERR_CONNREFUSED: return bs_xstrdup("connection refused");
+    case BS_SOCKERR_HOSTUNREACH: return bs_xstrdup("host unreachable");
+    case BS_SOCKERR_NETUNREACH: return bs_xstrdup("network unreachable");
     case 0: return bs_xstrdup("couldn't connect");
     default: return bs_xstrdup(strerror((int)os_errno));
     }

@@ -169,7 +169,7 @@ static char *route_file(const cli_source *src, int i)
 {
     char name[32];
     snprintf(name, sizeof name, "%06d.route", i);
-    return bs_path_join(BS_PATH_POSIX, src->routes, name);
+    return bs_path_join(cli_path_style(), src->routes, name);
 }
 
 /* The newest route for `target`: its status and body (free it), or false. */
@@ -260,10 +260,10 @@ cli_source *cli_source_start(cli_env *env, const char *api_key)
         cli_die("too many fake sources");
     cli_source *s = bs_xcalloc(1, sizeof *s);
     char *rel = bs_xasprintf("source-%d", env->source_count);
-    s->dir = bs_path_join(BS_PATH_POSIX, env->root, rel);
+    s->dir = bs_path_join(cli_path_style(), env->root, rel);
     free(rel);
-    s->routes = bs_path_join(BS_PATH_POSIX, s->dir, "routes");
-    s->log = bs_path_join(BS_PATH_POSIX, s->dir, "requests.log");
+    s->routes = bs_path_join(cli_path_style(), s->dir, "routes");
+    s->log = bs_path_join(cli_path_style(), s->dir, "requests.log");
     cli_mkdirs(s->routes);
     cli_write_file(s->log, "", 0600);
     s->api_key = bs_xstrdup(api_key);

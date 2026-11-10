@@ -258,3 +258,4 @@ static const bs_fs_port win32_fs = {
 };
 
 const bs_fs_port *bs_win32_fs(void) { return &win32_fs; }
+const bs_fs_port *bs_host_fs(void) { return &win32_fs; }

@@ -5,9 +5,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
-#include "cli/supervisor.h"
+#include "cli/app_os.h"
 #include "core/core.h"
 #include "core/file_check.h"
 #include "core/log.h"
@@ -16,17 +15,11 @@
 #include "core/startup.h"
 #include "core/tunables.h"
 #include "core/util.h"
-#include "display/display.h"
-#include "display/marker.h"
 #include "platform/artwork.h"
-#include "platform/display_port.h"
 #include "platform/http_curl.h"
 #include "platform/platform.h"
 #include "ui/keys.h"
 #include "ui/keys_viewer.h"
-#include "platform/raise_listener.h"
-#include "ui/player_mpv.h"
-#include "ui/ui.h"
 
 typedef struct cli_options {
     const char *config_path; /* NULL: the XDG default */
@@ -139,10 +132,10 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
     return true;
 }
 
-static bool g_bench; /* --bench: handed to the window by run_window */
+static bool g_bench; /* --bench: handed to the window (app_os.h) */
 
 /* How this host spells paths: the fs port says (util.h). */
-static bs_path_style host_style(void) { return bs_posix_fs()->path_style; }
+static bs_path_style host_style(void) { return bs_host_fs()->path_style; }
 
 /* `path` as a person reads it. Free it. */
 static char *shown_path(const char *path) { return bs_path_display(host_style(), path); }
@@ -153,7 +146,7 @@ static void open_log(bs_log_file_sink *sink, const bs_paths *paths, const bs_sta
     const bs_config_result *cr = startup->config_result;
     if (cr && cr->config)
         bs_log_set_level(cr->config->log_level);
-    const bs_fs_port *fs = bs_posix_fs();
+    const bs_fs_port *fs = bs_host_fs();
     if (fs->make_dirs(fs->self, paths->dirs.state, 0700) == 0)
         bs_log_file_sink_open(sink, paths->log_file);
 }
@@ -170,7 +163,7 @@ static const char *status_mark(bs_check_status status)
 
 static int run_check(bs_startup *startup)
 {
-    bs_startup_run_sources(startup, bs_posix_fs(), bs_curl_http());
+    bs_startup_run_sources(startup, bs_host_fs(), bs_curl_http());
     const bs_check_report *r = &startup->report;
     for (size_t i = 0; i < r->count; i++)
         printf("%s %s\n", status_mark(r->items[i].status), r->items[i].message);
@@ -227,7 +220,7 @@ static int run_check_files(bs_startup *startup)
     printf("Opening every file Radarr and Sonarr list…\n");
     fflush(stdout);
     bs_file_check c;
-    bs_file_check_run(config, bs_posix_fs(), bs_curl_http(), print_file_progress, NULL, &c);
+    bs_file_check_run(config, bs_host_fs(), bs_curl_http(), print_file_progress, NULL, &c);
     for (size_t i = 0; i < c.source_errors.count; i++)
         printf("✗ %s\n", (const char *)c.source_errors.items[i]);
     size_t total = c.movie_files + c.episode_files;
@@ -288,7 +281,7 @@ static int run_paths(const bs_paths *paths, const bs_startup *startup, const cha
         return BS_EXIT_FAILED;
     }
 
-    bs_path_suggestions *s = bs_path_suggest(config, bs_posix_fs(), bs_curl_http(), share_root);
+    bs_path_suggestions *s = bs_path_suggest(config, bs_host_fs(), bs_curl_http(), share_root);
     char *root = shown_path(share_root);
     size_t missing = 0;
     for (size_t i = 0; i < s->problems.count; i++)
@@ -342,102 +335,32 @@ static int run_paths(const bs_paths *paths, const bs_startup *startup, const cha
     return rc;
 }
 
-/* `display-modes`: what the Display Mode Switcher sees, read-only. For
- * checking a machine (linuxbox) before and after a switch. */
-static int run_display_modes(const bs_paths *paths)
-{
-    char *error = NULL;
-    bs_display *d = bs_display_connect(NULL, &error);
-    if (!d) {
-        printf("bigscreen %s: no refresh-rate switching.\n", error);
-        free(error);
-        return BS_EXIT_FAILED;
-    }
-    printf("Output management: %s\n", bs_display_backend_label(d));
-    const char *wanted = getenv("BIGSCREEN_OUTPUT");
-    bs_display_output chosen;
-    bool have_chosen = bs_display_output_find(d, wanted, &chosen);
-    char chosen_name[BS_DISPLAY_NAME_MAX] = "";
-    if (have_chosen)
-        snprintf(chosen_name, sizeof chosen_name, "%s", chosen.name);
-    size_t n = bs_display_output_count(d);
-    for (size_t i = 0; i < n; i++) {
-        bs_display_output o;
-        if (!bs_display_output_at(d, i, &o))
-            continue;
-        bool is_chosen = have_chosen && strcmp(o.name, chosen_name) == 0;
-        printf("\n%s%s%s%s, %s", o.name[0] ? o.name : "(unnamed)", o.description[0] ? " (" : "", o.description,
-               o.description[0] ? ")" : "", o.enabled ? "enabled" : "disabled");
-        if (o.has_priority)
-            printf(", priority %u", o.priority);
-        printf("%s\n", is_chosen ? ": bigscreen switches this one" : "");
-        for (size_t m = 0; m < o.mode_count; m++) {
-            const bs_display_mode_info *mi = &o.modes[m];
-            printf("  %5d x %-5d @ %8.3f Hz%s%s\n", (int)mi->width, (int)mi->height, mi->refresh_mhz / 1000.0,
-                   (int)m == o.current ? "  current" : "", mi->preferred ? "  preferred" : "");
-        }
-        if (is_chosen && o.current >= 0) {
-            const bs_display_mode_info *cur = &o.modes[o.current];
-            static const struct {
-                const char *label;
-                int32_t mhz;
-            } rates[] = {{"23.976", 23976}, {"24", 24000}, {"25", 25000}, {"29.97", 29970},
-                         {"50", 50000},     {"59.94", 59940}, {"60", 60000}};
-            printf("  Rates bigscreen can switch to at %dx%d:", (int)cur->width, (int)cur->height);
-            for (size_t r = 0; r < sizeof rates / sizeof rates[0]; r++) {
-                int k = bs_display_pick_mode(o.modes, o.mode_count, cur->width, cur->height, rates[r].mhz);
-                printf(" %s %s", rates[r].label, k >= 0 ? "yes" : "no");
-                if (r + 1 < sizeof rates / sizeof rates[0])
-                    putchar(',');
-            }
-            putchar('\n');
-        }
-    }
-    if (!n)
-        printf("\nNo outputs listed.\n");
-    if (bs_display_backend_of(d) == BS_DISPLAY_BACKEND_NONE)
-        printf("\nThis compositor can't switch modes: bigscreen plays at the current rate.\n");
-    char *marker = bs_display_marker_path(paths->dirs.cache);
-    bs_display_marker mk;
-    int err = bs_display_marker_read(marker, &mk);
-    if (err == ENOENT)
-        printf("\nDisplay-mode marker: none (%s)\n", marker);
-    else if (err)
-        printf("\nDisplay-mode marker: %s is unreadable (%s); the next start deletes it\n", marker, strerror(err));
-    else
-        printf("\nDisplay-mode marker: %s, put %s back to %dx%d@%.3f Hz. bigscreen restores it when it exits, "
-               "or at the next start.\n",
-               marker, mk.output[0] ? mk.output : "the default output", (int)mk.width, (int)mk.height,
-               mk.refresh_mhz / 1000.0);
-    free(marker);
-    bs_display_disconnect(d);
-    return BS_EXIT_OK;
-}
-
 /* Where the shipped font is: $BIGSCREEN_DATA_DIR (a Flatpak or dev
- * override), next to the binary (<prefix>/bin -> <prefix>/share/bigscreen),
- * the configured datadir, then the source tree for a dev build. */
+ * override), the data root next to the binary (the exe's folder on Windows,
+ * <prefix>/share/bigscreen on Linux), the datadir compiled in (Linux), then
+ * the source tree for a dev build. */
 static char *find_font_dir(void)
 {
     char *candidates[4] = {0};
     int n = 0;
     const char *env = getenv("BIGSCREEN_DATA_DIR");
-    if (env && env[0])
-        candidates[n++] = bs_path_join(host_style(), env, "fonts");
-    char exe[4096];
-    ssize_t len = readlink("/proc/self/exe", exe, sizeof exe - 1);
-    if (len > 0) {
-        exe[len] = '\0';
-        char *bin = bs_path_dirname(host_style(), exe);
-        candidates[n++] = bs_xasprintf("%s/../share/bigscreen/fonts", bin);
-        free(bin);
+    if (env && env[0]) {
+        char *root = bs_path_internal(host_style(), env);
+        candidates[n++] = bs_path_join(host_style(), root, "fonts");
+        free(root);
     }
-    candidates[n++] = bs_path_join(host_style(), BS_DATADIR, "fonts");
+    char *next_to_binary = bs_data_root_next_to_binary();
+    if (next_to_binary)
+        candidates[n++] = bs_path_join(host_style(), next_to_binary, "fonts");
+    free(next_to_binary);
+    if (bs_data_root_installed())
+        candidates[n++] = bs_path_join(host_style(), bs_data_root_installed(), "fonts");
     candidates[n++] = bs_path_join(host_style(), BS_SOURCE_ASSETS_DIR, "fonts");
     char *found = NULL;
+    const bs_fs_port *fs = bs_host_fs();
     for (int i = 0; i < n; i++) {
         char *probe = bs_path_join(host_style(), candidates[i], "Inter-Regular.ttf");
-        if (!found && access(probe, R_OK) == 0)
+        if (!found && fs->probe_readable(fs->self, probe) == 0)
             found = bs_xstrdup(candidates[i]);
         free(probe);
         free(candidates[i]);
@@ -452,8 +375,8 @@ static int run_keys(const char *config_path)
     const bs_config_result *cr = NULL;
     bs_config_result *loaded = NULL;
     bs_fs_stat st;
-    if (bs_posix_fs()->stat(bs_posix_fs()->self, config_path, &st) == 0) {
-        loaded = bs_config_load(bs_posix_fs(), NULL, config_path);
+    if (bs_host_fs()->stat(bs_host_fs()->self, config_path, &st) == 0) {
+        loaded = bs_config_load(bs_host_fs(), NULL, config_path);
         cr = loaded;
     }
     const bs_config *config = cr ? cr->config : NULL;
@@ -474,57 +397,6 @@ static int run_keys(const char *config_path)
     free(font_dir);
     bs_input_mapper_free(mapper);
     bs_config_result_free(loaded);
-    return rc;
-}
-
-/* The window and its loop. Dev aids come from the environment:
- * BIGSCREEN_WINDOWED=1, BIGSCREEN_SCREENSHOT=<file.png>,
- * BIGSCREEN_ACTIONS=<down,right,...>, BIGSCREEN_SCREENSHOT_DELAY_MS=<ms>,
- * BIGSCREEN_WINDOW_SIZE=<w>x<h> (a fixed-size window of that many
- * framebuffer pixels, e.g. 1920x1080 for a true 16:9 frame; implies
- * BIGSCREEN_WINDOWED, and the window manager can't maximise or tile it). */
-static int run_window(bs_core *core, const char *font_dir, bs_artwork *artwork, const char *art_dir,
-                      bs_mpv_player *player, bs_display_adapter *display, bs_raise_listener *raise,
-                      bs_core *(*restart)(void *ctx, bs_core *old), void *restart_ctx)
-{
-    const char *windowed = getenv("BIGSCREEN_WINDOWED");
-    const char *delay = getenv("BIGSCREEN_SCREENSHOT_DELAY_MS");
-    bs_ui_options ui = {
-        .font_dir = font_dir,
-        .windowed = windowed && windowed[0] && strcmp(windowed, "0") != 0,
-        .bench = g_bench,
-        .screenshot_path = getenv("BIGSCREEN_SCREENSHOT"),
-        .actions = getenv("BIGSCREEN_ACTIONS"),
-        .screenshot_delay_ms = delay && delay[0] ? atof(delay) : -1,
-        .artwork = artwork,
-        .art_dir = art_dir,
-        .player = player,
-        .restart = restart,
-        .restart_ctx = restart_ctx,
-        .display = display,
-        .raise = raise,
-    };
-    if (ui.screenshot_path && !ui.screenshot_path[0])
-        ui.screenshot_path = NULL;
-    const char *size = getenv("BIGSCREEN_WINDOW_SIZE");
-    if (size && size[0]) {
-        int w = 0, h = 0;
-        char tail;
-        if (sscanf(size, "%dx%d%c", &w, &h, &tail) == 2 && w >= 64 && h >= 64 && w <= 16384 && h <= 16384) {
-            ui.window_w = w;
-            ui.window_h = h;
-            ui.windowed = true;
-        } else {
-            BS_LOG_W("app", "BIGSCREEN_WINDOW_SIZE=%s is not <width>x<height> in pixels; ignored", size);
-        }
-    }
-    char *error = NULL;
-    int rc = bs_ui_run(core, &ui, &error) == 0 ? BS_EXIT_OK : BS_EXIT_FAILED;
-    if (error) {
-        BS_LOG_E("app", "%s", error);
-        printf("%s\n", error);
-        free(error);
-    }
     return rc;
 }
 
@@ -584,7 +456,7 @@ static bs_core *app_restart(void *ctx, bs_core *old)
     bs_core_close(old);
     a->core = NULL;
     bs_startup_free(*a->startup);
-    *a->startup = bs_startup_run_blocking(bs_posix_fs(), a->paths, a->config_path);
+    *a->startup = bs_startup_run_blocking(bs_host_fs(), a->paths, a->config_path);
     const bs_config_result *cr = (*a->startup)->config_result;
     if (cr && cr->config)
         bs_log_set_level(cr->config->log_level);
@@ -593,10 +465,11 @@ static bs_core *app_restart(void *ctx, bs_core *old)
     return a->core;
 }
 
-static int run_app_with(const bs_paths *paths, bs_startup **startup, const char *config_path, bool sync_once,
-                        bs_display_adapter *display, bs_raise_listener **raise_slot)
+/* A plain launch (or --sync-once, headless). The OS's surroundings
+ * (app_os.h) start first, before the checks. */
+static int run_app(const bs_paths *paths, bs_startup **startup, const char *config_path, bool sync_once)
 {
-    bs_raise_listener *raise = *raise_slot;
+    bs_app_os *os = sync_once ? NULL : bs_app_os_start(paths);
     log_report(*startup);
     if (!bs_startup_ok(*startup)) {
         /* The window shows these on the Error page; they also go to the
@@ -614,14 +487,13 @@ static int run_app_with(const bs_paths *paths, bs_startup **startup, const char 
         const char *msg = "bigscreen can't find its font (Inter-Regular.ttf); reinstall bigscreen.";
         BS_LOG_E("app", "%s", msg);
         printf("%s\n", msg);
+        bs_app_os_free(os);
         return BS_EXIT_FAILED;
     }
     /* The Artwork Pipeline: art in <cache>/art, title cards in Inter. */
     char *art_dir = bs_path_join(host_style(), paths->dirs.cache, "art");
     char *title_font = font_dir ? bs_path_join(host_style(), font_dir, "Inter-SemiBold.ttf") : NULL;
     bs_artwork *artwork = bs_artwork_create(&(bs_artwork_options){.art_dir = art_dir, .font_path = title_font});
-    /* libmpv starts on the first Play, inside the window (player_mpv.h). */
-    bs_mpv_player *player = sync_once ? NULL : bs_mpv_player_create(font_dir);
 
     /* HTTP is asynchronous (the network thread; answers are drained into
      * the core by the loop, or by sync_headless). */
@@ -631,14 +503,14 @@ static int run_app_with(const bs_paths *paths, bs_startup **startup, const char 
         .startup = startup,
         .ports =
             {
-                .clock = bs_posix_clock(),
-                .fs = bs_posix_fs(),
+                .clock = bs_host_clock(),
+                .fs = bs_host_fs(),
                 .http = bs_curl_http(),
                 .artwork = artwork ? bs_artwork_port_of(artwork) : NULL,
-                .player = player ? bs_mpv_player_port(player) : NULL,
-                .display = display ? bs_display_adapter_port(display) : NULL,
             },
     };
+    if (os)
+        bs_app_os_add_ports(os, font_dir, &a.ports);
     /* --sync-once is headless: no background checks, no probes. */
     a.core = sync_once ? bs_core_open_for_startup(*startup, &a.ports, &paths->dirs, false) : app_open_core(&a);
 
@@ -648,41 +520,31 @@ static int run_app_with(const bs_paths *paths, bs_startup **startup, const char 
         BS_LOG_I("app", "--sync-once: catalog and art synced, exiting");
         rc = BS_EXIT_OK;
     } else if (a.core) {
-        rc = run_window(a.core, font_dir, artwork, art_dir, player, display, raise, app_restart, &a);
+        bs_app_window window = {
+            .font_dir = font_dir,
+            .bench = g_bench,
+            .artwork = artwork,
+            .art_dir = art_dir,
+            .restart = app_restart,
+            .restart_ctx = &a,
+        };
+        rc = bs_app_os_run_window(os, a.core, &window);
     }
     /* The window is gone and the Resume Point saved. Put the display back,
      * then tell the Supervisor and let go of the lock and socket before the
      * teardown below, which can block in the kernel for minutes on a hung
      * Media Share (ADR 0006's amendment, ticket 28). */
-    bs_display_adapter_settle(display);
-    bs_raise_listener_stop(raise);
-    *raise_slot = NULL;
-    BS_LOG_D("app", "closing: display put back, letting go of the lock and socket");
-    bs_supervisor_closing();
+    if (os)
+        bs_app_os_closing(os);
     /* Stops the network thread first (its callbacks reach the artwork
      * workers), then the workers, then the core they were feeding (the one
      * Try again may have replaced). */
     bs_artwork_destroy(artwork);
     bs_core_close(a.core);
-    bs_mpv_player_destroy(player);
+    bs_app_os_free(os);
     free(title_font);
     free(art_dir);
     free(font_dir);
-    return rc;
-}
-
-static int run_app(const bs_paths *paths, bs_startup **startup, const char *config_path, bool sync_once)
-{
-    /* The Display Mode Switcher first: it puts back a mode a killed run
-     * left switched (ADR 0006's backstop), even before the checks. Dev:
-     * $BIGSCREEN_OUTPUT names the output to switch. */
-    bs_display_adapter *display =
-        sync_once ? NULL : bs_display_adapter_create(paths->dirs.cache, getenv("BIGSCREEN_OUTPUT"));
-    /* Under the Supervisor: second launches ask this window to raise. */
-    bs_raise_listener *raise = sync_once ? NULL : bs_raise_listener_start(bs_supervisor_listen_fd());
-    int rc = run_app_with(paths, startup, config_path, sync_once, display, &raise);
-    bs_raise_listener_stop(raise); /* an early return left it running */
-    bs_display_adapter_destroy(display); /* waits for a restore in flight */
     return rc;
 }
 
@@ -705,7 +567,10 @@ int bs_cli_main(int argc, char **argv)
 
     bs_paths paths;
     if (!bs_host_paths(&paths)) {
-        BS_LOG_E("startup", "HOME isn't set and neither are the XDG_*_HOME variables, so bigscreen doesn't know where its files go. Set HOME.");
+        if (host_style() == BS_PATH_WINDOWS)
+            BS_LOG_E("startup", "Windows didn't say where %%APPDATA%% and %%LOCALAPPDATA%% are, so bigscreen doesn't know where its files go.");
+        else
+            BS_LOG_E("startup", "HOME isn't set and neither are the XDG_*_HOME variables, so bigscreen doesn't know where its files go. Set HOME.");
         return BS_EXIT_FAILED;
     }
     /* --config and --share-root as the admin wrote them, in the core's form. */
@@ -722,7 +587,7 @@ int bs_cli_main(int argc, char **argv)
     }
     if (opt.display_modes) {
         /* Needs no config. */
-        int rc = run_display_modes(&paths);
+        int rc = bs_app_os_display_modes(&paths);
         free(share_root);
         free(config_path);
         bs_paths_free(&paths);
@@ -730,7 +595,7 @@ int bs_cli_main(int argc, char **argv)
         return rc;
     }
 
-    bs_startup *startup = bs_startup_run_blocking(bs_posix_fs(), &paths, config_path);
+    bs_startup *startup = bs_startup_run_blocking(bs_host_fs(), &paths, config_path);
     open_log(&sink, &paths, startup);
     {
         char *shown = bs_paths_display(&paths, host_style(), config_path); /* host names in the Flatpak (ticket 25) */

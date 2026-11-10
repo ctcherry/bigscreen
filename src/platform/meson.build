@@ -6,26 +6,22 @@
 # port's probe threads (fs_probe.c, pthreads on every OS).
 platform_deps = [core_dep, osfile_dep, threads_dep]
 
+# Per OS: the fs and clock ports, the folder lookup (folders_*.c) and where
+# shipped data sits next to the binary (data_root_*.c).
 if host_system == 'windows'
-  # Only the Win32 fs and clock ports so far; the log sink and the other
-  # adapters follow with the Windows CLI (ticket 08).
-  bigscreen_platform = static_library('bigscreen_platform',
-    files('clock_win32.c', 'fs_probe.c', 'fs_win32.c'),
-    include_directories: src_inc,
-    dependencies: platform_deps,
-  )
-
-  platform_dep = declare_dependency(
-    link_with: bigscreen_platform,
-    include_directories: src_inc,
-    dependencies: platform_deps,
-  )
-  subdir_done()
+  platform_os_sources = files('clock_win32.c', 'data_root_win32.c', 'folders_win32.c', 'fs_win32.c')
+  platform_os_args = []
+  # SHGetKnownFolderPath, CoTaskMemFree, GetUserNameExW.
+  platform_deps += [cc.find_library('shell32'), cc.find_library('ole32'), cc.find_library('secur32')]
+else
+  platform_os_sources = files('clock_posix.c', 'data_root_linux.c', 'folders_linux.c', 'fs_posix.c')
+  platform_os_args = ['-DBS_DATADIR="' + bs_data_dir + '"']
 endif
 
 bigscreen_platform = static_library('bigscreen_platform',
-  files('clock_posix.c', 'folders_linux.c', 'fs_posix.c', 'fs_probe.c', 'log_sink.c'),
+  platform_os_sources + files('fs_probe.c', 'log_sink.c'),
   include_directories: src_inc,
+  c_args: platform_os_args,
   dependencies: platform_deps,
 )
 
@@ -81,6 +77,12 @@ artwork_dep = declare_dependency(
   include_directories: src_inc,
   dependencies: artwork_deps,
 )
+
+if host_system == 'windows'
+  # The Display port and the raise listener are Linux-only: Windows gets
+  # its own with tickets 12 (single instance) and 14 (Display).
+  subdir_done()
+endif
 
 # The Display port over the Wayland library (src/display/): its own
 # wl_display connection, a watcher thread, and the marker. Linked by the

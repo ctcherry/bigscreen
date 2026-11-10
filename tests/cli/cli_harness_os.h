@@ -29,8 +29,8 @@ void cli_os_chmod(const char *path, unsigned mode);
 void cli_os_sleep_ms(int ms);
 
 /* Fills in the env's folders under env->home: the XDG dirs on POSIX,
- * AppData on Windows, plus config_path and log_path; and no_display's
- * default. The shared code then makes home and runtime_dir. */
+ * AppData on Windows, plus config_path, log_path and cache_dir; and
+ * no_display's default. The shared code then makes home and runtime_dir. */
 void cli_os_env_layout(cli_env *env);
 /* The variables every child starts with, "NAME=value", NULL-terminated:
  * the env's folders (HOME and XDG_* on POSIX; USERPROFILE, APPDATA and
@@ -40,6 +40,8 @@ char **cli_os_base_env(const cli_env *env);
 /* How bigscreen shows `path` to the user (core's bs_path_display): the
  * identity on POSIX, '\' separators on Windows. */
 char *cli_os_display_path(const char *path);
+/* How this OS spells paths (core/util.h), as bigscreen's fs port does. */
+bs_path_style cli_os_path_style(void);
 
 /* ---- Processes ------------------------------------------------------------ */
 

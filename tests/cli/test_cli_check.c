@@ -44,13 +44,19 @@ static void test_good_config_passes(void)
     cli_env_write_config(env, toml, 0600);
     cli_result r = cli_run(env, "--check", NULL);
     CHECK_INT(r.exit_code, 0);
-    CHECK_CONTAINS(r.out, "✓ The config file ~/.config/bigscreen/config.toml is valid.");
-    CHECK_CONTAINS(r.out, "✓ [[path_map]] rule 1 to \"");
-    CHECK_CONTAINS(r.out, "share/tv\" exists.");
-    CHECK_CONTAINS(r.out, "✓ [[path_map]] rule 2 to \"");
-    CHECK_CONTAINS(r.out, "✓ The cache folder ~/.cache/bigscreen is writable.");
-    CHECK_CONTAINS(r.out, "✓ The data folder ~/.local/share/bigscreen is writable.");
-    CHECK_CONTAINS(r.out, "✓ The state and log folder ~/.local/state/bigscreen is writable.");
+    char *lines[] = {
+        bs_xasprintf("✓ The config file %s is valid.", env->shown_config),
+        bs_xstrdup("✓ [[path_map]] rule 1 to \""),
+        cli_display_path("share/tv\" exists."),
+        bs_xstrdup("✓ [[path_map]] rule 2 to \""),
+        bs_xasprintf("✓ The cache folder %s is writable.", env->shown_cache),
+        bs_xasprintf("✓ The data folder %s is writable.", env->shown_data),
+        bs_xasprintf("✓ The state and log folder %s is writable.", env->shown_state),
+    };
+    for (size_t i = 0; i < sizeof lines / sizeof lines[0]; i++) {
+        CHECK_CONTAINS(r.out, lines[i]);
+        free(lines[i]);
+    }
     CHECK_CONTAINS(r.out, "Startup checks passed.");
     CHECK_NOT_CONTAINS(r.out, "✗");
     free(toml);
@@ -61,7 +67,7 @@ static void test_good_config_passes(void)
 static void test_missing_to_fails(void)
 {
     cli_env *env = cli_env_new();
-    char *missing = bs_path_join(BS_PATH_POSIX, env->root, "share/nope");
+    char *missing = bs_path_join(cli_path_style(), env->root, "share/nope");
     char *src = sources(env);
     char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/data\"\nto = \"%s\"\n", src, missing);
     free(src);
@@ -152,7 +158,9 @@ static void test_config_flag_is_honoured(void)
     cli_env_write_config(env, "this is not toml", 0600);
     cli_result r = cli_run(env, "--check", "--config", path, NULL);
     CHECK_INT(r.exit_code, 0);
-    CHECK_CONTAINS(r.out, "elsewhere/bigscreen.toml is valid.");
+    char *valid = cli_display_path("elsewhere/bigscreen.toml is valid.");
+    CHECK_CONTAINS(r.out, valid);
+    free(valid);
     cli_result_free(&r);
     r = cli_run(env, "--check", NULL);
     CHECK_INT(r.exit_code, 1);

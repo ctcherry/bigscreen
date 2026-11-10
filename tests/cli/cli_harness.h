@@ -41,6 +41,16 @@ typedef struct cli_env {
     char *state_home;
     char *config_path; /* config_home/bigscreen/config.toml */
     char *log_path;    /* state_home/bigscreen/bigscreen.log */
+    char *cache_dir;   /* bigscreen's cache: cache_home/bigscreen on POSIX,
+                        * localappdata/bigscreen/cache on Windows */
+    /* How bigscreen shows its folders, for expected strings: "~/.config/
+     * bigscreen/config.toml", "~/.cache/bigscreen", "~/.local/share/
+     * bigscreen" and "~/.local/state/bigscreen" on POSIX; under
+     * ~\AppData\ on Windows. */
+    char *shown_config;
+    char *shown_cache;
+    char *shown_data;
+    char *shown_state;
     char *runtime_dir; /* root/run: XDG_RUNTIME_DIR, for the single-instance lock */
     char *appdata;     /* Windows only (else NULL): root/home/AppData/Roaming */
     char *localappdata; /* Windows only: root/home/AppData/Local */
@@ -73,6 +83,8 @@ char *cli_read_file(const char *path);
 /* `path` as bigscreen shows it (core's bs_path_display), for expected
  * strings: the identity on POSIX, '\' separators on Windows. Free it. */
 char *cli_display_path(const char *path);
+/* How this OS spells paths, for bs_path_join and friends in tests. */
+bs_path_style cli_path_style(void);
 
 /* Runs bigscreen with the NULL-terminated arguments. */
 cli_result cli_run(cli_env *env, ...);
@@ -88,8 +100,9 @@ typedef struct cli_proc cli_proc;
 
 /* bin NULL: bigscreen. The arguments end with NULL. */
 cli_proc *cli_spawn(cli_env *env, const char *bin, const char *const *extra_env, ...);
-/* Where its stderr goes, for cli_wait_for. */
+/* Where its stderr and stdout go, for cli_wait_for. */
 const char *cli_proc_err_path(const cli_proc *p);
+const char *cli_proc_out_path(const cli_proc *p);
 /* Asks it to close (SIGTERM; WM_CLOSE on Windows). */
 void cli_proc_close(cli_proc *p);
 /* Ends it at once (SIGKILL; TerminateProcess on Windows). */

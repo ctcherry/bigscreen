@@ -30,3 +30,4 @@ static const bs_clock_port win32_clock = {
 };
 
 const bs_clock_port *bs_win32_clock(void) { return &win32_clock; }
+const bs_clock_port *bs_host_clock(void) { return &win32_clock; }

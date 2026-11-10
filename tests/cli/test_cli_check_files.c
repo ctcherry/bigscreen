@@ -54,7 +54,7 @@ static void test_failing_files_are_grouped_by_reason(void)
     free(cli_env_write(f.env, "share/nas/Public/Movies/Locked/locked.mkv", "video", 0644));
     free(cli_env_write(f.env, "share/nas/Public/TV/Bluey/S01E01.mkv", "video", 0644));
     free(cli_env_write(f.env, "share/nas/Public/TV/Bluey/S01E02.mkv", "video", 0644));
-    char *gone = bs_path_join(BS_PATH_POSIX, f.movies, "Gone/gone.mkv");
+    char *gone = bs_path_join(cli_path_style(), f.movies, "Gone/gone.mkv");
     char *gone_shown = cli_display_path(gone);
 
     cli_result r = cli_run(f.env, "--check", "--files", NULL);
@@ -73,7 +73,7 @@ static void test_failing_files_are_grouped_by_reason(void)
     CHECK_NOT_CONTAINS(r.out, "locked.mkv");
     CHECK_CONTAINS(r.out, "2 of 6 files can't be played.");
     /* It never writes marks: not even a catalog.db. */
-    char *catalog = bs_path_join(BS_PATH_POSIX, f.env->cache_home, "bigscreen/catalog.db");
+    char *catalog = bs_path_join(cli_path_style(), f.env->cache_dir, "catalog.db");
     CHECK(access(catalog, F_OK) != 0);
     free(catalog);
     cli_result_free(&r);

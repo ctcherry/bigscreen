@@ -13,6 +13,13 @@ static void write_sources_config(sources_fixture *f)
     free(sections);
 }
 
+/* A path as `paths` prints it in TOML: a literal string ('...') when it
+ * holds backslashes (Windows), else a basic one. Free it. */
+static char *toml_path(const char *shown)
+{
+    return strchr(shown, '\\') ? bs_xasprintf("'%s'", shown) : bs_xasprintf("\"%s\"", shown);
+}
+
 static void test_finds_both_root_folders(void)
 {
     sources_fixture f;
@@ -28,13 +35,19 @@ static void test_finds_both_root_folders(void)
     line = bs_xasprintf("✓ Radarr root folder /movies/ is %s on this machine.", movies);
     CHECK_CONTAINS(r.out, line);
     free(line);
-    CHECK_CONTAINS(r.out, "Paste these rules into ~/.config/bigscreen/config.toml,");
-    char *block = bs_xasprintf("[[path_map]]\nfrom = \"/tv\"\nto = \"%s\"\nsource = \"sonarr\"\n", tv);
+    line = bs_xasprintf("Paste these rules into %s,", f.env->shown_config);
+    CHECK_CONTAINS(r.out, line);
+    free(line);
+    char *to = toml_path(tv);
+    char *block = bs_xasprintf("[[path_map]]\nfrom = \"/tv\"\nto = %s\nsource = \"sonarr\"\n", to);
     CHECK_CONTAINS(r.out, block);
     free(block);
-    block = bs_xasprintf("[[path_map]]\nfrom = \"/movies\"\nto = \"%s\"\nsource = \"radarr\"\n", movies);
+    free(to);
+    to = toml_path(movies);
+    block = bs_xasprintf("[[path_map]]\nfrom = \"/movies\"\nto = %s\nsource = \"radarr\"\n", to);
     CHECK_CONTAINS(r.out, block);
     free(block);
+    free(to);
     free(tv);
     free(movies);
     CHECK_NOT_CONTAINS(r.out, "✗");
@@ -113,9 +126,11 @@ static void test_windows_root_folder(void)
     cli_result r = cli_run(f.env, "paths", "--share-root", f.share, NULL);
     CHECK_INT(r.exit_code, 0);
     char *movies = cli_display_path(f.movies);
-    char *block = bs_xasprintf("[[path_map]]\nfrom = 'D:\\Media\\Movies'\nto = \"%s\"\nsource = \"radarr\"\n", movies);
+    char *to = toml_path(movies);
+    char *block = bs_xasprintf("[[path_map]]\nfrom = 'D:\\Media\\Movies'\nto = %s\nsource = \"radarr\"\n", to);
     CHECK_CONTAINS(r.out, block);
     free(block);
+    free(to);
     free(movies);
     cli_result_free(&r);
     sources_fixture_free(&f);
@@ -149,11 +164,13 @@ static void test_bad_share_root_and_no_config(void)
     sources_fixture_init(&f);
     cli_result r = cli_run(f.env, "paths", "--share-root", f.share, NULL);
     CHECK_INT(r.exit_code, 1);
-    CHECK_CONTAINS(r.out, "✗ bigscreen needs setting up: edit ~/.config/bigscreen/config.toml, then run bigscreen paths.");
+    char *setup = bs_xasprintf("✗ bigscreen needs setting up: edit %s, then run bigscreen paths.", f.env->shown_config);
+    CHECK_CONTAINS(r.out, setup);
+    free(setup);
     cli_result_free(&r);
 
     write_sources_config(&f);
-    char *nope = bs_path_join(BS_PATH_POSIX, f.share, "nope");
+    char *nope = bs_path_join(cli_path_style(), f.share, "nope");
     r = cli_run(f.env, "paths", "--share-root", nope, NULL);
     CHECK_INT(r.exit_code, 1);
     char *shown = cli_display_path(nope);
@@ -174,47 +191,8 @@ static void test_bad_share_root_and_no_config(void)
     sources_fixture_free(&f);
 }
 
-/* In the Flatpak the XDG dirs are ~/.var/app/<id>/..., with the host's
- * bigscreen dirs bind-mounted inside; paths show as the host names. */
-static void test_flatpak_shows_host_names(void)
-{
-    cli_env *env = cli_env_new();
-    char *app = bs_xasprintf("%s/.var/app/io.github.ctcherry.bigscreen", env->home);
-    char *e1 = bs_xasprintf("XDG_CONFIG_HOME=%s/config", app);
-    char *e2 = bs_xasprintf("XDG_CACHE_HOME=%s/cache", app);
-    char *e3 = bs_xasprintf("XDG_DATA_HOME=%s/data", app);
-    const char *sandboxed[] = {"FLATPAK_ID=io.github.ctcherry.bigscreen", e1, e2, e3, NULL};
-    const char *plain[] = {e1, e2, e3, NULL};
-    free(cli_env_write(env, "home/.var/app/io.github.ctcherry.bigscreen/config/bigscreen/config.toml",
-                       "[sonarr]\nurl = \"http://127.0.0.1:9\"\napi_key = \"k\"\n"
-                       "[radarr]\nurl = \"http://127.0.0.1:9\"\napi_key = \"k\"\n",
-                       0600));
-
-    cli_result r = cli_proc_wait(cli_spawn(env, NULL, sandboxed, "--check", NULL));
-    CHECK_CONTAINS(r.out, "The config file ~/.config/bigscreen/config.toml is valid.");
-    CHECK_CONTAINS(r.out, "The cache folder ~/.cache/bigscreen is writable.");
-    CHECK_CONTAINS(r.out, "The data folder ~/.local/share/bigscreen is writable.");
-    CHECK_NOT_CONTAINS(r.out, ".var/app");
-    /* The startup log line too (stderr), not just the check lines. */
-    CHECK_CONTAINS(r.err, "config ~/.config/bigscreen/config.toml");
-    CHECK_NOT_CONTAINS(r.err, ".var/app");
-    cli_result_free(&r);
-
-    /* Without FLATPAK_ID the same variables show as they are. */
-    r = cli_proc_wait(cli_spawn(env, NULL, plain, "--check", NULL));
-    CHECK_CONTAINS(r.out, "~/.var/app/io.github.ctcherry.bigscreen/cache/bigscreen");
-    cli_result_free(&r);
-
-    free(app);
-    free(e1);
-    free(e2);
-    free(e3);
-    cli_env_free(env);
-}
-
 int main(void)
 {
-    RUN(test_flatpak_shows_host_names);
     RUN(test_finds_both_root_folders);
     RUN(test_missing_root_folder_is_marked);
     RUN(test_empty_root_folder_matches_by_name);
