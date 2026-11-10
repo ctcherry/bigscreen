@@ -669,6 +669,12 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     /* ADR 0004: SDL never polls the pads behind the loop's back; the pad
      * watcher wakes it and it calls SDL_UpdateJoysticks (devices.c). */
     SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0");
+    /* Windows: SDL would hold the system timer at 1 ms (timeBeginPeriod)
+     * for as long as it runs, which costs power while idle (research #6).
+     * Frames are paced by the swap and DwmFlush, not by timers.
+     * BIGSCREEN_EXP_TIMER_RES=1 asks for it as before. */
+    const char *res = getenv("BIGSCREEN_EXP_TIMER_RES");
+    SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, res && res[0] ? res : "0");
     bs_cold_set_origin(bs_mono_ms() - bs_bench_os_since_start_ms());
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         *error = bs_xasprintf("bigscreen couldn't open its window (%s). Start it from a desktop session.",
