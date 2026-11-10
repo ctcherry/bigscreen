@@ -60,8 +60,12 @@ struct bs_textures {
      * while a frame that drew it may still be on the GPU. */
     GLsync pool_fence[POOL];
     int pool_count;
-    size_t uploads, evictions; /* for the log */
-    double upload_ms_total, upload_ms_max;
+    /* For the log. Evicted textures were off screen and go back to
+     * E_WANTED, so they load again if asked for; missing = loads that
+     * found no file (the card keeps its placeholder until art_ready). */
+    size_t uploads, evictions, missing;
+    double upload_ms_total, upload_ms_max; /* each upload on the loop; each batch on the upload thread */
+    size_t batches;
     size_t decoded; /* E_DECODED count */
     /* Shared with the loaders. */
     pthread_mutex_t lock;
@@ -214,10 +218,6 @@ void bs_textures_destroy(bs_textures *tc)
 {
     if (!tc)
         return;
-    if (tc->uploads)
-        BS_LOG_I("ui", "art textures: %zu uploads (with mipmaps) %s, %.2f ms mean, %.2f ms max; %zu dropped", tc->uploads,
-                 tc->gl_thread ? "on the upload thread, each waited out on the GPU" : "on the loop thread",
-                 tc->upload_ms_total / tc->uploads, tc->upload_ms_max, tc->evictions);
     pthread_mutex_lock(&tc->lock);
     tc->stop = true;
     pthread_cond_broadcast(&tc->work);
@@ -231,6 +231,20 @@ void bs_textures_destroy(bs_textures *tc)
         bs_upload_context_destroy(tc->up_ctx);
         tc->up_ctx = NULL;
     }
+    /* The threads are done with the counts. */
+    if (tc->batches)
+        BS_LOG_I("ui",
+                 "art textures: %zu uploads (with mipmaps) on the upload thread in %zu batches, each waited out on "
+                 "the GPU: %.2f ms mean, %.2f ms max a batch",
+                 tc->uploads, tc->batches, tc->upload_ms_total / tc->batches, tc->upload_ms_max);
+    else if (tc->uploads)
+        BS_LOG_I("ui", "art textures: %zu uploads (with mipmaps) on the loop thread, %.2f ms mean, %.2f ms max",
+                 tc->uploads, tc->upload_ms_total / tc->uploads, tc->upload_ms_max);
+    if (tc->uploads || tc->missing)
+        BS_LOG_I("ui",
+                 "art textures: %zu evicted off screen over the %d-texture cap (loaded again when wanted), "
+                 "%zu loads found no file yet (placeholder until the art is made); no upload is skipped or lost",
+                 tc->evictions, BS_TEXTURES_MAX, tc->missing);
     for (size_t i = 0; i < BUCKETS; i++) {
         for (entry *e = tc->buckets[i], *next; e; e = next) {
             next = e->next;
@@ -365,9 +379,9 @@ static GLuint gl_upload(bs_textures *tc, const bs_image *img)
     return id;
 }
 
-static void count_upload(bs_textures *tc, double took)
+static void count_upload(bs_textures *tc, size_t n, double took)
 {
-    tc->uploads++;
+    tc->uploads += n;
     tc->upload_ms_total += took;
     if (took > tc->upload_ms_max)
         tc->upload_ms_max = took;
@@ -384,7 +398,7 @@ static void upload(bs_textures *tc, entry *e, double now_ms)
     bs_image_free(img);
     tc->resident++;
     tc->decoded--;
-    count_upload(tc, bs_mono_ms() - t0);
+    count_upload(tc, 1, bs_mono_ms() - t0);
 }
 
 /* Upload thread: until something comes to upload or `stop`, at most
@@ -465,12 +479,16 @@ static void *upload_main(void *arg)
             parked = false;
         }
         idle = false;
-        entry *e = tc->upq;
-        tc->upq = e->job_next;
+        /* All that is queued (at most MAX_QUEUED), then one wait on the GPU
+         * for the lot, rather than a round trip each. */
+        entry *batch = tc->upq;
+        tc->upq = NULL;
         pthread_mutex_unlock(&tc->lock);
         double t0 = bs_mono_ms();
-        GLuint id = gl_upload(tc, &e->pixels);
-        /* On the GPU before the loop may draw it. */
+        size_t n = 0;
+        for (entry *e = batch; e; e = e->job_next, n++)
+            e->tex = (bs_texture){.id = gl_upload(tc, &e->pixels), .w = e->pixels.w, .h = e->pixels.h};
+        /* On the GPU before the loop may draw them. */
         GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         GLenum waited;
         do /* complete, however long it takes: the loop must never sample a half-written texture */
@@ -479,14 +497,17 @@ static void *upload_main(void *arg)
         if (waited == GL_WAIT_FAILED)
             glFinish();
         glDeleteSync(fence);
-        e->tex = (bs_texture){.id = id, .w = e->pixels.w, .h = e->pixels.h};
-        bs_image_free(&e->pixels);
+        entry *last = batch;
+        for (entry *e = batch; e; e = e->job_next) {
+            bs_image_free(&e->pixels);
+            last = e;
+        }
         last_ms = bs_mono_ms();
-        double took = last_ms - t0;
         pthread_mutex_lock(&tc->lock);
-        count_upload(tc, took);
-        e->job_next = tc->results;
-        tc->results = e;
+        count_upload(tc, n, last_ms - t0);
+        tc->batches++;
+        last->job_next = tc->results;
+        tc->results = batch;
         __atomic_store_n(&tc->results_waiting, true, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&tc->lock);
         bs_ui_wake();
@@ -593,6 +614,7 @@ void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms)
             tc->decoded++;
         } else {
             e->state = e->recheck ? E_WANTED : E_MISSING;
+            tc->missing += !e->recheck;
         }
         e->recheck = false;
     }
