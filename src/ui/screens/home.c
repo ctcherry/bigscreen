@@ -41,16 +41,16 @@
 #define INFO_W 1150.0f
 #define ROW_TITLE_Y 390.0f /* the focused row's heading baseline */
 #define ROW_TITLE_SIZE 40.0f
-#define TITLE_TO_CARD 30.0f
+#define TITLE_TO_CARD BS_TITLE_TO_CARD
 #define CARD_TO_TITLE 72.0f /* a card's foot to the next heading's baseline */
 #define LAND_W 420.0f
 #define LAND_H 236.0f
 #define POSTER_W 200.0f
 #define POSTER_H 300.0f
 #define CARD_GAP 22.0f
-#define RING_GAP 5.0f
-#define RING_WIDTH 4.0f
-#define RING_GLOW 10.0f
+#define RING_GAP BS_RING_GAP
+#define RING_WIDTH BS_RING_WIDTH
+#define RING_GLOW BS_RING_GLOW
 #define MAX_ROWS 4
 #define PREFETCH_CARDS 3 /* to the right (BIGSCREEN_EXP_PREFETCH=0) */
 /* Directed (prefetch_rules.h): about a screen of cards the way the row
