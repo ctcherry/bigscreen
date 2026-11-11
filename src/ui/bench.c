@@ -15,6 +15,7 @@
 #include "osfile/osfile.h"
 #include "platform/art_io.h"
 #include "ui/bench_os.h"
+#include "ui/bench_player.h"
 #include "ui/bench_rules.h"
 #include "ui/cold_start.h"
 #include "ui/gfx.h"
@@ -38,7 +39,8 @@
 #define DRIVER_BASELINE_SHORT_MS 1000.0
 #define QRING 4
 
-enum { P_LOAD, P_IDLE, P_HOME_SCROLL, P_HOME_FANART, P_MOVIES_GRID, P_FAST_SCROLL, P_PAGES, P_STANDBY, P_HIDDEN, P_COUNT };
+enum { P_LOAD, P_IDLE, P_HOME_SCROLL, P_HOME_FANART, P_MOVIES_GRID, P_FAST_SCROLL, P_PAGES, P_RETURN, P_STANDBY, P_HIDDEN,
+       P_COUNT };
 
 typedef struct phase_def {
     const char *name;
@@ -56,6 +58,7 @@ static const phase_def defs[P_COUNT] = {
     {"movies-grid", "Movies grid: long holds, pages, jumps", true, false, false},
     {"fast-scroll", "Movies grid: Down held through it, letter-strip jumps", true, false, false},
     {"pages", "open and close Movie pages and the Menu", true, false, false},
+    {"return", "Play and Stop on Movie pages (a stand-in Player): the way back", true, false, false},
     {"standby", "TV off, session unlocked, input still arriving", false, true, false},
     {"hidden", "window minimised, input still arriving", false, true, false},
 };
@@ -144,6 +147,9 @@ typedef struct phase {
     double upload_max_ms, upload_max_any_ms;
     dv art_lat; /* card art, ms from on screen to ready */
     size_t io0, io1; /* art_io marks (ticket 37): the art loads finished in the phase */
+    /* Ticket 39: the first frames after the playback screen went. */
+    size_t returns, return_frames, return_makes;
+    double return_make_max_ms, return_frame_max_ms, return_storage_ms;
 } phase;
 
 typedef enum step_kind { S_PHASE, S_KEY, S_ACT, S_MIN, S_RESTORE, S_DPMS, S_ANNOUNCE, S_END } step_kind;
@@ -285,6 +291,15 @@ static void phase_end(bs_bench *b, double now)
         p->upload_max_ms = art.upload_max_ms;
     if (art.upload_max_any_ms > p->upload_max_any_ms)
         p->upload_max_any_ms = art.upload_max_any_ms;
+    p->returns += art.returns - p->art0.returns;
+    p->return_frames += art.return_frames - p->art0.return_frames;
+    p->return_makes += art.return_makes - p->art0.return_makes;
+    if (art.return_make_max_ms > p->return_make_max_ms)
+        p->return_make_max_ms = art.return_make_max_ms;
+    if (art.return_frame_max_ms > p->return_frame_max_ms)
+        p->return_frame_max_ms = art.return_frame_max_ms;
+    if (art.return_storage_ms > p->return_storage_ms)
+        p->return_storage_ms = art.return_storage_ms;
     double lat[512];
     for (size_t at = p->art0.cards_ready, n; at < art.cards_ready; at += n) {
         n = bs_textures_card_latencies(b->tex, at, art.cards_ready, lat, sizeof lat / sizeof lat[0]);
@@ -328,6 +343,7 @@ static void set_phase(bs_bench *b, int idx, double now)
     p->cpu0_ms = bs_bench_os_cpu_ms();
     p->io0 = bs_art_io_mark();
     p->snap_n = bs_bench_os_thread_switches(p->snap, MAX_TIDS);
+    p->return_storage_ms = -1;
     bs_textures_read_counts(b->tex, &p->art0); /* and the upload maxima start again */
 }
 
@@ -448,6 +464,25 @@ static void build_script(bs_bench *b)
         t += 700;
     }
 
+    /* The way back from playback (ticket 39): on the next three Movies,
+     * open the page, Play (its first button) with the stand-in Player
+     * (bench_player.h: no file, no display switch), let the playback
+     * screen draw every vsync for a few seconds, Stop, and watch the
+     * page's first frames back; then close it. */
+    add_step(b, t, S_PHASE, NULL, P_RETURN);
+    for (int m = 0; m < 3; m++) {
+        key_tap(b, t, "Return");
+        t += 2500;
+        key_tap(b, t, "Return");
+        t += 5000;
+        add_step(b, t, S_ACT, NULL, BS_ACTION_STOP);
+        t += 2500;
+        key_tap(b, t, "Escape");
+        t += 900;
+        key_tap(b, t, "Right");
+        t += 700;
+    }
+
     if (b->standby_s > 0) {
         add_step(b, t, S_PHASE, NULL, P_STANDBY);
         if (b->dpms)
@@ -536,6 +571,7 @@ bool bs_bench_poll(bs_bench *b, bs_core *core, double now)
 {
     if (b->gave_up)
         return false;
+    bs_bench_player_poll(core); /* the stand-in Player's first frame (ticket 39) */
     if (b->base < 0) {
         uint64_t rev = bs_core_model(core)->revision;
         if (rev != b->seen_rev) {
@@ -1169,6 +1205,10 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         if (d->silent)
             add_bar(bars, &nb, d->name, "frames drawn after the grace period", (double)p->late_frames, 0, "",
                     p->late_frames == 0 ? V_PASS : V_FAIL, NULL);
+        if (i == P_RETURN) /* ticket 39: storage made on the frames back (loop uploads; the upload thread makes its own) */
+            add_bar(bars, &nb, d->name, "new storage on the first frames back from playback", (double)p->return_makes,
+                    0, "", !p->returns ? V_SKIP : p->return_makes == 0 ? V_PASS : V_FAIL,
+                    !p->returns ? "the playback screen never came up" : NULL);
         if (jf) {
             fprintf(jf, "%s    {\"name\": \"%s\", \"description\": \"%s\", ", first_json ? "" : ",\n", d->name, d->what);
             first_json = false;
@@ -1204,6 +1244,11 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             json_num(jf, "card_wait_all_p99_ms", wait_all(&p->art_lat, p->cards_shown, p->cards_bare, 99), false);
             json_num(jf, "upload_frame_max_ms", p->upload_max_ms, false);
             json_num(jf, "upload_frame_max_any_ms", p->upload_max_any_ms, false);
+            fprintf(jf, "\"returns\": %zu, \"return_frames\": %zu, \"return_new_storage\": %zu, ", p->returns,
+                    p->return_frames, p->return_makes);
+            json_num(jf, "return_new_storage_max_ms", p->return_make_max_ms, false);
+            json_num(jf, "return_upload_frame_max_ms", p->return_frame_max_ms, false);
+            json_num(jf, "return_storage_before_ms", p->return_storage_ms >= 0 ? p->return_storage_ms : NAN, false);
             {
                 bs_art_io_summary io;
                 bs_art_io_summarize_marks(p->io0, p->io1, false, &io);
@@ -1278,6 +1323,18 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         printf("%-12s %6zu %6zu %7zu | %7.1f %7.1f %7.1f %5zu | %6.2f %6.2f\n", defs[i].name, p->cards_shown, p->cards_bare,
                p->card_frames_bare, pct(&p->art_lat, 50), pct(&p->art_lat, 95), pct(&p->art_lat, 100), p->art_lat.n,
                p->upload_max_ms, p->upload_max_any_ms);
+    }
+    for (int i = 0; i < P_COUNT; i++) {
+        phase *p = &b->ph[i];
+        if (!p->ran || !p->returns)
+            continue;
+        printf("\nthe way back from playback (ticket 39), %s: %zu returns (stand-in Player loads %u), %zu frames watched; "
+               "new storage on them %zu (slowest %.2f ms), the most a frame's texture work took %.2f ms; storage made "
+               "before the first frame back: %s\n",
+               defs[i].name, p->returns, bs_bench_player_loads(), p->return_frames, p->return_makes,
+               p->return_make_max_ms, p->return_frame_max_ms, p->return_storage_ms >= 0 ? "yes" : "none");
+        if (p->return_storage_ms >= 0)
+            printf("  (the slowest of that: %.2f ms)\n", p->return_storage_ms);
     }
     printf("\nart I/O per phase (ticket 37; loads finished in the phase): files, ms in all, open+read share,\n"
            "p95 ms of open, read, decode and upload (the exit log's \"art io:\" lines have the rest):\n");

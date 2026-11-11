@@ -50,6 +50,10 @@
 #define CHUNK_TARGET_MS 0.5 /* a chunk's CPU plus GPU time, at most (or a quarter of the budget) */
 #define RETIRE_MAX 2        /* upload frames retired a call */
 #define STARVE_FRAMES 8     /* costly new storage waits at most this many frames */
+/* Ticket 39: */
+#define RETURN_FRAMES 60    /* frames after the playback screen goes that are watched (and logged) */
+#define SLOW_MAKE_MS 4.0    /* new storage this slow is logged with what it was for */
+#define SLOW_MAKE_LINES 20  /* at most, outside the frames after playback */
 /* BIGSCREEN_EXP_PREFETCH (ticket 31): */
 #define RECENT_FRAMES 60    /* a prefetch never makes room by evicting art wanted this recently */
 #define SOON_SLOTS (MAX_QUEUED - 1) /* prefetches leave a loader slot for visible art */
@@ -156,7 +160,17 @@ typedef struct entry {
     bool deep;              /* queued as a deep prefetch (under the lock) */
     unsigned rank;          /* the order it was asked for in its frame (last_wanted's) */
     int io_slot;            /* its last load's art_io record (ticket 37), -1 = none */
+    bool pinned;            /* shown by the screen the playback screen covers: kept (ticket 39) */
+    unsigned char gone;     /* why it last left the GPU or its decoded pixels went (gone_kind) */
+    uint64_t gone_frame;    /* the frame that happened in */
 } entry;
+
+/* Why art isn't resident now that it was or nearly was (ticket 39's log). */
+typedef enum gone_kind { G_NEVER, G_CAP, G_ROOM, G_FB, G_STALE, G_KINDS } gone_kind;
+static const char *const gone_names[G_KINDS] = {
+    "never on the GPU before", "evicted over the resident cap", "evicted to make room for a prefetch",
+    "dropped for a bigger framebuffer", "decoded, then dropped unwanted before its upload"};
+static const char *const variant_names[BS_ART_VARIANT_COUNT] = {"card", "backdrop", "logo", "landscape card"};
 
 struct bs_textures {
     char *art_dir;
@@ -282,6 +296,19 @@ struct bs_textures {
     } frames[FRAMES];
     int frame_first, frame_count;
     double gpu_ms_per_mib; /* the uploads' GPU time, measured */
+    /* Ticket 39, across playback: the art the covered screen showed stays
+     * (BIGSCREEN_EXP_PIN_COVERED), storage for the return is made before
+     * the page's first frame (BIGSCREEN_EXP_RETURN_STORAGE), and the first
+     * frames back are watched. */
+    bool pin_covered, return_storage;
+    bool covered;
+    double covered_ms;           /* monotonic ms the playback screen came up */
+    bs_ptr_list pinned;
+    uint64_t return_until;       /* frame number: frames before it are "after playback" */
+    size_t returns, return_frames, return_makes; /* for the log and --bench (cumulative) */
+    size_t slow_lines;
+    double return_make_max_ms, return_frame_max_ms, return_storage_max_ms; /* since the last read */
+    double return_make_worst_ms, return_frame_worst_ms; /* the whole run, for the log */
 };
 
 static unsigned hash(const char *handle, bs_art_variant v)
@@ -485,9 +512,16 @@ bs_textures *bs_textures_create(const char *art_dir)
                  atoi(keep));
     if (!tc->pool_rotate)
         BS_LOG_I("ui", "art texture pool keeps its oldest when full (BIGSCREEN_EXP_POOL_ROTATE=0)");
+    tc->pin_covered = env_on("BIGSCREEN_EXP_PIN_COVERED");
+    tc->return_storage = env_on("BIGSCREEN_EXP_RETURN_STORAGE");
+    if (!tc->pin_covered || !tc->return_storage)
+        BS_LOG_I("ui", "across playback: the covered screen's art %s, storage for the return %s",
+                 tc->pin_covered ? "kept" : "evictable (BIGSCREEN_EXP_PIN_COVERED=0)",
+                 tc->return_storage ? "made before the first frame" : "made on the frames (BIGSCREEN_EXP_RETURN_STORAGE=0)");
     if (tc->tiers)
         BS_LOG_I("ui", "art prefetch tiers on (BIGSCREEN_EXP_PREFETCH_TIERS)%s",
                  tc->deep ? "" : ", in view and near only (BIGSCREEN_EXP_PREFETCH_DEEP=0)");
+    tc->return_storage_max_ms = -1;
     tc->cpu_ms_per_mib = CPU_MS_PER_MIB_PRIOR;
     tc->make_ms = MAKE_MS_PRIOR;
     tc->first_ms = FIRST_MS_PRIOR;
@@ -545,36 +579,71 @@ static void count_make(bs_textures *tc, double took)
     tc->slow_makes[1] += took > 4.0;
 }
 
+/* New storage made on the loop for e (ticket 39): in the frames after
+ * playback, or slow, it is logged with what it was for and why it wasn't
+ * resident. */
+static void note_make(bs_textures *tc, const entry *e, double took)
+{
+    bool after = tc->frame < tc->return_until;
+    if (after) {
+        tc->return_makes++;
+        if (took > tc->return_make_max_ms)
+            tc->return_make_max_ms = took;
+        if (took > tc->return_make_worst_ms)
+            tc->return_make_worst_ms = took;
+    }
+    if (!after && (took < SLOW_MAKE_MS || tc->slow_lines >= SLOW_MAKE_LINES))
+        return;
+    tc->slow_lines += !after;
+    char ago[64] = "";
+    if (e->gone != G_NEVER)
+        snprintf(ago, sizeof ago, " %llu frames ago", (unsigned long long)(tc->frame - e->gone_frame));
+    char when[64] = "";
+    if (after)
+        snprintf(when, sizeof when, ", frame %llu after playback",
+                 (unsigned long long)(tc->frame + RETURN_FRAMES - tc->return_until));
+    BS_LOG_I("ui", "art: new storage %.2f ms for a %s, %dx%d%s%s; it was %s%s", took, variant_names[e->variant],
+             e->pixels.w, e->pixels.h, e->levels > 1 ? " with mips" : "", when, gone_names[e->gone], ago);
+}
+
+/* Into the pool for the next texture of its size and levels (rotating a
+ * full one, else false: the caller deletes it). */
+static bool pool_put(bs_textures *tc, bs_texture tex, int levels)
+{
+    if (tc->gl_thread)
+        pthread_mutex_lock(&tc->lock);
+    if (tc->pool_rotate && tc->pool_count == POOL) {
+        /* Full: the oldest goes (it may be a size nothing asks for now),
+         * so the pool keeps the sizes in use. */
+        GLuint old = tc->pool[0].id;
+        glDeleteTextures(1, &old);
+        if (tc->pool_fence[0])
+            glDeleteSync(tc->pool_fence[0]);
+        tc->pool_count--;
+        memmove(tc->pool, tc->pool + 1, (size_t)tc->pool_count * sizeof tc->pool[0]);
+        memmove(tc->pool_fence, tc->pool_fence + 1, (size_t)tc->pool_count * sizeof tc->pool_fence[0]);
+        memmove(tc->pool_levels, tc->pool_levels + 1, (size_t)tc->pool_count * sizeof tc->pool_levels[0]);
+    }
+    bool pooled = tc->pool_count < POOL;
+    if (pooled) {
+        tc->pool_levels[tc->pool_count] = levels;
+        GLsync fence = NULL;
+        if (tc->gl_thread) {
+            fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            glFlush(); /* so the other context's wait can see it signal */
+        }
+        tc->pool_fence[tc->pool_count] = fence;
+        tc->pool[tc->pool_count++] = tex;
+    }
+    if (tc->gl_thread)
+        pthread_mutex_unlock(&tc->lock);
+    return pooled;
+}
+
 static void drop_texture(bs_textures *tc, entry *e, bool keep)
 {
     if (e->tex.id) {
-        if (tc->gl_thread)
-            pthread_mutex_lock(&tc->lock);
-        if (keep && tc->pool_rotate && tc->pool_count == POOL) {
-            /* Full: the oldest goes (it may be a size nothing asks for
-             * now), so the pool keeps the sizes in use. */
-            GLuint old = tc->pool[0].id;
-            glDeleteTextures(1, &old);
-            if (tc->pool_fence[0])
-                glDeleteSync(tc->pool_fence[0]);
-            tc->pool_count--;
-            memmove(tc->pool, tc->pool + 1, (size_t)tc->pool_count * sizeof tc->pool[0]);
-            memmove(tc->pool_fence, tc->pool_fence + 1, (size_t)tc->pool_count * sizeof tc->pool_fence[0]);
-            memmove(tc->pool_levels, tc->pool_levels + 1, (size_t)tc->pool_count * sizeof tc->pool_levels[0]);
-        }
-        bool pooled = keep && tc->pool_count < POOL;
-        if (pooled) {
-            tc->pool_levels[tc->pool_count] = e->mips ? bs_image_mip_levels(e->tex.w, e->tex.h) : 1;
-            GLsync fence = NULL;
-            if (tc->gl_thread) {
-                fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-                glFlush(); /* so the other context's wait can see it signal */
-            }
-            tc->pool_fence[tc->pool_count] = fence;
-            tc->pool[tc->pool_count++] = e->tex;
-        }
-        if (tc->gl_thread)
-            pthread_mutex_unlock(&tc->lock);
+        bool pooled = keep && pool_put(tc, e->tex, e->mips ? bs_image_mip_levels(e->tex.w, e->tex.h) : 1);
         if (!pooled) {
             GLuint id = e->tex.id;
             glDeleteTextures(1, &id);
@@ -675,6 +744,11 @@ void bs_textures_destroy(bs_textures *tc)
                  tc->evictions, (int)(bs_fit_scale_cap((size_t)BS_TEXTURES_MAX_MB << 20, tc->fb_w, tc->fb_h,
                                                        RESIDENT_CAP_MAX_FACTOR) >> 20),
                  tc->missing);
+    if (tc->returns)
+        BS_LOG_I("ui", "art after playback: %zu returns; in their first %d frames %zu new storage (worst %.2f ms), the "
+                       "worst frame's texture work %.2f ms",
+                 tc->returns, RETURN_FRAMES, tc->return_makes, tc->return_make_worst_ms, tc->return_frame_worst_ms);
+    bs_ptr_list_clear(&tc->pinned, NULL);
     bs_art_io_log(); /* ticket 37: the art's time by stage, the pipeline's checks included */
     for (size_t i = 0; i < BUCKETS; i++) {
         for (entry *e = tc->buckets[i], *next; e; e = next) {
@@ -795,6 +869,14 @@ void bs_textures_read_counts(bs_textures *tc, bs_textures_counts *out)
     out->upload_max_ms = tc->upload_max[0];
     out->upload_max_any_ms = tc->upload_max[1];
     tc->upload_max[0] = tc->upload_max[1] = 0;
+    out->returns = tc->returns;
+    out->return_frames = tc->return_frames;
+    out->return_makes = tc->return_makes;
+    out->return_make_max_ms = tc->return_make_max_ms;
+    out->return_frame_max_ms = tc->return_frame_max_ms;
+    out->return_storage_ms = tc->return_storage_max_ms;
+    tc->return_make_max_ms = tc->return_frame_max_ms = 0;
+    tc->return_storage_max_ms = -1;
 }
 
 size_t bs_textures_card_latencies(const bs_textures *tc, size_t from, size_t to, double *out, size_t max)
@@ -1433,6 +1515,7 @@ static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
             bs_art_io_add(tc->cur->io_slot, BS_ART_IO_UPLOAD, (uint64_t)(took * 1e6));
             if (made) {
                 count_make(tc, took);
+                note_make(tc, tc->cur, took);
                 tc->make_ms = estimate(tc->make_ms, took, 0.2);
                 tc->made_frame = tc->frame + 1;
             }
@@ -1615,13 +1698,15 @@ static void evict(bs_textures *tc)
     bs_ptr_list old = {0};
     for (size_t i = 0; i < BUCKETS; i++)
         for (entry *e = tc->buckets[i]; e; e = e->next)
-            if (e->state == E_READY && e->last_wanted + 1 < tc->frame)
+            if (e->state == E_READY && e->last_wanted + 1 < tc->frame && !e->pinned)
                 bs_ptr_list_push(&old, e);
     qsort(old.items, old.count, sizeof *old.items, cmp_last_wanted);
     for (size_t i = 0; i < old.count && over_cap(tc); i++) {
         entry *e = old.items[i];
         drop_texture(tc, e, true);
         e->state = E_WANTED;
+        e->gone = G_CAP;
+        e->gone_frame = tc->frame;
         tc->evictions++;
     }
     bs_ptr_list_clear(&old, NULL);
@@ -1632,13 +1717,15 @@ static void evict(bs_textures *tc)
      * the window holding more than the cap. */
     for (size_t i = 0; i < BUCKETS; i++)
         for (entry *e = tc->buckets[i]; e; e = e->next)
-            if (e->state == E_READY && e->drawn + tc->recent_frames < tc->frame + 1)
+            if (e->state == E_READY && e->drawn + tc->recent_frames < tc->frame + 1 && !e->pinned)
                 bs_ptr_list_push(&old, e);
     qsort(old.items, old.count, sizeof *old.items, cmp_farthest);
     for (size_t i = 0; i < old.count && over_cap(tc); i++) {
         entry *e = old.items[i];
         drop_texture(tc, e, true);
         e->state = E_WANTED;
+        e->gone = G_CAP;
+        e->gone_frame = tc->frame;
         tc->evictions++;
         tc->evicted_soon++;
     }
@@ -1661,6 +1748,8 @@ static void forget_decoded(bs_textures *tc, entry *e)
     free_pixels(tc, &e->pixels);
     tc->decoded_bytes -= e->bytes;
     e->state = E_WANTED;
+    e->gone = G_STALE;
+    e->gone_frame = tc->frame;
     tc->dropped++;
 }
 
@@ -1671,7 +1760,9 @@ static void prune_waiting(bs_textures *tc)
     size_t kept = 0;
     for (size_t i = 0; i < tc->waiting.count; i++) {
         entry *e = tc->waiting.items[i];
-        if (bs_fit_stale(tc->frame, e->last_wanted, STALE_FRAMES)) {
+        if (e->pinned) {
+            tc->waiting.items[kept++] = e; /* the covered screen's (ticket 39): only the cap below drops it */
+        } else if (bs_fit_stale(tc->frame, e->last_wanted, STALE_FRAMES)) {
             forget_decoded(tc, e);
         } else if (tc->directed && bs_prefetch_drop_decoded(tc->frame, e->last_wanted, e->drawn >= e->queued_at)) {
             forget_decoded(tc, e); /* only prefetched, and out of the window */
@@ -1836,7 +1927,7 @@ static bool make_room(bs_textures *tc, size_t need)
     bs_ptr_list old = {0};
     for (size_t i = 0; i < BUCKETS; i++)
         for (entry *e = tc->buckets[i]; e; e = e->next)
-            if (e->state == E_READY && e->last_wanted + tc->recent_frames < tc->frame)
+            if (e->state == E_READY && e->last_wanted + tc->recent_frames < tc->frame && !e->pinned)
                 bs_ptr_list_push(&old, e);
     qsort(old.items, old.count, sizeof *old.items, cmp_last_wanted);
     size_t freed = 0;
@@ -1845,6 +1936,8 @@ static bool make_room(bs_textures *tc, size_t need)
         freed += e->bytes;
         drop_texture(tc, e, true);
         e->state = E_WANTED;
+        e->gone = G_ROOM;
+        e->gone_frame = tc->frame;
         tc->evictions++;
     }
     bs_ptr_list_clear(&old, NULL);
@@ -2001,6 +2094,12 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kin
             tc->upload_max[0] = took;
         if (took > tc->upload_max[1])
             tc->upload_max[1] = took;
+        if (tc->frame < tc->return_until) { /* ticket 39: the frames after playback */
+            if (took > tc->return_frame_max_ms)
+                tc->return_frame_max_ms = took;
+            if (took > tc->return_frame_worst_ms)
+                tc->return_frame_worst_ms = took;
+        }
         if (took > budget_ms + 0.5) {
             tc->over_by[kind]++;
             tc->over_make[kind] += tc->makes != makes;
@@ -2016,6 +2115,7 @@ void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms)
         warm_up_storage(tc);
     take_loads(tc, now_ms, budget_ms, budget_ms < BS_UPLOAD_BUDGET_IDLE_MS ? F_ANIM : F_IDLE);
     tc->ready_shown = 0;
+    tc->return_frames += tc->frame < tc->return_until;
 }
 
 bool bs_textures_pump(bs_textures *tc, double now_ms, double budget_ms)
@@ -2067,11 +2167,98 @@ void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h)
                         tc->waiting.items[j] = tc->waiting.items[--tc->waiting.count];
                 forget_decoded(tc, e);
             }
+            e->gone = G_FB;
+            e->gone_frame = tc->frame;
             dropped++;
         }
     }
     if (dropped)
         BS_LOG_I("ui", "framebuffer now %dx%d: %zu art textures load again at the bigger size", fb_w, fb_h, dropped);
+}
+
+/* Ticket 39: storage of a backdrop's size (one level), made now and put
+ * in the pool, where the next upload of that size takes it. Made even
+ * with one of that size pooled already: it is also the driver's first
+ * allocation since playback (a mode switch back, mpv's video freed),
+ * which may cost what the session's very first did (warm_up_storage),
+ * and that cost belongs here rather than on a frame. ms, or -1 if it
+ * can't be (the upload thread makes its own storage). */
+static double make_return_storage(bs_textures *tc, int w, int h)
+{
+    if (tc->gl_thread || !tc->storage || w <= 0 || h <= 0)
+        return -1;
+    double t0 = bs_mono_ms();
+    GLuint id = 0;
+    glGenTextures(1, &id);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0); /* the pixel below is client memory */
+    glBindTexture(GL_TEXTURE_2D, id);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+    /* One pixel in, so a driver that allocates lazily does it now. The
+     * upload that takes it overwrites every row, and it is drawn only once
+     * that upload's fence has signalled, as any pooled texture. */
+    static const uint8_t px[4] = {0, 0, 0, 255};
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    double took = bs_mono_ms() - t0;
+    if (!pool_put(tc, (bs_texture){.id = id, .w = w, .h = h}, 1))
+        glDeleteTextures(1, &id);
+    return took;
+}
+
+double bs_textures_cover(bs_textures *tc, bool covered)
+{
+    if (covered == tc->covered)
+        return 0;
+    double t0 = bs_mono_ms();
+    tc->covered = covered;
+    if (covered) {
+        /* What the last frame showed: the screen beneath. */
+        tc->covered_ms = t0;
+        size_t ready = 0, bytes = 0;
+        for (size_t i = 0; i < BUCKETS; i++)
+            for (entry *e = tc->buckets[i]; e; e = e->next)
+                if (e->drawn && e->drawn == tc->frame) {
+                    e->pinned = tc->pin_covered;
+                    bs_ptr_list_push(&tc->pinned, e);
+                    ready += e->state == E_READY;
+                    bytes += e->state == E_READY ? e->bytes : 0;
+                }
+        BS_LOG_I("ui", "playback screen up: the screen beneath showed %zu art textures (%zu on the GPU, %.1f MB), %s",
+                 tc->pinned.count, ready, (double)bytes / MIB,
+                 tc->pin_covered ? "kept across playback" : "evictable (BIGSCREEN_EXP_PIN_COVERED=0)");
+        return 0;
+    }
+    /* Back: unpinned (the page asks for them again in its first frame),
+     * and storage the next backdrop will need, made before that frame. */
+    size_t kept = 0;
+    int bw = 0, bh = 0;
+    for (size_t i = 0; i < tc->pinned.count; i++) {
+        entry *e = tc->pinned.items[i];
+        e->pinned = false;
+        kept += e->state == E_READY;
+        if (e->state == E_READY && e->variant == BS_ART_BACKDROP && !e->mips && e->tex.w * e->tex.h > bw * bh)
+            bw = e->tex.w, bh = e->tex.h;
+    }
+    size_t shown = tc->pinned.count;
+    bs_ptr_list_clear(&tc->pinned, NULL);
+    tc->returns++;
+    tc->return_until = tc->frame + RETURN_FRAMES;
+    if (!bw)
+        bw = tc->fb_w, bh = tc->fb_h;
+    double made = tc->return_storage ? make_return_storage(tc, bw, bh) : -1;
+    if (made > tc->return_storage_max_ms)
+        tc->return_storage_max_ms = made;
+    char storage[96];
+    if (made >= 0)
+        snprintf(storage, sizeof storage, "storage for a %dx%d backdrop made and pooled in %.2f ms", bw, bh, made);
+    else
+        snprintf(storage, sizeof storage, "%s", !tc->return_storage ? "no storage made (BIGSCREEN_EXP_RETURN_STORAGE=0)"
+                                              : tc->gl_thread         ? "storage made on the upload thread"
+                                                                      : "no storage made (no texture storage)");
+    BS_LOG_I("ui", "playback screen gone after %.1f s: %zu of the %zu art textures the screen beneath showed still on "
+                   "the GPU; %s before the first frame back",
+             (t0 - tc->covered_ms) / 1000.0, kept, shown, storage);
+    return bs_mono_ms() - t0;
 }
 
 void bs_textures_end_frame(bs_textures *tc)
