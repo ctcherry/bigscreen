@@ -21,6 +21,7 @@
 #include "platform/http_curl.h"
 #include "platform/platform.h"
 #include "platform/share_roots_os.h"
+#include "ui/bench_player.h"
 #include "ui/cold_start.h"
 #include "ui/keys.h"
 #include "ui/keys_viewer.h"
@@ -765,6 +766,8 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
     /* The ports are complete before the opener starts: the core keeps them. */
     if (os)
         bs_app_os_add_ports(os, font_dir, &a.ports);
+    if (g_bench) /* the return phase plays with a stand-in: no libmpv, no display switch (ticket 39) */
+        bs_bench_player_install(&a.ports);
     a.setup_ms = bs_mono_ms() - t0 - os_ms;
 
     int rc = BS_EXIT_FAILED;

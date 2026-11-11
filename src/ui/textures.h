@@ -93,6 +93,13 @@ typedef struct bs_textures_counts {
     size_t cards_ready;      /* card art ready while on screen: the latency samples so far */
     double upload_max_ms;    /* the most one animating frame's texture work took on the loop, since the last read */
     double upload_max_any_ms; /* the same for any frame (idle, between frames) */
+    /* Ticket 39, the frames after the playback screen goes (the first 60
+     * of each return; uploads on the loop only): */
+    size_t returns, return_frames; /* returns so far, and their frames */
+    size_t return_makes;           /* new storage made in them so far */
+    double return_make_max_ms;     /* the slowest of it, since the last read */
+    double return_frame_max_ms;    /* the most one of them spent on texture work, since the last read */
+    double return_storage_ms;      /* storage made before a first frame back, the most since the last read; -1 none */
 } bs_textures_counts;
 /* Reads them, and starts the upload maxima again. NULL tc: zeros. */
 void bs_textures_read_counts(bs_textures *tc, bs_textures_counts *out);
@@ -120,6 +127,17 @@ bool bs_textures_pump(bs_textures *tc, double now_ms, double budget_ms);
  * at there (texture_rules.h; BIGSCREEN_ART_FIT=0: full size). Before
  * begin_frame, every frame. Art fitted to a smaller one loads again. */
 void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h);
+
+/* Ticket 39: the playback screen came up over the screens beneath (true)
+ * or went (false). Up: the art the last frame showed stays on the GPU
+ * until it goes (BIGSCREEN_EXP_PIN_COVERED=0: it may be evicted as
+ * usual). Gone: with uploads on the loop, storage of the size of that
+ * backdrop goes into the pool now, before the first frame back, so
+ * nothing on those frames waits for the driver to allocate one, and the
+ * driver's first allocation since playback happens there
+ * (BIGSCREEN_EXP_RETURN_STORAGE=0: not). New storage in the next frames
+ * is logged with what it was for. Returns the ms it took. */
+double bs_textures_cover(bs_textures *tc, bool covered);
 /* The Artwork Pipeline (may be NULL): a texture bs_textures_get finds
  * missing (on screen, its file not made yet) asks it to hurry that handle
  * (bs_artwork_hurry), at most once a second each, so on a cold cache the

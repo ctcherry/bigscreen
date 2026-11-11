@@ -1,0 +1,31 @@
+/*
+ * `--bench`'s stand-in Player (ticket 39), so its `return` phase can play
+ * and stop on a Movie page without libmpv and without a display switch:
+ * the dev box must never switch modes, and the bench measures our side of
+ * the way back from playback, not mpv's.
+ *
+ * bs_bench_player_install swaps the ports' Player for one that takes any
+ * load, and wraps the Display port so the core neither reads the mode
+ * nor asks for a switch or a put-back (playback starts at the display's
+ * rate as it is). Nothing else changes. The script never presses Play
+ * outside that phase. bs_bench_player_poll answers a load with the first
+ * frame (BS_PLAYER_LOADED), and the core starts playing: the playback
+ * screen draws every vsync as with a film. It sends no position, so
+ * nothing counts as played and no Watch State is saved.
+ */
+#ifndef BS_UI_BENCH_PLAYER_H
+#define BS_UI_BENCH_PLAYER_H
+
+#include <stdbool.h>
+
+#include "core/core.h"
+#include "core/ports.h"
+
+/* Before the core opens with `ports`. */
+void bs_bench_player_install(bs_ports *ports);
+/* The loop's thread, with the core: delivers what a load is owed. */
+void bs_bench_player_poll(bs_core *core);
+/* Loads taken so far (for the report). */
+unsigned bs_bench_player_loads(void);
+
+#endif

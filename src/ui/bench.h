@@ -8,8 +8,10 @@
  * Phases: load (start to Home with cards, plus a settle), idle, home-scroll,
  * home-fanart (cross-fades), movies-grid, fast-scroll (Down held through
  * the Movies grid at the key repeat, then letter-strip jumps; the grid
- * sorted A-Z), pages (open and close), standby (only when asked for),
- * hidden (the window is minimised).
+ * sorted A-Z), pages (open and close), return (Play and Stop on Movie
+ * pages with a stand-in Player, bench_player.h: the first frames back,
+ * ticket 39), standby (only when asked for), hidden (the window is
+ * minimised).
  *
  * Per phase: frame intervals (swap to swap, and between frame callbacks
  * on Wayland) p50/p99, missed vsyncs, frame CPU and GPU time (GL
