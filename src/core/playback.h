@@ -32,6 +32,14 @@
  * session puts the original mode back; Back during the hold stops and
  * restores.
  *
+ * Early switch: when the catalog has the file's frame rate (Radarr's or
+ * Sonarr's mediaInfo.videoFps), the switch is asked as the file is loaded,
+ * before the first frame, so the TV re-locks while mpv opens and decodes.
+ * The first frame then holds for the answer and what is left of the
+ * delay. If mpv's rate disagrees, it switches again (or puts the original
+ * mode back) and holds for that, ending where switching at the first
+ * frame would have. With no catalog rate nothing changes.
+ *
  * Stopping (Back, the stop Action, the end of the file, the core closing):
  * save, stop the Player, release the Artwork downloads, pop the playback
  * screen so focus is back on the page's button, and refresh every screen.

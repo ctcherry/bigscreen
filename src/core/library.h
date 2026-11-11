@@ -227,6 +227,11 @@ void bs_library_episode_file_keys(sqlite3 *db, const char *key, bs_ptr_list *out
  * multi-episode file is the same path for every Episode on it. */
 bool bs_library_episode_file(sqlite3 *db, const char *key, char **path);
 
+/* The frame rate Radarr or Sonarr measured for a Movie's or an Episode's
+ * file (mediaInfo.videoFps in the raw JSON), so the display can switch
+ * before mpv has opened it. 0 when unknown. */
+double bs_library_file_fps(sqlite3 *db, bool episode, const char *key);
+
 /* The Series an Episode key belongs to ("tvdb:81189:ep:349232" ->
  * "tvdb:81189"), malloc'd; NULL if it isn't an Episode key. */
 char *bs_library_series_key_of(const char *episode_key);

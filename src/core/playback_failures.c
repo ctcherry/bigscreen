@@ -152,6 +152,11 @@ static void fail(bs_core *core, bs_playback *p, bs_failure reason, const char *c
         bs_pb_save(core, p, "playback stopped");
         bs_pb_switch_restore(core, p);
         bs_pb_tracks_close_picker(core);
+    } else if (p->early_fps > 0) {
+        /* Switched early for a file that didn't open: the message shows at
+         * the original rate. */
+        bs_pb_switch_restore(core, p);
+        p->early_fps = 0;
     }
     char *detail = NULL;
     if (reason == BS_FAILURE_NOT_FOUND)

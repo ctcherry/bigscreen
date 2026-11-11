@@ -660,6 +660,33 @@ static void test_no_display_restore_between_auto_played_episodes_and_one_at_the_
     test_env_free(env);
 }
 
+/* Sonarr's mediaInfo.videoFps switches the display while the Episode
+ * loads; the next Episode, at the same rate, asks for nothing. */
+static void test_sonarrs_frame_rate_switches_early_and_once_across_auto_play(void)
+{
+    test_env *env = test_env_new();
+    library[0].fps = 23.976;
+    bs_core *core = start(env, NULL);
+    library[0].fps = 0;
+    play_main(core, PINES);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976"); /* before the first frame */
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_STARTING);
+    fake_display_answer(&env->display, core, true);
+    advance(env, 700);
+    loaded_full(core, 0, FILM);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_HOLD);
+    advance(env, 4800);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    play_to(core, DURATION - 1);
+    eof(core);
+    loaded_full(core, 0, FILM);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    CHECK_INT(fake_display_count(&env->display, ""), 1);
+    press(core, BS_ACTION_BACK);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
 static void test_the_display_is_restored_when_an_end_screen_returns_to_the_page(void)
 {
     test_env *env = test_env_new();
@@ -863,6 +890,7 @@ int main(void)
     RUN(test_on_a_seasons_last_episode_the_button_reads_the_next_seasons_first);
     RUN(test_the_next_episode_button_is_hidden_when_the_next_one_cannot_play);
     RUN(test_no_display_restore_between_auto_played_episodes_and_one_at_the_end);
+    RUN(test_sonarrs_frame_rate_switches_early_and_once_across_auto_play);
     RUN(test_the_display_is_restored_when_an_end_screen_returns_to_the_page);
     RUN(test_focus_returns_to_the_main_button_which_names_the_next_episode);
     RUN(test_focus_returns_to_the_row_started_from);

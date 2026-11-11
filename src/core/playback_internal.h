@@ -56,6 +56,11 @@ struct bs_playback {
         int64_t grace_due_ms;      /* when absence counts as loss, while `grace` */
     } display;
     double content_fps;     /* from LOADED; 0 = unknown */
+    /* An early switch, asked while the file loads from the catalog's frame
+     * rate (bs_pb_switch_early): that rate until the first frame checks
+     * it against mpv's, else 0. */
+    double early_fps;
+    bool early_failed;      /*   and it was answered failed() */
     bool hold_waiting;      /* HOLD: waiting for the display's answer */
     int64_t hold_due_ms;    /* HOLD, not waiting: when audio and video start */
     char *hold_images[BS_IMAGE_ROLE_COUNT]; /* the hold screen's art */
@@ -181,8 +186,12 @@ int64_t bs_pb_min_deadline(int64_t a, int64_t b);
 /* Display mode switch and hold (playback_switch.c, ticket 10). */
 /* Play pressed and the file found: the hold screen's art. */
 void bs_pb_switch_on_play(bs_core *core, bs_playback *p);
+/* The file is loading paused: if the catalog knows its frame rate and the
+ * display doesn't match it, switch now, while mpv opens and decodes. */
+void bs_pb_switch_early(bs_core *core, bs_playback *p, double catalog_fps);
 /* The first frame is ready (BS_PLAYER_LOADED, still paused): switch if the
- * rate doesn't match and hold, or start now. */
+ * rate doesn't match and hold, or start now. After an early switch: hold
+ * for its answer and Settle, and switch again if mpv's rate disagrees. */
 void bs_pb_switch_on_loaded(bs_core *core, bs_playback *p, double fps);
 bool bs_pb_switch_tick(bs_core *core, bs_playback *p, int64_t now_ms);
 int64_t bs_pb_switch_deadline(const bs_playback *p);

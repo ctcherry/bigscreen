@@ -317,6 +317,27 @@ static void failure_reason(LONG rc, char *reason, size_t reason_size)
         snprintf(reason, reason_size, "%s", disp_change_reason(rc));
 }
 
+/* ChangeDisplaySettingsExW blocks the loop until the driver has set the
+ * mode (about 1 s through winbox's AVR): its time goes in the answer's
+ * reason, for the log. */
+static LONG change_settings(const wchar_t *device, DEVMODEW *dm, DWORD flags, double *ms)
+{
+    LARGE_INTEGER freq, t0, t1;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+    LONG rc = ChangeDisplaySettingsExW(device, dm, NULL, flags, NULL);
+    QueryPerformanceCounter(&t1);
+    *ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+    return rc;
+}
+
+static void add_time(char *reason, size_t size, double ms)
+{
+    size_t len = strlen(reason);
+    if (len < size)
+        snprintf(reason + len, size - len, "%sin %.0f ms", len ? ", " : "", ms);
+}
+
 static void to_wide(wchar_t *out, size_t size, const char *text)
 {
     if (!MultiByteToWideChar(CP_UTF8, 0, text, -1, out, (int)size))
@@ -365,12 +386,15 @@ bool bs_display_win32_set_mode(const bs_display_win32 *d, const bs_display_os_mo
         return false;
     }
     dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_BITSPERPEL;
-    LONG rc = ChangeDisplaySettingsExW(device, &dm, NULL, CDS_FULLSCREEN, NULL);
+    double ms;
+    LONG rc = change_settings(device, &dm, CDS_FULLSCREEN, &ms);
     if (rc != DISP_CHANGE_SUCCESSFUL) {
         failure_reason(rc, reason, reason_size);
+        add_time(reason, reason_size, ms);
         return false;
     }
     describe_now(d->device, reason, reason_size);
+    add_time(reason, reason_size, ms);
     return true;
 }
 
@@ -378,11 +402,14 @@ bool bs_display_win32_restore(const bs_display_win32 *d, char *reason, size_t re
 {
     wchar_t device[CCHDEVICENAME];
     to_wide(device, CCHDEVICENAME, d->device);
-    LONG rc = ChangeDisplaySettingsExW(device, NULL, NULL, 0, NULL);
+    double ms;
+    LONG rc = change_settings(device, NULL, 0, &ms);
     if (rc != DISP_CHANGE_SUCCESSFUL) {
         failure_reason(rc, reason, reason_size);
+        add_time(reason, reason_size, ms);
         return false;
     }
     describe_now(d->device, reason, reason_size);
+    add_time(reason, reason_size, ms);
     return true;
 }

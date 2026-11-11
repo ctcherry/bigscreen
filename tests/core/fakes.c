@@ -638,9 +638,12 @@ char *fake_radarr_movies_json(const fake_movie *movies, size_t count)
         const fake_movie *m = &movies[i];
         long long id = m->id ? m->id : (long long)i + 1;
         char *sort = m->sort_title ? bs_xstrdup(m->sort_title) : lowered(m->title);
+        char media[96] = "";
+        if (m->fps > 0)
+            snprintf(media, sizeof media, ",\"mediaInfo\":{\"videoCodec\":\"x265\",\"videoFps\":%g}", m->fps);
         char *file = m->file ? bs_xasprintf(",\"movieFile\":{\"id\":%lld,\"movieId\":%lld,\"path\":\"%s\","
-                                            "\"size\":%lld,\"dateAdded\":\"%s\"}",
-                                            id * 10, id, m->file, m->size, m->date_added ? m->date_added : "")
+                                            "\"size\":%lld,\"dateAdded\":\"%s\"%s}",
+                                            id * 10, id, m->file, m->size, m->date_added ? m->date_added : "", media)
                               : bs_xstrdup("");
         char *images = bs_xstrdup("");
         const char *types[] = {"poster", "fanart", "clearlogo"};
@@ -793,9 +796,13 @@ char *fake_sonarr_episodes_json(const fake_series *series, size_t index)
         if (e->file)
             appendf(&json,
                     ",\"episodeFile\":{\"id\":%lld,\"seriesId\":%lld,\"seasonNumber\":%d,"
-                    "\"path\":\"/tv/%s/S%02dE%02d.mkv\",\"size\":1000,\"dateAdded\":\"%s\"}",
+                    "\"path\":\"/tv/%s/S%02dE%02d.mkv\",\"size\":1000,\"dateAdded\":\"%s\"",
                     e->file, id, e->season, s->title, e->season, e->number,
                     e->date_added ? e->date_added : "2026-01-01T00:00:00Z");
+        if (e->file && s->fps > 0)
+            appendf(&json, ",\"mediaInfo\":{\"videoCodec\":\"x265\",\"videoFps\":%g}", s->fps);
+        if (e->file)
+            appendf(&json, "}");
         appendf(&json, "}");
     }
     appendf(&json, "]");

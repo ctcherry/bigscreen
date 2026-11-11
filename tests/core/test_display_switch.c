@@ -8,6 +8,7 @@
  * display answers and Clock advances in; the Player's and the display's
  * recorded commands and the Screen Model out. The pure rate rules
  * (core/display_rules.h) are checked as a table at the end. */
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "../test.h"
@@ -20,7 +21,11 @@
 
 /* The minimal config, a rule mapping Radarr's /movies to the stand-in
  * share, and `playback` lines in [playback]. */
-static bs_core *start(test_env *env, const char *playback)
+static bs_core *start_fps(test_env *env, const char *playback, double alien_fps);
+static bs_core *start(test_env *env, const char *playback) { return start_fps(env, playback, 0); }
+
+/* As start, with Radarr's mediaInfo.videoFps for Alien (0 = none). */
+static bs_core *start_fps(test_env *env, const char *playback, double alien_fps)
 {
     char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/movies\"\nto = \"%s\"\n[playback]\n%s\n", test_minimal_config,
                               env->share_dir, playback ? playback : "");
@@ -29,7 +34,7 @@ static bs_core *start(test_env *env, const char *playback)
     free(toml);
     fake_movie movies[] = {
         {.tmdb = 1001, .title = "Alien", .year = 1979, .file = "/movies/alien.mkv",
-         .date_added = "2026-01-01T00:00:00Z", .fanart = "9", .clearlogo = "5"},
+         .date_added = "2026-01-01T00:00:00Z", .fanart = "9", .clearlogo = "5", .fps = alien_fps},
         {.tmdb = 1002, .title = "Brazil", .year = 1985, .file = "/movies/brazil.mkv",
          .date_added = "2026-01-01T00:00:00Z"},
     };
@@ -459,6 +464,287 @@ static void test_a_60_hz_film_right_after_a_restore_waits_for_the_re_lock(void)
     test_env_free(env);
 }
 
+/* ---- Switching early, from the catalog's frame rate ------------------------- */
+
+/* Radarr's mediaInfo says 23.976: the switch is asked before the file
+ * loads, the session stays starting (mpv paused, the hold screen up), and
+ * the first frame holds only for what is left of the Settle hold. */
+static void test_a_catalog_frame_rate_switches_before_the_first_frame(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_fps(env, NULL, 23.976);
+    play(core, 0);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    CHECK_INT(phase(core), BS_PLAYBACK_STARTING);
+    CHECK(env->display.marker); /* written before the switch */
+    /* The switch is asked before the file loads. */
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    CHECK_INT(unpaused(env), 0);
+    advance(env, 1000);
+    answer(env, true); /* applied after 1 s: Settle runs from here, to 6.5 s */
+    CHECK_INT(phase(core), BS_PLAYBACK_STARTING);
+    CHECK_INT(unpaused(env), 0);
+    advance(env, 690);
+    loaded(core, 23.976023); /* mpv agrees */
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 1);
+    advance(env, 4809);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(unpaused(env), 0); /* audio is held with the picture */
+    advance(env, 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    size_t n = env->player.commands.count;
+    CHECK_STR(env->player.commands.items[n - 2], "display-fps-override 23.976");
+    CHECK_STR(env->player.commands.items[n - 1], "pause no");
+    /* Back puts the original mode back, as ever. */
+    press(core, BS_ACTION_BACK);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
+/* The first frame comes before the switch is answered: it holds for the
+ * answer, then for Settle from applied(). */
+static void test_the_first_frame_before_the_early_answer_holds_for_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_fps(env, NULL, 23.976);
+    play(core, 0);
+    advance(env, 690);
+    loaded(core, 23.976023);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 310);
+    answer(env, true);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 5499);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 1);
+    test_env_free(env);
+}
+
+/* The Settle hold is already over by the first frame (a slow open): it
+ * starts at once. */
+static void test_a_first_frame_after_settle_starts_at_once(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_fps(env, NULL, 23.976);
+    play(core, 0);
+    answer(env, true);
+    advance(env, 6000);
+    loaded(core, 23.976023);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 23.976");
+    test_env_free(env);
+}
+
+/* mpv says 25 where the catalog said 23.976: switched again, and the
+ * Settle hold runs from the second applied(). */
+static void test_mpv_disagreeing_switches_again(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_fps(env, NULL, 23.976);
+    play(core, 0);
+    answer(env, true);
+    advance(env, 700);
+    loaded(core, 25.0);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 2);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@25");
+    advance(env, 9000);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD); /* waiting for applied() */
+    answer(env, true);
+    advance(env, 5499);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 25");
+    /* The original mode is still the one put back. */
+    press(core, BS_ACTION_BACK);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
+/* mpv disagrees while the early switch is still in flight: checked once
+ * it is answered. */
+static void test_mpv_disagreeing_before_the_answer_switches_again_after_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_fps(env, NULL, 23.976);
+    play(core, 0);
+    loaded(core, 24.0);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 1);
+    answer(env, true);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@24");
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 24");
+    test_env_free(env);
+}
+
+/* mpv says 60 fps: the 60 Hz the display had was right, so it is put back
+ * and the start holds for that re-lock (4.5 s back to 60). */
+static void test_mpv_wanting_the_original_rate_puts_it_back(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_fps(env, NULL, 23.976);
+    play(core, 0);
+    answer(env, true);
+    loaded(core, 60.0);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    answer(env, true);
+    CHECK(!env->display.marker);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 4499);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 60");
+    CHECK_INT(fake_display_count(&env->display, "switch"), 1);
+    test_env_free(env);
+}
+
+/* mpv can't tell the rate: the catalog's stands. */
+static void test_mpv_not_knowing_keeps_the_catalog_rate(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_fps(env, NULL, 23.976);
+    play(core, 0);
+    answer(env, true);
+    loaded(core, 0);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(fake_display_count(&env->display, ""), 1);
+    test_env_free(env);
+}
+
+/* No mediaInfo: nothing is asked before the first frame (as before). */
+static void test_no_catalog_rate_switches_at_the_first_frame_as_before(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    CHECK_INT(fake_display_count(&env->display, ""), 0);
+    CHECK_INT(phase(core), BS_PLAYBACK_STARTING);
+    loaded(core, FILM);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    test_env_free(env);
+}
+
+/* A catalog rate the display already matches, or switching turned off:
+ * nothing early, and the first frame decides as before. */
+static void test_a_matching_catalog_rate_or_switching_off_asks_nothing_early(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_fps(env, NULL, 60.0);
+    play(core, 0);
+    CHECK_INT(fake_display_count(&env->display, ""), 0);
+    loaded(core, 60.0);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    test_env_free(env);
+
+    env = test_env_new();
+    core = start_fps(env, "refresh_rate_switching = false", 23.976);
+    play(core, 0);
+    CHECK_INT(fake_display_count(&env->display, ""), 0);
+    loaded(core, FILM);
+    CHECK_INT(fake_display_count(&env->display, ""), 0);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    test_env_free(env);
+}
+
+/* failed(): the first frame plays at the current rate, with no second try. */
+static void test_a_failed_early_switch_plays_at_the_current_rate(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_fps(env, NULL, 23.976);
+    play(core, 0);
+    answer(env, false);
+    CHECK(!env->display.marker);
+    loaded(core, FILM);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(fake_display_count(&env->display, ""), 1);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 60");
+    test_env_free(env);
+}
+
+/* Back before the first frame, with the early switch in flight or applied:
+ * the original mode goes back. */
+static void test_back_while_starting_puts_an_early_switch_back(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_fps(env, NULL, 23.976);
+    play(core, 0);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0); /* one request at a time */
+    answer(env, true);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    answer(env, true);
+    CHECK(env->display.current.refresh_hz == 60.0);
+    CHECK(!env->display.marker);
+    test_env_free(env);
+}
+
+/* The file doesn't open after an early switch: the message shows at the
+ * original rate. */
+static void test_a_file_that_fails_after_an_early_switch_puts_it_back(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_fps(env, NULL, 23.976);
+    play(core, 0);
+    answer(env, true);
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_ERROR,
+                                                     .text = "unrecognized file format"});
+    CHECK_INT(phase(core), BS_PLAYBACK_MESSAGE);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
+/* The press-to-picture model, with the real PC's numbers: mpv's first
+ * frame 0.69 s after Play (libmpv's 287 ms first load in it), then, at
+ * the first frame, 1.39 s to applied() (taken here as 1.0 s of Windows'
+ * synchronous mode change and 0.39 s before it), then the 5.5 s Settle
+ * hold: 0.69 + 1.39 + 5.5 = 7.58 s. Early, the switch is asked as the
+ * file is: its 1.0 s blocks the loop, then libmpv loads and decodes inside
+ * Settle, so 1.0 + 5.5 = 6.5 s (the start check's few ms aside). The fake
+ * clock times both. */
+static int64_t press_to_picture(bool early)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_fps(env, NULL, early ? 23.976 : 0);
+    int64_t t0 = env->clock.monotonic_ms;
+    play(core, 0);
+    if (early) {
+        advance(env, 1000); /* the mode change, blocking the loop */
+        answer(env, true);
+        advance(env, 690); /* then libmpv loads and decodes, inside Settle */
+        loaded(core, FILM);
+    } else {
+        advance(env, 690);
+        loaded(core, FILM);
+        advance(env, 1390);
+        answer(env, true);
+    }
+    for (int guard = 0; guard < 20000 && phase(core) != BS_PLAYBACK_PLAYING; guard++)
+        advance(env, 1);
+    int64_t ms = env->clock.monotonic_ms - t0;
+    CHECK_INT(unpaused(env), 1);
+    test_env_free(env);
+    return ms;
+}
+
+static void test_the_press_to_picture_model(void)
+{
+    int64_t late = press_to_picture(false), early = press_to_picture(true);
+    CHECK_INT(late, 7580);
+    CHECK_INT(early, 6500);
+    fprintf(stderr, "# press to picture (model): at the first frame %lld ms, early %lld ms\n", (long long)late,
+            (long long)early);
+}
+
 /* ---- The rate rules ---------------------------------------------------------- */
 
 static void check_target(double display_hz, double fps, double expected, int line)
@@ -539,6 +825,19 @@ int main(void)
     RUN(test_back_before_a_failed_switch_has_nothing_to_put_back);
     RUN(test_playing_again_while_the_restore_is_answered_waits_for_it);
     RUN(test_a_60_hz_film_right_after_a_restore_waits_for_the_re_lock);
+    RUN(test_a_catalog_frame_rate_switches_before_the_first_frame);
+    RUN(test_the_first_frame_before_the_early_answer_holds_for_it);
+    RUN(test_a_first_frame_after_settle_starts_at_once);
+    RUN(test_mpv_disagreeing_switches_again);
+    RUN(test_mpv_disagreeing_before_the_answer_switches_again_after_it);
+    RUN(test_mpv_wanting_the_original_rate_puts_it_back);
+    RUN(test_mpv_not_knowing_keeps_the_catalog_rate);
+    RUN(test_no_catalog_rate_switches_at_the_first_frame_as_before);
+    RUN(test_a_matching_catalog_rate_or_switching_off_asks_nothing_early);
+    RUN(test_a_failed_early_switch_plays_at_the_current_rate);
+    RUN(test_back_while_starting_puts_an_early_switch_back);
+    RUN(test_a_file_that_fails_after_an_early_switch_puts_it_back);
+    RUN(test_the_press_to_picture_model);
     RUN(test_the_best_matching_rate);
     RUN(test_the_delay_by_direction);
     return test_report();
