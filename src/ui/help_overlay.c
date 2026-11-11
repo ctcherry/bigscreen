@@ -7,7 +7,7 @@
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
 
-#define DIM_ALPHA 0.97f
+#define DIM_ALPHA 1.0f
 #define TITLE_SIZE 64.0f
 #define TITLE_Y 150.0f
 #define NOTE_SIZE 30.0f
