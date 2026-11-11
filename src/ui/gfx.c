@@ -1422,7 +1422,7 @@ void bs_gfx_ring(bs_rect r, float radius, float width, float glow, bs_color c)
     float s = G.view.scale;
     float x0 = r.x * s + G.view.off_x, y0 = r.y * s + G.view.off_y;
     float w = r.w * s, h = r.h * s;
-    float m = (width + glow * 3) * s + 1;
+    float m = BS_RING_REACH(width, glow) * s + 1;
     prof_tag(BS_GFX_LAYER_RING);
     float X0 = x0 - m, Y0 = y0 - m, X1 = x0 + w + m, Y1 = y0 + h + m, cx = x0 + w / 2, cy = y0 + h / 2;
     /* Inside the rect, inset by the corner radius and a pixel, the ring and

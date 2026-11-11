@@ -157,6 +157,7 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
 }
 
 static bool g_bench; /* --bench: handed to the window (app_os.h) */
+static bool g_fake_player; /* dev: BIGSCREEN_DEV_FAKE_PLAYER=1 (bench_player.h) */
 
 /* SDL's answers about key names, asked on the main thread only. The
  * [keys] check asks for every configured name before SDL starts; the core
@@ -688,6 +689,8 @@ static bs_core *app_await_core(void *ctx)
 static bs_core *app_poll_core(void *ctx, bs_core *current)
 {
     app *a = ctx;
+    if (g_fake_player)
+        bs_bench_player_poll(current); /* BIGSCREEN_DEV_FAKE_PLAYER's first frame and tracks */
     if (!a->sharing || !atomic_load(&a->shares_done))
         return current;
     if (current && bs_core_model(current)->playback.phase != BS_PLAYBACK_OFF)
@@ -766,8 +769,12 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
     /* The ports are complete before the opener starts: the core keeps them. */
     if (os)
         bs_app_os_add_ports(os, font_dir, &a.ports);
+    const char *fake = getenv("BIGSCREEN_DEV_FAKE_PLAYER");
+    g_fake_player = !g_bench && !sync_once && fake && strcmp(fake, "1") == 0;
     if (g_bench) /* the return phase plays with a stand-in: no libmpv, no display switch (ticket 41) */
         bs_bench_player_install(&a.ports);
+    else if (g_fake_player) /* dev: the same, with made-up tracks (ticket 39) */
+        bs_bench_player_install_dev(&a.ports);
     a.setup_ms = bs_mono_ms() - t0 - os_ms;
 
     int rc = BS_EXIT_FAILED;

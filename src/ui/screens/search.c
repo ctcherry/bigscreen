@@ -216,7 +216,7 @@ static void draw_results(search_paint *p, bs_paint_ctx *ctx, const bs_screen_mod
         }
         return;
     }
-    float clip_top = L->top - RING_GAP - RING_WIDTH - RING_GLOW * 3;
+    float clip_top = L->top - BS_FOCUS_REACH;
     bs_gfx_clip(&(bs_rect){0, clip_top, BS_CANVAS_W, BS_CANVAS_H - clip_top});
     float scroll = (float)bs_tween_value(&p->scroll, ctx->now_ms);
     int first, last;

@@ -147,10 +147,15 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
                                  BS_ALIGN_LEFT, label, BS_COLOR_TEXT);
         }
     }
+    /* The ring in the window grown by its reach (ticket 39): the rows are
+     * cut at the window's edge as they scroll under the title, but the
+     * first and last rows' glow runs past it. */
     if (m->overlay.focus.section >= 0 && m->overlay.focus.item >= 0) {
-        bs_rect r = {x - 5, LIST_TOP + (float)bs_tween_value(&p->ring_y, ctx->now_ms) - (float)scroll - 5,
-                     ROW_W + 10, ROW_H + 10};
-        bs_gfx_ring(r, RADIUS + 5, 4, 10, bs_accent());
+        bs_rect reach = bs_rect_outset(window, BS_FOCUS_REACH);
+        bs_gfx_clip(&reach);
+        float y = LIST_TOP + (float)bs_tween_value(&p->ring_y, ctx->now_ms) - (float)scroll;
+        bs_rect r = {x - BS_RING_GAP, y - BS_RING_GAP, ROW_W + 2 * BS_RING_GAP, ROW_H + 2 * BS_RING_GAP};
+        bs_gfx_ring(r, RADIUS + BS_RING_GAP, BS_RING_WIDTH, BS_RING_GLOW, bs_accent());
     }
     bs_gfx_clip(NULL);
 }

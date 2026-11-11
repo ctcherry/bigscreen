@@ -30,6 +30,8 @@ bs_rect bs_view_bleed(bs_view v, int fb_w, int fb_h, bs_rect r, float margin)
     return (bs_rect){x0, y0, x1 - x0, y1 - y0};
 }
 
+bs_rect bs_rect_outset(bs_rect r, float d) { return (bs_rect){r.x - d, r.y - d, r.w + 2 * d, r.h + 2 * d}; }
+
 bs_rect bs_cover_rect(float img_w, float img_h, bs_rect dst)
 {
     if (!(img_w > 0) || !(img_h > 0) || !(dst.w > 0) || !(dst.h > 0))
