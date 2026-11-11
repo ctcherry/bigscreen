@@ -5,6 +5,7 @@
 #include <epoxy/gl.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,6 +13,7 @@
 #include "core/util.h"
 #include "platform/art_codec.h"
 #include "ui/mono.h"
+#include "ui/renderer.h"
 #include "ui/texture_rules.h"
 #include "ui/ui.h"
 #include "ui/upload_context_os.h"
@@ -36,6 +38,72 @@
 #define FRAMES 8                 /* frames whose uploads may be on the GPU at once */
 #define MIB (1024.0 * 1024.0)
 #define GPU_MS_PER_MIB_PRIOR 0.5 /* until GL timestamps have measured it */
+#define CPU_MS_PER_MIB_PRIOR 0.5 /* a chunk's staging and copy call, until measured */
+#define MAKE_MS_PRIOR 0.5        /* new storage, until measured */
+#define FIRST_MS_PRIOR 0.1       /* a first chunk's extra, until measured */
+/* BIGSCREEN_EXP_UPLOAD_CAP (on by default): every single step fits the
+ * budget, not only the frame's sum. */
+#define CHUNK_MIN_BYTES (32 * 1024)
+#define CHUNK_TARGET_MS 0.5 /* a chunk's CPU plus GPU time, at most (or a quarter of the budget) */
+#define RETIRE_MAX 2        /* upload frames retired a call */
+#define STARVE_FRAMES 8     /* costly new storage waits at most this many frames */
+
+/* For the exit log: what a single step on the loop thread can cost. */
+typedef enum step_kind {
+    S_HANDOFF, /* finished loads taken, and decoded art pruned */
+    S_RETIRE,  /* fences checked, textures made ready */
+    S_MAKE,    /* a texture with new storage */
+    S_REUSE,   /* a texture from the pool */
+    S_FIRST,   /* the first chunk into a texture (where a driver may allocate lazily) */
+    S_CHUNK,   /* any later chunk */
+    S_COPY,    /* of a chunk: the copy into the staging buffer */
+    S_SUB,     /* of a chunk: glTexSubImage2D */
+    S_FREE,    /* uploaded art's pixels freed */
+    S_KINDS
+} step_kind;
+
+static const char *const step_names[S_KINDS] = {"handoff", "retire", "new storage", "pooled", "first chunk",
+                                                "chunk", "memcpy", "glTexSubImage2D", "free"};
+
+#define SAMPLES_MAX 4096 /* kept for the percentiles */
+
+typedef struct step_stat {
+    size_t n;
+    double total, max;
+    double *v; /* the first SAMPLES_MAX */
+} step_stat;
+
+static void stat_add(step_stat *s, double ms)
+{
+    if (!s->v)
+        s->v = bs_xcalloc(SAMPLES_MAX, sizeof *s->v);
+    if (s->n < SAMPLES_MAX)
+        s->v[s->n] = ms;
+    s->n++;
+    s->total += ms;
+    if (ms > s->max)
+        s->max = ms;
+}
+
+static int cmp_double(const void *a, const void *b);
+
+/* Its p99, and frees the samples. */
+static double stat_p99(step_stat *s)
+{
+    size_t n = s->n < SAMPLES_MAX ? s->n : SAMPLES_MAX;
+    double p = 0;
+    if (n) {
+        qsort(s->v, n, sizeof *s->v, cmp_double);
+        p = s->v[n * 99 / 100];
+    }
+    free(s->v);
+    s->v = NULL;
+    return p;
+}
+
+/* Frames with upload work, by the budget they had. */
+enum { F_ANIM, F_IDLE, F_PUMP, F_KINDS };
+static const char *const frame_names[F_KINDS] = {"animating", "idle", "between frames"};
 
 typedef enum entry_state {
     E_WANTED,  /* not loaded; load when asked for */
@@ -85,6 +153,17 @@ struct bs_textures {
      * ready, the peaks, decoded art dropped unwanted, and new storage. */
     double *lat;
     size_t lat_n;
+    step_stat steps[S_KINDS];
+    step_stat frames_by[F_KINDS]; /* the whole of a frame's texture work */
+    size_t over_by[F_KINDS];      /* frames over their budget by more than 0.5 ms */
+    size_t over_make[F_KINDS];    /* of them, frames that made new storage */
+    double over_max[F_KINDS];
+    bool cap;                     /* BIGSCREEN_EXP_UPLOAD_CAP */
+    double cpu_ms_per_mib;        /* a chunk's CPU time, measured */
+    double make_ms;               /* new storage, measured */
+    double first_ms;              /* a texture's first chunk beyond the others, measured */
+    uint64_t made_frame;          /* frame number + 1 new storage was last made */
+    bs_ptr_list trash;            /* pixels for the loaders to free (under the lock) */
     size_t resident_peak, decoded_peak, dropped;
     size_t makes, slow_makes[2]; /* new storage; of it over 1 ms, over 4 ms */
     double makes_ms_total, makes_ms_max;
@@ -228,6 +307,15 @@ static void *loader_main(void *arg)
     bs_textures *tc = arg;
     pthread_mutex_lock(&tc->lock);
     while (!tc->stop) {
+        if (tc->trash.count) {
+            /* Uploaded art's pixels, freed here rather than on the loop
+             * (a large free unmaps it: tenths of a ms, more on Windows). */
+            void *px = tc->trash.items[--tc->trash.count];
+            pthread_mutex_unlock(&tc->lock);
+            free(px);
+            pthread_mutex_lock(&tc->lock);
+            continue;
+        }
         entry *e = tc->jobs;
         if (!e) {
             pthread_cond_wait(&tc->work, &tc->lock);
@@ -291,6 +379,10 @@ bs_textures *bs_textures_create(const char *art_dir)
     bs_textures *tc = bs_xcalloc(1, sizeof *tc);
     tc->fit = env_on("BIGSCREEN_ART_FIT");
     tc->pump = env_on("BIGSCREEN_UPLOAD_PUMP");
+    tc->cap = env_on("BIGSCREEN_EXP_UPLOAD_CAP");
+    tc->cpu_ms_per_mib = CPU_MS_PER_MIB_PRIOR;
+    tc->make_ms = MAKE_MS_PRIOR;
+    tc->first_ms = FIRST_MS_PRIOR;
     if (!tc->fit || !tc->pump)
         BS_LOG_I("ui", "art %s, %s", tc->fit ? "fitted to the framebuffer" : "at full size (BIGSCREEN_ART_FIT=0)",
                  tc->pump ? "uploaded between frames" : "uploaded in frames only (BIGSCREEN_UPLOAD_PUMP=0)");
@@ -400,6 +492,29 @@ void bs_textures_destroy(bs_textures *tc)
                  "art textures, loop thread: %zu frames uploading, CPU %.2f ms mean, %.2f ms max a frame; "
                  "GPU about %.2f ms a MB (GL timestamps)",
                  tc->loop_frames, tc->loop_ms_total / tc->loop_frames, tc->loop_ms_max, tc->gpu_ms_per_mib);
+    if (tc->loop_frames) {
+        char line[1024];
+        size_t len = 0;
+        for (int k = 0; k < S_KINDS && len < sizeof line; k++)
+            if (tc->steps[k].n)
+                len += (size_t)snprintf(line + len, sizeof line - len, "%s%s %.3f/%.2f/%.2f (%zu)", len ? ", " : "",
+                                        step_names[k], tc->steps[k].total / tc->steps[k].n,
+                                        stat_p99(&tc->steps[k]), tc->steps[k].max, tc->steps[k].n);
+        BS_LOG_I("ui", "art upload steps on the loop, ms mean/p99/max (count): %s; chunks up to %s",
+                 line, tc->cap ? "fitted to the budget" : "256 KB (BIGSCREEN_EXP_UPLOAD_CAP=0)");
+        len = 0;
+        for (int k = 0; k < F_KINDS && len < sizeof line; k++)
+            if (tc->frames_by[k].n)
+                len += (size_t)snprintf(line + len, sizeof line - len,
+                                        "%s%s %.2f mean, %.2f p99, %.2f max, %zu of %zu over by 0.5+ (%zu with new "
+                                        "storage, worst +%.2f)",
+                                        len ? "; " : "", frame_names[k], tc->frames_by[k].total / tc->frames_by[k].n,
+                                        stat_p99(&tc->frames_by[k]), tc->frames_by[k].max, tc->over_by[k],
+                                        tc->frames_by[k].n, tc->over_make[k], tc->over_max[k]);
+        BS_LOG_I("ui", "art upload per frame on the loop (all its texture work, CPU ms): %s; GPU about %.2f, "
+                       "CPU about %.2f ms a MB of chunks",
+                 line, tc->gpu_ms_per_mib, tc->cpu_ms_per_mib);
+    }
     if (tc->makes)
         BS_LOG_I("ui", "art textures: new storage %zu times, %.2f ms mean, %.2f ms max, over 1 ms %zu times, over 4 ms %zu",
                  tc->makes, tc->makes_ms_total / tc->makes, tc->makes_ms_max, tc->slow_makes[0], tc->slow_makes[1]);
@@ -415,6 +530,10 @@ void bs_textures_destroy(bs_textures *tc)
                  tc->lat_n, tc->resident_peak / MIB, tc->decoded_peak / MIB, tc->dropped);
     }
     free(tc->lat);
+    for (int k = 0; k < S_KINDS; k++)
+        free(tc->steps[k].v);
+    for (int k = 0; k < F_KINDS; k++)
+        free(tc->frames_by[k].v);
     if (tc->thread_uploads || tc->loop_uploads || tc->missing)
         BS_LOG_I("ui",
                  "art textures: %zu evicted off screen over the %d MB cap (loaded again when wanted), "
@@ -439,6 +558,7 @@ void bs_textures_destroy(bs_textures *tc)
         glDeleteBuffers(1, &tc->ring); /* unmaps it */
     }
     bs_ptr_list_clear(&tc->waiting, NULL);
+    bs_ptr_list_clear(&tc->trash, free); /* the loaders are gone */
     for (int i = 0; i < tc->pool_count; i++) {
         GLuint id = tc->pool[i].id;
         glDeleteTextures(1, &id);
@@ -634,6 +754,34 @@ static GLuint gl_upload(bs_textures *tc, entry *e)
 
 /* ---- Uploads on the loop thread ----------------------------------------------- */
 
+/* Decoded pixels done with: freed by a loader (BIGSCREEN_EXP_UPLOAD_CAP),
+ * else here. */
+static void free_pixels(bs_textures *tc, bs_image *img)
+{
+    if (!img->px)
+        return;
+    double t0 = bs_mono_ms();
+    if (tc->cap && tc->thread_count) {
+        pthread_mutex_lock(&tc->lock);
+        bs_ptr_list_push(&tc->trash, img->px);
+        pthread_cond_signal(&tc->work);
+        pthread_mutex_unlock(&tc->lock);
+        *img = (bs_image){0};
+    } else {
+        bs_image_free(img);
+    }
+    stat_add(&tc->steps[S_FREE], bs_mono_ms() - t0);
+}
+
+/* A new estimate from a sample; a stall (the thread preempted) is clipped,
+ * as it says little about the next step. */
+static double estimate(double est, double sample, double weight)
+{
+    if (sample > 2 * est + 0.05)
+        sample = 2 * est + 0.05;
+    return (1 - weight) * est + weight * sample;
+}
+
 /* The staging ring, made the first time the loop has art to upload; false
  * if it can't be (then nothing uploads: logged). */
 static bool ring_ready(bs_textures *tc)
@@ -760,15 +908,17 @@ static bool start_upload(bs_textures *tc, entry *e)
     return !reused;
 }
 
-/* The next rows of tc->cur's current level, at most CHUNK_BYTES, staged
- * and copied into the texture; false if the ring is full. */
-static bool upload_chunk(bs_textures *tc, struct up_frame *f)
+/* The next rows of tc->cur's current level, at most max_bytes (at least
+ * a row), staged and copied into the texture; false if the ring is full. */
+static bool upload_chunk(bs_textures *tc, struct up_frame *f, size_t max_bytes)
 {
+    double t0 = bs_mono_ms();
     entry *e = tc->cur;
+    bool first = e->up_level == 0 && e->up_row == 0;
     int l = e->up_level;
     int w = e->pixels.w >> l > 0 ? e->pixels.w >> l : 1, h = e->pixels.h >> l > 0 ? e->pixels.h >> l : 1;
     size_t row = (size_t)w * 4;
-    int rows = (int)(CHUNK_BYTES / row);
+    int rows = (int)(max_bytes / row);
     if (rows < 1)
         rows = 1;
     if (rows > h - e->up_row)
@@ -790,9 +940,21 @@ static bool upload_chunk(bs_textures *tc, struct up_frame *f)
     } else {
         glBufferSubData(GL_PIXEL_UNPACK_BUFFER, (GLintptr)off, (GLsizeiptr)n, src);
     }
+    double t1 = bs_mono_ms();
     glBindTexture(GL_TEXTURE_2D, e->tex.id);
     glTexSubImage2D(GL_TEXTURE_2D, l, 0, e->up_row, w, rows, GL_RGBA, GL_UNSIGNED_BYTE,
                     (const void *)(uintptr_t)off);
+    double t2 = bs_mono_ms();
+    stat_add(&tc->steps[S_COPY], t1 - t0);
+    stat_add(&tc->steps[S_SUB], t2 - t1);
+    stat_add(&tc->steps[first ? S_FIRST : S_CHUNK], t2 - t0);
+    /* The chunks' CPU rate, and what a first chunk costs beyond it (a
+     * driver may allocate the storage there). */
+    double rate_ms = (double)n / MIB * tc->cpu_ms_per_mib;
+    if (first)
+        tc->first_ms = estimate(tc->first_ms, t2 - t0 > rate_ms ? t2 - t0 - rate_ms : 0, 0.2);
+    else
+        tc->cpu_ms_per_mib = estimate(tc->cpu_ms_per_mib, (t2 - t0) / ((double)n / MIB), 0.1);
     f->bytes += n;
     e->up_row += rows;
     if (e->up_row == h) {
@@ -800,7 +962,7 @@ static bool upload_chunk(bs_textures *tc, struct up_frame *f)
         e->up_row = 0;
     }
     if (e->up_level == e->levels) { /* all of it: drawn once this frame's fence signals */
-        bs_image_free(&e->pixels);
+        free_pixels(tc, &e->pixels);
         tc->decoded_bytes -= e->bytes;
         e->job_next = f->done;
         f->done = e;
@@ -811,9 +973,10 @@ static bool upload_chunk(bs_textures *tc, struct up_frame *f)
 
 /* Frames whose fence has signalled: their textures can be drawn, their
  * ring space reused, and their GPU time is known. */
-static void retire_frames(bs_textures *tc, double now_ms)
+static void retire_frames(bs_textures *tc, double now_ms, int max)
 {
-    while (tc->frame_count) {
+    double began = bs_mono_ms();
+    for (int done = 0; tc->frame_count && done < max; done++) {
         struct up_frame *f = &tc->frames[tc->frame_first];
         GLenum r = glClientWaitSync(f->fence, 0, 0);
         if (r == GL_TIMEOUT_EXPIRED)
@@ -841,22 +1004,56 @@ static void retire_frames(bs_textures *tc, double now_ms)
         tc->frame_first = (tc->frame_first + 1) % FRAMES;
         tc->frame_count--;
     }
+    stat_add(&tc->steps[S_RETIRE], bs_mono_ms() - began);
+}
+
+/* This frame's chunk size: with BIGSCREEN_EXP_UPLOAD_CAP, what its
+ * measured CPU and GPU time a MB fit in CHUNK_TARGET_MS or a quarter of the
+ * budget (32-256 KB), so a frame fills its budget in several small steps. */
+static size_t chunk_bytes(const bs_textures *tc, double budget_ms)
+{
+    if (!tc->cap)
+        return CHUNK_BYTES;
+    double target = budget_ms / 4 < CHUNK_TARGET_MS ? budget_ms / 4 : CHUNK_TARGET_MS;
+    double n = target / (tc->cpu_ms_per_mib + tc->gpu_ms_per_mib) * MIB;
+    return n >= CHUNK_BYTES ? CHUNK_BYTES : n <= CHUNK_MIN_BYTES ? CHUNK_MIN_BYTES : (size_t)n;
+}
+
+/* The ms the next chunk of `bytes` is expected to take; a texture's first
+ * chunk costs more (a driver may allocate the storage then). */
+static double chunk_ms(const bs_textures *tc, size_t bytes)
+{
+    double ms = (double)bytes / MIB * (tc->cpu_ms_per_mib + tc->gpu_ms_per_mib);
+    const entry *e = tc->cur;
+    if (e && e->up_level == 0 && e->up_row == 0)
+        ms += tc->first_ms;
+    return ms;
 }
 
 /* This frame's uploads: chunks until CPU time plus estimated GPU time
  * reaches budget_ms, after at least one step (a chunk, or a texture's
  * storage). New storage is made only as a frame's first step, so at most
- * once a frame and never on top of chunks. */
-static void loop_uploads(bs_textures *tc, double now_ms, double budget_ms)
+ * once a frame and never on top of chunks.
+ *
+ * With BIGSCREEN_EXP_UPLOAD_CAP the budget holds for each step, not only
+ * for their sum: the time since t0_frame (finished loads taken, frames
+ * retired) counts; a step is taken only if its estimate (measured: chunks
+ * a MB, a first chunk, new storage) fits what is left; chunks are sized to
+ * a fraction of the budget; and new storage needs a frame that hasn't
+ * spent a quarter of its budget, and its estimate to fit what is left;
+ * storage that doesn't fit is made alone in its frame, at most once in as
+ * many frames as it takes budgets (STARVE_FRAMES at most), so art still
+ * comes while things move. */
+static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double budget_ms)
 {
     if (tc->frame_count)
-        retire_frames(tc, now_ms);
+        retire_frames(tc, now_ms, tc->cap ? RETIRE_MAX : FRAMES);
     if ((!tc->cur && !tc->waiting.count) || tc->frame_count == FRAMES)
         return;
     if (!ring_ready(tc)) { /* logged: the cards keep their placeholders */
         for (size_t i = 0; i < tc->waiting.count; i++) {
             entry *e = tc->waiting.items[i];
-            bs_image_free(&e->pixels);
+            free_pixels(tc, &e->pixels);
             tc->decoded_bytes -= e->bytes;
             e->state = E_MISSING;
         }
@@ -864,26 +1061,54 @@ static void loop_uploads(bs_textures *tc, double now_ms, double budget_ms)
         return;
     }
     double t0 = bs_mono_ms();
+    double base = tc->cap ? t0_frame : t0;
     struct up_frame *f = &tc->frames[(tc->frame_first + tc->frame_count) % FRAMES];
     f->bytes = f->ring_bytes = 0;
     f->done = NULL;
     glQueryCounter(f->q[0], GL_TIMESTAMP);
     bool stepped = false;
+    size_t chunk = chunk_bytes(tc, budget_ms);
     for (;;) {
-        double cost = bs_mono_ms() - t0 + (double)f->bytes / MIB * tc->gpu_ms_per_mib;
+        double cost = bs_mono_ms() - base + (double)f->bytes / MIB * tc->gpu_ms_per_mib;
         if (stepped && cost >= budget_ms)
             break;
         if (!tc->cur) {
-            tc->cur = next_waiting(tc, !stepped);
+            bool fresh = !stepped, alone = false;
+            if (tc->cap && fresh) {
+                /* Storage costlier than the budget (iris at 4K: 2-3 ms) is
+                 * spread out: at most one in so many frames that on average
+                 * it fits, in a frame of its own. */
+                uint64_t every = (uint64_t)(tc->make_ms / budget_ms) + 1;
+                alone = tc->make_ms > budget_ms - cost;
+                fresh = cost < budget_ms / 4 &&
+                        (!alone || tc->made_frame + (every < STARVE_FRAMES ? every : STARVE_FRAMES) <= tc->frame + 1);
+            }
+            tc->cur = next_waiting(tc, fresh);
             if (!tc->cur)
                 break;
             double m0 = bs_mono_ms();
-            if (start_upload(tc, tc->cur))
-                count_make(tc, bs_mono_ms() - m0);
+            bool made = start_upload(tc, tc->cur);
+            double took = bs_mono_ms() - m0;
+            stat_add(&tc->steps[made ? S_MAKE : S_REUSE], took);
+            if (made) {
+                count_make(tc, took);
+                tc->make_ms = estimate(tc->make_ms, took, 0.2);
+                tc->made_frame = tc->frame + 1;
+            }
             stepped = true;
+            if (made && alone)
+                break;
             continue;
         }
-        if (!upload_chunk(tc, f))
+        size_t n = chunk;
+        if (tc->cap && stepped && cost + chunk_ms(tc, n) > budget_ms) {
+            /* A smaller last chunk, to what is left of the budget. */
+            double left = budget_ms - cost - chunk_ms(tc, 0); /* a first chunk's extra */
+            n = left > 0 ? (size_t)(left / (tc->cpu_ms_per_mib + tc->gpu_ms_per_mib) * MIB) : 0;
+            if (n < CHUNK_MIN_BYTES)
+                break;
+        }
+        if (!upload_chunk(tc, f, n))
             break;
         stepped = true;
     }
@@ -1044,7 +1269,7 @@ static int cmp_least_wanted(const void *a, const void *b)
 
 static void forget_decoded(bs_textures *tc, entry *e)
 {
-    bs_image_free(&e->pixels);
+    free_pixels(tc, &e->pixels);
     tc->decoded_bytes -= e->bytes;
     e->state = E_WANTED;
     tc->dropped++;
@@ -1100,8 +1325,9 @@ static void dispatch(bs_textures *tc, bs_ptr_list *list)
 }
 
 /* Finished loads, and (without the upload thread) this frame's uploads. */
-static void take_loads(bs_textures *tc, double now_ms, double budget_ms)
+static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kind)
 {
+    double t0 = bs_mono_ms();
     tc->now_ms = now_ms;
     pthread_mutex_lock(&tc->lock);
     entry *done = tc->results;
@@ -1133,19 +1359,34 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms)
     }
     if (tc->waiting.count)
         prune_waiting(tc);
-    if (!tc->gl_thread)
-        loop_uploads(tc, now_ms, budget_ms);
+    if (tc->gl_thread)
+        return;
+    bool work = done || tc->frame_count || tc->cur || tc->waiting.count;
+    size_t makes = tc->makes;
+    if (done)
+        stat_add(&tc->steps[S_HANDOFF], bs_mono_ms() - t0);
+    loop_uploads(tc, t0, now_ms, budget_ms);
+    if (work) {
+        double took = bs_mono_ms() - t0;
+        stat_add(&tc->frames_by[kind], took);
+        if (took > budget_ms + 0.5) {
+            tc->over_by[kind]++;
+            tc->over_make[kind] += tc->makes != makes;
+            if (took - budget_ms > tc->over_max[kind])
+                tc->over_max[kind] = took - budget_ms;
+        }
+    }
 }
 
 void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms)
 {
-    take_loads(tc, now_ms, budget_ms);
+    take_loads(tc, now_ms, budget_ms, budget_ms < BS_UPLOAD_BUDGET_IDLE_MS ? F_ANIM : F_IDLE);
     tc->ready_shown = 0;
 }
 
 bool bs_textures_pump(bs_textures *tc, double now_ms, double budget_ms)
 {
-    take_loads(tc, now_ms, budget_ms);
+    take_loads(tc, now_ms, budget_ms, F_PUMP);
     glFlush(); /* no swap follows: start the copies now */
     bool shown = tc->ready_shown > 0;
     tc->ready_shown = 0;
