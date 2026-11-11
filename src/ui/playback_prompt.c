@@ -14,7 +14,7 @@
  * overscan-safe margins; lifted above the overlay's bar when it shows. */
 #define CARD_W 620.0f
 #define CARD_H 218.0f
-#define CARD_X (BS_CANVAS_W - 120.0f - CARD_W)
+#define CARD_X (BS_CONTENT_RIGHT - CARD_W) /* ends where the overlay's bar does */
 #define CARD_Y 782.0f
 #define CARD_Y_LIFTED 520.0f
 #define CARD_PAD 32.0f

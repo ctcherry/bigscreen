@@ -227,7 +227,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         const char *text = m->sections[0].empty_text ? m->sections[0].empty_text : "";
         /* Centred in the space right of the rail's open drawer (the rail
          * holds focus in both empty states), wrapped into short lines. */
-        float x = EMPTY_LEFT, w = BS_CANVAS_W - BS_SAFE_X - EMPTY_LEFT;
+        float x = EMPTY_LEFT, w = BS_CONTENT_RIGHT - EMPTY_LEFT;
         bs_text_draw_wrapped(ctx->text, BS_FONT_REGULAR, 42, x, BS_CANVAS_H / 2 - 30, w, 60, 3, BS_ALIGN_CENTER, text,
                              BS_COLOR_TEXT_DIM);
         return;
