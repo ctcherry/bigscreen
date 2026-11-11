@@ -6,13 +6,17 @@
  * The loop calls these hooks and nothing else; the script drives the core
  * only through bs_core_on_key / bs_core_on_action, like a Household would.
  * Phases: load (start to Home with cards, plus a settle), idle, home-scroll,
- * home-fanart (cross-fades), movies-grid, pages (open and close), standby
- * (only when asked for), hidden (the window is minimised).
+ * home-fanart (cross-fades), movies-grid, fast-scroll (Down held through
+ * the Movies grid at the key repeat, then letter-strip jumps; the grid
+ * sorted A-Z), pages (open and close), standby (only when asked for),
+ * hidden (the window is minimised).
  *
  * Per phase: frame intervals (swap to swap, and between frame callbacks
  * on Wayland) p50/p99, missed vsyncs, frame CPU and GPU time (GL
  * timer queries), input-to-swap latency, idle wakeups (context switches),
- * frames drawn while hidden or in standby, process CPU. Overall: cold start
+ * frames drawn while hidden or in standby, process CPU, and card art: cards
+ * that came on screen without their art, how long it took to be drawn
+ * (p50/p95/max), the most a frame's art uploads took on the loop. Overall: cold start
  * to the first Home frame with cards.
  *
  * Bars (a phase is only checked where it applies):
@@ -61,6 +65,10 @@ typedef struct bs_bench bs_bench;
  * Wayland frame callback (its timestamps then measure the vsyncs).
  * `pacing`, `pacing_json`: how, for the report (bs_pacer_label). */
 bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *pacing, const char *pacing_json);
+/* The art cache, once the renderer exists: each phase reports cards drawn
+ * without their art and how long card art took (textures.h's counts). */
+struct bs_textures;
+void bs_bench_set_textures(bs_bench *b, struct bs_textures *tex);
 /* Prints the report and writes the JSON; true when every bar held. */
 bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, int fb_w, int fb_h);
 void bs_bench_destroy(bs_bench *b);

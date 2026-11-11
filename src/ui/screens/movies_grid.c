@@ -3,7 +3,9 @@
  * seven rounded poster cards a row, and the amber focus ring that slides
  * between them. Each card is a title placeholder until its poster is on the
  * GPU, then the poster fades in over it (BS_ART_FADE_MS). Posters are asked
- * for only for the rows drawn, plus PREFETCH_ROWS either side. Watch marks
+ * for only for the rows drawn, plus the rows ahead the way it scrolls
+ * (prefetch_rules.h: about a screen, two while a key repeats) and a row
+ * behind; or PREFETCH_ROWS either side (BIGSCREEN_EXP_PREFETCH=0). Watch marks
  * sit on top: a small tick for Watched, a thin amber bar for a Resume
  * Point.
  *
@@ -19,6 +21,7 @@
 #include "ui/cards.h"
 #include "ui/grid_layout.h"
 #include "ui/hit.h"
+#include "ui/prefetch_rules.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
 
@@ -26,6 +29,7 @@
 #define RING_WIDTH 4.0f
 #define RING_GLOW 10.0f
 #define PREFETCH_ROWS 2
+static const bs_prefetch_reach REACH = {.screens = 1.0f, .run_screens = 2.0f, .min_ahead = 2, .behind = 1};
 
 #define HEADER_BASELINE 128.0f
 #define HEADER_H 60.0f
@@ -43,6 +47,7 @@ typedef struct grid_paint {
     bs_tween ring_x, ring_y; /* content space, top-left of the focused card */
     bs_tween scroll;
     double fade_end; /* when the last poster fade drawn ends; -1 = none */
+    bs_prefetch_track track; /* the scroll target's moves, in rows */
 } grid_paint;
 
 static void *create(void)
@@ -78,6 +83,11 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     bs_rect cell = bs_grid_cell(&p->layout, focus < 0 ? 0 : focus);
     bool snap = entered || p->focus < 0 || focus < 0;
     p->focus = focus;
+    if (entered)
+        p->track = (bs_prefetch_track){0};
+    float pitch = bs_grid_row_pitch(&p->layout);
+    float view = (p->layout.view_bottom - p->layout.top) / pitch; /* rows in view */
+    bs_prefetch_note(&p->track, scroll / pitch, view, now);
     if (snap) {
         bs_tween_snap(&p->ring_x, cell.x);
         bs_tween_snap(&p->ring_y, cell.y);
@@ -213,10 +223,24 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     bs_grid_visible_rows(L, scroll, count, RING_GLOW, &first, &last);
     /* Rows just out of view load ahead, so scrolling finds them ready. */
     int rows = (count + L->columns - 1) / L->columns;
-    for (int row = first - PREFETCH_ROWS; row <= last + PREFETCH_ROWS; row++) {
-        if (row >= 0 && row < rows && (row < first || row > last))
+    if (bs_textures_directed(ctx->textures)) {
+        /* The rows in view from the leading edge, then those ahead. */
+        for (int k = 0; k <= last - first; k++) {
+            int row = bs_prefetch_in_view(&p->track, first, last, k);
             for (int i = row * L->columns; i < (row + 1) * L->columns && i < count; i++)
+                bs_textures_ask(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD);
+        }
+        int slots[64];
+        int n = bs_prefetch_slots(&p->track, &REACH, first, last, rows, ctx->now_ms, slots, 64);
+        for (int k = 0; k < n; k++)
+            for (int i = slots[k] * L->columns; i < (slots[k] + 1) * L->columns && i < count; i++)
                 bs_textures_prefetch(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD);
+    } else {
+        for (int row = first - PREFETCH_ROWS; row <= last + PREFETCH_ROWS; row++) {
+            if (row >= 0 && row < rows && (row < first || row > last))
+                for (int i = row * L->columns; i < (row + 1) * L->columns && i < count; i++)
+                    bs_textures_prefetch(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD);
+        }
     }
     p->fade_end = -1;
     float alpha = bs_gfx_alpha();

@@ -62,5 +62,7 @@ void bs_renderer_set_artwork(bs_renderer *r, struct bs_artwork *artwork);
 bool bs_renderer_prewarm(bs_renderer *r);
 /* The Artwork Pipeline finished this handle: look for its files again. */
 void bs_renderer_art_ready(bs_renderer *r, const char *handle);
+/* Its art texture cache (for --bench's counts). */
+struct bs_textures *bs_renderer_textures(bs_renderer *r);
 
 #endif

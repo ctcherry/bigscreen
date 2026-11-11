@@ -56,7 +56,42 @@ bs_textures *bs_textures_create(const char *art_dir);
 void bs_textures_destroy(bs_textures *tc);
 
 const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_variant variant);
+/* bs_textures_get for a card's art (cards.c), counted for --bench: cards
+ * drawn without their art, and how long a card's art took. */
+const bs_texture *bs_textures_get_card(bs_textures *tc, const char *handle, bs_art_variant variant);
 void bs_textures_prefetch(bs_textures *tc, const char *handle, bs_art_variant variant);
+/* Whether painters prefetch by direction (prefetch_rules.h; ticket 31):
+ * by default on framebuffers up to about 1080p, a fixed margin above
+ * (BIGSCREEN_EXP_PREFETCH=1 or 0 forces it). About a screen ahead the way
+ * they scroll, a
+ * slot behind, the art in view asked for first from the leading edge
+ * (bs_textures_ask). Then prefetches use spare capacity only: none starts
+ * while art on screen waits, visible loads go ahead of queued prefetches
+ * and keep a loader slot, uploads take art on screen first, loads that
+ * left the window are cancelled and decoded prefetches that left it
+ * dropped, and prefetches make room in the resident cap only by evicting
+ * art nobody wanted in the last second (and use at most half the decoded
+ * cap). Otherwise a fixed margin either side. */
+bool bs_textures_directed(const bs_textures *tc);
+/* Directed: art about to be drawn this frame, asked for first in the order
+ * it should load and upload (the leading edge first); bs_textures_get then
+ * draws it. */
+void bs_textures_ask(bs_textures *tc, const char *handle, bs_art_variant variant);
+
+/* For --bench, per phase: the counts so far. */
+typedef struct bs_textures_counts {
+    size_t cards_shown;      /* cards that came on screen, art or not */
+    size_t cards_bare;       /* of them, without their art (its file there, not loaded yet) */
+    size_t card_frames_bare; /* card draws without art, frame by frame */
+    size_t cards_ready;      /* card art ready while on screen: the latency samples so far */
+    double upload_max_ms;    /* the most one animating frame's texture work took on the loop, since the last read */
+    double upload_max_any_ms; /* the same for any frame (idle, between frames) */
+} bs_textures_counts;
+/* Reads them, and starts the upload maxima again. NULL tc: zeros. */
+void bs_textures_read_counts(bs_textures *tc, bs_textures_counts *out);
+/* Card art latencies (ms from on screen to ready), samples [from, to);
+ * writes at most max, returns how many. */
+size_t bs_textures_card_latencies(const bs_textures *tc, size_t from, size_t to, double *out, size_t max);
 
 /* Before drawing: takes finished loads and, without the upload thread,
  * uploads for up to budget_ms of CPU plus estimated GPU time (at least
