@@ -9,6 +9,7 @@
 #include <tomlc17.h>
 
 #include "core/duration.h"
+#include "core/fs_errors.h"
 
 /* ---- Defaults --------------------------------------------------------------- */
 
@@ -340,7 +341,7 @@ static void read_key_file(parser *p, const source_info *src, bs_source_config *o
         err = p->fs->read_file(p->fs->self, path, &data, &len);
     if (err) {
         ERR(p, key, d, "%s \"%s\" can't be read (%s). Check the path and its permissions.", key, shown,
-            strerror(err));
+            bs_fs_strerror(err));
     } else {
         char *value = trim(data);
         if (!*value) {
@@ -725,7 +726,7 @@ bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const c
     if (err) {
         bs_diags_add(&result->diags, BS_ERROR, "", 0,
                      "The config file %s can't be read (%s). Check that it exists and that bigscreen may read it.",
-                     shown, strerror(err));
+                     shown, bs_fs_strerror(err));
         free(shown);
         return result;
     }

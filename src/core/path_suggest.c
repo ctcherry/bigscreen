@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/fs_errors.h"
 #include "core/path_map.h"
 #include "core/sources/radarr.h"
 #include "core/sources/sample_files.h"
@@ -195,21 +196,14 @@ static char *root_shown(bs_path_style style, const bs_share_root *r)
     return shown;
 }
 
-static bool is_unreachable(int err)
-{
-    return err == EHOSTUNREACH || err == ENETUNREACH || err == ENETDOWN || err == ETIMEDOUT ||
-           err == ECONNREFUSED || err == ECONNRESET;
-}
-
 /* One line for a root that can't be searched: a skip note for one
  * bigscreen found itself (a host lists shares the account can't read), a
  * problem for one the admin named or a folder root. */
-static void root_problem(bs_path_suggestions *s, bs_path_style style, const bs_share_root *r, int err)
+static void root_problem(bs_path_suggestions *s, const bs_fs_port *fs, const bs_share_root *r, int err)
 {
-    char *why = !err ? bs_xstrdup("isn't a folder")
-                : err == ENOENT ? bs_xstrdup("doesn't exist")
-                : is_unreachable(err) ? bs_xasprintf("can't be reached (%s)", strerror(err))
-                                      : bs_xasprintf("can't be opened (%s)", strerror(err));
+    bs_path_style style = fs->path_style;
+    bs_fs_why_kind kind = err ? bs_fs_why_kind_of(fs, r->path, err) : BS_FS_WHY_OTHER;
+    char *why = err ? bs_fs_why_text(style, r->path, kind, err) : bs_xstrdup("isn't a folder");
     char *shown = root_shown(style, r);
     if (!r->given && r->kind != BS_SHARE_ROOT_FOLDER) {
         bs_ptr_list_push(&s->skipped, bs_xasprintf("%s skipped: %s.", shown, why));
@@ -217,11 +211,15 @@ static void root_problem(bs_path_suggestions *s, bs_path_style style, const bs_s
         free(why);
         return;
     }
-    const char *hint = r->kind != BS_SHARE_ROOT_FOLDER ? ""
+    /* The server and sign-in advice beats the general hint. */
+    char *advice = err ? bs_fs_why_hint(style, r->path, kind) : bs_xstrdup("");
+    const char *hint = *advice ? advice
+                       : r->kind != BS_SHARE_ROOT_FOLDER ? ""
                        : style == BS_PATH_WINDOWS
-                           ? " Pass the drive or share the Media Share is on, such as Z: or \\\\nas\\media."
-                           : " Pass the folder the Media Share is mounted under, such as /var/mnt.";
-    problem(s, bs_xasprintf("%s %s.%s", shown, why, hint));
+                           ? "Pass the drive or share the Media Share is on, such as Z: or \\\\nas\\media."
+                           : "Pass the folder the Media Share is mounted under, such as /var/mnt.";
+    problem(s, bs_xasprintf("%s %s.%s%s", shown, why, *hint ? " " : "", hint));
+    free(advice);
     free(shown);
     free(why);
 }
@@ -380,7 +378,7 @@ static void search_roots(bs_path_suggestions *s, const bs_fs_port *fs, const boo
             size_t count = 0;
             int err = fs->list_subdirs(fs->self, d.path, &names, &count);
             if (err && d.depth == 0)
-                root_problem(s, fs->path_style, root, err); /* once: a root is listed once */
+                root_problem(s, fs, root, err); /* once: a root is listed once */
             for (size_t i = 0; !err && i < count; i++) {
                 if (names[i][0] == '.') { /* .snapshot and friends */
                     free(names[i]);
@@ -414,7 +412,7 @@ bs_path_suggestions *bs_path_suggest(const bs_config *config, const bs_fs_port *
         int err = fs->stat(fs->self, s->searched.items[r].path, &st);
         reachable[r] = !err && st.is_dir;
         if (!reachable[r])
-            root_problem(s, fs->path_style, &s->searched.items[r], err);
+            root_problem(s, fs, &s->searched.items[r], err);
     }
 
     bs_source_client sonarr = bs_sonarr_client(http, &config->sonarr);

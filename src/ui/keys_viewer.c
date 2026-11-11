@@ -11,6 +11,7 @@
 #include "ui/keys.h"
 #include "ui/screenshot.h"
 #include "ui/text.h"
+#include "ui/window_os.h"
 
 #define HISTORY 5
 
@@ -154,6 +155,7 @@ int bs_keys_viewer_run(const bs_input_mapper *mapper, const char *font_dir, char
         *error = bs_xasprintf("bigscreen couldn't open its window (%s).", SDL_GetError());
         goto out;
     }
+    bs_window_os_set_icons(window);
     ctx = SDL_GL_CreateContext(window);
     if (!ctx) {
         *error = bs_xasprintf("bigscreen needs OpenGL 3.3, and the driver refused it (%s).", SDL_GetError());

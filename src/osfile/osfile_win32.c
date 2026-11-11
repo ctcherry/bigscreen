@@ -107,26 +107,30 @@ int bs_win32_errno(unsigned long code)
     case ERROR_INVALID_NAME:
     case ERROR_BAD_PATHNAME:
     case ERROR_NO_MORE_FILES:
+    /* The server answered but has no share by that name. */
+    case ERROR_BAD_NET_NAME:
         return ENOENT;
     case ERROR_DIRECTORY:
         return ENOTDIR;
-    /* Permission denied, including a share that refuses our credentials. */
+    /* Permission denied. */
     case ERROR_ACCESS_DENIED:
     case ERROR_SHARING_VIOLATION:
     case ERROR_LOCK_VIOLATION:
     case ERROR_PRIVILEGE_NOT_HELD:
     case ERROR_NETWORK_ACCESS_DENIED:
     case ERROR_CANT_ACCESS_FILE:
+        return EACCES;
+    /* Windows couldn't sign in to the share's server with the credentials
+     * it has (wrong, stale, expired or for a disabled account). */
     case ERROR_LOGON_FAILURE:
     case ERROR_ACCOUNT_RESTRICTION:
     case ERROR_ACCOUNT_DISABLED:
     case ERROR_PASSWORD_EXPIRED:
-        return EACCES;
+        return BS_WIN32_ESIGNIN;
     /* The share can't be reached: the server is down or gone, the network
      * is, or the connection dropped. */
     case ERROR_BAD_NETPATH:
     case ERROR_NETNAME_DELETED:
-    case ERROR_BAD_NET_NAME:
     case ERROR_REM_NOT_LIST:
     case ERROR_DEV_NOT_EXIST:
     case ERROR_NETWORK_BUSY:

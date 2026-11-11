@@ -12,6 +12,7 @@
 
 #include "../test.h"
 #include "core/failure.h"
+#include "core/fs_errors.h"
 #include "core/util.h"
 #include "osfile/osfile.h"
 #include "osfile/osfile_win32.h"
@@ -94,7 +95,8 @@ static void test_win32_errors_map_onto_the_core_reasons(void)
     check_errno(ERROR_ACCESS_DENIED, EACCES, BS_FAILURE_PERMISSION);
     check_errno(ERROR_SHARING_VIOLATION, EACCES, BS_FAILURE_PERMISSION);
     check_errno(ERROR_NETWORK_ACCESS_DENIED, EACCES, BS_FAILURE_PERMISSION);
-    check_errno(ERROR_LOGON_FAILURE, EACCES, BS_FAILURE_PERMISSION);
+    /* A share the server doesn't have: not found (winbox). */
+    check_errno(ERROR_BAD_NET_NAME, ENOENT, BS_FAILURE_NOT_FOUND);
     check_errno(ERROR_CRC, EIO, BS_FAILURE_READ_ERROR);
     check_errno(ERROR_READ_FAULT, EIO, BS_FAILURE_READ_ERROR);
     check_errno(ERROR_GEN_FAILURE, EIO, BS_FAILURE_READ_ERROR);
@@ -104,13 +106,47 @@ static void test_win32_errors_map_onto_the_core_reasons(void)
     CHECK_INT(bs_win32_errno(ERROR_SUCCESS), 0);
 }
 
+/* A failed sign-in to the share's server: its own code, the fs port's
+ * BS_FS_ESIGNIN, worded by core/fs_errors.h. */
+static void test_a_failed_sign_in_maps_to_its_own_code(void)
+{
+    const unsigned long codes[] = {ERROR_LOGON_FAILURE, ERROR_ACCOUNT_RESTRICTION, ERROR_ACCOUNT_DISABLED,
+                                   ERROR_PASSWORD_EXPIRED};
+    for (size_t i = 0; i < sizeof codes / sizeof *codes; i++)
+        CHECK_AT(bs_win32_errno(codes[i]) == BS_FS_ESIGNIN, __FILE__, __LINE__, "Win32 error %lu isn't BS_FS_ESIGNIN",
+                 codes[i]);
+    CHECK_INT(BS_WIN32_ESIGNIN, BS_FS_ESIGNIN);
+    /* On a share whose root answers, it isn't a file problem. */
+    CHECK_INT(bs_failure_from_errno(BS_FS_ESIGNIN, false), BS_FAILURE_SHARE_UNAVAILABLE);
+}
+
+/* The four the PC met, through the port's words: the error winbox
+ * gave for each (paths --share-root and --check), now each its own. */
+static void check_words(unsigned long code, const char *path, const char *expected)
+{
+    int err = bs_win32_errno(code);
+    bs_fs_why_kind kind = bs_fs_why_kind_of(fs, path, err);
+    char *why = bs_fs_why_text(fs->path_style, path, kind, err);
+    CHECK_AT(strcmp(why, expected) == 0, __FILE__, __LINE__, "Win32 error %lu on %s reads \"%s\", expected \"%s\"",
+             code, path, why, expected);
+    free(why);
+}
+
+static void test_share_errors_read_accurately(void)
+{
+    check_words(ERROR_BAD_NET_NAME, "//Vault/NoSuchShare", "isn't there (share \"NoSuchShare\" not found on Vault)");
+    check_words(ERROR_BAD_NETPATH, "//Vault/Public", "can't be reached (server Vault not found or not answering)");
+    check_words(ERROR_ACCESS_DENIED, "//Vault/Public", "can't be opened (permission denied)");
+    check_words(ERROR_LOGON_FAILURE, "//Vault/Public", "can't be opened (Windows couldn't sign in to Vault)");
+}
+
 /* An unreachable share: its own errno. The core calls the share
  * unavailable when the share root doesn't answer (failure.h), and these
  * are what the root answers with when the NAS is off or the link drops. */
 static void test_an_unreachable_share_maps_to_its_own_errno(void)
 {
     const unsigned long codes[] = {
-        ERROR_BAD_NETPATH,       ERROR_NETNAME_DELETED, ERROR_BAD_NET_NAME,     ERROR_REM_NOT_LIST,
+        ERROR_BAD_NETPATH,       ERROR_NETNAME_DELETED, ERROR_REM_NOT_LIST,
         ERROR_DEV_NOT_EXIST,     ERROR_UNEXP_NET_ERR,   ERROR_NETWORK_UNREACHABLE, ERROR_HOST_UNREACHABLE,
         ERROR_CONNECTION_ABORTED, ERROR_NO_NETWORK,     ERROR_SEM_TIMEOUT,      ERROR_HOST_DOWN,
     };
@@ -330,6 +366,8 @@ int main(void)
     RUN(test_long_paths_get_the_long_form);
     RUN(test_win32_errors_map_onto_the_core_reasons);
     RUN(test_an_unreachable_share_maps_to_its_own_errno);
+    RUN(test_a_failed_sign_in_maps_to_its_own_code);
+    RUN(test_share_errors_read_accurately);
     RUN(test_the_port_says_windows_paths);
     RUN(test_stat_and_read_a_file);
     RUN(test_missing_files_are_not_found);

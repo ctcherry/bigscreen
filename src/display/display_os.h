@@ -53,7 +53,7 @@ typedef struct bs_display_os_info {
     char name[BS_DISPLAY_NAME_MAX]; /* "" if the OS gives none */
     char description[128];          /* make and model, for the log */
     bs_display_os_mode current;
-    size_t mode_count;
+    size_t mode_count;              /* 0 when the backend didn't list them (Windows) */
 } bs_display_os_info;
 
 /* ---- The answer queue (shared, answers.c) ------------------------------------ */

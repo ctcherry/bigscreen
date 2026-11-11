@@ -67,13 +67,19 @@ static bool check_mode(bs_core *core, bs_playback *p)
     if (!bs_pb_switch_current_mode(core, &cur) || same_mode(&cur, &d->to))
         return false;
     const bs_display_port *port = display_port(core);
-    if (!port->request_mode || !port->request_mode(port->self, &d->to)) {
+    if (!port->request_mode) {
         BS_LOG_W("display", "%s came back at %.3f Hz, not %.3f Hz, and the switch couldn't be asked for again",
                  d->name, cur.refresh_hz, d->to.refresh_hz);
         return false;
     }
+    /* Logged before asking, as the first switch is (playback_switch.c). */
     BS_LOG_I("display", "%s came back at %.3f Hz, not %.3f Hz: switching again", d->name, cur.refresh_hz,
              d->to.refresh_hz);
+    d->asked_ms = bs_pb_monotonic_now(core);
+    if (!port->request_mode(port->self, &d->to)) {
+        BS_LOG_W("display", "%s: the switch to %.3f Hz couldn't be asked for again", d->name, d->to.refresh_hz);
+        return false;
+    }
     d->switched_before = true;
     d->pending = BS_PB_DISPLAY_SWITCHING;
     d->from = cur;

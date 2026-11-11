@@ -8,6 +8,7 @@
  *                      subclasses the window and registers for
  *                      GUID_CONSOLE_DISPLAY_STATE (the W14 fallback), and
  *                      wakes the loop when the display goes off or on.
+ *                      It also gives the window its own icons.
  */
 #ifndef BS_UI_WINDOW_OS_H
 #define BS_UI_WINDOW_OS_H
@@ -16,6 +17,12 @@
 #include <stdbool.h>
 
 typedef struct bs_window_os bs_window_os;
+
+/* Gives a just-opened window its own big and small icons, the exe's icon
+ * at the system's sizes (WM_SETICON), so WM_GETICON answers for the
+ * taskbar and Alt+Tab, not only the class icons. Nothing on Linux (the
+ * desktop file names the icon). */
+void bs_window_os_set_icons(SDL_Window *window);
 
 /* Once the window is open; NULL when there is nothing to watch. Detach
  * before the window is destroyed. */

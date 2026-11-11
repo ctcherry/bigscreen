@@ -46,6 +46,7 @@ struct bs_playback {
         bool restore_when_answered; /* the session ended while a switch was in flight */
         bs_display_mode original;  /* the mode before the first switch */
         bs_display_mode from, to;  /* the change in flight */
+        int64_t asked_ms;          /* monotonic: when the change in flight was asked for */
         int64_t settled_ms;        /* monotonic: when the TV/AVR has re-locked after our last change */
         /* Display loss (ticket 17, playback_loss.c). */
         char name[64];             /* the Display's name, as last reported */

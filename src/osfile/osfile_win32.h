@@ -20,10 +20,17 @@ wchar_t *bs_win32_wide_path(const char *path);
  * errno EINVAL if it can't be converted. */
 char *bs_win32_utf8(const wchar_t *text);
 
+/* Not an errno: Windows couldn't sign in to a share's server
+ * (ERROR_LOGON_FAILURE and the like). Far above every errno value; the fs
+ * port's BS_FS_ESIGNIN (core/ports.h) is the same number. */
+#define BS_WIN32_ESIGNIN 31326
+
 /* A Win32 error code (GetLastError) as an errno value, so the core's
  * reasons work unchanged:
- *   not found          ENOENT (ENOTDIR for "not a folder")
+ *   not found          ENOENT (ENOTDIR for "not a folder"), and a share
+ *                      the server doesn't have (ERROR_BAD_NET_NAME)
  *   permission denied  EACCES
+ *   sign-in failed     BS_WIN32_ESIGNIN (ERROR_LOGON_FAILURE, ...)
  *   unreachable share  EHOSTUNREACH (ERROR_BAD_NETPATH,
  *                      ERROR_NETNAME_DELETED and the like)
  *   read error         EIO, and anything not listed

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/fs_errors.h"
 #include "core/util.h"
 
 void bs_check_report_add(bs_check_report *report, bs_check_status status, const char *key, const char *fmt, ...)
@@ -78,14 +79,21 @@ static void check_path_map(bs_check_report *report, const bs_fs_port *fs, const 
             bs_check_report_add(report, BS_CHECK_FAIL, key,
                                 "[[path_map]] rule %zu to \"%s\" is a file, not a folder. Point it at the folder on the Media Share.",
                                 i + 1, to);
-        else if (err == ENOENT || err == ENOTDIR)
-            bs_check_report_add(report, BS_CHECK_FAIL, key,
-                                "[[path_map]] rule %zu to \"%s\" doesn't exist. Check that the Media Share is mounted, or fix the path.",
-                                i + 1, to);
-        else
-            bs_check_report_add(report, BS_CHECK_FAIL, key,
-                                "[[path_map]] rule %zu to \"%s\" can't be reached (%s). Check that the Media Share is mounted and readable.",
-                                i + 1, to, strerror(err));
+        else {
+            bs_fs_why_kind kind = bs_fs_why_kind_of(fs, rule->to, err);
+            char *why = bs_fs_why_text(fs->path_style, rule->to, kind, err);
+            char *advice = bs_fs_why_hint(fs->path_style, rule->to, kind);
+            const char *hint = *advice ? advice
+                               : kind == BS_FS_WHY_MISSING
+                                   ? "Check that the Media Share is mounted, or fix the path."
+                               : kind == BS_FS_WHY_NO_SHARE ? "Check the share name, or run bigscreen paths."
+                               : kind == BS_FS_WHY_DENIED ? "Check its permissions on the NAS."
+                                                          : "Check that the Media Share is mounted and readable.";
+            bs_check_report_add(report, BS_CHECK_FAIL, key, "[[path_map]] rule %zu to \"%s\" %s. %s", i + 1, to, why,
+                                hint);
+            free(advice);
+            free(why);
+        }
         free(to);
         free(key);
     }
@@ -101,7 +109,7 @@ static void check_dir(bs_startup *s, const bs_fs_port *fs, const bs_paths *paths
     if (err)
         bs_check_report_add(&s->report, BS_CHECK_FAIL, key,
                             "bigscreen can't write to its %s folder %s (%s). Check that folder's permissions.", label,
-                            shown, strerror(err));
+                            shown, bs_fs_strerror(err));
     else
         bs_check_report_add(&s->report, BS_CHECK_PASS, key, "The %s folder %s is writable.", label, shown);
     free(shown);
@@ -118,7 +126,7 @@ bs_startup *bs_startup_run_config(const bs_fs_port *fs, const bs_paths *paths, c
         if (err)
             bs_check_report_add(&s->report, BS_CHECK_FAIL, "",
                                 "bigscreen needs setting up, but can't write a config template to %s (%s). Create that file by hand, then run bigscreen paths.",
-                                shown, strerror(err));
+                                shown, bs_fs_strerror(err));
         else
             bs_check_report_add(&s->report, BS_CHECK_FAIL, "",
                                 "bigscreen needs setting up: edit %s, then run bigscreen paths.", shown);

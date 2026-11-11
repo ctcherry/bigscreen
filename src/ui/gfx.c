@@ -286,6 +286,8 @@ static struct {
     uint64_t set;         /* the driver and this build's sources */
     bool pruned;          /* program_cache_prune has run */
     int loaded, compiled; /* this run */
+    int saved, unsaved;   /*   of the compiled: kept for next time, or not */
+    int refused;          /*   saved ones the driver wouldn't load (compiled again) */
 } PC;
 
 static uint64_t sources_hash(uint64_t h);
@@ -383,6 +385,7 @@ static GLuint program_load(const char *path)
                 BS_LOG_D("ui", "the driver refused a saved program; compiling it again");
                 glDeleteProgram(prog);
                 prog = 0;
+                PC.refused++;
             }
         }
     }
@@ -391,26 +394,36 @@ static GLuint program_load(const char *path)
     return prog;
 }
 
+/* Every program link() compiles comes here, whenever it is linked: the
+ * batch drawer's, the base pass's (the prewarm's and any other layer
+ * list, the playback hold's included) and the premix. */
 static void program_save(GLuint prog, const char *path)
 {
     GLint len = 0;
     glGetProgramiv(prog, GL_PROGRAM_BINARY_LENGTH, &len);
-    if (len <= 0 || (uint32_t)len > PC_MAX_BYTES)
-        return;
-    void *data = bs_xmalloc((size_t)len);
-    GLsizei got = 0;
-    GLenum format = 0;
-    glGetProgramBinary(prog, len, &got, &format, data);
-    bs_osfile_replace r;
-    if (got > 0 && bs_osfile_replace_begin(&r, path, 0600) == 0) {
-        uint32_t head[3] = {PC_MAGIC, (uint32_t)format, (uint32_t)got};
-        bool ok = fwrite(head, sizeof head, 1, r.file) == 1 && fwrite(data, 1, (size_t)got, r.file) == (size_t)got;
-        if (ok)
-            bs_osfile_replace_commit(&r, false);
-        else
-            bs_osfile_replace_abort(&r);
+    bool saved = false;
+    if (len > 0 && (uint32_t)len <= PC_MAX_BYTES) {
+        void *data = bs_xmalloc((size_t)len);
+        GLsizei got = 0;
+        GLenum format = 0;
+        glGetProgramBinary(prog, len, &got, &format, data);
+        bs_osfile_replace r;
+        if (got > 0 && bs_osfile_replace_begin(&r, path, 0600) == 0) {
+            uint32_t head[3] = {PC_MAGIC, (uint32_t)format, (uint32_t)got};
+            saved = fwrite(head, sizeof head, 1, r.file) == 1 && fwrite(data, 1, (size_t)got, r.file) == (size_t)got;
+            if (saved)
+                saved = bs_osfile_replace_commit(&r, false) == 0;
+            else
+                bs_osfile_replace_abort(&r);
+        }
+        free(data);
     }
-    free(data);
+    if (saved)
+        PC.saved++;
+    else
+        PC.unsaved++;
+    if (!saved)
+        BS_LOG_D("ui", "a program couldn't be saved (binary %d bytes): it is compiled again next start", (int)len);
 }
 
 static GLuint link(const char *vsrc, const char *fsrc, char **error)
@@ -489,8 +502,7 @@ bool bs_gfx_init(char **error)
     G.prog = link(vs_src, fs_src, error);
     if (!G.prog)
         return false;
-    BS_LOG_I("ui", "the batch drawer's program %s in %.1f ms", PC.loaded ? "loaded from its saved binary" : "compiled",
-             bs_mono_ms() - t0);
+    double linked = bs_mono_ms() - t0;
     glUseProgram(G.prog);
     glUniform1i(glGetUniformLocation(G.prog, "uTex"), 0);
     G.u_screen = glGetUniformLocation(G.prog, "uScreen");
@@ -515,6 +527,8 @@ bool bs_gfx_init(char **error)
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     G.alpha = 1;
+    BS_LOG_I("ui", "the batch drawer's program %s in %.1f ms, its buffers in %.1f ms",
+             PC.loaded ? "loaded from its saved binary" : "compiled", linked, bs_mono_ms() - t0 - linked);
     bs_cold_mark(BS_COLD_SHADERS);
     return true;
 }
@@ -534,8 +548,16 @@ void bs_gfx_shutdown(void)
         glDeleteProgram(BP.p[i].prog);
     if (M.prog)
         glDeleteProgram(M.prog);
-    if (PC.dir)
-        BS_LOG_I("ui", "UI programs: %d from saved binaries, %d compiled", PC.loaded, PC.compiled);
+    if (PC.dir) {
+        /* Compiled ones were first linked this run (with this driver and
+         * build), or refused; each is saved, so the next start loads it. */
+        char compiled[96] = "";
+        if (PC.compiled)
+            snprintf(compiled, sizeof compiled, " (%d saved for next time%s%s)", PC.saved,
+                     PC.unsaved ? ", the rest couldn't be" : "",
+                     PC.refused ? "; some replace saved ones the driver refused" : "");
+        BS_LOG_I("ui", "UI programs: %d from saved binaries, %d compiled%s", PC.loaded, PC.compiled, compiled);
+    }
     free(PC.dir);
     memset(&PC, 0, sizeof PC);
     if (M.fbo)

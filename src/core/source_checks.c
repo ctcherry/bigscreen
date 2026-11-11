@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/fs_errors.h"
 #include "core/path_map.h"
 #include "core/sources/radarr.h"
 #include "core/sources/sample_files.h"
@@ -82,6 +83,12 @@ static void check_folders(const source_check *sc, const bs_source_client *c, bs_
             char *mapped =
                 sample ? bs_path_map(config->path_map, config->path_map_count, scope, sample, NULL) : NULL;
             int err = mapped ? sc->fs->probe_readable(sc->fs->self, mapped) : 0;
+            bs_fs_why_kind kind = err ? bs_fs_why_kind_of(sc->fs, mapped, err) : BS_FS_WHY_OTHER;
+            char *share_why = NULL, *share_hint = NULL;
+            if (kind == BS_FS_WHY_NO_SHARE || kind == BS_FS_WHY_NO_SERVER || kind == BS_FS_WHY_SIGNIN) {
+                share_why = bs_fs_why_text(sc->fs->path_style, mapped, kind, err);
+                share_hint = bs_fs_why_hint(sc->fs->path_style, mapped, kind);
+            }
             if (mapped) {
                 char *shown = bs_path_display(sc->fs->path_style, mapped);
                 free(mapped);
@@ -99,6 +106,11 @@ static void check_folders(const source_check *sc, const bs_source_client *c, bs_
                 bs_check_report_add(sc->report, BS_CHECK_PASS, "path_map",
                                     "%s root folder %s maps to %s, and a sample file there is readable.", c->name,
                                     folder, to);
+            else if (share_why)
+                /* The share, its server or the sign-in, not the file. */
+                bs_check_report_add(sc->report, BS_CHECK_FAIL, "path_map", "%s's sample file %s %s.%s%s", c->name,
+                                    mapped, share_why, *share_hint ? " " : "",
+                                    *share_hint ? share_hint : "");
             else if (err == ENOENT || err == ENOTDIR)
                 bs_check_report_add(sc->report, BS_CHECK_FAIL, "path_map",
                                     "%s root folder %s maps to %s, but its sample file isn't there: %s. Check the [[path_map]] rule for %s, or run bigscreen paths.",
@@ -110,7 +122,9 @@ static void check_folders(const source_check *sc, const bs_source_client *c, bs_
             else
                 bs_check_report_add(sc->report, BS_CHECK_FAIL, "path_map",
                                     "The Media Share couldn't read %s's sample file %s (%s). Check that the Media Share is mounted and healthy.",
-                                    c->name, mapped, strerror(err));
+                                    c->name, mapped, bs_fs_strerror(err));
+            free(share_why);
+            free(share_hint);
             free(mapped);
         }
         free(to);

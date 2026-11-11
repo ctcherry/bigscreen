@@ -22,6 +22,8 @@
 
 #define MAX_SMALL_FILE (4 * 1024 * 1024)
 
+_Static_assert(BS_FS_ESIGNIN == BS_WIN32_ESIGNIN, "the fs port and osfile disagree on the sign-in code");
+
 static int last_error(void) { return bs_win32_errno(GetLastError()); }
 
 static int fs_stat(void *self, const char *path, bs_fs_stat *out)
