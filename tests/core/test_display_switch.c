@@ -10,6 +10,7 @@
  * (core/display_rules.h) are checked as a table at the end. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "../test.h"
 #include "core/display_rules.h"
@@ -800,6 +801,44 @@ static void test_the_delay_by_direction(void)
     CHECK_INT(bs_display_relock_delay_ms(59.94, 60, &c), 4000);
 }
 
+/* ---- Logging ------------------------------------------------------------------ */
+
+/* Each line, with how many display requests had been made when it was
+ * logged. */
+static char log_buf[8192];
+
+static void capture(void *self, bs_log_level level, const char *module, const char *message)
+{
+    const test_env *env = self;
+    size_t n = strlen(log_buf);
+    snprintf(log_buf + n, sizeof log_buf - n, "[%zu] %s\n", env->display.calls.count, message);
+}
+
+/* The switch is logged before it is asked for (on Windows the change runs
+ * inside the request, about a second on winbox), and the answer says
+ * how long it took; the same for putting the display back. */
+static void test_the_switch_is_logged_before_it_is_asked_and_timed(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    log_buf[0] = 0;
+    bs_log_set_sink(capture, env);
+    play(core, 0);
+    loaded(core, 23.976023);
+    advance(env, 900);
+    answer(env, true);
+    advance(env, 5500);
+    press(core, BS_ACTION_BACK);
+    advance(env, 700);
+    answer(env, true);
+    bs_log_set_sink(NULL, NULL);
+    CHECK_CONTAINS(log_buf, "[0] 23.976 fps: switching 3840x2160@60.000 Hz to 23.976 Hz\n");
+    CHECK_CONTAINS(log_buf, "[1] applied 23.976 Hz in 900 ms; holding 5500 ms for the TV/AVR to re-lock\n");
+    CHECK_CONTAINS(log_buf, "[1] putting the display back: 23.976 Hz to 60.000 Hz\n");
+    CHECK_CONTAINS(log_buf, "[2] put back to 60.000 Hz in 700 ms\n");
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on Movies */
@@ -838,6 +877,7 @@ int main(void)
     RUN(test_back_while_starting_puts_an_early_switch_back);
     RUN(test_a_file_that_fails_after_an_early_switch_puts_it_back);
     RUN(test_the_press_to_picture_model);
+    RUN(test_the_switch_is_logged_before_it_is_asked_and_timed);
     RUN(test_the_best_matching_rate);
     RUN(test_the_delay_by_direction);
     return test_report();

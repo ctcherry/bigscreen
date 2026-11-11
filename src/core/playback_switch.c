@@ -148,10 +148,15 @@ static bool ask_switch(bs_core *core, bs_playback *p, const bs_display_mode *cur
     struct bs_pb_display *d = &p->display;
     const bs_display_port *port = display_port(core);
     bs_display_mode want = {.width = cur->width, .height = cur->height, .refresh_hz = target};
-    if (!port->request_mode || !port->request_mode(port->self, &want))
+    if (!port->request_mode)
         return false;
+    /* Before asking: on Windows the switch itself runs inside the request
+     * (about a second), and the answer's line says how long it took. */
     BS_LOG_I("display", "%.3f fps%s: switching %dx%d@%.3f Hz to %.3f Hz", fps, note, cur->width, cur->height,
              cur->refresh_hz, target);
+    d->asked_ms = bs_pb_monotonic_now(core);
+    if (!port->request_mode(port->self, &want))
+        return false;
     d->switched_before = d->switched;
     if (!d->switched)
         d->original = *cur;
@@ -305,14 +310,20 @@ static void ask_restore(bs_core *core, bs_playback *p)
     bs_display_mode cur;
     if (current_mode(core, &cur))
         now = cur;
-    bool asked = port && port->restore_mode && port->restore_mode(port->self, &d->original);
-    if (!asked) {
+    if (!port || !port->restore_mode) {
         BS_LOG_W("display", "couldn't ask to put the display back to %.3f Hz; the marker stays for the next start",
                  d->original.refresh_hz);
         d->switched = false;
         return;
     }
     BS_LOG_I("display", "putting the display back: %.3f Hz to %.3f Hz", now.refresh_hz, d->original.refresh_hz);
+    d->asked_ms = bs_pb_monotonic_now(core);
+    if (!port->restore_mode(port->self, &d->original)) {
+        BS_LOG_W("display", "couldn't ask to put the display back to %.3f Hz; the marker stays for the next start",
+                 d->original.refresh_hz);
+        d->switched = false;
+        return;
+    }
     d->pending = BS_PB_DISPLAY_RESTORING;
     d->from = now;
     d->to = d->original;
@@ -324,6 +335,7 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
     int pending = d->pending;
     d->pending = BS_PB_DISPLAY_IDLE;
     int64_t now = bs_pb_monotonic_now(core);
+    long long took = (long long)(now - d->asked_ms); /* since it was asked, the change included */
     const bs_config *config = bs_core_config(core);
     bool waiting = p->active && p->phase == BS_PLAYBACK_HOLD && p->hold_waiting;
 
@@ -333,14 +345,14 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
         if (applied) {
             int64_t delay = bs_display_relock_delay_ms(d->from.refresh_hz, d->to.refresh_hz, &config->playback);
             d->settled_ms = now + delay;
-            BS_LOG_I("display", "applied %.3f Hz; holding %lld ms for the TV/AVR to re-lock", d->to.refresh_hz,
-                     (long long)delay);
+            BS_LOG_I("display", "applied %.3f Hz in %lld ms; holding %lld ms for the TV/AVR to re-lock",
+                     d->to.refresh_hz, took, (long long)delay);
         } else {
             d->switched = d->switched_before;
             /* Neutral on every OS: the adapter's line before ("switch
              * failed: ...") gives the compositor's or Windows' reason. */
-            BS_LOG_W("display", "couldn't switch to %.3f Hz: playing at %.3f Hz", d->to.refresh_hz,
-                     d->from.refresh_hz);
+            BS_LOG_W("display", "couldn't switch to %.3f Hz (answered in %lld ms): playing at %.3f Hz",
+                     d->to.refresh_hz, took, d->from.refresh_hz);
         }
         if (d->restore_when_answered) {
             d->restore_when_answered = false;
@@ -370,10 +382,10 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
         if (applied) {
             int64_t delay = bs_display_relock_delay_ms(d->from.refresh_hz, d->to.refresh_hz, &config->playback);
             d->settled_ms = now + delay;
-            BS_LOG_I("display", "put back to %.3f Hz", d->to.refresh_hz);
+            BS_LOG_I("display", "put back to %.3f Hz in %lld ms", d->to.refresh_hz, took);
         } else {
-            BS_LOG_W("display", "couldn't put the display back to %.3f Hz; the marker stays for "
-                     "the next start", d->to.refresh_hz);
+            BS_LOG_W("display", "couldn't put the display back to %.3f Hz (answered in %lld ms); the marker stays "
+                     "for the next start", d->to.refresh_hz, took);
         }
         if (!waiting)
             return false;
