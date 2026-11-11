@@ -80,6 +80,8 @@ void bs_pb_switch_build_model(const bs_playback *p, bs_screen_model *model)
         bs_model_info_set_image(info, (bs_image_role)i, p->hold_images[i]);
 }
 
+static void ask_restore(bs_core *core, bs_playback *p);
+
 /* ---- Starting ------------------------------------------------------------- */
 
 /* Audio and video start together, at the display's rate as it is now. */
@@ -138,6 +140,28 @@ static void start_at_current_rate(bs_core *core, bs_playback *p, const char *why
     start_playing(core, p);
 }
 
+/* Asks the display for `target` Hz (for `fps`), from `cur`, and records the
+ * switch in flight. False when it couldn't be asked. */
+static bool ask_switch(bs_core *core, bs_playback *p, const bs_display_mode *cur, double target, double fps,
+                       const char *note)
+{
+    struct bs_pb_display *d = &p->display;
+    const bs_display_port *port = display_port(core);
+    bs_display_mode want = {.width = cur->width, .height = cur->height, .refresh_hz = target};
+    if (!port->request_mode || !port->request_mode(port->self, &want))
+        return false;
+    BS_LOG_I("display", "%.3f fps%s: switching %dx%d@%.3f Hz to %.3f Hz", fps, note, cur->width, cur->height,
+             cur->refresh_hz, target);
+    d->switched_before = d->switched;
+    if (!d->switched)
+        d->original = *cur;
+    d->switched = true;
+    d->pending = BS_PB_DISPLAY_SWITCHING;
+    d->from = *cur;
+    d->to = want;
+    return true;
+}
+
 /* Decides, once the frame rate is known and no request is in flight. */
 static void decide(bs_core *core, bs_playback *p)
 {
@@ -170,34 +194,105 @@ static void decide(bs_core *core, bs_playback *p)
         start_at_current_rate(core, p, why);
         return;
     }
-    const bs_display_port *port = display_port(core);
-    bs_display_mode want = {.width = cur.width, .height = cur.height, .refresh_hz = target};
-    if (!port->request_mode || !port->request_mode(port->self, &want)) {
-        BS_LOG_W("display", "couldn't ask for %dx%d@%.3f Hz for %.3f fps: playing at %.3f Hz", want.width,
-                 want.height, target, p->content_fps, cur.refresh_hz);
+    if (!ask_switch(core, p, &cur, target, p->content_fps, "")) {
+        BS_LOG_W("display", "couldn't ask for %dx%d@%.3f Hz for %.3f fps: playing at %.3f Hz", cur.width,
+                 cur.height, target, p->content_fps, cur.refresh_hz);
         start_at_current_rate(core, p, "the switch couldn't be asked for");
         return;
     }
-    BS_LOG_I("display", "%.3f fps: switching %dx%d@%.3f Hz to %.3f Hz", p->content_fps, cur.width, cur.height,
-             cur.refresh_hz, target);
-    d->switched_before = d->switched;
-    if (!d->switched)
-        d->original = cur;
-    d->switched = true;
-    d->pending = BS_PB_DISPLAY_SWITCHING;
-    d->from = cur;
-    d->to = want;
     hold_waiting(core, p);
 }
 
 void bs_pb_switch_decide(bs_core *core, bs_playback *p) { decide(core, p); }
 
+/* ---- Switching early, from the catalog's frame rate ------------------------- */
+
+/* Radarr and Sonarr measured the file's frame rate (mediaInfo.videoFps),
+ * so the switch needn't wait for mpv's first frame: it is asked while the
+ * file loads, and the TV re-locks while mpv opens and decodes. The session
+ * stays STARTING (the hold screen shows, mpv is paused); the first frame
+ * checks mpv's rate against the catalog's (early_check). Anything that
+ * stops an early switch leaves it to the first frame, as before. */
+void bs_pb_switch_early(bs_core *core, bs_playback *p, double catalog_fps)
+{
+    struct bs_pb_display *d = &p->display;
+    p->early_fps = 0;
+    p->early_failed = false;
+    if (catalog_fps <= 0 || !p->active || p->phase != BS_PLAYBACK_STARTING || d->pending != BS_PB_DISPLAY_IDLE ||
+        d->absent || d->lost || !bs_core_config(core)->playback.refresh_rate_switching)
+        return;
+    bs_display_mode cur;
+    if (!current_mode(core, &cur))
+        return;
+    double target = bs_display_switch_target(cur.refresh_hz, catalog_fps);
+    if (target <= 0)
+        return; /* it matches (or nothing fits): the first frame decides */
+    if (!ask_switch(core, p, &cur, target, catalog_fps, " (the catalog's, before the first frame)")) {
+        BS_LOG_D("display", "couldn't ask early for %.3f Hz: the first frame decides", target);
+        return;
+    }
+    p->early_fps = catalog_fps;
+}
+
+/* The early switch is answered and the first frame is in: check mpv's
+ * rate (content_fps) against it. Agreeing, hold until the TV has
+ * re-locked; disagreeing, end where switching at the first frame would
+ * have: another rate, or the original mode back. */
+static void early_check(bs_core *core, bs_playback *p)
+{
+    struct bs_pb_display *d = &p->display;
+    double catalog = p->early_fps;
+    bool failed = p->early_failed;
+    p->early_fps = 0;
+    p->early_failed = false;
+    if (failed) {
+        start_at_current_rate(core, p, "the switch failed");
+        return;
+    }
+    bs_display_mode cur;
+    if (!d->switched || !current_mode(core, &cur) || !bs_core_config(core)->playback.refresh_rate_switching) {
+        decide(core, p); /* lost and back, or the like: decide afresh */
+        return;
+    }
+    if (bs_display_switch_target(d->original.refresh_hz, p->content_fps) <= 0) {
+        BS_LOG_I("display", "mpv's frame rate is %.3f fps, not the catalog's %.3f: putting the display back",
+                 p->content_fps, catalog);
+        ask_restore(core, p);
+        if (d->pending == BS_PB_DISPLAY_RESTORING)
+            hold_waiting(core, p); /* its answer decides again (bs_playback_on_display_result) */
+        else
+            start_at_current_rate(core, p, "the display couldn't be put back");
+        return;
+    }
+    if (!bs_display_rate_matches(cur.refresh_hz, p->content_fps)) {
+        BS_LOG_I("display", "mpv's frame rate is %.3f fps, not the catalog's %.3f: switching again", p->content_fps,
+                 catalog);
+        decide(core, p);
+        return;
+    }
+    char why[64];
+    snprintf(why, sizeof why, "mpv's %.3f fps matches the early switch", p->content_fps);
+    start_at_current_rate(core, p, why);
+}
+
 void bs_pb_switch_on_loaded(bs_core *core, bs_playback *p, double fps)
 {
     p->content_fps = fps > 0 ? fps : 0;
-    if (bs_pb_loss_on_loaded(core, p))
+    if (p->early_fps > 0 && p->content_fps <= 0)
+        p->content_fps = p->early_fps; /* mpv can't tell: the catalog's stands */
+    if (bs_pb_loss_on_loaded(core, p)) {
+        p->early_fps = 0;
         return; /* the Display is lost (ticket 17): no switch, paused */
-    decide(core, p);
+    }
+    if (p->early_fps <= 0) {
+        decide(core, p);
+        return;
+    }
+    if (p->display.pending == BS_PB_DISPLAY_SWITCHING) {
+        hold_waiting(core, p); /* the early switch's answer checks it */
+        return;
+    }
+    early_check(core, p);
 }
 
 /* ---- Answers -------------------------------------------------------------- */
@@ -233,6 +328,8 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
     bool waiting = p->active && p->phase == BS_PLAYBACK_HOLD && p->hold_waiting;
 
     if (pending == BS_PB_DISPLAY_SWITCHING) {
+        if (!applied && p->early_fps > 0)
+            p->early_failed = true; /* the first frame plays at the current rate */
         if (applied) {
             int64_t delay = bs_display_relock_delay_ms(d->from.refresh_hz, d->to.refresh_hz, &config->playback);
             d->settled_ms = now + delay;
@@ -260,7 +357,9 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
                 player->set_display_fps_override(player->self, d->to.refresh_hz);
             return false;
         }
-        if (applied)
+        if (p->early_fps > 0)
+            early_check(core, p); /* the first frame came while it was in flight */
+        else if (applied)
             hold_until(core, p, d->settled_ms);
         else
             start_at_current_rate(core, p, "the switch failed");

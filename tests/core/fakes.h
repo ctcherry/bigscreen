@@ -237,6 +237,7 @@ typedef struct fake_movie {
     const char *original_title;
     const char *const *alternates;
     double rating; /* IMDb rating; 0 = none */
+    double fps;    /* movieFile.mediaInfo.videoFps; 0 = no mediaInfo */
 } fake_movie;
 
 /* A Radarr-shaped JSON array (title strings are not escaped). */
@@ -280,6 +281,7 @@ typedef struct fake_series {
     const char *stats;
     /* A NULL-terminated list of alternateTitles. */
     const char *const *alternates;
+    double fps; /* every file's mediaInfo.videoFps; 0 = no mediaInfo */
 } fake_series;
 
 char *fake_sonarr_series_json(const fake_series *series, size_t count);

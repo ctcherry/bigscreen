@@ -227,6 +227,11 @@ void bs_pb_load(bs_core *core, bs_playback *p)
     int64_t start_ms = bs_watch_start_ms(ws.resume_ms, from_start);
     const bs_player_port *player = ports->player;
     set_art_paused(core, p, true);
+    /* The switch first, from the catalog's frame rate: the TV re-locks while
+     * libmpv starts and opens the file. The start waits for whichever is
+     * later, the first frame or Settle (playback_switch.c). */
+    bs_pb_switch_early(core, p,
+                       bs_library_file_fps(bs_core_library_db(core), p->kind == BS_SUBJECT_EPISODE, p->key));
     int rc = player && player->load
                  ? player->load(player->self, &(bs_player_load){.path = path,
                                                                 .start_s = (double)start_ms / 1000.0,
@@ -235,6 +240,8 @@ void bs_pb_load(bs_core *core, bs_playback *p)
                                                                 .option_count = config->mpv_count})
                  : -1;
     if (rc != 0) {
+        bs_pb_switch_restore(core, p); /* an early switch, if any */
+        p->early_fps = 0;
         bs_pb_show_failure(core, p, bs_xstrdup("bigscreen couldn't start its video player."));
         return;
     }

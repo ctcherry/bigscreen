@@ -558,6 +558,25 @@ char *bs_library_episode_heading(sqlite3 *db, const char *key)
     return out;
 }
 
+double bs_library_file_fps(sqlite3 *db, bool episode, const char *key)
+{
+    const char *sql = episode ? "SELECT json_extract(f.raw_json, '$.mediaInfo.videoFps') FROM episode e"
+                                " JOIN episode_file f ON f.sonarr_id = e.episode_file_id WHERE e.key = ?1"
+                              : "SELECT json_extract(raw_json, '$.movieFile.mediaInfo.videoFps') FROM movie"
+                                " WHERE key = ?1";
+    sqlite3_stmt *st = NULL;
+    double fps = 0;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK) {
+        BS_LOG_D("library", "frame rate query failed: %s", sqlite3_errmsg(db));
+        return 0;
+    }
+    bs_db_bind_text(st, 1, key);
+    if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_type(st, 0) != SQLITE_NULL)
+        fps = sqlite3_column_double(st, 0);
+    sqlite3_finalize(st);
+    return fps > 0 && fps < 1000 ? fps : 0;
+}
+
 /* ---- Episode playback (ticket 14) ------------------------------------------ */
 
 bool bs_library_episode_file(sqlite3 *db, const char *key, char **path)
