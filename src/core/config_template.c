@@ -79,8 +79,9 @@
     "# input (0-50; 0 never asks).\n" \
     "#still_watching_after = 3\n" \
     "# With no credits chapter, offer the next Episode this long before the end\n" \
-    "# (0s-10m).\n" \
-    "#credits_fallback = \"30s\"\n" \
+    "# (0s-10m), counting down to the end of the file: Auto-play starts when\n" \
+    "# the file ends, so nothing is cut.\n" \
+    "#credits_fallback = \"15s\"\n" \
     "# Preferred audio languages, in order, such as [\"en\", \"ja\"]. Empty tries\n" \
     "# subtitle_languages in its order, then the file's default track.\n" \
     "#audio_languages = []\n" \

@@ -115,7 +115,8 @@ static void draw_prompt(bs_prompt_paint *o, const bs_model_playback *p, bs_paint
     const char *hint = "OK play now  ·  Back dismiss";
     float hw = bs_text_width(ctx->text, BS_FONT_REGULAR, 24, hint);
     bs_text_draw(ctx->text, BS_FONT_REGULAR, 24, x + w - hw, base, hint, faded(BS_COLOR_TEXT_DIM, a));
-    float f = (float)p->countdown_s / (float)(BS_AUTOPLAY_COUNTDOWN_MS / 1000);
+    int total = p->countdown_total_s > 0 ? p->countdown_total_s : BS_AUTOPLAY_COUNTDOWN_MS / 1000;
+    float f = (float)p->countdown_s / (float)total;
     if (f > 1)
         f = 1;
     bs_rect track = {x, y + 130, w, 5};
