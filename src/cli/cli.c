@@ -797,6 +797,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
             .font_dir = font_dir,
             .cache_dir = paths->dirs.cache,
             .bench = g_bench,
+            .windowed = cr && cr->config && !cr->config->ui.fullscreen,
             .artwork = artwork,
             .art_dir = art_dir,
             .restart = app_restart,

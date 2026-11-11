@@ -444,6 +444,21 @@ static void test_another_key_during_a_tap_seeks_the_tap_first(void)
     test_env_free(env);
 }
 
+/* Windows ticket 34: F during playback toggles the window and touches
+ * nothing in the film (no overlay, no seek). */
+static void test_toggle_fullscreen_works_during_playback(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 400);
+    tap(core, BS_ACTION_TOGGLE_FULLSCREEN);
+    CHECK_INT(bs_core_model(core)->fullscreen_toggles, 1);
+    CHECK(!pb(core)->overlay);
+    CHECK_INT(seeks(env), 0);
+    CHECK_INT(bs_model_top(bs_core_model(core))->kind, BS_SCREEN_playback);
+    test_env_free(env);
+}
+
 /* ---- Shift, LB/RB, FF/RW --------------------------------------------------- */
 
 static void test_shift_tap_seeks_60_s_and_letting_go_of_shift_goes_back_to_10(void)
@@ -720,6 +735,7 @@ int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on Movies */
     RUN(test_the_overlay_starts_hidden);
+    RUN(test_toggle_fullscreen_works_during_playback);
     RUN(test_ok_pauses_and_shows_the_overlay_on_the_bar);
     RUN(test_ok_while_paused_resumes_and_hides_it);
     RUN(test_the_overlay_stays_while_paused);

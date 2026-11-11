@@ -8,13 +8,17 @@
  *                      subclasses the window and registers for
  *                      GUID_CONSOLE_DISPLAY_STATE (the W14 fallback), and
  *                      wakes the loop when the display goes off or on.
- *                      It also gives the window its own icons.
+ *                      It also gives the window its own icons, reads
+ *                      its real styles and rect (is it still fullscreen,
+ *                      on top?) and steps it back when it loses the
+ *                      focus (Windows ticket 34).
  */
 #ifndef BS_UI_WINDOW_OS_H
 #define BS_UI_WINDOW_OS_H
 
 #include <SDL3/SDL.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 typedef struct bs_window_os bs_window_os;
 
@@ -33,5 +37,19 @@ void bs_window_os_detach(bs_window_os *w);
 bool bs_window_os_minimized(bs_window_os *w);
 /* The console's display is off (not merely dimmed). */
 bool bs_window_os_display_off(const bs_window_os *w);
+
+/* Whether the OS shows the window fullscreen (Windows ticket 34): on
+ * Windows no caption or sizing frame, its whole monitor covered, not
+ * minimised, and on top when `topmost`; else false with what is wrong in
+ * `why`. On Linux true: SDL's flag is all there is to read. */
+bool bs_window_os_fullscreen_intact(SDL_Window *window, bool topmost, char *why, size_t size);
+/* The window lost the focus while on top: Windows takes it off the top
+ * and puts it just below the window that has the focus (HWND_NOTOPMOST
+ * alone would lift it above that one). Call before
+ * SDL_SetWindowAlwaysOnTop(false). Nothing on Linux. */
+void bs_window_os_step_back(SDL_Window *window);
+/* The window's styles for the log ("popup, no caption, topmost"), "" on
+ * Linux. */
+void bs_window_os_describe(SDL_Window *window, char *out, size_t size);
 
 #endif

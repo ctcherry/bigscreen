@@ -326,6 +326,10 @@ typedef struct bs_screen_model {
      * grace). The window counts as hidden: the loop doesn't draw until it
      * is back. */
     bool display_gone;
+    /* Appended by Windows ticket 34: how many toggle_fullscreen presses
+     * the core has taken (never while wants_text). The loop toggles the
+     * window each time it moves. */
+    uint32_t fullscreen_toggles;
 } bs_screen_model;
 
 /* ---- Reading ------------------------------------------------------------ */

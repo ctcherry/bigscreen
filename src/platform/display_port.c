@@ -33,6 +33,7 @@ struct bs_display_adapter {
     uint32_t pending_id;
     bool pending_restore;
     bool pending_wrote_marker;
+    unsigned applied; /* switches and put-backs applied (ticket 34) */
 };
 
 /* Monotonic ms, for the start-up line. */
@@ -232,6 +233,8 @@ size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx
         BS_LOG_I("display", "%s %s%s%s", a->pending_restore ? "restore" : "switch", r.applied ? "applied" : "failed",
                  r.reason[0] ? ": " : "", r.reason);
         settle_marker(a, r.applied);
+        if (r.applied)
+            a->applied++;
         deliver(ctx, r.applied);
         n++;
     }
@@ -370,3 +373,5 @@ void bs_display_adapter_destroy(bs_display_adapter *a)
 }
 
 const bs_display_port *bs_display_adapter_port(bs_display_adapter *a) { return &a->port; }
+
+unsigned bs_display_adapter_applied(const bs_display_adapter *a) { return a ? a->applied : 0; }

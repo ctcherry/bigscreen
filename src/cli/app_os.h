@@ -33,6 +33,7 @@ typedef struct bs_app_window {
     const char *font_dir;
     const char *cache_dir; /* saved GL programs go under it */
     bool bench; /* --bench */
+    bool windowed; /* [ui] fullscreen = false: start in a normal window */
     struct bs_artwork *artwork; /* may be NULL */
     const char *art_dir;
     /* Try again on the Error page: start over and return the new core

@@ -17,9 +17,19 @@
  * Icons: SDL_RegisterApp sets only the class's icons, so WM_GETICON on the
  * window answered 0 for ICON_BIG, ICON_SMALL and ICON_SMALL2 (winbox).
  * The window gets its own from the exe's icon resource (bigscreen.rc's
- * icon 1), each at the system's size, loaded once for the process. */
+ * icon 1), each at the system's size, loaded once for the process.
+ *
+ * Fullscreen (ticket 34): the window's own GWL_STYLE, GWL_EXSTYLE and
+ * rect are read against its monitor's, so a caption or a frame that SDL's
+ * flag doesn't show is still found and put back. Stepping back on losing
+ * the focus puts the window just below the one that took it, which also
+ * ends its topmost status (SetWindowPos: a topmost window placed after a
+ * non-topmost one loses it), so Alt+Tab's choice shows at once. Window
+ * ghosting is off for the process: Windows' "Not Responding" stand-in
+ * has a caption and frame. */
 #include "ui/window_os.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
@@ -126,6 +136,10 @@ bs_window_os *bs_window_os_attach(SDL_Window *window)
     HWND hwnd = hwnd_of(window);
     if (!hwnd)
         return NULL;
+    /* No "Not Responding" ghost: a stall (a driver's swap through a TV
+     * re-lock) would put a captioned copy of the window over the TV
+     * (ticket 34). Task Manager still ends a hung bigscreen. */
+    DisableProcessWindowsGhosting();
     bs_window_os *w = bs_xcalloc(1, sizeof *w);
     w->hwnd = hwnd;
     w->subclassed = SetWindowSubclass(hwnd, subclass_proc, SUBCLASS_ID, (DWORD_PTR)w);
@@ -161,3 +175,61 @@ bool bs_window_os_minimized(bs_window_os *w)
     return minimized;
 }
 bool bs_window_os_display_off(const bs_window_os *w) { return w && w->display_off; }
+
+void bs_window_os_describe(SDL_Window *window, char *out, size_t size)
+{
+    HWND hwnd = hwnd_of(window);
+    if (!hwnd) {
+        snprintf(out, size, "no window");
+        return;
+    }
+    LONG style = GetWindowLongW(hwnd, GWL_STYLE), ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+    RECT r = {0};
+    GetWindowRect(hwnd, &r);
+    snprintf(out, size, "%s, %s%s, %s, %ldx%ld at %ld,%ld (style 0x%08lx, ex 0x%08lx)",
+             (style & WS_POPUP) ? "popup" : "overlapped", (style & WS_CAPTION) == WS_CAPTION ? "caption" : "no caption",
+             (style & WS_THICKFRAME) ? ", sizing frame" : "", (ex & WS_EX_TOPMOST) ? "topmost" : "not topmost",
+             (long)(r.right - r.left), (long)(r.bottom - r.top), (long)r.left, (long)r.top, (unsigned long)style,
+             (unsigned long)ex);
+}
+
+bool bs_window_os_fullscreen_intact(SDL_Window *window, bool topmost, char *why, size_t size)
+{
+    HWND hwnd = hwnd_of(window);
+    if (!hwnd)
+        return true;
+    LONG style = GetWindowLongW(hwnd, GWL_STYLE), ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+    MONITORINFO mi = {.cbSize = sizeof mi};
+    RECT r = {0};
+    bool covers = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi) && GetWindowRect(hwnd, &r) &&
+                  EqualRect(&r, &mi.rcMonitor);
+    const char *wrong = NULL;
+    if (IsIconic(hwnd))
+        wrong = "minimised"; /* not ours to undo: the Household minimised it */
+    else if (style & (WS_CAPTION | WS_THICKFRAME))
+        wrong = (style & WS_CAPTION) ? "it has a caption" : "it has a sizing frame";
+    else if (!covers)
+        wrong = "it doesn't cover its monitor";
+    else if (topmost && !(ex & WS_EX_TOPMOST))
+        wrong = "it isn't on top";
+    if (!wrong || IsIconic(hwnd))
+        return true;
+    char now[160];
+    bs_window_os_describe(window, now, sizeof now);
+    snprintf(why, size, "%s (%s; the monitor is %ldx%ld at %ld,%ld)", wrong, now,
+             (long)(mi.rcMonitor.right - mi.rcMonitor.left), (long)(mi.rcMonitor.bottom - mi.rcMonitor.top),
+             (long)mi.rcMonitor.left, (long)mi.rcMonitor.top);
+    return false;
+}
+
+void bs_window_os_step_back(SDL_Window *window)
+{
+    HWND hwnd = hwnd_of(window);
+    if (!hwnd || !(GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST))
+        return;
+    HWND fg = GetForegroundWindow();
+    /* Below a non-topmost foreground window (ending our topmost status in
+     * the same move); with none, or a topmost one, behind every topmost. */
+    HWND after = fg && fg != hwnd && !(GetWindowLongW(fg, GWL_EXSTYLE) & WS_EX_TOPMOST) ? fg : HWND_NOTOPMOST;
+    SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}

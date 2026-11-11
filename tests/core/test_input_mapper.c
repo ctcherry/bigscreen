@@ -128,6 +128,7 @@ static void test_keyboard_defaults(void)
         {"M", "menu"}, {"Application", "menu"}, {"/", "search"},
         {"Home", "first"}, {"End", "last"}, {"PageUp", "page_up"}, {"PageDown", "page_down"},
         {"Left Shift", "fast_modifier"}, {"Right Shift", "fast_modifier"},
+        {"F", "toggle_fullscreen"},
     };
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++)
         CHECK_STR(maps_to(r, t[i].name, 0), t[i].action);
@@ -399,6 +400,18 @@ static void test_in_text_mode_letters_digits_and_space_type_instead(void)
     EXPECT_TAP(r, "Backspace", 14, "back:press back:release");
     EXPECT_TAP(r, "Down", 108, "down:press down:release");
     EXPECT_TAP(r, "/", 53, "search:press search:release");
+    EXPECT_TAP(r, "F", 33, ""); /* toggle_fullscreen's F types too (ticket 34) */
+    rig_free(r);
+}
+
+static void test_toggle_fullscreen_is_f_and_can_be_remapped(void)
+{
+    rig *r = rig_new(NULL);
+    EXPECT_TAP(r, "F", 33, "toggle_fullscreen:press toggle_fullscreen:release");
+    rig_free(r);
+    r = rig_new("[keys]\ntoggle_fullscreen = [\"F11\"]\n");
+    CHECK_STR(maps_to(r, "F11", 87), "toggle_fullscreen");
+    CHECK_STR(maps_to(r, "F", 33), "-");
     rig_free(r);
 }
 
@@ -528,6 +541,30 @@ static void test_search_types_letters_and_backspace_goes_back(void)
     test_env_free(env);
 }
 
+/* Windows ticket 34: the core counts toggle_fullscreen presses for the
+ * loop, anywhere but where text is typed, whichever key is bound. */
+static void test_the_core_counts_fullscreen_toggles_but_not_in_search(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 3, "[keys]\ntoggle_fullscreen = [\"F\", \"F11\"]\n");
+    CHECK_INT(bs_core_model(core)->fullscreen_toggles, 0);
+    ckey(core, "F", 33, true);
+    ckey(core, "F", 33, false);
+    CHECK_INT(bs_core_model(core)->fullscreen_toggles, 1);
+    CHECK_INT(bs_model_top(bs_core_model(core))->kind, BS_SCREEN_movies_grid); /* nothing else moved */
+    ckey(core, "/", 53, true);
+    ckey(core, "/", 53, false);
+    CHECK(bs_core_model(core)->wants_text);
+    ckey(core, "F", 33, true); /* types */
+    ckey(core, "F", 33, false);
+    ckey(core, "F11", 87, true); /* not a letter, but text is typed: ignored */
+    ckey(core, "F11", 87, false);
+    CHECK_INT(bs_core_model(core)->fullscreen_toggles, 1);
+    ckey(core, "Escape", 1, true);
+    ckey(core, "Escape", 1, false);
+    test_env_free(env);
+}
+
 static void test_bad_keys_entries_raise_notices_and_blocking_ones_reach_the_error_page(void)
 {
     test_env *env = test_env_new();
@@ -550,6 +587,11 @@ static void test_bad_keys_entries_raise_notices_and_blocking_ones_reach_the_erro
     }
     CHECK(both);
     CHECK(unbound);
+    /* F still toggles the window on the Error page (ticket 34) */
+    ckey(core, "F", 33, true);
+    ckey(core, "F", 33, false);
+    CHECK_INT(bs_core_model(core)->fullscreen_toggles, 1);
+    CHECK_INT(bs_model_top(bs_core_model(core))->kind, BS_SCREEN_error_page);
     /* a bad [keys] can't lock anyone out: Enter on the Error page still works (Try again) */
     ckey(core, "Return", 28, true);
     ckey(core, "Return", 28, false);
@@ -579,10 +621,12 @@ int main(void)
     RUN(test_the_menu_key_acts_at_once_with_no_long_press);
     RUN(test_in_text_mode_letters_digits_and_space_type_instead);
     RUN(test_the_error_page_always_takes_enter_escape_and_the_arrows);
+    RUN(test_toggle_fullscreen_is_f_and_can_be_remapped);
     RUN(test_a_held_arrow_walks_the_grid_with_the_core_deadlines);
     RUN(test_a_grid_goes_to_16_a_second_after_2_seconds);
     RUN(test_a_held_select_opens_the_menu_at_500ms_and_a_tap_opens_the_title);
     RUN(test_search_types_letters_and_backspace_goes_back);
+    RUN(test_the_core_counts_fullscreen_toggles_but_not_in_search);
     RUN(test_bad_keys_entries_raise_notices_and_blocking_ones_reach_the_error_page);
     return test_report();
 }

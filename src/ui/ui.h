@@ -32,7 +32,9 @@
 typedef struct bs_ui_options {
     const char *font_dir; /* holds Inter-*.ttf */
     const char *cache_dir; /* linked GL programs are saved under it (gfx.h); NULL = not saved */
-    bool windowed;        /* dev: a 1920x1080 window instead of fullscreen */
+    bool windowed;        /* start in a normal window, two thirds of the display
+                             ([ui] fullscreen = false, or BIGSCREEN_WINDOWED);
+                             F toggles (ticket 34) */
     /* Dev (BIGSCREEN_WINDOW_SIZE): a window of exactly this many
      * framebuffer pixels, not resizable, so the window manager neither
      * maximises nor tiles it (a true 16:9 frame for screenshots). Implies

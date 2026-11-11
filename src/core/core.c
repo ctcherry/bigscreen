@@ -114,6 +114,8 @@ struct bs_core {
     bs_bg_checks *checks;
     bool checks_due;        /* start the background checks on the next tick */
     bool retry_requested;   /* the Error page's Try again */
+    /* Windows ticket 34 */
+    uint32_t fullscreen_toggles; /* toggle_fullscreen presses taken */
 };
 
 /* Revisions are numbered across cores, so the renderer, which compares them,
@@ -518,6 +520,16 @@ static bool open_menu(bs_core *core)
 
 void bs_core_on_action(bs_core *core, const bs_action_event *event)
 {
+    /* Fullscreen or a window (Windows ticket 34): the loop's to carry out,
+     * on any screen, playback and the Error page included, but never while
+     * text is typed (a key remapped from F would otherwise act in Search). */
+    if (event->action == BS_ACTION_TOGGLE_FULLSCREEN) {
+        if (event->phase == BS_ACTION_PRESS && !bs_core_model(core)->wants_text) {
+            core->fullscreen_toggles++;
+            core->model_dirty = true;
+        }
+        return;
+    }
     if (event->phase == BS_ACTION_RELEASE) {
         /* Only a screen that asks for releases sees them (action.h). */
         bs_screen *top = top_screen(core);
@@ -1185,6 +1197,7 @@ const bs_screen_model *bs_core_model(bs_core *core)
     bs_rail_build_model(core, &core->rail, &core->model);
     core->model.quit_requested = core->quit_requested;
     core->model.retry_requested = core->retry_requested;
+    core->model.fullscreen_toggles = core->fullscreen_toggles;
     core->model.display_gone = bs_playback_display_lost(core->playback); /* ticket 17 */
     for (size_t i = 0; i < bs_notices_count(core->notices); i++)
         bs_model_add_notice(&core->model, bs_notices_key_at(core->notices, i), bs_notices_sentence_at(core->notices, i));

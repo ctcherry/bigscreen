@@ -105,12 +105,19 @@
     "\n" \
     "#[mpv]\n" \
     "\n" \
+    "# ---- Window ------------------------------------------------------------------\n" \
+    "\n" \
+    "#[ui]\n" \
+    "# Start fullscreen (borderless, on top while it has the focus); false\n" \
+    "# starts in a normal window. F switches between the two.\n" \
+    "#fullscreen = true\n" \
+    "\n" \
     "# ---- Keys ----------------------------------------------------------------------\n" \
     "# Rebind an action to SDL key names or \"scancode:N\" (run `bigscreen keys`\n" \
     "# to see what a remote sends). A listed action replaces its defaults.\n" \
     "# Actions: up down left right select back menu search home first last\n" \
     "# page_up page_down play_pause stop seek_forward seek_back fast_forward\n" \
-    "# rewind next_chapter prev_chapter fast_modifier\n" \
+    "# rewind next_chapter prev_chapter fast_modifier toggle_fullscreen\n" \
     "\n" \
     "#[keys]\n" \
     "#select = [\"Return\", \"KP_Enter\"]\n"
