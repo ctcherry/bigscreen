@@ -138,6 +138,8 @@ static const struct {
     {BS_ACTION_FAST_MODIFIER, "Left Shift"},
     {BS_ACTION_FAST_MODIFIER, "Right Shift"},
     {BS_ACTION_TOGGLE_FULLSCREEN, "F"}, /* Windows ticket 34; types in text mode */
+    {BS_ACTION_SHOW_HELP, "?"},         /* Windows ticket 36: Shift+/ on US layouts (bs_raw_key.typed) */
+    {BS_ACTION_SHOW_HELP, "F1"},
     /* remote */
     {BS_ACTION_BACK, "AC Back"},
     {BS_ACTION_BACK, "AC Exit"},
@@ -163,7 +165,8 @@ static const struct {
 /* ---- The key map ------------------------------------------------------------------ */
 
 typedef struct entry {
-    char *id; /* identity */
+    char *id;   /* identity */
+    char *name; /* as SDL names it ("Return" for "enter"), or "scancode:N" */
     bs_action action;
 } entry;
 
@@ -173,19 +176,28 @@ typedef struct keymap {
     size_t cap;
 } keymap;
 
-static void keymap_add(keymap *k, const char *id, bs_action action)
+static void keymap_add(keymap *k, const char *id, const char *name, bs_action action)
 {
     if (k->count == k->cap) {
         k->cap = k->cap ? k->cap * 2 : 64;
         k->items = bs_xrealloc(k->items, k->cap * sizeof *k->items);
     }
-    k->items[k->count++] = (entry){bs_xstrdup(id), action};
+    k->items[k->count++] = (entry){bs_xstrdup(id), bs_xstrdup(name), action};
+}
+
+/* The name a configured key is shown by: SDL's for an alias. */
+static const char *shown_name(const char *key)
+{
+    char *scratch;
+    return strncmp(key, "scancode:", 9) == 0 ? key : canonical(key, &scratch);
 }
 
 static void keymap_free(keymap *k)
 {
-    for (size_t i = 0; i < k->count; i++)
+    for (size_t i = 0; i < k->count; i++) {
         free(k->items[i].id);
+        free(k->items[i].name);
+    }
     free(k->items);
     *k = (keymap){0};
 }
@@ -254,7 +266,7 @@ static void build(keymap *k, const bs_config *config, bs_key_name_known_fn known
                 free(id);
                 continue;
             }
-            keymap_add(&mine, id, action);
+            keymap_add(&mine, id, shown_name(b->keys[j]), action);
             free(id);
         }
     }
@@ -262,7 +274,7 @@ static void build(keymap *k, const bs_config *config, bs_key_name_known_fn known
     /* Configured keys first, then the defaults of the Actions that weren't
      * configured, minus any key that was given to another Action. */
     for (size_t i = 0; i < mine.count; i++)
-        keymap_add(k, mine.items[i].id, mine.items[i].action);
+        keymap_add(k, mine.items[i].id, mine.items[i].name, mine.items[i].action);
     for (size_t i = 0; i < sizeof defaults / sizeof defaults[0]; i++) {
         if (configured[defaults[i].action])
             continue;
@@ -271,7 +283,7 @@ static void build(keymap *k, const bs_config *config, bs_key_name_known_fn known
         if (!id)
             continue;
         if (!keymap_find(&mine, id))
-            keymap_add(k, id, defaults[i].action);
+            keymap_add(k, id, defaults[i].key, defaults[i].action);
         free(id);
     }
     keymap_free(&mine);
@@ -310,7 +322,8 @@ typedef struct slot {
     bool used;
     char id[96];
     bs_action action;
-    bool long_press;   /* select from a key: waits for the release */
+    bool long_press;   /* waits for the release: select from a key, search from the pad's View */
+    bs_action long_action; /* what a long press fires: menu, or show_help (View) */
     bool consumed;     /* the long-press fired */
     int64_t pressed_ms;
     int64_t repeat_next_us; /* -1 = does not repeat */
@@ -374,6 +387,19 @@ bool bs_input_mapper_lookup(const bs_input_mapper *m, const char *name, int kern
     return lookup_id(m, name, kernel_code, out);
 }
 
+size_t bs_input_mapper_keys_for(const bs_input_mapper *m, bs_action action, const char **out, size_t max)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < m->map.count; i++) {
+        if (m->map.items[i].action != action)
+            continue;
+        if (n < max)
+            out[n] = m->map.items[i].name;
+        n++;
+    }
+    return n < max ? n : max;
+}
+
 /* The Error page's way out, whatever [keys] says. */
 static bool error_page_key(const char *name, bs_action *out)
 {
@@ -405,6 +431,19 @@ static bool types_text(const char *name)
     return name[0] && !name[1] && isalnum((unsigned char)name[0]);
 }
 
+/* One character (one UTF-8 sequence, not a control): a key that types it. */
+static bool one_char(const char *s)
+{
+    unsigned char c = (unsigned char)s[0];
+    if (c < 0x20 || c == 0x7f)
+        return false;
+    size_t len = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+    for (size_t i = 1; i < len; i++)
+        if (((unsigned char)s[i] & 0xc0) != 0x80)
+            return false;
+    return s[len] == '\0';
+}
+
 static bool repeats(bs_action a) { return bs_action_is_direction(a) || a == BS_ACTION_PAGE_UP || a == BS_ACTION_PAGE_DOWN; }
 
 static slot *find_slot(bs_input_mapper *m, const char *id)
@@ -420,7 +459,9 @@ static void emit_one(bs_input_emit_fn emit, void *user, bs_action action, bs_act
     emit(user, &(bs_action_event){.action = action, .phase = phase});
 }
 
-static void slot_down(bs_input_mapper *m, const char *id, bs_action action, bool long_press_ok, int64_t now_ms,
+/* `long_action` BS_ACTION_COUNT: fires at once (or repeats); else waits
+ * for the release, and fires `long_action` instead if held to the mark. */
+static void slot_down(bs_input_mapper *m, const char *id, bs_action action, bs_action long_action, int64_t now_ms,
                       bs_input_emit_fn emit, void *user)
 {
     if (find_slot(m, id))
@@ -433,8 +474,9 @@ static void slot_down(bs_input_mapper *m, const char *id, bs_action action, bool
         return; /* a keyboard with 24 keys down at once is not a keyboard */
     *s = (slot){.used = true, .action = action, .pressed_ms = now_ms, .repeat_next_us = -1};
     snprintf(s->id, sizeof s->id, "%s", id);
-    if (long_press_ok && action == BS_ACTION_SELECT) {
+    if (long_action != BS_ACTION_COUNT) {
         s->long_press = true;
+        s->long_action = long_action;
         return;
     }
     if (repeats(action))
@@ -471,15 +513,27 @@ void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t n
     }
     bs_action action;
     bool mapped = false;
-    if (ctx->error_page && error_page_key(name, &action))
+    if (ctx->error_page && error_page_key(name, &action)) {
         mapped = true;
-    else if (ctx->text_mode && types_text(name))
+    } else if (ctx->text_mode && types_text(name)) {
         return;
-    else
-        mapped = lookup_id(m, name, key->kernel_code, &action);
+    } else {
+        /* A symbol bound by itself ("?") wins over its key's plain name
+         * ("/"), except where text is typed: there it is a character. */
+        const char *typed = key->typed;
+        if (typed && typed[0] && !(ctx->text_mode && one_char(typed)))
+            mapped = lookup_id(m, typed, 0, &action);
+        if (!mapped)
+            mapped = lookup_id(m, name, key->kernel_code, &action);
+        /* show_help on a key that types (a remapped "h") types instead;
+         * F1 still opens it (ticket 36, as F for fullscreen in ticket 34). */
+        if (mapped && ctx->text_mode && action == BS_ACTION_SHOW_HELP && one_char(name))
+            return;
+    }
     if (!mapped)
         return;
-    slot_down(m, id, action, !ctx->error_page, now_ms, emit, user);
+    bool long_press = !ctx->error_page && action == BS_ACTION_SELECT;
+    slot_down(m, id, action, long_press ? BS_ACTION_MENU : BS_ACTION_COUNT, now_ms, emit, user);
 }
 
 void bs_input_mapper_on_held(bs_input_mapper *m, const char *source, bs_action action, bool down, int64_t now_ms,
@@ -487,10 +541,13 @@ void bs_input_mapper_on_held(bs_input_mapper *m, const char *source, bs_action a
 {
     char id[96];
     snprintf(id, sizeof id, "held:%s", source);
-    if (down)
-        slot_down(m, id, action, false, now_ms, emit, user);
-    else
+    if (!down) {
         slot_up(m, id, emit, user);
+        return;
+    }
+    /* The pad's View: a tap searches (on the release), a hold shows the
+     * keys (ticket 36). */
+    slot_down(m, id, action, action == BS_ACTION_SEARCH ? BS_ACTION_SHOW_HELP : BS_ACTION_COUNT, now_ms, emit, user);
 }
 
 void bs_input_mapper_tick(bs_input_mapper *m, int64_t now_ms, const bs_input_context *ctx, bs_input_emit_fn emit,
@@ -502,8 +559,8 @@ void bs_input_mapper_tick(bs_input_mapper *m, int64_t now_ms, const bs_input_con
             continue;
         if (s->long_press && !s->consumed && now_ms - s->pressed_ms >= BS_LONG_PRESS_MS) {
             s->consumed = true;
-            emit_one(emit, user, BS_ACTION_MENU, BS_ACTION_PRESS);
-            emit_one(emit, user, BS_ACTION_MENU, BS_ACTION_RELEASE);
+            emit_one(emit, user, s->long_action, BS_ACTION_PRESS);
+            emit_one(emit, user, s->long_action, BS_ACTION_RELEASE);
             continue;
         }
         int steps = 0;

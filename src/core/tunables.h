@@ -60,6 +60,10 @@
 #define BS_REPEAT_FAST_AFTER_MS 2000
 #define BS_LONG_PRESS_MS 500
 
+/* The keys overlay (Windows ticket 36): it closes by itself after this long
+ * with no input. */
+#define BS_HELP_TIMEOUT_MS 30000
+
 /* Notices */
 #define BS_NOTICE_TOAST_MS 8000
 #define BS_NOTICE_MAX 32 /* more than this are dropped (oldest kept); nothing honest raises that many */

@@ -9,6 +9,7 @@
 #include "core/catalog_sync.h"
 #include "core/core_internal.h"
 #include "core/fs_errors.h"
+#include "core/help.h"
 #include "core/input_mapper.h"
 #include "core/library.h"
 #include "core/log.h"
@@ -116,6 +117,12 @@ struct bs_core {
     bool retry_requested;   /* the Error page's Try again */
     /* Windows ticket 34 */
     uint32_t fullscreen_toggles; /* toggle_fullscreen presses taken */
+    /* Windows ticket 36: the keys overlay. While it is open the core takes
+     * every input; `swallowed` holds the Actions whose press it took, so
+     * their releases don't reach the screen beneath either. */
+    bool help_open;
+    int64_t help_due_ms; /* monotonic: it closes by itself; only while open */
+    bool help_swallowed[BS_ACTION_COUNT];
 };
 
 /* Revisions are numbered across cores, so the renderer, which compares them,
@@ -482,6 +489,51 @@ void bs_core_close(bs_core *core)
 
 /* ---- Inputs ----------------------------------------------------------------- */
 
+/* ---- The keys overlay (Windows ticket 36) ----
+ * Opened by show_help over any screen (the stack is left alone, so the
+ * screen beneath keeps its state); closed by show_help, Back, a click, or
+ * BS_HELP_TIMEOUT_MS after the last input, timed on the Clock. */
+static void help_touch(bs_core *core) { core->help_due_ms = monotonic_now(core) + BS_HELP_TIMEOUT_MS; }
+
+static void help_set(bs_core *core, bool open)
+{
+    if (core->help_open == open)
+        return;
+    core->help_open = open;
+    core->help_due_ms = -1;
+    if (open)
+        help_touch(core);
+    core->model_dirty = true;
+    BS_LOG_D("core", "keys overlay %s", open ? "open" : "closed");
+}
+
+bool bs_core_help_shown(const bs_core *core) { return core->help_open; }
+
+void bs_core_help_input(bs_core *core, bool close)
+{
+    if (!core->help_open)
+        return;
+    if (close)
+        help_set(core, false);
+    else
+        help_touch(core);
+}
+
+/* A press or repeat while the overlay is open: it takes them all. Back
+ * and show_help close it. A press is remembered so its release, which may
+ * come after the overlay closed, never reaches the screen beneath; a key
+ * held from before keeps its release (a scrub in playback ends). */
+static void help_on_action(bs_core *core, const bs_action_event *event)
+{
+    bs_action a = event->action;
+    if (event->phase == BS_ACTION_PRESS)
+        core->help_swallowed[a] = true;
+    if (event->phase == BS_ACTION_PRESS && (a == BS_ACTION_BACK || a == BS_ACTION_SHOW_HELP))
+        help_set(core, false);
+    else
+        help_touch(core);
+}
+
 /* The Menu Action, declined by the top screen: opens the Menu overlay for
  * the focused item, or for the content screen's own subject when the focus
  * is on something without one (the Movie page's buttons). Nothing opens
@@ -527,6 +579,25 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event)
         if (event->phase == BS_ACTION_PRESS && !bs_core_model(core)->wants_text) {
             core->fullscreen_toggles++;
             core->model_dirty = true;
+        }
+        if (core->help_open && event->phase != BS_ACTION_RELEASE)
+            help_touch(core);
+        return;
+    }
+    /* The keys overlay (Windows ticket 36) takes everything first, on any
+     * screen. The Input Mapper keeps a show_help key that types (?) out
+     * of Search's text, so here it always opens. */
+    if (event->phase == BS_ACTION_RELEASE && core->help_swallowed[event->action]) {
+        core->help_swallowed[event->action] = false;
+        return;
+    }
+    if (core->help_open && event->phase != BS_ACTION_RELEASE) {
+        help_on_action(core, event);
+        return;
+    }
+    if (event->action == BS_ACTION_SHOW_HELP) {
+        if (event->phase == BS_ACTION_PRESS) {
+            help_set(core, true);
         }
         return;
     }
@@ -603,6 +674,10 @@ void bs_core_on_held_action(bs_core *core, const char *source, bs_action action,
 void bs_core_on_text(bs_core *core, const char *utf8)
 {
     const bs_screen *content = bs_core_content_screen(core);
+    if (core->help_open) {
+        help_touch(core); /* nothing types under the keys overlay */
+        return;
+    }
     if (!content || bs_core_overlay_on_top(core) || !ops_of(content)->on_text)
         return;
     if (ops_of(content)->on_text(core, (bs_screen *)content, utf8))
@@ -660,6 +735,8 @@ int64_t bs_core_next_deadline_ms(const bs_core *core)
     int64_t next = earliest(checks_deadline(core), bs_playback_next_deadline_ms(core->playback));
     next = earliest(next, bs_notices_next_deadline_ms(core->notices));
     next = earliest(next, bs_input_mapper_next_deadline_ms(core->mapper));
+    if (core->help_open)
+        next = earliest(next, core->help_due_ms);
     return core->checks_due ? monotonic_now(core) : next;
 }
 
@@ -1157,6 +1234,8 @@ void bs_core_tick(bs_core *core)
     }
     if (bs_playback_tick(core, core->playback, now))
         core->model_dirty = true;
+    if (core->help_open && now >= core->help_due_ms)
+        help_set(core, false); /* no input for BS_HELP_TIMEOUT_MS */
 }
 
 /* ---- Screen Model ------------------------------------------------------------ */
@@ -1207,6 +1286,18 @@ const bs_screen_model *bs_core_model(bs_core *core)
     {
         const bs_screen *content_screen = bs_core_content_screen(core);
         core->model.wants_text = content_screen && ops_of(content_screen)->on_text && !bs_core_overlay_on_top(core);
+        if (core->help_open) {
+            bs_help_context context = BS_HELP_IN_BROWSE;
+            if (content_screen && content_screen->kind == BS_SCREEN_playback)
+                context = BS_HELP_IN_PLAYBACK;
+            else if (content_screen && (content_screen->kind == BS_SCREEN_error_page ||
+                                        content_screen->kind == BS_SCREEN_library_wait))
+                context = BS_HELP_IN_ERROR_PAGE;
+            else if (core->model.wants_text)
+                context = BS_HELP_IN_TEXT;
+            bs_help_build(core->mapper, context, &core->model.help);
+            core->model.wants_text = false; /* its keys close it; nothing types beneath */
+        }
     }
     core->model.next_deadline_ms = bs_core_next_deadline_ms(core);
     core->model.revision = ++model_revision;

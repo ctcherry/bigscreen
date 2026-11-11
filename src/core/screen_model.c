@@ -119,6 +119,23 @@ static void free_notices(bs_model_notices *n)
     free(n->toast);
 }
 
+void bs_model_help_free(bs_model_help *h)
+{
+    for (int g = 0; g < BS_HELP_GROUP_COUNT; g++) {
+        bs_model_help_section *sec = &h->groups[g];
+        for (size_t i = 0; i < sec->row_count; i++) {
+            free(sec->rows[i].label);
+            for (size_t k = 0; k < sec->rows[i].key_count; k++)
+                free(sec->rows[i].keys[k]);
+        }
+        free(sec->rows);
+    }
+    free(h->title);
+    free(h->note);
+    free(h->footer);
+    *h = (bs_model_help){0};
+}
+
 void bs_model_clear(bs_screen_model *model)
 {
     for (size_t i = 0; i < model->screen_count; i++)
@@ -130,6 +147,7 @@ void bs_model_clear(bs_screen_model *model)
     free_info(&model->info);
     free_playback(&model->playback);
     free_notices(&model->notices);
+    bs_model_help_free(&model->help);
     *model = (bs_screen_model){
         .focus = {-1, -1},
         .next_deadline_ms = -1,

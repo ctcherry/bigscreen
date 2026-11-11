@@ -121,7 +121,7 @@
     "# to see what a remote sends). A listed action replaces its defaults.\n" \
     "# Actions: up down left right select back menu search home first last\n" \
     "# page_up page_down play_pause stop seek_forward seek_back fast_forward\n" \
-    "# rewind next_chapter prev_chapter fast_modifier toggle_fullscreen\n" \
+    "# rewind next_chapter prev_chapter fast_modifier toggle_fullscreen show_help\n" \
     "\n" \
     "#[keys]\n" \
     "#select = [\"Return\", \"KP_Enter\"]\n"

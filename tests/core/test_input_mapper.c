@@ -81,8 +81,24 @@ static void rig_free(rig *r)
 
 static void key(rig *r, const char *name, int code, bool down)
 {
-    bs_input_mapper_on_key(r->m, &(bs_raw_key){name, code, down}, r->now, &r->ctx, record, &r->out);
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){name, code, down, NULL}, r->now, &r->ctx, record, &r->out);
 }
+
+/* A key with Shift held: `typed` is what SDL's layout gives with it (keys.c). */
+static char *tap_typed(rig *r, const char *name, const char *typed, int code)
+{
+    r->out.n = 0;
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){name, code, true, typed}, r->now, &r->ctx, record, &r->out);
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){name, code, false, typed}, r->now, &r->ctx, record, &r->out);
+    return dump(&r->out);
+}
+
+#define EXPECT_TYPED(r, name, typed, code, expected)                                       \
+    do {                                                                                   \
+        char *got_ = tap_typed((r), (name), (typed), (code));                              \
+        CHECK_STR(got_, (expected));                                                       \
+        free(got_);                                                                        \
+    } while (0)
 
 /* Moves time to `ms` in 5 ms steps, ticking, as the loop would. */
 static void run_to(rig *r, int64_t ms)
@@ -129,6 +145,7 @@ static void test_keyboard_defaults(void)
         {"Home", "first"}, {"End", "last"}, {"PageUp", "page_up"}, {"PageDown", "page_down"},
         {"Left Shift", "fast_modifier"}, {"Right Shift", "fast_modifier"},
         {"F", "toggle_fullscreen"},
+        {"?", "show_help"}, {"F1", "show_help"},
     };
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++)
         CHECK_STR(maps_to(r, t[i].name, 0), t[i].action);
@@ -204,8 +221,8 @@ static void test_scancode_matches_the_kernel_code(void)
 
 static void test_unknown_action_and_unknown_key_are_skipped_with_a_warning(void)
 {
-    rig *r = rig_new("[keys]\nteleport = [\"F1\"]\nsearch = [\"bogus key\", \"F3\"]\n");
-    CHECK_STR(maps_to(r, "F1", 0), "-");
+    rig *r = rig_new("[keys]\nteleport = [\"F11\"]\nsearch = [\"bogus key\", \"F3\"]\n");
+    CHECK_STR(maps_to(r, "F11", 0), "-");
     CHECK_STR(maps_to(r, "F3", 0), "search");
     CHECK_STR(maps_to(r, "bogus key", 0), "-");
     CHECK_INT(r->problems.count, 2);
@@ -415,6 +432,80 @@ static void test_toggle_fullscreen_is_f_and_can_be_remapped(void)
     rig_free(r);
 }
 
+/* Windows ticket 36. SDL 3.4 names Shift+/ by its unshifted key, "/";
+ * keys.c passes "?" beside it from the layout. A binding of the symbol
+ * wins; without one the key is "/" (search) as before. */
+static void test_show_help_is_question_mark_and_f1(void)
+{
+    rig *r = rig_new(NULL);
+    EXPECT_TAP(r, "F1", 59, "show_help:press show_help:release");
+    EXPECT_TYPED(r, "/", "?", 53, "show_help:press show_help:release"); /* US, UK */
+    EXPECT_TYPED(r, "\xc3\x9f", "?", 12, "show_help:press show_help:release"); /* German: Shift+ß */
+    EXPECT_TYPED(r, ",", "?", 50, "show_help:press show_help:release");   /* French: Shift+, */
+    EXPECT_TAP(r, "?", 0, "show_help:press show_help:release");         /* a layout with ? unshifted */
+    EXPECT_TAP(r, "/", 53, "search:press search:release");
+    EXPECT_TYPED(r, "1", "!", 2, "");                                     /* "!" isn't bound: the 1 key, unbound */
+    EXPECT_TYPED(r, "Down", NULL, 108, "down:press down:release");
+    rig_free(r);
+}
+
+static void test_in_text_mode_question_mark_types_and_f1_opens_help(void)
+{
+    rig *r = rig_new(NULL);
+    r->ctx.text_mode = true;
+    EXPECT_TYPED(r, "/", "?", 53, "search:press search:release"); /* "?" types, the key is "/" as before */
+    EXPECT_TAP(r, "F1", 59, "show_help:press show_help:release");
+    rig_free(r);
+    r = rig_new("[keys]\nshow_help = [\"H\", \"-\", \"F2\"]\n");
+    r->ctx.text_mode = true;
+    EXPECT_TAP(r, "H", 35, "");  /* a letter types */
+    EXPECT_TAP(r, "-", 12, "");  /* so does a symbol */
+    EXPECT_TAP(r, "F2", 60, "show_help:press show_help:release");
+    r->ctx.text_mode = false;
+    EXPECT_TAP(r, "-", 12, "show_help:press show_help:release");
+    rig_free(r);
+}
+
+static void test_show_help_can_be_remapped(void)
+{
+    rig *r = rig_new("[keys]\nshow_help = [\"F2\"]\n");
+    CHECK_STR(maps_to(r, "F2", 60), "show_help");
+    CHECK_STR(maps_to(r, "F1", 59), "-");
+    EXPECT_TYPED(r, "/", "?", 53, "search:press search:release");
+    const char *keys[4];
+    CHECK_INT(bs_input_mapper_keys_for(r->m, BS_ACTION_SHOW_HELP, keys, 4), 1);
+    CHECK_STR(keys[0], "F2");
+    CHECK_INT(bs_input_mapper_keys_for(r->m, BS_ACTION_SELECT, keys, 4), 4);
+    CHECK_STR(keys[0], "Return");
+    rig_free(r);
+    r = rig_new("[keys]\nback = [\"esc\", \"scancode:158\"]\n"); /* an alias shows by SDL's name */
+    CHECK_INT(bs_input_mapper_keys_for(r->m, BS_ACTION_BACK, keys, 4), 2);
+    CHECK_STR(keys[0], "Escape");
+    CHECK_STR(keys[1], "scancode:158");
+    rig_free(r);
+}
+
+/* The pad's View: a tap searches on its release, a hold shows the keys. */
+static void test_a_held_view_shows_help_and_a_tap_searches(void)
+{
+    rig *r = rig_new(NULL);
+    bs_input_mapper_on_held(r->m, "pad0:view", BS_ACTION_SEARCH, true, r->now, record, &r->out);
+    run_to(r, 300);
+    CHECK_INT(r->out.n, 0);
+    bs_input_mapper_on_held(r->m, "pad0:view", BS_ACTION_SEARCH, false, r->now, record, &r->out);
+    char *s = dump(&r->out);
+    CHECK_STR(s, "search:press search:release");
+    free(s);
+    r->out.n = 0;
+    bs_input_mapper_on_held(r->m, "pad0:view", BS_ACTION_SEARCH, true, r->now, record, &r->out);
+    run_to(r, 300 + BS_LONG_PRESS_MS);
+    bs_input_mapper_on_held(r->m, "pad0:view", BS_ACTION_SEARCH, false, r->now, record, &r->out);
+    s = dump(&r->out);
+    CHECK_STR(s, "show_help:press show_help:release");
+    free(s);
+    rig_free(r);
+}
+
 static void test_the_error_page_always_takes_enter_escape_and_the_arrows(void)
 {
     rig *r = rig_new("[keys]\nselect = [\"F1\"]\nback = [\"F2\"]\nup = [\"F3\"]\ndown = [\"F4\"]\nleft = [\"F5\"]\n"
@@ -456,7 +547,7 @@ static bs_core *start_with_movies(test_env *env, size_t count, const char *keys_
 
 static void ckey(bs_core *core, const char *name, int code, bool down)
 {
-    bs_core_on_key(core, &(bs_raw_key){name, code, down});
+    bs_core_on_key(core, &(bs_raw_key){name, code, down, NULL});
 }
 
 /* Advances the fake clock in 10 ms steps, ticking the core when its deadline passes. */
@@ -622,6 +713,10 @@ int main(void)
     RUN(test_in_text_mode_letters_digits_and_space_type_instead);
     RUN(test_the_error_page_always_takes_enter_escape_and_the_arrows);
     RUN(test_toggle_fullscreen_is_f_and_can_be_remapped);
+    RUN(test_show_help_is_question_mark_and_f1);
+    RUN(test_in_text_mode_question_mark_types_and_f1_opens_help);
+    RUN(test_show_help_can_be_remapped);
+    RUN(test_a_held_view_shows_help_and_a_tap_searches);
     RUN(test_a_held_arrow_walks_the_grid_with_the_core_deadlines);
     RUN(test_a_grid_goes_to_16_a_second_after_2_seconds);
     RUN(test_a_held_select_opens_the_menu_at_500ms_and_a_tap_opens_the_title);

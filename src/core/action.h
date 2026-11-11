@@ -5,7 +5,8 @@
  *
  * The list is the spec's (Contracts → Actions) plus toggle_fullscreen
  * (Windows ticket 34: fullscreen or a normal window, the platform loop's
- * to carry out). Names are the ones used in the [keys] config section.
+ * to carry out) and show_help (Windows ticket 36: the keys overlay, the
+ * core's own). Names are the ones used in the [keys] config section.
  */
 #ifndef BS_ACTION_H
 #define BS_ACTION_H
@@ -36,7 +37,8 @@
     X(NEXT_CHAPTER, "next_chapter")                                                        \
     X(PREV_CHAPTER, "prev_chapter")                                                        \
     X(FAST_MODIFIER, "fast_modifier")                                                      \
-    X(TOGGLE_FULLSCREEN, "toggle_fullscreen")
+    X(TOGGLE_FULLSCREEN, "toggle_fullscreen")                                              \
+    X(SHOW_HELP, "show_help")
 
 typedef enum bs_action {
 #define BS_ACTION_ENUM(id, name) BS_ACTION_##id,

@@ -291,6 +291,44 @@ typedef struct bs_model_notices {
     char *toast; /* NULL = no toast showing */
 } bs_model_notices;
 
+/* The keys overlay (appended by Windows ticket 36; core/help.h): what
+ * each key does, read from the Input Mapper, drawn over everything (the
+ * rail, overlays and playback included) while `active`. Three groups,
+ * navigation, playback and the app, in that order; `current` marks the one
+ * about the screen that is up. Each row is a few Actions ("Move" is the
+ * four directions) with the keys bound to them now, as short labels ("↑",
+ * "Enter", "Page Up"), at most BS_HELP_MAX_KEYS (`more` counts the rest). */
+#define BS_HELP_MAX_KEYS 5
+
+typedef struct bs_model_help_row {
+    char *label;
+    char *keys[BS_HELP_MAX_KEYS];
+    size_t key_count;
+    size_t more;
+} bs_model_help_row;
+
+typedef enum bs_help_group {
+    BS_HELP_NAVIGATION,
+    BS_HELP_PLAYBACK,
+    BS_HELP_APP,
+    BS_HELP_GROUP_COUNT
+} bs_help_group;
+
+typedef struct bs_model_help_section {
+    const char *title; /* static: "Navigation", "Playback", "bigscreen" */
+    bool current;
+    bs_model_help_row *rows;
+    size_t row_count;
+} bs_model_help_section;
+
+typedef struct bs_model_help {
+    bool active;
+    char *title;  /* "Keyboard shortcuts" */
+    char *note;   /* a line about the screen that is up (Search: what types); NULL = none */
+    char *footer; /* how it closes: "Esc, ? or F1 closes this. It closes by itself after 30 s." */
+    bs_model_help_section groups[BS_HELP_GROUP_COUNT];
+} bs_model_help;
+
 typedef struct bs_screen_model {
     bs_model_screen *screens;
     size_t screen_count;
@@ -335,6 +373,9 @@ typedef struct bs_screen_model {
      * [ui] accent; BS_ACCENT_DEFAULT, the amber, without a config). The
      * renderer derives every accent shade from it. */
     bs_rgb accent;
+    /* Appended by Windows ticket 36: the keys overlay. While it is active
+     * wants_text is false (keys close it, nothing types underneath). */
+    bs_model_help help;
 } bs_screen_model;
 
 /* ---- Reading ------------------------------------------------------------ */
@@ -385,5 +426,7 @@ void bs_model_set_toast(bs_screen_model *model, const char *sentence);
 /* For the core: moves `from`'s sections, focus and overlay title into
  * `to`'s overlay part (an overlay screen builds into a scratch model). */
 void bs_model_take_overlay(bs_screen_model *to, bs_screen_model *from, bs_screen_kind kind);
+/* Frees the keys overlay's part and zeroes it (inactive). */
+void bs_model_help_free(bs_model_help *help);
 
 #endif

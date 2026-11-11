@@ -12,8 +12,9 @@
 
 #include "core/input_mapper.h"
 
-/* The raw key for an SDL key event. `name` points into SDL's name buffer
- * and is valid until the next SDL_GetKeyName call. */
+/* The raw key for an SDL key event, with `typed` (ticket 36) when Shift or
+ * AltGr makes it another character. The names are SDL's persistent
+ * strings. */
 bs_raw_key bs_keys_raw(const SDL_KeyboardEvent *e);
 
 /* Whether SDL knows a key name (for [keys] validation; needs no video). */

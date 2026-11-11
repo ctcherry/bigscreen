@@ -10,7 +10,8 @@
  *   A                   select, on press (no long-press)
  *   B                   back
  *   Y, Start (☰)        menu
- *   View (Back/Select)  search
+ *   View (Back/Select)  search on release; held 500 ms, show_help (the
+ *                       keys overlay, ticket 36), through the Input Mapper
  *   X                   delete a character in Search
  *   LT / RT             previous / next letter in the grids, chapter in
  *                       playback
