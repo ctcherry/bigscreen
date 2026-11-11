@@ -3,13 +3,18 @@
  * either order of list and first frame), the Audio and Subtitles buttons
  * and Menu opening the picker, its contents and labels, a pick being
  * applied and remembered per Movie in state.db as language + kind, and the
- * remembered choice winning on the next play. Actions and scripted Player
+ * remembered choice winning on the next play. Tickets 50 and 53: "Auto"
+ * first in each picker, only explicit picks remembered (audio and
+ * subtitles apart), Auto forgetting a pick, Auto subtitles following an
+ * audio change (The Empire Strikes Back's sequence), the chosen mark, and
+ * state.db migration 7 on a store from before. Actions and scripted Player
  * events in; the Player's commands, the Screen Model and state.db out.
- * (Series-keyed memory waits on Episode playback, ticket 14.) */
+ * (Series-keyed memory is in test_autoplay.c.) */
 #include <sqlite3.h>
 #include <stdlib.h>
 
 #include "../test.h"
+#include "core/store/db.h"
 #include "harness.h"
 
 /* ---- Driving it ------------------------------------------------------------ */
@@ -155,7 +160,8 @@ static char *labels(bs_core *core, size_t s)
     char *out = bs_xstrdup("");
     const bs_model_section *sec = &overlay(core)->sections[s];
     for (size_t i = 0; i < sec->item_count; i++) {
-        char *next = bs_xasprintf("%s%s%s%s", out, i ? "|" : "", sec->items[i].selected ? "*" : "", sec->items[i].lines[0]);
+        char *next = bs_xasprintf("%s%s%s%s%s", out, i ? "|" : "", sec->items[i].selected ? "*" : "",
+                                  sec->items[i].lines[0], sec->items[i].badge ? " [Chosen]" : "");
         free(out);
         out = next;
     }
@@ -164,7 +170,10 @@ static char *labels(bs_core *core, size_t s)
 
 static void press_button(bs_core *core, int index)
 {
-    tap(core, BS_ACTION_DOWN); /* the overlay, on the buttons */
+    if (!model(core)->playback.overlay)
+        tap(core, BS_ACTION_DOWN); /* the overlay, on the buttons */
+    for (int i = 0; i < 3; i++)
+        tap(core, BS_ACTION_LEFT); /* back to the first (a picker closed leaves focus on its button) */
     for (int i = 0; i < index; i++)
         tap(core, BS_ACTION_RIGHT);
     tap(core, BS_ACTION_SELECT);
@@ -252,7 +261,8 @@ static void test_the_audio_button_opens_the_audio_picker(void)
     CHECK_INT(overlay(core)->section_count, 1);
     char *l = labels(core, 0);
     /* Preferred (English), the playing track stays; Japanese is under More languages…. */
-    CHECK_STR(l, "*English · TrueHD Atmos 7.1|English · Commentary · AAC Stereo|More languages…");
+    CHECK_STR(l, "*Auto (English · TrueHD Atmos 7.1)|English · TrueHD Atmos 7.1|English · Commentary · AAC Stereo|"
+                 "More languages…");
     free(l);
     test_env_free(env);
 }
@@ -266,7 +276,7 @@ static void test_the_subtitles_button_opens_the_subtitle_picker(void)
     CHECK(picker_open(core));
     CHECK_STR(overlay(core)->title, "Subtitles");
     char *l = labels(core, 0);
-    CHECK_STR(l, "Off|*English (forced)|English|English (SDH)|Unknown 1|More languages…");
+    CHECK_STR(l, "*Auto (English forced)|Off|English (forced)|English|English (SDH)|Unknown 1|More languages…");
     free(l);
     test_env_free(env);
 }
@@ -281,11 +291,11 @@ static void test_menu_opens_one_picker_with_both_sections(void)
     CHECK_INT(overlay(core)->section_count, 2);
     CHECK_STR(overlay(core)->sections[0].title, "Audio");
     CHECK_STR(overlay(core)->sections[1].title, "Subtitles");
-    /* Focus starts on what plays in the first section; Down crosses into the next. */
+    /* Focus starts on what is selected in the first section (Auto); Down crosses into the next. */
     CHECK_INT(overlay(core)->focus.section, 0);
-    tap(core, BS_ACTION_DOWN);
-    tap(core, BS_ACTION_DOWN);
-    tap(core, BS_ACTION_DOWN);
+    CHECK_INT(overlay(core)->focus.item, 0);
+    for (int i = 0; i < 4; i++)
+        tap(core, BS_ACTION_DOWN);
     CHECK_INT(overlay(core)->focus.section, 1);
     CHECK_INT(overlay(core)->focus.item, 0);
     tap(core, BS_ACTION_UP);
@@ -301,14 +311,15 @@ static void test_more_languages_expands_in_place(void)
     bs_core *core = start(env, NULL);
     play_film(env);
     press_button(core, 1);
-    tap(core, BS_ACTION_DOWN);
-    tap(core, BS_ACTION_DOWN); /* More languages… */
+    for (int i = 0; i < 3; i++)
+        tap(core, BS_ACTION_DOWN); /* More languages… */
     tap(core, BS_ACTION_SELECT);
     CHECK(picker_open(core)); /* still open */
     char *l = labels(core, 0);
-    CHECK_STR(l, "*English · TrueHD Atmos 7.1|English · Commentary · AAC Stereo|Japanese · Dolby Digital 5.1");
+    CHECK_STR(l, "*Auto (English · TrueHD Atmos 7.1)|English · TrueHD Atmos 7.1|English · Commentary · AAC Stereo|"
+                 "Japanese · Dolby Digital 5.1");
     free(l);
-    CHECK_INT(overlay(core)->focus.item, 2); /* on the first language it revealed */
+    CHECK_INT(overlay(core)->focus.item, 3); /* on the first language it revealed */
     test_env_free(env);
 }
 
@@ -351,9 +362,9 @@ static void test_picking_a_subtitle_track_plays_and_remembers_it(void)
     bs_core *core = start(env, NULL);
     play_film(env);
     press_button(core, 2);
-    /* Focus starts on the forced track that plays now. */
-    tap(core, BS_ACTION_DOWN); /* English */
-    tap(core, BS_ACTION_DOWN); /* English (SDH) */
+    /* Focus starts on Auto, which plays the forced track now. */
+    for (int i = 0; i < 4; i++)
+        tap(core, BS_ACTION_DOWN); /* Off, English (forced), English, English (SDH) */
     tap(core, BS_ACTION_SELECT);
     CHECK(!picker_open(core));
     CHECK_STR(fake_player_last(&env->player, "sid"), "sid 6");
@@ -372,8 +383,8 @@ static void test_picking_an_audio_track_plays_and_remembers_its_language(void)
     bs_core *core = start(env, NULL);
     play_film(env);
     press_button(core, 1);
-    tap(core, BS_ACTION_DOWN);
-    tap(core, BS_ACTION_DOWN);
+    for (int i = 0; i < 3; i++)
+        tap(core, BS_ACTION_DOWN);
     tap(core, BS_ACTION_SELECT); /* More languages… */
     tap(core, BS_ACTION_SELECT); /* Japanese */
     CHECK_STR(fake_player_last(&env->player, "aid"), "aid 2");
@@ -389,6 +400,7 @@ static void test_a_commentary_pick_is_for_this_time_only(void)
     bs_core *core = start(env, NULL);
     play_film(env);
     press_button(core, 1);
+    tap(core, BS_ACTION_DOWN);
     tap(core, BS_ACTION_DOWN); /* the commentary */
     tap(core, BS_ACTION_SELECT);
     CHECK_STR(fake_player_last(&env->player, "aid"), "aid 3");
@@ -406,8 +418,8 @@ static void test_a_remembered_choice_wins_on_the_next_play(void)
     const bs_player_track *t = film_tracks(&n);
     play_with(env, t, n, true);
     press_button(core, 1);
-    tap(core, BS_ACTION_DOWN);
-    tap(core, BS_ACTION_DOWN);
+    for (int i = 0; i < 3; i++)
+        tap(core, BS_ACTION_DOWN);
     tap(core, BS_ACTION_SELECT);
     tap(core, BS_ACTION_SELECT); /* Japanese audio */
     stop(env);
@@ -427,10 +439,7 @@ static void test_remembered_off_wins_over_foreign_audio_subtitles(void)
     play_with(env, t, n, true);
     CHECK_STR(fake_player_last(&env->player, "sid"), "sid 5"); /* Japanese audio: English subtitles */
     press_button(env->core, 2);
-    tap(env->core, BS_ACTION_UP); /* focus starts on the playing track; Off is above it */
-    tap(env->core, BS_ACTION_UP);
-    tap(env->core, BS_ACTION_UP);
-    tap(env->core, BS_ACTION_UP);
+    tap(env->core, BS_ACTION_DOWN); /* focus starts on Auto; Off is under it */
     tap(env->core, BS_ACTION_SELECT); /* Off */
     CHECK_STR(fake_player_last(&env->player, "sid"), "sid no");
     char *r = remembered(env, "tmdb:1001");
@@ -439,6 +448,264 @@ static void test_remembered_off_wins_over_foreign_audio_subtitles(void)
     stop(env);
     play_with(env, t, n, true);
     CHECK_STR(fake_player_last(&env->player, "sid"), "sid no");
+    test_env_free(env);
+}
+
+/* ---- Auto and explicit picks (tickets 50, 53) -------------------------------------------- */
+
+static char log_buf[8192];
+
+static void capture(void *self, bs_log_level level, const char *module, const char *message)
+{
+    (void)self;
+    (void)level;
+    (void)module;
+    size_t used = strlen(log_buf);
+    snprintf(log_buf + used, sizeof log_buf - used, "%s\n", message);
+}
+
+/* The Empire Strikes Back as ticket 53 found it: Italian audio flagged
+ * default, English second; full English and Italian subtitles. */
+static const bs_player_track empire[] = {
+    {.id = 1, .audio = true, .lang = "ita", .codec = "dts", .channels = 6, .is_default = true},
+    {.id = 2, .audio = true, .lang = "eng", .codec = "dts", .channels = 6},
+    {.id = 11, .lang = "eng", .codec = "subrip"},
+    {.id = 12, .lang = "ita", .codec = "subrip"},
+};
+#define EMPIRE_N (sizeof empire / sizeof empire[0])
+
+/* Ticket 53: Italian plays with the automatic full English subtitles; the
+ * Household picks English audio. The subtitles turn off by the rule and
+ * nothing about them is remembered, then or on the next play. */
+static void test_the_empire_sequence_remembers_only_the_audio(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, "[playback]\naudio_languages = [\"it\"]\n");
+    log_buf[0] = 0;
+    bs_log_set_sink(capture, NULL);
+    play_with(env, empire, EMPIRE_N, true);
+    CHECK_STR(fake_player_last(&env->player, "aid"), "aid 1");
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid 11");
+    CHECK_CONTAINS(log_buf, "tracks of tmdb:1001: audio #1 Italian (rule: audio_languages), "
+                            "subtitles #11 English (rule: audio is Italian)");
+    press_button(core, 1);
+    char *l = labels(core, 0);
+    CHECK_STR(l, "*Auto (Italian · DTS 5.1)|Italian · DTS 5.1|More languages…");
+    free(l);
+    tap(core, BS_ACTION_DOWN);
+    tap(core, BS_ACTION_DOWN);
+    tap(core, BS_ACTION_SELECT); /* More languages… */
+    tap(core, BS_ACTION_SELECT); /* English */
+    CHECK_STR(fake_player_last(&env->player, "aid"), "aid 2");
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid no"); /* English audio: the rule turns them off */
+    char *r = remembered(env, "tmdb:1001");
+    CHECK_STR(r, "en|-|-"); /* the subtitles were automatic: not stored */
+    free(r);
+    press_button(core, 2);
+    l = labels(core, 0);
+    CHECK_STR(l, "*Auto (Off)|Off|English|More languages…");
+    free(l);
+    tap(core, BS_ACTION_BACK);
+    stop(env);
+
+    log_buf[0] = 0;
+    play_with(env, empire, EMPIRE_N, true);
+    bs_log_set_sink(NULL, NULL);
+    CHECK_STR(fake_player_last(&env->player, "aid"), "aid 2");
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid no");
+    CHECK_CONTAINS(log_buf, "tracks of tmdb:1001: audio #2 English (remembered), subtitles off (rule: audio is English)");
+    test_env_free(env);
+}
+
+/* Ticket 49 with the default config: no audio_languages, so English (the
+ * Household's) wins over the flagged Italian, and the subtitles stay off. */
+static void test_the_empire_with_the_default_config_plays_english(void)
+{
+    test_env *env = test_env_new();
+    start(env, NULL);
+    play_with(env, empire, EMPIRE_N, true);
+    CHECK_STR(fake_player_last(&env->player, "aid"), "aid 2");
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid no");
+    test_env_free(env);
+}
+
+static void test_auto_forgets_the_subtitle_pick(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_film(env);
+    press_button(core, 2);
+    for (int i = 0; i < 4; i++)
+        tap(core, BS_ACTION_DOWN);
+    tap(core, BS_ACTION_SELECT); /* English (SDH) */
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid 6");
+    press_button(core, 2);
+    char *l = labels(core, 0);
+    CHECK_STR(l, "Auto (English forced)|Off|English (forced)|English|*English (SDH) [Chosen]|Unknown 1|More languages…");
+    free(l);
+    CHECK_INT(overlay(core)->focus.item, 4); /* on the pick */
+    for (int i = 0; i < 4; i++)
+        tap(core, BS_ACTION_UP);
+    tap(core, BS_ACTION_SELECT); /* Auto */
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid 4"); /* the rule: forced */
+    char *r = remembered(env, "tmdb:1001");
+    CHECK(r == NULL); /* nothing left: the row is gone */
+    free(r);
+    press_button(core, 2);
+    l = labels(core, 0);
+    CHECK_STR(l, "*Auto (English forced)|Off|English (forced)|English|English (SDH)|Unknown 1|More languages…");
+    free(l);
+    test_env_free(env);
+}
+
+static void test_auto_forgets_the_audio_pick_and_the_subtitles_follow(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_film(env);
+    press_button(core, 1);
+    for (int i = 0; i < 3; i++)
+        tap(core, BS_ACTION_DOWN);
+    tap(core, BS_ACTION_SELECT);
+    tap(core, BS_ACTION_SELECT); /* Japanese */
+    CHECK_STR(fake_player_last(&env->player, "aid"), "aid 2");
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid 5"); /* Auto subtitles: Japanese audio, full English */
+    char *r = remembered(env, "tmdb:1001");
+    CHECK_STR(r, "ja|-|-");
+    free(r);
+    press_button(core, 1);
+    char *l = labels(core, 0);
+    CHECK_STR(l, "Auto (English · TrueHD Atmos 7.1)|English · TrueHD Atmos 7.1|English · Commentary · AAC Stereo|"
+                 "*Japanese · Dolby Digital 5.1 [Chosen]");
+    free(l);
+    for (int i = 0; i < 3; i++)
+        tap(core, BS_ACTION_UP);
+    tap(core, BS_ACTION_SELECT); /* Auto */
+    CHECK_STR(fake_player_last(&env->player, "aid"), "aid 1");
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid 4"); /* back to English audio: only the forced */
+    r = remembered(env, "tmdb:1001");
+    CHECK(r == NULL);
+    free(r);
+    stop(env);
+    play_film(env);
+    CHECK_STR(fake_player_last(&env->player, "aid"), "aid 1");
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid 4");
+    test_env_free(env);
+}
+
+/* A subtitle pick holds through audio changes, and Auto on the audio
+ * leaves it. */
+static void test_a_subtitle_pick_does_not_follow_the_audio(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_film(env);
+    press_button(core, 2);
+    tap(core, BS_ACTION_DOWN);
+    tap(core, BS_ACTION_SELECT); /* Off */
+    press_button(core, 1);
+    for (int i = 0; i < 3; i++)
+        tap(core, BS_ACTION_DOWN);
+    forget_commands(env);
+    tap(core, BS_ACTION_SELECT);
+    tap(core, BS_ACTION_SELECT); /* Japanese */
+    CHECK_STR(fake_player_last(&env->player, "aid"), "aid 2");
+    CHECK_INT(fake_player_count(&env->player, "sid"), 0); /* still off */
+    char *r = remembered(env, "tmdb:1001");
+    CHECK_STR(r, "ja||off");
+    free(r);
+    press_button(core, 1);
+    for (int i = 0; i < 3; i++)
+        tap(core, BS_ACTION_UP);
+    tap(core, BS_ACTION_SELECT); /* Auto audio */
+    CHECK_STR(fake_player_last(&env->player, "aid"), "aid 1");
+    CHECK_INT(fake_player_count(&env->player, "sid"), 0);
+    r = remembered(env, "tmdb:1001");
+    CHECK_STR(r, "-||off");
+    free(r);
+    press_button(core, 2);
+    char *l = labels(core, 0);
+    CHECK_STR(l, "Auto (English forced)|*Off [Chosen]|English (forced)|English|English (SDH)|Unknown 1|"
+                 "More languages…");
+    free(l);
+    test_env_free(env);
+}
+
+/* ---- state.db migration 7 ------------------------------------------------------------- */
+
+static void exec_sql(sqlite3 *db, const char *sql)
+{
+    char *err = NULL;
+    if (sqlite3_exec(db, sql, NULL, NULL, &err) != SQLITE_OK) {
+        fprintf(stderr, "sql: %s\n", err ? err : "?");
+        CHECK(false);
+    }
+    sqlite3_free(err);
+}
+
+static int64_t state_int(test_env *env, const char *sql)
+{
+    char *path = bs_dirs_state_db(&env->dirs);
+    sqlite3 *db = NULL;
+    sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL);
+    free(path);
+    int64_t v = -1;
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW)
+            v = sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    return v;
+}
+
+/* A store from before ticket 50 (schema 6): its subtitle choices go back
+ * to Auto, its audio choices stay, and nothing else changes. */
+static void test_migration_7_keeps_audio_and_watch_state_and_drops_old_subtitles(void)
+{
+    test_env *env = test_env_new();
+    test_env_mkdir(env, "data/bigscreen");
+    char *path = bs_dirs_state_db(&env->dirs);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open(path, &db) == SQLITE_OK);
+    free(path);
+    for (size_t i = 0; i < 6; i++)
+        exec_sql(db, bs_state_migrations[i].sql);
+    exec_sql(db, "PRAGMA user_version = 6;"
+                 "INSERT INTO watch_state (key, watched, resume_ms, duration_ms, last_played_ms, watched_at_ms) "
+                 "VALUES ('tmdb:1001', 1, NULL, 7200000, 1700000000000, 1700000000000),"
+                 "       ('tmdb:1002', 0, 600000, 7200000, 1700000000000, NULL);"
+                 "INSERT INTO series_state (key, follow_state, last_activity_ms) VALUES ('tvdb:500', 'following', 5);"
+                 "INSERT INTO track_choice (key, audio_lang, sub_lang, sub_kind) VALUES"
+                 "  ('tmdb:1891', 'en', 'en', 'full'),"
+                 "  ('tmdb:1002', NULL, '', 'off'),"
+                 "  ('tvdb:500', 'ja', 'en', 'sdh'),"
+                 "  ('tmdb:603', 'fr', NULL, NULL);");
+    sqlite3_close(db);
+
+    start(env, NULL);
+    CHECK_INT(state_int(env, "PRAGMA user_version"), 7);
+    char *r = remembered(env, "tmdb:1891");
+    CHECK_STR(r, "en|-|-");
+    free(r);
+    r = remembered(env, "tvdb:500");
+    CHECK_STR(r, "ja|-|-");
+    free(r);
+    r = remembered(env, "tmdb:603");
+    CHECK_STR(r, "fr|-|-");
+    free(r);
+    r = remembered(env, "tmdb:1002");
+    CHECK(r == NULL); /* nothing left in it */
+    free(r);
+    CHECK_INT(state_int(env, "SELECT count(*) FROM track_choice"), 3);
+    CHECK_INT(state_int(env, "SELECT count(*) FROM watch_state"), 2);
+    CHECK_INT(state_int(env, "SELECT watched FROM watch_state WHERE key = 'tmdb:1001'"), 1);
+    CHECK_INT(state_int(env, "SELECT resume_ms FROM watch_state WHERE key = 'tmdb:1002'"), 600000);
+    CHECK_INT(state_int(env, "SELECT last_activity_ms FROM series_state WHERE key = 'tvdb:500'"), 5);
+    /* The kept audio wins on the next play, the subtitles follow the rules. */
+    play_film(env);
+    CHECK_STR(fake_player_last(&env->player, "aid"), "aid 1");
     test_env_free(env);
 }
 
@@ -461,5 +728,11 @@ int main(void)
     RUN(test_a_commentary_pick_is_for_this_time_only);
     RUN(test_a_remembered_choice_wins_on_the_next_play);
     RUN(test_remembered_off_wins_over_foreign_audio_subtitles);
+    RUN(test_the_empire_sequence_remembers_only_the_audio);
+    RUN(test_the_empire_with_the_default_config_plays_english);
+    RUN(test_auto_forgets_the_subtitle_pick);
+    RUN(test_auto_forgets_the_audio_pick_and_the_subtitles_follow);
+    RUN(test_a_subtitle_pick_does_not_follow_the_audio);
+    RUN(test_migration_7_keeps_audio_and_watch_state_and_drops_old_subtitles);
     return test_report();
 }

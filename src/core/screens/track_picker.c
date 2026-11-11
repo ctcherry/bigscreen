@@ -1,12 +1,15 @@
 /*
  * The track picker (ticket 13): an overlay over the playback screen, opened
  * by the Playback Overlay's Audio and Subtitles buttons (one section) and
- * by Menu (both). Each section lists "Off" first (subtitles), the preferred
- * languages, then "More languages…", which expands in place to the rest
- * (core/track_rules.h builds the entries and their labels; the playing
- * track is marked `selected`). Up/Down move through the sections without
+ * by Menu (both). Each section lists "Auto (…)" first (ticket 50: what the
+ * rules choose; picking it forgets the remembered pick), "Off"
+ * (subtitles), the preferred languages, then "More languages…", which
+ * expands in place to the rest (core/track_rules.h builds the entries and
+ * their labels). The selected entry is Auto while the kind follows the
+ * rules, else the playing track, with the badge "Chosen" when it is the
+ * remembered pick. Up/Down move through the sections without
  * wrapping; OK plays that track, remembers it (language + kind, in
- * state.db) and closes; Back or Menu closes without a change. Playback
+ * state.db; Auto forgets it) and closes; Back or Menu closes without a change. Playback
  * carries on beneath it.
  */
 #include <stdlib.h>
@@ -145,6 +148,8 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
             bs_model_item *item = bs_model_add_item(model, section, BS_CARD_TEXT, BS_SUBJECT_NONE, NULL);
             bs_model_item_set_line(item, 0, "%s", menu.entries[i].label);
             item->selected = menu.entries[i].selected;
+            if (menu.entries[i].chosen)
+                item->badge = bs_xstrdup("Chosen"); /* a remembered pick, told apart from Auto (ticket 50) */
         }
         if (k == s->section)
             focus = (bs_focus){section, menu.count ? (s->item < (int)menu.count ? s->item : (int)menu.count - 1) : -1};

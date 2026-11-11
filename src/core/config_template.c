@@ -2,9 +2,11 @@
  * The first-launch config template.
  *
  * Convention (checked by tests/core/test_config.c): a line "#key = value"
- * or "#[section]" is a real setting at its real default, ready to
+ * or "#[[table]]" is a real setting at its real default, ready to
  * uncomment; prose lines start with "# ". Uncommenting every setting must
- * give a valid config with no warnings.
+ * give a valid config with no warnings. Table headers ([playback], [ui],
+ * [mpv], [keys]) are not commented out (ticket 49), so a key uncommented
+ * by itself lands in its own table, not the one above it.
  *
  * The prose naming files, folders and commands (chmod, the log folder,
  * /var/mnt) differs by path style; the macros below are the shared rest.
@@ -70,7 +72,7 @@
     "\n" \
     "# ---- Playback ----------------------------------------------------------------\n" \
     "\n" \
-    "#[playback]\n" \
+    "[playback]\n" \
     "# Play the next Episode of a Season when one ends.\n" \
     "#auto_play = true\n" \
     "# Ask \"Still watching?\" after this many Auto-played Episodes with no\n" \
@@ -79,8 +81,8 @@
     "# With no credits chapter, offer the next Episode this long before the end\n" \
     "# (0s-10m).\n" \
     "#credits_fallback = \"30s\"\n" \
-    "# Preferred audio languages, in order, such as [\"en\", \"ja\"]. Empty uses\n" \
-    "# the file's default track.\n" \
+    "# Preferred audio languages, in order, such as [\"en\", \"ja\"]. Empty tries\n" \
+    "# subtitle_languages in its order, then the file's default track.\n" \
     "#audio_languages = []\n" \
     "# The Household's subtitle languages: forced subtitles in these are always\n" \
     "# on, and full ones come on when the audio is in another language.\n" \
@@ -100,7 +102,7 @@
     "\n" \
     "# ---- Look and window ---------------------------------------------------------\n" \
     "\n" \
-    "#[ui]\n" \
+    "[ui]\n" \
     "# The accent colour of the focus ring, progress bars and the Play button:\n" \
     "# \"#RRGGBB\" (the # is optional) or [red, green, blue], each 0-255, such\n" \
     "# as \"#3CC8C8\" for teal. Labels on it turn light when it is dark.\n" \
@@ -114,7 +116,7 @@
     "# sub-font-size = 52\n" \
     "# deband = true\n" \
     "\n" \
-    "#[mpv]\n" \
+    "[mpv]\n" \
     "\n" \
     "# ---- Keys ----------------------------------------------------------------------\n" \
     "# Rebind an action to SDL key names or \"scancode:N\" (run `bigscreen keys`\n" \
@@ -123,7 +125,7 @@
     "# page_up page_down play_pause stop seek_forward seek_back fast_forward\n" \
     "# rewind next_chapter prev_chapter fast_modifier toggle_fullscreen show_help\n" \
     "\n" \
-    "#[keys]\n" \
+    "[keys]\n" \
     "#select = [\"Return\", \"KP_Enter\"]\n"
 
 static const char posix_text[] =

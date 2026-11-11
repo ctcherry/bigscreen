@@ -176,26 +176,54 @@ static const bs_player_track *find_track(const bs_player_track *tracks, size_t c
     return first;
 }
 
-static const bs_player_track *choose_audio(const bs_player_track *tracks, size_t count, const bs_track_prefs *prefs,
-                                           const bs_track_memory *memory)
+static const bs_player_track *in_languages(const bs_player_track *tracks, size_t count, const char *const *langs,
+                                           size_t nlangs)
 {
     const bs_player_track *t;
-    if (memory && memory->has_audio && (t = find_track(tracks, count, true, memory->audio_lang, KIND(BS_TRACK_FULL))))
-        return t;
-    for (size_t i = 0; prefs && i < prefs->audio_language_count; i++) {
+    for (size_t i = 0; i < nlangs; i++) {
         char lang[BS_LANG_MAX];
-        bs_lang_normalize(prefs->audio_languages[i], lang);
+        bs_lang_normalize(langs[i], lang);
         if ((t = find_track(tracks, count, true, lang, KIND(BS_TRACK_FULL))))
             return t;
     }
-    return find_track(tracks, count, true, NULL, KIND(BS_TRACK_FULL));
+    return NULL;
+}
+
+static const bs_player_track *choose_audio(const bs_player_track *tracks, size_t count, const bs_track_prefs *prefs,
+                                           const bs_track_memory *memory, bs_track_choice *c)
+{
+    const bs_player_track *t;
+    if (memory && memory->has_audio) {
+        if ((t = find_track(tracks, count, true, memory->audio_lang, KIND(BS_TRACK_FULL)))) {
+            c->audio_by = BS_TRACK_BY_MEMORY;
+            return t;
+        }
+        c->audio_memory_missed = true;
+    }
+    if (prefs && prefs->audio_language_count) {
+        if ((t = in_languages(tracks, count, prefs->audio_languages, prefs->audio_language_count))) {
+            c->audio_by = BS_TRACK_BY_AUDIO_LANGUAGES;
+            return t;
+        }
+    } else if (prefs) {
+        /* No audio_languages: the Household's languages, in order (ticket 49). */
+        if ((t = in_languages(tracks, count, prefs->subtitle_languages, prefs->subtitle_language_count))) {
+            c->audio_by = BS_TRACK_BY_SUBTITLE_LANGUAGES;
+            return t;
+        }
+    }
+    t = find_track(tracks, count, true, NULL, KIND(BS_TRACK_FULL));
+    c->audio_by = t ? BS_TRACK_BY_DEFAULT : BS_TRACK_BY_NONE;
+    return t;
 }
 
 static const bs_player_track *choose_subtitles(const bs_player_track *tracks, size_t count, const bs_track_prefs *prefs,
-                                               const bs_track_memory *memory, const char *audio_lang)
+                                               const bs_track_memory *memory, const char *audio_lang,
+                                               bs_track_choice *c)
 {
     const bs_player_track *t;
     if (memory && memory->has_subtitles) {
+        c->subtitles_by = BS_TRACK_BY_MEMORY;
         if (memory->sub_kind == BS_TRACK_OFF)
             return NULL;
         if ((t = find_track(tracks, count, false, memory->sub_lang, KIND(memory->sub_kind))))
@@ -205,7 +233,8 @@ static const bs_player_track *choose_subtitles(const bs_player_track *tracks, si
                 (t = find_track(tracks, count, false, memory->sub_lang, KIND(BS_TRACK_SDH))))
                 return t;
         }
-        /* Nothing like it in this file: the defaults. */
+        /* Nothing like it in this file: the rules. */
+        c->subtitles_memory_missed = true;
     }
     size_t nlangs = prefs ? prefs->subtitle_language_count : 0;
     const char *const *langs = prefs ? prefs->subtitle_languages : NULL;
@@ -215,29 +244,113 @@ static const bs_player_track *choose_subtitles(const bs_player_track *tracks, si
         bs_lang_normalize(langs[i], lang);
         if (!household) {
             if ((t = find_track(tracks, count, false, lang, KIND(BS_TRACK_FULL))) ||
-                (t = find_track(tracks, count, false, lang, KIND(BS_TRACK_SDH))))
+                (t = find_track(tracks, count, false, lang, KIND(BS_TRACK_SDH)))) {
+                c->subtitles_by = BS_TRACK_BY_FOREIGN_AUDIO;
                 return t;
+            }
         }
-        if ((t = find_track(tracks, count, false, lang, KIND(BS_TRACK_FORCED))))
+        if ((t = find_track(tracks, count, false, lang, KIND(BS_TRACK_FORCED)))) {
+            c->subtitles_by = BS_TRACK_BY_FORCED;
             return t;
+        }
     }
+    c->subtitles_by = household ? BS_TRACK_BY_HOUSEHOLD_AUDIO : BS_TRACK_BY_NO_MATCH;
     return NULL;
+}
+
+static const bs_player_track *track_by_id(const bs_player_track *tracks, size_t count, bool audio, int64_t id)
+{
+    for (size_t i = 0; id && i < count; i++)
+        if (tracks[i].audio == audio && tracks[i].id == id)
+            return &tracks[i];
+    return NULL;
+}
+
+bs_track_choice bs_track_choose_subtitles(const bs_player_track *tracks, size_t count, const bs_track_prefs *prefs,
+                                          const bs_track_memory *memory, int64_t audio_id)
+{
+    bs_track_choice c = {.audio_id = audio_id};
+    const bs_player_track *audio = track_by_id(tracks, count, true, audio_id);
+    bs_lang_normalize(audio ? audio->lang : NULL, c.audio_lang);
+    const bs_player_track *sub = choose_subtitles(tracks, count, prefs, memory, c.audio_lang, &c);
+    c.subtitle_id = sub ? sub->id : 0;
+    return c;
 }
 
 bs_track_choice bs_track_choose(const bs_player_track *tracks, size_t count, const bs_track_prefs *prefs,
                                 const bs_track_memory *memory)
 {
-    bs_track_choice choice = {0};
-    const bs_player_track *audio = choose_audio(tracks, count, prefs, memory);
-    char audio_lang[BS_LANG_MAX] = "und";
-    if (audio) {
-        choice.audio_id = audio->id;
-        bs_lang_normalize(audio->lang, audio_lang);
+    bs_track_choice c = {0};
+    const bs_player_track *audio = choose_audio(tracks, count, prefs, memory, &c);
+    bs_track_choice subs = bs_track_choose_subtitles(tracks, count, prefs, memory, audio ? audio->id : 0);
+    c.audio_id = subs.audio_id;
+    c.subtitle_id = subs.subtitle_id;
+    c.subtitles_by = subs.subtitles_by;
+    c.subtitles_memory_missed = subs.subtitles_memory_missed;
+    strcpy(c.audio_lang, subs.audio_lang);
+    return c;
+}
+
+/* "English", "English forced", "Unknown" (und), else the tag. */
+static char *track_words(const bs_player_track *t)
+{
+    char lang[BS_LANG_MAX];
+    bs_lang_normalize(t->lang, lang);
+    const char *name = strcmp(lang, "und") == 0 ? "Unknown" : bs_lang_name(lang);
+    bs_track_kind kind = bs_track_kind_of(t);
+    return bs_xasprintf("%s%s", name ? name : lang,
+                        kind == BS_TRACK_FORCED ? " forced" : kind == BS_TRACK_SDH ? " SDH" : "");
+}
+
+static const char *lang_words(const char *lang)
+{
+    const char *name = bs_lang_name(lang);
+    return strcmp(lang, "und") == 0 ? "undetermined" : name ? name : lang;
+}
+
+char *bs_track_describe(const bs_player_track *tracks, size_t count, const bs_track_choice *c)
+{
+    char *audio;
+    const bs_player_track *a = track_by_id(tracks, count, true, c->audio_id);
+    if (!a) {
+        audio = bs_xstrdup("audio as the Player chose (no track to choose)");
+    } else {
+        char *words = track_words(a);
+        const char *why = c->audio_by == BS_TRACK_BY_MEMORY           ? "remembered"
+                          : c->audio_by == BS_TRACK_BY_AUDIO_LANGUAGES ? "rule: audio_languages"
+                          : c->audio_by == BS_TRACK_BY_SUBTITLE_LANGUAGES
+                              ? "rule: subtitle_languages"
+                              : "rule: the file's default";
+        audio = bs_xasprintf("audio #%lld %s (%s%s)", (long long)a->id, words, why,
+                             c->audio_memory_missed ? "; the remembered language isn't in this file" : "");
+        free(words);
     }
-    const bs_player_track *sub = choose_subtitles(tracks, count, prefs, memory, audio_lang);
-    if (sub)
-        choice.subtitle_id = sub->id;
-    return choice;
+    const bs_player_track *s = track_by_id(tracks, count, false, c->subtitle_id);
+    char *what = s ? track_words(s) : NULL;
+    char *subs_head = s ? bs_xasprintf("subtitles #%lld %s", (long long)s->id, what) : bs_xstrdup("subtitles off");
+    char *why;
+    switch (c->subtitles_by) {
+    case BS_TRACK_BY_MEMORY:
+        why = bs_xstrdup("remembered");
+        break;
+    case BS_TRACK_BY_FORCED:
+        why = bs_xasprintf("rule: forced, audio is %s", lang_words(c->audio_lang));
+        break;
+    case BS_TRACK_BY_FOREIGN_AUDIO:
+    case BS_TRACK_BY_HOUSEHOLD_AUDIO:
+        why = bs_xasprintf("rule: audio is %s", lang_words(c->audio_lang));
+        break;
+    default:
+        why = bs_xasprintf("rule: audio is %s, none in subtitle_languages", lang_words(c->audio_lang));
+        break;
+    }
+    char *out = bs_xasprintf("%s, %s (%s%s)", audio, subs_head, why,
+                             c->subtitles_memory_missed ? "; the remembered choice isn't in this file" : "");
+    free(audio);
+    free(what);
+    free(subs_head);
+    free(why);
+    return out;
 }
 
 /* ---- Picker contents ------------------------------------------------------------ */
@@ -246,7 +359,7 @@ typedef struct group {
     const bs_player_track *rep; /* the default-flagged member, else the first */
     bs_track_kind kind;
     char lang[BS_LANG_MAX];
-    bool selected;
+    bool selected;  /* a member plays now */
     bool merged_title; /* a und track carries its title into the label */
     char *label;
 } group;
@@ -395,18 +508,44 @@ static char *label_for(const group *g, int unknown_n)
     return label;
 }
 
-static void entry_from(bs_track_entry *e, const group *g, char *label)
+/* A track entry is marked selected when its track plays and Auto isn't
+ * the selected entry; chosen when that is the remembered pick. */
+static void entry_from(bs_track_entry *e, const group *g, char *label, const bs_track_auto *autos)
 {
-    *e = (bs_track_entry){.label = label, .track_id = g->rep->id, .selected = g->selected, .kind = g->kind};
+    bool selected = g->selected && !(autos && autos->following);
+    *e = (bs_track_entry){.label = label, .track_id = g->rep->id, .selected = selected, .kind = g->kind,
+                          .chosen = selected && autos && autos->chosen};
     strcpy(e->lang, g->lang);
 }
 
+/* "Auto (English · DTS 5.1)", "Auto (Off)"; "English (forced)" reads
+ * "English forced" inside it. NULL inner: just "Auto". */
+static char *auto_label(const char *inner)
+{
+    if (!inner)
+        return bs_xstrdup("Auto");
+    char *flat = bs_xstrdup(inner);
+    static const char *const marks[][2] = {{" (forced)", " forced"}, {" (SDH)", " SDH"}};
+    for (size_t m = 0; m < 2; m++) {
+        char *at = strstr(flat, marks[m][0]);
+        if (!at)
+            continue;
+        size_t from = strlen(marks[m][0]), to = strlen(marks[m][1]);
+        memcpy(at, marks[m][1], to);
+        memmove(at + to, at + from, strlen(at + from) + 1);
+    }
+    char *label = bs_xasprintf("Auto (%s)", flat);
+    free(flat);
+    return label;
+}
+
 void bs_track_menu_build(const bs_player_track *tracks, size_t count, bool audio, const bs_track_prefs *prefs,
-                         int64_t current_id, bool expanded, bs_track_menu *out)
+                         int64_t current_id, bool expanded, const bs_track_auto *autos, bs_track_menu *out)
 {
     *out = (bs_track_menu){0};
     group *groups = bs_xcalloc(count ? count : 1, sizeof *groups);
     size_t ng = 0;
+    long auto_group = -1; /* the group of the track Auto resolves to */
     for (size_t i = 0; i < count; i++) {
         const bs_player_track *t = &tracks[i];
         if (t->audio != audio)
@@ -428,6 +567,8 @@ void bs_track_menu_build(const bs_player_track *tracks, size_t count, bool audio
         }
         if (t->id == current_id)
             g->selected = true;
+        if (autos && autos->resolves_to && t->id == autos->resolves_to)
+            auto_group = (long)(g - groups);
     }
 
     /* Labels: numbering the nameless unknowns, then telling look-alikes apart. */
@@ -477,11 +618,18 @@ void bs_track_menu_build(const bs_player_track *tracks, size_t count, bool audio
         }
     }
 
-    out->entries = bs_xcalloc(ng + 2, sizeof *out->entries);
+    out->entries = bs_xcalloc(ng + 3, sizeof *out->entries);
+    if (autos) {
+        const char *inner = auto_group >= 0 ? groups[auto_group].label : audio ? NULL : "Off";
+        out->entries[out->count++] = (bs_track_entry){.label = auto_label(inner), .is_auto = true,
+                                                      .selected = autos->following,
+                                                      .kind = audio ? BS_TRACK_FULL : BS_TRACK_OFF};
+    }
     if (!audio) {
+        bool off_selected = current_id == 0 && !(autos && autos->following);
         bs_track_entry *off = &out->entries[out->count++];
-        *off = (bs_track_entry){.label = bs_xstrdup("Off"), .off = true, .selected = current_id == 0,
-                                .kind = BS_TRACK_OFF};
+        *off = (bs_track_entry){.label = bs_xstrdup("Off"), .off = true, .selected = off_selected,
+                                .chosen = off_selected && autos && autos->chosen, .kind = BS_TRACK_OFF};
     }
     bool *preferred = bs_xcalloc(ng ? ng : 1, sizeof *preferred);
     bool any_rest = false;
@@ -511,7 +659,7 @@ void bs_track_menu_build(const bs_player_track *tracks, size_t count, bool audio
                         in_pass = false;
             }
             if (in_pass)
-                entry_from(&out->entries[out->count++], &groups[k], bs_xstrdup(groups[k].label));
+                entry_from(&out->entries[out->count++], &groups[k], bs_xstrdup(groups[k].label), autos);
         }
     }
     if (any_rest && !expanded) {
@@ -519,7 +667,7 @@ void bs_track_menu_build(const bs_player_track *tracks, size_t count, bool audio
     } else if (any_rest) {
         for (size_t k = 0; k < ng; k++)
             if (!preferred[k])
-                entry_from(&out->entries[out->count++], &groups[k], bs_xstrdup(groups[k].label));
+                entry_from(&out->entries[out->count++], &groups[k], bs_xstrdup(groups[k].label), autos);
     }
     for (size_t k = 0; k < ng; k++)
         free(groups[k].label);

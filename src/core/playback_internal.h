@@ -109,6 +109,11 @@ struct bs_playback {
     bool tracks_applied; /* the table's choice was made */
     int64_t cur_audio;
     int64_t cur_subtitles;
+    /* Ticket 50: a kind is Auto (the rules chose it, or Auto was picked)
+     * or the Household's pick; `chosen` when that pick is remembered (a
+     * commentary is for this time only). */
+    bool audio_auto, subtitles_auto;
+    bool audio_chosen, subtitles_chosen;
 
     /* -- Episodes, Auto-play, Next Episode prompt (ticket 14) -- */
     bs_subject_kind kind;       /* MOVIE or EPISODE */

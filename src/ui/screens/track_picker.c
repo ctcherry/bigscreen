@@ -2,7 +2,9 @@
  * The track picker, drawn like the Menu: over the dimmed screen beneath, a
  * heading, then each section (with its own heading when there are two) as a
  * column of dark rounded rows with the amber ring sliding between them. The
- * track playing now has an amber dot. A long list scrolls to keep the
+ * selected entry (Auto, or the track playing now) has an amber dot; a
+ * remembered pick also has "Chosen" in amber at the row's right end
+ * (ticket 50). A long list scrolls to keep the
  * focused row in view. Reads only the model's overlay part.
  */
 #include <stdlib.h>
@@ -27,6 +29,7 @@
 #define LIST_BOTTOM 990.0f
 #define SCRIM_SOFT 120.0f
 #define DOT 16.0f
+#define BADGE 28.0f /* "Chosen" */
 
 typedef struct picker_paint {
     bs_tween ring_y;  /* content coordinates, from the list's top */
@@ -143,8 +146,15 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
             if (item->selected)
                 bs_gfx_rrect((bs_rect){r.x + 24, r.y + (ROW_H - DOT) / 2, DOT, DOT}, DOT / 2, bs_accent(),
                              bs_accent());
-            bs_text_draw_wrapped(ctx->text, BS_FONT_MEDIUM, LABEL, tx, r.y + ROW_H / 2 + 12, ROW_W - 80, 40, 1,
-                                 BS_ALIGN_LEFT, label, BS_COLOR_TEXT);
+            float badge_w = 0;
+            if (item->badge) {
+                badge_w = bs_text_width(ctx->text, BS_FONT_SEMIBOLD, BADGE, item->badge);
+                bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, BADGE, r.x + ROW_W - 32 - badge_w, r.y + ROW_H / 2 + 10,
+                             item->badge, bs_accent());
+                badge_w += 32;
+            }
+            bs_text_draw_wrapped(ctx->text, BS_FONT_MEDIUM, LABEL, tx, r.y + ROW_H / 2 + 12, ROW_W - 80 - badge_w, 40,
+                                 1, BS_ALIGN_LEFT, label, BS_COLOR_TEXT);
         }
     }
     /* The ring in the window grown by its reach (ticket 39): the rows are
