@@ -1,11 +1,11 @@
 # The Platform Loop and the Renderer: everything that needs SDL, GL,
 # HarfBuzz/FreeType or (on Linux) Wayland. Core tests never link it.
 
-# Pure layout and tween math (and the dev aids' parsing, and the bench's idle wakeup rules), with no
+# Pure layout and tween math (and the dev aids' parsing, the bench's idle wakeup rules, the mpv log's repeat counter), with no
 # SDL or GL, so tests/ui/ can link it on its own.
 bigscreen_ui_math = static_library('bigscreen_ui_math',
   files('accent.c', 'atlas_alloc.c', 'backdrop.c', 'bench_rules.c', 'cold_start.c', 'dev_aids.c', 'display_follow.c',
-        'grid_layout.c', 'hdmi_eld.c', 'hit.c', 'icon_shape.c', 'mpv_cache.c', 'pace_rules.c', 'prefetch_rules.c', 'program_cache_rules.c', 'text_wrap.c', 'texture_rules.c', 'tween.c', 'visibility.c',
+        'grid_layout.c', 'hdmi_eld.c', 'hit.c', 'icon_shape.c', 'log_repeat.c', 'mpv_cache.c', 'pace_rules.c', 'prefetch_rules.c', 'program_cache_rules.c', 'text_wrap.c', 'texture_rules.c', 'tween.c', 'visibility.c',
         'window_mode.c'),
   include_directories: src_inc,
   dependencies: m_dep,

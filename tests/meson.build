@@ -273,7 +273,7 @@ test('test_display_presence',
 
 # tests/ui/: the renderer's pure layout and tween math, where the window
 # counts as hidden (the Display lost, minimised, the display off), fullscreen or a window (ticket 34), the
-# Windows pacer's vblank arithmetic, the art prefetch window, the mpv cache options, the HDMI ELD's log line, which saved GL programs to delete, the dev aids' parsing, the accent colour's shades, the vector icons' snapping and coverage, and the bench's
+# Windows pacer's vblank arithmetic, the art prefetch window, the mpv cache options, the HDMI ELD's log line, the mpv log's repeat counter, which saved GL programs to delete, the dev aids' parsing, the accent colour's shades, the vector icons' snapping and coverage, and the bench's
 # idle wakeup rules (no SDL, GL or display), on every OS. The drawing itself is checked by screenshot
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
@@ -285,6 +285,7 @@ ui_tests = [
   'test_display_follow',
   'test_hdmi_eld',
   'test_icon_shape',
+  'test_log_repeat',
   'test_mpv_cache',
   'test_pace_rules',
   'test_prefetch_rules',

@@ -11,6 +11,7 @@
 #include "core/log.h"
 #include "core/util.h"
 #include "ui/hdmi_eld.h"
+#include "ui/log_repeat.h"
 #include "ui/mpv_cache.h"
 
 /* Observed properties, by reply id. */
@@ -88,7 +89,11 @@ struct bs_mpv_player {
      * when audio first starts (after the hold). */
     char eld[512];
     bool audio_started;
+    /* Ticket 51: a run of identical mpv lines is logged once, then counted. */
+    bs_log_repeat repeat;
 };
+
+static void flush_repeats(bs_mpv_player *p);
 
 #define STUCK_NS 2000000000LL /* a stop's end-file normally comes in ~0.1 s */
 
@@ -468,6 +473,7 @@ void bs_mpv_player_detach(bs_mpv_player *p)
         mpv_terminate_destroy(p->mpv);
         p->mpv = NULL;
     }
+    flush_repeats(p);
     p->window = NULL;
     p->awaiting_start = false;
     p->current_entry = 0;
@@ -540,6 +546,20 @@ static bs_player_end_reason end_reason(mpv_end_file_reason r)
     }
 }
 
+static void log_repeats(const bs_log_repeat_report *r)
+{
+    if (r->count)
+        bs_log((bs_log_level)r->level, "mpv", "%s (repeated %zu more time%s)", r->line, r->count,
+               r->count == 1 ? "" : "s");
+}
+
+static void flush_repeats(bs_mpv_player *p)
+{
+    bs_log_repeat_report r;
+    if (bs_log_repeat_flush(&p->repeat, &r))
+        log_repeats(&r);
+}
+
 static void log_message(bs_mpv_player *p, const mpv_event_log_message *m)
 {
     size_t n = strlen(m->text);
@@ -551,7 +571,19 @@ static void log_message(bs_mpv_player *p, const mpv_event_log_message *m)
     bs_log_level level = m->log_level <= MPV_LOG_LEVEL_ERROR ? BS_LOG_ERROR
                          : m->log_level <= MPV_LOG_LEVEL_WARN ? BS_LOG_WARN
                                                               : BS_LOG_DEBUG;
-    bs_log(level, "mpv", "[%s] %.*s", m->prefix, (int)n, m->text);
+    if (!bs_log_enabled(level))
+        return; /* dropped anyway: doesn't break a run */
+    char line[BS_LOG_REPEAT_LINE];
+    int len = snprintf(line, sizeof line, "[%s] %.*s", m->prefix, (int)n, m->text);
+    if (len < 0 || (size_t)len >= sizeof line) {
+        bs_log(level, "mpv", "[%s] %.*s", m->prefix, (int)n, m->text); /* too long to collapse */
+        return;
+    }
+    bs_log_repeat_report r;
+    bool show = bs_log_repeat_feed(&p->repeat, (int)level, line, (int64_t)SDL_GetTicksNS(), &r);
+    log_repeats(&r);
+    if (show)
+        bs_log(level, "mpv", "%s", line);
 }
 
 /* chapter-list as a node: an array of maps with "time" and "title". */
@@ -707,6 +739,9 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
     while (p->mpv) {
         mpv_event *ev = mpv_wait_event(p->mpv, 0);
         if (ev->event_id == MPV_EVENT_NONE) {
+            bs_log_repeat_report r;
+            if (bs_log_repeat_tick(&p->repeat, (int64_t)SDL_GetTicksNS(), &r))
+                log_repeats(&r);
             log_cache_state(p);
             break;
         }
@@ -735,6 +770,7 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
         case MPV_EVENT_END_FILE: {
             mpv_event_end_file *ef = ev->data;
             p->stopping = false; /* mpv got past the file: not stuck */
+            flush_repeats(p);    /* a run's count before the file's end */
             if (!p->current_entry || ef->playlist_entry_id != p->current_entry)
                 break; /* a file the core has already let go of */
             p->current_entry = 0;

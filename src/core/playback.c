@@ -248,8 +248,13 @@ void bs_pb_load(bs_core *core, bs_playback *p)
     }
     p->player_loaded = true;
     char *shown = bs_core_shown_path(core, path);
-    BS_LOG_I("playback", "%s %s from %lld ms: %s", from_start ? "play from start" : "play", p->key,
-             (long long)start_ms, shown);
+    /* Ticket 51: say when the start is the Resume Point less the rewind. */
+    char rewound[64] = "";
+    if (start_ms != ws.resume_ms && !from_start && ws.resume_ms > 0)
+        snprintf(rewound, sizeof rewound, " (Resume Point %lld ms, %d s back)", (long long)ws.resume_ms,
+                 BS_RESUME_REWIND_MS / 1000);
+    BS_LOG_I("playback", "%s %s from %lld ms%s: %s", from_start ? "play from start" : "play", p->key,
+             (long long)start_ms, rewound, shown);
     free(shown);
 }
 

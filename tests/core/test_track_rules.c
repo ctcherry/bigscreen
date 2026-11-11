@@ -279,6 +279,26 @@ static void test_the_log_says_what_is_remembered_and_what_the_rules_chose(void)
     free(s);
 }
 
+/* Ticket 51: the load line names the chosen track ids ("audio #1",
+ * "subtitles off"), never the bare numbers that read as counts
+ * ("audio 1, subtitles 0"). */
+static void test_the_log_names_track_ids_not_counts(void)
+{
+    bs_player_track t[] = {audio(1, "eng", "truehd", 8)};
+    bs_track_choice c = choose(t, N(t), NULL, 0, EN, 1, NULL);
+    char *s = bs_track_describe(t, N(t), &c);
+    CHECK_STR(s, "audio #1 English (rule: subtitle_languages), subtitles off (rule: audio is English)");
+    CHECK(strstr(s, "audio 1") == NULL && strstr(s, "subtitles 0") == NULL);
+    free(s);
+    bs_player_track u[] = {audio(1, "eng", "ac3", 6), audio(3, "fra", "ac3", 6), sub(2, "eng", NULL),
+                           sub(4, "fra", NULL)};
+    const char *const fr[] = {"fr"};
+    c = choose(u, N(u), fr, 1, EN, 1, NULL);
+    s = bs_track_describe(u, N(u), &c);
+    CHECK_STR(s, "audio #3 French (rule: audio_languages), subtitles #2 English (rule: audio is French)");
+    free(s);
+}
+
 /* ---- Tags and kinds ----------------------------------------------------------------- */
 
 static void test_language_tags_normalize(void)
@@ -588,6 +608,7 @@ int main(void)
     RUN(test_a_remembered_kind_missing_from_this_file_falls_back);
     RUN(test_subtitles_for_a_given_audio);
     RUN(test_the_log_says_what_is_remembered_and_what_the_rules_chose);
+    RUN(test_the_log_names_track_ids_not_counts);
     RUN(test_language_tags_normalize);
     RUN(test_track_kinds);
     RUN(test_audio_labels);

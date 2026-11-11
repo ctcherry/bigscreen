@@ -24,7 +24,8 @@ bool bs_watch_keeps_resume_point(int64_t position_ms, int64_t duration_ms);
 /* Has playback passed `threshold_pct`? `percent_pos` < 0 = unknown;
  * `position_ms` < 0 = unknown. */
 bool bs_watch_passed_threshold(int64_t position_ms, int64_t duration_ms, double percent_pos, double threshold_pct);
-/* Where playback starts, given the Resume Point (0 = none). */
+/* Where playback starts, given the Resume Point (0 = none): BS_RESUME_REWIND_MS
+ * (5 s) before it, on purpose, so the viewer sees the moment they left. */
 int64_t bs_watch_start_ms(int64_t resume_ms, bool from_start);
 
 #endif

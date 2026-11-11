@@ -104,7 +104,7 @@ mkdir -p ~/.config/autostart
 cp ~/.local/share/flatpak/exports/share/applications/io.github.ctcherry.bigscreen.desktop ~/.config/autostart/
 ```
 
-To turn it off again: `rm ~/.config/autostart/io.github.ctcherry.bigscreen.desktop`. Nothing restarts bigscreen after a crash. Start it again from the menu; your Resume Point is saved about every 10 seconds.
+To turn it off again: `rm ~/.config/autostart/io.github.ctcherry.bigscreen.desktop`. Nothing restarts bigscreen after a crash. Start it again from the menu; your Resume Point is saved about every 10 seconds. Resume starts 5 seconds before it, on purpose, so you see the moment you left.
 
 ## One instance, and the display
 
