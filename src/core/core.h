@@ -98,13 +98,15 @@ typedef enum bs_mouse_kind {
     BS_MOUSE_CLICK, /* left button: focus there, then select (in playback with nothing under it: select) */
     BS_MOUSE_RIGHT, /* the Menu, for what is under the pointer */
     BS_MOUSE_BACK,  /* the side (X1) button */
-    BS_MOUSE_WHEEL, /* scrolls the row or grid under the pointer */
+    BS_MOUSE_WHEEL, /* scrolls the rows, grid or list under the pointer */
 } bs_mouse_kind;
 
 typedef struct bs_raw_mouse {
     bs_mouse_kind kind;
     bs_pointer_target target;
-    int wheel_x, wheel_y; /* whole notches; y > 0 = away from the Household (up), x > 0 = right */
+    /* Notches, fractions too (smooth wheels, touchpads: the core adds them
+     * up to whole steps); y > 0 = away from the Household (up), x > 0 = right. */
+    float wheel_x, wheel_y;
 } bs_raw_mouse;
 
 void bs_core_on_mouse(bs_core *core, const bs_raw_mouse *event);

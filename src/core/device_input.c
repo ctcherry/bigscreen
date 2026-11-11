@@ -15,6 +15,7 @@
 #include "core/screens/screen.h"
 
 #define MAX_WHEEL_STEPS 10 /* per event: a flung wheel doesn't run away */
+#define WHEEL_SLACK 1e-4   /* of a notch: fractions that add up to one (0.7 + 0.3) step */
 
 static const bs_screen_ops *ops_of(const bs_screen *screen) { return bs_screen_table[screen->kind]; }
 
@@ -156,10 +157,12 @@ static void click(bs_core *core, const bs_pointer_target *t)
         tap(core, BS_ACTION_SELECT);
 }
 
-/* Which way a wheel notch moves focus in a section of this kind. */
+/* Which way a wheel notch moves focus in a section of this kind. Up and
+ * down the wheel go between Home's rows like Up and Down (ticket 46), and
+ * along the Season tabs. */
 static bs_action wheel_action(bs_section_kind kind, bool rail, bool vertical, int dir)
 {
-    bool across = !rail && (kind == BS_SECTION_ROW || kind == BS_SECTION_TABS);
+    bool across = !rail && kind == BS_SECTION_TABS;
     if (vertical && !across)
         return dir > 0 ? BS_ACTION_UP : BS_ACTION_DOWN;
     if (vertical)
@@ -167,40 +170,146 @@ static bs_action wheel_action(bs_section_kind kind, bool rail, bool vertical, in
     return dir > 0 ? BS_ACTION_RIGHT : BS_ACTION_LEFT;
 }
 
-static void steps(bs_core *core, bs_action action, int n)
+/* Adds a delta to the notches owed and takes the whole ones. Turning back
+ * drops what was owed the other way, so the first step either way takes a
+ * whole notch of travel. */
+static int notches(double *rest, float delta)
+{
+    if (delta == 0)
+        return 0;
+    if ((delta > 0) != (*rest > 0))
+        *rest = 0;
+    *rest += delta;
+    if (*rest > MAX_WHEEL_STEPS)
+        *rest = MAX_WHEEL_STEPS;
+    if (*rest < -MAX_WHEEL_STEPS)
+        *rest = -MAX_WHEEL_STEPS;
+    int n = (int)(*rest + (*rest > 0 ? WHEEL_SLACK : -WHEEL_SLACK));
+    *rest -= n;
+    return n;
+}
+
+static bs_focus layer_focus(const bs_screen_model *m) { return m->overlay.active ? m->overlay.focus : m->focus; }
+
+/* Whether nothing but the wheel has moved focus or the screens since its
+ * last notch (any other input, or the pointer moving, ends the gesture). */
+static bool gesture_holds(bs_core *core, const bs_wheel_gesture *g, const bs_screen_model *m)
+{
+    if (!g->on || !bs_core_top_screen(core))
+        return false;
+    bs_focus f = layer_focus(m);
+    return g->top == bs_core_top_kind(core) && g->depth == bs_core_screen_depth(core) &&
+           g->overlay == m->overlay.active && g->rail == m->rail.focused && g->rail_entry == m->rail.focus_entry &&
+           g->focus.section == f.section && g->focus.item == f.item;
+}
+
+static void gesture_note(bs_core *core, bs_wheel_gesture *g, bs_section_kind kind)
+{
+    const bs_screen_model *m = bs_core_model(core);
+    g->on = bs_core_top_screen(core) != NULL;
+    if (!g->on)
+        return;
+    g->kind = kind;
+    g->top = bs_core_top_kind(core);
+    g->depth = bs_core_screen_depth(core);
+    g->overlay = m->overlay.active;
+    g->rail = m->rail.focused;
+    g->rail_entry = m->rail.focus_entry;
+    g->focus = layer_focus(m);
+}
+
+/* Whether focus is still in a section of `kind` on the same layer. */
+static bool stays_in(const bs_screen_model *m, bool overlay, bs_section_kind kind)
+{
+    if (m->rail.focused || m->overlay.active != overlay)
+        return false;
+    bs_focus f = layer_focus(m);
+    const bs_model_section *sections = overlay ? m->overlay.sections : m->sections;
+    size_t count = overlay ? m->overlay.section_count : m->section_count;
+    return f.section >= 0 && (size_t)f.section < count && sections[f.section].kind == kind;
+}
+
+/* A notch at a time, but focus stays in sections of `kind`, what the wheel
+ * scrolls: a notch that takes it out (Up from a grid's top row to its
+ * header, from the first Episode to the tabs, from the results to the
+ * keyboard; Left from a row's first card to the rail) is undone and the
+ * rest dropped, so the wheel stops at the first and last rows both ways
+ * (ticket 46). The rail's entries just step. */
+static void steps(bs_core *core, bs_action action, int n, bs_section_kind kind, bool rail)
 {
     if (n < 0)
         n = -n;
     if (n > MAX_WHEEL_STEPS)
         n = MAX_WHEEL_STEPS;
-    for (int i = 0; i < n; i++)
+    for (int i = 0; i < n; i++) {
+        const bs_screen_model *m = bs_core_model(core);
+        bool overlay = m->overlay.active;
+        bs_focus before = layer_focus(m);
+        size_t depth = bs_core_screen_depth(core);
         tap(core, action);
+        if (rail)
+            continue;
+        m = bs_core_model(core);
+        if (stays_in(m, overlay, kind))
+            continue;
+        if (bs_core_screen_depth(core) == depth && m->overlay.active == overlay)
+            bs_core_focus(core, &(bs_pointer_target){.overlay = overlay, .section = before.section, .item = before.item});
+        break;
+    }
+}
+
+/* The kind of the focused section on a target's layer, or -1. */
+static int focused_kind(const bs_screen_model *m, const bs_pointer_target *t)
+{
+    bs_focus f = t->overlay ? m->overlay.focus : m->focus;
+    const bs_model_section *sections = t->overlay ? m->overlay.sections : m->sections;
+    size_t count = t->overlay ? m->overlay.section_count : m->section_count;
+    return f.section >= 0 && (size_t)f.section < count ? (int)sections[f.section].kind : -1;
 }
 
 /* The wheel scrolls what is under the pointer: focus goes there first if it
- * is in another section, then moves a notch at a time. */
+ * is in another kind of section (the letter strip beside a grid, the
+ * Episodes under the tabs, or from the rail), then moves a notch at a time
+ * from where it is. Focus doesn't jump between sections of the same kind
+ * (Home's rows), and while the pointer stays still a gesture carries on
+ * from where its last notch left focus, whatever has slid under the
+ * pointer since (ticket 46: rows slide up under a still pointer, so
+ * following it only ever went down). */
 static void wheel(bs_core *core, const bs_raw_mouse *e)
 {
     const bs_pointer_target *t = &e->target;
     const bs_screen_model *m = bs_core_model(core);
+    bs_wheel_gesture *g = bs_core_wheel_gesture(core);
+    bool going = gesture_holds(core, g, m);
     bool rail = t->section == BS_TARGET_RAIL;
     bs_section_kind kind = BS_SECTION_GRID;
     if (rail) {
         if (!m->rail.focused && !bs_core_focus(core, t))
             return;
+        going = going && g->rail;
     } else {
         const bs_model_section *s = target_section(m, t);
-        if (!s)
-            return;
-        kind = s->kind;
-        bs_focus f = t->overlay ? m->overlay.focus : m->focus;
-        if ((m->rail.focused || f.section != t->section) && !bs_core_focus(core, t))
-            return;
+        if (going && !g->rail && (!s || s->kind == g->kind)) {
+            kind = g->kind; /* over nothing now, or more of the same: carry on */
+        } else {
+            going = false;
+            if (!s)
+                return;
+            kind = s->kind;
+            bs_focus f = t->overlay ? m->overlay.focus : m->focus;
+            bool jump = m->rail.focused || (f.section != t->section && focused_kind(m, t) != (int)s->kind);
+            if (jump && !bs_core_focus(core, t))
+                return;
+        }
     }
-    if (e->wheel_y)
-        steps(core, wheel_action(kind, rail, true, e->wheel_y), e->wheel_y);
-    if (e->wheel_x)
-        steps(core, wheel_action(kind, rail, false, e->wheel_x), e->wheel_x);
+    if (!going)
+        g->rest_x = g->rest_y = 0;
+    int ny = notches(&g->rest_y, e->wheel_y), nx = notches(&g->rest_x, e->wheel_x);
+    if (ny)
+        steps(core, wheel_action(kind, rail, true, ny), ny, kind, rail);
+    if (nx)
+        steps(core, wheel_action(kind, rail, false, nx), nx, kind, rail);
+    gesture_note(core, g, kind);
 }
 
 void bs_core_on_mouse(bs_core *core, const bs_raw_mouse *event)
@@ -212,6 +321,8 @@ void bs_core_on_mouse(bs_core *core, const bs_raw_mouse *event)
             bs_core_help_input(core, event->kind != BS_MOUSE_WHEEL);
         return;
     }
+    if (event->kind != BS_MOUSE_WHEEL)
+        bs_core_wheel_gesture(core)->on = false; /* the pointer moved or clicked: a new gesture */
     switch (event->kind) {
     case BS_MOUSE_MOVED:
         if (target_present(&event->target))

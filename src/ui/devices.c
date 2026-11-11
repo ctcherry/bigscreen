@@ -195,11 +195,11 @@ static bs_pointer_target under(bs_devices *d, bs_core *core, float wx, float wy,
     return bs_hits_find(x, y, bs_core_model(core)->overlay.active);
 }
 
-static void mouse(bs_core *core, bs_mouse_kind kind, bs_pointer_target t, int wx, int wy)
+static void mouse(bs_core *core, bs_mouse_kind kind, bs_pointer_target t, float wx, float wy)
 {
     if (kind != BS_MOUSE_MOVED)
-        BS_LOG_D("ui", "mouse %d on %s%d/%d (wheel %d,%d)", (int)kind, t.overlay ? "overlay " : "", t.section, t.item,
-                 wx, wy);
+        BS_LOG_D("ui", "mouse %d on %s%d/%d (wheel %g,%g)", (int)kind, t.overlay ? "overlay " : "", t.section, t.item,
+                 (double)wx, (double)wy);
     bs_core_on_mouse(core, &(bs_raw_mouse){.kind = kind, .target = t, .wheel_x = wx, .wheel_y = wy});
 }
 
@@ -253,12 +253,14 @@ bool bs_devices_on_event(bs_devices *d, bs_core *core, const SDL_Event *e, int f
         return true;
     case SDL_EVENT_MOUSE_WHEEL: {
         show_pointer(d, now);
-        int x = e->wheel.integer_x, y = e->wheel.integer_y;
+        /* The raw deltas, fractions and all: the core adds them up to whole
+         * notches (ticket 46; SDL's integer_x/y carry them across gestures). */
+        float x = e->wheel.x, y = e->wheel.y;
         if (e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) {
             x = -x;
             y = -y;
         }
-        if (core && (x || y))
+        if (core && (x != 0 || y != 0))
             mouse(core, BS_MOUSE_WHEEL, under(d, core, e->wheel.mouse_x, e->wheel.mouse_y, fb_w, fb_h), x, y);
         return true;
     }

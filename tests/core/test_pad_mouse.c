@@ -564,6 +564,7 @@ static void test_the_wheel_scrolls_the_grid_under_the_pointer(void)
     bs_core_on_mouse(core, &(bs_raw_mouse){.kind = BS_MOUSE_WHEEL, .target = {.section = grid_s, .item = 3},
                                            .wheel_y = 1});
     CHECK_INT(focus_item(core), BS_POSTER_GRID_COLUMNS);
+    mouse(core, BS_MOUSE_MOVED, BS_TARGET_NONE, 0); /* the pointer moves off: a new gesture */
     bs_core_on_mouse(core, &(bs_raw_mouse){.kind = BS_MOUSE_WHEEL, .target = {.section = BS_TARGET_NONE},
                                            .wheel_y = -1});
     CHECK_INT(focus_item(core), BS_POSTER_GRID_COLUMNS); /* over nothing */
@@ -597,6 +598,183 @@ static void test_the_wheel_moves_along_a_row_and_season_tabs(void)
     CHECK_INT(model(core)->focus.section, rows);
     mouse(core, BS_MOUSE_MOVED, section_index(core, BS_SECTION_TABS), 0);
     CHECK_STR(selected_tab(core), "Season 1");
+    test_env_free(env);
+}
+
+/* ---- The wheel both ways (Windows ticket 46) ---------------------------------------- */
+
+static void wheel_at(bs_core *core, int section, int item, float dy)
+{
+    bs_core_on_mouse(core, &(bs_raw_mouse){.kind = BS_MOUSE_WHEEL, .target = {.section = section, .item = item},
+                                           .wheel_y = dy});
+}
+
+/* Where focus is: "section:item", or "rail". */
+static const char *where(bs_core *core)
+{
+    static char buf[32];
+    const bs_screen_model *m = model(core);
+    if (m->rail.focused)
+        return "rail";
+    snprintf(buf, sizeof buf, "%d:%d", m->focus.section, m->focus.item);
+    return buf;
+}
+
+/* With the pointer still over (section, item): `down` notches down the
+ * wheel, then as many up. Checks each notch up comes back to where the
+ * notch before it was, in order, back to the start, and that one more up
+ * stays there (the wheel stops at the first row, in what it scrolls).
+ * Returns the stops on the way down, "a > b > ...". */
+static const char *down_and_back(bs_core *core, int section, int item, int down)
+{
+    static char path[512];
+    char stops[16][32];
+    snprintf(stops[0], sizeof stops[0], "%s", where(core));
+    snprintf(path, sizeof path, "%s", stops[0]);
+    for (int i = 1; i <= down; i++) {
+        wheel_at(core, section, item, -1);
+        snprintf(stops[i], sizeof stops[i], "%s", where(core));
+        size_t len = strlen(path);
+        snprintf(path + len, sizeof path - len, " > %s", stops[i]);
+    }
+    for (int i = down - 1; i >= 0; i--) {
+        wheel_at(core, section, item, 1);
+        CHECK_STR(where(core), stops[i]);
+    }
+    wheel_at(core, section, item, 1);
+    CHECK_STR(where(core), stops[0]);
+    return path;
+}
+
+static void test_the_wheel_goes_back_up_the_grid_as_it_came_down(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 40, NULL);
+    int g = section_index(core, BS_SECTION_GRID);
+    mouse(core, BS_MOUSE_MOVED, g, 3);
+    char want[128];
+    snprintf(want, sizeof want, "%d:3 > %d:10 > %d:17 > %d:24", g, g, g, g);
+    CHECK_STR(down_and_back(core, g, 3, 3), want);
+    /* the top row is the top: not on into the sort/filter header, so down comes straight back */
+    wheel_at(core, g, 3, -1);
+    CHECK_INT(model(core)->focus.section, g);
+    CHECK_INT(focus_item(core), 10);
+    /* and the last row is the bottom */
+    wheel_at(core, g, 3, -10);
+    CHECK_INT(model(core)->focus.section, g);
+    CHECK_INT(focus_item(core), 38);
+    wheel_at(core, g, 3, -1);
+    CHECK_INT(focus_item(core), 38);
+    wheel_at(core, g, 3, 1);
+    CHECK_INT(focus_item(core), 31);
+    test_env_free(env);
+}
+
+static void test_the_wheel_goes_back_up_the_episodes_as_it_came_down(void)
+{
+    static const fake_episode eps[] = {
+        {1, 1, 1101, "One", "2025-01-10T02:00:00Z", 11, NULL, 50},
+        {1, 2, 1102, "Two", "2025-01-17T02:00:00Z", 12, NULL, 50},
+        {1, 3, 1103, "Three", "2025-01-24T02:00:00Z", 13, NULL, 50},
+        {1, 4, 1104, "Four", "2025-01-31T02:00:00Z", 14, NULL, 50},
+        {2, 1, 1201, "Five", "2025-02-10T02:00:00Z", 21, NULL, 50},
+    };
+    static const fake_series series[] = {
+        {.id = 1, .tvdb = 100, .title = "Seasons", .year = 2025, .episodes = eps, .episode_count = 5},
+    };
+    test_env *env = test_env_new();
+    bs_core *core = start_with_series(env, series, 1);
+    CHECK(open_series(core, "tvdb:100"));
+    int list = section_index(core, BS_SECTION_EPISODE_LIST);
+    mouse(core, BS_MOUSE_MOVED, list, 0);
+    char want[128];
+    snprintf(want, sizeof want, "%d:0 > %d:1 > %d:2 > %d:3", list, list, list, list);
+    /* the pointer over the second Episode; the list scrolls under it */
+    CHECK_STR(down_and_back(core, list, 1, 3), want);
+    /* up from the first Episode stayed off the Season tabs: down comes straight back */
+    CHECK_STR(selected_tab(core), "Season 1");
+    wheel_at(core, list, 1, -1);
+    CHECK_INT(model(core)->focus.section, list);
+    CHECK_INT(focus_item(core), 1);
+    /* the last Episode is the bottom */
+    wheel_at(core, list, 1, -3);
+    CHECK_INT(focus_item(core), 3);
+    wheel_at(core, list, 1, -1);
+    CHECK_INT(model(core)->focus.section, list);
+    CHECK_INT(focus_item(core), 3);
+    wheel_at(core, list, 1, 1);
+    CHECK_INT(focus_item(core), 2);
+    test_env_free(env);
+}
+
+static void test_the_wheel_goes_back_up_the_search_results_as_it_came_down(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 20, NULL);
+    ptap(core, BS_PAD_VIEW);
+    bs_core_on_text(core, "movie");
+    int results = section_index(core, BS_SECTION_GRID);
+    CHECK_INT((int)model(core)->sections[results].item_count, 20);
+    mouse(core, BS_MOUSE_MOVED, results, 1);
+    char want[128];
+    snprintf(want, sizeof want, "%d:1 > %d:5 > %d:9", results, results, results);
+    CHECK_STR(down_and_back(core, results, 1, 2), want);
+    /* up from the top row stayed off the keyboard */
+    wheel_at(core, results, 1, -1);
+    CHECK_INT(model(core)->focus.section, results);
+    CHECK_INT(focus_item(core), 5);
+    test_env_free(env);
+}
+
+/* Smooth wheels and touchpads send fractions of a notch: they add up to
+ * whole steps either way, turning back starts afresh, and a pointer that
+ * moves starts a new gesture. */
+static void test_fractions_of_a_notch_add_up_to_whole_steps_both_ways(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 70, NULL);
+    const int c = BS_POSTER_GRID_COLUMNS;
+    int g = section_index(core, BS_SECTION_GRID);
+    mouse(core, BS_MOUSE_MOVED, g, 0);
+    for (int i = 0; i < 3; i++) {
+        wheel_at(core, g, 0, -0.25f);
+        CHECK_INT(focus_item(core), 0);
+    }
+    wheel_at(core, g, 0, -0.25f);
+    CHECK_INT(focus_item(core), c); /* four quarters down: a row */
+    for (int i = 0; i < 3; i++) {
+        wheel_at(core, g, 0, 0.25f);
+        CHECK_INT(focus_item(core), c);
+    }
+    wheel_at(core, g, 0, 0.25f);
+    CHECK_INT(focus_item(core), 0); /* and four up: back */
+    wheel_at(core, g, 0, -0.7f);
+    wheel_at(core, g, 0, -0.3f);
+    CHECK_INT(focus_item(core), c);
+    /* turning back drops what was owed the other way */
+    wheel_at(core, g, 0, -0.75f);
+    wheel_at(core, g, 0, 0.5f);
+    CHECK_INT(focus_item(core), c);
+    wheel_at(core, g, 0, 0.5f);
+    CHECK_INT(focus_item(core), 0);
+    /* a flick: whole steps now, the rest carried */
+    wheel_at(core, g, 0, -2.5f);
+    CHECK_INT(focus_item(core), 2 * c);
+    wheel_at(core, g, 0, -0.5f);
+    CHECK_INT(focus_item(core), 3 * c);
+    /* tenths of a notch, as a precision touchpad sends them */
+    for (int i = 0; i < 9; i++)
+        wheel_at(core, g, 0, 0.1f);
+    CHECK_INT(focus_item(core), 3 * c);
+    wheel_at(core, g, 0, 0.1f);
+    CHECK_INT(focus_item(core), 2 * c);
+    /* the pointer moving starts afresh */
+    wheel_at(core, g, 0, -0.75f);
+    mouse(core, BS_MOUSE_MOVED, g, 2 * c);
+    wheel_at(core, g, 2 * c, -0.5f);
+    CHECK_INT(focus_item(core), 2 * c);
+    wheel_at(core, g, 2 * c, -0.5f);
+    CHECK_INT(focus_item(core), 3 * c);
     test_env_free(env);
 }
 
@@ -648,6 +826,10 @@ int main(void)
     RUN(test_right_click_opens_the_menu_and_the_back_button_goes_back);
     RUN(test_the_wheel_scrolls_the_grid_under_the_pointer);
     RUN(test_the_wheel_moves_along_a_row_and_season_tabs);
+    RUN(test_the_wheel_goes_back_up_the_grid_as_it_came_down);
+    RUN(test_the_wheel_goes_back_up_the_episodes_as_it_came_down);
+    RUN(test_the_wheel_goes_back_up_the_search_results_as_it_came_down);
+    RUN(test_fractions_of_a_notch_add_up_to_whole_steps_both_ways);
     RUN(test_the_error_page_buttons_are_clickable);
     RUN(test_in_playback_a_click_on_the_film_pauses_and_the_overlay_buttons_take_hover);
     return test_report();
