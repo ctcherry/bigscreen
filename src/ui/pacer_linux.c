@@ -114,10 +114,12 @@ static void feedback_done(feedback *f, const bs_pacer_presented *pr)
         bool zc = (pr->flags & BS_PRESENT_ZERO_COPY) != 0;
         p->zero_copy += zc;
         p->vsync += (pr->flags & BS_PRESENT_VSYNC) != 0;
-        /* The log: when direct scanout starts or stops (a few dozen lines at most). */
-        if (zc != (p->last_zero_copy == 1) && p->flips_logged < 40) {
+        /* The log: the first frame's way, then whenever direct scanout
+         * starts or stops (a few dozen lines at most). */
+        if ((p->last_zero_copy < 0 || zc != (p->last_zero_copy == 1)) && p->flips_logged < 40) {
             BS_LOG_I("ui", "presentation: frame %llu %s (flags 0x%x)", (unsigned long long)pr->frame,
-                     zc ? "scanned out directly (zero copy)" : "composited (not zero copy)", pr->flags);
+                     zc ? "scanned out directly (zero copy)"
+                        : "not zero copy (composited, or the compositor doesn't say: KWin before 6.8)", pr->flags);
             p->flips_logged++;
         }
         p->last_zero_copy = zc;
