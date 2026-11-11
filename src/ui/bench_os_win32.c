@@ -32,6 +32,8 @@ double bs_bench_os_cpu_ms(void)
     return filetime_ms(kernel) + filetime_ms(user);
 }
 
+double bs_bench_os_gpu_busy_ms(void) { return -1; }
+
 double bs_bench_os_since_start_ms(void)
 {
     FILETIME now, created, exited, kernel, user;
