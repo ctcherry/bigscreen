@@ -16,3 +16,10 @@ char *bs_dev_next_token(char **next)
     *end = '\0';
     return *tok ? tok : NULL;
 }
+
+bool bs_dev_shot_due(double delay_ms, double anchor_ms, double now_ms, bool settled)
+{
+    if (delay_ms < 0)
+        return settled;
+    return now_ms >= anchor_ms + delay_ms;
+}

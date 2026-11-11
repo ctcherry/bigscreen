@@ -47,11 +47,24 @@ static void test_an_empty_list_has_no_tokens(void)
     CHECK(bs_dev_next_token(&next) == NULL);
 }
 
+static void test_the_shot_delay_applies_with_or_without_actions(void)
+{
+    /* No delay: the settled frame. */
+    CHECK(bs_dev_shot_due(-1, 100, 150, true));
+    CHECK(!bs_dev_shot_due(-1, 100, 150, false));
+    /* A delay counts from the anchor, settled or not, so a screen that
+     * settles at once (the Error page) still waits. */
+    CHECK(!bs_dev_shot_due(2000, 100, 300, true));
+    CHECK(!bs_dev_shot_due(2000, 100, 2099, true));
+    CHECK(bs_dev_shot_due(2000, 100, 2100, false));
+}
+
 int main(void)
 {
     RUN(test_actions_alone_turn_the_dev_aids_on);
     RUN(test_tokens_split_at_commas_and_spaces);
     RUN(test_a_list_resumes_after_a_wait);
     RUN(test_an_empty_list_has_no_tokens);
+    RUN(test_the_shot_delay_applies_with_or_without_actions);
     return test_report();
 }

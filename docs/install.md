@@ -194,6 +194,10 @@ There is no Start-menu entry until you make one. In Explorer, open `%LOCALAPPDAT
 - **Xbox Game Bar** owns the Xbox (Guide) button: pressing it opens Game Bar over bigscreen. bigscreen doesn't use that button for anything, so this is harmless. To stop it, turn off "Open Xbox Game Bar using this button on a controller" in Settings > Gaming > Xbox Game Bar.
 - **Steam Input:** if Steam is running, it can hide a pad, show it twice, or turn it into a keyboard and mouse, so bigscreen may see doubled or missing presses. Either turn Steam Input off for that kind of controller (Steam > Settings > Controller), or add bigscreen to Steam as a non-Steam game and start it from Steam with the gamepad template.
 
+### Capturing bigscreen's screen (Windows)
+
+bigscreen is a borderless fullscreen window with vsync, which Windows may present in its "independent flip" mode, straight to the display and past the desktop compositor. Tools that copy the desktop (GDI `CopyFromScreen`, which PrintScreen, Win+Shift+S and the Snipping Tool's older paths use) can then get a stale frame: black, a spinner, or the picture from before the last screen change. Windowed mode (`[ui] fullscreen = false`, or F) captures fine. Unverified on the winbox PC, the tools that should work are **Xbox Game Bar** (Win+G, or Win+Alt+PrtScn), and **OBS Studio** with a *Window Capture* source whose Capture Method is *Windows 10 (1903 and up)* (Windows.Graphics.Capture); OBS's *Game Capture* may also work. For an exact frame, run with `BIGSCREEN_SCREENSHOT=C:\path\shot.png` (a PNG of bigscreen's own framebuffer; `BIGSCREEN_SCREENSHOT_DELAY_MS=3000` waits that long first) from a terminal.
+
 ### Logs (Windows)
 
 `%LOCALAPPDATA%\bigscreen\bigscreen.log`. Check it first when something looks wrong: `Get-Content -Tail 50 "$env:LOCALAPPDATA\bigscreen\bigscreen.log"`.

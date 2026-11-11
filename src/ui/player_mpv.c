@@ -81,6 +81,7 @@ struct bs_mpv_player {
     bool stopping;          /* a stop was sent, its end-file not seen yet */
     int64_t stop_ns;
     size_t abandoned;
+    int64_t cache_log_ns; /* the last demuxer cache debug line (log_cache_state) */
 };
 
 #define STUCK_NS 2000000000LL /* a stop's end-file normally comes in ~0.1 s */
@@ -603,13 +604,54 @@ static void deliver_tracks(const mpv_node *list, void (*deliver)(void *ctx, cons
     free(tracks);
 }
 
+#define CACHE_LOG_NS 10000000000LL /* the demuxer cache debug line's period */
+
+/* Debug level only, every 10 s of playback: how full mpv's demuxer cache is
+ * (ticket 40), so a machine's memory can be split into the cache and the
+ * rest. fw-bytes is what is read ahead of the position, total-bytes that
+ * plus what is kept behind. */
+static void log_cache_state(bs_mpv_player *p)
+{
+    if (!p->current_entry || !bs_log_enabled(BS_LOG_DEBUG))
+        return;
+    int64_t now = (int64_t)SDL_GetTicksNS();
+    if (now - p->cache_log_ns < CACHE_LOG_NS)
+        return;
+    p->cache_log_ns = now;
+    mpv_node state;
+    if (mpv_get_property(p->mpv, "demuxer-cache-state", MPV_FORMAT_NODE, &state) < 0)
+        return;
+    double fw = -1, total = -1, end = -1, rd = -1;
+    if (state.format == MPV_FORMAT_NODE_MAP) {
+        for (int i = 0; i < state.u.list->num; i++) {
+            const mpv_node *v = &state.u.list->values[i];
+            const char *k = state.u.list->keys[i];
+            double n = v->format == MPV_FORMAT_INT64 ? (double)v->u.int64
+                       : v->format == MPV_FORMAT_DOUBLE ? v->u.double_ : -1;
+            if (strcmp(k, "fw-bytes") == 0)
+                fw = n;
+            else if (strcmp(k, "total-bytes") == 0)
+                total = n;
+            else if (strcmp(k, "cache-end") == 0)
+                end = n;
+            else if (strcmp(k, "reader-pts") == 0)
+                rd = n;
+        }
+    }
+    mpv_free_node_contents(&state);
+    BS_LOG_D("mpv", "demuxer cache: %.1f MiB ahead, %.1f MiB total, ends at %.1f s (reading at %.1f s)",
+             fw / 1048576.0, total / 1048576.0, end, rd);
+}
+
 size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs_player_event *event), void *ctx)
 {
     size_t delivered = 0;
     while (p->mpv) {
         mpv_event *ev = mpv_wait_event(p->mpv, 0);
-        if (ev->event_id == MPV_EVENT_NONE)
+        if (ev->event_id == MPV_EVENT_NONE) {
+            log_cache_state(p);
             break;
+        }
         bs_player_event out = {0};
         bool send = false;
         switch (ev->event_id) {
@@ -626,6 +668,7 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             }
             break;
         case MPV_EVENT_START_FILE:
+            p->cache_log_ns = (int64_t)SDL_GetTicksNS(); /* the first line comes 10 s in */
             if (p->awaiting_start) {
                 p->awaiting_start = false;
                 p->current_entry = ((mpv_event_start_file *)ev->data)->playlist_entry_id;
