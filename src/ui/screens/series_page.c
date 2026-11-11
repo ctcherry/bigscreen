@@ -21,6 +21,7 @@
 #include "ui/cards.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
+#include "ui/icons.h"
 #include "ui/info_area.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
@@ -191,9 +192,7 @@ static void draw_mark(const bs_model_item *item, float cy)
     if (item->unplayable) { /* ticket 21: in place of the watch mark */
         bs_cant_play_glyph(COL_MARK, cy, 32, BS_COLOR_CANT_PLAY);
     } else if (item->watched) {
-        float cx = COL_MARK;
-        bs_gfx_line(cx - 16, cy + 1, cx - 5, cy + 12, 4.5f, bs_accent());
-        bs_gfx_line(cx - 5, cy + 12, cx + 17, cy - 13, 4.5f, bs_accent());
+        bs_icon_draw(BS_ICON_TICK_LARGE, COL_MARK, cy, 1, bs_accent());
     } else if (item->progress > 0) {
         float w = 180, h = 10, x = COL_MARK - w / 2;
         float f = item->progress > 1 ? 1 : (float)item->progress;

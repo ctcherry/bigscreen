@@ -5,6 +5,7 @@
 #include "ui/cards.h"
 
 #include "ui/accent.h"
+#include "ui/icons.h"
 #include "ui/text.h"
 #include "ui/tween.h"
 
@@ -26,10 +27,7 @@ static void draw_placeholder(bs_paint_ctx *ctx, const bs_model_item *item, bs_re
 
 void bs_cant_play_glyph(float cx, float cy, float d, bs_color c)
 {
-    float w = d * 0.12f;
-    bs_gfx_ring((bs_rect){cx - d / 2, cy - d / 2, d, d}, d / 2, w, 0, c);
-    float k = d * 0.5f * 0.70710678f - w / 2;
-    bs_gfx_line(cx - k, cy - k, cx + k, cy + k, w, c);
+    bs_icon_draw(BS_ICON_CANT_PLAY, cx, cy, d / 32, c); /* drawn for a 32-wide disc */
 }
 
 void bs_cant_play_line(bs_paint_ctx *ctx, const char *reason, float x, float baseline, float size, float max_w)
@@ -59,8 +57,7 @@ void bs_card_draw_marks(const bs_model_item *item, bs_rect r)
         float d = 40, cx = r.x + r.w - 14 - d / 2, cy = r.y + 14 + d / 2;
         bs_gfx_rrect((bs_rect){cx - d / 2, cy - d / 2, d, d}, d / 2, (bs_color){0.05f, 0.05f, 0.06f, 0.78f},
                      (bs_color){0.05f, 0.05f, 0.06f, 0.78f});
-        bs_gfx_line(cx - 9, cy + 1, cx - 3, cy + 7, 3.4f, BS_COLOR_TEXT);
-        bs_gfx_line(cx - 3, cy + 7, cx + 9, cy - 6, 3.4f, BS_COLOR_TEXT);
+        bs_icon_draw(BS_ICON_TICK, cx, cy, 1, BS_COLOR_TEXT);
     }
     if (item->progress > 0) {
         float inset = 14, h = 6, w = r.w - 2 * inset, y = r.y + r.h - inset - h;

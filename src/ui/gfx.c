@@ -15,10 +15,11 @@
 #include "osfile/osfile.h"
 #include "platform/platform.h"
 #include "ui/cold_start.h"
+#include "ui/icons.h"
 #include "ui/mono.h"
 #include "ui/program_cache_rules.h"
 
-enum { MODE_RRECT = 0, MODE_GLYPH = 1, MODE_RING = 2, MODE_IMAGE = 3, MODE_SOFT = 4 };
+enum { MODE_RRECT = 0, MODE_GLYPH = 1, MODE_RING = 2, MODE_IMAGE = 3, MODE_SOFT = 4, MODE_MASK = 5 };
 
 typedef struct vtx {
     float x, y;         /* window pixels */
@@ -37,6 +38,8 @@ static struct {
     GLuint atlas;
     int atlas_size;
     GLuint bound; /* the texture the queued quads sample */
+    GLuint mask;  /* the coverage texture icon quads sample, on unit 1 (icons.c) */
+    bool masked;  /* a queued quad samples it */
     vtx verts[MAX_VERTS];
     int nv;
     int fb_w, fb_h;
@@ -181,9 +184,11 @@ static const char *vs_src =
 static const char *fs_src =
     FS_COMMON
     "in vec2 vUV; in vec4 vCol; in vec2 vLocal; in vec2 vHalf; in vec4 vRM;\n"
-    "uniform sampler2D uTex; out vec4 o;\n"
+    "uniform sampler2D uTex; uniform sampler2D uMask; out vec4 o;\n"
     "vec4 shade(){ int m=int(vRM.y+0.5);\n"
     "  if(m==1) return vCol*texture(uTex,vUV).r;\n"
+    /* An icon's coverage, from its own texture so it batches with the rest. */
+    "  if(m==5) return vCol*texture(uMask,vUV).r;\n"
     "  float d=sdrr(vLocal,vHalf,vRM.x);\n"
     "  if(m==0) return vCol*clamp(0.5-d,0.0,1.0);\n"
     /* Art: straight-alpha RGBA, premultiplied here, masked to the rounded rect. */
@@ -505,6 +510,7 @@ bool bs_gfx_init(char **error)
     double linked = bs_mono_ms() - t0;
     glUseProgram(G.prog);
     glUniform1i(glGetUniformLocation(G.prog, "uTex"), 0);
+    glUniform1i(glGetUniformLocation(G.prog, "uMask"), 1);
     G.u_screen = glGetUniformLocation(G.prog, "uScreen");
     tint_locations(G.prog, G.u_tint);
 
@@ -535,6 +541,7 @@ bool bs_gfx_init(char **error)
 
 void bs_gfx_shutdown(void)
 {
+    bs_icons_release();
     if (G.frames)
         BS_LOG_I("ui", "draw calls: %.1f a frame on average, %ld at most, over %ld frames", (double)G.draws / (double)G.frames,
                  G.draws_max, G.frames);
@@ -567,6 +574,8 @@ void bs_gfx_shutdown(void)
     memset(&M, 0, sizeof M);
     BP.count = 0;
     G.vbo = G.vao = G.prog = 0;
+    G.mask = 0;
+    G.masked = false;
 }
 
 static void base_emit(void);
@@ -579,6 +588,12 @@ void bs_gfx_flush(void)
         base_emit();
     if (!G.nv)
         return;
+    if (G.masked) {
+        /* Bound each time: the base pass uses unit 1 too. */
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, G.mask);
+        G.masked = false;
+    }
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, G.bound);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(vtx) * (size_t)G.nv), G.verts, GL_STREAM_DRAW);
@@ -1458,6 +1473,18 @@ void bs_gfx_glyph(float px, float py, float pw, float ph, float u0, float v0, fl
     prof_tag(BS_GFX_LAYER_TEXT);
     use_texture(G.atlas);
     push_quad(px, py, px + pw, py + ph, 0, 0, 0, 0, u0, v0, u1, v1, c, c, 0, MODE_GLYPH, 0, 0);
+}
+
+void bs_gfx_mask(unsigned texture, float px, float py, float pw, float ph, float u0, float v0, float u1, float v1,
+                 bs_color c)
+{
+    prof_tag(BS_GFX_LAYER_CARDS);
+    if (texture != G.mask) {
+        bs_gfx_flush();
+        G.mask = texture;
+    }
+    push_quad(px, py, px + pw, py + ph, 0, 0, 0, 0, u0, v0, u1, v1, c, c, 0, MODE_MASK, 0, 0);
+    G.masked = true;
 }
 
 void bs_gfx_image(bs_rect r, float radius, unsigned texture, float opacity)
