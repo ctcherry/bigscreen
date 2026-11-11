@@ -43,12 +43,12 @@ bs_rect bs_cover_rect(float img_w, float img_h, bs_rect dst)
 /* Visual reference A-movies-grid: heading top-left, seven 2:3 posters a
  * row, the third row cut by the bottom of the screen. The left edge leaves
  * room for the rail (ticket 07) and the right edge for the letter strip
- * (ticket 19), both inside the safe margins. */
-#define GRID_LEFT 168.0f
-#define GRID_RIGHT (BS_CANVAS_W - BS_SAFE_X - 48.0f)
+ * (ticket 19), the same gap from each (ticket 29). */
+#define GRID_LEFT BS_CONTENT_LEFT
+#define GRID_RIGHT BS_CONTENT_RIGHT
 #define GRID_TOP 184.0f
 
-static bs_grid_layout posters(int columns, float right)
+bs_grid_layout bs_grid_layout_posters(int columns)
 {
     if (columns < 1)
         columns = 1;
@@ -62,16 +62,9 @@ static bs_grid_layout posters(int columns, float right)
         .title_x = GRID_LEFT,
         .title_baseline = 136.0f,
     };
-    g.card_w = (right - GRID_LEFT - g.gap_x * (float)(columns - 1)) / (float)columns;
+    g.card_w = (GRID_RIGHT - GRID_LEFT - g.gap_x * (float)(columns - 1)) / (float)columns;
     g.card_h = g.card_w * 1.5f;
     return g;
-}
-
-bs_grid_layout bs_grid_layout_posters(int columns) { return posters(columns, GRID_RIGHT); }
-
-bs_grid_layout bs_grid_layout_posters_with_strip(int columns)
-{
-    return posters(columns, BS_CANVAS_W - BS_SAFE_X - BS_GRID_STRIP_W - 24.0f);
 }
 
 float bs_grid_row_pitch(const bs_grid_layout *g) { return g->card_h + g->gap_y; }

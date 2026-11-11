@@ -34,7 +34,7 @@
 #define STRIP_TOP 58.0f
 #define STRIP_BOTTOM (BS_CANVAS_H - BS_SAFE_Y + 8.0f)
 #define STRIP_SIZE 31.0f
-#define STRIP_PILL_W 76.0f
+#define STRIP_PILL_W (2 * BS_SIDE_HALF_W)
 
 typedef struct grid_paint {
     bs_grid_layout layout;
@@ -68,7 +68,7 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     grid_paint *p = state;
     int focus;
     const bs_model_section *g = the_grid(m, &focus);
-    p->layout = bs_grid_layout_posters_with_strip(g && g->columns > 0 ? g->columns : 7);
+    p->layout = bs_grid_layout_posters(g && g->columns > 0 ? g->columns : 7);
     int count = g ? (int)g->item_count : 0;
     if (focus >= 0)
         p->last_focus = focus;
@@ -157,7 +157,8 @@ static void draw_header(bs_paint_ctx *ctx, const bs_screen_model *m, const bs_gr
 }
 
 /* The letter strip: '#' and A-Z down the right edge, evenly spaced from the
- * top of the screen to the bottom of its safe area. */
+ * top of the screen to the bottom of its safe area, mirroring the rail's
+ * icons (grid_layout.h: the side columns). */
 static void draw_strip(bs_paint_ctx *ctx, const bs_screen_model *m)
 {
     const bs_model_section *s = bs_model_find_section(m, BS_SECTION_LETTER_STRIP);
@@ -166,7 +167,7 @@ static void draw_strip(bs_paint_ctx *ctx, const bs_screen_model *m)
     int focus = -1;
     bool has_focus = focus_in(m, s, &focus);
     float pitch = (STRIP_BOTTOM - STRIP_TOP) / (float)s->item_count;
-    float cx = BS_CANVAS_W - BS_SAFE_X - BS_GRID_STRIP_W / 2 + 8;
+    float cx = BS_CANVAS_W - BS_SIDE_CX;
     for (size_t i = 0; i < s->item_count; i++) {
         const bs_model_item *it = &s->items[i];
         float cy = STRIP_TOP + (float)i * pitch + pitch / 2;

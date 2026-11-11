@@ -15,6 +15,24 @@
 #define BS_SAFE_X 96.0f
 #define BS_SAFE_Y 54.0f
 
+/* The side columns (ticket 29): the rail's icons down the left edge and
+ * the grids' letter strip down the right, mirror images of each other.
+ * The Household's displays don't crop, so both sit outside the safe margin,
+ * near the edges. These three numbers place them and the content between:
+ *   BS_SIDE_CX     a column's centre, from its edge of the canvas
+ *   BS_SIDE_HALF_W half a column's width (the strip's pill, the rail's
+ *                  collapsed hit strip)
+ *   BS_SIDE_GAP    from a column's inner edge to the content beside it
+ * The rail draws its bar, ring and labels from BS_SIDE_CX (rail.c). */
+#define BS_SIDE_CX 64.0f
+#define BS_SIDE_HALF_W 38.0f
+#define BS_SIDE_GAP 28.0f
+#define BS_SIDE_EDGE (BS_SIDE_CX + BS_SIDE_HALF_W) /* a column's inner edge */
+/* Content's left edge, beside the rail (the grids, Home's text and rows);
+ * the grids' right edge is its mirror, beside the letter strip. */
+#define BS_CONTENT_LEFT (BS_SIDE_EDGE + BS_SIDE_GAP)
+#define BS_CONTENT_RIGHT (BS_CANVAS_W - BS_CONTENT_LEFT)
+
 typedef struct bs_rect {
     float x, y, w, h;
 } bs_rect;
@@ -55,11 +73,9 @@ typedef struct bs_grid_layout {
     float title_x, title_baseline; /* section heading ("Movies") */
 } bs_grid_layout;
 
+/* Columns across [BS_CONTENT_LEFT, BS_CONTENT_RIGHT]: between the rail and
+ * the letter strip (ticket 19), the same gap from each. */
 bs_grid_layout bs_grid_layout_posters(int columns);
-/* The same, narrowed to leave BS_GRID_STRIP_W on the right for the grids'
- * enlarged letter strip (ticket 19). */
-bs_grid_layout bs_grid_layout_posters_with_strip(int columns);
-#define BS_GRID_STRIP_W 112.0f
 bs_rect bs_grid_cell(const bs_grid_layout *g, int index);
 float bs_grid_row_pitch(const bs_grid_layout *g);
 /* The scroll that keeps `focus` in view: the focused row is the second
@@ -76,7 +92,7 @@ void bs_grid_visible_rows(const bs_grid_layout *g, float scroll, int count, floa
  * under the left area and are clipped at the rail's edge
  * (BS_ROW_CLIP_LEFT), fading out as the last of them goes under it, so no
  * sliver is left beside the rail. */
-#define BS_ROW_CLIP_LEFT 156.0f /* clear of the collapsed rail's icons (rail.c) */
+#define BS_ROW_CLIP_LEFT BS_SIDE_EDGE /* clear of the collapsed rail's icons (rail.c) */
 typedef struct bs_row_layout {
     float left, top; /* the first card's top-left at slide 0 */
     float card_w, card_h;
