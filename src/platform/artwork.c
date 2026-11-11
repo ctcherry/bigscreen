@@ -252,6 +252,8 @@ struct bs_artwork {
     /* For the log. */
     size_t made, failed;
     bool worked_since_log;
+    size_t converted;       /* .card.jpg -> .card2.jpg since the last idle log */
+    int64_t convert_ms;     /* their time, summed over the workers */
 };
 
 static bool is_idle(const bs_artwork *a)
@@ -433,6 +435,8 @@ static bool make_fanart(bs_artwork *a, const op *o, const bs_image *img)
  * False if there is none, or it can't be read. */
 static bool convert_landscape(bs_artwork *a, const op *o)
 {
+    const bs_clock_port *clock = bs_host_clock();
+    int64_t t0 = clock->monotonic_ms(clock->self);
     char *old = bs_art_variant_path(a->dir, o->handle, BS_ART_CARD);
     char *backdrop = bs_art_variant_path(a->dir, o->handle, BS_ART_BACKDROP);
     long long size = 0;
@@ -445,8 +449,14 @@ static bool convert_landscape(bs_artwork *a, const op *o)
         bs_image_bake_foot(&card, BS_ART_LANDSCAPE_FOOT);
         ok = write_variant(a, o->handle, BS_ART_LANDSCAPE, &card);
     }
-    if (ok)
+    if (ok) {
         bs_osfile_remove(old);
+        int64_t ms = clock->monotonic_ms(clock->self) - t0;
+        pthread_mutex_lock(&a->lock);
+        a->converted++;
+        a->convert_ms += ms;
+        pthread_mutex_unlock(&a->lock);
+    }
     bs_image_free(&card);
     free(error);
     free(backdrop);
@@ -557,6 +567,17 @@ static void do_forget(bs_artwork *a, const op *o)
 
 static void log_cache(bs_artwork *a, const char *when)
 {
+    /* Conversions since the last log: one line a burst, not one a file. */
+    pthread_mutex_lock(&a->lock);
+    size_t converted = a->converted;
+    int64_t convert_ms = a->convert_ms;
+    a->converted = 0;
+    a->convert_ms = 0;
+    pthread_mutex_unlock(&a->lock);
+    if (converted)
+        BS_LOG_I("artwork", "baked the foot shade into %zu fanart card%s (.card.jpg to .card2.jpg) in %lld ms of "
+                            "worker time; poster cards stay .card.jpg",
+                 converted, converted == 1 ? "" : "s", (long long)convert_ms);
     size_t files = 0;
     long long bytes = 0;
     if (bs_osfile_dir_usage(a->dir, &files, &bytes) != 0)
