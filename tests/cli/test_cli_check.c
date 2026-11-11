@@ -141,6 +141,31 @@ static void test_cache_mb_is_checked(void)
     cli_env_free(env);
 }
 
+/* Windows ticket 33: the accent colour. A bad one only warns, naming the
+ * key, and the checks pass (the amber is used). */
+static void test_accent_is_checked(void)
+{
+    cli_env *env = cli_env_new();
+    char *toml = config_with_share(env, "[ui]\naccent = \"#3CC8C8\"\n");
+    cli_env_write_config(env, toml, 0600);
+    cli_result r = cli_run(env, "--check", NULL);
+    CHECK_INT(r.exit_code, 0);
+    CHECK_CONTAINS(r.out, "Startup checks passed.");
+    cli_result_free(&r);
+    free(toml);
+
+    toml = config_with_share(env, "[ui]\naccent = [300, 0, 0]\n");
+    cli_env_write_config(env, toml, 0600);
+    r = cli_run(env, "--check", NULL);
+    CHECK_INT(r.exit_code, 0);
+    CHECK_CONTAINS(r.out, "! ui.accent [300, 0, 0] has a value outside 0-255. Each of red, green and blue is 0 to "
+                          "255, such as [255, 189, 92]. Using the default amber. (line 2)");
+    CHECK_CONTAINS(r.out, "Startup checks passed with 1 warning.");
+    cli_result_free(&r);
+    free(toml);
+    cli_env_free(env);
+}
+
 static void test_every_config_problem_is_listed(void)
 {
     cli_env *env = cli_env_new();
@@ -270,6 +295,7 @@ int main(void)
     RUN(test_to_that_is_a_file_fails);
     RUN(test_warnings_alone_pass);
     RUN(test_cache_mb_is_checked);
+    RUN(test_accent_is_checked);
     RUN(test_every_config_problem_is_listed);
     RUN(test_toml_syntax_error_fails);
     RUN(test_config_flag_is_honoured);

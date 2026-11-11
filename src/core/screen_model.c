@@ -138,6 +138,7 @@ void bs_model_clear(bs_screen_model *model)
         .overlay = {.focus = {-1, -1}},
         .info = {.rating = -1},
         .playback = {.position_ms = -1, .duration_ms = -1, .preview_ms = -1, .ends_at_wall_ms = -1},
+        .accent = BS_ACCENT_DEFAULT,
     };
 }
 

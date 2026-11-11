@@ -17,6 +17,7 @@
 #include "core/diag.h"
 #include "core/log.h"
 #include "core/ports.h"
+#include "core/rgb.h"
 
 typedef struct bs_source_config {
     char *url;          /* http(s)://host:port, without a trailing slash */
@@ -63,6 +64,11 @@ typedef struct bs_playback_config {
     int cache_mb;                  /* mpv's read-ahead cache, MiB; 0 = mpv's own (cache=auto) */
 } bs_playback_config;
 
+/* [ui] (Windows ticket 33). */
+typedef struct bs_ui_config {
+    bs_rgb accent; /* focus, progress and the primary action; BS_ACCENT_DEFAULT = amber */
+} bs_ui_config;
+
 typedef struct bs_config {
     char *path;
     bs_source_config sonarr;
@@ -73,6 +79,7 @@ typedef struct bs_config {
     int64_t full_sweep_interval_ms;
     bs_log_level log_level;
     bs_playback_config playback;
+    bs_ui_config ui;
     bs_player_option *mpv; /* [mpv] overrides, in file order */
     size_t mpv_count;
     bs_path_rule *path_map;

@@ -6,6 +6,7 @@
  */
 #include <stdlib.h>
 
+#include "ui/accent.h"
 #include "ui/hit.h"
 #include "ui/gfx.h"
 #include "ui/screens/painter.h"
@@ -101,7 +102,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     }
     if (count && m->overlay.focus.item >= 0) {
         bs_rect r = {x - 5, (float)bs_tween_value(&p->ring_y, ctx->now_ms) - 5, ENTRY_W + 10, ENTRY_H + 10};
-        bs_gfx_ring(r, RADIUS + 5, 4, 10, BS_COLOR_AMBER);
+        bs_gfx_ring(r, RADIUS + 5, 4, 10, bs_accent());
     }
 }
 

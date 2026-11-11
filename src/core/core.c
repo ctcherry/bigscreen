@@ -1186,6 +1186,8 @@ const bs_screen_model *bs_core_model(bs_core *core)
     core->model.quit_requested = core->quit_requested;
     core->model.retry_requested = core->retry_requested;
     core->model.display_gone = bs_playback_display_lost(core->playback); /* ticket 17 */
+    if (core->config)
+        core->model.accent = core->config->ui.accent; /* Windows ticket 33 */
     for (size_t i = 0; i < bs_notices_count(core->notices); i++)
         bs_model_add_notice(&core->model, bs_notices_key_at(core->notices, i), bs_notices_sentence_at(core->notices, i));
     bs_model_set_toast(&core->model, bs_notices_toast(core->notices));

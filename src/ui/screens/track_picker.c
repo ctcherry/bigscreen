@@ -7,6 +7,7 @@
  */
 #include <stdlib.h>
 
+#include "ui/accent.h"
 #include "ui/hit.h"
 #include "ui/gfx.h"
 #include "ui/screens/painter.h"
@@ -140,8 +141,8 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
             const char *label = item->lines[0] ? item->lines[0] : "";
             float tx = r.x + 56;
             if (item->selected)
-                bs_gfx_rrect((bs_rect){r.x + 24, r.y + (ROW_H - DOT) / 2, DOT, DOT}, DOT / 2, BS_COLOR_AMBER,
-                             BS_COLOR_AMBER);
+                bs_gfx_rrect((bs_rect){r.x + 24, r.y + (ROW_H - DOT) / 2, DOT, DOT}, DOT / 2, bs_accent(),
+                             bs_accent());
             bs_text_draw_wrapped(ctx->text, BS_FONT_MEDIUM, LABEL, tx, r.y + ROW_H / 2 + 12, ROW_W - 80, 40, 1,
                                  BS_ALIGN_LEFT, label, BS_COLOR_TEXT);
         }
@@ -149,7 +150,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     if (m->overlay.focus.section >= 0 && m->overlay.focus.item >= 0) {
         bs_rect r = {x - 5, LIST_TOP + (float)bs_tween_value(&p->ring_y, ctx->now_ms) - (float)scroll - 5,
                      ROW_W + 10, ROW_H + 10};
-        bs_gfx_ring(r, RADIUS + 5, 4, 10, BS_COLOR_AMBER);
+        bs_gfx_ring(r, RADIUS + 5, 4, 10, bs_accent());
     }
     bs_gfx_clip(NULL);
 }

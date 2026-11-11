@@ -59,3 +59,17 @@ a slow moment on the share (\\server\share\...) doesn't stall the
 picture. To change it, set cache_mb under [playback] in config.toml
 (0-4096; 0 leaves it to mpv, which reads only about a second ahead from
 a share). Each Play logs the cache settings in use on a "cache:" line.
+
+Accent colour
+-------------
+
+The focus ring, progress bars and the Play button are amber. To use
+another colour, add this to config.toml (teal here):
+
+  [ui]
+  accent = "#3CC8C8"
+
+Write it as "#RRGGBB", "RRGGBB" or [red, green, blue] with each 0-255.
+Labels on the Play button turn light when the colour is dark. Leave it
+out for the amber ("#FFBD5C"). "bigscreen --check" warns about a value
+it can't read, and bigscreen then uses the amber.

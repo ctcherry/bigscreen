@@ -98,6 +98,14 @@
     "# network stream. Up to this much RAM is used while playing.\n" \
     "#cache_mb = 500\n" \
     "\n" \
+    "# ---- Look --------------------------------------------------------------------\n" \
+    "\n" \
+    "#[ui]\n" \
+    "# The accent colour of the focus ring, progress bars and the Play button:\n" \
+    "# \"#RRGGBB\" (the # is optional) or [red, green, blue], each 0-255, such\n" \
+    "# as \"#3CC8C8\" for teal. Labels on it turn light when it is dark.\n" \
+    "#accent = \"#FFBD5C\"\n" \
+    "\n" \
     "# ---- mpv options -------------------------------------------------------------\n" \
     "# Any mpv option, applied after bigscreen's own, for example:\n" \
     "# sub-font-size = 52\n" \

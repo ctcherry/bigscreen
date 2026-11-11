@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "core/util.h"
+#include "ui/accent.h"
 #include "ui/gfx.h"
 #include "ui/hit.h"
 #include "ui/rail.h"
@@ -132,6 +133,7 @@ static double tweens_end(const bs_renderer *r, double now_ms)
 
 void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, int fb_h, double now_ms)
 {
+    bs_accent_use(model->accent); /* the config's [ui] accent (Windows ticket 33) */
     /* Art uploads first, under the per-frame budget: tight while something
      * moves, so an upload never costs a vsync. */
     bool animating = tweens_end(r, now_ms) > now_ms;

@@ -35,6 +35,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/rgb.h"
 #include "core/screens/screen_kind.h"
 #include "core/util.h"
 
@@ -326,6 +327,10 @@ typedef struct bs_screen_model {
      * grace). The window counts as hidden: the loop doesn't draw until it
      * is back. */
     bool display_gone;
+    /* Appended by Windows ticket 33: the accent colour (the config's
+     * [ui] accent; BS_ACCENT_DEFAULT, the amber, without a config). The
+     * renderer derives every accent shade from it. */
+    bs_rgb accent;
 } bs_screen_model;
 
 /* ---- Reading ------------------------------------------------------------ */

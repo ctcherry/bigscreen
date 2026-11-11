@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "ui/accent.h"
 #include "ui/hit.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
@@ -64,7 +65,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         float lw = bs_text_width(ctx->text, BS_FONT_MEDIUM, 42, label);
         bs_text_draw(ctx->text, BS_FONT_MEDIUM, 42, r.x + (r.w - lw) / 2, r.y + BTN_H / 2 + 15, label, BS_COLOR_TEXT);
         if (m->focus.section >= 0 && m->focus.item == (int)i)
-            bs_gfx_ring((bs_rect){r.x - 5, r.y - 5, r.w + 10, r.h + 10}, 27, 4, 10, BS_COLOR_AMBER);
+            bs_gfx_ring((bs_rect){r.x - 5, r.y - 5, r.w + 10, r.h + 10}, 27, 4, 10, bs_accent());
     }
 }
 

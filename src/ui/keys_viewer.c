@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "core/util.h"
+#include "ui/accent.h"
 #include "ui/gfx.h"
 #include "ui/keys.h"
 #include "ui/screenshot.h"
@@ -69,7 +70,7 @@ static void draw(viewer *v, bs_text *text, int fb_w, int fb_h)
         bs_text_draw(text, BS_FONT_SEMIBOLD, 96, x, 520, "Waiting for a key", BS_COLOR_TEXT);
     } else {
         const press *p = &v->shown[0];
-        bs_text_draw(text, BS_FONT_SEMIBOLD, 120, x, 400, p->name[0] ? p->name : "(no name)", BS_COLOR_AMBER);
+        bs_text_draw(text, BS_FONT_SEMIBOLD, 120, x, 400, p->name[0] ? p->name : "(no name)", bs_accent());
         char *code = p->code > 0 ? bs_xasprintf("kernel code %d", p->code) : bs_xstrdup("kernel code unknown");
         bs_text_draw(text, BS_FONT_MEDIUM, 56, x, 500, code, BS_COLOR_TEXT);
         free(code);

@@ -9,6 +9,7 @@
 #include "compat.h"
 #include "core/timefmt.h"
 #include "core/tunables.h"
+#include "ui/accent.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
 #include "ui/locale_os.h"
@@ -41,7 +42,6 @@
 
 static const bs_color track_color = {1, 1, 1, 0.22f};
 static const bs_color tick_color = {0, 0, 0, 0.75f};
-static const bs_color amber_low = {0.95f, 0.66f, 0.30f, 1};
 
 void bs_overlay_paint_reset(bs_overlay_paint *o)
 {
@@ -117,8 +117,8 @@ static void draw_bar(const bs_model_playback *p, bs_paint_ctx *ctx, float y, flo
     bs_gfx_rrect(track, h / 2, faded(track_color, alpha), faded(track_color, alpha));
     float played = fraction(p->position_ms, p->duration_ms) * BAR_W;
     if (played > 0)
-        bs_gfx_rrect((bs_rect){EDGE_X, y, played < h ? h : played, h}, h / 2, faded(BS_COLOR_AMBER, alpha),
-                     faded(amber_low, alpha));
+        bs_gfx_rrect((bs_rect){EDGE_X, y, played < h ? h : played, h}, h / 2, faded(bs_accent(), alpha),
+                     faded(bs_accent_low(), alpha));
     for (size_t i = 0; i < p->chapter_count; i++) {
         float f = fraction(p->chapter_ms[i], p->duration_ms);
         if (f <= 0.002f || f >= 0.998f)
@@ -132,7 +132,7 @@ static void draw_bar(const bs_model_playback *p, bs_paint_ctx *ctx, float y, flo
         bs_rect head = {head_x - r, y + h / 2 - r, 2 * r, 2 * r};
         bs_gfx_rrect(head, r, faded(BS_COLOR_TEXT, alpha), faded(BS_COLOR_TEXT, alpha));
         if (focused)
-            bs_gfx_ring(head, r, 3, 10, faded(BS_COLOR_AMBER, alpha));
+            bs_gfx_ring(head, r, 3, 10, faded(bs_accent(), alpha));
     }
     if (p->scrubbing && p->preview_ms >= 0 && p->duration_ms > 0) {
         float px = EDGE_X + fraction(p->preview_ms, p->duration_ms) * BAR_W;
@@ -199,8 +199,8 @@ static void draw_buttons(bs_overlay_paint *o, const bs_screen_model *m, bs_paint
             bs_hit_item(m, b, (int)i, r);
         bs_color text = BS_COLOR_TEXT;
         if (item->primary) {
-            bs_gfx_rrect(r, BTN_RADIUS, faded(BS_COLOR_AMBER, alpha), faded(amber_low, alpha));
-            text = BS_COLOR_BG;
+            bs_gfx_rrect(r, BTN_RADIUS, faded(bs_accent(), alpha), faded(bs_accent_low(), alpha));
+            text = bs_accent_on();
         } else {
             bs_gfx_rrect(r, BTN_RADIUS, faded((bs_color){0.16f, 0.16f, 0.18f, 0.82f}, alpha),
                          faded((bs_color){0.09f, 0.09f, 0.10f, 0.82f}, alpha));
@@ -222,7 +222,7 @@ static void draw_buttons(bs_overlay_paint *o, const bs_screen_model *m, bs_paint
     }
     bs_rect ring = {(float)bs_tween_value(&o->ring_x, ctx->now_ms) - RING_GAP, BTN_Y - RING_GAP,
                     (float)bs_tween_value(&o->ring_w, ctx->now_ms) + 2 * RING_GAP, BTN_H + 2 * RING_GAP};
-    bs_gfx_ring(ring, BTN_RADIUS + RING_GAP, 4, 10, faded(BS_COLOR_AMBER, alpha));
+    bs_gfx_ring(ring, BTN_RADIUS + RING_GAP, 4, 10, faded(bs_accent(), alpha));
 }
 
 /* ---- Drawing ------------------------------------------------------------------- */

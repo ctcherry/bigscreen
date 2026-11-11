@@ -263,10 +263,11 @@ test('test_display_presence',
 
 # tests/ui/: the renderer's pure layout and tween math, where the window
 # counts as hidden (the Display lost, minimised, the display off), the
-# Windows pacer's vblank arithmetic, the art prefetch window, the mpv cache options, which saved GL programs to delete, the dev aids' parsing and the bench's
+# Windows pacer's vblank arithmetic, the art prefetch window, the mpv cache options, which saved GL programs to delete, the dev aids' parsing, the accent colour's shades and the bench's
 # idle wakeup rules (no SDL, GL or display), on every OS. The drawing itself is checked by screenshot
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
+  'test_accent',
   'test_atlas_alloc',
   'test_bench_rules',
   'test_cold_start',

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "core/tunables.h"
+#include "ui/accent.h"
 #include "ui/gfx.h"
 #include "ui/hit.h"
 #include "ui/grid_layout.h"
@@ -31,7 +32,6 @@
 #define END_LABEL 36.0f
 
 static const bs_rect full = {0, 0, BS_CANVAS_W, BS_CANVAS_H};
-static const bs_color amber_low = {0.95f, 0.66f, 0.30f, 1};
 
 static bs_color faded(bs_color c, float a) { return (bs_color){c.r, c.g, c.b, c.a * a}; }
 
@@ -100,7 +100,7 @@ static void draw_prompt(bs_prompt_paint *o, const bs_model_playback *p, bs_paint
     snprintf(kicker, sizeof kicker, "%.*s", sep ? (int)(sep - label) : (int)strlen(label), label);
     const char *episode = sep ? sep + strlen(" · ") : "";
     float x = CARD_X + CARD_PAD, w = CARD_W - 2 * CARD_PAD;
-    bs_text_draw(ctx->text, BS_FONT_MEDIUM, 26, x, y + CARD_PAD + 22, kicker, faded(BS_COLOR_AMBER, a));
+    bs_text_draw(ctx->text, BS_FONT_MEDIUM, 26, x, y + CARD_PAD + 22, kicker, faded(bs_accent(), a));
     bs_text_draw_wrapped(ctx->text, BS_FONT_SEMIBOLD, 38, x, y + CARD_PAD + 72, w, 46, 1, BS_ALIGN_LEFT, episode,
                          faded(BS_COLOR_TEXT, a));
 
@@ -121,7 +121,7 @@ static void draw_prompt(bs_prompt_paint *o, const bs_model_playback *p, bs_paint
     bs_rect track = {x, y + 130, w, 5};
     bs_gfx_rrect(track, 2.5f, faded((bs_color){1, 1, 1, 0.18f}, a), faded((bs_color){1, 1, 1, 0.18f}, a));
     if (f > 0)
-        bs_gfx_rrect((bs_rect){x, y + 130, w * f, 5}, 2.5f, faded(BS_COLOR_AMBER, a), faded(amber_low, a));
+        bs_gfx_rrect((bs_rect){x, y + 130, w * f, 5}, 2.5f, faded(bs_accent(), a), faded(bs_accent_low(), a));
 }
 
 /* ---- The end screens ----------------------------------------------------------- */
@@ -152,12 +152,12 @@ static void draw_end(bs_prompt_paint *o, const bs_screen_model *m, bs_paint_ctx 
     float w = lw + 2 * END_BTN_PAD;
     bs_rect r = {(BS_CANVAS_W - w) / 2, END_BTN_Y, w, END_BTN_H};
     bs_hit_item(m, b, 0, r);
-    bs_gfx_rrect(r, END_BTN_RADIUS, BS_COLOR_AMBER, amber_low);
+    bs_gfx_rrect(r, END_BTN_RADIUS, bs_accent(), bs_accent_low());
     bs_text_draw(ctx->text, BS_FONT_MEDIUM, END_LABEL, r.x + END_BTN_PAD, END_BTN_Y + END_BTN_H / 2 + 12, label,
-                 BS_COLOR_BG);
+                 bs_accent_on());
     if (m->focus.section >= 0) {
         bs_rect ring = {r.x - 6, r.y - 6, r.w + 12, r.h + 12};
-        bs_gfx_ring(ring, END_BTN_RADIUS + 6, 4, 12, BS_COLOR_AMBER);
+        bs_gfx_ring(ring, END_BTN_RADIUS + 6, 4, 12, bs_accent());
     }
 }
 

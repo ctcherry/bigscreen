@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdlib.h>
 
+#include "ui/accent.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
 #include "ui/tween.h"
@@ -197,13 +198,13 @@ void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text 
 
     /* The amber bar marks the current section whether collapsed or open. */
     float bar_cy = (float)bs_tween_value(&p->bar_y, now_ms);
-    bs_gfx_rrect((bs_rect){BAR_X, bar_cy - BAR_H / 2, BAR_W, BAR_H}, BAR_W / 2, BS_COLOR_AMBER, BS_COLOR_AMBER);
+    bs_gfx_rrect((bs_rect){BAR_X, bar_cy - BAR_H / 2, BAR_W, BAR_H}, BAR_W / 2, bs_accent(), bs_accent());
 
     if (t > 0.001f && r->focus_entry >= 0) {
         float ring_cy = (float)bs_tween_value(&p->ring_y, now_ms);
         bs_rect row = {ROW_X, ring_cy - ROW_H / 2, ROW_W, ROW_H};
         bs_gfx_rrect(row, 18, (bs_color){1, 1, 1, 0.07f * t}, (bs_color){1, 1, 1, 0.07f * t});
-        bs_gfx_ring(row, 18, 3.5f, 8, with_alpha(BS_COLOR_AMBER, t));
+        bs_gfx_ring(row, 18, 3.5f, 8, with_alpha(bs_accent(), t));
     }
 
     int entries = BS_RAIL_ENTRY_COUNT + (model->notices.label ? 1 : 0);
@@ -214,7 +215,7 @@ void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text 
         bs_hit_rail(i, (bs_rect){0, cy - ROW_H / 2, hit_w, ROW_H});
         bool notices = i == BS_RAIL_ENTRY_COUNT;
         bool lit = i == r->current || i == r->focus_entry;
-        bs_color c = notices ? BS_COLOR_AMBER : lit ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.6f};
+        bs_color c = notices ? bs_accent() : lit ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.6f};
         draw_icon(i, ICON_CX, cy, c);
         const char *label = notices ? model->notices.label : r->labels[i];
         if (t > 0.05f && label)

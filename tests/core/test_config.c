@@ -55,6 +55,9 @@ static const bs_config_result *load(test_env *env, const char *toml)
     return test_env_load_config(env, toml);
 }
 
+/* Exactly the amber the UI always drew (1.0, 0.74, 0.36), not its nearest bytes. */
+static bool is_default_accent(bs_rgb c) { return c.r == 1.0f && c.g == 0.74f && c.b == 0.36f; }
+
 /* ---- Defaults --------------------------------------------------------------- */
 
 static void test_minimal_config_is_fully_defaulted(void)
@@ -86,6 +89,7 @@ static void test_minimal_config_is_fully_defaulted(void)
         CHECK_INT(c->playback.relock_delay_60_ms, 4500);
         CHECK_INT(c->playback.relock_delay_59_60_ms, 4000);
         CHECK_INT(c->playback.cache_mb, 500);
+        CHECK(is_default_accent(c->ui.accent));
         CHECK_INT(c->mpv_count, 0);
         CHECK_INT(c->path_map_count, 0);
         CHECK_INT(c->key_count, 0);
@@ -129,6 +133,8 @@ static void test_every_key_can_be_set(void)
         "relock_delay_60 = \"4.25s\"\n"
         "relock_delay_59_60 = \"3500ms\"\n"
         "cache_mb = 1024\n"
+        "[ui]\n"
+        "accent = \"#3CC8C8\"\n"
         "[mpv]\n"
         "sub-font-size = 52\n"
         "deband = true\n"
@@ -164,6 +170,7 @@ static void test_every_key_can_be_set(void)
     CHECK_INT(c->playback.relock_delay_60_ms, 4250);
     CHECK_INT(c->playback.relock_delay_59_60_ms, 3500);
     CHECK_INT(c->playback.cache_mb, 1024);
+    CHECK(c->ui.accent.r == 0x3C / 255.0f && c->ui.accent.g == 0xC8 / 255.0f && c->ui.accent.b == 0xC8 / 255.0f);
 
     CHECK_INT(c->mpv_count, 3);
     if (c->mpv_count == 3) {
@@ -550,6 +557,99 @@ static void test_cache_mb_range_and_type(void)
     test_env_free(env);
 }
 
+/* Windows ticket 33: [ui] accent, as "#RRGGBB", "RRGGBB" or [r, g, b]. */
+static void test_accent_spellings(void)
+{
+    static const char *const teal[] = {
+        "[ui]\naccent = \"#3CC8C8\"\n",
+        "[ui]\naccent = \"3cc8c8\"\n",
+        "[ui]\naccent = [60, 200, 200]\n",
+    };
+    for (size_t i = 0; i < sizeof teal / sizeof teal[0]; i++) {
+        test_env *env = test_env_new();
+        char *toml = bs_xasprintf(SOURCES "%s", teal[i]);
+        const bs_config_result *r = load(env, toml);
+        EXPECT_OK(r);
+        CHECK_INT(r->diags.count, 0);
+        if (r->config) {
+            bs_rgb c = r->config->ui.accent;
+            CHECK(c.r == 60 / 255.0f && c.g == 200 / 255.0f && c.b == 200 / 255.0f);
+        }
+        free(toml);
+        test_env_free(env);
+    }
+
+    /* The default's own spelling, either way, is the default exactly. */
+    static const char *const amber[] = {
+        "[ui]\naccent = \"#FFBD5C\"\n",
+        "[ui]\naccent = \"ffbd5c\"\n",
+        "[ui]\naccent = [255, 189, 92]\n",
+        "[ui]\n",
+    };
+    for (size_t i = 0; i < sizeof amber / sizeof amber[0]; i++) {
+        test_env *env = test_env_new();
+        char *toml = bs_xasprintf(SOURCES "%s", amber[i]);
+        const bs_config_result *r = load(env, toml);
+        EXPECT_OK(r);
+        CHECK_INT(r->diags.count, 0);
+        if (r->config)
+            CHECK(is_default_accent(r->config->ui.accent));
+        free(toml);
+        test_env_free(env);
+    }
+
+    /* The edges of the range. */
+    test_env *env = test_env_new();
+    const bs_config_result *r = load(env, SOURCES "[ui]\naccent = [0, 255, 0]\n");
+    EXPECT_OK(r);
+    if (r->config)
+        CHECK(r->config->ui.accent.r == 0 && r->config->ui.accent.g == 1.0f && r->config->ui.accent.b == 0);
+    test_env_free(env);
+}
+
+/* A bad accent only changes the look: it warns, naming the key, and the
+ * amber stays. */
+static void test_bad_accent_warns_and_keeps_the_default(void)
+{
+    static const struct {
+        const char *toml, *says;
+    } cases[] = {
+        {"accent = \"teal\"", "ui.accent \"teal\" isn't a colour. Write it as \"#RRGGBB\", such as \"#FFBD5C\"."},
+        {"accent = \"#3CC8C\"", "ui.accent \"#3CC8C\" isn't a colour."},
+        {"accent = \"#3CC8C8F\"", "ui.accent \"#3CC8C8F\" isn't a colour."},
+        {"accent = \"#GG0000\"", "ui.accent \"#GG0000\" isn't a colour."},
+        {"accent = \"\"", "ui.accent \"\" isn't a colour."},
+        {"accent = \"##3CC8C8\"", "ui.accent \"##3CC8C8\" isn't a colour."},
+        {"accent = [60, 200]", "ui.accent must list three whole numbers, red, green and blue, such as [255, 189, 92]."},
+        {"accent = [60, 200, 200, 1]", "ui.accent must list three whole numbers"},
+        {"accent = [0.2, 0.8, 0.8]", "ui.accent must list three whole numbers"},
+        {"accent = [\"3C\", \"C8\", \"C8\"]", "ui.accent must list three whole numbers"},
+        {"accent = [256, 0, 0]", "ui.accent [256, 0, 0] has a value outside 0-255."},
+        {"accent = [0, -1, 0]", "ui.accent [0, -1, 0] has a value outside 0-255."},
+        {"accent = 4000000", "ui.accent must be a colour, \"#RRGGBB\" in quotes or [red, green, blue]"},
+        {"accent = true", "ui.accent must be a colour"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        test_env *env = test_env_new();
+        char *toml = bs_xasprintf(SOURCES "[ui]\n%s\n", cases[i].toml);
+        const bs_config_result *r = load(env, toml);
+        EXPECT_OK(r);
+        EXPECT_DIAG(r, BS_WARNING, "ui.accent", cases[i].says);
+        EXPECT_DIAG(r, BS_WARNING, "ui.accent", "Using the default amber.");
+        CHECK_INT(r->diags.count, 1);
+        if (r->config)
+            CHECK(is_default_accent(r->config->ui.accent));
+        free(toml);
+        test_env_free(env);
+    }
+
+    /* [ui] must be a section, like the others. */
+    test_env *env = test_env_new();
+    const bs_config_result *r = load(env, "ui = \"#3CC8C8\"\n" SOURCES);
+    EXPECT_ERROR(r, "ui", "ui must be a section: write [ui] and put one setting per line under it.");
+    test_env_free(env);
+}
+
 static void test_empty_language_code_is_an_error(void)
 {
     test_env *env = test_env_new();
@@ -913,6 +1013,7 @@ static void template_documents_real_keys_and_defaults(bs_path_style style)
         CHECK_INT(r->config->quick_check_interval_ms, 15LL * 60 * 1000);
         CHECK_INT(r->config->playback.relock_delay_film_ms, 5500);
         CHECK_INT(r->config->playback.cache_mb, 500);
+        CHECK(is_default_accent(r->config->ui.accent));
         CHECK(r->config->path_map_count >= 1);
         if (r->config->path_map_count)
             CHECK_STR(r->config->path_map[0].to, style == BS_PATH_WINDOWS ? "Z:/TV" : "/var/mnt/nas/tv");
@@ -971,6 +1072,8 @@ int main(void)
     RUN(test_log_level_values);
     RUN(test_still_watching_range);
     RUN(test_cache_mb_range_and_type);
+    RUN(test_accent_spellings);
+    RUN(test_bad_accent_warns_and_keeps_the_default);
     RUN(test_empty_language_code_is_an_error);
     RUN(test_mpv_values_must_be_scalars);
     RUN(test_mpv_must_be_a_table);
