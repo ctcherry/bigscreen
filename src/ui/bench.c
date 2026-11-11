@@ -138,7 +138,10 @@ typedef struct phase {
     int top_n;
     bool switches_known;  /* the OS gave both snapshots */
     bs_bench_split split; /* idle phases: ours against the driver's/the OS's (bench_rules.h) */
-    double cont_ms; /* sum of the back-to-back swap intervals */
+    double cont_ms; /* sum of the back-to-back swap intervals the frame rate bar counts (bench_rules.h) */
+    double all_ms;  /* sum of every back-to-back swap interval */
+    long all_n;
+    char fps_note[96];
     double wake_max_ms;
     double grace_ms; /* frames this far into the phase are not yet counted as "late" */
     /* Art (textures.h's counts): at the start, then the phase's own. */
@@ -175,6 +178,8 @@ typedef struct trace_rec {
     double begin, cpu, swap, gpu; /* ms since the bench started; cpu/gpu durations */
     double interval;              /* swap to swap when back to back, else -1 */
     double w0, w1;                /* waiting for the frame callback before it */
+    double cb; /* that callback's compositor stamp, ms since the bench started if the compositor
+                * stamps with CLOCK_MONOTONIC (KWin does), or -1 */
     float layer[BS_GFX_LAYER_COUNT]; /* with BIGSCREEN_BENCH_LAYERS */
 } trace_rec;
 
@@ -842,6 +847,13 @@ static void poll_queries(bs_bench *b)
     }
 }
 
+/* A callback stamp (32-bit ms) on the bench's clock: the nearest such time
+ * to the bench's start, so the wrap every 49.7 days doesn't matter. */
+static double cb_since_start(const bs_bench *b, uint32_t stamp)
+{
+    return (double)(int32_t)(stamp - (uint32_t)(uint64_t)b->t_create) - fmod(b->t_create, 1.0);
+}
+
 void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
 {
 
@@ -886,8 +898,12 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
             p->slots += (long)slots;
             if (d > 1.5 * b->period_ms)
                 p->missed += (long)slots - 1;
-            p->cont_ms += d;
-            p->cont_n++;
+            p->all_ms += d;
+            p->all_n++;
+            if (bs_bench_fps_counts(b->owns, b->burst)) {
+                p->cont_ms += d;
+                p->cont_n++;
+            }
         }
         /* The compositor's stamps: the callback a frame starts after answers
          * the frame before it, stamped when that one reached the screen, so
@@ -910,7 +926,8 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
         }
         b->trace[b->trace_n++] = (trace_rec){.phase = b->cur, .begin = b->fr_t0 - b->t_create, .cpu = b->fr_cpu,
                                              .swap = now - b->t_create, .gpu = -1,
-                                             .interval = b->have_prev && !b->slept ? now - b->last_swap : -1, .w0 = b->w0 - b->t_create, .w1 = b->w1 - b->t_create};
+                                             .interval = b->have_prev && !b->slept ? now - b->last_swap : -1, .w0 = b->w0 - b->t_create, .w1 = b->w1 - b->t_create,
+                                             .cb = b->owns && b->cb_begin_valid ? cb_since_start(b, b->cb_at_begin) : -1};
     }
     b->pending_input = -1;
     b->prev_continuous = b->have_prev && !b->slept;
@@ -1178,6 +1195,7 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         double l50 = pct(&p->lat, 50), l99 = pct(&p->lat, 99);
         double missed_pct = p->slots ? 100.0 * (double)p->missed / (double)p->slots : 0;
         double fps = p->cont_ms > 0 ? 1000.0 * (double)p->cont_n / p->cont_ms : 0;
+        double fps_all = p->all_ms > 0 ? 1000.0 * (double)p->all_n / p->all_ms : 0;
         double cpu_pct = s > 0 ? 100.0 * (p->cpu1_ms - p->cpu0_ms) / (p->t1 - p->t0) : 0;
         double sw_s = s > 0 ? (double)p->sw_all / s : 0;
         printf("%-12s %6.1f %6ld | %7.2f %7.2f %6.2f | %6.2f %6.2f %6.2f %6.2f | %6.1f %6.1f | %5.1f %5.1f %6ld %4ld\n",
@@ -1194,8 +1212,11 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             add_bar(bars, &nb, d->name, "missed vsyncs", missed_pct, MISSED_BAR_PCT, "%",
                     p->slots && missed_pct <= MISSED_BAR_PCT ? V_PASS : V_FAIL,
                     p->slots ? NULL : "no continuous frames were drawn");
+            if (b->owns)
+                snprintf(p->fps_note, sizeof p->fps_note, "from each run's frame %d on; %.2f fps counting every interval",
+                         BS_BENCH_FPS_RUN_START + 2, fps_all);
             add_bar(bars, &nb, d->name, "back-to-back frame rate within 2% of the display's", fps,
-                    b->hz * 1.02, " fps", fps <= b->hz * 1.02 ? V_PASS : V_FAIL, NULL);
+                    b->hz * 1.02, " fps", fps <= b->hz * 1.02 ? V_PASS : V_FAIL, b->owns ? p->fps_note : NULL);
         }
         if (d->idle) {
             add_bar(bars, &nb, d->name, "frames drawn", (double)p->frames, 0, "", p->frames == 0 ? V_PASS : V_FAIL,
@@ -1220,7 +1241,9 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
                     "swap", (long)p->sw_int.n, p->slots, p->missed);
             { dv *sw = &p->sw_int; json_num(jf, "swap_interval_p50_ms", pct(sw, 50), false); json_num(jf, "swap_interval_p99_ms", pct(sw, 99), false); }
             json_num(jf, "missed_pct", missed_pct, false);
-            fprintf(jf, "\"callback_intervals\": %ld, \"back_to_back_fps\": %.2f, ", p->cb_slots, fps);
+            fprintf(jf, "\"callback_intervals\": %ld, \"back_to_back_fps\": %.2f, \"back_to_back_fps_all\": %.2f, "
+                        "\"fps_intervals\": %ld, \"fps_from_run_frame\": %d, ",
+                    p->cb_slots, fps, fps_all, p->cont_n, b->owns ? BS_BENCH_FPS_RUN_START + 2 : 2);
             json_num(jf, "callback_interval_p50_ms", pct(&p->cb_int, 50), false);
             json_num(jf, "callback_interval_p99_ms", pct(&p->cb_int, 99), false);
             json_num(jf, "cpu_p50_ms", c50, false);
@@ -1429,11 +1452,11 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         bs_osfile_replace trace;
         if (bs_osfile_replace_begin(&trace, b->trace_path, 0666) == 0) {
             FILE *tf = trace.file;
-            fprintf(tf, "phase begin_ms cpu_ms gpu_ms swap_ms interval_ms wait_from_ms wait_to_ms\n");
+            fprintf(tf, "phase begin_ms cpu_ms gpu_ms swap_ms interval_ms wait_from_ms wait_to_ms callback_stamp_ms\n");
             for (size_t i = 0; i < b->trace_n; i++) {
                 const trace_rec *t = &b->trace[i];
-                fprintf(tf, "%s %.2f %.2f %.2f %.2f %.2f %.2f %.2f", t->phase >= 0 ? defs[t->phase].name : "-", t->begin,
-                        t->cpu, t->gpu, t->swap, t->interval, t->w0, t->w1);
+                fprintf(tf, "%s %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f", t->phase >= 0 ? defs[t->phase].name : "-", t->begin,
+                        t->cpu, t->gpu, t->swap, t->interval, t->w0, t->w1, t->cb);
                 for (int l = 0; b->layers && l < BS_GFX_LAYER_COUNT; l++)
                     fprintf(tf, " %s=%.2f", bs_gfx_layer_names[l], t->layer[l]);
                 fprintf(tf, "\n");

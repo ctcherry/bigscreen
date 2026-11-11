@@ -235,6 +235,23 @@ static void test_guard(void)
     CHECK_INT(bs_bench_driver_guard((bs_bench_driver){0}, base), BS_BENCH_GUARD_UNKNOWN);
 }
 
+static void test_frame_rate_skips_a_runs_start_only_with_the_frame_callback(void)
+{
+    /* A run's first frame has no interval. */
+    CHECK(!bs_bench_fps_counts(true, 1));
+    CHECK(!bs_bench_fps_counts(false, 1));
+    /* Frame callback: the first three intervals are the run's start. */
+    CHECK(!bs_bench_fps_counts(true, 2));
+    CHECK(!bs_bench_fps_counts(true, 3));
+    CHECK(!bs_bench_fps_counts(true, 4));
+    CHECK(bs_bench_fps_counts(true, 5));
+    CHECK(bs_bench_fps_counts(true, 500));
+    /* Swap interval 1: every interval counts (DwmFlush's check). */
+    CHECK(bs_bench_fps_counts(false, 2));
+    CHECK(bs_bench_fps_counts(false, 3));
+    CHECK(bs_bench_fps_counts(false, 500));
+}
+
 int main(void)
 {
     RUN(test_our_windows_modules_are_ours_in_any_case_or_path);
@@ -251,5 +268,6 @@ int main(void)
     RUN(test_bad_stored_baselines_are_refused);
     RUN(test_rate_limit_is_a_quarter_over_plus_one);
     RUN(test_guard);
+    RUN(test_frame_rate_skips_a_runs_start_only_with_the_frame_callback);
     return test_report();
 }

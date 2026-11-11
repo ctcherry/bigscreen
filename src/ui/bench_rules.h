@@ -109,4 +109,27 @@ typedef enum bs_bench_guard {
 
 bs_bench_guard bs_bench_driver_guard(bs_bench_driver idle, bs_bench_driver baseline);
 
+/*
+ * The "back-to-back frame rate within 2% of the display's" bar (ticket 43).
+ * Paced from the Wayland frame callback, every swap waits for its callback,
+ * but a run's first swaps aren't on the display's beat. The first comes at
+ * any point in a refresh period, and KWin, idle until then, answers the
+ * run's first one or two callbacks at once, stamped with an old
+ * presentation (the stamp before, or one from before the run), so the
+ * second and third swaps come 1-10 ms after the one before; the next
+ * interval is then long (a period and more) and the run settles on the
+ * beat. The screen still shows at most one frame a refresh (a frame that
+ * comes too soon replaces the one before it), so those intervals measure
+ * the run's start, not its rate; on runs a dozen frames long (a page
+ * opening) they made a 60 Hz output read 62-64 fps. So with the frame
+ * callback the bar counts a run from its (BS_BENCH_FPS_RUN_START + 2)th
+ * frame. With swap interval 1 (Windows, X11) every interval counts: there
+ * a run's first frames going faster is the driver queueing ahead of the
+ * display, which DwmFlush exists to stop (ADR 0004's amendment).
+ */
+#define BS_BENCH_FPS_RUN_START 3
+/* Whether the interval ending at a run's `nth` frame (2 = the first
+ * interval) counts toward the bar. */
+bool bs_bench_fps_counts(bool frame_callback, long nth);
+
 #endif
