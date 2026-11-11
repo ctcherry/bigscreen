@@ -118,6 +118,7 @@ void bs_bench_os_thread_info(unsigned long tid, bs_bench_os_thread *out)
     snprintf(out->name, sizeof out->name, "?");
     snprintf(out->origin, sizeof out->origin, "?");
     out->ours = true;
+    out->compositor = false; /* the Wayland cursor thread is Linux's */
     HANDLE h = OpenThread(THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)tid);
     if (!h)
         return;

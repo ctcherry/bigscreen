@@ -128,7 +128,8 @@ void bs_bench_os_thread_info(unsigned long tid, bs_bench_os_thread *out)
         fclose(f);
     out->name[strcspn(out->name, "\n")] = '\0';
     snprintf(out->origin, sizeof out->origin, "%.63s", out->name); /* comm is 15 at most */
-    out->ours = !bs_bench_comm_is_driver(out->name);
+    out->compositor = bs_bench_comm_is_wayland_cursor(out->name);
+    out->ours = !out->compositor && !bs_bench_comm_is_driver(out->name);
 }
 
 /* The loop runs on the main thread, whose tid is the pid. */
