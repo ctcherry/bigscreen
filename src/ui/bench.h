@@ -50,7 +50,13 @@
  *                                 a stored baseline for this machine instead of the sample at
  *                                 create; "baseline unknown" (the guard skipped) with neither
  *   BIGSCREEN_BENCH_TRACE=<file>  one line per frame: phase, CPU/GPU ms, swap interval, the wait
- *                                 for the frame callback (and the layers, with the above)
+ *                                 for the frame callback (and the layers, with the above; and
+ *                                 the presentation feedback, below)
+ *
+ * On Wayland the bench also asks for presentation feedback on every frame
+ * (pacer.h; tickets 42 and 43): per phase, frames presented or discarded,
+ * zero copy (direct scanout), two in one refresh, the vblanks the
+ * compositor saw missed, and the GPU time spent on discarded frames.
  */
 #ifndef BS_UI_BENCH_H
 #define BS_UI_BENCH_H
@@ -92,6 +98,11 @@ void bs_bench_slept(bs_bench *b);
 void bs_bench_wake(bs_bench *b, double t0_ms, double t1_ms);
 /* A frame callback was answered; `time_ms` is the compositor's timestamp. */
 void bs_bench_frame_callback(void *b, uint32_t time_ms);
+/* Presentation feedback is on (bs_pacer_set_presentation said so). */
+void bs_bench_set_presentation(bs_bench *b, bool on);
+/* A frame's presentation feedback (a bs_pacer_presented). */
+struct bs_pacer_presented;
+void bs_bench_presented(void *b, const struct bs_pacer_presented *pr);
 /* The loop waited for the frame callback from t0 to t1 (for the trace). */
 void bs_bench_waited(bs_bench *b, double t0_ms, double t1_ms);
 #endif

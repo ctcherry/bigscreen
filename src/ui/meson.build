@@ -65,6 +65,8 @@ if host_system == 'windows'
 else
   # xdg-activation (raise_linux.c): activating the window with a second launch's token.
   ui_protocol_xml = meson.project_source_root() / 'protocols' / 'xdg-activation-v1.xml'
+  # presentation-time (pacer_linux.c): whether each frame reached the screen, for the bench.
+  ui_presentation_xml = meson.project_source_root() / 'protocols' / 'presentation-time.xml'
   ui_os_sources = files(
     'bench_os_linux.c',
     'display_target_linux.c',
@@ -85,6 +87,16 @@ else
     custom_target('xdg-activation-v1-code',
       input: ui_protocol_xml,
       output: 'xdg-activation-v1-protocol.c',
+      command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'],
+    ),
+    custom_target('presentation-time-client-header',
+      input: ui_presentation_xml,
+      output: 'presentation-time-client-protocol.h',
+      command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'],
+    ),
+    custom_target('presentation-time-code',
+      input: ui_presentation_xml,
+      output: 'presentation-time-protocol.c',
       command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'],
     ),
   ]

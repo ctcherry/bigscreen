@@ -252,6 +252,50 @@ static void test_frame_rate_skips_a_runs_start_only_with_the_frame_callback(void
     CHECK(bs_bench_fps_counts(false, 500));
 }
 
+static void test_presentation_summary(void)
+{
+    /* Phase 1, one run of 5 then a run of 2. KWin answers the run's first
+     * callbacks at once: frame 2 replaces frame 1 (discarded), 3 shows at
+     * the next vblank; frame 5 is a vblank late. Phase 0's last frame
+     * shares a vblank with phase 1's first (an extra frame). */
+    const bs_bench_present r[] = {
+        {0, 9, 0, 2, BS_BENCH_PRESENT_SHOWN, 10, 16.7, 100, BS_BENCH_PRESENT_VSYNC},
+        {1, 1, 1, 3, BS_BENCH_PRESENT_SHOWN, 11, 16.7, 100, BS_BENCH_PRESENT_VSYNC | BS_BENCH_PRESENT_ZERO_COPY},
+        {1, 2, 2, 4, BS_BENCH_PRESENT_DISCARDED, -1, 0, 0, 0},
+        {1, 3, 4, 5, BS_BENCH_PRESENT_SHOWN, 30, 16.7, 101, BS_BENCH_PRESENT_VSYNC | BS_BENCH_PRESENT_ZERO_COPY},
+        {1, 4, 20, 2, BS_BENCH_PRESENT_SHOWN, 40, 16.7, 102, BS_BENCH_PRESENT_VSYNC},
+        {1, 5, 37, 2, BS_BENCH_PRESENT_SHOWN, 70, 16.7, 104, BS_BENCH_PRESENT_VSYNC},
+        {1, 1, 500, 2, BS_BENCH_PRESENT_SHOWN, 520, 16.7, 130, BS_BENCH_PRESENT_VSYNC},
+        {1, 2, 510, 2, BS_BENCH_PRESENT_NONE, -1, 0, 0, 0},
+    };
+    bs_bench_present_sum s;
+    bs_bench_present_summarize(r, sizeof r / sizeof r[0], 1, &s);
+    CHECK(s.frames == 7);
+    CHECK(s.presented == 5);
+    CHECK(s.discarded == 1);
+    CHECK(s.unanswered == 1);
+    CHECK(s.zero_copy == 2);
+    CHECK(s.vsync == 5);
+    CHECK(s.same_refresh == 1); /* phase 1's first, with phase 0's last */
+    CHECK(s.start_same_refresh == 0);
+    CHECK(s.runs == 2);
+    CHECK(s.start_frames == 4); /* run frames 2, 3, 4 and the second run's 2 */
+    CHECK(s.start_discarded == 1);
+    CHECK(s.discarded_gpu_ms == 4);
+    CHECK(s.start_discarded_gpu_ms == 4);
+    /* 100 -> 101 (over the discarded one), 101 -> 102, 102 -> 104. */
+    CHECK(s.msc_slots == 4);
+    CHECK(s.msc_missed == 1);
+    CHECK(s.latency_p50_ms == 20); /* 10, 26, 20, 33, 20 */
+    /* Without a counter, by time: under half a period apart is the same refresh. */
+    bs_bench_present a = {.state = BS_BENCH_PRESENT_SHOWN, .time_ms = 100, .refresh_ms = 16.7};
+    bs_bench_present b = a;
+    b.time_ms = 105;
+    CHECK(bs_bench_present_same_refresh(&a, &b));
+    b.time_ms = 116.7;
+    CHECK(!bs_bench_present_same_refresh(&a, &b));
+}
+
 int main(void)
 {
     RUN(test_our_windows_modules_are_ours_in_any_case_or_path);
@@ -268,6 +312,7 @@ int main(void)
     RUN(test_bad_stored_baselines_are_refused);
     RUN(test_rate_limit_is_a_quarter_over_plus_one);
     RUN(test_guard);
+    RUN(test_presentation_summary);
     RUN(test_frame_rate_skips_a_runs_start_only_with_the_frame_callback);
     return test_report();
 }

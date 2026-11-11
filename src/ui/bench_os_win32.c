@@ -33,6 +33,11 @@ double bs_bench_os_cpu_ms(void)
 }
 
 double bs_bench_os_gpu_busy_ms(void) { return -1; }
+double bs_bench_os_gpu_mhz(double *max_mhz)
+{
+    *max_mhz = -1;
+    return -1;
+}
 
 double bs_bench_os_since_start_ms(void)
 {

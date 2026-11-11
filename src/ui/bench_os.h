@@ -47,6 +47,12 @@ double bs_bench_os_cpu_ms(void);
  * query spanning a preemption counts. -1 when the OS or driver won't say
  * (Windows; Linux's xe, which counts cycles). Ticket 42. */
 double bs_bench_os_gpu_busy_ms(void);
+/* The GPU's actual clock now, MHz, and its top clock in *max_mhz (Intel's
+ * i915 or xe, from sysfs); -1 when unknown (Windows, other drivers). A
+ * frame's GPU ms grow when the governor clocks down without the work
+ * growing, which a light load (no composite: direct scanout) invites.
+ * Ticket 42. */
+double bs_bench_os_gpu_mhz(double *max_mhz);
 /* How long ago the process started, ms (on Linux, a plain launch counts
  * from its watcher parent's start: the same exe, forked after loading). */
 double bs_bench_os_since_start_ms(void);

@@ -15,6 +15,14 @@
  *
  * The stall rule (no answer within 100 ms: stop drawing, poll every 250 ms)
  * is applied by the loop with bs_pacer_wait.
+ *
+ * Presentation feedback (Wayland's presentation-time, tickets 42 and 43):
+ * with --bench, or BIGSCREEN_PRESENTATION=1 for the log alone, every frame
+ * also asks the compositor whether it reached the screen, when (and at
+ * which vblank), and how (flags: vsync, hardware clock and completion,
+ * zero copy = scanned out from our buffer, no composite). It only
+ * observes: the pacing is the frame callback's either way. Off, nothing
+ * is bound or requested.
  */
 #ifndef BS_UI_PACER_H
 #define BS_UI_PACER_H
@@ -36,6 +44,29 @@ void bs_pacer_destroy(bs_pacer *p);
 /* Called for each answered frame callback with the compositor's timestamp
  * (ms); used by --bench to count missed vsyncs. */
 void bs_pacer_set_observer(bs_pacer *p, void (*fn)(void *user, uint32_t time_ms), void *user);
+/* The protocol's flags (wp_presentation_feedback.kind). */
+#define BS_PRESENT_VSYNC 0x1u
+#define BS_PRESENT_HW_CLOCK 0x2u
+#define BS_PRESENT_HW_COMPLETION 0x4u
+#define BS_PRESENT_ZERO_COPY 0x8u
+
+/* One frame's fate. */
+typedef struct bs_pacer_presented {
+    uint64_t frame;      /* the swap's number: 0 is the first swap after bs_pacer_set_presentation */
+    bool presented;      /* false: discarded (replaced before it reached the screen) */
+    double time_ms;      /* when it turned to light, ms on CLOCK_MONOTONIC (bs_mono_ms), or -1 on another clock */
+    double refresh_ms;   /* the output's refresh period, 0 = unknown */
+    uint64_t msc;        /* the output's vblank counter, 0 = none */
+    uint32_t flags;      /* BS_PRESENT_* */
+} bs_pacer_presented;
+
+/* Asks for presentation feedback on every frame from now on, reported to
+ * `fn` (from bs_pacer_wait, bs_pacer_before_swap or bs_pacer_drain). False
+ * when there is none (not Wayland, no wp_presentation, Windows). */
+bool bs_pacer_set_presentation(bs_pacer *p, void (*fn)(void *user, const bs_pacer_presented *pr), void *user);
+/* Hands over the feedback that has come in, waiting up to `ms` for the
+ * frames still on their way (the bench's end). */
+void bs_pacer_drain(bs_pacer *p, double ms);
 /* True when bigscreen owns the frame callback (Wayland). */
 bool bs_pacer_owns_frames(const bs_pacer *p);
 /* How it paces, for the bench's report ("swap interval 1") or its JSON

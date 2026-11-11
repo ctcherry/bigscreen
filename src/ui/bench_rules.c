@@ -208,3 +208,86 @@ bool bs_bench_fps_counts(bool frame_callback, long nth)
 {
     return nth >= 2 && (!frame_callback || nth >= BS_BENCH_FPS_RUN_START + 2);
 }
+
+bool bs_bench_present_same_refresh(const bs_bench_present *a, const bs_bench_present *b)
+{
+    if (a->msc && b->msc)
+        return a->msc == b->msc;
+    double period = b->refresh_ms > 0 ? b->refresh_ms : a->refresh_ms;
+    return a->time_ms >= 0 && b->time_ms >= 0 && period > 0 && b->time_ms - a->time_ms < 0.5 * period;
+}
+
+static int cmp_double(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
+static double sorted_pct(const double *v, size_t n, double p)
+{
+    if (!n)
+        return -1;
+    size_t k = (size_t)(p / 100.0 * (double)(n - 1) + 0.5);
+    return v[k < n ? k : n - 1];
+}
+
+void bs_bench_present_summarize(const bs_bench_present *recs, size_t n, int phase, bs_bench_present_sum *out)
+{
+    memset(out, 0, sizeof *out);
+    double *lat = n ? malloc(n * sizeof *lat) : NULL;
+    size_t nlat = 0;
+    const bs_bench_present *prev = NULL; /* the last presented frame before this one */
+    size_t prev_i = 0;
+    for (size_t i = 0; i < n; i++) {
+        const bs_bench_present *r = &recs[i];
+        bool mine = r->phase == phase;
+        if (mine) {
+            bool start = r->run >= 2 && r->run <= BS_BENCH_PRESENT_RUN_START_LAST;
+            out->frames++;
+            out->runs += r->run == 1;
+            out->start_frames += start;
+            if (r->state == BS_BENCH_PRESENT_DISCARDED) {
+                out->discarded++;
+                out->start_discarded += start;
+                if (r->gpu_ms > 0) {
+                    out->discarded_gpu_ms += r->gpu_ms;
+                    if (start)
+                        out->start_discarded_gpu_ms += r->gpu_ms;
+                }
+            } else if (r->state == BS_BENCH_PRESENT_NONE) {
+                out->unanswered++;
+            }
+        }
+        if (r->state != BS_BENCH_PRESENT_SHOWN)
+            continue;
+        if (mine) {
+            out->presented++;
+            out->zero_copy += (r->flags & BS_BENCH_PRESENT_ZERO_COPY) != 0;
+            out->vsync += (r->flags & BS_BENCH_PRESENT_VSYNC) != 0;
+            out->hw_clock += (r->flags & BS_BENCH_PRESENT_HW_CLOCK) != 0;
+            out->hw_completion += (r->flags & BS_BENCH_PRESENT_HW_COMPLETION) != 0;
+            if (r->time_ms >= 0 && lat)
+                lat[nlat++] = r->time_ms - r->swap_ms;
+            if (prev && bs_bench_present_same_refresh(prev, r)) {
+                out->same_refresh++;
+                out->start_same_refresh += r->run >= 2 && r->run <= BS_BENCH_PRESENT_RUN_START_LAST;
+            }
+            /* Back to back in one run: every frame between was drawn straight on. */
+            if (prev && r->run >= 2 && r->run - prev->run == (long)(i - prev_i) && prev->msc && r->msc > prev->msc) {
+                long gap = (long)(r->msc - prev->msc);
+                out->msc_slots += gap;
+                out->msc_missed += gap - 1;
+            }
+        }
+        prev = r;
+        prev_i = i;
+    }
+    if (nlat) {
+        qsort(lat, nlat, sizeof *lat, cmp_double);
+        out->latency_p50_ms = sorted_pct(lat, nlat, 50);
+        out->latency_p95_ms = sorted_pct(lat, nlat, 95);
+    } else {
+        out->latency_p50_ms = out->latency_p95_ms = -1;
+    }
+    free(lat);
+}

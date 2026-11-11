@@ -1023,6 +1023,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         L.bench = bs_bench_create(L.window, bs_pacer_owns_frames(L.pacer), bs_pacer_label(L.pacer, false),
                                   bs_pacer_label(L.pacer, true));
         bs_pacer_set_observer(L.pacer, bs_bench_frame_callback, L.bench);
+        bs_bench_set_presentation(L.bench, bs_pacer_set_presentation(L.pacer, bs_bench_presented, L.bench));
         /* The baseline sample is a pause in the cold start (bs_cold_pause):
          * this step is the rest of the bench's setup, not the program cache. */
         t_bench = bs_cold_span_ms(t_b, bs_mono_ms());
@@ -1064,6 +1065,8 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     run(&L);
     BS_LOG_I("ui", "window closed after %ld frames", L.frames);
     rc = 0;
+    if (L.bench)
+        bs_pacer_drain(L.pacer, 100); /* the last frames' presentation feedback */
     if (L.bench && !bs_bench_finish(L.bench, SDL_GetCurrentVideoDriver(), (const char *)glGetString(GL_RENDERER),
                                     L.fb_w, L.fb_h))
         rc = 1; /* a bar failed (the report says which) */

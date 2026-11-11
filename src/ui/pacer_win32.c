@@ -37,6 +37,13 @@ struct bs_pacer {
 };
 
 void bs_pacer_set_observer(bs_pacer *p, void (*fn)(void *user, uint32_t time_ms), void *user) {}
+/* No presentation feedback here (DXGI's frame statistics would be the
+ * equivalent; GL through WGL has none). */
+bool bs_pacer_set_presentation(bs_pacer *p, void (*fn)(void *user, const bs_pacer_presented *pr), void *user)
+{
+    return false;
+}
+void bs_pacer_drain(bs_pacer *p, double ms) {}
 
 bs_pacer *bs_pacer_create(SDL_Window *window)
 {
