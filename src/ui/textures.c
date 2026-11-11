@@ -151,6 +151,9 @@ typedef struct entry {
     bool card;              /* asked_ms is a card's (bs_textures_get_card) */
     bool soon;              /* E_QUEUED as a prefetch (BIGSCREEN_EXP_PREFETCH) */
     uint64_t queued_at;     /* frame number + 1 its load started */
+    uint64_t near_at;       /* frame number + 1 it was last asked for as near (BIGSCREEN_EXP_PREFETCH_TIERS) */
+    unsigned char tier;     /* bs_prefetch_tier of this frame's asks (last_wanted's): the nearest */
+    bool deep;              /* queued as a deep prefetch (under the lock) */
     unsigned rank;          /* the order it was asked for in its frame (last_wanted's) */
 } entry;
 
@@ -184,7 +187,12 @@ struct bs_textures {
     bool cap;                     /* BIGSCREEN_EXP_UPLOAD_CAP */
     bool directed;                /* direction-aware prefetch, now */
     int prefetch_env;             /* BIGSCREEN_EXP_PREFETCH: 1 on, 0 off, -1 unset (by framebuffer) */
+    bool tiers;                   /* BIGSCREEN_EXP_PREFETCH_TIERS (directed only): near art ahead of deep */
+    bool deep;                    /* BIGSCREEN_EXP_PREFETCH_DEEP=0 (with tiers): in view and near only */
     bool pool_rotate;             /* BIGSCREEN_EXP_POOL_ROTATE: a full pool drops its oldest, not the newcomer */
+    int deep_busy;                /* loaders decoding a deep prefetch (under the lock) */
+    size_t preempted, near_room;  /* for the log: deep loads taken back for nearer ones; near uploads that made room */
+    size_t parked;                /* for the log: deep uploads parked part way for art on screen */
     unsigned asks;                /* asked for so far this frame (an entry's rank) */
     size_t cancelled, dropped_soon; /* for the log: prefetch loads cancelled, decoded prefetches dropped */
     size_t soon_held;             /* frames a prefetch waited for room in the caps */
@@ -200,7 +208,7 @@ struct bs_textures {
     size_t makes, slow_makes[2]; /* new storage; of it over 1 ms, over 4 ms */
     double makes_ms_total, makes_ms_max;
     /* Asked for this frame and not loaded: visible first, then nearby. */
-    bs_ptr_list want_now, want_soon;
+    bs_ptr_list want_now, want_soon, want_near;
     int queued;     /* E_QUEUED count */
     bs_texture pool[POOL]; /* dropped, storage kept (allocating it is ~0.3-1 ms) */
     int pool_levels[POOL];
@@ -349,12 +357,25 @@ static void *loader_main(void *arg)
             pthread_mutex_lock(&tc->lock);
             continue;
         }
-        entry *e = tc->jobs;
+        /* The first job; with tiers, a deep prefetch only while another
+         * loader stays free for visible and near art. */
+        entry *e = tc->jobs, *prev = NULL;
+        while (e && e->deep && !bs_prefetch_deep_may_start(tc->deep_busy, tc->thread_count)) {
+            prev = e;
+            e = e->job_next;
+        }
         if (!e) {
             pthread_cond_wait(&tc->work, &tc->lock);
             continue;
         }
-        tc->jobs = e->job_next;
+        if (prev)
+            prev->job_next = e->job_next;
+        else
+            tc->jobs = e->job_next;
+        if (tc->jobs_tail == e)
+            tc->jobs_tail = prev;
+        bool deep = e->deep;
+        tc->deep_busy += deep;
         char *path = bs_art_variant_path(tc->art_dir, e->handle, e->variant);
         fit_ctx fit = {.kind = fit_kind(e->variant), .on = tc->fit, .fb_w = tc->load_fb_w, .fb_h = tc->load_fb_h};
         pthread_mutex_unlock(&tc->lock);
@@ -381,6 +402,10 @@ static void *loader_main(void *arg)
         free(error);
         free(path);
         pthread_mutex_lock(&tc->lock);
+        if (deep) {
+            tc->deep_busy--;
+            pthread_cond_broadcast(&tc->work); /* a deep job may wait for it */
+        }
         if (tc->gl_thread && e->pixels.px) {
             e->job_next = tc->upq;
             tc->upq = e;
@@ -423,8 +448,13 @@ bs_textures *bs_textures_create(const char *art_dir)
     const char *pf = getenv("BIGSCREEN_EXP_PREFETCH");
     tc->prefetch_env = pf && *pf ? env_set("BIGSCREEN_EXP_PREFETCH") : -1;
     tc->pool_rotate = env_set("BIGSCREEN_EXP_POOL_ROTATE");
+    tc->tiers = env_set("BIGSCREEN_EXP_PREFETCH_TIERS");
+    tc->deep = !tc->tiers || env_on("BIGSCREEN_EXP_PREFETCH_DEEP");
     if (tc->pool_rotate)
         BS_LOG_I("ui", "art texture pool drops its oldest when full (BIGSCREEN_EXP_POOL_ROTATE)");
+    if (tc->tiers)
+        BS_LOG_I("ui", "art prefetch tiers on (BIGSCREEN_EXP_PREFETCH_TIERS)%s",
+                 tc->deep ? "" : ", in view and near only (BIGSCREEN_EXP_PREFETCH_DEEP=0)");
     tc->cpu_ms_per_mib = CPU_MS_PER_MIB_PRIOR;
     tc->make_ms = MAKE_MS_PRIOR;
     tc->first_ms = FIRST_MS_PRIOR;
@@ -595,6 +625,10 @@ void bs_textures_destroy(bs_textures *tc)
                        "out of it, %zu frames a prefetch waited for room in the caps, %zu prefetched evicted to stay under the "
                        "cap",
                  tc->cancelled, tc->dropped_soon, tc->soon_held, tc->evicted_soon);
+    if (tc->tiers)
+        BS_LOG_I("ui", "art prefetch tiers: %zu deep loads taken back for visible or near art, %zu near uploads made room, "
+                       "%zu deep uploads parked for art on screen",
+                 tc->preempted, tc->near_room, tc->parked);
     free(tc->lat);
     free(tc->card_lat);
     for (int k = 0; k < S_KINDS; k++)
@@ -634,6 +668,7 @@ void bs_textures_destroy(bs_textures *tc)
     }
     bs_ptr_list_clear(&tc->want_now, NULL);
     bs_ptr_list_clear(&tc->want_soon, NULL);
+    bs_ptr_list_clear(&tc->want_near, NULL);
     pthread_mutex_destroy(&tc->lock);
     pthread_cond_destroy(&tc->work);
     pthread_cond_destroy(&tc->up_work);
@@ -643,7 +678,7 @@ void bs_textures_destroy(bs_textures *tc)
 
 /* ---- Asking ------------------------------------------------------------------- */
 
-static entry *want(bs_textures *tc, const char *handle, bs_art_variant v, bs_ptr_list *list)
+static entry *want(bs_textures *tc, const char *handle, bs_art_variant v, bs_ptr_list *list, bs_prefetch_tier tier)
 {
     if (!tc->art_dir || !handle)
         return NULL;
@@ -652,15 +687,19 @@ static entry *want(bs_textures *tc, const char *handle, bs_art_variant v, bs_ptr
         e->listed = tc->frame + 1;
         bs_ptr_list_push(list, e);
     }
-    if (e->last_wanted != tc->frame)
+    if (e->last_wanted != tc->frame) {
         e->rank = tc->asks++; /* its first ask this frame */
+        e->tier = (unsigned char)tier;
+    } else if ((unsigned char)tier < e->tier) {
+        e->tier = (unsigned char)tier;
+    }
     e->last_wanted = tc->frame;
     return e;
 }
 
 const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_variant v)
 {
-    entry *e = want(tc, handle, v, &tc->want_now);
+    entry *e = want(tc, handle, v, &tc->want_now, BS_TIER_VISIBLE);
     if (e) {
         /* For the log: from a card coming on screen to its art being ready
          * while it still is. */
@@ -736,11 +775,25 @@ void bs_textures_set_artwork(bs_textures *tc, bs_artwork *artwork) { tc->artwork
 
 bool bs_textures_directed(const bs_textures *tc) { return tc->directed; }
 
-void bs_textures_ask(bs_textures *tc, const char *handle, bs_art_variant v) { want(tc, handle, v, &tc->want_now); }
+void bs_textures_ask(bs_textures *tc, const char *handle, bs_art_variant v)
+{
+    want(tc, handle, v, &tc->want_now, BS_TIER_VISIBLE);
+}
 
 void bs_textures_prefetch(bs_textures *tc, const char *handle, bs_art_variant v)
 {
-    want(tc, handle, v, &tc->want_soon);
+    want(tc, handle, v, &tc->want_soon, BS_TIER_DEEP);
+}
+
+void bs_textures_prefetch_near(bs_textures *tc, const char *handle, bs_art_variant v)
+{
+    if (!tc->tiers || !tc->directed) {
+        bs_textures_prefetch(tc, handle, v);
+        return;
+    }
+    entry *e = want(tc, handle, v, &tc->want_near, BS_TIER_NEAR);
+    if (e)
+        e->near_at = tc->frame + 1;
 }
 
 void bs_textures_art_ready(bs_textures *tc, const char *handle)
@@ -977,12 +1030,33 @@ static bool sooner(const bs_textures *tc, const entry *x, const entry *b)
     bool xv = x->drawn >= tc->frame, bv = b->drawn >= tc->frame;
     if (xv != bv)
         return xv;
+    /* Tiers: then art about to scroll in (asked for as near in the last
+     * frame), then deeper prefetches. */
+    bool xn = tc->tiers && x->near_at >= tc->frame, bn = tc->tiers && b->near_at >= tc->frame;
+    if (!xv && xn != bn)
+        return xn;
     if (x->last_wanted != b->last_wanted)
         return x->last_wanted > b->last_wanted;
     return x->rank < b->rank;
 }
 
+/* Tiers: an upload's tier now (visible in the last frame, near, deep). */
+static bs_prefetch_tier tier_of(const bs_textures *tc, const entry *e)
+{
+    return e->drawn >= tc->frame ? BS_TIER_VISIBLE : e->near_at >= tc->frame ? BS_TIER_NEAR : BS_TIER_DEEP;
+}
+
+static bool visible_waiting(const bs_textures *tc)
+{
+    for (size_t i = 0; i < tc->waiting.count; i++)
+        if (((const entry *)tc->waiting.items[i])->drawn >= tc->frame)
+            return true;
+    return false;
+}
+
 static bool over_cap_with(const bs_textures *tc, size_t bytes);
+static size_t cap_bytes(const bs_textures *tc);
+static bool make_room(bs_textures *tc, size_t need);
 
 /* The waiting texture to upload next: on screen most lately, then wanted
  * most lately (prefetched); NULL if none, or if it would need new storage
@@ -999,11 +1073,27 @@ static entry *next_waiting(bs_textures *tc, bool fresh)
             best = i;
     }
     entry *e = tc->waiting.items[best];
-    if (!fresh && pooled(tc, e->pixels.w, e->pixels.h, e->levels) < 0)
-        return NULL;
+    if (e->state == E_UPLOADING) { /* parked part way (tiers): its storage is made */
+        tc->waiting.items[best] = tc->waiting.items[--tc->waiting.count];
+        return e;
+    }
     /* Directed: prefetched art waits rather than take the resident cap's
-     * last room (eviction would then hit art wanted lately). */
-    if (tc->directed && e->drawn < tc->frame && over_cap_with(tc, e->bytes))
+     * last room (eviction would then hit art wanted lately). With tiers,
+     * near art first makes room by evicting art nobody wanted in the last
+     * RECENT_FRAMES. */
+    if (tc->directed && e->drawn < tc->frame && over_cap_with(tc, e->bytes)) {
+        bool near = tc->tiers && e->near_at >= tc->frame;
+        if (!near || tc->frame < tc->room_next)
+            return NULL;
+        if (!make_room(tc, tc->resident_bytes + e->bytes - cap_bytes(tc))) {
+            tc->room_next = tc->frame + ROOM_RETRY_FRAMES;
+            return NULL;
+        }
+        tc->near_room++;
+        if (over_cap_with(tc, e->bytes))
+            return NULL;
+    }
+    if (!fresh && pooled(tc, e->pixels.w, e->pixels.h, e->levels) < 0)
         return NULL;
     tc->waiting.items[best] = tc->waiting.items[--tc->waiting.count];
     return e;
@@ -1278,6 +1368,13 @@ static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
         double cost = bs_mono_ms() - base + (double)f->bytes / MIB * tc->gpu_ms_per_mib;
         if (stepped && cost >= budget_ms)
             break;
+        if (tc->tiers && tc->cur && tier_of(tc, tc->cur) == BS_TIER_DEEP && visible_waiting(tc)) {
+            /* A deep prefetch part way up makes way for art on screen,
+             * and goes on later from where it stopped. */
+            bs_ptr_list_push(&tc->waiting, tc->cur);
+            tc->cur = NULL;
+            tc->parked++;
+        }
         if (!tc->cur) {
             bool fresh = !stepped, alone = false;
             if (tc->cap && fresh) {
@@ -1292,6 +1389,8 @@ static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
             tc->cur = next_waiting(tc, fresh);
             if (!tc->cur)
                 break;
+            if (tc->cur->state == E_UPLOADING)
+                continue; /* resumed */
             double m0 = bs_mono_ms();
             bool made = start_upload(tc, tc->cur);
             double took = bs_mono_ms() - m0;
@@ -1432,6 +1531,11 @@ static int cmp_last_wanted(const void *a, const void *b)
     return x->last_wanted < y->last_wanted ? -1 : x->last_wanted > y->last_wanted;
 }
 
+static size_t cap_bytes(const bs_textures *tc)
+{
+    return bs_fit_scale_cap((size_t)BS_TEXTURES_MAX_MB << 20, tc->fb_w, tc->fb_h, RESIDENT_CAP_MAX_FACTOR);
+}
+
 static bool over_cap(const bs_textures *tc)
 {
     return tc->resident_bytes >
@@ -1509,6 +1613,8 @@ static int cmp_least_wanted(const void *a, const void *b)
 
 static void forget_decoded(bs_textures *tc, entry *e)
 {
+    if (e->state == E_UPLOADING) /* parked part way: its texture goes too */
+        drop_texture(tc, e, true);
     free_pixels(tc, &e->pixels);
     tc->decoded_bytes -= e->bytes;
     e->state = E_WANTED;
@@ -1577,10 +1683,24 @@ static size_t avg_bytes(const bs_textures *tc)
     return tc->resident ? tc->resident_bytes / tc->resident : AVG_BYTES_PRIOR;
 }
 
+/* A queued job's place: on screen first; with tiers near, then deep. */
+static int job_key(const bs_textures *tc, const entry *e)
+{
+    if (!e->soon)
+        return BS_TIER_VISIBLE;
+    return tc->tiers ? e->tier : BS_TIER_DEEP;
+}
+
+static bool job_before(const bs_textures *tc, const entry *a, const entry *b)
+{
+    int ka = job_key(tc, a), kb = job_key(tc, b);
+    return ka != kb ? ka < kb : ka != BS_TIER_VISIBLE && a->rank < b->rank;
+}
+
 /* Loads not started yet that no painter asked for this frame (out of the
  * window, or scrolled past) are cancelled: they go back to "load when
  * asked". The rest are put in order: on screen first, then prefetches as
- * asked (nearest first). At most MAX_QUEUED jobs, under the lock. */
+ * asked (nearest first; with tiers near before deep). At most MAX_QUEUED jobs, under the lock. */
 static void sort_jobs(bs_textures *tc)
 {
     entry *keep[MAX_QUEUED * 2];
@@ -1591,11 +1711,13 @@ static void sort_jobs(bs_textures *tc)
         if (e->last_wanted != tc->frame) {
             e->state = E_WANTED;
             e->soon = false;
+            e->deep = false;
             tc->queued--;
             tc->cancelled++;
         } else if (n < (int)(sizeof keep / sizeof keep[0])) {
             if (e->soon && e->drawn == tc->frame + 1)
                 e->soon = false; /* on screen now */
+            e->deep = tc->tiers && job_key(tc, e) == BS_TIER_DEEP;
             keep[n++] = e;
         }
     }
@@ -1603,7 +1725,7 @@ static void sort_jobs(bs_textures *tc)
     for (int i = 1; i < n; i++) {
         entry *e = keep[i];
         int j = i;
-        while (j > 0 && (keep[j - 1]->soon > e->soon || (keep[j - 1]->soon && e->soon && keep[j - 1]->rank > e->rank))) {
+        while (j > 0 && job_before(tc, e, keep[j - 1])) {
             keep[j] = keep[j - 1];
             j--;
         }
@@ -1625,7 +1747,20 @@ static void enqueue(bs_textures *tc, entry *e, bool soon)
     e->job_next = NULL;
     tc->queued++;
     pthread_mutex_lock(&tc->lock);
-    if (!soon && tc->jobs && tc->jobs->soon) {
+    e->deep = tc->tiers && job_key(tc, e) == BS_TIER_DEEP;
+    if (tc->tiers) {
+        /* After every job that goes before it (the list is in order). */
+        entry *at = NULL;
+        for (entry *j = tc->jobs; j && !job_before(tc, e, j); j = j->job_next)
+            at = j;
+        e->job_next = at ? at->job_next : tc->jobs;
+        if (at)
+            at->job_next = e;
+        else
+            tc->jobs = e;
+        if (!e->job_next)
+            tc->jobs_tail = e;
+    } else if (!soon && tc->jobs && tc->jobs->soon) {
         e->job_next = tc->jobs;
         tc->jobs = e;
     } else if (!soon) {
@@ -1697,19 +1832,66 @@ static size_t prefetch_room(bs_textures *tc)
     return room < droom ? room : droom;
 }
 
+/* Tiers: queued deep prefetches not started yet are taken back, the
+ * farthest first, until the visible and near loads not queued yet fit. */
+static void preempt_deep(bs_textures *tc)
+{
+    int wanted = 0;
+    for (size_t i = 0; i < tc->want_now.count; i++)
+        wanted += ((entry *)tc->want_now.items[i])->state == E_WANTED;
+    for (size_t i = 0; i < tc->want_near.count; i++)
+        wanted += ((entry *)tc->want_near.items[i])->state == E_WANTED;
+    if (!wanted)
+        return;
+    pthread_mutex_lock(&tc->lock);
+    int deep = 0;
+    for (entry *e = tc->jobs; e; e = e->job_next)
+        deep += e->deep;
+    int n = bs_prefetch_preempt(tc->queued, MAX_QUEUED, wanted, deep);
+    /* The list is in order, deep last: take n from its end. */
+    for (; n > 0; n--) {
+        entry *prev = NULL, *e = tc->jobs;
+        while (e && e->job_next) {
+            prev = e;
+            e = e->job_next;
+        }
+        if (!e || !e->deep)
+            break;
+        if (prev)
+            prev->job_next = NULL;
+        else
+            tc->jobs = NULL;
+        tc->jobs_tail = prev;
+        e->state = E_WANTED;
+        e->soon = e->deep = false;
+        tc->queued--;
+        tc->preempted++;
+    }
+    pthread_mutex_unlock(&tc->lock);
+}
+
 /* This frame's loads: on screen first, then prefetches (in the order the
  * painters asked, nearest first) while a loader slot stays free for
  * visible art and the caps have room. */
 static void dispatch_directed(bs_textures *tc)
 {
     sort_jobs(tc);
+    if (tc->tiers)
+        preempt_deep(tc);
     for (size_t i = 0; i < tc->want_now.count && tc->queued < MAX_QUEUED; i++) {
         entry *e = tc->want_now.items[i];
         if (e->state == E_WANTED)
             enqueue(tc, e, false);
     }
+    /* Tiers: art about to scroll in loads next, even while art on screen
+     * waits (it will be on screen in a frame or two). */
+    for (size_t i = 0; tc->tiers && i < tc->want_near.count && tc->queued < MAX_QUEUED; i++) {
+        entry *e = tc->want_near.items[i];
+        if (e->state == E_WANTED)
+            enqueue(tc, e, true);
+    }
     /* Spare capacity only: none while art on screen still waits. */
-    if (!tc->want_soon.count || tc->queued >= SOON_SLOTS || tc->shown_waiting)
+    if (!tc->deep || !tc->want_soon.count || tc->queued >= SOON_SLOTS || tc->shown_waiting)
         return;
     size_t room = prefetch_room(tc), avg = avg_bytes(tc);
     size_t i = 0;
@@ -1864,6 +2046,7 @@ void bs_textures_end_frame(bs_textures *tc)
     tc->shown_waiting = 0;
     bs_ptr_list_clear(&tc->want_now, NULL);
     bs_ptr_list_clear(&tc->want_soon, NULL);
+    bs_ptr_list_clear(&tc->want_near, NULL);
     evict(tc);
     tc->frame++;
 }

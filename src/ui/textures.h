@@ -73,6 +73,13 @@ void bs_textures_prefetch(bs_textures *tc, const char *handle, bs_art_variant va
  * art nobody wanted in the last second (and use at most half the decoded
  * cap). Otherwise a fixed margin either side. */
 bool bs_textures_directed(const bs_textures *tc);
+/* Directed, with BIGSCREEN_EXP_PREFETCH_TIERS: art about to scroll in
+ * (prefetch_rules.h's near slots), loaded and uploaded after the art in
+ * view and before the deeper prefetches (bs_textures_prefetch), even
+ * while art on screen waits; a deep prefetch not started yet makes way
+ * for it, and one loader is kept for visible and near art. Otherwise
+ * bs_textures_prefetch. */
+void bs_textures_prefetch_near(bs_textures *tc, const char *handle, bs_art_variant variant);
 /* Directed: art about to be drawn this frame, asked for first in the order
  * it should load and upload (the leading edge first); bs_textures_get then
  * draws it. */

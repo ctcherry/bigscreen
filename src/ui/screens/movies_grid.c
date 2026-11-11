@@ -233,9 +233,11 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         }
         int slots[64];
         int n = bs_prefetch_slots(&p->track, &REACH, first, last, rows, ctx->now_ms, slots, 64);
+        int near = bs_prefetch_near(&p->track, first, last, rows); /* the row about to scroll in */
         for (int k = 0; k < n; k++)
             for (int i = slots[k] * L->columns; i < (slots[k] + 1) * L->columns && i < count; i++)
-                bs_textures_prefetch(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD);
+                (k < near ? bs_textures_prefetch_near : bs_textures_prefetch)(
+                    ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD);
     } else {
         for (int row = first - PREFETCH_ROWS; row <= last + PREFETCH_ROWS; row++) {
             if (row >= 0 && row < rows && (row < first || row > last))

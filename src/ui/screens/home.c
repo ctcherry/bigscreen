@@ -182,15 +182,20 @@ static double animations_end(const void *state, double now)
     return end;
 }
 
-/* A card's art: loaded ahead of need, or (in view) asked for in order. */
-static void want_card(bs_paint_ctx *ctx, const bs_model_item *item, bool in_view)
+enum { WANT_SOON, WANT_VIEW, WANT_NEAR };
+
+/* A card's art: loaded ahead of need (the card about to slide in first),
+ * or (in view) asked for in order. */
+static void want_card(bs_paint_ctx *ctx, const bs_model_item *item, int how)
 {
     bool land = item->card != BS_CARD_POSTER;
     const char *h = land && item->images[BS_IMAGE_FANART] ? item->images[BS_IMAGE_FANART]
                                                            : item->images[BS_IMAGE_POSTER];
     bs_art_variant v = land ? (item->images[BS_IMAGE_FANART] ? BS_ART_LANDSCAPE : BS_ART_BACKDROP) : BS_ART_CARD;
-    if (in_view)
+    if (how == WANT_VIEW)
         bs_textures_ask(ctx->textures, h, v);
+    else if (how == WANT_NEAR)
+        bs_textures_prefetch_near(ctx->textures, h, v);
     else
         bs_textures_prefetch(ctx->textures, h, v);
 }
@@ -225,7 +230,7 @@ static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m,
             last = (int)i;
         }
         for (int k = 0; first >= 0 && k <= last - first; k++)
-            want_card(ctx, &s->items[bs_prefetch_in_view(&p->track[slot_of(s)], first, last, k)], true);
+            want_card(ctx, &s->items[bs_prefetch_in_view(&p->track[slot_of(s)], first, last, k)], WANT_VIEW);
     }
     for (size_t i = 0; i < s->item_count; i++) {
         const bs_model_item *item = &s->items[i];
@@ -235,7 +240,7 @@ static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m,
             if (directed)
                 break;
             if (prefetched++ < PREFETCH_CARDS)
-                want_card(ctx, item, false);
+                want_card(ctx, item, WANT_SOON);
             continue;
         }
         /* A card sliding under the rail's edge fades away, so no sliver is
@@ -257,8 +262,9 @@ static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m,
         int slots[32];
         int n = bs_prefetch_slots(&p->track[slot_of(s)], &REACH, first, last, (int)s->item_count, ctx->now_ms,
                                   slots, 32);
+        int near = bs_prefetch_near(&p->track[slot_of(s)], first, last, (int)s->item_count);
         for (int k = 0; k < n; k++)
-            want_card(ctx, &s->items[slots[k]], false);
+            want_card(ctx, &s->items[slots[k]], k < near ? WANT_NEAR : WANT_SOON);
     }
     bs_gfx_set_alpha(alpha);
 }
