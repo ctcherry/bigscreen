@@ -215,6 +215,19 @@ static void test_deep_prefetches_make_way(void)
     CHECK_INT(bs_prefetch_preempt(5, 6, 0, 5), 0);
 }
 
+static void test_the_default_follows_the_framebuffer(void)
+{
+    /* 1080p and a little over: direction-aware; 1440p and 4K: fixed. */
+    CHECK(bs_prefetch_directed(-1, 1920, 1080));
+    CHECK(bs_prefetch_directed(-1, 1280, 720));
+    CHECK(bs_prefetch_directed(-1, 2100, 1200));
+    CHECK(!bs_prefetch_directed(-1, 2560, 1440));
+    CHECK(!bs_prefetch_directed(-1, 3840, 2160));
+    /* The override wins at any size. */
+    CHECK(!bs_prefetch_directed(0, 1920, 1080));
+    CHECK(bs_prefetch_directed(1, 3840, 2160));
+}
+
 int main(void)
 {
     RUN(test_forward_until_a_move_says_otherwise);
@@ -230,5 +243,6 @@ int main(void)
     RUN(test_the_near_slot_leads_the_window);
     RUN(test_deep_prefetches_leave_a_loader);
     RUN(test_deep_prefetches_make_way);
+    RUN(test_the_default_follows_the_framebuffer);
     return test_report();
 }

@@ -55,12 +55,11 @@
 #define AVG_BYTES_PRIOR (512u << 10) /* a texture's bytes, until some are resident */
 #define ROOM_BATCH 8        /* textures' worth of old art evicted at a time to make room for prefetches */
 #define ROOM_RETRY_FRAMES 15 /* after finding nothing old to evict, frames before looking again */
-/* BIGSCREEN_EXP_PREFETCH unset: direction-aware up to about this many
- * framebuffer pixels (1080p and a little over), a fixed margin above.
- * Measured (ticket 31): at 1080p it halves the cards drawn without art
- * in a fast scroll; at 4K, where uploads can't keep up and the resident
- * cap holds fewer rows, it lengthened some waits. */
-#define PREFETCH_AUTO_MAX_PIXELS (1920L * 1080L * 5 / 4)
+/* BIGSCREEN_EXP_PREFETCH unset: direction-aware up to about 1080p's
+ * pixels, a fixed margin above (bs_prefetch_directed). Measured (ticket
+ * 31): at 1080p it halves the cards drawn without art in a fast scroll;
+ * at 4K, where uploads can't keep up and the resident cap holds fewer
+ * rows, it lengthened some waits. */
 
 /* For the exit log: what a single step on the loop thread can cost. */
 typedef enum step_kind {
@@ -448,7 +447,7 @@ bs_textures *bs_textures_create(const char *art_dir)
     tc->cap = env_on("BIGSCREEN_EXP_UPLOAD_CAP");
     const char *pf = getenv("BIGSCREEN_EXP_PREFETCH");
     tc->prefetch_env = pf && *pf ? env_set("BIGSCREEN_EXP_PREFETCH") : -1;
-    tc->pool_rotate = env_set("BIGSCREEN_EXP_POOL_ROTATE");
+    tc->pool_rotate = env_on("BIGSCREEN_EXP_POOL_ROTATE"); /* on by default */
     tc->tiers = env_set("BIGSCREEN_EXP_PREFETCH_TIERS");
     tc->deep = !tc->tiers || env_on("BIGSCREEN_EXP_PREFETCH_DEEP");
     const char *keep = getenv("BIGSCREEN_EXP_PREFETCH_KEEP_MS");
@@ -456,8 +455,8 @@ bs_textures *bs_textures_create(const char *art_dir)
     if (tc->recent_frames != RECENT_FRAMES)
         BS_LOG_I("ui", "art prefetch evicts only art nobody wanted in the last %d ms (BIGSCREEN_EXP_PREFETCH_KEEP_MS)",
                  atoi(keep));
-    if (tc->pool_rotate)
-        BS_LOG_I("ui", "art texture pool drops its oldest when full (BIGSCREEN_EXP_POOL_ROTATE)");
+    if (!tc->pool_rotate)
+        BS_LOG_I("ui", "art texture pool keeps its oldest when full (BIGSCREEN_EXP_POOL_ROTATE=0)");
     if (tc->tiers)
         BS_LOG_I("ui", "art prefetch tiers on (BIGSCREEN_EXP_PREFETCH_TIERS)%s",
                  tc->deep ? "" : ", in view and near only (BIGSCREEN_EXP_PREFETCH_DEEP=0)");
@@ -1996,7 +1995,7 @@ void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h)
 {
     if (fb_w == tc->fb_w && fb_h == tc->fb_h)
         return;
-    bool directed = tc->prefetch_env >= 0 ? tc->prefetch_env == 1 : (long)fb_w * fb_h <= PREFETCH_AUTO_MAX_PIXELS;
+    bool directed = bs_prefetch_directed(tc->prefetch_env, fb_w, fb_h);
     if (directed != tc->directed || !tc->fb_w)
         BS_LOG_I("ui", "art prefetch at %dx%d: %s%s", fb_w, fb_h,
                  directed ? "direction-aware" : "a fixed margin either side",

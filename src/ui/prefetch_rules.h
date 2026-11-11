@@ -101,4 +101,15 @@ int bs_prefetch_preempt(int queued, int max, int wanted, int deep_queued);
  * than BS_PREFETCH_KEEP_FRAMES frames. */
 bool bs_prefetch_drop_decoded(uint64_t frame, uint64_t last_wanted, bool shown);
 
+/* ---- The default (ticket 31, decided 2026-11-11) ----
+ * Direction-aware prefetch is on for a framebuffer of up to about 1080p
+ * (1.25 times its pixels), a fixed margin above; BIGSCREEN_EXP_PREFETCH
+ * =1 or 0 overrides. Pool rotation is on at every size
+ * (BIGSCREEN_EXP_POOL_ROTATE=0 turns it off); tiers are off. */
+#define BS_PREFETCH_AUTO_MAX_PIXELS (1920L * 1080L * 5 / 4)
+
+/* Direction-aware prefetch for a fb_w x fb_h framebuffer: `env` is the
+ * override (1 on, 0 off, -1 unset). */
+bool bs_prefetch_directed(int env, int fb_w, int fb_h);
+
 #endif
