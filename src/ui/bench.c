@@ -20,6 +20,7 @@
 #include "ui/cold_start.h"
 #include "ui/gfx.h"
 #include "ui/mono.h"
+#include "ui/pacer.h"
 #include "ui/textures.h"
 
 #define COLD_START_BAR_MS 1000.0
@@ -215,6 +216,10 @@ struct bs_bench {
     dv up_t0, up_t1; /* the upload thread's batches (CPU, ms since t_create), for the trace */
     unsigned long long up_k;
     char *trace_path; /* BIGSCREEN_BENCH_TRACE */
+    bool pres_on;     /* presentation feedback (pacer.h) */
+    bs_bench_present *pres; /* one per swap, with pres_on */
+    size_t pres_n, pres_cap;
+    size_t swaps;     /* swaps so far: the index of a frame's trace and presentation records */
     double w0, w1;    /* the last wait for a frame callback */
     trace_rec *trace;
     size_t trace_n, trace_cap;
@@ -242,6 +247,11 @@ struct bs_bench {
     int burst;            /* frames in the current run without a sleep, this one included */
     double pending_input;
 };
+
+_Static_assert(BS_PRESENT_ZERO_COPY == BS_BENCH_PRESENT_ZERO_COPY && BS_PRESENT_VSYNC == BS_BENCH_PRESENT_VSYNC &&
+                   BS_PRESENT_HW_CLOCK == BS_BENCH_PRESENT_HW_CLOCK &&
+                   BS_PRESENT_HW_COMPLETION == BS_BENCH_PRESENT_HW_COMPLETION,
+               "the presentation flags are the protocol's");
 
 /* ---- Phases ------------------------------------------------------------- */
 
@@ -775,6 +785,7 @@ void bs_bench_destroy(bs_bench *b)
     free(b->up_t1.v);
     free(b->steps);
     free(b->trace);
+    free(b->pres);
     free(b->trace_path);
     free(b->json_path);
     free(b);
@@ -805,7 +816,7 @@ void bs_bench_frame_end(bs_bench *b)
         b->q[b->qi].busy = true;
         b->q[b->qi].phase = b->fr_phase;
         b->q[b->qi].cpu = b->fr_cpu;
-        b->q[b->qi].frame = b->trace_path ? (long)b->trace_n : -1;
+        b->q[b->qi].frame = b->trace_path || b->pres_on ? (long)b->swaps : -1;
         b->qi = (b->qi + 1) % QRING;
         b->q_active = false;
     }
@@ -863,8 +874,10 @@ static void poll_queries(bs_bench *b)
         GLuint64 ns = 0;
         glGetQueryObjectui64v(s->id, GL_QUERY_RESULT, &ns);
         s->busy = false;
-        if (s->frame >= 0 && (size_t)s->frame < b->trace_n)
+        if (b->trace_path && s->frame >= 0 && (size_t)s->frame < b->trace_n)
             b->trace[s->frame].gpu = (double)ns / 1e6;
+        if (b->pres_on && s->frame >= 0 && (size_t)s->frame < b->pres_n)
+            b->pres[s->frame].gpu_ms = (double)ns / 1e6;
         if (s->phase >= 0) {
             phase *p = &b->ph[s->phase];
             dv_push(&p->gpu, (double)ns / 1e6);
@@ -955,6 +968,16 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
                                              .interval = b->have_prev && !b->slept ? now - b->last_swap : -1, .w0 = b->w0 - b->t_create, .w1 = b->w1 - b->t_create,
                                              .cb = b->owns && b->cb_begin_valid ? cb_since_start(b, b->cb_at_begin) : -1};
     }
+    if (b->pres_on) {
+        if (b->pres_n == b->pres_cap) {
+            b->pres_cap = b->pres_cap ? b->pres_cap * 2 : 1024;
+            b->pres = bs_xrealloc(b->pres, b->pres_cap * sizeof *b->pres);
+        }
+        bool continuous = b->have_prev && !b->slept;
+        b->pres[b->pres_n++] = (bs_bench_present){.phase = b->cur, .run = b->cur >= 0 ? b->burst : continuous ? 2 : 1,
+                                                  .swap_ms = now - b->t_create, .gpu_ms = -1, .time_ms = -1};
+    }
+    b->swaps++;
     b->pending_input = -1;
     b->prev_continuous = b->have_prev && !b->slept;
     b->have_prev = true;
@@ -984,6 +1007,21 @@ void bs_bench_wake(bs_bench *b, double t0, double t1)
     p->wakes++;
     if (t1 - t0 > p->wake_max_ms)
         p->wake_max_ms = t1 - t0;
+}
+
+void bs_bench_set_presentation(bs_bench *b, bool on) { b->pres_on = on; }
+
+void bs_bench_presented(void *user, const bs_pacer_presented *pr)
+{
+    bs_bench *b = user;
+    if (!b->pres_on || pr->frame >= b->pres_n)
+        return;
+    bs_bench_present *r = &b->pres[pr->frame];
+    r->state = pr->presented ? BS_BENCH_PRESENT_SHOWN : BS_BENCH_PRESENT_DISCARDED;
+    r->time_ms = pr->time_ms >= 0 ? pr->time_ms - b->t_create : -1;
+    r->refresh_ms = pr->refresh_ms;
+    r->msc = (unsigned long long)pr->msc;
+    r->flags = pr->flags;
 }
 
 void bs_bench_frame_callback(void *user, uint32_t time_ms)
@@ -1330,6 +1368,26 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
                 json_modules(jf, &p->split);
                 fprintf(jf, ", ");
             }
+            if (b->pres_on) {
+                bs_bench_present_sum ps;
+                bs_bench_present_summarize(b->pres, b->pres_n, i, &ps);
+                fprintf(jf, "\"presentation\": {\"presented\": %ld, \"discarded\": %ld, \"unanswered\": %ld, "
+                            "\"zero_copy\": %ld, \"vsync\": %ld, \"hw_clock\": %ld, \"hw_completion\": %ld, "
+                            "\"same_refresh\": %ld, \"runs\": %ld, \"run_start_frames\": %ld, "
+                            "\"run_start_discarded\": %ld, \"run_start_same_refresh\": %ld, ",
+                        ps.presented, ps.discarded, ps.unanswered, ps.zero_copy, ps.vsync, ps.hw_clock,
+                        ps.hw_completion, ps.same_refresh, ps.runs, ps.start_frames, ps.start_discarded,
+                        ps.start_same_refresh);
+                json_num(jf, "zero_copy_pct", ps.presented ? 100.0 * (double)ps.zero_copy / (double)ps.presented : NAN,
+                         false);
+                json_num(jf, "discarded_gpu_ms", ps.discarded_gpu_ms, false);
+                json_num(jf, "run_start_discarded_gpu_ms_per_run",
+                         ps.runs ? ps.start_discarded_gpu_ms / (double)ps.runs : NAN, false);
+                fprintf(jf, "\"msc_slots\": %ld, \"msc_missed\": %ld, ", ps.msc_slots, ps.msc_missed);
+                json_num(jf, "swap_to_present_p50_ms", ps.latency_p50_ms >= 0 ? ps.latency_p50_ms : NAN, false);
+                json_num(jf, "swap_to_present_p95_ms", ps.latency_p95_ms >= 0 ? ps.latency_p95_ms : NAN, true);
+                fprintf(jf, "}, ");
+            }
             json_num(jf, "gpu_busy_per_frame_ms", gpu_busy_per_frame(p), false);
             json_num(jf, "process_cpu_pct", cpu_pct, !b->layers);
             if (b->layers) {
@@ -1432,6 +1490,32 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
                 printf("  %-12s busy %5.2f, timer mean %5.2f\n", defs[i].name, gpu_busy_per_frame(p), mean(&p->gpu));
         }
     }
+    if (b->pres_on) {
+        /* Tickets 42 and 43: what the compositor did with each frame. */
+        printf("\npresentation feedback (the compositor's, per frame): presented or discarded (replaced before it\n"
+               "was shown); zero copy = scanned out from our buffer (no composite; KWin sets it from 6.8 on, never\n"
+               "before); vsync = presented at a vblank;\n"
+               "2-in-1 = presented in the refresh the frame before already was (an extra frame); run start = a\n"
+               "run's frames 2-%d (KWin answers their callbacks early); missed = vblanks between frames of a run\n"
+               "with no new frame, by the compositor's counter; light = swap to presented, p50/p95 ms:\n",
+               BS_BENCH_PRESENT_RUN_START_LAST);
+        for (int i = 0; i < P_COUNT; i++) {
+            const phase *p = &b->ph[i];
+            if (!p->ran || !p->frames)
+                continue;
+            bs_bench_present_sum ps;
+            bs_bench_present_summarize(b->pres, b->pres_n, i, &ps);
+            double pp = ps.presented ? 100.0 / (double)ps.presented : 0;
+            printf("  %-12s presentation: %ld presented, %ld discarded%s, zero-copy %.0f%%, vsync %.0f%%, "
+                   "hw-clock %.0f%%, hw-completion %.0f%%, 2-in-1 %ld; run start: %ld frames, %ld discarded, %ld "
+                   "2-in-1, GPU thrown away %.2f ms/run; missed %ld/%ld; light %.1f/%.1f\n",
+                   defs[i].name, ps.presented, ps.discarded, ps.unanswered ? " (some unanswered)" : "",
+                   pp * (double)ps.zero_copy, pp * (double)ps.vsync, pp * (double)ps.hw_clock,
+                   pp * (double)ps.hw_completion, ps.same_refresh, ps.start_frames, ps.start_discarded,
+                   ps.start_same_refresh, ps.runs ? ps.start_discarded_gpu_ms / (double)ps.runs : 0, ps.msc_missed,
+                   ps.msc_slots, ps.latency_p50_ms, ps.latency_p95_ms);
+        }
+    }
     printf("\nwake events and the longest drain (workers into the core, on the loop thread):\n");
     for (int i = 0; i < P_COUNT; i++)
         if (b->ph[i].ran && b->ph[i].wakes)
@@ -1509,6 +1593,14 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
                         up += hi > lo ? hi - lo : 0;
                     }
                     fprintf(tf, " upcpu=%.2f", up);
+                }
+                if (b->pres_on && i < b->pres_n) { /* tickets 42, 43 */
+                    const bs_bench_present *r = &b->pres[i];
+                    fprintf(tf, " run=%ld present=%s present_ms=%.2f msc=%llu flags=0x%x", r->run,
+                            r->state == BS_BENCH_PRESENT_SHOWN       ? "P"
+                            : r->state == BS_BENCH_PRESENT_DISCARDED ? "D"
+                                                                     : "-",
+                            r->time_ms, r->msc, r->flags);
                 }
                 fprintf(tf, "\n");
             }

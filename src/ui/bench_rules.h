@@ -132,4 +132,53 @@ bs_bench_guard bs_bench_driver_guard(bs_bench_driver idle, bs_bench_driver basel
  * interval) counts toward the bar. */
 bool bs_bench_fps_counts(bool frame_callback, long nth);
 
+/*
+ * Presentation feedback (pacer.h; tickets 42 and 43): what the compositor
+ * says became of each swap, and a phase's summary. A frame is presented
+ * (at a vblank, its counter `msc`) or discarded (replaced before it
+ * reached the screen). Two frames presented in the same refresh would be
+ * an extra frame on screen; a run's early swaps that KWin answers at once
+ * should instead be discarded or take a refresh each. Zero copy: the
+ * compositor scanned our buffer out directly instead of compositing it.
+ */
+enum { BS_BENCH_PRESENT_NONE, BS_BENCH_PRESENT_SHOWN, BS_BENCH_PRESENT_DISCARDED };
+/* The protocol's flags (pacer.h's BS_PRESENT_*). */
+#define BS_BENCH_PRESENT_VSYNC 0x1u
+#define BS_BENCH_PRESENT_HW_CLOCK 0x2u
+#define BS_BENCH_PRESENT_HW_COMPLETION 0x4u
+#define BS_BENCH_PRESENT_ZERO_COPY 0x8u
+/* "A run's start": its 2nd to this frame (as BS_BENCH_FPS_RUN_START + 1). */
+#define BS_BENCH_PRESENT_RUN_START_LAST 4
+
+typedef struct bs_bench_present {
+    int phase;
+    long run;          /* the frame's place in its run of back-to-back frames, 1 = the first */
+    double swap_ms;    /* when it was swapped */
+    double gpu_ms;     /* its GPU time, < 0 unknown */
+    int state;         /* BS_BENCH_PRESENT_* */
+    double time_ms;    /* presented: when, on the swap's clock; < 0 unknown */
+    double refresh_ms; /* 0 unknown */
+    unsigned long long msc; /* 0 none */
+    unsigned flags;
+} bs_bench_present;
+
+typedef struct bs_bench_present_sum {
+    long frames, presented, discarded, unanswered;
+    long zero_copy, vsync, hw_clock, hw_completion; /* of the presented */
+    long same_refresh;       /* presented in the refresh the frame presented before it was */
+    long runs;               /* runs that started in the phase */
+    long start_frames;       /* a run's 2nd to BS_BENCH_PRESENT_RUN_START_LAST frames */
+    long start_discarded, start_same_refresh;
+    double discarded_gpu_ms; /* GPU time spent on discarded frames */
+    double start_discarded_gpu_ms;
+    long msc_slots, msc_missed; /* between presented frames of one run: vblanks, and those with no new frame */
+    double latency_p50_ms, latency_p95_ms; /* swap to presented */
+} bs_bench_present_sum;
+
+/* Summarises the frames of `phase` among recs[0..n) (in swap order: the
+ * frame before a phase's first counts for its "same refresh"). */
+void bs_bench_present_summarize(const bs_bench_present *recs, size_t n, int phase, bs_bench_present_sum *out);
+/* Whether two presented frames were shown in the same refresh. */
+bool bs_bench_present_same_refresh(const bs_bench_present *a, const bs_bench_present *b);
+
 #endif
