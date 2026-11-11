@@ -65,9 +65,22 @@ typedef struct bs_ui_options {
     /* The Display port's adapter (may be NULL): its watcher wakes the loop,
      * its answers are drained into the core on wake (ticket 10). */
     struct bs_display_adapter *display;
+    /* With no core given to bs_ui_run: the core still opening on another
+     * thread, which the window starts beside (ticket 27). Called once,
+     * before the first frame, or on the way out if the window fails before
+     * that, so nothing is left running; returns the core (NULL = none: the
+     * loop ends). */
+    bs_core *(*await_core)(void *ctx);
+    /* Called on every pass of the loop: startup news that came after the
+     * first frame (cli.c: the Media Share's checks). Returns the core to
+     * carry on with; a new one replaces `current`, which it closed (NULL =
+     * none: the loop ends). Either may be NULL. */
+    bs_core *(*poll_core)(void *ctx, bs_core *current);
+    void *core_ctx;
 } bs_ui_options;
 
-/* Runs until the window is closed. 0, or 1 with *error set to a sentence. */
+/* Runs until the window is closed. 0, or 1 with *error set to a sentence.
+ * `core` may be NULL when options->await_core gives it. */
 int bs_ui_run(bs_core *core, const bs_ui_options *options, char **error);
 
 /* Thread-safe; does nothing before bs_ui_run has started. */

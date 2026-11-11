@@ -519,6 +519,15 @@ static void run(loop *L)
 {
     running = L;
     while (!L->quit) {
+        if (L->opt->poll_core) {
+            bs_core *core = L->opt->poll_core(L->opt->core_ctx, L->core);
+            if (core != L->core) {
+                L->core = core;
+                L->dirty = true;
+                if (!core)
+                    break;
+            }
+        }
         double now = bs_mono_ms();
         if (L->bench && !bs_bench_poll(L->bench, L->core, now))
             break;
@@ -670,8 +679,18 @@ bool bs_ui_end_session(void)
     return true;
 }
 
+/* The core, once: given, or waited for (ui.h's await_core). */
+static bs_core *await_core(bs_core *core, const bs_ui_options *opt, bool *awaited)
+{
+    if (core || *awaited || !opt->await_core)
+        return core;
+    *awaited = true;
+    return opt->await_core(opt->core_ctx);
+}
+
 int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
 {
+    bool awaited = false;
     setlocale(LC_TIME, ""); /* "Ends at" follows the Household's 12/24-hour clock */
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1"); /* let the TV sleep */
     SDL_SetHint(SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME, "Playing a video"); /* the inhibit, while playing */
@@ -687,6 +706,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, res && res[0] ? res : "0");
     bs_cold_set_origin(bs_mono_ms() - bs_bench_os_since_start_ms());
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+        await_core(core, opt, &awaited); /* nothing left running */
         *error = bs_xasprintf("bigscreen couldn't open its window (%s). Start it from a desktop session.",
                               SDL_GetError());
         return 1;
@@ -790,6 +810,11 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     bs_ui_raise_attach(L.window); /* a second launch can now raise it */
     L.winos = bs_window_os_attach(L.window);
     bs_cold_mark(BS_COLD_WORKERS);
+    L.core = await_core(L.core, opt, &awaited);
+    if (!L.core) {
+        *error = bs_xstrdup("bigscreen couldn't open its library.");
+        goto out;
+    }
 
     run(&L);
     BS_LOG_I("ui", "window closed after %ld frames", L.frames);
@@ -799,6 +824,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         rc = 1; /* a bar failed (the report says which) */
 
 out:
+    await_core(L.core, opt, &awaited); /* a failure before the first frame: nothing left running */
     bs_window_os_detach(L.winos);
     bs_ui_raise_detach();
     bs_devices_stop(L.devices);

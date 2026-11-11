@@ -1,5 +1,5 @@
 /*
- * Startup checks. The blocking tier is local and fast: the config parses
+ * Startup checks. The blocking tier: the config parses
  * and has its required keys, every [[path_map]] `to` exists, and the
  * cache, data and state (log) dirs are writable. Any failure means the
  * Error page instead of Home; `bigscreen --check` prints the same report.
@@ -45,12 +45,31 @@ typedef struct bs_startup {
     bool needs_setup;               /* no config file: the template was written */
     bs_config_result *config_result; /* NULL when needs_setup */
     bs_check_report report;
+    size_t shares_at;               /* where bs_startup_add_shares puts the [[path_map]] lines */
 } bs_startup;
 
 /* Runs the blocking tier. When the config file doesn't exist, writes the
  * commented template there and reports only the "needs setting up"
  * sentence. Never returns NULL. */
 bs_startup *bs_startup_run_blocking(const bs_fs_port *fs, const bs_paths *paths, const char *config_path);
+/* The blocking tier in steps, which together make the same report as
+ * bs_startup_run_blocking. A plain launch checks the config on the main
+ * thread and the rest beside the window (cli.c, ticket 27):
+ *   - run_config: the config file (or its template) and [keys], whose key
+ *     names SDL answers, so on the main thread before SDL starts. Never
+ *     returns NULL.
+ *   - check_shares: every [[path_map]] `to` on the Media Share, a round
+ *     trip each (seconds when the share has idled or the NAS sleeps), into
+ *     `out`. Reads only the config, so it can run on its own thread while
+ *     the startup is used elsewhere. add_shares then puts those lines in
+ *     the report where run_blocking has them (and empties `shares`).
+ *   - check_dirs: the cache, data and state dirs (a file written and
+ *     deleted in each).
+ * The last three do nothing (but empty `shares`) when needs_setup. */
+bs_startup *bs_startup_run_config(const bs_fs_port *fs, const bs_paths *paths, const char *config_path);
+void bs_startup_check_shares(const bs_startup *startup, const bs_fs_port *fs, bs_check_report *out);
+void bs_startup_add_shares(bs_startup *startup, bs_check_report *shares);
+void bs_startup_check_dirs(bs_startup *startup, const bs_fs_port *fs, const bs_paths *paths);
 bool bs_startup_ok(const bs_startup *startup);
 
 /* The non-blocking tier, for each Catalog Source: it answers

@@ -540,7 +540,7 @@ static void driver_baseline(bs_bench *b)
     int en = bs_bench_os_thread_switches(end, MAX_TIDS);
     double s1 = bs_mono_ms();
     b->base_pause_ms = s1 - t0;
-    bs_cold_pause(b->base_pause_ms); /* the later stages leave it out too */
+    bs_cold_pause(t0, s1); /* the later stages leave it out too */
     if (!sn || !en) {
         BS_LOG_W("bench", "driver baseline unknown: the OS wouldn't list the threads");
         return;

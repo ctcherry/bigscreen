@@ -63,7 +63,7 @@ static void check_config(bs_startup *s, const bs_fs_port *fs, const bs_paths *pa
     }
 }
 
-static void check_path_map(bs_startup *s, const bs_fs_port *fs, const bs_config *config)
+static void check_path_map(bs_check_report *report, const bs_fs_port *fs, const bs_config *config)
 {
     for (size_t i = 0; i < config->path_map_count; i++) {
         const bs_path_rule *rule = &config->path_map[i];
@@ -72,18 +72,18 @@ static void check_path_map(bs_startup *s, const bs_fs_port *fs, const bs_config 
         int err = fs->stat(fs->self, rule->to, &st);
         char *to = bs_path_display(fs->path_style, rule->to);
         if (!err && st.is_dir)
-            bs_check_report_add(&s->report, BS_CHECK_PASS, key, "[[path_map]] rule %zu to \"%s\" exists.", i + 1,
+            bs_check_report_add(report, BS_CHECK_PASS, key, "[[path_map]] rule %zu to \"%s\" exists.", i + 1,
                                 to);
         else if (!err)
-            bs_check_report_add(&s->report, BS_CHECK_FAIL, key,
+            bs_check_report_add(report, BS_CHECK_FAIL, key,
                                 "[[path_map]] rule %zu to \"%s\" is a file, not a folder. Point it at the folder on the Media Share.",
                                 i + 1, to);
         else if (err == ENOENT || err == ENOTDIR)
-            bs_check_report_add(&s->report, BS_CHECK_FAIL, key,
+            bs_check_report_add(report, BS_CHECK_FAIL, key,
                                 "[[path_map]] rule %zu to \"%s\" doesn't exist. Check that the Media Share is mounted, or fix the path.",
                                 i + 1, to);
         else
-            bs_check_report_add(&s->report, BS_CHECK_FAIL, key,
+            bs_check_report_add(report, BS_CHECK_FAIL, key,
                                 "[[path_map]] rule %zu to \"%s\" can't be reached (%s). Check that the Media Share is mounted and readable.",
                                 i + 1, to, strerror(err));
         free(to);
@@ -107,7 +107,7 @@ static void check_dir(bs_startup *s, const bs_fs_port *fs, const bs_paths *paths
     free(shown);
 }
 
-bs_startup *bs_startup_run_blocking(const bs_fs_port *fs, const bs_paths *paths, const char *config_path)
+bs_startup *bs_startup_run_config(const bs_fs_port *fs, const bs_paths *paths, const char *config_path)
 {
     bs_startup *s = bs_xcalloc(1, sizeof *s);
     bs_fs_stat st;
@@ -127,13 +127,60 @@ bs_startup *bs_startup_run_blocking(const bs_fs_port *fs, const bs_paths *paths,
     }
 
     check_config(s, fs, paths, config_path);
-    if (s->config_result->config)
-        check_path_map(s, fs, s->config_result->config);
+    s->shares_at = s->report.count; /* the [[path_map]] lines go here */
     if (s->config_result->config)
         bs_input_check_keys(s->config_result->config, NULL, &s->report); /* [keys]: skipped entries warn, conflicts block */
+    return s;
+}
+
+/* Puts `extra`'s items into `report` at `at`, in order; empties `extra`. */
+static void report_insert(bs_check_report *report, size_t at, bs_check_report *extra)
+{
+    if (!extra->count)
+        return;
+    if (report->count + extra->count > report->cap) {
+        report->cap = report->count + extra->count;
+        report->items = bs_xrealloc(report->items, report->cap * sizeof *report->items);
+    }
+    memmove(&report->items[at + extra->count], &report->items[at], (report->count - at) * sizeof *report->items);
+    memcpy(&report->items[at], extra->items, extra->count * sizeof *extra->items);
+    report->count += extra->count;
+    free(extra->items);
+    *extra = (bs_check_report){0};
+}
+
+void bs_startup_check_shares(const bs_startup *startup, const bs_fs_port *fs, bs_check_report *out)
+{
+    *out = (bs_check_report){0};
+    if (!startup->needs_setup && startup->config_result->config)
+        check_path_map(out, fs, startup->config_result->config);
+}
+
+void bs_startup_add_shares(bs_startup *startup, bs_check_report *shares)
+{
+    if (startup->needs_setup) {
+        bs_check_report_clear(shares);
+        return;
+    }
+    report_insert(&startup->report, startup->shares_at, shares);
+}
+
+void bs_startup_check_dirs(bs_startup *s, const bs_fs_port *fs, const bs_paths *paths)
+{
+    if (s->needs_setup)
+        return;
     check_dir(s, fs, paths, "dirs.cache", "cache", paths->dirs.cache);
     check_dir(s, fs, paths, "dirs.data", "data", paths->dirs.data);
     check_dir(s, fs, paths, "dirs.state", "state and log", paths->dirs.state);
+}
+
+bs_startup *bs_startup_run_blocking(const bs_fs_port *fs, const bs_paths *paths, const char *config_path)
+{
+    bs_startup *s = bs_startup_run_config(fs, paths, config_path);
+    bs_check_report shares;
+    bs_startup_check_shares(s, fs, &shares);
+    bs_startup_add_shares(s, &shares);
+    bs_startup_check_dirs(s, fs, paths);
     return s;
 }
 

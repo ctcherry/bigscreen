@@ -38,6 +38,11 @@ typedef struct bs_app_window {
      * (closing `old`), or NULL to give up. */
     bs_core *(*restart)(void *ctx, bs_core *old);
     void *restart_ctx;
+    /* With no core given: the core opening on another thread meanwhile,
+     * and late startup news (bs_ui_options' await_core and poll_core). */
+    bs_core *(*await_core)(void *ctx);
+    bs_core *(*poll_core)(void *ctx, bs_core *current);
+    void *core_ctx;
 } bs_app_window;
 
 /* First thing in a launch, before the checks: the Display adapter (whose
@@ -48,7 +53,7 @@ bs_app_os *bs_app_os_start(const bs_paths *paths);
  * none). The Player loads its subtitle font from font_dir. */
 void bs_app_os_add_ports(bs_app_os *os, const char *font_dir, bs_ports *ports);
 /* Runs the window until it closes. 0, or 1 once the reason has been
- * logged and printed. */
+ * logged and printed. `core` may be NULL when window->await_core gives it. */
 int bs_app_os_run_window(bs_app_os *os, bs_core *core, const bs_app_window *window);
 /* For app_os_*.c: runs the window (src/ui/) with this OS's Player and
  * Display adapter (either may be NULL). As bs_app_os_run_window. */

@@ -36,6 +36,9 @@ int bs_app_window_run(bs_core *core, const bs_app_window *win, struct bs_mpv_pla
         .restart = win->restart,
         .restart_ctx = win->restart_ctx,
         .display = display,
+        .await_core = win->await_core,
+        .poll_core = win->poll_core,
+        .core_ctx = win->core_ctx,
     };
     if (ui.screenshot_path && !ui.screenshot_path[0])
         ui.screenshot_path = NULL;

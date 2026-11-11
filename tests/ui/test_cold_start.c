@@ -29,10 +29,25 @@ static void test_a_pause_is_left_out_of_later_stages_only(void)
     bs_cold_reset();
     bs_cold_set_origin(0);
     bs_cold_mark_at(BS_COLD_CONTEXT, 100);
-    bs_cold_pause(3000); /* the bench's driver baseline sample */
+    bs_cold_pause(120, 3120); /* the bench's driver baseline sample */
     bs_cold_mark_at(BS_COLD_HOME, 3250);
     CHECK(bs_cold_ms(BS_COLD_CONTEXT) == 100);
     CHECK(bs_cold_ms(BS_COLD_HOME) == 250);
+}
+
+/* The core opens on its own thread; its stages are marked with their own
+ * times once it is joined, which may be after the pause. */
+static void test_a_stage_marked_late_keeps_its_own_time(void)
+{
+    bs_cold_reset();
+    bs_cold_set_origin(0);
+    bs_cold_pause(200, 3200);
+    bs_cold_mark_at(BS_COLD_HOME, 3300);
+    bs_cold_mark_at(BS_COLD_CORE, 150);  /* done before the pause */
+    bs_cold_mark_at(BS_COLD_CHECKS, 1200); /* done during it */
+    CHECK(bs_cold_ms(BS_COLD_CORE) == 150);
+    CHECK(bs_cold_ms(BS_COLD_CHECKS) == 200);
+    CHECK(bs_cold_ms(BS_COLD_HOME) == 300);
 }
 
 static void test_the_log_line_is_in_time_order_with_steps(void)
@@ -66,6 +81,7 @@ int main(void)
     RUN(test_stages_count_from_the_process_start);
     RUN(test_the_first_mark_wins);
     RUN(test_a_pause_is_left_out_of_later_stages_only);
+    RUN(test_a_stage_marked_late_keeps_its_own_time);
     RUN(test_the_log_line_is_in_time_order_with_steps);
     RUN(test_names);
     return test_report();
