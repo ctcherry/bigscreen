@@ -63,6 +63,11 @@ typedef struct bs_playback_config {
     int cache_mb;                  /* mpv's read-ahead cache, MiB; 0 = mpv's own (cache=auto) */
 } bs_playback_config;
 
+/* [ui] (Windows ticket 34). */
+typedef struct bs_ui_config {
+    bool fullscreen; /* start fullscreen (else a normal window); F toggles */
+} bs_ui_config;
+
 typedef struct bs_config {
     char *path;
     bs_source_config sonarr;
@@ -73,6 +78,7 @@ typedef struct bs_config {
     int64_t full_sweep_interval_ms;
     bs_log_level log_level;
     bs_playback_config playback;
+    bs_ui_config ui;
     bs_player_option *mpv; /* [mpv] overrides, in file order */
     size_t mpv_count;
     bs_path_rule *path_map;

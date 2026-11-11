@@ -4,6 +4,7 @@
 #include <locale.h>
 #include <math.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,8 +30,12 @@
 #include "ui/screenshot.h"
 #include "ui/ui.h"
 #include "ui/visibility.h"
+#include "ui/window_mode.h"
 #include "ui/window_os.h"
 #include "ui/workers.h"
+
+/* A swap this long is logged (ticket 34). */
+#define BS_SWAP_STALL_LOG_MS 1000.0
 
 static atomic_uint wake_type;    /* 0 until registered */
 static atomic_bool wake_pending; /* coalesces bs_ui_wake bursts */
@@ -67,7 +72,12 @@ typedef struct loop {
     bs_window_os *winos; /* the OS's minimised and display-off (window_os.h) */
     bool display_gone; /* the core counts the Display lost: hidden (ticket 17) */
     bs_display_follow follow; /* where the OS put the window meanwhile (ticket 18) */
-    bool fullscreen;   /* asked for: put back if a display change loses it */
+    bs_window_mode mode;    /* fullscreen or a window, on top or not (window_mode.h) */
+    bool fixed;             /* BIGSCREEN_WINDOW_SIZE: a fixed-size window when windowed */
+    bool ontop_told;        /* "can't keep it on top" is in the log */
+    bs_core *toggles_core;  /* the core whose fullscreen_toggles were last seen */
+    uint32_t toggles_seen;
+    unsigned switches_seen; /* the Display adapter's applied switches and put-backs */
     bool text_input; /* SDL text input is on: the model's wants_text */
     long frames;
     dev_phase dev;
@@ -120,11 +130,152 @@ static void sync_text_input(loop *L, const bs_screen_model *model)
         SDL_StopTextInput(L->window);
 }
 
+/* The window's styles, for the log lines that change them (Windows; ""
+ * elsewhere). */
+static const char *window_styles(loop *L, char *buf, size_t size)
+{
+    char styles[224];
+    bs_window_os_describe(L->window, styles, sizeof styles);
+    snprintf(buf, size, "%s%s", styles[0] ? ": " : "", styles);
+    return buf;
+}
+
+static void set_on_top(loop *L, bool on)
+{
+    if (SDL_SetWindowAlwaysOnTop(L->window, on) || !on || L->ontop_told)
+        return;
+    /* Wayland: a client can't ask (KWin's window rules can). */
+    L->ontop_told = true;
+    BS_LOG_I("ui", "the window can't be kept on top here (%s): fullscreen covers the display all the same",
+             SDL_GetError());
+}
+
+/* Out of fullscreen: a normal, decorated, resizable window at its last
+ * place this session, else two thirds of the display's usable area. */
+static void leave_fullscreen(loop *L)
+{
+    if (!SDL_SetWindowFullscreen(L->window, false))
+        BS_LOG_W("ui", "couldn't leave fullscreen: %s", SDL_GetError());
+    SDL_SetWindowBordered(L->window, true);
+    SDL_SetWindowResizable(L->window, !L->fixed);
+    SDL_Rect usable = {0, 0, 1280, 720};
+    SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(L->window), &usable);
+    bs_window_rect r = bs_window_mode_windowed_rect(&L->mode, (bs_window_rect){usable.x, usable.y, usable.w, usable.h});
+    SDL_SetWindowSize(L->window, r.w, r.h);
+    SDL_SetWindowPosition(L->window, r.x, r.y);
+}
+
+/* Carries out what window_mode.h asked, in its order. */
+static void apply_window(loop *L, unsigned ops)
+{
+    if (ops & BS_WM_NOT_TOPMOST) {
+        bs_window_os_step_back(L->window); /* below the focused window, first */
+        set_on_top(L, false);
+    }
+    if (ops & BS_WM_LEAVE)
+        leave_fullscreen(L);
+    if (ops & BS_WM_TOPMOST)
+        set_on_top(L, true);
+    if ((ops & BS_WM_ENTER) && !SDL_SetWindowFullscreen(L->window, true))
+        BS_LOG_W("ui", "couldn't make the window fullscreen: %s", SDL_GetError());
+    if ((ops & BS_WM_RAISE) && !(SDL_GetWindowFlags(L->window) & SDL_WINDOW_INPUT_FOCUS))
+        SDL_RaiseWindow(L->window);
+    if (ops & (BS_WM_LEAVE | BS_WM_ENTER))
+        L->dirty = true;
+}
+
+/* toggle_fullscreen presses the core took (the model's count moved). The
+ * Display switch is left as it is: a film at 23.976 keeps its rate in a
+ * window too. */
+static void follow_toggles(loop *L, const bs_screen_model *m)
+{
+    if (L->core != L->toggles_core) { /* a new core counts from 0 */
+        L->toggles_core = L->core;
+        L->toggles_seen = m->fullscreen_toggles;
+        return;
+    }
+    uint32_t n = m->fullscreen_toggles - L->toggles_seen;
+    L->toggles_seen = m->fullscreen_toggles;
+    if (!(n & 1))
+        return; /* none, or an even number in one go */
+    unsigned ops = bs_window_mode_toggle(&L->mode, L->text_input || SDL_TextInputActive(L->window));
+    if (!ops)
+        return;
+    apply_window(L, ops);
+    char buf[256];
+    BS_LOG_I("ui", "toggle_fullscreen: %s%s", L->mode.fullscreen ? "fullscreen" : "a window",
+             window_styles(L, buf, sizeof buf));
+}
+
+/* Is the window still fullscreen, as SDL and the OS see it? Put back what
+ * was lost (window_mode.h), with what was wrong in the log: on winbox
+ * a caption showed in fullscreen (ticket 34). */
+static void check_fullscreen(loop *L, double now)
+{
+    while (bs_window_mode_check_due(&L->mode, now)) {
+        SDL_WindowFlags flags = SDL_GetWindowFlags(L->window);
+        char why[384] = "";
+        bool intact = true; /* minimised by the Household: not ours to undo */
+        if (!(flags & SDL_WINDOW_MINIMIZED) && !(flags & SDL_WINDOW_FULLSCREEN)) {
+            intact = false;
+            snprintf(why, sizeof why, "SDL says it isn't fullscreen");
+        } else if (!(flags & SDL_WINDOW_MINIMIZED)) {
+            intact = bs_window_os_fullscreen_intact(L->window, L->mode.topmost, why, sizeof why);
+        }
+        unsigned ops = bs_window_mode_checked(&L->mode, intact);
+        if (!ops)
+            continue;
+        BS_LOG_W("ui", "the window isn't fullscreen any more at %.0f ms: %s; putting it back", now, why);
+        apply_window(L, ops);
+        char buf[256];
+        BS_LOG_I("ui", "the window is fullscreen again%s", window_styles(L, buf, sizeof buf));
+    }
+}
+
+/* SDL's window events that touch the window's mode (ticket 34). */
+static void on_window_mode_event(loop *L, const SDL_Event *e)
+{
+    SDL_WindowFlags flags = SDL_GetWindowFlags(L->window);
+    char buf[256];
+    switch (e->type) {
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        apply_window(L, bs_window_mode_focus(&L->mode, e->type == SDL_EVENT_WINDOW_FOCUS_GAINED));
+        BS_LOG_D("ui", "focus %s%s", e->type == SDL_EVENT_WINDOW_FOCUS_GAINED ? "gained" : "lost",
+                 window_styles(L, buf, sizeof buf));
+        break;
+    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: {
+        bool wanted = L->mode.fullscreen;
+        unsigned ops = bs_window_mode_left(&L->mode, flags & SDL_WINDOW_FULLSCREEN, bs_mono_ms());
+        if (ops & BS_WM_ENTER)
+            BS_LOG_W("ui", "the window left fullscreen unasked at %.0f ms: putting it back", bs_mono_ms());
+        else if (wanted && !L->mode.fullscreen)
+            BS_LOG_I("ui", "the window left fullscreen unasked again: following it (a window now; F for fullscreen)");
+        apply_window(L, ops);
+        break;
+    }
+    case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+        if (!L->mode.fullscreen)
+            BS_LOG_I("ui", "the window went fullscreen unasked: following it");
+        apply_window(L, bs_window_mode_entered(&L->mode));
+        break;
+    default: /* moved or resized: remember a window's place */
+        if (!(flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))) {
+            bs_window_rect r;
+            SDL_GetWindowPosition(L->window, &r.x, &r.y);
+            SDL_GetWindowSize(L->window, &r.w, &r.h);
+            bs_window_mode_placed(&L->mode, r);
+        }
+        break;
+    }
+}
+
 /* After anything was fed to the core: follow the model. */
 static void after_input(loop *L)
 {
     const bs_screen_model *m = bs_core_model(L->core);
     sync_text_input(L, m);
+    follow_toggles(L, m);
     if (m->quit_requested)
         L->quit = true;
     else if (m->retry_requested)
@@ -185,6 +336,7 @@ static void on_display_event(loop *L, const SDL_Event *e)
                  bs_mono_ms());
     }
     bs_display_adapter_displays_changed(L->opt->display);
+    bs_window_mode_display_changed(&L->mode, bs_mono_ms()); /* still fullscreen? (ticket 34) */
 }
 
 /* Tells the Display Mode Switcher which Display the window is on. At
@@ -198,7 +350,8 @@ static void target_display(loop *L)
 }
 
 /* The OS moved the window to another display (spec item 14: follow the
- * OS, never move it back). Fullscreen is put back only if it was lost. */
+ * OS, never move it back). Fullscreen is put back only if it was lost
+ * (the check, window_mode.h). */
 static void on_window_display_changed(loop *L)
 {
     SDL_DisplayID id = SDL_GetDisplayForWindow(L->window);
@@ -207,11 +360,8 @@ static void on_window_display_changed(loop *L)
              bs_mono_ms());
     bs_display_follow_moved(&L->follow, id != 0);
     target_display(L); /* the Display to switch moves with it */
-    if (L->fullscreen && !(SDL_GetWindowFlags(L->window) & SDL_WINDOW_FULLSCREEN)) {
-        BS_LOG_I("ui", "the window lost fullscreen on the move: putting it back");
-        if (!SDL_SetWindowFullscreen(L->window, true))
-            BS_LOG_W("ui", "couldn't make the window fullscreen again: %s", SDL_GetError());
-    }
+    bs_window_mode_display_changed(&L->mode, bs_mono_ms());
+    check_fullscreen(L, bs_mono_ms());
     L->dirty = true;
 }
 
@@ -273,6 +423,14 @@ static void handle_event(loop *L, const SDL_Event *e)
     case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
         on_window_display_changed(L);
         break;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+    case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+    case SDL_EVENT_WINDOW_MOVED:
+    case SDL_EVENT_WINDOW_RESIZED:
+        on_window_mode_event(L, e);
+        break;
     default:
         if (e->type >= SDL_EVENT_DISPLAY_FIRST && e->type <= SDL_EVENT_DISPLAY_LAST) {
             on_display_event(L, e);
@@ -289,6 +447,13 @@ static void handle_event(loop *L, const SDL_Event *e)
             if (L->core && bs_workers_on_wake(L->core, L->renderer, L->opt))
                 L->dirty = true;
             bs_ui_raise_take(L->window); /* a second launch */
+            /* A switch or put-back applied: is the window still
+             * fullscreen, now and after the re-lock? (ticket 34) */
+            unsigned switches = bs_display_adapter_applied(L->opt->display);
+            if (switches != L->switches_seen) {
+                L->switches_seen = switches;
+                bs_window_mode_display_changed(&L->mode, bs_mono_ms());
+            }
             if (L->bench)
                 bs_bench_wake(L->bench, t0, bs_mono_ms());
         }
@@ -425,6 +590,9 @@ static void sleep_until_needed(loop *L, double now, double wake)
     double dev = L->devices ? bs_devices_next_ms(L->devices, playback_on(L)) : -1;
     if (dev >= 0 && (wake < 0 || dev < wake))
         wake = dev;
+    double check = bs_window_mode_next_check(&L->mode);
+    if (check >= 0 && (wake < 0 || check < wake))
+        wake = check;
     SDL_Event e;
     bool got;
     if (wake < 0) {
@@ -550,6 +718,7 @@ static void run(loop *L)
         if (dl >= 0 && now >= (double)dl)
             bs_core_tick(L->core);
         after_input(L);
+        check_fullscreen(L, now);
         const bs_screen_model *model = bs_core_model(L->core);
         if (model->display_gone != L->display_gone) {
             /* The Display is lost: the window counts as hidden until it is
@@ -663,9 +832,15 @@ static void run(loop *L)
             if (dev_after_draw(L, now, settled))
                 break;
         }
-        bs_pacer_before_swap(L->pacer, bs_mono_ms());
+        double swap_t0 = bs_mono_ms();
+        bs_pacer_before_swap(L->pacer, swap_t0);
         SDL_GL_SwapWindow(L->window);
         bs_pacer_after_swap(L->pacer); /* Windows: DwmFlush (pacer_win32.c) */
+        if (bs_mono_ms() - swap_t0 >= BS_SWAP_STALL_LOG_MS)
+            /* Nothing else runs meanwhile, window messages included: past
+             * 5 s Windows shows its "Not Responding" ghost, with a title
+             * bar (ticket 34). */
+            BS_LOG_W("ui", "the swap held the loop for %.0f ms (window messages wait meanwhile)", bs_mono_ms() - swap_t0);
         check_vsync_lie(L, bs_mono_ms());
         if (!L->first_frame_ms) {
             L->first_frame_ms = bs_mono_ms();
@@ -775,22 +950,37 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         w = opt->window_w;
         h = opt->window_h;
     } else if (opt->windowed) {
+        /* A normal window, as F's first one: two thirds of the display's
+         * usable area (centred below). */
+        SDL_Rect usable;
+        if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable)) {
+            bs_window_mode none;
+            bs_window_mode_init(&none, false);
+            bs_window_rect r = bs_window_mode_windowed_rect(&none, (bs_window_rect){usable.x, usable.y, usable.w, usable.h});
+            w = r.w;
+            h = r.h;
+        }
         flags |= SDL_WINDOW_RESIZABLE;
     } else {
+        /* Borderless desktop fullscreen (no exclusive mode: the Display's
+         * rate is the switcher's). Resizable for when F makes it a window. */
         SDL_Rect bounds;
         if (SDL_GetDisplayBounds(SDL_GetPrimaryDisplay(), &bounds)) {
             w = bounds.w;
             h = bounds.h;
         }
-        flags |= SDL_WINDOW_FULLSCREEN;
-        L.fullscreen = true;
+        flags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_RESIZABLE;
     }
+    L.fixed = fixed;
+    bs_window_mode_init(&L.mode, (flags & SDL_WINDOW_FULLSCREEN) != 0);
     L.window = SDL_CreateWindow("bigscreen", w, h, flags);
     if (!L.window) {
         *error = bs_xasprintf("bigscreen couldn't open its window (%s).", SDL_GetError());
         goto out;
     }
     bs_cold_mark(BS_COLD_WINDOW);
+    if (opt->windowed && !fixed)
+        SDL_SetWindowPosition(L.window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     ctx = SDL_GL_CreateContext(L.window);
     if (!ctx) {
         *error = bs_xasprintf("bigscreen needs OpenGL 3.3, and the driver refused it (%s).", SDL_GetError());
@@ -814,6 +1004,12 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         }
     }
     SDL_GetWindowSizeInPixels(L.window, &L.fb_w, &L.fb_h);
+    if (!L.mode.fullscreen) { /* where F's window goes back to */
+        bs_window_rect r;
+        SDL_GetWindowPosition(L.window, &r.x, &r.y);
+        SDL_GetWindowSize(L.window, &r.w, &r.h);
+        bs_window_mode_placed(&L.mode, r);
+    }
     step[1] = bs_mono_ms() - t_step, t_step += step[1];
     /* Which Display it is on: after the first frame (target_display). */
     BS_LOG_I("ui", "SDL %d.%d.%d, %s, GL %s (%s), %dx%d pixels", SDL_MAJOR_VERSION, SDL_MINOR_VERSION,
@@ -847,6 +1043,11 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     bs_ui_raise_attach(L.window); /* a second launch can now raise it */
     bs_window_os_set_icons(L.window);
     L.winos = bs_window_os_attach(L.window);
+    {
+        char styles[256];
+        BS_LOG_I("ui", "the window starts %s%s", L.mode.fullscreen ? "fullscreen" : "as a window",
+                 window_styles(&L, styles, sizeof styles));
+    }
     bs_cold_mark(BS_COLD_WORKERS);
     L.core = await_core(L.core, opt, &awaited);
     if (!L.core) {

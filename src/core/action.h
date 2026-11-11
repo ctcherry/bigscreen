@@ -3,8 +3,9 @@
  * Input Mapper (ticket 22) turns keys, remote buttons, the pad and the
  * mouse into these; the core consumes them with bs_core_on_action().
  *
- * The full list is fixed by the spec (Contracts → Actions). Names are the
- * ones used in the [keys] config section.
+ * The list is the spec's (Contracts → Actions) plus toggle_fullscreen
+ * (Windows ticket 34: fullscreen or a normal window, the platform loop's
+ * to carry out). Names are the ones used in the [keys] config section.
  */
 #ifndef BS_ACTION_H
 #define BS_ACTION_H
@@ -34,7 +35,8 @@
     X(REWIND, "rewind")                                                                    \
     X(NEXT_CHAPTER, "next_chapter")                                                        \
     X(PREV_CHAPTER, "prev_chapter")                                                        \
-    X(FAST_MODIFIER, "fast_modifier")
+    X(FAST_MODIFIER, "fast_modifier")                                                      \
+    X(TOGGLE_FULLSCREEN, "toggle_fullscreen")
 
 typedef enum bs_action {
 #define BS_ACTION_ENUM(id, name) BS_ACTION_##id,

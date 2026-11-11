@@ -73,6 +73,10 @@ void bs_display_adapter_displays_changed(bs_display_adapter *a);
  * Display is gone (its name sticks until it is back, ticket 17). NULL is
  * fine. */
 void bs_display_adapter_follow_default(bs_display_adapter *a);
+/* How many switches and put-backs the drain has delivered as applied: the
+ * loop checks the window is still fullscreen when it moves (ticket 34).
+ * 0 for NULL. */
+unsigned bs_display_adapter_applied(const bs_display_adapter *a);
 /* Reads what arrived and delivers each answer (applied or failed), in the
  * order asked, and the Display going and coming back (`change`, may be
  * NULL), in order with them. Returns how many were delivered. */

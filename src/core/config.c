@@ -27,6 +27,7 @@
 #define DEFAULT_RELOCK_60_MS 4500
 #define DEFAULT_RELOCK_59_60_MS 4000
 #define DEFAULT_CACHE_MB 500
+#define DEFAULT_FULLSCREEN true
 
 #define MINUTE_MS (60LL * 1000)
 #define HOUR_MS (60 * MINUTE_MS)
@@ -89,6 +90,10 @@ static const key_spec playback_keys[] = {
     {"relock_delay_59_60", KEY_DURATION, AT(playback.relock_delay_59_60_ms), 0, 30000, "4s", NULL},
     {"cache_mb", KEY_INT, AT(playback.cache_mb), 0, 4096, "500",
      "Set it to 500, or 0 to leave the cache to mpv (cache=auto)."},
+};
+
+static const key_spec ui_keys[] = {
+    {"fullscreen", KEY_BOOL, AT(ui.fullscreen), 0, 0, NULL, NULL},
 };
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -637,6 +642,9 @@ static void parse_document(parser *p, toml_datum_t top)
         } else if (strcmp(name, "playback") == 0) {
             if (expect_section(p, name, v, "one setting per line"))
                 parse_typed_table(p, "playback", playback_keys, COUNT(playback_keys), v);
+        } else if (strcmp(name, "ui") == 0) {
+            if (expect_section(p, name, v, "one setting per line"))
+                parse_typed_table(p, "ui", ui_keys, COUNT(ui_keys), v);
         } else if (strcmp(name, "mpv") == 0) {
             if (expect_section(p, name, v, "one option per line"))
                 parse_mpv(p, v);
@@ -677,6 +685,7 @@ static void set_defaults(bs_config *c)
     c->playback.relock_delay_60_ms = DEFAULT_RELOCK_60_MS;
     c->playback.relock_delay_59_60_ms = DEFAULT_RELOCK_59_60_MS;
     c->playback.cache_mb = DEFAULT_CACHE_MB;
+    c->ui.fullscreen = DEFAULT_FULLSCREEN;
 }
 
 static void free_source(bs_source_config *s)

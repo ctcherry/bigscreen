@@ -137,6 +137,7 @@ static const struct {
     {BS_ACTION_PAGE_DOWN, "PageDown"},
     {BS_ACTION_FAST_MODIFIER, "Left Shift"},
     {BS_ACTION_FAST_MODIFIER, "Right Shift"},
+    {BS_ACTION_TOGGLE_FULLSCREEN, "F"}, /* Windows ticket 34; types in text mode */
     /* remote */
     {BS_ACTION_BACK, "AC Back"},
     {BS_ACTION_BACK, "AC Exit"},

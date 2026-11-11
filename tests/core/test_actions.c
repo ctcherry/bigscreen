@@ -1,4 +1,5 @@
-/* The Action vocabulary: exactly the spec's 22, named as [keys] names them. */
+/* The Action vocabulary: the spec's 22 plus toggle_fullscreen (Windows
+ * ticket 34), named as [keys] names them. */
 #include "../test.h"
 #include "core/action.h"
 
@@ -7,7 +8,7 @@ static void test_there_are_exactly_the_spec_actions(void)
     static const char *const spec[] = {
         "up", "down", "left", "right", "select", "back", "menu", "search", "home", "first", "last",
         "page_up", "page_down", "play_pause", "stop", "seek_forward", "seek_back", "fast_forward", "rewind",
-        "next_chapter", "prev_chapter", "fast_modifier",
+        "next_chapter", "prev_chapter", "fast_modifier", "toggle_fullscreen",
     };
     CHECK_INT(BS_ACTION_COUNT, sizeof spec / sizeof spec[0]);
     for (size_t i = 0; i < sizeof spec / sizeof spec[0]; i++) {

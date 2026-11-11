@@ -550,6 +550,29 @@ static void test_cache_mb_range_and_type(void)
     test_env_free(env);
 }
 
+/* [ui] fullscreen (Windows ticket 34): the start-up mode. */
+static void test_ui_fullscreen(void)
+{
+    test_env *env = test_env_new();
+    const bs_config_result *r = load(env, SOURCES);
+    EXPECT_OK(r);
+    if (r->config)
+        CHECK(r->config->ui.fullscreen); /* the default */
+    test_env_free(env);
+
+    env = test_env_new();
+    r = load(env, SOURCES "[ui]\nfullscreen = false\n");
+    EXPECT_OK(r);
+    if (r->config)
+        CHECK(!r->config->ui.fullscreen);
+    test_env_free(env);
+
+    env = test_env_new();
+    r = load(env, SOURCES "[ui]\nfullscreen = \"yes\"\n");
+    EXPECT_ERROR(r, "ui.fullscreen", "ui.fullscreen must be true or false.");
+    test_env_free(env);
+}
+
 static void test_empty_language_code_is_an_error(void)
 {
     test_env *env = test_env_new();
@@ -971,6 +994,7 @@ int main(void)
     RUN(test_log_level_values);
     RUN(test_still_watching_range);
     RUN(test_cache_mb_range_and_type);
+    RUN(test_ui_fullscreen);
     RUN(test_empty_language_code_is_an_error);
     RUN(test_mpv_values_must_be_scalars);
     RUN(test_mpv_must_be_a_table);

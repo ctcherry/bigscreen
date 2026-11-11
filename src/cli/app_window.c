@@ -12,8 +12,9 @@
 #include "core/log.h"
 #include "ui/ui.h"
 
-/* Dev aids come from the environment:
- * BIGSCREEN_WINDOWED=1, BIGSCREEN_SCREENSHOT=<file.png>,
+/* [ui] fullscreen = false starts in a normal window (F toggles, ticket 34).
+ * Dev aids come from the environment:
+ * BIGSCREEN_WINDOWED=1 (a normal window, whatever the config says), BIGSCREEN_SCREENSHOT=<file.png>,
  * BIGSCREEN_ACTIONS=<down,right,...>, BIGSCREEN_SCREENSHOT_DELAY_MS=<ms>,
  * BIGSCREEN_WINDOW_SIZE=<w>x<h> (a fixed-size window of that many
  * framebuffer pixels, e.g. 1920x1080 for a true 16:9 frame; implies
@@ -26,7 +27,7 @@ int bs_app_window_run(bs_core *core, const bs_app_window *win, struct bs_mpv_pla
     bs_ui_options ui = {
         .font_dir = win->font_dir,
         .cache_dir = win->cache_dir,
-        .windowed = windowed && windowed[0] && strcmp(windowed, "0") != 0,
+        .windowed = win->windowed || (windowed && windowed[0] && strcmp(windowed, "0") != 0),
         .bench = win->bench,
         .screenshot_path = getenv("BIGSCREEN_SCREENSHOT"),
         .actions = getenv("BIGSCREEN_ACTIONS"),

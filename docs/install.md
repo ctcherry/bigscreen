@@ -80,6 +80,17 @@ bigscreen keys               # a window that shows each key press, the Action it
 
 Run `bigscreen keys` and press each button on the Household's remote. It shows the key name and what bigscreen does with it, plus a `[keys]` line you can paste into the config to remap it. Plasma may grab the media keys (Play/Pause, Stop, Next, Previous) and the Search key before bigscreen sees them. If those do nothing, OK/Space and `/` do the same jobs.
 
+## Fullscreen or a window
+
+bigscreen starts fullscreen: no title bar, covering the whole screen and the panel or taskbar. **F** switches to a normal window you can move and resize, and back again (it remembers where the window was until bigscreen closes). F types a letter while Search is open, so leave Search first. To start in a window every time, put this in the config:
+
+```toml
+[ui]
+fullscreen = false
+```
+
+To use another key, add `toggle_fullscreen = ["F11"]` under `[keys]`. On Windows the fullscreen window also stays on top of other windows while it is in front, and steps back as soon as you Alt+Tab, press the Windows key or open something else, so it never hides them. KDE Plasma on Wayland doesn't let an app ask to stay on top. Fullscreen covers the panel all the same.
+
 ## Starting bigscreen at login (off by default)
 
 Copy the menu entry into your autostart folder:
