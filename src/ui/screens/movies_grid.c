@@ -26,9 +26,9 @@
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
 
-#define RING_GAP 5.0f   /* ring sits this far outside the card */
-#define RING_WIDTH 4.0f
-#define RING_GLOW 10.0f
+#define RING_GAP BS_RING_GAP /* ring sits this far outside the card */
+#define RING_WIDTH BS_RING_WIDTH
+#define RING_GLOW BS_RING_GLOW
 #define PREFETCH_ROWS 2
 static const bs_prefetch_reach REACH = {.screens = 1.0f, .run_screens = 2.0f, .min_ahead = 2, .behind = 1};
 
@@ -145,6 +145,7 @@ static void draw_header(bs_paint_ctx *ctx, const bs_screen_model *m, const bs_gr
                     bs_text_width(ctx->text, BS_FONT_SEMIBOLD, HEADER_SIZE, b->lines[1] ? b->lines[1] : "");
     }
     float x = right;
+    bs_rect ring = {0};
     for (size_t k = n; k-- > 0;) {
         const bs_model_item *b = &h->items[k];
         x -= widths[k];
@@ -161,10 +162,13 @@ static void draw_header(bs_paint_ctx *ctx, const bs_screen_model *m, const bs_gr
         bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, HEADER_SIZE, tx, HEADER_BASELINE, b->lines[1] ? b->lines[1] : "",
                      b->selected ? bs_accent() : BS_COLOR_TEXT);
         if (focused)
-            bs_gfx_ring((bs_rect){r.x - 4, r.y - 4, r.w + 8, r.h + 8}, HEADER_H / 2 + 4, RING_WIDTH, RING_GLOW,
-                        bs_accent());
+            ring = (bs_rect){r.x - 4, r.y - 4, r.w + 8, r.h + 8};
         x -= 18;
     }
+    /* After every button, so the next one along doesn't cover its glow
+     * (ticket 39). */
+    if (focus >= 0 && (size_t)focus < n)
+        bs_gfx_ring(ring, HEADER_H / 2 + 4, RING_WIDTH, RING_GLOW, bs_accent());
 }
 
 /* The letter strip: '#' and A-Z down the right edge, evenly spaced from the
@@ -217,7 +221,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
 
     /* Cards scroll under the heading, so clip just above the first row
      * (leaving room for the focus glow). */
-    float clip_top = L->top - RING_GAP - RING_WIDTH - RING_GLOW * 3;
+    float clip_top = L->top - BS_FOCUS_REACH;
     bs_gfx_clip(&(bs_rect){0, clip_top, BS_CANVAS_W, BS_CANVAS_H - clip_top});
     float scroll = (float)bs_tween_value(&p->scroll, ctx->now_ms);
     int first, last;

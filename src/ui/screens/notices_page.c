@@ -38,6 +38,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     }
     int focus = m->focus.section == 0 ? m->focus.item : 0;
     int first = focus >= VISIBLE_ROWS ? focus - VISIBLE_ROWS + 1 : 0;
+    bs_rect ring = {0};
     for (size_t i = (size_t)first; i < s->item_count && i < (size_t)first + VISIBLE_ROWS; i++) {
         bs_rect r = {ROW_X, ROWS_TOP + (float)((int)i - first) * (ROW_H + ROW_GAP), ROW_W, ROW_H};
         bs_hit_item(m, s, (int)i, r);
@@ -49,8 +50,11 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         bs_text_draw_wrapped(ctx->text, BS_FONT_REGULAR, TEXT_SIZE, r.x + 74, r.y + (one_line ? 68 : 46), avail, 44, 2,
                              BS_ALIGN_LEFT, text, BS_COLOR_TEXT);
         if ((int)i == focus)
-            bs_gfx_ring((bs_rect){r.x - 5, r.y - 5, r.w + 10, r.h + 10}, 23, 4, 10, bs_accent());
+            ring = r;
     }
+    /* After every row, so the next row doesn't cover its glow (ticket 39). */
+    if (focus >= first && (size_t)focus < s->item_count)
+        bs_gfx_ring(bs_rect_outset(ring, BS_RING_GAP), 18 + BS_RING_GAP, BS_RING_WIDTH, BS_RING_GLOW, bs_accent());
 }
 
 const bs_painter bs_painter_notices_page = {

@@ -40,11 +40,20 @@
 #define BS_CONTENT_RIGHT (BS_CANVAS_W - BS_CONTENT_LEFT)
 
 /* The focus ring (Home, Search): its gap from the card, its width and its
- * glow. The ring and glow reach BS_FOCUS_OUTSET past a card's edge. */
+ * glow. The ring and the bright part of its glow reach BS_FOCUS_OUTSET
+ * past a card's edge (the room layout leaves for them). */
 #define BS_RING_GAP 5.0f
 #define BS_RING_WIDTH 4.0f
 #define BS_RING_GLOW 10.0f
 #define BS_FOCUS_OUTSET (BS_RING_GAP + BS_RING_WIDTH + BS_RING_GLOW)
+/* How far a ring `width` wide with a `glow` (bs_gfx_ring) reaches past its
+ * rect: the glow's tail fades out at three times `glow`. */
+#define BS_RING_REACH(width, glow) ((width) + 3.0f * (glow))
+/* The whole reach of the focus ring past an item's edge, the glow's tail
+ * included (ticket 39). A clip that holds a focused item grows by this,
+ * or the ring is drawn outside the clip, so its glow is never cut. Every
+ * page's ring (gap 5, width 4, glow 10) reaches this far. */
+#define BS_FOCUS_REACH (BS_RING_GAP + BS_RING_REACH(BS_RING_WIDTH, BS_RING_GLOW))
 /* Home's heading baseline to its cards' tops: the clear space a card gets
  * below the text above it. */
 #define BS_TITLE_TO_CARD 30.0f
@@ -83,6 +92,10 @@ bs_rect bs_view_bleed(bs_view v, int fb_w, int fb_h, bs_rect r, float margin);
  * that covers `dst`, centred on it (what's outside dst is cropped). A
  * degenerate image or dst gives dst. */
 bs_rect bs_cover_rect(float img_w, float img_h, bs_rect dst);
+
+/* r grown by d on every side: a clip around focusable items, grown by
+ * BS_FOCUS_REACH, holds their ring and glow whole (ticket 39). */
+bs_rect bs_rect_outset(bs_rect r, float d);
 
 /* A poster grid. Cells are in content space (scroll 0); the screen position
  * is y - scroll. Rows below the view are drawn partly, as in the visual

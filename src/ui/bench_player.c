@@ -4,11 +4,13 @@
 #include <stdatomic.h>
 
 #include "core/log.h"
+#include "ui/ui.h"
 
 /* Set on the core's thread (the loop's), read there too; atomics in case
  * a load ever comes from elsewhere. */
 static atomic_bool loaded_due;
 static atomic_uint loads;
+static bool dev; /* BIGSCREEN_DEV_FAKE_PLAYER: tracks and a wake too */
 static bs_display_port display;
 
 static int fake_load(void *self, const bs_player_load *load)
@@ -18,6 +20,8 @@ static int fake_load(void *self, const bs_player_load *load)
     atomic_fetch_add(&loads, 1);
     atomic_store(&loaded_due, true);
     BS_LOG_I("bench", "the stand-in Player took a load (no file opened, no display switch)");
+    if (dev)
+        bs_ui_wake();
     return 0;
 }
 
@@ -68,10 +72,51 @@ void bs_bench_player_install(bs_ports *ports)
     }
 }
 
+void bs_bench_player_install_dev(bs_ports *ports)
+{
+    dev = true;
+    bs_bench_player_install(ports);
+    BS_LOG_W("bench", "BIGSCREEN_DEV_FAKE_PLAYER: Play uses a stand-in Player (no file, no display switch)");
+}
+
+/* The dev stand-in's tracks: a film with a few English tracks of each kind
+ * and more languages than fit the picker once they are shown. */
+static const bs_player_track dev_tracks[] = {
+    {.id = 1, .audio = true, .lang = "eng", .codec = "truehd", .codec_profile = "Dolby TrueHD + Dolby Atmos",
+     .channels = 8, .is_default = true, .selected = true},
+    {.id = 2, .audio = true, .lang = "eng", .codec = "ac3", .channels = 6},
+    {.id = 3, .audio = true, .lang = "eng", .title = "Commentary", .codec = "ac3", .channels = 2},
+    {.id = 4, .audio = true, .lang = "fra", .codec = "ac3", .channels = 6},
+    {.id = 5, .audio = true, .lang = "deu", .codec = "ac3", .channels = 6},
+    {.id = 6, .audio = true, .lang = "spa", .codec = "ac3", .channels = 6},
+    {.id = 7, .audio = true, .lang = "ita", .codec = "ac3", .channels = 6},
+    {.id = 8, .audio = true, .lang = "jpn", .codec = "ac3", .channels = 6},
+    {.id = 9, .audio = true, .lang = "por", .codec = "ac3", .channels = 6},
+    {.id = 10, .audio = true, .lang = "rus", .codec = "ac3", .channels = 6},
+    {.id = 11, .audio = true, .lang = "kor", .codec = "ac3", .channels = 6},
+    {.id = 12, .audio = true, .lang = "cmn", .codec = "ac3", .channels = 6},
+    {.id = 1, .lang = "eng", .codec = "subrip"},
+    {.id = 2, .lang = "eng", .codec = "subrip", .forced = true},
+    {.id = 3, .lang = "eng", .codec = "subrip", .hearing_impaired = true},
+    {.id = 4, .lang = "fra", .codec = "subrip"},
+    {.id = 5, .lang = "deu", .codec = "subrip"},
+    {.id = 6, .lang = "spa", .codec = "subrip"},
+    {.id = 7, .lang = "ita", .codec = "subrip"},
+    {.id = 8, .lang = "jpn", .codec = "subrip"},
+    {.id = 9, .lang = "por", .codec = "subrip"},
+    {.id = 10, .lang = "nld", .codec = "subrip"},
+    {.id = 11, .lang = "swe", .codec = "subrip"},
+    {.id = 12, .lang = "kor", .codec = "subrip"},
+};
+
 void bs_bench_player_poll(bs_core *core)
 {
-    if (core && atomic_exchange(&loaded_due, false))
-        bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 1080});
+    if (!core || !atomic_exchange(&loaded_due, false))
+        return;
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 1080});
+    if (dev)
+        bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_TRACK_LIST, .tracks = dev_tracks,
+                                                         .track_count = sizeof dev_tracks / sizeof *dev_tracks});
 }
 
 unsigned bs_bench_player_loads(void) { return atomic_load(&loads); }

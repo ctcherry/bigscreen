@@ -561,6 +561,16 @@ static void test_search_results_clear_the_overview_and_the_focus_ring(void)
     CHECK(BS_INFO_OVERVIEW_BOTTOM(BS_SEARCH_LOGO_BOTTOM, 1) < header_bottom);
 }
 
+/* Ticket 39: a clip grown by the focus ring's reach holds its glow's tail. */
+static void test_a_clip_grown_by_the_rings_reach_holds_its_glow(void)
+{
+    /* gap 5, then the ring 4 wide, then the glow fading out by 3 x 10. */
+    CHECK(fabsf(BS_FOCUS_REACH - 39.0f) < 0.01f);
+    CHECK(BS_FOCUS_REACH > BS_FOCUS_OUTSET);
+    bs_rect r = bs_rect_outset((bs_rect){100, 164, 1920, 832}, BS_FOCUS_REACH);
+    CHECK(RECT(r, 61, 125, 1998, 910));
+}
+
 int main(void)
 {
     RUN(test_the_backdrop_rule_is_fanart_else_poster);
@@ -596,5 +606,6 @@ int main(void)
     RUN(test_the_pointer_finds_the_item_drawn_under_it);
     RUN(test_pixels_map_back_to_the_canvas);
     RUN(test_search_results_clear_the_overview_and_the_focus_ring);
+    RUN(test_a_clip_grown_by_the_rings_reach_holds_its_glow);
     return test_report();
 }
