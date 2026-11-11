@@ -60,6 +60,21 @@ picture. To change it, set cache_mb under [playback] in config.toml
 (0-4096; 0 leaves it to mpv, which reads only about a second ahead from
 a share). Each Play logs the cache settings in use on a "cache:" line.
 
+Taking a screenshot
+-------------------
+
+bigscreen runs as a borderless fullscreen window, which Windows may show
+directly ("independent flip"), skipping the desktop compositor. PrintScreen,
+Win+Shift+S and other tools that copy the desktop can then capture a stale
+frame (black, a spinner, or an older screen). A windowed bigscreen (F, or
+fullscreen = false under [ui]) captures normally. Not yet checked on the
+living-room PC, but these should work: Xbox Game Bar (Win+G, or
+Win+Alt+PrtScn), or OBS Studio with a Window Capture source set to the
+"Windows 10 (1903 and up)" capture method. For an exact frame, start
+bigscreen from a terminal with BIGSCREEN_SCREENSHOT=C:\shot.png set: it
+saves its own picture and exits (BIGSCREEN_SCREENSHOT_DELAY_MS=3000 waits
+3 s first).
+
 Accent colour
 -------------
 

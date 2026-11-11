@@ -529,6 +529,7 @@ static bool dev_after_draw(loop *L, double now, bool settled)
     if (L->dev == DEV_WAIT_SETTLE && settled) {
         if (!L->opt->actions || !L->opt->actions[0]) {
             L->dev = DEV_WAIT_SHOT;
+            L->actions_at_ms = now; /* the delay counts from here */
         } else {
             L->dev = DEV_SENDING;
             L->dev_resume_ms = now;
@@ -545,10 +546,7 @@ static bool dev_after_draw(loop *L, double now, bool settled)
     }
     if (L->dev != DEV_WAIT_SHOT)
         return false;
-    bool due = L->opt->screenshot_delay_ms >= 0 && L->actions_at_ms > 0
-                   ? now >= L->actions_at_ms + L->opt->screenshot_delay_ms
-                   : settled;
-    if (!due)
+    if (!bs_dev_shot_due(L->opt->screenshot_delay_ms, L->actions_at_ms, now, settled))
         return false;
     if (bs_screenshot_write(L->opt->screenshot_path, L->fb_w, L->fb_h))
         BS_LOG_I("ui", "screenshot written to %s (%dx%d)", L->opt->screenshot_path, L->fb_w, L->fb_h);

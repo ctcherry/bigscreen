@@ -20,4 +20,10 @@ bool bs_dev_aids_wanted(const char *screenshot_path, const char *actions);
  * resumed after a "wait:" would then start over. */
 char *bs_dev_next_token(char **next);
 
+/* Whether the screenshot is due: with a delay (>= 0) once that many ms have
+ * passed since the anchor (the moment the actions were sent, or with none
+ * the first settled frame), on every screen; with no delay (< 0) as soon as
+ * the frame is settled. */
+bool bs_dev_shot_due(double delay_ms, double anchor_ms, double now_ms, bool settled);
+
 #endif
