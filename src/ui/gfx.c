@@ -16,6 +16,7 @@
 #include "platform/platform.h"
 #include "ui/cold_start.h"
 #include "ui/mono.h"
+#include "ui/program_cache_rules.h"
 
 enum { MODE_RRECT = 0, MODE_GLYPH = 1, MODE_RING = 2, MODE_IMAGE = 3, MODE_SOFT = 4 };
 
@@ -267,7 +268,14 @@ static GLuint compile(GLenum type, const char *src, char **error)
  * hashes both sources with GL_VENDOR, GL_RENDERER and GL_VERSION, so a new
  * driver or GPU makes new files and never loads an old one. A binary the
  * driver refuses is compiled from source and saved again.
- * BIGSCREEN_EXP_PROGRAM_CACHE=0 turns it off. */
+ * BIGSCREEN_EXP_PROGRAM_CACHE=0 turns it off.
+ *
+ * Files are named <set>-<key>.bin (program_cache_rules.h): <set> hashes
+ * the driver strings with this build's sources (the fixed programs and
+ * the base-pass sources the prewarm lists generate), so a driver update
+ * or a build with changed shaders makes a new set. The idle prewarm
+ * deletes the files of any other set, and the oldest beyond
+ * BS_PROGRAM_CACHE_CAP. */
 
 #define PC_MAGIC 0x42505331u /* "BPS1" */
 #define PC_MAX_BYTES (8u << 20)
@@ -275,8 +283,12 @@ static GLuint compile(GLenum type, const char *src, char **error)
 static struct {
     char *dir; /* NULL = off */
     uint64_t driver;
+    uint64_t set;         /* the driver and this build's sources */
+    bool pruned;          /* program_cache_prune has run */
     int loaded, compiled; /* this run */
 } PC;
+
+static uint64_t sources_hash(uint64_t h);
 
 static uint64_t fnv1a(uint64_t h, const char *s)
 {
@@ -288,7 +300,9 @@ static uint64_t fnv1a(uint64_t h, const char *s)
 static char *program_path(const char *vsrc, const char *fsrc)
 {
     uint64_t key = fnv1a(fnv1a(PC.driver, vsrc), fsrc);
-    return bs_xasprintf("%s/%016llx.bin", PC.dir, (unsigned long long)key);
+    char name[48];
+    bs_program_file_name(PC.set, key, name, sizeof name);
+    return bs_xasprintf("%s/%s", PC.dir, name);
 }
 
 void bs_gfx_set_program_cache(const char *cache_dir)
@@ -315,6 +329,38 @@ void bs_gfx_set_program_cache(const char *cache_dir)
     h = fnv1a(h, (const char *)glGetString(GL_VENDOR));
     h = fnv1a(h, (const char *)glGetString(GL_RENDERER));
     PC.driver = fnv1a(h, (const char *)glGetString(GL_VERSION));
+    PC.set = sources_hash(PC.driver);
+    PC.pruned = false;
+}
+
+/* Deletes saved programs of another driver or build, and the oldest
+ * beyond the cap (program_cache_rules.h). Once a run, while idle. */
+static void program_cache_prune(void)
+{
+    PC.pruned = true;
+    bs_osfile_entry *list = NULL;
+    size_t n = 0;
+    if (!PC.dir || bs_osfile_list_files(PC.dir, &list, &n) != 0 || n == 0)
+        return;
+    bs_program_file *files = bs_xcalloc(n, sizeof *files);
+    bool *remove = bs_xcalloc(n, sizeof *remove);
+    for (size_t i = 0; i < n; i++)
+        files[i] = (bs_program_file){.name = list[i].name, .mtime = list[i].mtime};
+    size_t stale = bs_program_cache_stale(files, n, PC.set, BS_PROGRAM_CACHE_CAP, remove);
+    size_t removed = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!remove[i])
+            continue;
+        char *path = bs_xasprintf("%s/%s", PC.dir, list[i].name);
+        removed += bs_osfile_remove(path) == 0;
+        free(path);
+    }
+    if (stale)
+        BS_LOG_I("ui", "UI programs: deleted %zu of %zu saved ones (another driver or build, or over %d)", removed,
+                 stale, BS_PROGRAM_CACHE_CAP);
+    free(remove);
+    free(files);
+    bs_osfile_list_free(list, n);
 }
 
 /* The program from its saved binary, or 0. */
@@ -661,6 +707,31 @@ static void append(char *buf, size_t size, const char *fmt, ...)
     va_end(ap);
 }
 
+/* The fragment shader for a layer list. */
+static void base_source(char *src, size_t size, const int *kinds, const int *units, const int *rects,
+                        const bool *lods, int n, int nrects)
+{
+    snprintf(src, size, "%s", base_fs_head);
+    for (int r = 0; r < nrects; r++)
+        append(src, size, "  float c%d=uExact==1 ? cover(p,uQ[%d],uS[%d]) : uK[%d];\n", r, r, r, r);
+    for (int i = 0; i < n; i++) {
+        append(src, size, "  if(uExact==1 || uK[%d]>0.0){\n", rects[i]);
+        if (kinds[i] == 2 && lods[i])
+            append(src, size,
+                   "  { vec4 t=textureLod(uImg%d,p*uUV[%d].xy+uUV[%d].zw,uLod[%d]); s=vec4(t.rgb*t.a,t.a)*uC0[%d]*c%d; }\n",
+                   units[i], i, i, i, i, rects[i]);
+        else if (kinds[i] == 2)
+            append(src, size,
+                   "  { vec4 t=texture(uImg%d,p*uUV[%d].xy+uUV[%d].zw); s=vec4(t.rgb*t.a,t.a)*uC0[%d]*c%d; }\n",
+                   units[i], i, i, i, rects[i]);
+        else /* clamped: a full-bleed gradient keeps its end colours past its span */
+            append(src, size, "  s=mix(uC0[%d],uC1[%d],clamp(p.%c*uUV[%d].%c+uUV[%d].%c,0.0,1.0))*c%d;\n", i, i,
+                   kinds[i] == 0 ? 'x' : 'y', i, kinds[i] == 0 ? 'x' : 'y', i, kinds[i] == 0 ? 'z' : 'w', rects[i]);
+        append(src, size, "  acc=s+acc*(1.0-s.a); }\n");
+    }
+    append(src, size, "%s", base_fs_tail);
+}
+
 static const base_prog *base_program(const char *sig, const int *kinds, const int *units, const int *rects,
                                      const bool *lods, int n, int nrects)
 {
@@ -668,25 +739,7 @@ static const base_prog *base_program(const char *sig, const int *kinds, const in
         if (strcmp(BP.p[i].sig, sig) == 0)
             return &BP.p[i];
     char src[8192];
-    snprintf(src, sizeof src, "%s", base_fs_head);
-    for (int r = 0; r < nrects; r++)
-        append(src, sizeof src, "  float c%d=uExact==1 ? cover(p,uQ[%d],uS[%d]) : uK[%d];\n", r, r, r, r);
-    for (int i = 0; i < n; i++) {
-        append(src, sizeof src, "  if(uExact==1 || uK[%d]>0.0){\n", rects[i]);
-        if (kinds[i] == 2 && lods[i])
-            append(src, sizeof src,
-                   "  { vec4 t=textureLod(uImg%d,p*uUV[%d].xy+uUV[%d].zw,uLod[%d]); s=vec4(t.rgb*t.a,t.a)*uC0[%d]*c%d; }\n",
-                   units[i], i, i, i, i, rects[i]);
-        else if (kinds[i] == 2)
-            append(src, sizeof src,
-                   "  { vec4 t=texture(uImg%d,p*uUV[%d].xy+uUV[%d].zw); s=vec4(t.rgb*t.a,t.a)*uC0[%d]*c%d; }\n",
-                   units[i], i, i, i, rects[i]);
-        else /* clamped: a full-bleed gradient keeps its end colours past its span */
-            append(src, sizeof src, "  s=mix(uC0[%d],uC1[%d],clamp(p.%c*uUV[%d].%c+uUV[%d].%c,0.0,1.0))*c%d;\n", i, i,
-                   kinds[i] == 0 ? 'x' : 'y', i, kinds[i] == 0 ? 'x' : 'y', i, kinds[i] == 0 ? 'z' : 'w', rects[i]);
-        append(src, sizeof src, "  acc=s+acc*(1.0-s.a); }\n");
-    }
-    append(src, sizeof src, "%s", base_fs_tail);
+    base_source(src, sizeof src, kinds, units, rects, lods, n, nrects);
     char *error = NULL;
     double t0 = bs_mono_ms();
     GLuint prog = link(base_vs_src, src, &error);
@@ -764,8 +817,32 @@ static bool sig_parse(const char *sig, int *kinds, int *units, int *rects, bool 
     return true;
 }
 
+/* This build's sources, for the program cache's set: the fixed programs,
+ * and the base-pass sources of the prewarm lists plus gradients, so a
+ * change to the generator changes the set too. */
+static uint64_t sources_hash(uint64_t h)
+{
+    h = fnv1a(fnv1a(fnv1a(fnv1a(h, vs_src), fs_src), base_vs_src), premix_fs_src);
+    int n_sigs = (int)(sizeof prewarm_sigs / sizeof *prewarm_sigs);
+    for (int i = 0; i <= n_sigs; i++) {
+        const char *sig = i < n_sigs ? prewarm_sigs[i] : "hr0vr1i0r0";
+        int kinds[BASE_MAX], units[BASE_MAX], rects[BASE_MAX], n, nr;
+        bool lods[BASE_MAX];
+        if (!sig_parse(sig, kinds, units, rects, lods, &n, &nr))
+            continue;
+        char src[8192];
+        base_source(src, sizeof src, kinds, units, rects, lods, n, nr);
+        h = fnv1a(h, src);
+    }
+    return h;
+}
+
 bool bs_gfx_prewarm(void)
 {
+    if (PC.dir && !PC.pruned) {
+        program_cache_prune();
+        return true;
+    }
     const char *exp = getenv("BIGSCREEN_EXP_PREWARM");
     if (exp && strcmp(exp, "0") == 0)
         return false;

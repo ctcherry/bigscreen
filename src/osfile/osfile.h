@@ -16,6 +16,7 @@
 #define BS_OSFILE_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 
 /* Opens an existing file for reading (binary). */
@@ -71,5 +72,17 @@ int bs_osfile_size(const char *path, long long *size);
 /* How many regular files sit directly in `dir` (none of its subfolders,
  * no dot files), and their total size in bytes. */
 int bs_osfile_dir_usage(const char *dir, size_t *files, long long *bytes);
+
+/* The regular files directly in `dir` (no subfolders, no dot files), in no
+ * particular order: each name (malloc'd) and its modification time, in
+ * units that only compare with other times from this OS (ns since 1970 on
+ * posix, FILETIME's 100 ns on win32). Free with bs_osfile_list_free. */
+typedef struct bs_osfile_entry {
+    char *name;
+    int64_t mtime;
+} bs_osfile_entry;
+
+int bs_osfile_list_files(const char *dir, bs_osfile_entry **entries, size_t *count);
+void bs_osfile_list_free(bs_osfile_entry *entries, size_t count);
 
 #endif

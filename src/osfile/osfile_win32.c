@@ -24,6 +24,14 @@ static void *xmalloc(size_t n)
     return p;
 }
 
+static void *xrealloc(void *old, size_t n)
+{
+    void *p = realloc(old, n);
+    if (!p)
+        abort();
+    return p;
+}
+
 /* CreateDirectoryW's limit is MAX_PATH less room for an 8.3 name; longer
  * paths need \\?\. */
 #define LONG_PATH (MAX_PATH - 12)
@@ -432,4 +440,57 @@ int bs_osfile_dir_usage(const char *dir, size_t *files, long long *bytes)
     DWORD code = GetLastError();
     FindClose(h);
     return code == ERROR_NO_MORE_FILES ? 0 : bs_win32_errno(code);
+}
+
+int bs_osfile_list_files(const char *dir, bs_osfile_entry **entries, size_t *count)
+{
+    *entries = NULL;
+    *count = 0;
+    size_t n = strlen(dir);
+    char *pattern = xmalloc(n + 3);
+    memcpy(pattern, dir, n);
+    memcpy(pattern + n, "/*", 3);
+    wchar_t *w = bs_win32_wide_path(pattern);
+    free(pattern);
+    if (!w)
+        return errno;
+    WIN32_FIND_DATAW e;
+    HANDLE h = FindFirstFileW(w, &e);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE)
+        return bs_win32_errno(GetLastError());
+    size_t cap = 0;
+    int err = 0;
+    do {
+        if (e.cFileName[0] == L'.' || (e.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+            continue;
+        char *name = bs_win32_utf8(e.cFileName);
+        if (!name)
+            continue; /* not convertible: not one of ours */
+        if (*count == cap) {
+            cap = cap ? cap * 2 : 16;
+            *entries = xrealloc(*entries, cap * sizeof **entries);
+        }
+        (*entries)[(*count)++] = (bs_osfile_entry){
+            .name = name,
+            .mtime = (int64_t)(((uint64_t)e.ftLastWriteTime.dwHighDateTime << 32) | e.ftLastWriteTime.dwLowDateTime),
+        };
+    } while (FindNextFileW(h, &e));
+    DWORD code = GetLastError();
+    FindClose(h);
+    if (code != ERROR_NO_MORE_FILES)
+        err = bs_win32_errno(code);
+    if (err) {
+        bs_osfile_list_free(*entries, *count);
+        *entries = NULL;
+        *count = 0;
+    }
+    return err;
+}
+
+void bs_osfile_list_free(bs_osfile_entry *entries, size_t count)
+{
+    for (size_t i = 0; i < count; i++)
+        free(entries[i].name);
+    free(entries);
 }
