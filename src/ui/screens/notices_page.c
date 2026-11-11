@@ -10,8 +10,8 @@
 #include "ui/grid_layout.h"
 #include "ui/screens/painter.h"
 
-#define ROW_X 168.0f
-#define ROW_W 1560.0f
+#define ROW_X BS_CONTENT_LEFT /* under the heading, which is where the grids have theirs */
+#define ROW_W (BS_CONTENT_RIGHT - BS_CONTENT_LEFT)
 #define ROW_H 112.0f
 #define ROW_GAP 20.0f
 #define ROWS_TOP 220.0f

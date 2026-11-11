@@ -5,24 +5,25 @@
 #include <stdlib.h>
 
 #include "ui/gfx.h"
+#include "ui/grid_layout.h"
 #include "ui/tween.h"
 
-/* Canvas units. The icon column sits inside the safe margin and left of
- * the grid (which starts at x=168). */
-#define ICON_CX 118.0f
+/* Canvas units. Everything across is placed from the icon column's centre,
+ * the left side column (grid_layout.h), so the rail moves as one piece. */
+#define ICON_CX BS_SIDE_CX
 #define ICON_FIRST_CY 120.0f
 #define ICON_PITCH 104.0f
 #define STROKE 3.2f
-#define BAR_X 84.0f
+#define BAR_X (ICON_CX - 34.0f) /* the current-section bar, left of the icon */
 #define BAR_W 5.0f
 #define BAR_H 64.0f
-#define DRAWER_W 400.0f      /* solid part, behind the labels */
-#define DRAWER_FADE_W 220.0f /* then a fade into the content */
-#define ROW_X 82.0f
+#define ROW_X (BAR_X - 2.0f) /* the open rail's focus ring */
 #define ROW_W 276.0f
 #define ROW_H 76.0f
-#define LABEL_X 172.0f
+#define LABEL_X (ICON_CX + 54.0f)
 #define LABEL_SIZE 36.0f
+#define DRAWER_W (ROW_X + ROW_W + 42.0f) /* solid part, behind the labels */
+#define DRAWER_FADE_W 220.0f              /* then a fade into the content */
 #define MOVE_MS 120.0
 
 struct bs_rail_paint {
@@ -209,7 +210,7 @@ void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text 
     for (int i = 0; i < entries; i++) {
         float cy = entry_cy(i);
         /* The icon's strip while collapsed, the whole row while open. */
-        float hit_w = t > 0.5f ? ROW_X + ROW_W : ICON_CX + 52;
+        float hit_w = t > 0.5f ? ROW_X + ROW_W : BS_SIDE_EDGE;
         bs_hit_rail(i, (bs_rect){0, cy - ROW_H / 2, hit_w, ROW_H});
         bool notices = i == BS_RAIL_ENTRY_COUNT;
         bool lit = i == r->current || i == r->focus_entry;

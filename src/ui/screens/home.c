@@ -30,7 +30,7 @@
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
 
-#define LEFT 184.0f /* the text margin; each row's first card rests here */
+#define LEFT BS_CONTENT_LEFT /* the text margin; each row's first card rests here */
 #define EMPTY_LEFT 640.0f /* right of the rail drawer and its fade */
 #define INFO_SCALE 0.84f
 #define LOGO_BOTTOM 142.0f

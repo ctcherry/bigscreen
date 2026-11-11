@@ -76,18 +76,38 @@ static void test_the_canvas_scales_to_the_window(void)
 
 /* ---- Grid layout ---------------------------------------------------------- */
 
-static void test_the_grid_sits_inside_the_safe_area(void)
+static void test_the_grid_sits_between_the_side_columns(void)
 {
     bs_grid_layout g = bs_grid_layout_posters(7);
     bs_rect first = bs_grid_cell(&g, 0), last_col = bs_grid_cell(&g, 6);
-    CHECK(first.x >= BS_SAFE_X && first.y >= BS_SAFE_Y);
-    CHECK(last_col.x + last_col.w <= BS_CANVAS_W - BS_SAFE_X);
+    CHECK(first.y >= BS_SAFE_Y);
     CHECK(NEAR(first.y, last_col.y));
     CHECK(NEAR(first.h / first.w, 1.5)); /* 2:3 posters */
     bs_rect second_row = bs_grid_cell(&g, 7);
     CHECK(NEAR(second_row.x, first.x));
     CHECK(NEAR(second_row.y - first.y, bs_grid_row_pitch(&g)));
     CHECK(g.title_baseline < first.y && g.title_baseline > BS_SAFE_Y);
+    CHECK(NEAR(g.title_x, first.x)); /* the heading lines up with the first column */
+}
+
+static void test_the_side_columns_mirror_each_other(void)
+{
+    /* Ticket 29: the rail's icons and the letter strip sit the same
+     * distance from their edges, and the grid the same gap from each. */
+    bs_grid_layout g = bs_grid_layout_posters(7);
+    bs_rect first = bs_grid_cell(&g, 0), last_col = bs_grid_cell(&g, 6);
+    float rail_edge = BS_SIDE_CX + BS_SIDE_HALF_W;                /* the rail's inner edge */
+    float strip_edge = BS_CANVAS_W - BS_SIDE_CX - BS_SIDE_HALF_W; /* the strip's */
+    CHECK(NEAR(rail_edge, BS_SIDE_EDGE));
+    CHECK(NEAR(first.x - rail_edge, strip_edge - (last_col.x + last_col.w)));
+    CHECK(NEAR(first.x - rail_edge, BS_SIDE_GAP));
+    CHECK(NEAR(first.x, BS_CONTENT_LEFT) && NEAR(last_col.x + last_col.w, BS_CONTENT_RIGHT));
+    /* The columns are outside the safe margin (the displays don't crop)
+     * but not at the very edge; the content is inside it. */
+    CHECK(BS_SIDE_CX - BS_SIDE_HALF_W > 0 && BS_SIDE_CX < BS_SAFE_X);
+    CHECK(BS_CONTENT_LEFT > BS_SAFE_X && BS_CONTENT_RIGHT < BS_CANVAS_W - BS_SAFE_X);
+    /* The focused card's ring (gap 5, width 4, glow 10) stays off both columns. */
+    CHECK(first.x - 19 > rail_edge && last_col.x + last_col.w + 19 < strip_edge);
 }
 
 static void test_scroll_keeps_the_focused_row_in_view(void)
@@ -137,8 +157,8 @@ static void test_only_rows_on_screen_are_visible(void)
 
 /* ---- Card rows (ticket 31) ---------------------------------------------------- */
 
-/* Home's poster row: 200 x 300 at the text margin (184). */
-static const bs_row_layout poster_row = {.left = 184, .top = 520, .card_w = 200, .card_h = 300, .gap = 22};
+/* Home's poster row: 200 x 300 at the text margin. */
+static const bs_row_layout poster_row = {.left = BS_CONTENT_LEFT, .top = 520, .card_w = 200, .card_h = 300, .gap = 22};
 
 static void test_a_row_rests_at_the_text_margin_and_runs_to_the_screen_edge(void)
 {
@@ -147,10 +167,10 @@ static void test_a_row_rests_at_the_text_margin_and_runs_to_the_screen_edge(void
     CHECK(NEAR(bs_row_slide_for_focus(&poster_row, 1), 0));
     for (int f = 2; f < 30; f++) {
         float s = bs_row_slide_for_focus(&poster_row, f);
-        CHECK(NEAR(bs_row_card(&poster_row, f, s).x, 184 + 222));
+        CHECK(NEAR(bs_row_card(&poster_row, f, s).x, BS_CONTENT_LEFT + 222));
         /* The card before it rests at the text margin, whole. */
         bs_rect prev = bs_row_card(&poster_row, f - 1, s);
-        CHECK(NEAR(prev.x, 184));
+        CHECK(NEAR(prev.x, BS_CONTENT_LEFT));
         CHECK(NEAR(bs_row_card_alpha(prev), 1));
     }
     /* At rest the row runs past the safe margin: a card straddles the
@@ -194,8 +214,9 @@ static void test_cards_pass_under_the_left_area_and_fade_at_the_rails_edge(void)
      * between the rail and the row. */
     float s = bs_row_slide_for_focus(&poster_row, 5);
     CHECK(NEAR(bs_row_card_alpha(bs_row_card(&poster_row, 3, s)), 0));
-    /* The rail's edge is clear of the rail and left of the text margin. */
-    CHECK(BS_ROW_CLIP_LEFT > BS_SAFE_X && BS_ROW_CLIP_LEFT < poster_row.left);
+    /* The rail's edge is clear of the rail's icons (about 18 either side
+     * of their centre) and left of the text margin. */
+    CHECK(BS_ROW_CLIP_LEFT > BS_SIDE_CX + 18 && BS_ROW_CLIP_LEFT < poster_row.left);
 }
 
 static void test_a_rows_window_is_the_rails_edge_to_the_screens_edge(void)
@@ -540,7 +561,8 @@ int main(void)
     RUN(test_retargeting_starts_from_the_current_value);
     RUN(test_retargeting_to_the_same_target_keeps_the_clock);
     RUN(test_the_canvas_scales_to_the_window);
-    RUN(test_the_grid_sits_inside_the_safe_area);
+    RUN(test_the_grid_sits_between_the_side_columns);
+    RUN(test_the_side_columns_mirror_each_other);
     RUN(test_scroll_keeps_the_focused_row_in_view);
     RUN(test_scroll_stops_at_the_last_row);
     RUN(test_only_rows_on_screen_are_visible);
