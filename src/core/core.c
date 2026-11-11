@@ -631,9 +631,10 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event)
         return;
     }
     /* "/" from anywhere: no screen wanted it (playback and overlays do), so
-     * open the Search section. */
+     * open the Search section; Back there comes back to this section
+     * (Windows ticket 54). */
     if (event->action == BS_ACTION_SEARCH && !bs_core_overlay_on_top(core)) {
-        bs_rail_select(core, &core->rail, BS_RAIL_SEARCH);
+        bs_rail_open_search(core, &core->rail);
         core->model_dirty = true;
         return;
     }
@@ -663,6 +664,13 @@ static bs_input_context input_context(bs_core *core)
 void bs_core_on_key(bs_core *core, const bs_raw_key *key)
 {
     bs_input_context ctx = input_context(core);
+    /* Search's Backspace (Windows ticket 54): a character off, at the OS
+     * repeat; never Back. */
+    const char *edit = bs_input_text_edit(key, &ctx);
+    if (edit) {
+        bs_core_on_text(core, edit);
+        return;
+    }
     bs_input_mapper_on_key(core->mapper, key, monotonic_now(core), &ctx, emit_to_core, core);
 }
 

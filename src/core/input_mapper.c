@@ -325,6 +325,7 @@ typedef struct slot {
     bool long_press;   /* waits for the release: select from a key, search from the pad's View */
     bs_action long_action; /* what a long press fires: menu, or show_help (View) */
     bool consumed;     /* the long-press fired */
+    bool from_enter;   /* a select from the keyboard's Enter (Windows ticket 54) */
     int64_t pressed_ms;
     int64_t repeat_next_us; /* -1 = does not repeat */
 } slot;
@@ -459,6 +460,20 @@ static void emit_one(bs_input_emit_fn emit, void *user, bs_action action, bs_act
     emit(user, &(bs_action_event){.action = action, .phase = phase});
 }
 
+/* The keyboard's Enter, by SDL's name (a remote's OK is "Select" or
+ * KEY_OK; one that sends KEY_ENTER is "Return" too: Search's rule). */
+static bool is_enter(const char *name)
+{
+    return strcmp(name, "Return") == 0 || strcmp(name, "Keypad Enter") == 0;
+}
+
+const char *bs_input_text_edit(const bs_raw_key *key, const bs_input_context *ctx)
+{
+    if (!ctx->text_mode || !key->down || !key->name)
+        return NULL;
+    return strcmp(key->name, "Backspace") == 0 ? "\b" : NULL;
+}
+
 /* `long_action` BS_ACTION_COUNT: fires at once (or repeats); else waits
  * for the release, and fires `long_action` instead if held to the mark. */
 static void slot_down(bs_input_mapper *m, const char *id, bs_action action, bs_action long_action, int64_t now_ms,
@@ -493,8 +508,8 @@ static void slot_up(bs_input_mapper *m, const char *id, bs_input_emit_fn emit, v
     s->used = false;
     if (done.long_press) {
         if (!done.consumed) {
-            emit_one(emit, user, done.action, BS_ACTION_PRESS);
-            emit_one(emit, user, done.action, BS_ACTION_RELEASE);
+            emit(user, &(bs_action_event){.action = done.action, .phase = BS_ACTION_PRESS, .from_enter = done.from_enter});
+            emit(user, &(bs_action_event){.action = done.action, .phase = BS_ACTION_RELEASE, .from_enter = done.from_enter});
         }
         return;
     }
@@ -511,6 +526,10 @@ void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t n
         slot_up(m, id, emit, user);
         return;
     }
+    /* The mapper's own repeat drives held keys; a text edit is the
+     * caller's to type (bs_input_text_edit). */
+    if (key->repeat || bs_input_text_edit(key, ctx))
+        return;
     bs_action action;
     bool mapped = false;
     if (ctx->error_page && error_page_key(name, &action)) {
@@ -534,6 +553,9 @@ void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t n
         return;
     bool long_press = !ctx->error_page && action == BS_ACTION_SELECT;
     slot_down(m, id, action, long_press ? BS_ACTION_MENU : BS_ACTION_COUNT, now_ms, emit, user);
+    slot *s = long_press ? find_slot(m, id) : NULL;
+    if (s)
+        s->from_enter = is_enter(name);
 }
 
 void bs_input_mapper_on_held(bs_input_mapper *m, const char *source, bs_action action, bool down, int64_t now_ms,

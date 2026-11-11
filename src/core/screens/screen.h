@@ -77,6 +77,10 @@ typedef struct bs_screen_ops {
      * the screen can't focus return false. NULL = the mouse can't move
      * focus here (it can still click what is focused). */
     bool (*on_focus)(bs_core *core, bs_screen *screen, bs_section_kind kind, int section, int item);
+    /* Appended by Windows ticket 54: the Household opened this section
+     * root (from the rail or with "/"), even when it was showing already;
+     * after enter or on_shown. Search selects its query. NULL = nothing. */
+    void (*on_opened)(bs_core *core, bs_screen *screen);
 } bs_screen_ops;
 
 /* Indexed by bs_screen_kind; NULL-terminated. */

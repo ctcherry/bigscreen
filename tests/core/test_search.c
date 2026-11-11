@@ -1,7 +1,9 @@
 /* Search through the core: the Search Index's matching and ranking (read
  * from the results in the Screen Model), original and alternate titles,
  * the on-screen keyboard's edges, typed text and Backspace, `/`, the empty
- * texts, and the query surviving a visit to a Title. */
+ * texts, and the query surviving a visit to a Title. Windows ticket 54:
+ * the field as a text field through real keys (Escape, Backspace at the OS
+ * repeat, Enter to the results, "/" selecting the query). */
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,6 +12,7 @@
 
 #include "core/core_internal.h"
 #include "core/search_index.h"
+#include "core/tunables.h"
 #include "harness.h"
 
 #define MV(n, ...) {.tmdb = (n), .file = "/m/x.mkv", .date_added = "2026-01-01T00:00:00Z", __VA_ARGS__}
@@ -100,9 +103,9 @@ static char *titles(bs_core *core)
 static char *search_for(bs_core *core, const char *typed)
 {
     press(core, BS_ACTION_SEARCH);
-    /* Clear whatever is there. */
+    /* Clear whatever is there (it shows selected: one Backspace). */
     while (query(core))
-        press(core, BS_ACTION_BACK);
+        type(core, "\b");
     type(core, typed);
     return titles(core);
 }
@@ -409,19 +412,244 @@ static void test_no_matches_says_so_and_focus_stays_on_the_keyboard(void)
 
 /* ---- Typed text and Back ---------------------------------------------------------------- */
 
-static void test_back_and_backspace_delete_until_the_query_is_empty_then_go_back(void)
+/* A key as the loop sends it: SDL's name, the kernel code, and whether it
+ * is an OS repeat. */
+static void key(bs_core *core, const char *name, int code, bool down, bool repeat)
+{
+    bs_core_on_key(core, &(bs_raw_key){name, code, down, NULL, repeat});
+}
+static void tap(bs_core *core, const char *name, int code)
+{
+    key(core, name, code, true, false);
+    key(core, name, code, false, false);
+}
+
+static bool query_selected(bs_core *core)
+{
+    const bs_model_section *row = bs_model_find_section(model(core), BS_SECTION_ROW);
+    return row && row->item_count && row->items[0].selected;
+}
+
+/* Windows ticket 54: Escape (and any Back) is Back, never a delete. Search
+ * opened with "/" from Movies goes back to Movies. */
+static void test_escape_goes_back_and_never_deletes(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env); /* "/" from the Movies grid */
+    type(core, "ab");
+    tap(core, "Escape", 1);
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    CHECK_INT(model(core)->rail.current, BS_RAIL_MOVIES);
+    press(core, BS_ACTION_SEARCH);
+    CHECK_STR(query(core), "ab"); /* nothing was deleted */
+    /* Opened from the rail, Back goes to the rail, as on any section root. */
+    press(core, BS_ACTION_LEFT);
+    press(core, BS_ACTION_SELECT);
+    CHECK(!model(core)->rail.focused);
+    press(core, BS_ACTION_BACK);
+    CHECK(model(core)->rail.focused);
+    CHECK_INT(top_kind(core), BS_SCREEN_search);
+    CHECK_STR(query(core), "ab");
+    test_env_free(env);
+}
+
+/* Backspace deletes, at the OS repeat; on an empty field it does nothing.
+ * The remote's Back and the pad's B still go back. */
+static void test_backspace_deletes_with_the_os_repeat_and_does_nothing_when_empty(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start_in_search(env);
-    type(core, "ab");
-    press(core, BS_ACTION_BACK);
+    type(core, "abcd");
+    key(core, "Backspace", 14, true, false);
+    CHECK_STR(query(core), "abc");
+    key(core, "Backspace", 14, true, true); /* SDL's repeats, at the OS rate */
+    key(core, "Backspace", 14, true, true);
     CHECK_STR(query(core), "a");
-    CHECK(!model(core)->rail.focused);
-    press(core, BS_ACTION_BACK);
+    key(core, "Backspace", 14, true, true);
+    key(core, "Backspace", 14, true, true); /* empty: nothing, not Back */
+    key(core, "Backspace", 14, false, false);
     CHECK(query(core) == NULL);
+    CHECK_INT(top_kind(core), BS_SCREEN_search);
     CHECK(!model(core)->rail.focused);
-    press(core, BS_ACTION_BACK); /* empty: Back as usual (to the rail) */
-    CHECK(model(core)->rail.focused);
+    tap(core, "Backspace", 14);
+    CHECK_INT(top_kind(core), BS_SCREEN_search);
+    CHECK(!model(core)->rail.focused);
+    /* The mapper's own deadlines don't repeat it either. */
+    CHECK(bs_core_next_deadline_ms(core) < 0 || bs_core_next_deadline_ms(core) > env->clock.monotonic_ms);
+    tap(core, "AC Back", 158); /* the remote's Back */
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    press(core, BS_ACTION_SEARCH);
+    bs_core_on_pad(core, &(bs_raw_pad){.kind = BS_RAW_PAD_BUTTON, .pad = 0, .control = BS_PAD_B, .down = true});
+    bs_core_on_pad(core, &(bs_raw_pad){.kind = BS_RAW_PAD_BUTTON, .pad = 0, .control = BS_PAD_B, .down = false});
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    test_env_free(env);
+}
+
+/* Outside Search, Backspace is Back as before, and an OS repeat of it (or
+ * of anything) is ignored. */
+static void test_outside_search_backspace_is_back_and_os_repeats_are_ignored(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    tap(core, "Return", 28); /* a Movie page */
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    key(core, "Backspace", 14, true, false);
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    key(core, "Backspace", 14, true, true); /* a repeat would have reached the rail */
+    key(core, "Backspace", 14, false, false);
+    CHECK(!model(core)->rail.focused);
+    key(core, "Right", 106, true, false);
+    key(core, "Right", 106, true, true);
+    key(core, "Right", 106, true, true);
+    key(core, "Right", 106, false, false);
+    CHECK_INT(model(core)->focus.item, 1);
+    test_env_free(env);
+}
+
+/* Held arrows repeat on the on-screen keyboard and the results at the
+ * app's rate (the Input Mapper's, on the core's deadlines). */
+static void advance(test_env *env, bs_core *core, int64_t ms)
+{
+    for (int64_t t = 0; t < ms; t += 10) {
+        fake_clock_advance(&env->clock, 10);
+        int64_t dl = bs_core_next_deadline_ms(core);
+        if (dl >= 0 && env->clock.monotonic_ms >= dl)
+            bs_core_tick(core);
+    }
+}
+
+static void test_held_arrows_repeat_on_the_keyboard_and_the_results(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "star");
+    key(core, "Right", 106, true, false);
+    CHECK_STR(focused_line(core), "B");
+    advance(env, core, BS_REPEAT_DELAY_MS + 1000 / BS_REPEAT_RATE_HZ + 5); /* two repeats */
+    CHECK_STR(focused_line(core), "D");
+    advance(env, core, 3 * 1000 / BS_REPEAT_RATE_HZ); /* E, F, then into the results */
+    CHECK_STR(focused_line(core), "Star Blazers");
+    advance(env, core, 2 * 1000 / BS_REPEAT_RATE_HZ);
+    CHECK_STR(focused_line(core), "Star Wars");
+    key(core, "Right", 106, false, false);
+    test_env_free(env);
+}
+
+/* Enter after typing goes to the first result, never types the focused
+ * key; arrows then move through the results and Up from their top row is
+ * the keyboard again. With no results it does nothing. */
+static void test_enter_after_typing_goes_to_the_first_result(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "xyz");
+    tap(core, "Return", 28);
+    CHECK_STR(query(core), "xyz"); /* no "a" */
+    CHECK_INT(model(core)->focus.section, 1);
+    CHECK_STR(focused_line(core), "A");
+    type(core, "\b\b\bstar");
+    tap(core, "Return", 28);
+    CHECK_STR(query(core), "star");
+    CHECK_INT(model(core)->focus.section, 2);
+    CHECK_STR(focused_line(core), "Star Blazers");
+    tap(core, "Right", 106);
+    tap(core, "Down", 108);
+    CHECK_STR(focused_line(core), "Wars of Stars");
+    tap(core, "Up", 103);
+    tap(core, "Up", 103); /* the top row: back to the keyboard, on the key it left */
+    CHECK_INT(model(core)->focus.section, 1);
+    CHECK_STR(focused_line(core), "A");
+    type(core, "\b"); /* "sta": typing again */
+    tap(core, "Keypad Enter", 96);
+    CHECK_INT(model(core)->focus.section, 2);
+    CHECK_STR(focused_line(core), "Star Blazers"); /* the first result again */
+    tap(core, "Return", 28); /* on a result, Enter opens it */
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    test_env_free(env);
+}
+
+/* Remote OK and pad A press the focused key; so does Enter once the arrows
+ * have driven the on-screen keyboard (a remote whose OK is KEY_ENTER). */
+static void test_ok_and_enter_after_the_arrows_press_the_focused_key(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    tap(core, "Select", 353); /* a remote's OK (KEY_SELECT) */
+    CHECK_STR(query(core), "a");
+    tap(core, "", 352); /* KEY_OK, no SDL name */
+    CHECK_STR(query(core), "aa");
+    bs_core_on_pad(core, &(bs_raw_pad){.kind = BS_RAW_PAD_BUTTON, .pad = 0, .control = BS_PAD_A, .down = true});
+    bs_core_on_pad(core, &(bs_raw_pad){.kind = BS_RAW_PAD_BUTTON, .pad = 0, .control = BS_PAD_A, .down = false});
+    CHECK_STR(query(core), "aaa");
+    type(core, "\b\b\b");
+    type(core, "sta");
+    tap(core, "Right", 106); /* the arrows drive the keyboard: Enter presses B */
+    tap(core, "Return", 28);
+    CHECK_STR(query(core), "stab");
+    CHECK_INT(model(core)->focus.section, 1);
+    tap(core, "Return", 28); /* and again */
+    CHECK_STR(query(core), "stabb");
+    type(core, "\b\b"); /* typing again: Enter goes to the results */
+    tap(core, "Return", 28);
+    CHECK_STR(query(core), "sta");
+    CHECK_INT(model(core)->focus.section, 2);
+    test_env_free(env);
+}
+
+/* "/" (or the rail) shows the query selected: a typed character replaces
+ * it, Backspace clears it, arrows and Enter keep it. */
+static void test_slash_selects_the_query_to_type_over(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    CHECK(!query_selected(core)); /* nothing to select */
+    type(core, "star");
+    CHECK(!query_selected(core));
+    tap(core, "/", 53);
+    type(core, "/"); /* the text event of the "/" key: ignored, keeps it */
+    CHECK(query_selected(core));
+    type(core, "s");
+    CHECK_STR(query(core), "s");
+    CHECK(!query_selected(core));
+    type(core, "pider");
+
+    tap(core, "/", 53);
+    CHECK(query_selected(core));
+    key(core, "Backspace", 14, true, false);
+    key(core, "Backspace", 14, true, true);
+    key(core, "Backspace", 14, false, false);
+    CHECK(query(core) == NULL);
+    CHECK_INT(top_kind(core), BS_SCREEN_search);
+
+    type(core, "star");
+    tap(core, "/", 53);
+    tap(core, "Down", 108);
+    CHECK(!query_selected(core));
+    type(core, "t");
+    CHECK_STR(query(core), "start");
+    type(core, "\b");
+
+    tap(core, "/", 53);
+    tap(core, "Return", 28);
+    CHECK(!query_selected(core));
+    CHECK_STR(query(core), "star");
+    CHECK_INT(model(core)->focus.section, 2);
+
+    /* From another section with "/", and from the rail. */
+    tap(core, "Escape", 1);
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    tap(core, "/", 53);
+    CHECK(query_selected(core));
+    press(core, BS_ACTION_LEFT);
+    press(core, BS_ACTION_UP);
+    press(core, BS_ACTION_SELECT); /* Series */
+    press(core, BS_ACTION_LEFT);
+    press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_SELECT); /* Search */
+    CHECK_INT(top_kind(core), BS_SCREEN_search);
+    CHECK(query_selected(core));
+    type(core, "w");
+    CHECK_STR(query(core), "w");
     test_env_free(env);
 }
 
@@ -431,7 +659,7 @@ static void test_typing_deletes_whole_characters_and_ignores_controls_and_the_se
     bs_core *core = start_in_search(env);
     type(core, "am\xc3\xa9"); /* "amé" */
     CHECK_STR(query(core), "am\xc3\xa9");
-    press(core, BS_ACTION_BACK);
+    type(core, "\b");
     CHECK_STR(query(core), "am");
     type(core, "/\n\t");
     CHECK_STR(query(core), "am");
@@ -587,7 +815,13 @@ int main(void)
     RUN(test_results_update_as_the_keyboard_types_and_the_top_hit_drives_the_information_area);
     RUN(test_right_from_the_last_column_enters_the_results_and_left_comes_back);
     RUN(test_no_matches_says_so_and_focus_stays_on_the_keyboard);
-    RUN(test_back_and_backspace_delete_until_the_query_is_empty_then_go_back);
+    RUN(test_escape_goes_back_and_never_deletes);
+    RUN(test_backspace_deletes_with_the_os_repeat_and_does_nothing_when_empty);
+    RUN(test_outside_search_backspace_is_back_and_os_repeats_are_ignored);
+    RUN(test_held_arrows_repeat_on_the_keyboard_and_the_results);
+    RUN(test_enter_after_typing_goes_to_the_first_result);
+    RUN(test_ok_and_enter_after_the_arrows_press_the_focused_key);
+    RUN(test_slash_selects_the_query_to_type_over);
     RUN(test_typing_deletes_whole_characters_and_ignores_controls_and_the_search_key);
     RUN(test_wants_text_while_search_has_the_screen_and_no_overlay);
     RUN(test_slash_opens_search_from_a_page_and_not_from_the_menu);

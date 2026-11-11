@@ -5,7 +5,8 @@
  * (six columns, then the wide Space / Delete / Clear row), and the results
  * as poster cards with a "Movie" / "Series" label beneath the information
  * area. One amber ring slides between keys and cards; the results scroll
- * to keep their focus in view.
+ * to keep their focus in view. A selected query (Windows ticket 54) sits on
+ * an accent tint.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -174,8 +175,11 @@ static void draw_query(bs_paint_ctx *ctx, const bs_screen_model *m)
     const char *q = row && row->item_count ? row->items[0].lines[0] : NULL;
     float x = r.x + 26, baseline = r.y + r.h / 2 + 14;
     if (q) {
+        float w = bs_text_width(ctx->text, BS_FONT_MEDIUM, 42, q);
+        if (row->items[0].selected) /* "/" opened Search: typing replaces it (Windows ticket 54) */
+            bs_gfx_rrect((bs_rect){x - 6, r.y + 16, w + 12, r.h - 32}, 6, bs_accent_tint(0.38f), bs_accent_tint(0.38f));
         bs_text_draw(ctx->text, BS_FONT_MEDIUM, 42, x, baseline, q, BS_COLOR_TEXT);
-        x += bs_text_width(ctx->text, BS_FONT_MEDIUM, 42, q) + 4;
+        x += w + 4;
     }
     bs_gfx_rrect((bs_rect){x, r.y + 18, 4, r.h - 36}, 2, bs_accent(), bs_accent()); /* the caret */
 }

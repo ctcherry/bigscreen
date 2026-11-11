@@ -111,7 +111,8 @@ static void test_the_default_list(void)
     CHECK(h.groups[BS_HELP_PLAYBACK].current);
     CHECK(!h.groups[BS_HELP_NAVIGATION].current);
     bs_help_build(m, BS_HELP_IN_TEXT, &h);
-    CHECK_STR(h.note, "In Search, letters, digits and symbols type. F1 opens this list.");
+    CHECK_STR(h.note, "In Search, letters, digits and symbols type, and Enter goes to the results. "
+                      "F1 opens this list.");
     bs_model_help_free(&h);
     CHECK(!h.active);
     bs_input_mapper_free(m);
@@ -131,7 +132,8 @@ static void test_remapped_keys_show(void)
     CHECK_ROW(&h, BS_HELP_NAVIGATION, "Home", "F9");
     CHECK_ROW(&h, BS_HELP_NAVIGATION, "Move", "w \xe2\x86\x91 \xe2\x86\x93 \xe2\x86\x90 \xe2\x86\x92");
     CHECK_STR(h.footer, "q or F2 closes this. It also closes by itself after 30 seconds.");
-    CHECK_STR(h.note, "In Search, letters, digits and symbols type. F2 opens this list.");
+    CHECK_STR(h.note, "In Search, letters, digits and symbols type, and Enter goes to the results. "
+                      "F2 opens this list.");
     bs_model_help_free(&h);
     bs_input_mapper_free(m);
     test_env_free(env);
@@ -157,7 +159,7 @@ static bs_core *start_with_movies(test_env *env, const char *keys_section)
 
 static void key(bs_core *core, const char *name, const char *typed, int code, bool down)
 {
-    bs_core_on_key(core, &(bs_raw_key){name, code, down, typed});
+    bs_core_on_key(core, &(bs_raw_key){name, code, down, typed, false});
 }
 
 static void tap(bs_core *core, const char *name, const char *typed, int code)
