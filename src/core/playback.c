@@ -263,10 +263,12 @@ void bs_pb_set_paused(bs_core *core, bs_playback *p, bool paused)
         p->phase = BS_PLAYBACK_PAUSED;
         p->save_due_ms = -1;
         bs_pb_save(core, p, "paused");
+        bs_pb_switch_audio_playing(core, p, false); /* ticket 52 */
         bs_pb_overlay_paused_changed(core, p);
         bs_pb_autoplay_paused_changed(core, p);
     } else if (!paused && p->phase == BS_PLAYBACK_PAUSED) {
         p->phase = BS_PLAYBACK_PLAYING;
+        bs_pb_switch_audio_playing(core, p, true); /* ticket 52 */
         bs_pb_start_saving(core, p);
         bs_pb_overlay_paused_changed(core, p);
         bs_pb_autoplay_paused_changed(core, p);
@@ -278,6 +280,7 @@ void bs_pb_begin_playing(bs_core *core, bs_playback *p)
 {
     p->phase = BS_PLAYBACK_PLAYING;
     bs_core_ports(core)->player->set_pause(bs_core_ports(core)->player->self, false);
+    bs_pb_switch_audio_playing(core, p, true); /* ticket 52 */
     bs_pb_start_saving(core, p);
     bs_pb_overlay_begin(core, p);
     bs_pb_fail_on_progress(core, p); /* the watchdog (ticket 21) */
@@ -294,6 +297,10 @@ void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, con
     const bs_player_port *player = bs_core_ports(core)->player;
     if (stop_player && p->player_loaded && player && player->stop)
         player->stop(player->self);
+    /* The file is stopped (or ended) before the restore below is asked;
+     * with BIGSCREEN_EXP_AUDIO_AFTER_HOLD the restore also waits for the
+     * audio device to close (ticket 52). */
+    bs_pb_switch_audio_playing(core, p, false);
     set_art_paused(core, p, false);
     p->chain.played |= p->played;
     bool changed = p->played;
@@ -397,6 +404,7 @@ int64_t bs_pb_min_deadline(int64_t a, int64_t b)
 int64_t bs_playback_next_deadline_ms(const bs_playback *p)
 {
     int64_t loss = bs_pb_loss_deadline(p); /* the Display's grace, also between sessions (ticket 17) */
+    loss = bs_pb_min_deadline(loss, bs_pb_switch_restore_deadline(p)); /* also between sessions (ticket 52) */
     if (!p->active)
         return loss;
     int64_t due = p->phase == BS_PLAYBACK_PLAYING ? p->save_due_ms : -1;
@@ -458,6 +466,7 @@ void bs_playback_free(bs_core *core, bs_playback *p)
     if (!p)
         return;
     bs_playback_abandon(core, p);
+    bs_pb_switch_restore_now(core, p); /* the core is closing: no waiting for the audio device (ticket 52) */
     clear_session(p);
     bs_pb_fail_free_probes(p);
     free(p);

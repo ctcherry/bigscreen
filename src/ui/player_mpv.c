@@ -10,6 +10,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "ui/hdmi_eld.h"
 #include "ui/mpv_cache.h"
 
 /* Observed properties, by reply id. */
@@ -23,6 +24,7 @@ enum {
     OBS_HWDEC,
     OBS_CHAPTER_LIST,
     OBS_TRACK_LIST,
+    OBS_AUDIO_OUT, /* audio-out-params: the AO opened, closed or changed format (ticket 52) */
 };
 
 /* The reply id of an asynchronous loadfile. */
@@ -82,6 +84,10 @@ struct bs_mpv_player {
     int64_t stop_ns;
     size_t abandoned;
     int64_t cache_log_ns; /* the last demuxer cache debug line (log_cache_state) */
+    /* Ticket 52: the HDMI ELD logged when the AO opened, checked again
+     * when audio first starts (after the hold). */
+    char eld[512];
+    bool audio_started;
 };
 
 #define STUCK_NS 2000000000LL /* a stop's end-file normally comes in ~0.1 s */
@@ -228,6 +234,7 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
     mpv_observe_property(p->mpv, OBS_HWDEC, "hwdec-current", MPV_FORMAT_STRING);
     mpv_observe_property(p->mpv, OBS_CHAPTER_LIST, "chapter-list", MPV_FORMAT_NODE);
     mpv_observe_property(p->mpv, OBS_TRACK_LIST, "track-list", MPV_FORMAT_NODE);
+    mpv_observe_property(p->mpv, OBS_AUDIO_OUT, "audio-out-params", MPV_FORMAT_NODE);
     char *version = mpv_get_property_string(p->mpv, "mpv-version");
     unsigned long api = mpv_client_api_version();
     BS_LOG_I("mpv", "libmpv %lu.%lu (%s) started in %.1f ms, render API on %s", api >> 16, api & 0xffff,
@@ -310,6 +317,7 @@ static int port_load(void *self, const bs_player_load *load)
     p->awaiting_start = true;
     p->current_entry = 0;
     p->restarted = false;
+    p->audio_started = false;
     return 0;
 }
 
@@ -320,6 +328,14 @@ static void port_set_pause(void *self, bool paused)
         return;
     const char *v = paused ? "yes" : "no";
     mpv_set_property_async(p->mpv, 0, "pause", MPV_FORMAT_STRING, &v);
+    if (!paused && !p->audio_started && p->current_entry) {
+        /* Audio starts (the hold is over): did the sink's ELD change since
+         * the AO opened, a switch's link retrain in between? (ticket 52) */
+        p->audio_started = true;
+        char eld[sizeof p->eld];
+        if (bs_hdmi_eld_describe(eld, sizeof eld) && strcmp(eld, p->eld) != 0)
+            BS_LOG_I("mpv", "audio starts; the HDMI ELD changed since the audio output opened: %s", eld);
+    }
 }
 
 static void port_seek(void *self, double position_s, bool exact)
@@ -371,6 +387,24 @@ static void port_fps(void *self, double fps)
         set_display_fps(p, fps);
 }
 
+/* Ticket 52, off by default: BIGSCREEN_EXP_AUDIO_AFTER_HOLD=1 has the core
+ * ask no display mode change until AUDIO_RELEASE_MS after audio last
+ * played (WirePlumber suspends an idle sink, closing the HDMI PCM, after
+ * 5 s); a number above 1 is that wait in ms. */
+#define AUDIO_RELEASE_MS 6000
+
+static int audio_release_from_env(void)
+{
+    const char *v = getenv("BIGSCREEN_EXP_AUDIO_AFTER_HOLD");
+    if (!v || !*v)
+        return 0;
+    char *end = NULL;
+    long n = strtol(v, &end, 10);
+    if (end == v || *end || n <= 0)
+        return 0;
+    return n == 1 ? AUDIO_RELEASE_MS : n > 60000 ? 60000 : (int)n;
+}
+
 bs_mpv_player *bs_mpv_player_create(const char *font_dir, const char *hwdec)
 {
     bs_mpv_player *p = bs_xcalloc(1, sizeof *p);
@@ -385,7 +419,11 @@ bs_mpv_player *bs_mpv_player_create(const char *font_dir, const char *hwdec)
         .set_subtitle_track = port_set_sub,
         .stop = port_stop,
         .set_display_fps_override = port_fps,
+        .audio_release_ms = audio_release_from_env(),
     };
+    if (p->port.audio_release_ms)
+        BS_LOG_I("mpv", "BIGSCREEN_EXP_AUDIO_AFTER_HOLD: display mode changes wait until %d ms after audio last played",
+                 p->port.audio_release_ms);
     return p;
 }
 
@@ -604,6 +642,26 @@ static void deliver_tracks(const mpv_node *list, void (*deliver)(void *ctx, cons
     free(tracks);
 }
 
+/* The audio output as mpv opened it (ticket 52): the driver, the layout
+ * it sends (audio-out-params), the decoder's layout, and on Linux what
+ * each HDMI sink's ELD says it has. A sink's speaker allocation or LPCM
+ * channels changing between films would show here. */
+static void log_audio_out(bs_mpv_player *p)
+{
+    static const char *const names[] = {"current-ao", "audio-out-params/samplerate", "audio-out-params/channels",
+                                        "audio-out-params/channel-count", "audio-out-params/format",
+                                        "audio-params/channels"};
+    char *v[sizeof names / sizeof names[0]];
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        v[i] = mpv_get_property_string(p->mpv, names[i]);
+    if (!bs_hdmi_eld_describe(p->eld, sizeof p->eld))
+        snprintf(p->eld, sizeof p->eld, "none read");
+    BS_LOG_I("mpv", "audio out: %s %s Hz %s (%s ch, %s), decoded as %s; HDMI ELD: %s", v[0] ? v[0] : "?",
+             v[1] ? v[1] : "?", v[2] ? v[2] : "?", v[3] ? v[3] : "?", v[4] ? v[4] : "?", v[5] ? v[5] : "?", p->eld);
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        mpv_free(v[i]);
+}
+
 #define CACHE_LOG_NS 10000000000LL /* the demuxer cache debug line's period */
 
 /* Debug level only, every 10 s of playback: how full mpv's demuxer cache is
@@ -717,6 +775,13 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             if (ev->reply_userdata == OBS_HWDEC) {
                 if (prop->format == MPV_FORMAT_STRING)
                     BS_LOG_I("mpv", "hwdec-current = %s", *(char **)prop->data);
+                break;
+            }
+            if (ev->reply_userdata == OBS_AUDIO_OUT) {
+                if (prop->format == MPV_FORMAT_NODE)
+                    log_audio_out(p);
+                else
+                    BS_LOG_D("mpv", "audio out closed");
                 break;
             }
             if (!p->current_entry || prop->format == MPV_FORMAT_NONE)

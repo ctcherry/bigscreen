@@ -114,6 +114,21 @@ bigscreen runs under a small supervisor. Only one copy runs at a time: starting 
 
 `~/.local/state/bigscreen/bigscreen.log`. Check it first when something looks wrong.
 
+## Voices muffled, or sound in the wrong speakers, after many refresh switches
+
+On linuxbox (Intel HDMI audio into an AVR), after about 15 refresh-rate switches the surround channels came out shifted by one speaker: the centre (dialogue) played from the subwoofer, so voices sounded muffled in every film, and a stereo film played from front-right and rear-left. Restarting PipeWire, changing the card's profile and turning the AVR off and on didn't clear it. **Reboot the PC**; that did.
+
+To check each speaker, quit bigscreen (or stop the film) and run this in a terminal on the host, not inside the Flatpak:
+
+```sh
+wpctl status                              # the HDMI/AVR sink should be the default (marked *)
+speaker-test -D default -c 6 -t wav -l 1  # -c 8 for 7.1
+```
+
+A voice names each speaker in turn ("Front Left", "Front Right", "Front Center", ...). Each name must come from that speaker. If "Front Center" comes from the subwoofer or "Front Left" from the right, the channels have shifted. Before rebooting, save these for the bug report (ticket 52): `cat /proc/asound/card*/eld#*`, `amixer -c 0 contents | grep -A2 'Channel Map'`, and the `audio out:` lines from the log, which give the layout bigscreen sent and the speakers the AVR reports at each film's start. On Windows, the same check is in Sound settings: the AVR's output, More sound settings, Configure, Test.
+
+There is an experimental setting, off by default, that waits for the audio device to close before every display mode change: about 6 s after the sound last played, since PipeWire keeps the HDMI audio running for 5 s after the last stream stops. With it on, after you stop a film the page stays at the film's rate for up to 6 s and then the TV blanks while the mode is put back. A film that needs a switch right after another one holds for the same wait. To turn it on: `flatpak override --user --env=BIGSCREEN_EXP_AUDIO_AFTER_HOLD=1 io.github.ctcherry.bigscreen`. To turn it off: `flatpak override --user --unset-env=BIGSCREEN_EXP_AUDIO_AFTER_HOLD io.github.ctcherry.bigscreen`.
+
 ## Trying a kiosk compositor (not tested in v1)
 
 Neither of these has been tested; they are here for when you want to try.

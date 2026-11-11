@@ -465,6 +465,118 @@ static void test_a_60_hz_film_right_after_a_restore_waits_for_the_re_lock(void)
     test_env_free(env);
 }
 
+/* ---- The audio device across mode changes (ticket 52) ------------------------ */
+
+/* BIGSCREEN_EXP_AUDIO_AFTER_HOLD: the Player says the audio device stays
+ * open 6 s after audio stops (PipeWire's idle sink), and no mode change is
+ * asked before that. */
+static test_env *quiet_env(void)
+{
+    test_env *env = test_env_new();
+    env->player.port.audio_release_ms = 6000;
+    return env;
+}
+
+static void test_with_the_audio_wait_stopping_puts_it_back_once_the_audio_device_has_closed(void)
+{
+    test_env *env = quiet_env();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold(env);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    advance(env, 60000);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_STR(fake_player_last(&env->player, ""), "stop"); /* the file is stopped first */
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    CHECK_INT(bs_core_next_deadline_ms(core), env->clock.monotonic_ms + 6000);
+    advance(env, 5999);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    advance(env, 1);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    answer(env, true);
+    CHECK(env->display.current.refresh_hz == 60.0);
+    test_env_free(env);
+}
+
+static void test_with_the_audio_wait_a_long_pause_before_stopping_puts_it_back_at_once(void)
+{
+    test_env *env = quiet_env();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold(env);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    advance(env, 6000);
+    press(core, BS_ACTION_STOP);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
+static void test_with_the_audio_wait_back_during_the_hold_puts_it_back_at_once(void)
+{
+    test_env *env = quiet_env();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    answer(env, true);
+    advance(env, 2000);
+    press(core, BS_ACTION_BACK); /* no audio played: mpv loaded paused keeps the device closed */
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
+static void test_with_the_audio_wait_playing_again_at_the_same_rate_keeps_the_mode(void)
+{
+    test_env *env = quiet_env();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold(env);
+    press(core, BS_ACTION_BACK);
+    advance(env, 1000);
+    press(core, BS_ACTION_SELECT); /* Play again */
+    loaded(core, FILM);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING); /* already at 23.976: no switch, no hold */
+    advance(env, 10000);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0); /* the put-off restore is dropped */
+    CHECK_INT(fake_display_count(&env->display, "switch"), 1);
+    press(core, BS_ACTION_BACK);
+    advance(env, 6000);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
+static void test_with_the_audio_wait_a_switch_right_after_a_film_holds_until_the_device_has_closed(void)
+{
+    test_env *env = quiet_env();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold(env);
+    press(core, BS_ACTION_BACK);
+    press(core, BS_ACTION_BACK);
+    advance(env, 2000);
+    play(core, 1);
+    loaded(core, 60.0); /* the display is still at 23.976: back to 60 */
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(fake_display_count(&env->display, ""), 1);
+    advance(env, 3999);
+    CHECK_INT(fake_display_count(&env->display, ""), 1);
+    advance(env, 1);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@60");
+    answer(env, true);
+    advance(env, 4500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    test_env_free(env);
+}
+
+static void test_with_the_audio_wait_closing_puts_it_back_at_once(void)
+{
+    test_env *env = quiet_env();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold(env);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    test_env_stop(env); /* bigscreen closing during the wait */
+    CHECK_INT(fake_display_count(&env->display, "restore"), 1);
+    test_env_free(env);
+}
+
 /* ---- Switching early, from the catalog's frame rate ------------------------- */
 
 /* Radarr's mediaInfo says 23.976: the switch is asked before the file
@@ -864,6 +976,12 @@ int main(void)
     RUN(test_back_before_a_failed_switch_has_nothing_to_put_back);
     RUN(test_playing_again_while_the_restore_is_answered_waits_for_it);
     RUN(test_a_60_hz_film_right_after_a_restore_waits_for_the_re_lock);
+    RUN(test_with_the_audio_wait_stopping_puts_it_back_once_the_audio_device_has_closed);
+    RUN(test_with_the_audio_wait_a_long_pause_before_stopping_puts_it_back_at_once);
+    RUN(test_with_the_audio_wait_back_during_the_hold_puts_it_back_at_once);
+    RUN(test_with_the_audio_wait_playing_again_at_the_same_rate_keeps_the_mode);
+    RUN(test_with_the_audio_wait_a_switch_right_after_a_film_holds_until_the_device_has_closed);
+    RUN(test_with_the_audio_wait_closing_puts_it_back_at_once);
     RUN(test_a_catalog_frame_rate_switches_before_the_first_frame);
     RUN(test_the_first_frame_before_the_early_answer_holds_for_it);
     RUN(test_a_first_frame_after_settle_starts_at_once);
