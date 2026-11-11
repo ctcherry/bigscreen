@@ -9,7 +9,8 @@ Inside the sandbox, the `bigscreen` binary forks at startup, before SDL, GL or l
 - The sandbox grants exactly: the Wayland socket plus fallback X11, `dri`, PulseAudio/PipeWire, network, `/var/mnt` read-only, `/dev/input` (for the evdev pad watcher, ADR 0004), and `xdg-config/bigscreen`, `xdg-cache/bigscreen` and `xdg-data/bigscreen`. Config and data therefore stay at their XDG paths instead of moving under `~/.var/app`. A Media Share mounted outside `/var/mnt` needs a `flatpak override`.
 - Before every refresh-rate switch, the app writes the original mode to a marker in `~/.cache/bigscreen`. The supervisor restores the mode from that marker after any exit. The next start checks the marker too, as a backstop for when the supervisor itself was killed.
 - The supervisor never restarts the app. It also holds the single-instance lock, so a second launch raises the running window and exits.
-- Unverified: whether KWin keeps a mode applied over `kde_output_management_v2` after the client disconnects. If KWin reverts it on its own, the restore does nothing and no harm is done.
+- Was unverified: whether KWin keeps a mode applied over `kde_output_management_v2` after the client disconnects. If KWin reverts it on its own, the restore does nothing and no harm is done.
+  - **Answered on linuxbox (2026-11-11, KDE Plasma on Bazzite):** KWin *keeps* the mode. It still showed 23.98 Hz 6 s after the app was killed. So the supervisor's restore and the next-start backstop are what bring the display back, and both passed (0.37 s, and before the window opened).
 
 ## Amendment: where the sandboxed files live, and the launch wrapper
 
