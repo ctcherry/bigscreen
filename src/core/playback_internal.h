@@ -55,6 +55,10 @@ struct bs_playback {
         bool grace;                /* the grace is running (not while a switch or its Settle hold is) */
         int64_t absent_since_ms;
         int64_t grace_due_ms;      /* when absence counts as loss, while `grace` */
+        /* Ticket 52, with the Player's audio_release_ms > 0: no mode change
+         * while the audio device may be open. */
+        int64_t audio_open_until_ms; /* monotonic: INT64_MAX while audio plays; 0 = closed */
+        int64_t restore_due_ms;      /* a restore put off until then; 0 = none */
     } display;
     double content_fps;     /* from LOADED; 0 = unknown */
     /* An early switch, asked while the file loads from the catalog's frame
@@ -64,6 +68,7 @@ struct bs_playback {
     bool early_failed;      /*   and it was answered failed() */
     bool hold_waiting;      /* HOLD: waiting for the display's answer */
     int64_t hold_due_ms;    /* HOLD, not waiting: when audio and video start */
+    bool quiet_wait;        /* HOLD until the audio device has closed, then decide (ticket 52) */
     char *hold_images[BS_IMAGE_ROLE_COUNT]; /* the hold screen's art */
 
     /* -- Display loss (ticket 17, playback_loss.c) -- */
@@ -200,6 +205,14 @@ int64_t bs_pb_switch_deadline(const bs_playback *p);
  * by bs_pb_finish at the end of a session; ticket 14 skips it between
  * Auto-played Episodes, so the film rate stays. */
 void bs_pb_switch_restore(bs_core *core, bs_playback *p);
+/* At closing: a restore put off for the audio device (ticket 52) is asked
+ * now, and nothing more is put off. */
+void bs_pb_switch_restore_now(bs_core *core, bs_playback *p);
+/* The Player's audio starts or stops (ticket 52): the start, a pause, the
+ * end of the session. */
+void bs_pb_switch_audio_playing(bs_core *core, bs_playback *p, bool playing);
+/* A restore put off for the audio device, also between sessions; -1 = none. */
+int64_t bs_pb_switch_restore_deadline(const bs_playback *p);
 void bs_pb_switch_build_model(const bs_playback *p, bs_screen_model *model);
 /* Frees the session's part (not the display's). */
 void bs_pb_switch_clear(bs_playback *p);

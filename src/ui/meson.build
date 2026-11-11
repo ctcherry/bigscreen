@@ -5,7 +5,7 @@
 # SDL or GL, so tests/ui/ can link it on its own.
 bigscreen_ui_math = static_library('bigscreen_ui_math',
   files('accent.c', 'atlas_alloc.c', 'backdrop.c', 'bench_rules.c', 'cold_start.c', 'dev_aids.c', 'display_follow.c',
-        'grid_layout.c', 'hit.c', 'icon_shape.c', 'mpv_cache.c', 'pace_rules.c', 'prefetch_rules.c', 'program_cache_rules.c', 'text_wrap.c', 'texture_rules.c', 'tween.c', 'visibility.c',
+        'grid_layout.c', 'hdmi_eld.c', 'hit.c', 'icon_shape.c', 'mpv_cache.c', 'pace_rules.c', 'prefetch_rules.c', 'program_cache_rules.c', 'text_wrap.c', 'texture_rules.c', 'tween.c', 'visibility.c',
         'window_mode.c'),
   include_directories: src_inc,
   dependencies: m_dep,
@@ -39,7 +39,8 @@ ui_keys_dep = declare_dependency(
 # The Platform Loop's per-OS parts (ADR 0012). Linux: Wayland frame-callback
 # pacing (pacer_linux.c), the pad watcher, xdg-activation for a second
 # launch's raise, the bench's /proc readings and kscreen-doctor, the clock
-# style from LC_TIME, and the upload thread's surfaceless EGL context.
+# style from LC_TIME, the upload thread's surfaceless EGL context, and the
+# HDMI ELDs for the playback log (hdmi_eld_linux.c, ticket 52; none on Windows).
 # Windows: swap interval 1 and DwmFlush, no pad watcher (open pads are polled), the raise
 # message's window subclass, the bench's GetProcessTimes, per-thread
 # context switches and SC_MONITORPOWER, the clock style from the Region
@@ -53,6 +54,7 @@ if host_system == 'windows'
     'bench_os_win32.c',
     'display_target_win32.c',
     'dynlib_win32.c',
+    'hdmi_eld_win32.c',
     'keep_awake_win32.c',
     'locale_win32.c',
     'pacer_win32.c',
@@ -69,6 +71,7 @@ else
     'bench_os_linux.c',
     'display_target_linux.c',
     'dynlib_posix.c',
+    'hdmi_eld_linux.c',
     'keep_awake_linux.c',
     'locale_posix.c',
     'pacer_linux.c',

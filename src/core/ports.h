@@ -174,6 +174,13 @@ typedef struct bs_player_port {
     void (*set_subtitle_track)(void *self, int64_t track_id); /* 0 = off */
     void (*stop)(void *self);
     void (*set_display_fps_override)(void *self, double fps);
+    /* Ticket 52 (BIGSCREEN_EXP_AUDIO_AFTER_HOLD, off by default): how long
+     * the audio device may stay open after the Player's audio stops (a
+     * pause, a stop, the end of the file). With PipeWire the HDMI PCM keeps
+     * running until WirePlumber suspends the idle sink, 5 s later. > 0: the
+     * core asks no display mode change until that long after audio last
+     * played. 0: it doesn't wait (as before). */
+    int audio_release_ms;
 } bs_player_port;
 
 typedef enum bs_player_event_kind {

@@ -9,6 +9,7 @@
  * session that asked has ended, and a new session that starts while the TV
  * is still re-locking after the last restore holds until it has.
  */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -82,6 +83,88 @@ void bs_pb_switch_build_model(const bs_playback *p, bs_screen_model *model)
 
 static void ask_restore(bs_core *core, bs_playback *p);
 
+/* ---- The audio device across mode changes (ticket 52) ---------------------- */
+
+/* With PipeWire the HDMI PCM stays open and running for a while after the
+ * last stream stops (WirePlumber suspends an idle sink after 5 s), and a
+ * mode change retrains the HDMI link and renegotiates the ELD. linuxbox's
+ * channel shift came after many changes made with it running. With the
+ * Player's audio_release_ms > 0 (BIGSCREEN_EXP_AUDIO_AFTER_HOLD), no change
+ * is asked until that long after audio last played. mpv loaded paused keeps
+ * the device closed (measured: its stream stays inactive until `pause no`),
+ * so the hold itself needs nothing. */
+static int audio_release_ms(const bs_core *core)
+{
+    const bs_player_port *player = bs_core_ports(core)->player;
+    return player && player->audio_release_ms > 0 ? player->audio_release_ms : 0;
+}
+
+void bs_pb_switch_audio_playing(bs_core *core, bs_playback *p, bool playing)
+{
+    struct bs_pb_display *d = &p->display;
+    int release = audio_release_ms(core);
+    if (!release)
+        return;
+    if (playing) {
+        d->audio_open_until_ms = INT64_MAX;
+        return;
+    }
+    int64_t until = bs_pb_monotonic_now(core) + release;
+    if (d->audio_open_until_ms > until)
+        d->audio_open_until_ms = until; /* from playing, or a later guess */
+}
+
+/* Whether the audio device has closed; else when it will have. */
+static bool audio_quiet(const bs_core *core, const bs_playback *p, int64_t *until)
+{
+    int64_t open_until = p->display.audio_open_until_ms;
+    if (!audio_release_ms(core) || open_until <= bs_pb_monotonic_now(core))
+        return true;
+    *until = open_until;
+    return false;
+}
+
+/* Puts the display back now, or once the audio device has closed. */
+static void restore_when_quiet(bs_core *core, bs_playback *p)
+{
+    struct bs_pb_display *d = &p->display;
+    int64_t until = 0;
+    if (audio_quiet(core, p, &until)) {
+        d->restore_due_ms = 0;
+        ask_restore(core, p);
+        return;
+    }
+    d->restore_due_ms = until;
+    BS_LOG_I("display", "putting the display back in %lld ms, once the audio device has closed",
+             (long long)(until - bs_pb_monotonic_now(core)));
+}
+
+int64_t bs_pb_switch_restore_deadline(const bs_playback *p)
+{
+    return p->display.restore_due_ms > 0 ? p->display.restore_due_ms : -1;
+}
+
+/* A restore put off is due: unless something since made it moot. */
+static void restore_due(bs_core *core, bs_playback *p, int64_t now_ms)
+{
+    struct bs_pb_display *d = &p->display;
+    if (d->restore_due_ms <= 0 || now_ms < d->restore_due_ms)
+        return;
+    d->restore_due_ms = 0;
+    if (d->switched && d->pending == BS_PB_DISPLAY_IDLE)
+        ask_restore(core, p);
+}
+
+void bs_pb_switch_restore_now(bs_core *core, bs_playback *p)
+{
+    struct bs_pb_display *d = &p->display;
+    if (d->restore_due_ms <= 0)
+        return;
+    d->restore_due_ms = 0;
+    if (d->switched && d->pending == BS_PB_DISPLAY_IDLE)
+        ask_restore(core, p);
+}
+
 /* ---- Starting ------------------------------------------------------------- */
 
 /* Audio and video start together, at the display's rate as it is now. */
@@ -91,6 +174,7 @@ static void start_playing(bs_core *core, bs_playback *p)
         return; /* a re-switch's hold (ticket 17): carry on as before it */
     p->hold_waiting = false;
     p->hold_due_ms = -1;
+    p->quiet_wait = false;
     bs_display_mode mode;
     const bs_player_port *player = bs_core_ports(core)->player;
     if (current_mode(core, &mode)) {
@@ -111,6 +195,7 @@ static void hold_until(bs_core *core, bs_playback *p, int64_t due_ms)
     p->phase = BS_PLAYBACK_HOLD;
     p->hold_waiting = false;
     p->hold_due_ms = due_ms;
+    p->quiet_wait = false;
 }
 
 /* Holds until the compositor answers. A compositor that never answers
@@ -121,6 +206,7 @@ static void hold_waiting(bs_core *core, bs_playback *p)
     p->phase = BS_PLAYBACK_HOLD;
     p->hold_waiting = true;
     p->hold_due_ms = bs_pb_monotonic_now(core) + BS_DISPLAY_ANSWER_TIMEOUT_MS;
+    p->quiet_wait = false;
 }
 
 void bs_pb_switch_hold_waiting(bs_core *core, bs_playback *p) { hold_waiting(core, p); }
@@ -199,6 +285,15 @@ static void decide(bs_core *core, bs_playback *p)
         start_at_current_rate(core, p, why);
         return;
     }
+    int64_t quiet_at = 0;
+    if (!audio_quiet(core, p, &quiet_at)) {
+        /* Audio played moments ago: wait for the device to close. */
+        BS_LOG_I("display", "%.3f fps: holding %lld ms for the audio device to close before switching",
+                 p->content_fps, (long long)(quiet_at - bs_pb_monotonic_now(core)));
+        hold_until(core, p, quiet_at);
+        p->quiet_wait = true;
+        return;
+    }
     if (!ask_switch(core, p, &cur, target, p->content_fps, "")) {
         BS_LOG_W("display", "couldn't ask for %dx%d@%.3f Hz for %.3f fps: playing at %.3f Hz", cur.width,
                  cur.height, target, p->content_fps, cur.refresh_hz);
@@ -223,6 +318,10 @@ void bs_pb_switch_early(bs_core *core, bs_playback *p, double catalog_fps)
     struct bs_pb_display *d = &p->display;
     p->early_fps = 0;
     p->early_failed = false;
+    d->restore_due_ms = 0; /* a new session decides the rate (ticket 52) */
+    int64_t quiet_at = 0;
+    if (!audio_quiet(core, p, &quiet_at))
+        return; /* the audio device is still open: the first frame decides */
     if (catalog_fps <= 0 || !p->active || p->phase != BS_PLAYBACK_STARTING || d->pending != BS_PB_DISPLAY_IDLE ||
         d->absent || d->lost || !bs_core_config(core)->playback.refresh_rate_switching)
         return;
@@ -357,7 +456,7 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
         if (d->restore_when_answered) {
             d->restore_when_answered = false;
             if (d->switched)
-                ask_restore(core, p);
+                restore_when_quiet(core, p);
             return false;
         }
         if (!waiting) {
@@ -400,8 +499,14 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
 
 bool bs_pb_switch_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 {
+    restore_due(core, p, now_ms); /* also between sessions (ticket 52) */
     if (!p->active || p->phase != BS_PLAYBACK_HOLD || p->hold_due_ms < 0 || now_ms < p->hold_due_ms)
         return false;
+    if (p->quiet_wait) {
+        p->quiet_wait = false;
+        decide(core, p); /* the audio device has closed */
+        return true;
+    }
     if (p->hold_waiting) {
         /* No answer: play at the rate the display has. A late answer is
          * still handled (the display state outlives the hold). */
@@ -426,13 +531,14 @@ int64_t bs_pb_switch_deadline(const bs_playback *p)
 void bs_pb_switch_restore(bs_core *core, bs_playback *p)
 {
     struct bs_pb_display *d = &p->display;
+    bs_pb_switch_audio_playing(core, p, false); /* a restore ends the session's audio (ticket 52) */
     if (d->pending == BS_PB_DISPLAY_SWITCHING) {
         d->restore_when_answered = true; /* asked again once the switch is answered */
         return;
     }
     if (d->pending == BS_PB_DISPLAY_RESTORING || !d->switched)
         return;
-    ask_restore(core, p);
+    restore_when_quiet(core, p);
 }
 
 bool bs_playback_holding(const bs_playback *p) { return p->active && p->phase == BS_PLAYBACK_HOLD; }
