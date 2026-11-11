@@ -203,3 +203,8 @@ bs_bench_guard bs_bench_driver_guard(bs_bench_driver idle, bs_bench_driver basel
         return BS_BENCH_GUARD_HIGHER_RATE;
     return BS_BENCH_GUARD_PASS;
 }
+
+bool bs_bench_fps_counts(bool frame_callback, long nth)
+{
+    return nth >= 2 && (!frame_callback || nth >= BS_BENCH_FPS_RUN_START + 2);
+}
