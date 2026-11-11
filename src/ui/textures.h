@@ -56,7 +56,24 @@ bs_textures *bs_textures_create(const char *art_dir);
 void bs_textures_destroy(bs_textures *tc);
 
 const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_variant variant);
+/* bs_textures_get for a card's art (cards.c), counted for --bench: cards
+ * drawn without their art, and how long a card's art took. */
+const bs_texture *bs_textures_get_card(bs_textures *tc, const char *handle, bs_art_variant variant);
 void bs_textures_prefetch(bs_textures *tc, const char *handle, bs_art_variant variant);
+
+/* For --bench, per phase: the counts so far. */
+typedef struct bs_textures_counts {
+    size_t cards_bare;       /* cards that came on screen without their art (its file there, not loaded yet) */
+    size_t card_frames_bare; /* card draws without art, frame by frame */
+    size_t cards_ready;      /* card art ready while on screen: the latency samples so far */
+    double upload_max_ms;    /* the most one animating frame's texture work took on the loop, since the last read */
+    double upload_max_any_ms; /* the same for any frame (idle, between frames) */
+} bs_textures_counts;
+/* Reads them, and starts the upload maxima again. NULL tc: zeros. */
+void bs_textures_read_counts(bs_textures *tc, bs_textures_counts *out);
+/* Card art latencies (ms from on screen to ready), samples [from, to);
+ * writes at most max, returns how many. */
+size_t bs_textures_card_latencies(const bs_textures *tc, size_t from, size_t to, double *out, size_t max);
 
 /* Before drawing: takes finished loads and, without the upload thread,
  * uploads for up to budget_ms of CPU plus estimated GPU time (at least

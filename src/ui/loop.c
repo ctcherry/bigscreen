@@ -804,6 +804,8 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         goto out;
     bs_cold_mark(BS_COLD_RENDERER);
     bs_renderer_set_artwork(L.renderer, opt->artwork);
+    if (L.bench)
+        bs_bench_set_textures(L.bench, bs_renderer_textures(L.renderer));
     if (opt->player)
         bs_mpv_player_attach(opt->player, L.window);
     bs_workers_start(opt);

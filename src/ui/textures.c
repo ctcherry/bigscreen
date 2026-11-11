@@ -30,6 +30,7 @@
 #define RESIDENT_CAP_MAX_FACTOR 2.0 /* BS_TEXTURES_MAX_MB at 1080p, twice that at 4K */
 #define UP_RING_BYTES (32u << 20) /* the upload thread's staging buffer */
 #define LAT_MAX 8192 /* art-ready samples kept for the log */
+#define CARD_LAT_MAX 16384 /* card art-ready samples kept for --bench */
 #define HURRY_EVERY_MS 1000.0 /* a missing texture on screen asks the Artwork Pipeline again after this */
 /* Uploads on the loop thread (no upload thread): */
 #define CHUNK_BYTES (256 * 1024) /* rows of one mip level staged and uploaded at a time */
@@ -134,6 +135,7 @@ typedef struct entry {
     bool reduced;           /* decoded smaller than the file (fitted to the framebuffer) */
     size_t bytes;           /* pixels held while decoded; the texture's bytes while resident */
     double asked_ms;        /* a painter first asked for it to draw and it wasn't ready; 0 = not waiting */
+    bool card;              /* asked_ms is a card's (bs_textures_get_card) */
 } entry;
 
 struct bs_textures {
@@ -153,6 +155,11 @@ struct bs_textures {
      * ready, the peaks, decoded art dropped unwanted, and new storage. */
     double *lat;
     size_t lat_n;
+    /* For --bench (bs_textures_read_counts). */
+    double *card_lat;
+    size_t card_lat_n;
+    size_t cards_bare, card_frames_bare;
+    double upload_max[2]; /* animating, any: since the last read */
     step_stat steps[S_KINDS];
     step_stat frames_by[F_KINDS]; /* the whole of a frame's texture work */
     size_t over_by[F_KINDS];      /* frames over their budget by more than 0.5 ms */
@@ -388,6 +395,7 @@ bs_textures *bs_textures_create(const char *art_dir)
         BS_LOG_I("ui", "art %s, %s", tc->fit ? "fitted to the framebuffer" : "at full size (BIGSCREEN_ART_FIT=0)",
                  tc->pump ? "uploaded between frames" : "uploaded in frames only (BIGSCREEN_UPLOAD_PUMP=0)");
     tc->lat = bs_xcalloc(LAT_MAX, sizeof *tc->lat);
+    tc->card_lat = bs_xcalloc(CARD_LAT_MAX, sizeof *tc->card_lat);
     pthread_mutex_init(&tc->lock, NULL);
     pthread_cond_init(&tc->work, NULL);
     pthread_cond_init(&tc->up_work, NULL);
@@ -419,8 +427,11 @@ static void became_ready(bs_textures *tc, entry *e, double now_ms)
         tc->ready_shown++;
         if (e->asked_ms > 0 && tc->lat_n < LAT_MAX)
             tc->lat[tc->lat_n++] = now_ms - e->asked_ms;
+        if (e->asked_ms > 0 && e->card && tc->card_lat_n < CARD_LAT_MAX)
+            tc->card_lat[tc->card_lat_n++] = now_ms - e->asked_ms;
     }
     e->asked_ms = 0;
+    e->card = false;
 }
 
 /* New storage made, taking `took` ms (either upload path; one runs). */
@@ -531,6 +542,7 @@ void bs_textures_destroy(bs_textures *tc)
                  tc->lat_n, tc->resident_peak / MIB, tc->decoded_peak / MIB, tc->dropped);
     }
     free(tc->lat);
+    free(tc->card_lat);
     for (int k = 0; k < S_KINDS; k++)
         free(tc->steps[k].v);
     for (int k = 0; k < F_KINDS; k++)
@@ -599,8 +611,10 @@ const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_va
         if (e->drawn != tc->frame && e->drawn != tc->frame + 1)
             e->asked_ms = 0;
         e->drawn = tc->frame + 1;
-        if (e->state != E_READY && e->state != E_MISSING && !e->asked_ms)
+        if (e->state != E_READY && e->state != E_MISSING && !e->asked_ms) {
             e->asked_ms = tc->now_ms;
+            e->card = false;
+        }
     }
     if (e && e->state == E_MISSING && tc->artwork) {
         /* On screen and not made yet: ahead of the off-screen art. Again
@@ -613,6 +627,48 @@ const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_va
         }
     }
     return e && e->state == E_READY ? &e->tex : NULL;
+}
+
+const bs_texture *bs_textures_get_card(bs_textures *tc, const char *handle, bs_art_variant v)
+{
+    bool waiting = false;
+    if (tc->art_dir && handle) {
+        entry *e = find(tc, handle, v, false);
+        waiting = e && e->asked_ms > 0 && (e->drawn == tc->frame || e->drawn == tc->frame + 1);
+    }
+    const bs_texture *tex = bs_textures_get(tc, handle, v);
+    if (!tex && tc->art_dir && handle) {
+        entry *e = find(tc, handle, v, false);
+        if (e && e->state != E_MISSING) {
+            tc->card_frames_bare++;
+            if (!waiting && e->asked_ms > 0) { /* came on screen without its art */
+                tc->cards_bare++;
+                e->card = true;
+            }
+        }
+    }
+    return tex;
+}
+
+void bs_textures_read_counts(bs_textures *tc, bs_textures_counts *out)
+{
+    *out = (bs_textures_counts){0};
+    if (!tc)
+        return;
+    out->cards_bare = tc->cards_bare;
+    out->card_frames_bare = tc->card_frames_bare;
+    out->cards_ready = tc->card_lat_n;
+    out->upload_max_ms = tc->upload_max[0];
+    out->upload_max_any_ms = tc->upload_max[1];
+    tc->upload_max[0] = tc->upload_max[1] = 0;
+}
+
+size_t bs_textures_card_latencies(const bs_textures *tc, size_t from, size_t to, double *out, size_t max)
+{
+    size_t n = 0;
+    for (size_t i = from; tc && i < to && i < tc->card_lat_n && n < max; i++)
+        out[n++] = tc->card_lat[i];
+    return n;
 }
 
 void bs_textures_set_artwork(bs_textures *tc, bs_artwork *artwork) { tc->artwork = artwork; }
@@ -1434,6 +1490,10 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kin
     if (work) {
         double took = bs_mono_ms() - t0;
         stat_add(&tc->frames_by[kind], took);
+        if (kind == F_ANIM && took > tc->upload_max[0])
+            tc->upload_max[0] = took;
+        if (took > tc->upload_max[1])
+            tc->upload_max[1] = took;
         if (took > budget_ms + 0.5) {
             tc->over_by[kind]++;
             tc->over_make[kind] += tc->makes != makes;

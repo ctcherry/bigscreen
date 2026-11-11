@@ -74,7 +74,7 @@ void bs_card_draw_marks(const bs_model_item *item, bs_rect r)
 double bs_card_draw_poster(bs_paint_ctx *ctx, const bs_model_item *item, bs_rect r)
 {
     double fade_end = -1;
-    const bs_texture *tex = bs_textures_get(ctx->textures, item->images[BS_IMAGE_POSTER], BS_ART_CARD);
+    const bs_texture *tex = bs_textures_get_card(ctx->textures, item->images[BS_IMAGE_POSTER], BS_ART_CARD);
     double t = tex ? (ctx->now_ms - tex->ready_ms) / BS_ART_FADE_MS : 0;
     float art = tex ? (float)bs_ease_out_cubic(t) : 0;
     if (art < 1)
@@ -106,9 +106,9 @@ double bs_card_draw_landscape(bs_paint_ctx *ctx, const bs_model_item *item, bs_r
 {
     double fade_end = -1;
     const char *fanart = item->images[BS_IMAGE_FANART];
-    const bs_texture *art = fanart ? bs_textures_get(ctx->textures, fanart, BS_ART_LANDSCAPE)
+    const bs_texture *art = fanart ? bs_textures_get_card(ctx->textures, fanart, BS_ART_LANDSCAPE)
                                    : item->images[BS_IMAGE_POSTER]
-                                         ? bs_textures_get(ctx->textures, item->images[BS_IMAGE_POSTER], BS_ART_BACKDROP)
+                                         ? bs_textures_get_card(ctx->textures, item->images[BS_IMAGE_POSTER], BS_ART_BACKDROP)
                                          : NULL;
     float art_alpha = fade_in(ctx, art, &fade_end);
     if (art_alpha < 1)
