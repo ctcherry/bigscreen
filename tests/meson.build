@@ -230,6 +230,15 @@ foreach name : platform_tests
   test(name, exe, suite: 'platform')
 endforeach
 
+# tests/platform/: the art I/O timing's summing up (ticket 37), pure.
+test('test_art_io',
+  executable('test_art_io', files('platform/test_art_io.c'),
+    include_directories: src_inc,
+    dependencies: art_io_dep,
+  ),
+  suite: 'platform',
+)
+
 # tests/platform/: the real Artwork port's queue (ticket 29), with its own
 # download function in place of the network thread; no network or codecs
 # (every download answers 404).

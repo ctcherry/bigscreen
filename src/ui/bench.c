@@ -13,6 +13,7 @@
 #include "core/log.h"
 #include "core/util.h"
 #include "osfile/osfile.h"
+#include "platform/art_io.h"
 #include "ui/bench_os.h"
 #include "ui/bench_rules.h"
 #include "ui/cold_start.h"
@@ -142,6 +143,7 @@ typedef struct phase {
     size_t cards_shown, cards_bare, card_frames_bare;
     double upload_max_ms, upload_max_any_ms;
     dv art_lat; /* card art, ms from on screen to ready */
+    size_t io0, io1; /* art_io marks (ticket 37): the art loads finished in the phase */
 } phase;
 
 typedef enum step_kind { S_PHASE, S_KEY, S_ACT, S_MIN, S_RESTORE, S_DPMS, S_ANNOUNCE, S_END } step_kind;
@@ -273,6 +275,7 @@ static void phase_end(bs_bench *b, double now)
     phase *p = &b->ph[b->cur];
     p->t1 = now;
     p->cpu1_ms = bs_bench_os_cpu_ms();
+    p->io1 = bs_art_io_mark();
     bs_textures_counts art;
     bs_textures_read_counts(b->tex, &art);
     p->cards_shown += art.cards_shown - p->art0.cards_shown;
@@ -323,6 +326,7 @@ static void set_phase(bs_bench *b, int idx, double now)
     p->t0 = now;
     p->grace_ms = idx == P_STANDBY ? b->standby_grace_s * 1000.0 : HIDE_GRACE_MS;
     p->cpu0_ms = bs_bench_os_cpu_ms();
+    p->io0 = bs_art_io_mark();
     p->snap_n = bs_bench_os_thread_switches(p->snap, MAX_TIDS);
     bs_textures_read_counts(b->tex, &p->art0); /* and the upload maxima start again */
 }
@@ -992,6 +996,39 @@ static void json_modules(FILE *f, const bs_bench_split *s)
     fprintf(f, "]");
 }
 
+/* Art I/O timing (ticket 37): per kind and stage, count and ms. */
+static void json_art_io(FILE *f, const bs_art_io_summary *s)
+{
+    fprintf(f, "{\"files\": %zu, ", s->files[BS_ART_IO_KINDS]);
+    json_num(f, "total_ms", s->total_ms, false);
+    json_num(f, "open_read_ms", s->open_read_ms, false);
+    json_num(f, "open_read_pct", 100.0 * s->open_read_share, false);
+    json_num(f, "file_io_ms", s->file_io_ms, false);
+    json_num(f, "file_io_pct", 100.0 * s->file_io_share, false);
+    fprintf(f, "\"dropped\": %zu, \"kinds\": {", s->dropped);
+    bool first = true;
+    for (int k = 0; k <= BS_ART_IO_KINDS; k++) {
+        if (!s->files[k])
+            continue;
+        fprintf(f, "%s\"%s\": {\"files\": %zu", first ? "" : ", ",
+                k < BS_ART_IO_KINDS ? bs_art_io_kind_names[k] : "all", s->files[k]);
+        first = false;
+        for (int st = 0; st < BS_ART_IO_STAGES; st++) {
+            const bs_art_io_cell *c = &s->cell[k][st];
+            if (!c->n)
+                continue;
+            fprintf(f, ", \"%s\": {\"n\": %zu, ", bs_art_io_stage_names[st], c->n);
+            json_num(f, "p50_ms", c->p50_ms, false);
+            json_num(f, "p95_ms", c->p95_ms, false);
+            json_num(f, "max_ms", c->max_ms, false);
+            json_num(f, "total_ms", c->total_ms, true);
+            fprintf(f, "}");
+        }
+        fprintf(f, "}");
+    }
+    fprintf(f, "}}");
+}
+
 /* The idle phase's bar on bigscreen's own threads, the driver/OS threads
  * beside it (info), and the guard against the driver baseline. */
 static void idle_wakeup_bars(bs_bench *b, const phase *p, const char *pname, bar *bars, int *nb)
@@ -1167,6 +1204,13 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             json_num(jf, "card_wait_all_p99_ms", wait_all(&p->art_lat, p->cards_shown, p->cards_bare, 99), false);
             json_num(jf, "upload_frame_max_ms", p->upload_max_ms, false);
             json_num(jf, "upload_frame_max_any_ms", p->upload_max_any_ms, false);
+            {
+                bs_art_io_summary io;
+                bs_art_io_summarize_marks(p->io0, p->io1, false, &io);
+                fprintf(jf, "\"art_io\": ");
+                json_art_io(jf, &io);
+                fprintf(jf, ", ");
+            }
             if (d->idle) {
                 fprintf(jf, "\"ctx_switches_by_thread\": [");
                 for (int k = 0; k < p->top_n; k++) {
@@ -1207,8 +1251,14 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             fprintf(jf, "}");
         }
     }
-    if (jf)
+    if (jf) {
         fprintf(jf, "\n  ],\n");
+        bs_art_io_summary io; /* the whole run, the pipeline's checks at start included */
+        bs_art_io_summarize_marks(0, BS_ART_IO_MAX, true, &io);
+        fprintf(jf, "  \"art_io\": ");
+        json_art_io(jf, &io);
+        fprintf(jf, ",\n");
+    }
 
     printf("\ncolumns: int = swap-to-swap ms between back-to-back frames (the compositor's callback stamps are in the JSON);\n"
            "miss%% = missed vsyncs over vsync slots, from swap-to-swap intervals of back-to-back frames (> 1.5 periods);\n"
@@ -1228,6 +1278,21 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         printf("%-12s %6zu %6zu %7zu | %7.1f %7.1f %7.1f %5zu | %6.2f %6.2f\n", defs[i].name, p->cards_shown, p->cards_bare,
                p->card_frames_bare, pct(&p->art_lat, 50), pct(&p->art_lat, 95), pct(&p->art_lat, 100), p->art_lat.n,
                p->upload_max_ms, p->upload_max_any_ms);
+    }
+    printf("\nart I/O per phase (ticket 37; loads finished in the phase): files, ms in all, open+read share,\n"
+           "p95 ms of open, read, decode and upload (the exit log's \"art io:\" lines have the rest):\n");
+    printf("%-12s %6s %8s %6s | %7s %7s %7s %7s\n", "phase", "files", "ms", "o+r%", "open95", "read95", "dec95",
+           "up95");
+    for (int i = 0; i < P_COUNT; i++) {
+        phase *p = &b->ph[i];
+        if (!p->ran || p->io1 == p->io0)
+            continue;
+        bs_art_io_summary io;
+        bs_art_io_summarize_marks(p->io0, p->io1, false, &io);
+        const bs_art_io_cell *c = io.cell[BS_ART_IO_KINDS];
+        printf("%-12s %6zu %8.1f %6.1f | %7.3f %7.3f %7.3f %7.3f\n", defs[i].name, io.files[BS_ART_IO_KINDS],
+               io.total_ms, 100.0 * io.open_read_share, c[BS_ART_IO_OPEN].p95_ms, c[BS_ART_IO_READ].p95_ms,
+               c[BS_ART_IO_DECODE].p95_ms, c[BS_ART_IO_UPLOAD].p95_ms);
     }
     if (b->layers) {
         printf("\nGPU ms per frame by layer (mean/p95):\n%-12s", "phase");

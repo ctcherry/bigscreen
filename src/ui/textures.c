@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "core/util.h"
 #include "platform/art_codec.h"
+#include "platform/art_io.h"
 #include "ui/mono.h"
 #include "ui/prefetch_rules.h"
 #include "ui/renderer.h"
@@ -154,6 +155,7 @@ typedef struct entry {
     unsigned char tier;     /* bs_prefetch_tier of this frame's asks (last_wanted's): the nearest */
     bool deep;              /* queued as a deep prefetch (under the lock) */
     unsigned rank;          /* the order it was asked for in its frame (last_wanted's) */
+    int io_slot;            /* its last load's art_io record (ticket 37), -1 = none */
 } entry;
 
 struct bs_textures {
@@ -302,6 +304,7 @@ static entry *find(bs_textures *tc, const char *handle, bs_art_variant v, bool c
     e->handle = bs_xstrdup(handle);
     e->variant = v;
     e->state = E_WANTED;
+    e->io_slot = -1;
     e->next = *b;
     *b = e;
     return e;
@@ -320,6 +323,20 @@ static void expand_rgba(bs_image *img)
     }
     bs_image_free(img);
     *img = out;
+}
+
+/* What the art_io timing (ticket 37) files a load under. The poster's
+ * blurred backdrop is the backdrop variant at the fallback's size. */
+static bs_art_io_kind io_kind(bs_art_variant v, int stored_w, int stored_h)
+{
+    switch (v) {
+    case BS_ART_CARD: return BS_ART_IO_CARD;
+    case BS_ART_LANDSCAPE: return BS_ART_IO_CARD2;
+    case BS_ART_LOGO: return BS_ART_IO_LOGO;
+    default:
+        return stored_w == BS_ART_FALLBACK_W && stored_h == BS_ART_FALLBACK_H ? BS_ART_IO_FALLBACK
+                                                                               : BS_ART_IO_BACKDROP;
+    }
 }
 
 static bs_fit_kind fit_kind(bs_art_variant v)
@@ -382,12 +399,17 @@ static void *loader_main(void *arg)
         /* Only the loader touches e->pixels while E_QUEUED. JPEGs come
          * straight out as RGBA, at the size they are drawn. */
         char *error = NULL;
-        bs_image_want want = {.fit = fit_size, .ctx = &fit, .rgba = true};
-        if (!bs_image_load_as(path, &want, &e->pixels, &error))
+        uint64_t ns[BS_ART_IO_STAGES] = {0}; /* ticket 37: each step timed */
+        bs_image_want want = {.fit = fit_size, .ctx = &fit, .rgba = true, .ns = ns};
+        if (!bs_image_load_as(path, &want, &e->pixels, &error)) {
             e->pixels = (bs_image){0};
-        else if (e->pixels.channels == 3)
+        } else if (e->pixels.channels == 3) {
+            uint64_t t0 = bs_art_io_now();
             expand_rgba(&e->pixels);
+            ns[BS_ART_IO_OTHER] += bs_art_io_now() - t0;
+        }
         e->levels = 0;
+        e->io_slot = -1;
         if (e->pixels.px) {
             e->stored_w = fit.w ? fit.w : e->pixels.w; /* PNG and WebP: never fitted */
             e->stored_h = fit.h ? fit.h : e->pixels.h;
@@ -396,8 +418,14 @@ static void *loader_main(void *arg)
             /* The loop uploads the mip levels too, rather than
              * glGenerateMipmap in its frame (gl_thread never changes while
              * loaders run); the upload thread has the GPU make them. */
+            uint64_t t0 = bs_art_io_now();
             e->levels = !e->mips ? 1 : !tc->gl_thread ? bs_image_add_mips(&e->pixels) : 0;
+            ns[BS_ART_IO_OTHER] += bs_art_io_now() - t0;
             e->bytes = bs_image_mip_offset(e->pixels.w, e->pixels.h, e->levels > 0 ? e->levels : 1);
+            /* Loaded art only (a missing file is a placeholder, not art). */
+            e->io_slot = bs_art_io_begin(io_kind(e->variant, e->stored_w, e->stored_h));
+            for (int st = BS_ART_IO_OPEN; st <= BS_ART_IO_OTHER; st++)
+                bs_art_io_add(e->io_slot, (bs_art_io_stage)st, ns[st]);
         }
         free(error);
         free(path);
@@ -647,6 +675,7 @@ void bs_textures_destroy(bs_textures *tc)
                  tc->evictions, (int)(bs_fit_scale_cap((size_t)BS_TEXTURES_MAX_MB << 20, tc->fb_w, tc->fb_h,
                                                        RESIDENT_CAP_MAX_FACTOR) >> 20),
                  tc->missing);
+    bs_art_io_log(); /* ticket 37: the art's time by stage, the pipeline's checks included */
     for (size_t i = 0; i < BUCKETS; i++) {
         for (entry *e = tc->buckets[i], *next; e; e = next) {
             next = e->next;
@@ -1248,6 +1277,7 @@ static bool upload_chunk(bs_textures *tc, struct up_frame *f, size_t max_bytes)
     double t2 = bs_mono_ms();
     stat_add(&tc->steps[S_COPY], t1 - t0);
     stat_add(&tc->steps[S_SUB], t2 - t1);
+    bs_art_io_add(e->io_slot, BS_ART_IO_UPLOAD, (uint64_t)((t2 - t0) * 1e6));
     stat_add(&tc->steps[first ? S_FIRST : S_CHUNK], t2 - t0);
     /* The chunks' CPU rate, and what a first chunk costs beyond it (a
      * driver may allocate the storage there). */
@@ -1400,6 +1430,7 @@ static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
             bool made = start_upload(tc, tc->cur);
             double took = bs_mono_ms() - m0;
             stat_add(&tc->steps[made ? S_MAKE : S_REUSE], took);
+            bs_art_io_add(tc->cur->io_slot, BS_ART_IO_UPLOAD, (uint64_t)(took * 1e6));
             if (made) {
                 count_make(tc, took);
                 tc->make_ms = estimate(tc->make_ms, took, 0.2);
@@ -1463,10 +1494,17 @@ static void *upload_main(void *arg)
         pthread_mutex_unlock(&tc->lock);
         double t0 = bs_mono_ms();
         size_t n = 0;
-        for (entry *e = batch; e; e = e->job_next, n++)
+        for (entry *e = batch; e; e = e->job_next, n++) {
+            uint64_t u0 = bs_art_io_now();
             e->tex = (bs_texture){.id = gl_upload(tc, e), .w = e->pixels.w, .h = e->pixels.h};
+            bs_art_io_add(e->io_slot, BS_ART_IO_UPLOAD, bs_art_io_now() - u0);
+        }
         /* On the GPU before the loop may draw them. */
+        uint64_t w0 = bs_art_io_now();
         up_wait_gpu();
+        uint64_t waited = (bs_art_io_now() - w0) / n; /* ticket 37: the batch's wait, shared out */
+        for (entry *e = batch; e; e = e->job_next)
+            bs_art_io_add(e->io_slot, BS_ART_IO_UPLOAD, waited);
         tc->up_head = 0;
         entry *last = batch;
         for (entry *e = batch; e; e = e->job_next) {

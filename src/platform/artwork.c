@@ -11,6 +11,7 @@
 #include "core/util.h"
 #include "platform/art_codec.h"
 #include "platform/art_image.h"
+#include "platform/art_io.h"
 #include "platform/art_titlecard.h"
 #include "platform/net_curl.h"
 #include "osfile/osfile.h"
@@ -440,14 +441,26 @@ static bool convert_landscape(bs_artwork *a, const op *o)
     char *old = bs_art_variant_path(a->dir, o->handle, BS_ART_CARD);
     char *backdrop = bs_art_variant_path(a->dir, o->handle, BS_ART_BACKDROP);
     long long size = 0;
+    uint64_t ns[BS_ART_IO_STAGES] = {0}; /* ticket 37: each step timed */
+    uint64_t s0 = bs_art_io_now();
     bool ok = bs_osfile_size(backdrop, &size) == 0 && size > 0;
+    ns[BS_ART_IO_STAT] = bs_art_io_now() - s0;
     bs_image card = {0};
     char *error = NULL;
-    ok = ok && bs_image_load(old, 0, 0, &card, &error);
-    ok = ok && card.w == BS_ART_LANDSCAPE_W && card.h == BS_ART_LANDSCAPE_H;
+    bs_image_want want = {.ns = ns}; /* as bs_image_load(old, 0, 0, ...) */
+    bool read = ok && bs_image_load_as(old, &want, &card, &error);
+    ok = read && card.w == BS_ART_LANDSCAPE_W && card.h == BS_ART_LANDSCAPE_H;
     if (ok) {
+        uint64_t b0 = bs_art_io_now();
         bs_image_bake_foot(&card, BS_ART_LANDSCAPE_FOOT);
         ok = write_variant(a, o->handle, BS_ART_LANDSCAPE, &card);
+        ns[BS_ART_IO_OTHER] = bs_art_io_now() - b0;
+    }
+    if (read) { /* a conversion that read its file (most fanart has none to convert) */
+        int slot = bs_art_io_begin(BS_ART_IO_CONVERT);
+        for (int st = BS_ART_IO_STAT; st <= BS_ART_IO_OTHER; st++)
+            if (st != BS_ART_IO_OTHER || ns[st])
+                bs_art_io_add(slot, (bs_art_io_stage)st, ns[st]);
     }
     if (ok) {
         bs_osfile_remove(old);
@@ -505,15 +518,18 @@ static bool have_all(bs_artwork *a, const op *o)
 {
     bs_art_variant v[2];
     int n = variants_for(o->role, o->fallback, v);
-    for (int i = 0; i < n; i++) {
+    uint64_t ns = 0; /* ticket 37: the size checks timed, one record a request */
+    bool all = true;
+    for (int i = 0; i < n && all; i++) {
         char *path = bs_art_variant_path(a->dir, o->handle, v[i]);
         long long size = 0;
-        bool there = bs_osfile_size(path, &size) == 0 && size > 0;
+        uint64_t t0 = bs_art_io_now();
+        all = bs_osfile_size(path, &size) == 0 && size > 0;
+        ns += bs_art_io_now() - t0;
         free(path);
-        if (!there)
-            return false;
     }
-    return true;
+    bs_art_io_add(bs_art_io_begin(BS_ART_IO_CHECK), BS_ART_IO_STAT, ns);
+    return all;
 }
 
 /* Returns true if the op was handed on (to the download queue). */
