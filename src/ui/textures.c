@@ -184,6 +184,7 @@ struct bs_textures {
     bool cap;                     /* BIGSCREEN_EXP_UPLOAD_CAP */
     bool directed;                /* direction-aware prefetch, now */
     int prefetch_env;             /* BIGSCREEN_EXP_PREFETCH: 1 on, 0 off, -1 unset (by framebuffer) */
+    bool pool_rotate;             /* BIGSCREEN_EXP_POOL_ROTATE: a full pool drops its oldest, not the newcomer */
     unsigned asks;                /* asked for so far this frame (an entry's rank) */
     size_t cancelled, dropped_soon; /* for the log: prefetch loads cancelled, decoded prefetches dropped */
     size_t soon_held;             /* frames a prefetch waited for room in the caps */
@@ -421,6 +422,9 @@ bs_textures *bs_textures_create(const char *art_dir)
     tc->cap = env_on("BIGSCREEN_EXP_UPLOAD_CAP");
     const char *pf = getenv("BIGSCREEN_EXP_PREFETCH");
     tc->prefetch_env = pf && *pf ? env_set("BIGSCREEN_EXP_PREFETCH") : -1;
+    tc->pool_rotate = env_set("BIGSCREEN_EXP_POOL_ROTATE");
+    if (tc->pool_rotate)
+        BS_LOG_I("ui", "art texture pool drops its oldest when full (BIGSCREEN_EXP_POOL_ROTATE)");
     tc->cpu_ms_per_mib = CPU_MS_PER_MIB_PRIOR;
     tc->make_ms = MAKE_MS_PRIOR;
     tc->first_ms = FIRST_MS_PRIOR;
@@ -483,6 +487,18 @@ static void drop_texture(bs_textures *tc, entry *e, bool keep)
     if (e->tex.id) {
         if (tc->gl_thread)
             pthread_mutex_lock(&tc->lock);
+        if (keep && tc->pool_rotate && tc->pool_count == POOL) {
+            /* Full: the oldest goes (it may be a size nothing asks for
+             * now), so the pool keeps the sizes in use. */
+            GLuint old = tc->pool[0].id;
+            glDeleteTextures(1, &old);
+            if (tc->pool_fence[0])
+                glDeleteSync(tc->pool_fence[0]);
+            tc->pool_count--;
+            memmove(tc->pool, tc->pool + 1, (size_t)tc->pool_count * sizeof tc->pool[0]);
+            memmove(tc->pool_fence, tc->pool_fence + 1, (size_t)tc->pool_count * sizeof tc->pool_fence[0]);
+            memmove(tc->pool_levels, tc->pool_levels + 1, (size_t)tc->pool_count * sizeof tc->pool_levels[0]);
+        }
         bool pooled = keep && tc->pool_count < POOL;
         if (pooled) {
             tc->pool_levels[tc->pool_count] = e->mips ? bs_image_mip_levels(e->tex.w, e->tex.h) : 1;
