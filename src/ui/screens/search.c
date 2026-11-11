@@ -19,7 +19,7 @@
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
 
-#define LEFT 192.0f /* right of the rail */
+#define LEFT BS_CONTENT_LEFT /* beside the rail (ticket 29) */
 #define HEADING_BASELINE 120.0f
 #define FIELD_Y 156.0f
 #define FIELD_H 84.0f
@@ -29,11 +29,16 @@
 #define KEY_RADIUS 14.0f
 #define KEY_COLUMNS 6
 #define KEYS_W (KEY_COLUMNS * KEY_SIZE + (KEY_COLUMNS - 1) * KEY_GAP)
-#define RESULTS_LEFT 780.0f
+/* The results run from the keyboard's right to the content's right edge,
+ * where the grids end (ticket 29); the cards take the width. */
+#define RESULTS_GAP 82.0f /* the keyboard to the results */
+#define RESULTS_LEFT (LEFT + KEYS_W + RESULTS_GAP)
+#define RESULTS_W (BS_CONTENT_RIGHT - RESULTS_LEFT)
 #define RESULTS_TOP 400.0f
+#define RESULT_COLUMNS 4
 #define RESULT_GAP_X 24.0f
 #define RESULT_GAP_Y 26.0f
-#define RESULT_W 224.0f
+#define RESULT_W ((RESULTS_W - (RESULT_COLUMNS - 1) * RESULT_GAP_X) / RESULT_COLUMNS)
 #define RING_GAP 5.0f
 #define RING_WIDTH 4.0f
 #define RING_GLOW 10.0f
@@ -54,7 +59,7 @@ static void *create(void)
     if (p) {
         p->fade_end = -1;
         p->layout = (bs_grid_layout){
-            .columns = 4,
+            .columns = RESULT_COLUMNS,
             .left = RESULTS_LEFT,
             .top = RESULTS_TOP,
             .card_w = RESULT_W,
@@ -198,7 +203,7 @@ static void draw_results(search_paint *p, bs_paint_ctx *ctx, const bs_screen_mod
     int count = (int)g->item_count;
     if (count == 0) {
         if (g->empty_text) {
-            bs_text_draw_wrapped(ctx->text, BS_FONT_REGULAR, 36, RESULTS_LEFT, RESULTS_TOP + 60, 968, 48, 3,
+            bs_text_draw_wrapped(ctx->text, BS_FONT_REGULAR, 36, RESULTS_LEFT, RESULTS_TOP + 60, RESULTS_W, 48, 3,
                                  BS_ALIGN_LEFT, g->empty_text, BS_COLOR_TEXT_DIM);
         }
         return;
@@ -258,7 +263,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
             .logo_bottom = 210,
             .logo_max_w = 560,
             .logo_max_h = 110,
-            .width = 968,
+            .width = RESULTS_W,
             .overview_lines = 2,
         };
         bs_info_area_draw(&m->info, &layout, ctx, &p->fade_end);

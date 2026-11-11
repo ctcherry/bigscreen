@@ -83,6 +83,7 @@ static void test_the_grid_sits_between_the_side_columns(void)
     CHECK(first.y >= BS_SAFE_Y);
     CHECK(NEAR(first.y, last_col.y));
     CHECK(NEAR(first.h / first.w, 1.5)); /* 2:3 posters */
+    CHECK(NEAR(first.w, 220) && NEAR(first.h, 330)); /* seven a row at 220 x 330 (ticket 29) */
     bs_rect second_row = bs_grid_cell(&g, 7);
     CHECK(NEAR(second_row.x, first.x));
     CHECK(NEAR(second_row.y - first.y, bs_grid_row_pitch(&g)));
@@ -108,6 +109,14 @@ static void test_the_side_columns_mirror_each_other(void)
     CHECK(BS_CONTENT_LEFT > BS_SAFE_X && BS_CONTENT_RIGHT < BS_CANVAS_W - BS_SAFE_X);
     /* The focused card's ring (gap 5, width 4, glow 10) stays off both columns. */
     CHECK(first.x - 19 > rail_edge && last_col.x + last_col.w + 19 < strip_edge);
+}
+
+static void test_the_content_edges_are_centred(void)
+{
+    /* Every page places its content between BS_CONTENT_LEFT and
+     * BS_CONTENT_RIGHT, so a page with no rail (the Error page, the
+     * playback overlay) is centred on the canvas. */
+    CHECK(NEAR(BS_CONTENT_LEFT + BS_CONTENT_RIGHT, BS_CANVAS_W));
 }
 
 static void test_scroll_keeps_the_focused_row_in_view(void)
@@ -563,6 +572,7 @@ int main(void)
     RUN(test_the_canvas_scales_to_the_window);
     RUN(test_the_grid_sits_between_the_side_columns);
     RUN(test_the_side_columns_mirror_each_other);
+    RUN(test_the_content_edges_are_centred);
     RUN(test_scroll_keeps_the_focused_row_in_view);
     RUN(test_scroll_stops_at_the_last_row);
     RUN(test_only_rows_on_screen_are_visible);

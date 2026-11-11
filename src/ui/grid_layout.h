@@ -11,7 +11,9 @@
 #define BS_CANVAS_W 1920.0f
 #define BS_CANVAS_H 1080.0f
 /* 5% overscan-safe margins: text, buttons and chrome stay inside them.
- * Card rows run past the right one to the canvas's edge (ticket 31). */
+ * Card rows run past the right one to the canvas's edge (ticket 31).
+ * Across, every page now places its content from BS_CONTENT_LEFT and
+ * BS_CONTENT_RIGHT (below), which sit inside BS_SAFE_X. */
 #define BS_SAFE_X 96.0f
 #define BS_SAFE_Y 54.0f
 
@@ -28,8 +30,10 @@
 #define BS_SIDE_HALF_W 38.0f
 #define BS_SIDE_GAP 28.0f
 #define BS_SIDE_EDGE (BS_SIDE_CX + BS_SIDE_HALF_W) /* a column's inner edge */
-/* Content's left edge, beside the rail (the grids, Home's text and rows);
- * the grids' right edge is its mirror, beside the letter strip. */
+/* Content's left edge, beside the rail, on every page: the grids, Home,
+ * the Movie and Series pages, Search, Notices, the Error page and the
+ * playback overlay. The right edge is its mirror, beside the grids' letter
+ * strip; text blocks, lists and toasts end there. */
 #define BS_CONTENT_LEFT (BS_SIDE_EDGE + BS_SIDE_GAP)
 #define BS_CONTENT_RIGHT (BS_CANVAS_W - BS_CONTENT_LEFT)
 

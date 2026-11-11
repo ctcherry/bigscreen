@@ -19,12 +19,13 @@
 #include "ui/backdrop.h"
 #include "ui/cards.h"
 #include "ui/gfx.h"
+#include "ui/grid_layout.h"
 #include "ui/info_area.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
 
-#define LEFT 192.0f /* content edge, right of the rail */
-#define RIGHT (BS_CANVAS_W - BS_SAFE_X) /* text and list stay inside the safe margin */
+#define LEFT BS_CONTENT_LEFT   /* content edge, beside the rail (ticket 29) */
+#define RIGHT BS_CONTENT_RIGHT /* the list's right edge, the grids' mirror */
 #define LOGO_BOTTOM 196.0f
 #define LOGO_MAX_W 720.0f
 #define LOGO_MAX_H 150.0f
@@ -39,17 +40,21 @@
 #define TAB_SIZE 38.0f
 #define TAB_GAP 76.0f
 #define TAB_BAR_Y 498.0f
+#define TAB_PAD 22.0f /* a tab's ring and hit area past its text */
+#define TABS_LEFT (LEFT + TAB_PAD) /* so the first tab's ring rests on the content edge */
 #define LIST_TOP 520.0f   /* the divider under the tabs */
 #define LIST_BOTTOM 1050.0f
 #define ROW_H 82.0f
 #define ROW_TEXT 36.0f
 #define ROW_DIM_TEXT 33.0f
-#define COL_NUMBER 214.0f
-#define COL_TITLE 320.0f
-#define COL_DATE 1030.0f
-#define COL_RUNTIME 1420.0f
-#define COL_MARK 1720.0f   /* centre: a Resume Point bar ends inside the safe margin */
-#define ROW_LEFT 168.0f
+/* A row runs across the content, its ring outside it as the posters'
+ * (clear of the rail); its columns are placed from its edges. */
+#define ROW_LEFT LEFT
+#define COL_NUMBER (ROW_LEFT + 46.0f)
+#define COL_TITLE (ROW_LEFT + 152.0f)
+#define COL_DATE (ROW_LEFT + 862.0f)
+#define COL_RUNTIME (ROW_LEFT + 1252.0f)
+#define COL_MARK (RIGHT - 104.0f) /* centre: a Resume Point bar ends inside the row */
 #define RING_GAP 5.0f
 #define RING_RADIUS 16.0f
 #define MAX_TABS 64
@@ -293,7 +298,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     if (tab_count > MAX_TABS)
         tab_count = MAX_TABS;
     float tx[MAX_TABS], tw[MAX_TABS];
-    float x = LEFT, sel_l = LEFT, sel_r = LEFT;
+    float x = TABS_LEFT, sel_l = TABS_LEFT, sel_r = TABS_LEFT;
     for (size_t i = 0; i < tab_count; i++) {
         const bs_model_item *tab = &s.tabs->items[i];
         tw[i] = bs_text_width(ctx->text, tab->selected ? BS_FONT_SEMIBOLD : BS_FONT_MEDIUM, TAB_SIZE,
@@ -308,26 +313,26 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     float want = (float)p->tab_scroll.to;
     if (sel_r - want > RIGHT - 60)
         want = sel_r - (RIGHT - 60);
-    if (sel_l - want < LEFT)
-        want = sel_l - LEFT;
+    if (sel_l - want < TABS_LEFT)
+        want = sel_l - TABS_LEFT;
     if (p->snap)
         bs_tween_snap(&p->tab_scroll, want);
     else
         bs_tween_retarget(&p->tab_scroll, want, ctx->now_ms, BS_FOCUS_SLIDE_MS);
     float tab_shift = (float)bs_tween_value(&p->tab_scroll, ctx->now_ms);
-    bs_gfx_clip(&(bs_rect){LEFT - 30, TABS_BASELINE - 60, RIGHT - LEFT + 30, 90});
+    bs_gfx_clip(&(bs_rect){TABS_LEFT - 30, TABS_BASELINE - 60, RIGHT - TABS_LEFT + 30, 90});
     for (size_t i = 0; i < tab_count; i++) {
         const bs_model_item *tab = &s.tabs->items[i];
         float at = tx[i] - tab_shift;
-        if (at >= LEFT - 30 && at + tw[i] <= RIGHT) /* inside the tabs' window */
-            bs_hit_item(m, s.tabs, (int)i, (bs_rect){at - 22, TABS_BASELINE - 46, tw[i] + 44, 66});
+        if (at >= TABS_LEFT - 30 && at + tw[i] <= RIGHT) /* inside the tabs' window */
+            bs_hit_item(m, s.tabs, (int)i, (bs_rect){at - TAB_PAD, TABS_BASELINE - 46, tw[i] + 2 * TAB_PAD, 66});
         bs_text_draw(ctx->text, tab->selected ? BS_FONT_SEMIBOLD : BS_FONT_MEDIUM, TAB_SIZE, at, TABS_BASELINE,
                      tab->lines[0] ? tab->lines[0] : "",
                      tab->selected ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.72f});
         if (tab->selected)
             bs_gfx_rrect((bs_rect){at - 10, TAB_BAR_Y, tw[i] + 20, 6}, 3, BS_COLOR_AMBER, BS_COLOR_AMBER);
         if (s.focus_kind == BS_SECTION_TABS && (int)i == s.focus_item) {
-            ring = (bs_rect){tx[i] - want - 22, TABS_BASELINE - 46, tw[i] + 44, 66};
+            ring = (bs_rect){tx[i] - want - TAB_PAD, TABS_BASELINE - 46, tw[i] + 2 * TAB_PAD, 66};
             have_ring = true;
         }
     }

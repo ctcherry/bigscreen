@@ -10,12 +10,15 @@
 #include "core/timefmt.h"
 #include "core/tunables.h"
 #include "ui/gfx.h"
+#include "ui/grid_layout.h"
 #include "ui/locale_os.h"
 #include "ui/renderer.h"
 
-/* Layout, in canvas units (1920x1080), inside the overscan-safe margins. */
-#define EDGE_X 120.0f
-#define BAR_W (BS_CANVAS_W - 2 * EDGE_X)
+/* Layout, in canvas units (1920x1080), inside the overscan-safe margins.
+ * The title and bar start where the pages' content does (ticket 29), so
+ * the title stays put from the Movie page into playback. */
+#define EDGE_X BS_CONTENT_LEFT
+#define BAR_W (BS_CONTENT_RIGHT - EDGE_X)
 #define TITLE_BASELINE 128.0f
 #define TITLE_SIZE 54.0f
 #define BAR_Y 812.0f

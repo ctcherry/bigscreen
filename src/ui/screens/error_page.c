@@ -12,8 +12,8 @@
 #include "ui/grid_layout.h"
 #include "ui/screens/painter.h"
 
-#define TEXT_X 240.0f
-#define TEXT_W 1440.0f
+#define TEXT_X BS_CONTENT_LEFT /* where every page's content starts (ticket 29) */
+#define TEXT_W (BS_CONTENT_RIGHT - BS_CONTENT_LEFT)
 #define LEAD_SIZE 56.0f
 #define LEAD_LINE 74.0f
 #define MORE_SIZE 34.0f

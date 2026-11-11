@@ -13,11 +13,12 @@
 #include "ui/backdrop.h"
 #include "ui/cards.h"
 #include "ui/gfx.h"
+#include "ui/grid_layout.h"
 #include "ui/info_area.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
 
-#define LEFT 192.0f /* content edge, right of the rail */
+#define LEFT BS_CONTENT_LEFT /* content edge, beside the rail (ticket 29) */
 #define LOGO_BOTTOM 330.0f
 #define LOGO_MAX_W 760.0f
 #define LOGO_MAX_H 220.0f
@@ -116,7 +117,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     float btn_y = bs_info_area_draw(&m->info, &layout, ctx, &p->fade_end) + BTN_GAP_ABOVE;
     btn_y = btn_y < BTN_Y_MIN ? BTN_Y_MIN : btn_y > BTN_Y_MAX ? BTN_Y_MAX : btn_y;
     /* The Unplayable reason, a quiet line just above the buttons (21). */
-    bs_cant_play_line(ctx, m->info.unplayable, LEFT, btn_y - 30, 30, 1560);
+    bs_cant_play_line(ctx, m->info.unplayable, LEFT, btn_y - 30, 30, BS_CONTENT_RIGHT - LEFT);
 
     int focus;
     const bs_model_section *b = the_buttons(m, &focus);
