@@ -105,3 +105,8 @@ int bs_prefetch_preempt(int queued, int max, int wanted, int deep_queued)
         return 0;
     return short_by < deep_queued ? short_by : deep_queued;
 }
+
+bool bs_prefetch_directed(int env, int fb_w, int fb_h)
+{
+    return env >= 0 ? env == 1 : (long)fb_w * fb_h <= BS_PREFETCH_AUTO_MAX_PIXELS;
+}
