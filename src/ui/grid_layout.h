@@ -8,6 +8,8 @@
 #ifndef BS_UI_GRID_LAYOUT_H
 #define BS_UI_GRID_LAYOUT_H
 
+#include "ui/info_extent.h"
+
 #define BS_CANVAS_W 1920.0f
 #define BS_CANVAS_H 1080.0f
 /* 5% overscan-safe margins: text, buttons and chrome stay inside them.
@@ -36,6 +38,23 @@
  * strip; text blocks, lists and toasts end there. */
 #define BS_CONTENT_LEFT (BS_SIDE_EDGE + BS_SIDE_GAP)
 #define BS_CONTENT_RIGHT (BS_CANVAS_W - BS_CONTENT_LEFT)
+
+/* The focus ring (Home, Search): its gap from the card, its width and its
+ * glow. The ring and glow reach BS_FOCUS_OUTSET past a card's edge. */
+#define BS_RING_GAP 5.0f
+#define BS_RING_WIDTH 4.0f
+#define BS_RING_GLOW 10.0f
+#define BS_FOCUS_OUTSET (BS_RING_GAP + BS_RING_WIDTH + BS_RING_GLOW)
+/* Home's heading baseline to its cards' tops: the clear space a card gets
+ * below the text above it. */
+#define BS_TITLE_TO_CARD 30.0f
+/* Search (ticket 38): the information area's logo line and overview length,
+ * and the results' top below them: the worst case's lowest ink, then the
+ * focus ring and glow, then BS_TITLE_TO_CARD clear. */
+#define BS_SEARCH_LOGO_BOTTOM 210.0f
+#define BS_SEARCH_OVERVIEW_LINES 2
+#define BS_SEARCH_RESULTS_TOP \
+    (BS_INFO_OVERVIEW_BOTTOM(BS_SEARCH_LOGO_BOTTOM, BS_SEARCH_OVERVIEW_LINES) + BS_FOCUS_OUTSET + BS_TITLE_TO_CARD)
 
 typedef struct bs_rect {
     float x, y, w, h;

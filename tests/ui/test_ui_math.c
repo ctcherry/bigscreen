@@ -548,6 +548,19 @@ static void test_only_sides_at_the_canvas_edge_bleed(void)
     CHECK(RECT(r, 100 * s + ox, 100 * s, 200 * s, 50 * s));
 }
 
+/* ---- Search's results clear the overview (ticket 38) ---------------------- */
+
+static void test_search_results_clear_the_overview_and_the_focus_ring(void)
+{
+    /* The worst case: a two-line overview (the title's second line sits above the logo line). */
+    float header_bottom = BS_INFO_OVERVIEW_BOTTOM(BS_SEARCH_LOGO_BOTTOM, BS_SEARCH_OVERVIEW_LINES);
+    CHECK(header_bottom + BS_RING_GAP + BS_RING_WIDTH + BS_RING_GLOW <= BS_SEARCH_RESULTS_TOP);
+    /* And a clear gap beyond the glow, as Home leaves under a heading. */
+    CHECK(BS_SEARCH_RESULTS_TOP - header_bottom - BS_FOCUS_OUTSET >= BS_TITLE_TO_CARD);
+    /* A shorter overview leaves more. */
+    CHECK(BS_INFO_OVERVIEW_BOTTOM(BS_SEARCH_LOGO_BOTTOM, 1) < header_bottom);
+}
+
 int main(void)
 {
     RUN(test_the_backdrop_rule_is_fanart_else_poster);
@@ -582,5 +595,6 @@ int main(void)
     RUN(test_the_pointer_finds_a_row_card_only_where_it_shows);
     RUN(test_the_pointer_finds_the_item_drawn_under_it);
     RUN(test_pixels_map_back_to_the_canvas);
+    RUN(test_search_results_clear_the_overview_and_the_focus_ring);
     return test_report();
 }

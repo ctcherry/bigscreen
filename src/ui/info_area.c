@@ -4,16 +4,17 @@
 #include <string.h>
 
 #include "ui/gfx.h"
+#include "ui/info_extent.h"
 #include "ui/tween.h"
 
 /* At scale 1 (bs_info_layout.scale). */
 #define TITLE_SIZE (96.0f * S)
 #define TITLE_LINE (100.0f * S)
 #define DETAILS_SIZE (34.0f * S)
-#define DETAILS_GAP (64.0f * S) /* logo bottom to the details baseline */
-#define OVERVIEW_SIZE (36.0f * S)
-#define OVERVIEW_LINE (52.0f * S)
-#define OVERVIEW_GAP (74.0f * S) /* details baseline to the first overview baseline */
+#define DETAILS_GAP (BS_INFO_DETAILS_GAP * S) /* logo bottom to the details baseline */
+#define OVERVIEW_SIZE (BS_INFO_OVERVIEW_SIZE * S)
+#define OVERVIEW_LINE (BS_INFO_OVERVIEW_LINE * S)
+#define OVERVIEW_GAP (BS_INFO_OVERVIEW_GAP * S) /* details baseline to the first overview baseline */
 #define TAG_SIZE (28.0f * S)
 #define TAG_PAD (18.0f * S)
 

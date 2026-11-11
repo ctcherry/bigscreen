@@ -36,14 +36,14 @@
 #define RESULTS_GAP 82.0f /* the keyboard to the results */
 #define RESULTS_LEFT (LEFT + KEYS_W + RESULTS_GAP)
 #define RESULTS_W (BS_CONTENT_RIGHT - RESULTS_LEFT)
-#define RESULTS_TOP 400.0f
+#define RESULTS_TOP BS_SEARCH_RESULTS_TOP /* clear of the overview and the ring (ticket 38) */
 #define RESULT_COLUMNS 4
 #define RESULT_GAP_X 24.0f
 #define RESULT_GAP_Y 26.0f
 #define RESULT_W ((RESULTS_W - (RESULT_COLUMNS - 1) * RESULT_GAP_X) / RESULT_COLUMNS)
-#define RING_GAP 5.0f
-#define RING_WIDTH 4.0f
-#define RING_GLOW 10.0f
+#define RING_GAP BS_RING_GAP
+#define RING_WIDTH BS_RING_WIDTH
+#define RING_GLOW BS_RING_GLOW
 #define PREFETCH_ROWS 1 /* either side (BIGSCREEN_EXP_PREFETCH=0) */
 static const bs_prefetch_reach REACH = {.screens = 1.0f, .run_screens = 2.0f, .min_ahead = 1, .behind = 1};
 
@@ -284,11 +284,11 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     if (m->info.present) {
         bs_info_layout layout = {
             .x = RESULTS_LEFT,
-            .logo_bottom = 210,
+            .logo_bottom = BS_SEARCH_LOGO_BOTTOM,
             .logo_max_w = 560,
             .logo_max_h = 110,
             .width = RESULTS_W,
-            .overview_lines = 2,
+            .overview_lines = BS_SEARCH_OVERVIEW_LINES,
         };
         bs_info_area_draw(&m->info, &layout, ctx, &p->fade_end);
     }
