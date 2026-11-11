@@ -37,6 +37,7 @@ core_tests = [
   'test_help',
   'test_input_mapper',
   'test_pad_mouse',
+  'test_edge_scroll',
   'test_movie_page',
   'test_movies_grid',
   'test_notices',

@@ -60,6 +60,23 @@
 #define BS_REPEAT_FAST_AFTER_MS 2000
 #define BS_LONG_PRESS_MS 500
 
+/* Mouse edge scroll on Home's rows (Windows ticket 47). Resting the
+ * pointer in the strip at either end of a row scrolls it a card at a time;
+ * hovering a card elsewhere only moves focus and never slides the row.
+ * The zone is in canvas units (1920x1080), so it scales with the UI: 80 px
+ * at 1080p, 160 px at 4K. 80 is about a fifth of a landscape card and two
+ * fifths of a poster: easy to find on a TV from the couch, yet clear of
+ * the cards' middles. The right zone sits on the screen's edge, where the
+ * pointer stops, so it is easy to hit; the left one starts at the rail's
+ * edge. The dwell lets a pointer cross a zone (on its way to the rail, or
+ * between rows) without scrolling: a deliberate pass over 80 px takes well
+ * under 0.4 s. Then one card per step, ~2.5 cards a second: slow enough to
+ * read each card as it comes in, a 20-card row (BS_HOME_ROW_CAP) in ~8 s.
+ * The same 400 ms as a held key's first repeat, so it feels the same. */
+#define BS_EDGE_ZONE_W 80.0f  /* canvas units, from the row's end inwards */
+#define BS_EDGE_DWELL_MS 400  /* resting this long in a zone starts the scroll */
+#define BS_EDGE_STEP_MS 400   /* then a card this often while it rests there */
+
 /* The keys overlay (Windows ticket 36): it closes by itself after this long
  * with no input. */
 #define BS_HELP_TIMEOUT_MS 30000

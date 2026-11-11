@@ -2,6 +2,8 @@
 
 #include <math.h>
 
+#include "core/tunables.h"
+
 bs_view bs_view_fit(int fb_w, int fb_h)
 {
     if (fb_w <= 0 || fb_h <= 0)
@@ -139,4 +141,44 @@ float bs_row_card_alpha(bs_rect card)
     float shown = card.x + card.w - BS_ROW_CLIP_LEFT;
     float a = (shown - card.w * 0.1f) / (card.w * 0.4f);
     return a < 0 ? 0 : a > 1 ? 1 : a;
+}
+
+/* ---- The mouse on a row (Windows ticket 47) ---- */
+
+static float row_pitch(const bs_row_layout *r) { return r->card_w + r->gap; }
+
+/* The first card wholly in view at this slide, and how many fit. */
+static int row_first(const bs_row_layout *r, float slide)
+{
+    int k = (int)floorf(slide / row_pitch(r) + 0.5f);
+    return k < 0 ? 0 : k;
+}
+
+static int row_fit(const bs_row_layout *r)
+{
+    int fit = (int)floorf((BS_CANVAS_W - r->left + r->gap) / row_pitch(r) + 1e-3f);
+    return fit < 1 ? 1 : fit;
+}
+
+float bs_row_slide_for_pointer(const bs_row_layout *r, int focus, float current)
+{
+    int k = row_first(r, current), fit = row_fit(r);
+    if (focus < k)
+        k = focus < 0 ? 0 : focus;
+    else if (focus >= k + fit)
+        k = focus - fit + 1;
+    return (float)k * row_pitch(r);
+}
+
+int bs_row_edge_item(const bs_row_layout *r, float slide, int count, int dir)
+{
+    int k = row_first(r, slide);
+    int item = dir < 0 ? k - 1 : k + row_fit(r);
+    return item >= 0 && item < count ? item : -1;
+}
+
+bs_rect bs_row_edge_zone(const bs_row_layout *r, int dir)
+{
+    float x = dir < 0 ? BS_ROW_CLIP_LEFT : BS_CANVAS_W - BS_EDGE_ZONE_W;
+    return (bs_rect){x, r->top, BS_EDGE_ZONE_W, r->card_h};
 }

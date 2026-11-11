@@ -148,4 +148,19 @@ float bs_row_card_alpha(bs_rect card);
  * clip, and where the pointer finds a card). w <= 0 when none of it shows. */
 bs_rect bs_row_visible(bs_rect r);
 
+/* The mouse on a row (Windows ticket 47). Hovering a card moves focus but
+ * must not slide the row from under the pointer, so with focus moved by
+ * the pointer the row keeps `current` (its slide now, a whole number of
+ * cards) while the focused card is wholly in view, else slides the least
+ * whole number of cards that brings it in. */
+float bs_row_slide_for_pointer(const bs_row_layout *r, int focus, float current);
+/* The card a step of the edge scroll brings into view at this slide: dir
+ * -1 the one just gone under the left area, +1 the first not wholly in
+ * view on the right. -1 when there is none (the zone is then left out). */
+int bs_row_edge_item(const bs_row_layout *r, float slide, int count, int dir);
+/* The edge zone at the row's left end (dir -1: from the rail's edge) or
+ * right end (+1: the canvas's edge), BS_EDGE_ZONE_W wide, as tall as the
+ * cards. */
+bs_rect bs_row_edge_zone(const bs_row_layout *r, int dir);
+
 #endif

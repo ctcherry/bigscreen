@@ -8,6 +8,7 @@
 
 #include "core/core.h"
 #include "core/core_internal.h"
+#include "core/edge_scroll.h"
 #include "core/log.h"
 #include "core/pad_mapper.h"
 #include "core/rail.h"
@@ -203,8 +204,25 @@ static void wheel(bs_core *core, const bs_raw_mouse *e)
         steps(core, wheel_action(kind, rail, false, e->wheel_x), e->wheel_x);
 }
 
+/* A move (Windows ticket 47): in a row's edge zone the edge scroll takes
+ * it (focus stays put until the dwell has passed); anywhere else focus
+ * follows the pointer, and the row doesn't slide for it. */
+static void moved(bs_core *core, const bs_raw_mouse *e)
+{
+    bs_edge_scroll *edge = bs_core_edge_scroll(core);
+    const bs_ports *ports = bs_core_ports(core);
+    if (bs_edge_scroll_on_move(edge, &e->edge, ports->clock->monotonic_ms(ports->clock->self)))
+        return;
+    if (target_present(&e->target) && bs_core_focus(core, &e->target) && !edge->pointer_focus) {
+        edge->pointer_focus = true;
+        bs_core_model_changed(core);
+    }
+}
+
 void bs_core_on_mouse(bs_core *core, const bs_raw_mouse *event)
 {
+    if (event->kind != BS_MOUSE_MOVED)
+        bs_edge_scroll_stop(bs_core_edge_scroll(core), false); /* a click, the wheel: stop (ticket 47) */
     /* The keys overlay (ticket 36): any click closes it, without acting
      * beneath; the wheel keeps it up, a move does nothing. */
     if (bs_core_help_shown(core)) {
@@ -214,8 +232,7 @@ void bs_core_on_mouse(bs_core *core, const bs_raw_mouse *event)
     }
     switch (event->kind) {
     case BS_MOUSE_MOVED:
-        if (target_present(&event->target))
-            bs_core_focus(core, &event->target);
+        moved(core, event);
         break;
     case BS_MOUSE_CLICK:
         click(core, &event->target);

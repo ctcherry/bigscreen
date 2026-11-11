@@ -101,10 +101,22 @@ typedef enum bs_mouse_kind {
     BS_MOUSE_WHEEL, /* scrolls the row or grid under the pointer */
 } bs_mouse_kind;
 
+/* Windows ticket 47: an edge zone of a card row (Home's), the strip at
+ * either end of the row that scrolls it while the pointer rests there
+ * (BS_EDGE_* in tunables.h). dir 0 = not in one; -1 the left zone, +1 the
+ * right. `item` is the card a first step brings into view; each further
+ * step brings the next. Zones exist only where the row has more that way. */
+typedef struct bs_pointer_edge {
+    int dir;
+    int section; /* of model->sections (never the overlay's) */
+    int item;
+} bs_pointer_edge;
+
 typedef struct bs_raw_mouse {
     bs_mouse_kind kind;
     bs_pointer_target target;
     int wheel_x, wheel_y; /* whole notches; y > 0 = away from the Household (up), x > 0 = right */
+    bs_pointer_edge edge; /* Windows ticket 47: BS_MOUSE_MOVED only; in a zone, hover doesn't move focus */
 } bs_raw_mouse;
 
 void bs_core_on_mouse(bs_core *core, const bs_raw_mouse *event);

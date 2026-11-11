@@ -104,5 +104,8 @@ struct bs_screen *bs_core_top_screen(bs_core *core);
 struct bs_rail *bs_core_rail(bs_core *core);
 bs_pad_mapper *bs_core_pad_mapper(bs_core *core);
 void bs_core_model_changed(bs_core *core);
+/* The mouse's edge scroll (Windows ticket 47, edge_scroll.h). */
+struct bs_edge_scroll;
+struct bs_edge_scroll *bs_core_edge_scroll(bs_core *core);
 
 #endif

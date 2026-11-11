@@ -16,6 +16,12 @@
  * margin the text keeps, and slide under the left area to the rail's edge
  * (bs_row_layout, ticket 31).
  *
+ * The mouse (Windows ticket 47): hovering a card moves focus without
+ * sliding the row (bs_row_slide_for_pointer); resting in the strip at
+ * either end of the focused row, where it has more that way, scrolls it
+ * (the core times it; the zones go in with the hit rects).
+ * BIGSCREEN_DEBUG_EDGE_ZONES=1 tints the zones, to check them by eye.
+ *
  * Empty states: the section's sentence centred on the screen, no backdrop.
  */
 #include <stdlib.h>
@@ -139,8 +145,9 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     const bs_model_section *s = &m->sections[m->focus.section];
     float sy = title_y[m->focus.section] - ROW_TITLE_Y;
     bs_row_layout row = row_layout(s, ROW_TITLE_Y + TITLE_TO_CARD);
-    float sx = bs_row_slide_for_focus(&row, m->focus.item);
     int slot = slot_of(s);
+    float sx = m->focus_by_pointer ? bs_row_slide_for_pointer(&row, m->focus.item, (float)p->scroll_x[slot].to)
+                                   : bs_row_slide_for_focus(&row, m->focus.item);
     if (entered)
         for (int i = 0; i < MAX_ROWS; i++)
             p->track[i] = (bs_prefetch_track){0};
@@ -180,6 +187,36 @@ static double animations_end(const void *state, double now)
         if (bs_tween_active(tw[i], now) && bs_tween_end_ms(tw[i]) > end)
             end = bs_tween_end_ms(tw[i]);
     return end;
+}
+
+/* BIGSCREEN_DEBUG_EDGE_ZONES=1: the edge zones tinted (ticket 47). */
+static bool debug_zones(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("BIGSCREEN_DEBUG_EDGE_ZONES");
+        on = v && strcmp(v, "1") == 0;
+    }
+    return on;
+}
+
+/* The focused row's edge zones, where it has more that way, for the
+ * pointer (Windows ticket 47). */
+static void edge_zones(home_paint *p, const bs_screen_model *m, const bs_model_section *s, const bs_row_layout *row)
+{
+    float target = (float)p->scroll_x[slot_of(s)].to;
+    for (int dir = -1; dir <= 1; dir += 2) {
+        int item = bs_row_edge_item(row, target, (int)s->item_count, dir);
+        if (item < 0)
+            continue;
+        bs_rect zone = bs_row_edge_zone(row, dir);
+        bs_hit_edge(m, s, dir, item, zone);
+        if (debug_zones()) {
+            bs_gfx_rrect(zone, 0, (bs_color){1, 0, 0.8f, 0.35f}, (bs_color){1, 0, 0.8f, 0.35f});
+            float x = dir < 0 ? zone.x + zone.w : zone.x;
+            bs_gfx_line(x, zone.y, x, zone.y + zone.h, 3, (bs_color){1, 0, 0.8f, 1});
+        }
+    }
 }
 
 enum { WANT_SOON, WANT_VIEW, WANT_NEAR };
@@ -257,6 +294,10 @@ static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m,
         if (end > p->fade_end)
             p->fade_end = end;
     }
+    /* Only the focused row has zones: a first step on another row would
+     * slide the rows up from under the pointer. */
+    if (fade >= 0.5f && m->focus.section >= 0 && s == &m->sections[m->focus.section])
+        edge_zones(p, m, s, &row);
     if (directed && first >= 0) {
         /* Ahead the way the row slides, nearest first, and one behind. */
         int slots[32];
