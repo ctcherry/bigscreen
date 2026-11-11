@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ui/accent.h"
 #include "ui/hit.h"
 #include "ui/backdrop.h"
 #include "ui/cards.h"
@@ -303,7 +304,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
                      (float)bs_tween_value(&p->ring_y, ctx->now_ms) - RING_GAP,
                      (float)bs_tween_value(&p->ring_w, ctx->now_ms) + 2 * RING_GAP,
                      (float)bs_tween_value(&p->ring_h, ctx->now_ms) + 2 * RING_GAP};
-        bs_gfx_ring(r, BS_CARD_RADIUS + RING_GAP, RING_WIDTH, RING_GLOW, BS_COLOR_AMBER);
+        bs_gfx_ring(r, BS_CARD_RADIUS + RING_GAP, RING_WIDTH, RING_GLOW, bs_accent());
     }
     bs_gfx_clip(NULL);
 }

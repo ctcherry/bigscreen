@@ -57,6 +57,30 @@ static void test_core_restarts_over_existing_stores(void)
     test_env_free(env);
 }
 
+/* Windows ticket 33: the config's [ui] accent reaches the UI through the
+ * Screen Model; with no config (the Error page) it is the amber. */
+static void test_the_model_carries_the_accent(void)
+{
+    test_env *env = test_env_new();
+    const bs_screen_model *m = bs_core_model(test_env_start(env));
+    CHECK(m->accent.r == 1.0f && m->accent.g == 0.74f && m->accent.b == 0.36f);
+    test_env_free(env);
+
+    env = test_env_new();
+    char *toml = bs_xasprintf("%s[ui]\naccent = \"#4060E0\"\n", test_minimal_config);
+    test_env_load_config(env, toml);
+    m = bs_core_model(test_env_start(env));
+    CHECK(m->accent.r == 0x40 / 255.0f && m->accent.g == 0x60 / 255.0f && m->accent.b == 0xE0 / 255.0f);
+    free(toml);
+    test_env_free(env);
+
+    env = test_env_new();
+    test_env_write(env, "config/bigscreen/config.toml", "[ui]\naccent = \"#4060E0\"\n", 0600);
+    m = bs_core_model(test_env_launch(env));
+    CHECK(m->accent.r == 1.0f && m->accent.g == 0.74f && m->accent.b == 0.36f);
+    test_env_free(env);
+}
+
 static void test_core_rebuilds_a_deleted_catalog(void)
 {
     test_env *env = test_env_new();
@@ -114,6 +138,7 @@ int main(void)
     RUN(test_core_starts_over_fakes_with_wal_stores);
     RUN(test_core_restarts_over_existing_stores);
     RUN(test_core_rebuilds_a_deleted_catalog);
+    RUN(test_the_model_carries_the_accent);
     RUN(test_core_reports_an_unwritable_data_dir);
     RUN(test_core_sleeps_until_the_next_quick_check_when_idle);
     return test_report();

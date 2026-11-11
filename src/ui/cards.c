@@ -4,6 +4,7 @@
  */
 #include "ui/cards.h"
 
+#include "ui/accent.h"
 #include "ui/text.h"
 #include "ui/tween.h"
 
@@ -67,7 +68,7 @@ void bs_card_draw_marks(const bs_model_item *item, bs_rect r)
         bs_color track = {0.05f, 0.05f, 0.06f, 0.7f};
         bs_gfx_rrect((bs_rect){r.x + inset, y, w, h}, h / 2, track, track);
         float fw = w * f < h ? h : w * f;
-        bs_gfx_rrect((bs_rect){r.x + inset, y, fw, h}, h / 2, BS_COLOR_AMBER, BS_COLOR_AMBER);
+        bs_gfx_rrect((bs_rect){r.x + inset, y, fw, h}, h / 2, bs_accent(), bs_accent());
     }
 }
 

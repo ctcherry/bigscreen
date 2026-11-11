@@ -57,6 +57,7 @@ typedef enum key_kind {
     KEY_BOOL,
     KEY_INT,
     KEY_LANGUAGES,
+    KEY_COLOR, /* a bad one warns and keeps the default: it only changes how things look */
 } key_kind;
 
 typedef struct key_spec {
@@ -94,6 +95,7 @@ static const key_spec playback_keys[] = {
 
 static const key_spec ui_keys[] = {
     {"fullscreen", KEY_BOOL, AT(ui.fullscreen), 0, 0, NULL, NULL},
+    {"accent", KEY_COLOR, AT(ui.accent), 0, 0, NULL, NULL},
 };
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -127,6 +129,79 @@ static bool string_list(toml_datum_t d, char ***out, size_t *out_count)
     *out = items;
     *out_count = (size_t)d.u.arr.size;
     return true;
+}
+
+static int hex_digit(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+/* "#RRGGBB" or "RRGGBB"; false if it isn't one. */
+static bool parse_hex_color(const char *s, bs_rgb *out)
+{
+    if (*s == '#')
+        s++;
+    if (strlen(s) != 6)
+        return false;
+    int v[3];
+    for (int i = 0; i < 3; i++) {
+        int hi = hex_digit(s[2 * i]), lo = hex_digit(s[2 * i + 1]);
+        if (hi < 0 || lo < 0)
+            return false;
+        v[i] = hi * 16 + lo;
+    }
+    *out = bs_rgb_from_bytes(v[0], v[1], v[2]);
+    return true;
+}
+
+/* A colour key: "#RRGGBB", "RRGGBB" or [r, g, b] (0-255). A bad value
+ * warns, naming the key, and the default stays. */
+static void apply_color(parser *p, const char *key, toml_datum_t d, bs_rgb *out)
+{
+    if (d.type == TOML_STRING) {
+        if (!parse_hex_color(d.u.s, out))
+            WARN(p, key, d,
+                 "%s \"%s\" isn't a colour. Write it as \"#RRGGBB\", such as \"#FFBD5C\". "
+                 "Using the default amber.",
+                 key, d.u.s);
+        return;
+    }
+    if (d.type == TOML_ARRAY) {
+        bool three = d.u.arr.size == 3;
+        for (int i = 0; three && i < 3; i++)
+            three = d.u.arr.elem[i].type == TOML_INT64;
+        if (!three) {
+            WARN(p, key, d,
+                 "%s must list three whole numbers, red, green and blue, such as [255, 189, 92]. "
+                 "Using the default amber.",
+                 key);
+            return;
+        }
+        int64_t v[3];
+        for (int i = 0; i < 3; i++)
+            v[i] = d.u.arr.elem[i].u.int64;
+        for (int i = 0; i < 3; i++) {
+            if (v[i] < 0 || v[i] > 255) {
+                WARN(p, key, d,
+                     "%s [%lld, %lld, %lld] has a value outside 0-255. Each of red, green and blue is 0 to 255, "
+                     "such as [255, 189, 92]. Using the default amber.",
+                     key, (long long)v[0], (long long)v[1], (long long)v[2]);
+                return;
+            }
+        }
+        *out = bs_rgb_from_bytes((int)v[0], (int)v[1], (int)v[2]);
+        return;
+    }
+    WARN(p, key, d,
+         "%s must be a colour, \"#RRGGBB\" in quotes or [red, green, blue], such as \"#FFBD5C\" or "
+         "[255, 189, 92]. Using the default amber.",
+         key);
 }
 
 static void apply_typed_key(parser *p, const key_spec *spec, const char *key, toml_datum_t d)
@@ -213,6 +288,9 @@ static void apply_typed_key(parser *p, const key_spec *spec, const char *key, to
         *list = (bs_string_list){.items = items, .count = count};
         return;
     }
+    case KEY_COLOR:
+        apply_color(p, key, d, (bs_rgb *)base);
+        return;
     }
 }
 
@@ -686,6 +764,7 @@ static void set_defaults(bs_config *c)
     c->playback.relock_delay_59_60_ms = DEFAULT_RELOCK_59_60_MS;
     c->playback.cache_mb = DEFAULT_CACHE_MB;
     c->ui.fullscreen = DEFAULT_FULLSCREEN;
+    c->ui.accent = BS_ACCENT_DEFAULT;
 }
 
 static void free_source(bs_source_config *s)

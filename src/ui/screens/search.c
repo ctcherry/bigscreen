@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ui/accent.h"
 #include "ui/backdrop.h"
 #include "ui/cards.h"
 #include "ui/gfx.h"
@@ -176,7 +177,7 @@ static void draw_query(bs_paint_ctx *ctx, const bs_screen_model *m)
         bs_text_draw(ctx->text, BS_FONT_MEDIUM, 42, x, baseline, q, BS_COLOR_TEXT);
         x += bs_text_width(ctx->text, BS_FONT_MEDIUM, 42, q) + 4;
     }
-    bs_gfx_rrect((bs_rect){x, r.y + 18, 4, r.h - 36}, 2, BS_COLOR_AMBER, BS_COLOR_AMBER); /* the caret */
+    bs_gfx_rrect((bs_rect){x, r.y + 18, 4, r.h - 36}, 2, bs_accent(), bs_accent()); /* the caret */
 }
 
 static void draw_keyboard(bs_paint_ctx *ctx, const bs_screen_model *m, const bs_model_section *kb)
@@ -299,7 +300,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
                      (float)bs_tween_value(&p->ring_y, ctx->now_ms) - gap,
                      (float)bs_tween_value(&p->ring_w, ctx->now_ms) + 2 * gap,
                      (float)bs_tween_value(&p->ring_h, ctx->now_ms) + 2 * gap};
-        bs_gfx_ring(r, (focus_in(m, g) ? BS_CARD_RADIUS : KEY_RADIUS) + gap, RING_WIDTH, RING_GLOW, BS_COLOR_AMBER);
+        bs_gfx_ring(r, (focus_in(m, g) ? BS_CARD_RADIUS : KEY_RADIUS) + gap, RING_WIDTH, RING_GLOW, bs_accent());
     }
 }
 

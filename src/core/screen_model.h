@@ -35,6 +35,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/rgb.h"
 #include "core/screens/screen_kind.h"
 #include "core/util.h"
 
@@ -330,6 +331,10 @@ typedef struct bs_screen_model {
      * the core has taken (never while wants_text). The loop toggles the
      * window each time it moves. */
     uint32_t fullscreen_toggles;
+    /* Appended by Windows ticket 33: the accent colour (the config's
+     * [ui] accent; BS_ACCENT_DEFAULT, the amber, without a config). The
+     * renderer derives every accent shade from it. */
+    bs_rgb accent;
 } bs_screen_model;
 
 /* ---- Reading ------------------------------------------------------------ */

@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ui/accent.h"
 #include "ui/hit.h"
 #include "ui/backdrop.h"
 #include "ui/cards.h"
@@ -191,15 +192,15 @@ static void draw_mark(const bs_model_item *item, float cy)
         bs_cant_play_glyph(COL_MARK, cy, 32, BS_COLOR_CANT_PLAY);
     } else if (item->watched) {
         float cx = COL_MARK;
-        bs_gfx_line(cx - 16, cy + 1, cx - 5, cy + 12, 4.5f, BS_COLOR_AMBER);
-        bs_gfx_line(cx - 5, cy + 12, cx + 17, cy - 13, 4.5f, BS_COLOR_AMBER);
+        bs_gfx_line(cx - 16, cy + 1, cx - 5, cy + 12, 4.5f, bs_accent());
+        bs_gfx_line(cx - 5, cy + 12, cx + 17, cy - 13, 4.5f, bs_accent());
     } else if (item->progress > 0) {
         float w = 180, h = 10, x = COL_MARK - w / 2;
         float f = item->progress > 1 ? 1 : (float)item->progress;
         bs_color track = {0.94f, 0.92f, 0.88f, 0.22f};
         bs_gfx_rrect((bs_rect){x, cy - h / 2, w, h}, h / 2, track, track);
         float fw = w * f < h ? h : w * f;
-        bs_gfx_rrect((bs_rect){x, cy - h / 2, fw, h}, h / 2, BS_COLOR_AMBER, BS_COLOR_AMBER);
+        bs_gfx_rrect((bs_rect){x, cy - h / 2, fw, h}, h / 2, bs_accent(), bs_accent());
     } else {
         float d = 30;
         bs_gfx_ring((bs_rect){COL_MARK - d / 2, cy - d / 2, d, d}, d / 2, 3, 0, BS_COLOR_TEXT);
@@ -276,8 +277,8 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         bs_hit_item(m, s.buttons, 0, r);
         bs_color text = BS_COLOR_TEXT;
         if (item->primary && !item->disabled) {
-            bs_gfx_rrect(r, BTN_RADIUS, BS_COLOR_AMBER, (bs_color){0.95f, 0.66f, 0.30f, 1});
-            text = BS_COLOR_BG;
+            bs_gfx_rrect(r, BTN_RADIUS, bs_accent(), bs_accent_low());
+            text = bs_accent_on();
         } else {
             bs_gfx_rrect(r, BTN_RADIUS, (bs_color){0.16f, 0.16f, 0.18f, 0.88f}, (bs_color){0.09f, 0.09f, 0.10f, 0.88f});
             if (item->disabled)
@@ -330,7 +331,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
                      tab->lines[0] ? tab->lines[0] : "",
                      tab->selected ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.72f});
         if (tab->selected)
-            bs_gfx_rrect((bs_rect){at - 10, TAB_BAR_Y, tw[i] + 20, 6}, 3, BS_COLOR_AMBER, BS_COLOR_AMBER);
+            bs_gfx_rrect((bs_rect){at - 10, TAB_BAR_Y, tw[i] + 20, 6}, 3, bs_accent(), bs_accent());
         if (s.focus_kind == BS_SECTION_TABS && (int)i == s.focus_item) {
             ring = (bs_rect){tx[i] - want - TAB_PAD, TABS_BASELINE - 46, tw[i] + 2 * TAB_PAD, 66};
             have_ring = true;
@@ -377,7 +378,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
                      (float)bs_tween_value(&p->ring_w, ctx->now_ms), (float)bs_tween_value(&p->ring_h, ctx->now_ms)};
         bs_gfx_clip(NULL);
         bs_gfx_ring((bs_rect){r.x - RING_GAP, r.y - RING_GAP, r.w + 2 * RING_GAP, r.h + 2 * RING_GAP},
-                    RING_RADIUS + RING_GAP, 4, 10, BS_COLOR_AMBER);
+                    RING_RADIUS + RING_GAP, 4, 10, bs_accent());
     }
     bs_gfx_clip(NULL);
 }

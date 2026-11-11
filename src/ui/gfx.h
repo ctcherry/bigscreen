@@ -40,12 +40,12 @@ typedef struct bs_color {
     float r, g, b, a; /* straight (not premultiplied) */
 } bs_color;
 
-/* The palette of direction A, "Cinematic quiet". Amber is for focus,
- * progress and the primary action only. */
+/* The palette of direction A, "Cinematic quiet". The accent (amber by
+ * default, ui/accent.h) is for focus, progress and the primary action
+ * only. */
 #define BS_COLOR_BG ((bs_color){0.035f, 0.035f, 0.043f, 1})
 #define BS_COLOR_TEXT ((bs_color){0.94f, 0.92f, 0.88f, 1})
 #define BS_COLOR_TEXT_DIM ((bs_color){0.94f, 0.92f, 0.88f, 0.55f})
-#define BS_COLOR_AMBER ((bs_color){1.0f, 0.74f, 0.36f, 1})
 
 /* Where linked programs are saved and loaded from (<cache_dir>/gl), so
  * later starts skip the compiler; NULL = nowhere. With the GL context

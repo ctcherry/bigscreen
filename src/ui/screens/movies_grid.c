@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "ui/accent.h"
 #include "ui/cards.h"
 #include "ui/grid_layout.h"
 #include "ui/hit.h"
@@ -150,7 +151,7 @@ static void draw_header(bs_paint_ctx *ctx, const bs_screen_model *m, const bs_gr
         bs_rect r = {x, HEADER_BASELINE - 42, widths[k], HEADER_H};
         bool focused = (int)k == focus;
         bs_color fill = focused ? (bs_color){0.94f, 0.92f, 0.88f, 0.20f}
-                                : b->selected ? (bs_color){1.0f, 0.74f, 0.36f, 0.22f}
+                                : b->selected ? bs_accent_tint(0.22f)
                                               : (bs_color){0.94f, 0.92f, 0.88f, 0.09f};
         bs_gfx_rrect(r, HEADER_H / 2, fill, fill);
         bs_hit_item(m, h, (int)k, r);
@@ -158,10 +159,10 @@ static void draw_header(bs_paint_ctx *ctx, const bs_screen_model *m, const bs_gr
         bs_text_draw(ctx->text, BS_FONT_MEDIUM, HEADER_SIZE, tx, HEADER_BASELINE, b->lines[0], BS_COLOR_TEXT_DIM);
         tx += bs_text_width(ctx->text, BS_FONT_MEDIUM, HEADER_SIZE, b->lines[0]) + 16;
         bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, HEADER_SIZE, tx, HEADER_BASELINE, b->lines[1] ? b->lines[1] : "",
-                     b->selected ? BS_COLOR_AMBER : BS_COLOR_TEXT);
+                     b->selected ? bs_accent() : BS_COLOR_TEXT);
         if (focused)
             bs_gfx_ring((bs_rect){r.x - 4, r.y - 4, r.w + 8, r.h + 8}, HEADER_H / 2 + 4, RING_WIDTH, RING_GLOW,
-                        BS_COLOR_AMBER);
+                        bs_accent());
         x -= 18;
     }
 }
@@ -184,11 +185,11 @@ static void draw_strip(bs_paint_ctx *ctx, const bs_screen_model *m)
         bs_hit_item(m, s, (int)i, (bs_rect){cx - STRIP_PILL_W / 2, cy - pitch / 2, STRIP_PILL_W, pitch});
         const char *letter = it->lines[0] ? it->lines[0] : "";
         bool here = has_focus && (int)i == focus;
-        bs_color color = here ? BS_COLOR_BG : it->disabled ? (bs_color){0.94f, 0.92f, 0.88f, 0.28f}
-                         : it->selected ? BS_COLOR_AMBER : BS_COLOR_TEXT;
+        bs_color color = here ? bs_accent_on() : it->disabled ? (bs_color){0.94f, 0.92f, 0.88f, 0.28f}
+                         : it->selected ? bs_accent() : BS_COLOR_TEXT;
         if (here)
             bs_gfx_rrect((bs_rect){cx - STRIP_PILL_W / 2, cy - pitch / 2 + 1, STRIP_PILL_W, pitch - 2}, pitch / 2,
-                         BS_COLOR_AMBER, BS_COLOR_AMBER);
+                         bs_accent(), bs_accent());
         float w = bs_text_width(ctx->text, BS_FONT_SEMIBOLD, STRIP_SIZE, letter);
         bs_text_draw(ctx->text, here || it->selected ? BS_FONT_SEMIBOLD : BS_FONT_MEDIUM, STRIP_SIZE, cx - w / 2,
                      cy + STRIP_SIZE * 0.36f, letter, color);
@@ -273,7 +274,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         r.y -= RING_GAP;
         r.w += 2 * RING_GAP;
         r.h += 2 * RING_GAP;
-        bs_gfx_ring(r, BS_CARD_RADIUS + RING_GAP, RING_WIDTH, RING_GLOW, BS_COLOR_AMBER);
+        bs_gfx_ring(r, BS_CARD_RADIUS + RING_GAP, RING_WIDTH, RING_GLOW, bs_accent());
     }
     bs_gfx_clip(NULL);
     draw_strip(ctx, m);
