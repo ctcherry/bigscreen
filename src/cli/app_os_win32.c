@@ -37,6 +37,7 @@
 #include "platform/display_port.h"
 #include "platform/instance.h"
 #include "platform/instance_win32.h"
+#include "ui/mono.h"
 #include "ui/player_mpv.h"
 #include "ui/ui.h"
 
@@ -67,10 +68,7 @@ static void session_ending(void *ctx)
 bs_app_os *bs_app_os_start(const bs_paths *paths)
 {
     bs_app_os *os = bs_xcalloc(1, sizeof *os);
-    /* The Display Mode Switcher first: it puts back a mode a killed run
-     * left switched (the backstop, ADR 0011), even before the checks. Dev:
-     * $BIGSCREEN_OUTPUT names the Display to switch. */
-    os->display = bs_display_adapter_create(paths->dirs.cache, getenv("BIGSCREEN_OUTPUT"));
+    double t0 = bs_mono_ms();
     /* The window class a second launch finds the window by, registered
      * before SDL_Init so SDL's window gets it (CS_OWNDC for GL, as SDL's
      * own class). */
@@ -81,12 +79,26 @@ bs_app_os *bs_app_os_start(const bs_paths *paths)
             BS_LOG_W("app", "can't register the window class %s (%s); a second launch won't raise this one",
                      window_class, SDL_GetError());
     }
+    double t1 = bs_mono_ms();
     /* With the single-instance lock: second launches ask this window to
-     * raise, once it is open. */
+     * raise, once it is open. Both stay on this thread: the window class
+     * must be registered before SDL_Init, and the listener subclasses the
+     * window from the thread that owns it (bs_ui_raise_attach). */
     bs_instance_listen_start();
     /* With or without the lock: never block the session's end, and save
      * and restore before it. */
     bs_instance_win32_on_session_end(session_ending, os);
+    double t2 = bs_mono_ms();
+    /* The Display Mode Switcher. It puts back a mode a killed run left
+     * switched (the backstop, ADR 0011): with a marker, here, before the
+     * window; without one, it opens on its own thread beside SDL, the
+     * window and GL (its Display reads took ~100 ms on winbox), and the
+     * loop takes it over before the first frame. Dev: $BIGSCREEN_OUTPUT
+     * names the Display to switch. */
+    os->display = bs_display_adapter_create_beside(paths->dirs.cache, getenv("BIGSCREEN_OUTPUT"));
+    BS_LOG_I("app", "display and instance, ms: the window class %.1f, the raise listener %.1f, the Display "
+                    "adapter %.1f",
+             t1 - t0, t2 - t1, bs_mono_ms() - t2);
     return os;
 }
 

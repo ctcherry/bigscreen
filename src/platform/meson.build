@@ -121,7 +121,7 @@ instance_dep = declare_dependency(
 bigscreen_display_port = static_library('bigscreen_display_port',
   files('display_port.c'),
   include_directories: src_inc,
-  dependencies: [core_dep, platform_dep, display_shared_dep, m_dep],
+  dependencies: [core_dep, platform_dep, display_shared_dep, threads_dep, m_dep],
 )
 
 display_port_dep = declare_dependency(

@@ -28,7 +28,8 @@
  * found, its name sticks: while it is gone the adapter doesn't switch
  * another one in its place (ticket 17). It moves only when the loop says
  * the window moved (bs_display_adapter_follow_default) and nothing is
- * switched. Main thread only.
+ * switched. Main thread only, apart from the open beside the window
+ * (bs_display_adapter_create_beside).
  *
  * Display loss (ticket 17): the backend's gone/back events for that
  * Display are delivered by the drain, in order with the answers. The
@@ -50,6 +51,21 @@ typedef struct bs_display_adapter bs_display_adapter;
  * current_mode answers false), then restores a leftover marker in
  * `cache_dir`, waiting up to a few seconds for the compositor. */
 bs_display_adapter *bs_display_adapter_create(const char *cache_dir, const char *output);
+/* As bs_display_adapter_create, but off the caller's critical path (the
+ * cold start, ticket 27): without a leftover marker the open (backend,
+ * Display reads, backstop) runs on a helper thread while the window
+ * starts, and the first call below that needs the adapter joins it, so
+ * the helper and the caller never use it at the same time. The loop's
+ * first such call (bs_display_adapter_set_wake, from bs_workers_start) comes
+ * before the first frame, so before any input, Play or switch. With a
+ * marker (or an unreadable one) the open runs here, as before: the
+ * Display is put back before the window opens on it. */
+bs_display_adapter *bs_display_adapter_create_beside(const char *cache_dir, const char *output);
+/* create_beside's choice: true to open on the helper thread. marker_err is
+ * what reading the marker gave (ENOENT: none); exp is
+ * $BIGSCREEN_EXP_DISPLAY_BESIDE ("0" opens first, as before; NULL for
+ * unset). */
+bool bs_display_adapter_open_beside(int marker_err, const char *exp);
 /* The first two steps of destroy, repeatable: waits for an answer in
  * flight and puts back a mode still switched. The quit path calls it before
  * telling the Supervisor "closing" (ticket 28). */

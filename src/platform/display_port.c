@@ -4,6 +4,8 @@
 
 #include <errno.h>
 #include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +36,15 @@ struct bs_display_adapter {
     bool pending_restore;
     bool pending_wrote_marker;
     unsigned applied; /* switches and put-backs applied (ticket 34) */
+
+    /* Opened beside the window (bs_display_adapter_create_beside): the
+     * helper thread owns everything above until it is joined, once, by
+     * the first call that needs the adapter (gate). */
+    pthread_mutex_t gate_lock;
+    pthread_t opener;
+    atomic_bool opening;  /* the helper is out and not joined yet */
+    double open_start_ms; /* when it was started, for the wait line */
+    double open_end_ms;   /* when the helper finished */
 };
 
 /* Monotonic ms, for the start-up line. */
@@ -42,6 +53,26 @@ static double now_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
+}
+
+/* The hand-over (bs_display_adapter_create_beside): joins the helper that
+ * opened the adapter, once. Every entry point calls it first, so nothing
+ * here runs beside the helper; after the join the helper's writes are
+ * visible to whoever joined, and the lock to any later caller. */
+static void gate(bs_display_adapter *a)
+{
+    if (!atomic_load(&a->opening))
+        return;
+    pthread_mutex_lock(&a->gate_lock);
+    if (atomic_load(&a->opening)) {
+        double t0 = now_ms();
+        pthread_join(a->opener, NULL);
+        atomic_store(&a->opening, false);
+        BS_LOG_I("display", "the adapter opened beside the window, done %.0f ms after it started; waited %.1f ms "
+                            "for it",
+                 a->open_end_ms - a->open_start_ms, now_ms() - t0);
+    }
+    pthread_mutex_unlock(&a->gate_lock);
 }
 
 static int32_t to_mhz(double hz) { return (int32_t)lround(hz * 1000.0); }
@@ -71,6 +102,7 @@ static bool same_mode(const bs_display_os_mode *x, const bs_display_os_mode *y)
 static bool port_current_mode(void *self, bs_display_mode *mode)
 {
     bs_display_adapter *a = self;
+    gate(a);
     bs_display_os_info info;
     if (!find_display(a, &info))
         return false;
@@ -135,8 +167,17 @@ static bool ask(bs_display_adapter *a, const bs_display_mode *mode, bool restore
     return true;
 }
 
-static bool port_request_mode(void *self, const bs_display_mode *mode) { return ask(self, mode, false); }
-static bool port_restore_mode(void *self, const bs_display_mode *mode) { return ask(self, mode, true); }
+static bool port_request_mode(void *self, const bs_display_mode *mode)
+{
+    gate(self);
+    return ask(self, mode, false);
+}
+
+static bool port_restore_mode(void *self, const bs_display_mode *mode)
+{
+    gate(self);
+    return ask(self, mode, true);
+}
 
 /* The marker after the answer to the request in flight. */
 static void settle_marker(bs_display_adapter *a, bool applied)
@@ -155,6 +196,8 @@ static void settle_marker(bs_display_adapter *a, bool applied)
 
 void bs_display_adapter_set_wake(bs_display_adapter *a, void (*wake)(void))
 {
+    if (a)
+        gate(a);
     if (!a || !a->os)
         return;
     if (!bs_display_os_set_wake(a->os, wake))
@@ -163,12 +206,16 @@ void bs_display_adapter_set_wake(bs_display_adapter *a, void (*wake)(void))
 
 void bs_display_adapter_displays_changed(bs_display_adapter *a)
 {
+    if (a)
+        gate(a);
     if (a && a->os)
         bs_display_os_displays_changed(a->os);
 }
 
 void bs_display_adapter_follow_default(bs_display_adapter *a)
 {
+    if (a)
+        gate(a);
     if (!a || !a->os || a->output || a->pending_id || !bs_display_os_can_switch(a->os))
         return;
     bs_display_os_info info;
@@ -203,6 +250,8 @@ static bool ours(bs_display_adapter *a, const bs_display_answer *r)
 size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx, bool applied),
                                 void (*change)(void *ctx, bool back, const char *display), void *ctx)
 {
+    if (a)
+        gate(a);
     if (!a || !a->os)
         return 0;
     if (bs_display_os_pump(a->os, 0, 0) < 0)
@@ -292,6 +341,7 @@ static bs_display_restore restore_leftover(bs_display_adapter *a, const char *wh
 static void port_forget(void *self)
 {
     bs_display_adapter *a = self;
+    gate(a);
     if (!a->pending_id)
         return;
     /* The marker stays whatever the request was: the backstop settles it
@@ -305,6 +355,7 @@ static void port_forget(void *self)
 static bool port_backstop(void *self, bs_display_mode *from, bs_display_mode *to)
 {
     bs_display_adapter *a = self;
+    gate(a);
     bs_display_os_info info;
     bool known = find_display(a, &info);
     bs_display_marker m;
@@ -316,7 +367,7 @@ static bool port_backstop(void *self, bs_display_mode *from, bs_display_mode *to
     return true;
 }
 
-bs_display_adapter *bs_display_adapter_create(const char *cache_dir, const char *output)
+static bs_display_adapter *adapter_new(const char *cache_dir, const char *output)
 {
     bs_display_adapter *a = bs_xcalloc(1, sizeof *a);
     a->port = (bs_display_port){
@@ -330,6 +381,14 @@ bs_display_adapter *bs_display_adapter_create(const char *cache_dir, const char 
     a->marker_path = bs_display_marker_path(cache_dir);
     a->shown_marker = bs_path_display(bs_host_fs()->path_style, a->marker_path);
     a->output = output && output[0] ? bs_xstrdup(output) : NULL;
+    pthread_mutex_init(&a->gate_lock, NULL);
+    atomic_init(&a->opening, false);
+    return a;
+}
+
+/* Connects, names the Display and runs the next-start backstop. */
+static void adapter_open(bs_display_adapter *a)
+{
     char *error = NULL;
     double t0 = now_ms();
     a->os = bs_display_os_open(&a->answers, &error);
@@ -344,11 +403,55 @@ bs_display_adapter *bs_display_adapter_create(const char *cache_dir, const char 
     restore_leftover(a, "at startup");
     BS_LOG_I("display", "the adapter opened in %.1f ms: backend %.1f, Displays %.1f, the backstop %.1f", now_ms() - t0,
              t1 - t0, t2 - t1, now_ms() - t2);
+}
+
+bs_display_adapter *bs_display_adapter_create(const char *cache_dir, const char *output)
+{
+    bs_display_adapter *a = adapter_new(cache_dir, output);
+    adapter_open(a);
+    return a;
+}
+
+bool bs_display_adapter_open_beside(int marker_err, const char *exp)
+{
+    if (exp && strcmp(exp, "0") == 0)
+        return false; /* BIGSCREEN_EXP_DISPLAY_BESIDE=0: as before */
+    return marker_err == ENOENT;
+}
+
+static void *opener_main(void *arg)
+{
+    bs_display_adapter *a = arg;
+    adapter_open(a);
+    a->open_end_ms = now_ms();
+    return NULL;
+}
+
+bs_display_adapter *bs_display_adapter_create_beside(const char *cache_dir, const char *output)
+{
+    bs_display_adapter *a = adapter_new(cache_dir, output);
+    bs_display_marker m;
+    int err = bs_display_marker_read(a->marker_path, &m);
+    if (!bs_display_adapter_open_beside(err, getenv("BIGSCREEN_EXP_DISPLAY_BESIDE"))) {
+        if (err != ENOENT)
+            BS_LOG_I("display", "a display-mode marker is left: putting the Display back before the window opens");
+        adapter_open(a);
+        return a;
+    }
+    a->open_start_ms = now_ms();
+    atomic_store(&a->opening, true);
+    if (pthread_create(&a->opener, NULL, opener_main, a) != 0) {
+        atomic_store(&a->opening, false);
+        BS_LOG_W("display", "couldn't start a thread to open the Display adapter; opening it first");
+        adapter_open(a);
+    }
     return a;
 }
 
 void bs_display_adapter_settle(bs_display_adapter *a)
 {
+    if (a)
+        gate(a);
     if (!a || !a->os)
         return;
     bs_display_os_set_wake(a->os, NULL);
@@ -364,8 +467,9 @@ void bs_display_adapter_destroy(bs_display_adapter *a)
 {
     if (!a)
         return;
-    bs_display_adapter_settle(a);
+    bs_display_adapter_settle(a); /* joins the helper, if it is still out */
     bs_display_os_close(a->os);
+    pthread_mutex_destroy(&a->gate_lock);
     free(a->marker_path);
     free(a->shown_marker);
     free(a->output);
@@ -374,4 +478,5 @@ void bs_display_adapter_destroy(bs_display_adapter *a)
 
 const bs_display_port *bs_display_adapter_port(bs_display_adapter *a) { return &a->port; }
 
+/* No gate: only the drain, after the hand-over, counts these. */
 unsigned bs_display_adapter_applied(const bs_display_adapter *a) { return a ? a->applied : 0; }
