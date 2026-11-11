@@ -189,6 +189,7 @@ struct bs_textures {
     int prefetch_env;             /* BIGSCREEN_EXP_PREFETCH: 1 on, 0 off, -1 unset (by framebuffer) */
     bool tiers;                   /* BIGSCREEN_EXP_PREFETCH_TIERS (directed only): near art ahead of deep */
     bool deep;                    /* BIGSCREEN_EXP_PREFETCH_DEEP=0 (with tiers): in view and near only */
+    uint64_t recent_frames;       /* RECENT_FRAMES, or BIGSCREEN_EXP_PREFETCH_KEEP_MS at 60 Hz */
     bool pool_rotate;             /* BIGSCREEN_EXP_POOL_ROTATE: a full pool drops its oldest, not the newcomer */
     int deep_busy;                /* loaders decoding a deep prefetch (under the lock) */
     size_t preempted, near_room;  /* for the log: deep loads taken back for nearer ones; near uploads that made room */
@@ -450,6 +451,11 @@ bs_textures *bs_textures_create(const char *art_dir)
     tc->pool_rotate = env_set("BIGSCREEN_EXP_POOL_ROTATE");
     tc->tiers = env_set("BIGSCREEN_EXP_PREFETCH_TIERS");
     tc->deep = !tc->tiers || env_on("BIGSCREEN_EXP_PREFETCH_DEEP");
+    const char *keep = getenv("BIGSCREEN_EXP_PREFETCH_KEEP_MS");
+    tc->recent_frames = keep && atoi(keep) > 0 ? (uint64_t)atoi(keep) * 60 / 1000 : RECENT_FRAMES;
+    if (tc->recent_frames != RECENT_FRAMES)
+        BS_LOG_I("ui", "art prefetch evicts only art nobody wanted in the last %d ms (BIGSCREEN_EXP_PREFETCH_KEEP_MS)",
+                 atoi(keep));
     if (tc->pool_rotate)
         BS_LOG_I("ui", "art texture pool drops its oldest when full (BIGSCREEN_EXP_POOL_ROTATE)");
     if (tc->tiers)
@@ -1589,7 +1595,7 @@ static void evict(bs_textures *tc)
      * the window holding more than the cap. */
     for (size_t i = 0; i < BUCKETS; i++)
         for (entry *e = tc->buckets[i]; e; e = e->next)
-            if (e->state == E_READY && e->drawn + RECENT_FRAMES < tc->frame + 1)
+            if (e->state == E_READY && e->drawn + tc->recent_frames < tc->frame + 1)
                 bs_ptr_list_push(&old, e);
     qsort(old.items, old.count, sizeof *old.items, cmp_farthest);
     for (size_t i = 0; i < old.count && over_cap(tc); i++) {
@@ -1793,7 +1799,7 @@ static bool make_room(bs_textures *tc, size_t need)
     bs_ptr_list old = {0};
     for (size_t i = 0; i < BUCKETS; i++)
         for (entry *e = tc->buckets[i]; e; e = e->next)
-            if (e->state == E_READY && e->last_wanted + RECENT_FRAMES < tc->frame)
+            if (e->state == E_READY && e->last_wanted + tc->recent_frames < tc->frame)
                 bs_ptr_list_push(&old, e);
     qsort(old.items, old.count, sizeof *old.items, cmp_last_wanted);
     size_t freed = 0;
