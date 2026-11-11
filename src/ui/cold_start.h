@@ -50,6 +50,10 @@ double bs_cold_ms(bs_cold_stage stage);
 /* "main 5, checks 9 (+4), ..." in the order they happened, with the step
  * from the one before; "" when nothing is known. */
 void bs_cold_format(char *buf, size_t size);
+/* The time from `from_ms` to `to_ms` (loop clock) less the pauses that fell
+ * inside it: a step of a stage, so the steps add up to at most the stage's
+ * own time. */
+double bs_cold_span_ms(double from_ms, double to_ms);
 /* Forget everything (tests). */
 void bs_cold_reset(void);
 
