@@ -12,6 +12,8 @@
  * and state.db out. */
 #include "series_helpers.h"
 
+#include "core/core_internal.h"
+
 #define FILM (24000.0 / 1001.0)
 #define DURATION 2700.0 /* 45 min */
 
@@ -48,30 +50,43 @@ static const fake_episode haul_eps[] = {
     {1, 6, 6106, "Six", "2025-04-05T02:00:00Z", 76, NULL, 45},
 };
 
+/* Ridge Line (tvdb 700, ticket 45): S1·E1, S2·E1–E2, S3·E1–E2, all with
+ * files, so the end of Season 2 offers S3·E1. */
+static const fake_episode ridge_eps[] = {
+    {1, 1, 7101, "Start", "2025-05-01T02:00:00Z", 81, NULL, 45},
+    {2, 1, 7201, "Climb", "2025-06-01T02:00:00Z", 82, NULL, 45},
+    {2, 2, 7202, "Summit", "2025-06-08T02:00:00Z", 83, NULL, 45},
+    {3, 1, 7301, "Descent", "2025-07-01T02:00:00Z", 84, NULL, 45},
+    {3, 2, 7302, "Valley", "2025-07-08T02:00:00Z", 85, NULL, 45},
+};
+
 static fake_series library[] = {
     {.id = 1, .tvdb = 500, .title = "Tall Pines", .year = 2025, .poster = "p", .fanart = "f", .clearlogo = "c",
      .episodes = pines_eps, .episode_count = sizeof pines_eps / sizeof pines_eps[0]},
     {.id = 2, .tvdb = 600, .title = "Long Haul", .year = 2025, .episodes = haul_eps,
      .episode_count = sizeof haul_eps / sizeof haul_eps[0]},
+    {.id = 3, .tvdb = 700, .title = "Ridge Line", .year = 2025, .episodes = ridge_eps,
+     .episode_count = sizeof ridge_eps / sizeof ridge_eps[0]},
 };
 
 #define PINES "tvdb:500"
 #define HAUL "tvdb:600"
 #define EP(tvdb) "tvdb:500:ep:" #tvdb
 #define HAUL_EP(tvdb) "tvdb:600:ep:" #tvdb
+#define RIDGE "tvdb:700"
 
 /* ---- Driving it ------------------------------------------------------------ */
 
 /* The minimal config with Sonarr's /tv mapped to the stand-in share, and
  * `playback` lines in [playback]. Every file the fixture names is on it. */
-static bs_core *start(test_env *env, const char *playback)
+static bs_core *start_with(test_env *env, const char *playback, size_t series_count)
 {
     char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/tv\"\nto = \"%s\"\n[playback]\n%s\n", test_minimal_config,
                               env->share_dir, playback ? playback : "");
     const bs_config_result *r = test_env_load_config(env, toml);
     CHECK(r->config != NULL);
     free(toml);
-    for (size_t s = 0; s < 2; s++)
+    for (size_t s = 0; s < series_count; s++)
         for (size_t i = 0; i < library[s].episode_count; i++) {
             const fake_episode *e = &library[s].episodes[i];
             if (!e->file)
@@ -80,8 +95,10 @@ static bs_core *start(test_env *env, const char *playback)
             test_env_write(env, rel, "not really a video", 0644);
             free(rel);
         }
-    return start_with_series(env, library, 2);
+    return start_with_series(env, library, series_count);
 }
+
+static bs_core *start(test_env *env, const char *playback) { return start_with(env, playback, 2); }
 
 static const bs_model_playback *pb(bs_core *core) { return &model(core)->playback; }
 
@@ -772,6 +789,84 @@ static void test_after_an_end_screen_focus_is_on_the_next_episode(void)
     test_env_free(env);
 }
 
+/* ---- The selected Season after playback (ticket 45) ------------------------------ */
+
+static void test_after_the_end_of_season_2_the_page_shows_season_3(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with(env, NULL, 3);
+    CHECK(open_series(core, RIDGE));
+    CHECK(mark_row(core, "Season 1", "S1·E1"));
+    CHECK(mark_row(core, "Season 2", "S2·E1"));
+    play_row(core, RIDGE, "Season 2", "S2·E2");
+    loaded(core, 0);
+    play_to(core, DURATION - 1);
+    eof(core);
+    CHECK_INT(pb(core)->end, BS_PLAYBACK_END_SEASON);
+    CHECK_STR(pb(core)->end_title, "End of Season 2");
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_STR(main_label(core), "Play S3·E1");
+    CHECK_INT(focused_section(core), BS_SECTION_BUTTONS);
+    CHECK_STR(selected_tab(core), "Season 3");
+    CHECK_LABELS(page_rows(core), "S3·E1 | S3·E2");
+    /* Play's Episode is one Down Down away, as on a fresh page. */
+    press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_DOWN);
+    CHECK_STR(focused_line(core), "S3·E1");
+    test_env_free(env);
+}
+
+static void test_a_playback_return_overrides_a_hand_picked_season(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with(env, NULL, 3);
+    CHECK(open_series(core, RIDGE));
+    CHECK(select_tab(core, "Season 3"));
+    press(core, BS_ACTION_UP);
+    CHECK_INT(focused_section(core), BS_SECTION_BUTTONS);
+    press(core, BS_ACTION_SELECT); /* Play S1·E1 */
+    loaded(core, 0);
+    play_to(core, 600);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_STR(main_label(core), "Play S1·E1");
+    CHECK_STR(selected_tab(core), "Season 1");
+    test_env_free(env);
+}
+
+static void test_a_hand_picked_season_is_kept_when_nothing_was_played(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with(env, NULL, 3);
+    CHECK(open_series(core, RIDGE));
+    CHECK(select_tab(core, "Season 3"));
+    bs_core_data_changed(core); /* what a sync that changed something does */
+    CHECK_STR(selected_tab(core), "Season 3");
+    press(core, BS_ACTION_UP); /* on the main button, the Season stays too */
+    bs_core_data_changed(core);
+    CHECK_STR(selected_tab(core), "Season 3");
+    CHECK_STR(main_label(core), "Play S1·E1");
+    test_env_free(env);
+}
+
+static void test_a_fresh_series_page_selects_plays_season(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with(env, NULL, 3);
+    CHECK(open_series(core, RIDGE));
+    CHECK_STR(selected_tab(core), "Season 1");
+    CHECK(mark_row(core, "Season 1", "S1·E1"));
+    CHECK(mark_row(core, "Season 2", "S2·E1"));
+    CHECK(mark_row(core, "Season 2", "S2·E2"));
+    CHECK(select_tab(core, "Season 1")); /* picked by hand, then the page closes */
+    CHECK(open_series(core, RIDGE));
+    CHECK_STR(main_label(core), "Play S3·E1");
+    CHECK_INT(focused_section(core), BS_SECTION_BUTTONS);
+    CHECK_STR(selected_tab(core), "Season 3");
+    test_env_free(env);
+}
+
 /* A Menu mark isn't playback: focus stays where it was. */
 static void test_a_menu_mark_does_not_move_focus_to_the_main_button(void)
 {
@@ -975,5 +1070,9 @@ int main(void)
     RUN(test_focus_moves_to_the_main_button_when_it_moved_on);
     RUN(test_after_an_end_screen_focus_is_on_the_next_episode);
     RUN(test_a_menu_mark_does_not_move_focus_to_the_main_button);
+    RUN(test_after_the_end_of_season_2_the_page_shows_season_3);
+    RUN(test_a_playback_return_overrides_a_hand_picked_season);
+    RUN(test_a_hand_picked_season_is_kept_when_nothing_was_played);
+    RUN(test_a_fresh_series_page_selects_plays_season);
     return test_report();
 }

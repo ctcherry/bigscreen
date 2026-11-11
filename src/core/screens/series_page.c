@@ -75,6 +75,9 @@ typedef struct page_state {
      * the main button's Episode when it was. */
     bool playing;
     char *played_target;
+    /* Ticket 45: the user moved the season selector during this visit;
+     * until they play something, refreshes keep their Season. */
+    bool hand_picked;
 } page_state;
 
 /* ---- Building the rows ------------------------------------------------------ */
@@ -212,6 +215,19 @@ static size_t anchor_row(const page_state *p, size_t tab)
     return 0;
 }
 
+/* Select the main button's Season (ticket 45), its Episode's row anchored.
+ * Focus on a row of another Season moves up to the tabs. */
+static void follow_target(page_state *p)
+{
+    size_t t, r;
+    if (p->target < 0 || !locate(p, (size_t)p->target, &t, &r) || t == p->tab)
+        return;
+    p->tab = t;
+    p->row = r;
+    if (p->area == AREA_LIST)
+        p->area = AREA_TABS;
+}
+
 /* ---- Loading ------------------------------------------------------------------- */
 
 static bool load(bs_core *core, page_state *p)
@@ -314,14 +330,24 @@ static void on_data_changed(bs_core *core, bs_screen *screen)
     if (p->area == AREA_BUTTON && !button_enabled(p))
         p->area = p->tab_count ? AREA_TABS : AREA_BUTTON;
     /* Back from playback (ticket 14, story 69): focus stays on the item
-     * played from, unless the main button moved on to a next Episode. */
+     * played from, unless the main button moved on to a next Episode.
+     * Ticket 45: the selected Season follows the main button's Episode
+     * ("End of Season 2", Back: Season 3 for S3·E1), except while focus
+     * stays on the row played from. */
     if (p->playing && bs_core_top_kind(core) == BS_SCREEN_series_page) {
         const char *now_target = p->target >= 0 ? p->eps.items[p->target].key : NULL;
         bool moved = now_target && (!p->played_target || strcmp(now_target, p->played_target) != 0);
         if (moved && button_enabled(p))
             p->area = AREA_BUTTON;
+        if (moved || p->area != AREA_LIST)
+            follow_target(p);
         p->playing = false;
+        return;
     }
+    /* Any other refresh (a mark, a sync): the same, unless the user picked
+     * a Season by hand during this visit or focus is on a row. */
+    if (!p->hand_picked && p->area != AREA_LIST)
+        follow_target(p);
 }
 
 /* ---- Actions --------------------------------------------------------------------- */
@@ -331,6 +357,7 @@ static void play(bs_core *core, page_state *p, size_t ep)
     free(p->played_target);
     p->played_target = p->target >= 0 ? bs_xstrdup(p->eps.items[p->target].key) : NULL;
     p->playing = true;
+    p->hand_picked = false; /* the Season follows Play again afterwards */
     bs_subject subject = {.kind = BS_SUBJECT_EPISODE, .key = p->eps.items[ep].key};
     bs_core_play(core, &subject, false);
 }
@@ -350,6 +377,7 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
             return false;
         p->tab = next;
         p->row = anchor_row(p, p->tab);
+        p->hand_picked = true;
         if (p->area == AREA_LIST && !p->tabs[p->tab].count)
             p->area = AREA_TABS;
         return true;
@@ -369,11 +397,13 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
         if (a == BS_ACTION_LEFT && p->tab > 0) {
             p->tab--;
             p->row = anchor_row(p, p->tab);
+            p->hand_picked = true;
             return true;
         }
         if (a == BS_ACTION_RIGHT && p->tab + 1 < p->tab_count) {
             p->tab++;
             p->row = anchor_row(p, p->tab);
+            p->hand_picked = true;
             return true;
         }
         if (a == BS_ACTION_UP && button_enabled(p)) {
@@ -592,6 +622,7 @@ static bool on_focus(bs_core *core, bs_screen *screen, bs_section_kind kind, int
         if (p->tab != (size_t)item) {
             p->tab = (size_t)item;
             p->row = anchor_row(p, p->tab);
+            p->hand_picked = true;
         }
         p->area = AREA_TABS;
         return true;
