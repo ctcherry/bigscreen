@@ -16,6 +16,7 @@
 #include "ui/grid_layout.h"
 #include "ui/hit.h"
 #include "ui/info_area.h"
+#include "ui/prefetch_rules.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
 
@@ -37,7 +38,8 @@
 #define RING_GAP 5.0f
 #define RING_WIDTH 4.0f
 #define RING_GLOW 10.0f
-#define PREFETCH_ROWS 1
+#define PREFETCH_ROWS 1 /* either side (BIGSCREEN_EXP_PREFETCH=0) */
+static const bs_prefetch_reach REACH = {.screens = 1.0f, .run_screens = 2.0f, .min_ahead = 1, .behind = 1};
 
 typedef struct search_paint {
     bs_backdrop backdrop;
@@ -46,6 +48,7 @@ typedef struct search_paint {
     bool had_focus;
     bs_tween ring_x, ring_y, ring_w, ring_h, scroll;
     double fade_end; /* a poster or logo fade still running; -1 = none */
+    bs_prefetch_track track; /* the results' scroll target's moves, in rows */
 } search_paint;
 
 static void *create(void)
@@ -107,6 +110,10 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     if (p->result_focus >= count)
         p->result_focus = count ? count - 1 : 0;
     float scroll_to = bs_grid_scroll_for_focus(&p->layout, count ? p->result_focus : -1, count);
+    if (entered)
+        p->track = (bs_prefetch_track){0};
+    float pitch = bs_grid_row_pitch(&p->layout);
+    bs_prefetch_note(&p->track, scroll_to / pitch, (p->layout.view_bottom - p->layout.top) / pitch, now);
 
     if (entered)
         bs_backdrop_reset(&p->backdrop);
@@ -209,10 +216,24 @@ static void draw_results(search_paint *p, bs_paint_ctx *ctx, const bs_screen_mod
     int first, last;
     bs_grid_visible_rows(L, scroll, count, RING_GLOW, &first, &last);
     int rows = (count + L->columns - 1) / L->columns;
-    for (int row = first - PREFETCH_ROWS; row <= last + PREFETCH_ROWS; row++)
-        if (row >= 0 && row < rows && (row < first || row > last))
+    if (bs_textures_directed(ctx->textures)) {
+        /* The rows in view from the leading edge, then those ahead. */
+        for (int k = 0; k <= last - first; k++) {
+            int row = bs_prefetch_in_view(&p->track, first, last, k);
             for (int i = row * L->columns; i < (row + 1) * L->columns && i < count; i++)
+                bs_textures_ask(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD);
+        }
+        int slots[64];
+        int n = bs_prefetch_slots(&p->track, &REACH, first, last, rows, ctx->now_ms, slots, 64);
+        for (int k = 0; k < n; k++)
+            for (int i = slots[k] * L->columns; i < (slots[k] + 1) * L->columns && i < count; i++)
                 bs_textures_prefetch(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD);
+    } else {
+        for (int row = first - PREFETCH_ROWS; row <= last + PREFETCH_ROWS; row++)
+            if (row >= 0 && row < rows && (row < first || row > last))
+                for (int i = row * L->columns; i < (row + 1) * L->columns && i < count; i++)
+                    bs_textures_prefetch(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD);
+    }
     float alpha = bs_gfx_alpha();
     for (int row = first; row <= last; row++) {
         float row_bottom = bs_grid_cell(L, row * L->columns).y + L->card_h - scroll;

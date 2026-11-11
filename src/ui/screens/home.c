@@ -27,6 +27,7 @@
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
 #include "ui/info_area.h"
+#include "ui/prefetch_rules.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
 
@@ -50,12 +51,16 @@
 #define RING_WIDTH 4.0f
 #define RING_GLOW 10.0f
 #define MAX_ROWS 4
-#define PREFETCH_CARDS 3
+#define PREFETCH_CARDS 3 /* to the right (BIGSCREEN_EXP_PREFETCH=0) */
+/* Directed (prefetch_rules.h): about a screen of cards the way the row
+ * slides, two while a key repeats, one behind. */
+static const bs_prefetch_reach REACH = {.screens = 1.0f, .run_screens = 2.0f, .min_ahead = 3, .behind = 1};
 
 typedef struct home_paint {
     bs_backdrop backdrop;
     bs_tween scroll_y;               /* how far the rows have slid up */
     bs_tween scroll_x[MAX_ROWS];     /* each row's slide, by row slot */
+    bs_prefetch_track track[MAX_ROWS]; /* each row's slide target's moves, in cards */
     bs_tween ring_x, ring_y, ring_w, ring_h;
     bool have_ring;
     double fade_end;
@@ -135,6 +140,11 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     bs_row_layout row = row_layout(s, ROW_TITLE_Y + TITLE_TO_CARD);
     float sx = bs_row_slide_for_focus(&row, m->focus.item);
     int slot = slot_of(s);
+    if (entered)
+        for (int i = 0; i < MAX_ROWS; i++)
+            p->track[i] = (bs_prefetch_track){0};
+    float pitch = row.card_w + row.gap;
+    bs_prefetch_note(&p->track[slot], sx / pitch, (BS_CANVAS_W - BS_ROW_CLIP_LEFT) / pitch, now);
     /* Where the focused card lands once the slides end. */
     bs_rect at = bs_row_card(&row, m->focus.item, sx);
     float x = at.x, y = at.y;
@@ -171,6 +181,19 @@ static double animations_end(const void *state, double now)
     return end;
 }
 
+/* A card's art: loaded ahead of need, or (in view) asked for in order. */
+static void want_card(bs_paint_ctx *ctx, const bs_model_item *item, bool in_view)
+{
+    bool land = item->card != BS_CARD_POSTER;
+    const char *h = land && item->images[BS_IMAGE_FANART] ? item->images[BS_IMAGE_FANART]
+                                                           : item->images[BS_IMAGE_POSTER];
+    bs_art_variant v = land ? (item->images[BS_IMAGE_FANART] ? BS_ART_LANDSCAPE : BS_ART_BACKDROP) : BS_ART_CARD;
+    if (in_view)
+        bs_textures_ask(ctx->textures, h, v);
+    else
+        bs_textures_prefetch(ctx->textures, h, v);
+}
+
 static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m, const bs_model_section *s,
                      float title_y)
 {
@@ -186,20 +209,32 @@ static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m,
     bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, ROW_TITLE_SIZE, LEFT, title_y, s->title ? s->title : "", BS_COLOR_TEXT);
     float slide = (float)bs_tween_value(&p->scroll_x[slot_of(s)], ctx->now_ms);
     bs_row_layout row = row_layout(s, card_y);
-    int prefetched = 0;
+    bool directed = bs_textures_directed(ctx->textures);
+    int prefetched = 0, first = -1, last = -1;
+    if (directed) {
+        /* The cards in view, asked for from the leading edge. */
+        for (size_t i = 0; i < s->item_count; i++) {
+            bs_rect r = bs_row_card(&row, (int)i, slide);
+            if (r.x >= BS_CANVAS_W)
+                break;
+            if (bs_row_card_alpha(r) <= 0)
+                continue;
+            if (first < 0)
+                first = (int)i;
+            last = (int)i;
+        }
+        for (int k = 0; first >= 0 && k <= last - first; k++)
+            want_card(ctx, &s->items[bs_prefetch_in_view(&p->track[slot_of(s)], first, last, k)], true);
+    }
     for (size_t i = 0; i < s->item_count; i++) {
         const bs_model_item *item = &s->items[i];
         bs_rect r = bs_row_card(&row, (int)i, slide);
         if (r.x >= BS_CANVAS_W) {
             /* Just out of view: load ahead so sliding finds them ready. */
-            if (prefetched++ < PREFETCH_CARDS) {
-                bool land = item->card != BS_CARD_POSTER;
-                const char *h = land && item->images[BS_IMAGE_FANART] ? item->images[BS_IMAGE_FANART]
-                                                                       : item->images[BS_IMAGE_POSTER];
-                bs_textures_prefetch(ctx->textures, h,
-                                     land ? (item->images[BS_IMAGE_FANART] ? BS_ART_LANDSCAPE : BS_ART_BACKDROP)
-                                          : BS_ART_CARD);
-            }
+            if (directed)
+                break;
+            if (prefetched++ < PREFETCH_CARDS)
+                want_card(ctx, item, false);
             continue;
         }
         /* A card sliding under the rail's edge fades away, so no sliver is
@@ -215,6 +250,14 @@ static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m,
         bs_gfx_set_alpha(alpha * fade);
         if (end > p->fade_end)
             p->fade_end = end;
+    }
+    if (directed && first >= 0) {
+        /* Ahead the way the row slides, nearest first, and one behind. */
+        int slots[32];
+        int n = bs_prefetch_slots(&p->track[slot_of(s)], &REACH, first, last, (int)s->item_count, ctx->now_ms,
+                                  slots, 32);
+        for (int k = 0; k < n; k++)
+            want_card(ctx, &s->items[slots[k]], false);
     }
     bs_gfx_set_alpha(alpha);
 }

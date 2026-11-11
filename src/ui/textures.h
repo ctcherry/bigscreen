@@ -60,10 +60,28 @@ const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_va
  * drawn without their art, and how long a card's art took. */
 const bs_texture *bs_textures_get_card(bs_textures *tc, const char *handle, bs_art_variant variant);
 void bs_textures_prefetch(bs_textures *tc, const char *handle, bs_art_variant variant);
+/* Whether painters prefetch by direction (prefetch_rules.h; ticket 31):
+ * by default on framebuffers up to about 1080p, a fixed margin above
+ * (BIGSCREEN_EXP_PREFETCH=1 or 0 forces it). About a screen ahead the way
+ * they scroll, a
+ * slot behind, the art in view asked for first from the leading edge
+ * (bs_textures_ask). Then prefetches use spare capacity only: none starts
+ * while art on screen waits, visible loads go ahead of queued prefetches
+ * and keep a loader slot, uploads take art on screen first, loads that
+ * left the window are cancelled and decoded prefetches that left it
+ * dropped, and prefetches make room in the resident cap only by evicting
+ * art nobody wanted in the last second (and use at most half the decoded
+ * cap). Otherwise a fixed margin either side. */
+bool bs_textures_directed(const bs_textures *tc);
+/* Directed: art about to be drawn this frame, asked for first in the order
+ * it should load and upload (the leading edge first); bs_textures_get then
+ * draws it. */
+void bs_textures_ask(bs_textures *tc, const char *handle, bs_art_variant variant);
 
 /* For --bench, per phase: the counts so far. */
 typedef struct bs_textures_counts {
-    size_t cards_bare;       /* cards that came on screen without their art (its file there, not loaded yet) */
+    size_t cards_shown;      /* cards that came on screen, art or not */
+    size_t cards_bare;       /* of them, without their art (its file there, not loaded yet) */
     size_t card_frames_bare; /* card draws without art, frame by frame */
     size_t cards_ready;      /* card art ready while on screen: the latency samples so far */
     double upload_max_ms;    /* the most one animating frame's texture work took on the loop, since the last read */

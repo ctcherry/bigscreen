@@ -1,0 +1,80 @@
+/*
+ * Which art the painters prefetch (ticket 31), with no GL, so tests/ui/
+ * can check it. A painter's slots are its grid's rows, or a Home row's
+ * cards; "forward" is down or right.
+ *
+ *   - The direction comes from the scroll target's moves: forward until a
+ *     move goes back. A reversal, or a move further than a screen (a
+ *     letter-strip jump, Home/End), starts afresh.
+ *   - The window reaches about a screen ahead in that direction (the other
+ *     way at an end) and a slot behind; during a run of quick moves the
+ *     same way (a held, repeating key) further ahead, until the run has
+ *     been still a while.
+ *   - Slots come nearest first, ahead before behind, so the loads (and
+ *     uploads) go in that order. The slots in view are asked for first,
+ *     from the leading edge: those stay on screen longest, which matters
+ *     when uploads can't keep up with a held key.
+ *   - textures.c starts prefetches only with spare capacity (no art on
+ *     screen waiting), and never at the cost of art wanted lately.
+ *   - Decoded art that was only prefetched and has left the window is
+ *     dropped before its upload, a couple of frames after (art that was
+ *     on screen keeps the 30-frame rule).
+ */
+#ifndef BS_UI_PREFETCH_RULES_H
+#define BS_UI_PREFETCH_RULES_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define BS_PREFETCH_RUN_GAP_MS 300.0    /* moves this close make a run (the key repeat: 125, then 62 ms) */
+#define BS_PREFETCH_RUN_MOVES 3         /* moves in a run before the window reaches further */
+#define BS_PREFETCH_RUN_LINGER_MS 1000.0 /* the further reach lasts this long after the run's last move */
+#define BS_PREFETCH_KEEP_FRAMES 2       /* prefetched decoded art out of the window this long is dropped */
+
+/* How far a painter's window reaches. */
+typedef struct bs_prefetch_reach {
+    float screens;     /* ahead, in screens (the slots in view) */
+    float run_screens; /* ahead during a run */
+    int min_ahead;     /* slots ahead, at least */
+    int behind;        /* slots behind */
+} bs_prefetch_reach;
+
+/* Zeroed: no target yet, forward. */
+typedef struct bs_prefetch_track {
+    bool have;
+    float target;    /* the last scroll target, in slots */
+    int dir;         /* +1 forward, -1 back; 0 (none yet) counts as forward */
+    int run;         /* moves this way in a row, each within BS_PREFETCH_RUN_GAP_MS of the last */
+    double last_ms;  /* the last move */
+    unsigned resets; /* reversals and jumps so far */
+} bs_prefetch_track;
+
+/* The scroll target is now `target` slots; a move of more than `jump`
+ * slots is a jump. */
+void bs_prefetch_note(bs_prefetch_track *t, float target, float jump, double now_ms);
+
+/* +1 or -1. */
+int bs_prefetch_dir(const bs_prefetch_track *t);
+
+/* In a run of quick moves (or lingering after one). */
+bool bs_prefetch_running(const bs_prefetch_track *t, double now_ms);
+
+/* Slots ahead, with `visible` slots in view. */
+int bs_prefetch_ahead(const bs_prefetch_track *t, const bs_prefetch_reach *r, int visible, double now_ms);
+
+/* The slots to prefetch with [first, last] in view, of `count`, nearest
+ * first: ahead, then behind. Writes at most `max`; returns how many. */
+int bs_prefetch_slots(const bs_prefetch_track *t, const bs_prefetch_reach *r, int first, int last, int count,
+                      double now_ms, int *out, int max);
+
+/* The i-th slot in view (0 <= i <= last - first) to ask for, from the
+ * leading edge the way it moves. */
+int bs_prefetch_in_view(const bs_prefetch_track *t, int first, int last, int i);
+
+/* Decoded art waiting for its upload, last asked for in frame
+ * `last_wanted`: drop it now if it was only prefetched (`shown` false: not
+ * drawn since its load started) and has been out of the window for more
+ * than BS_PREFETCH_KEEP_FRAMES frames. */
+bool bs_prefetch_drop_decoded(uint64_t frame, uint64_t last_wanted, bool shown);
+
+#endif

@@ -79,6 +79,26 @@ static int cmp_d(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
+/* Card art's wait over the cards that came on screen: those whose art
+ * was ready count 0 ms (so fewer bare cards can't look like a slower
+ * wait); bare ones that left before their art are left out. */
+static double wait_all(const dv *lat, size_t shown, size_t bare, double p)
+{
+    size_t zeros = shown > bare ? shown - bare : 0;
+    if (!zeros && !lat->n)
+        return NAN;
+    size_t n = zeros + lat->n, i = (size_t)ceil(p / 100.0 * (double)n);
+    i = i ? i - 1 : 0;
+    if (i < zeros)
+        return 0;
+    dv copy = {.v = bs_xcalloc(lat->n ? lat->n : 1, sizeof(double)), .n = lat->n, .cap = lat->n};
+    memcpy(copy.v, lat->v, lat->n * sizeof(double));
+    qsort(copy.v, copy.n, sizeof *copy.v, cmp_d);
+    double v = copy.v[i - zeros];
+    free(copy.v);
+    return v;
+}
+
 /* Percentile by nearest rank; sorts in place. NAN when empty. */
 static double pct(dv *d, double p)
 {
@@ -119,7 +139,7 @@ typedef struct phase {
     double grace_ms; /* frames this far into the phase are not yet counted as "late" */
     /* Art (textures.h's counts): at the start, then the phase's own. */
     bs_textures_counts art0;
-    size_t cards_bare, card_frames_bare;
+    size_t cards_shown, cards_bare, card_frames_bare;
     double upload_max_ms, upload_max_any_ms;
     dv art_lat; /* card art, ms from on screen to ready */
 } phase;
@@ -245,6 +265,7 @@ static void phase_end(bs_bench *b, double now)
     p->cpu1_ms = bs_bench_os_cpu_ms();
     bs_textures_counts art;
     bs_textures_read_counts(b->tex, &art);
+    p->cards_shown += art.cards_shown - p->art0.cards_shown;
     p->cards_bare += art.cards_bare - p->art0.cards_bare;
     p->card_frames_bare += art.card_frames_bare - p->art0.card_frames_bare;
     if (art.upload_max_ms > p->upload_max_ms)
@@ -367,10 +388,19 @@ static void build_script(bs_bench *b)
     key_tap(b, t, "Home");
     t += 1500;
 
-    /* Fast scroll (ticket 31): Down held from the top through the whole
-     * grid at the key repeat (16 rows a second after 2 s; 12 s reaches
-     * about 170 rows), then twice: Right to the letter strip (the grid
-     * must be sorted A-Z, the default), 8 letters up, Select to jump. */
+    /* Fast scroll (ticket 31). The grid must be sorted A-Z (the default).
+     * Unmeasured: Right onto the letter strip (where the hold Right above
+     * ends), up to '#' and Select, back to the top. Then Down held through
+     * the whole grid at the key repeat (16 rows a second after 2 s; 12 s
+     * reaches about 170 rows), then twice: Right to the strip, 8 letters
+     * up, Select to jump. */
+    add_step(b, t, S_PHASE, NULL, -1);
+    for (int i = 0; i < 8; i++, t += 80)
+        key_tap(b, t, "Right");
+    for (int i = 0; i < 27; i++, t += 80)
+        key_tap(b, t, "Up");
+    key_tap(b, t, "Return");
+    t += 2000;
     add_step(b, t, S_PHASE, NULL, P_FAST_SCROLL);
     key_hold(b, t, "Down", 12000 * k);
     t += 12000 * k + 1500;
@@ -1113,11 +1143,14 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             fprintf(jf, "\"ctx_switches\": %ld, \"main_thread_ctx_switches\": %ld, ", p->sw_all, p->sw_main);
             json_num(jf, "ctx_switches_per_s", sw_s, false);
             fprintf(jf, "\"loop_wakeups\": %ld, ", p->sleeps);
-            fprintf(jf, "\"cards_without_art\": %zu, \"card_frames_without_art\": %zu, \"card_art_ready_n\": %zu, ",
-                    p->cards_bare, p->card_frames_bare, p->art_lat.n);
+            fprintf(jf, "\"cards_shown\": %zu, \"cards_without_art\": %zu, \"card_frames_without_art\": %zu, "
+                    "\"card_art_ready_n\": %zu, ",
+                    p->cards_shown, p->cards_bare, p->card_frames_bare, p->art_lat.n);
             json_num(jf, "card_art_ready_p50_ms", pct(&p->art_lat, 50), false);
             json_num(jf, "card_art_ready_p95_ms", pct(&p->art_lat, 95), false);
             json_num(jf, "card_art_ready_max_ms", pct(&p->art_lat, 100), false);
+            json_num(jf, "card_wait_all_p95_ms", wait_all(&p->art_lat, p->cards_shown, p->cards_bare, 95), false);
+            json_num(jf, "card_wait_all_p99_ms", wait_all(&p->art_lat, p->cards_shown, p->cards_bare, 99), false);
             json_num(jf, "upload_frame_max_ms", p->upload_max_ms, false);
             json_num(jf, "upload_frame_max_any_ms", p->upload_max_any_ms, false);
             if (d->idle) {
@@ -1166,16 +1199,16 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
            "cpu%% = process CPU as a share of one core; sw/s, mainsw = %s (all threads per\n"
            "second, main thread total); late = frames swapped 600 ms or more into the phase (standby: BIGSCREEN_BENCH_STANDBY_GRACE_S).\n",
            bs_bench_os_switches_label);
-    printf("\ncard art per phase: bare = cards that came on screen without their art (bare frames: card draws\n"
-           "without it), ready = ms from on screen to its art drawn (p50/p95/max, count), upload max = the loop's\n"
-           "texture work in one animating frame (any frame), ms (0 with the upload thread):\n");
-    printf("%-12s %6s %7s | %7s %7s %7s %5s | %6s %6s\n", "phase", "bare", "frames", "rdy50", "rdy95", "rdymax", "n",
-           "upmax", "(any)");
+    printf("\ncard art per phase: shown = cards that came on screen, bare = of them without their art (bare\n"
+           "frames: card draws without it), ready = ms from on screen to its art drawn, for the bare ones (p50/p95/max,\n"
+           "count), upload max = the loop's texture work in one animating frame (any frame), ms (0 with the upload thread):\n");
+    printf("%-12s %6s %6s %7s | %7s %7s %7s %5s | %6s %6s\n", "phase", "shown", "bare", "frames", "rdy50", "rdy95",
+           "rdymax", "n", "upmax", "(any)");
     for (int i = 0; i < P_COUNT; i++) {
         phase *p = &b->ph[i];
         if (!p->ran || defs[i].silent)
             continue;
-        printf("%-12s %6zu %7zu | %7.1f %7.1f %7.1f %5zu | %6.2f %6.2f\n", defs[i].name, p->cards_bare,
+        printf("%-12s %6zu %6zu %7zu | %7.1f %7.1f %7.1f %5zu | %6.2f %6.2f\n", defs[i].name, p->cards_shown, p->cards_bare,
                p->card_frames_bare, pct(&p->art_lat, 50), pct(&p->art_lat, 95), pct(&p->art_lat, 100), p->art_lat.n,
                p->upload_max_ms, p->upload_max_any_ms);
     }
