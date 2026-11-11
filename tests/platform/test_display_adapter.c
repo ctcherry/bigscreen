@@ -5,6 +5,9 @@
  * Windows' backend): it answers on the next pump, as Wayland does, or at
  * once, as Windows does. */
 #include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +54,10 @@ static struct fake {
     uint32_t next_id;
     bs_display_answers *answers;
     void (*wake)(void);
+    /* The open beside the window (create_beside): who opened, and a hold
+     * that keeps the open waiting until the test lets it go. */
+    pthread_t open_thread;
+    atomic_bool hold_open, open_entered, open_done;
 } fake;
 
 struct bs_display_os {
@@ -104,6 +111,11 @@ static size_t fake_read(bs_display_answers *q)
 
 bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
 {
+    fake.open_thread = pthread_self();
+    atomic_store(&fake.open_entered, true);
+    while (atomic_load(&fake.hold_open))
+        nanosleep(&(struct timespec){0, 1000000}, NULL);
+    atomic_store(&fake.open_done, true);
     if (fake.fail_open) {
         *error = strdup("no compositor");
         return NULL;
@@ -792,6 +804,113 @@ static void test_an_old_format_marker_is_still_honoured(void)
     free(dir);
 }
 
+/* ---- The open beside the window (ticket 27) ---------------------------------- */
+
+static void test_the_open_goes_beside_the_window_only_without_a_marker(void)
+{
+    CHECK(bs_display_adapter_open_beside(ENOENT, NULL));
+    CHECK(bs_display_adapter_open_beside(ENOENT, "1"));
+    CHECK(!bs_display_adapter_open_beside(0, NULL));      /* a marker: put it back first */
+    CHECK(!bs_display_adapter_open_beside(EINVAL, NULL)); /* an unreadable one: the backstop deletes it first */
+    CHECK(!bs_display_adapter_open_beside(EACCES, NULL));
+    CHECK(!bs_display_adapter_open_beside(ENOENT, "0")); /* BIGSCREEN_EXP_DISPLAY_BESIDE=0: as before */
+}
+
+static void wait_for(atomic_bool *flag)
+{
+    for (int i = 0; i < 5000 && !atomic_load(flag); i++)
+        nanosleep(&(struct timespec){0, 1000000}, NULL);
+}
+
+static void test_without_a_marker_the_open_runs_on_a_helper_and_the_first_use_joins_it(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    atomic_store(&fake.hold_open, true);
+    w.a = bs_display_adapter_create_beside(w.dir, NULL);
+    w.port = bs_display_adapter_port(w.a);
+    /* create_beside came back while the open is still held. */
+    wait_for(&fake.open_entered);
+    CHECK(atomic_load(&fake.open_entered));
+    CHECK(!atomic_load(&fake.open_done));
+    CHECK(!pthread_equal(fake.open_thread, pthread_self()));
+    atomic_store(&fake.hold_open, false);
+    /* The first use waits for the open, then works as ever. */
+    bs_display_mode now;
+    CHECK(w.port->current_mode(w.port->self, &now));
+    CHECK(atomic_load(&fake.open_done));
+    CHECK_INT(now.refresh_hz == 60, 1);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK(fake.marker_there_when_asked);
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.applied, 1);
+    world_end(&w); /* puts it back */
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+}
+
+static void test_every_entry_point_joins_the_helper_first(void)
+{
+    /* The loop's first call is set_wake (bs_workers_start), before the
+     * first frame; the quit path's is settle; an early exit's is destroy. */
+    for (int which = 0; which < 4; which++) {
+        fake_reset();
+        world w;
+        world_begin(&w);
+        atomic_store(&fake.hold_open, true);
+        w.a = bs_display_adapter_create_beside(w.dir, NULL);
+        wait_for(&fake.open_entered);
+        atomic_store(&fake.hold_open, false);
+        switch (which) {
+        case 0:
+            bs_display_adapter_set_wake(w.a, NULL);
+            break;
+        case 1:
+            bs_display_adapter_settle(w.a);
+            break;
+        case 2:
+            drain(&w);
+            break;
+        default:
+            break; /* destroy alone */
+        }
+        if (which < 3)
+            CHECK(atomic_load(&fake.open_done));
+        world_end(&w);
+        CHECK(atomic_load(&fake.open_done));
+    }
+}
+
+static void test_with_a_marker_the_backstop_runs_before_create_beside_returns(void)
+{
+    fake_reset();
+    fake.current = (bs_display_os_mode){3840, 2160, 23976}; /* left switched by a crash */
+    world w;
+    world_begin(&w);
+    bs_display_marker m = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
+    CHECK_INT(bs_display_marker_write(w.marker, &m), 0);
+    w.a = bs_display_adapter_create_beside(w.dir, NULL);
+    w.port = bs_display_adapter_port(w.a);
+    /* Put back on this thread, before the window would open. */
+    CHECK(atomic_load(&fake.open_done));
+    CHECK(pthread_equal(fake.open_thread, pthread_self()));
+    CHECK_INT(fake.restores, 1);
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+    CHECK(!exists(w.marker));
+    CHECK_INT((int)drain(&w), 0);
+    world_end(&w);
+
+    /* An unreadable marker too: the backstop deletes it first. */
+    fake_reset();
+    world_begin(&w);
+    write_text(w.marker, "garbage\n");
+    w.a = bs_display_adapter_create_beside(w.dir, NULL);
+    w.port = bs_display_adapter_port(w.a);
+    CHECK(pthread_equal(fake.open_thread, pthread_self()));
+    CHECK(!exists(w.marker));
+    world_end(&w);
+}
+
 int main(void)
 {
     RUN(test_a_switch_writes_the_display_and_old_mode_before_asking);
@@ -815,5 +934,9 @@ int main(void)
     RUN(test_displays_changed_reads_again_and_drains_gone_and_back);
     RUN(test_follow_default_adopts_the_windows_display_only_while_nothing_is_switched);
     RUN(test_follow_default_keeps_a_gone_display_and_an_output);
+    RUN(test_the_open_goes_beside_the_window_only_without_a_marker);
+    RUN(test_without_a_marker_the_open_runs_on_a_helper_and_the_first_use_joins_it);
+    RUN(test_every_entry_point_joins_the_helper_first);
+    RUN(test_with_a_marker_the_backstop_runs_before_create_beside_returns);
     return test_report();
 }

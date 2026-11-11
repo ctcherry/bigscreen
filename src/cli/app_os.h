@@ -47,9 +47,9 @@ typedef struct bs_app_window {
     void *core_ctx;
 } bs_app_window;
 
-/* First thing in a launch, before the checks: the Display adapter (whose
- * backstop puts back a mode a killed run left switched) and the raise
- * listener. Never NULL. */
+/* Before the window: the Display adapter (whose backstop puts back a mode
+ * a killed run left switched; with no marker it opens on its own thread
+ * beside the window, display_port.h) and the raise listener. Never NULL. */
 bs_app_os *bs_app_os_start(const bs_paths *paths);
 /* Adds the OS's Player and Display ports to `ports` (NULL where there are
  * none). The Player loads its subtitle font from font_dir. */

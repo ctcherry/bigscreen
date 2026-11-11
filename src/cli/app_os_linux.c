@@ -17,6 +17,7 @@
 #include "display/marker.h"
 #include "platform/display_port.h"
 #include "platform/instance.h"
+#include "ui/mono.h"
 #include "ui/player_mpv.h"
 
 struct bs_app_os {
@@ -27,12 +28,21 @@ struct bs_app_os {
 bs_app_os *bs_app_os_start(const bs_paths *paths)
 {
     bs_app_os *os = bs_xcalloc(1, sizeof *os);
-    /* The Display Mode Switcher first: it puts back a mode a killed run
-     * left switched (ADR 0006's backstop), even before the checks. Dev:
+    double t0 = bs_mono_ms();
+    /* The Display Mode Switcher first. It puts back a mode a killed run
+     * left switched (ADR 0006's backstop): with a marker, here, before the
+     * window; without one, it opens on its own thread beside the window and
+     * the loop takes it over before the first frame. Dev:
      * $BIGSCREEN_OUTPUT names the output to switch. */
-    os->display = bs_display_adapter_create(paths->dirs.cache, getenv("BIGSCREEN_OUTPUT"));
-    /* With the single-instance lock: second launches ask this window to raise. */
+    os->display = bs_display_adapter_create_beside(paths->dirs.cache, getenv("BIGSCREEN_OUTPUT"));
+    double t1 = bs_mono_ms();
+    /* With the single-instance lock: second launches ask this window to
+     * raise. The socket has listened since the lock was taken (in main,
+     * before the fork), so a request that comes sooner waits in its
+     * backlog; this starts the thread that takes them. */
     bs_instance_listen_start();
+    BS_LOG_I("app", "display and instance, ms: the Display adapter %.1f, the raise listener %.1f", t1 - t0,
+             bs_mono_ms() - t1);
     return os;
 }
 

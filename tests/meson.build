@@ -324,7 +324,7 @@ test('test_display_adapter',
   executable('test_display_adapter', files('platform/test_display_adapter.c'),
     include_directories: src_inc,
     link_with: bigscreen_display_port,
-    dependencies: [core_dep, display_shared_dep, m_dep],
+    dependencies: [core_dep, display_shared_dep, threads_dep, m_dep],
   ),
   suite: 'platform',
 )
