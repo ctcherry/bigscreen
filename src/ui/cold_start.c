@@ -60,6 +60,12 @@ static double paused_before(double at)
     return ms;
 }
 
+double bs_cold_span_ms(double from_ms, double to_ms)
+{
+    double ms = (to_ms - paused_before(to_ms)) - (from_ms - paused_before(from_ms));
+    return ms < 0 ? 0 : ms;
+}
+
 void bs_cold_mark(bs_cold_stage stage) { bs_cold_mark_at(stage, bs_mono_ms()); }
 
 double bs_cold_ms(bs_cold_stage stage)

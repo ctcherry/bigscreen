@@ -989,9 +989,10 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     bs_cold_mark(BS_COLD_CONTEXT);
     /* The steps from the context to the shaders mark, for the log (ticket
      * 32: ~130 ms on winbox with every program from a saved binary). */
-    double step[5], t_step = bs_mono_ms();
+    double t_at[4], t_bench = 0;
+    t_at[0] = bs_mono_ms();
     L.pacer = bs_pacer_create(L.window);
-    step[0] = bs_mono_ms() - t_step, t_step += step[0];
+    t_at[1] = bs_mono_ms();
     SDL_SyncWindow(L.window);
     if (fixed) {
         /* A HiDPI output (scale 2) doubles the window's pixels: shrink its
@@ -1010,26 +1011,32 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         SDL_GetWindowSize(L.window, &r.w, &r.h);
         bs_window_mode_placed(&L.mode, r);
     }
-    step[1] = bs_mono_ms() - t_step, t_step += step[1];
+    t_at[2] = bs_mono_ms();
     /* Which Display it is on: after the first frame (target_display). */
     BS_LOG_I("ui", "SDL %d.%d.%d, %s, GL %s (%s), %dx%d pixels", SDL_MAJOR_VERSION, SDL_MINOR_VERSION,
              SDL_MICRO_VERSION, SDL_GetCurrentVideoDriver(), (const char *)glGetString(GL_VERSION),
              (const char *)glGetString(GL_RENDERER), L.fb_w, L.fb_h);
-    step[2] = bs_mono_ms() - t_step, t_step += step[2];
+    t_at[3] = bs_mono_ms();
     /* Before the renderer (its upload context) and the workers: the bench
      * samples one plain GL window and context as the driver baseline. */
     if (opt->bench) {
+        double t_b = bs_mono_ms();
         L.bench = bs_bench_create(L.window, bs_pacer_owns_frames(L.pacer), bs_pacer_label(L.pacer, false),
                                   bs_pacer_label(L.pacer, true));
         bs_pacer_set_observer(L.pacer, bs_bench_frame_callback, L.bench);
+        /* The baseline sample is a pause in the cold start (bs_cold_pause):
+         * this step is the rest of the bench's setup, not the program cache. */
+        t_bench = bs_cold_span_ms(t_b, bs_mono_ms());
     }
+    double t_cache = bs_mono_ms();
     bs_gfx_set_program_cache(opt->cache_dir);
-    step[3] = bs_mono_ms() - t_step, t_step += step[3];
+    double t_done = bs_mono_ms();
     L.renderer = bs_renderer_create(opt->font_dir, opt->art_dir, error);
-    step[4] = bs_cold_ms(BS_COLD_SHADERS) >= 0 ? bs_cold_ms(BS_COLD_SHADERS) - bs_cold_ms(BS_COLD_CONTEXT) : -1;
-    BS_LOG_I("ui", "context to shaders, ms: pacer %.1f, window sync %.1f, GL strings %.1f, program cache %.1f, "
+    double stage = bs_cold_ms(BS_COLD_SHADERS) >= 0 ? bs_cold_ms(BS_COLD_SHADERS) - bs_cold_ms(BS_COLD_CONTEXT) : -1;
+    BS_LOG_I("ui", "context to shaders, ms: pacer %.1f, window sync %.1f, GL strings %.1f, program cache %.1f, bench setup less its baseline %.1f, "
                    "then the batch drawer (above); %.0f in all",
-             step[0], step[1], step[2], step[3], step[4]);
+             bs_cold_span_ms(t_at[0], t_at[1]), bs_cold_span_ms(t_at[1], t_at[2]), bs_cold_span_ms(t_at[2], t_at[3]),
+             bs_cold_span_ms(t_cache, t_done), t_bench, stage);
     if (!L.renderer)
         goto out;
     bs_cold_mark(BS_COLD_RENDERER);

@@ -69,6 +69,27 @@ static void test_the_log_line_is_in_time_order_with_steps(void)
     CHECK_STR(buf, "");
 }
 
+/* Ticket 32b: the log line's steps were timed on the raw clock, so the one
+ * that held the bench's baseline sample read 3.5 s inside a 93 ms stage. */
+static void test_steps_leave_a_pause_out_and_sum_to_the_stage(void)
+{
+    bs_cold_reset();
+    bs_cold_set_origin(0);
+    bs_cold_mark_at(BS_COLD_CONTEXT, 100);
+    bs_cold_pause(130, 3630); /* the baseline, inside the program cache step */
+    bs_cold_mark_at(BS_COLD_SHADERS, 3693);
+    double t[5] = {100, 110, 120, 130, 3640}, end = 3693;
+    double sum = 0;
+    for (int i = 0; i < 4; i++)
+        sum += bs_cold_span_ms(t[i], t[i + 1]);
+    sum += bs_cold_span_ms(t[4], end);
+    double stage = bs_cold_ms(BS_COLD_SHADERS) - bs_cold_ms(BS_COLD_CONTEXT);
+    CHECK(bs_cold_span_ms(t[3], t[4]) == 10);
+    CHECK(stage == 93);
+    CHECK(sum <= stage + 1e-9);
+    CHECK(bs_cold_span_ms(500, 400) == 0);
+}
+
 static void test_names(void)
 {
     CHECK_STR(bs_cold_name(BS_COLD_FIRST_FRAME), "first_frame");
@@ -83,6 +104,7 @@ int main(void)
     RUN(test_a_pause_is_left_out_of_later_stages_only);
     RUN(test_a_stage_marked_late_keeps_its_own_time);
     RUN(test_the_log_line_is_in_time_order_with_steps);
+    RUN(test_steps_leave_a_pause_out_and_sum_to_the_stage);
     RUN(test_names);
     return test_report();
 }
