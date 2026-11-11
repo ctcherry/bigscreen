@@ -10,7 +10,7 @@
  * the Movies grid at the key repeat, then letter-strip jumps; the grid
  * sorted A-Z), pages (open and close), return (Play and Stop on Movie
  * pages with a stand-in Player, bench_player.h: the first frames back,
- * ticket 39), standby (only when asked for), hidden (the window is
+ * ticket 41), standby (only when asked for), hidden (the window is
  * minimised).
  *
  * Per phase: frame intervals (swap to swap, and between frame callbacks

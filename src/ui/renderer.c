@@ -95,7 +95,7 @@ bool bs_renderer_update(bs_renderer *r, const bs_screen_model *model, double now
     const bs_model_screen *content = bs_model_content(model);
     /* The playback screen over the screens beneath keeps their art, and
      * going makes the storage the way back needs before its first frame
-     * (ticket 39). That time isn't the fade's: it starts after. */
+     * (ticket 41). That time isn't the fade's: it starts after. */
     bool playback = content && content->kind == BS_SCREEN_playback;
     now_ms += bs_textures_cover(r->textures, playback);
     if (!content) {

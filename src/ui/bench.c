@@ -464,7 +464,7 @@ static void build_script(bs_bench *b)
         t += 700;
     }
 
-    /* The way back from playback (ticket 39): on the next three Movies,
+    /* The way back from playback (ticket 41): on the next three Movies,
      * open the page, Play (its first button) with the stand-in Player
      * (bench_player.h: no file, no display switch), let the playback
      * screen draw every vsync for a few seconds, Stop, and watch the
@@ -571,7 +571,7 @@ bool bs_bench_poll(bs_bench *b, bs_core *core, double now)
 {
     if (b->gave_up)
         return false;
-    bs_bench_player_poll(core); /* the stand-in Player's first frame (ticket 39) */
+    bs_bench_player_poll(core); /* the stand-in Player's first frame (ticket 41) */
     if (b->base < 0) {
         uint64_t rev = bs_core_model(core)->revision;
         if (rev != b->seen_rev) {
@@ -1205,7 +1205,7 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         if (d->silent)
             add_bar(bars, &nb, d->name, "frames drawn after the grace period", (double)p->late_frames, 0, "",
                     p->late_frames == 0 ? V_PASS : V_FAIL, NULL);
-        if (i == P_RETURN) /* ticket 39: storage made on the frames back (loop uploads; the upload thread makes its own) */
+        if (i == P_RETURN) /* ticket 41: storage made on the frames back (loop uploads; the upload thread makes its own) */
             add_bar(bars, &nb, d->name, "new storage on the first frames back from playback", (double)p->return_makes,
                     0, "", !p->returns ? V_SKIP : p->return_makes == 0 ? V_PASS : V_FAIL,
                     !p->returns ? "the playback screen never came up" : NULL);
@@ -1328,7 +1328,7 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         phase *p = &b->ph[i];
         if (!p->ran || !p->returns)
             continue;
-        printf("\nthe way back from playback (ticket 39), %s: %zu returns (stand-in Player loads %u), %zu frames watched; "
+        printf("\nthe way back from playback (ticket 41), %s: %zu returns (stand-in Player loads %u), %zu frames watched; "
                "new storage on them %zu (slowest %.2f ms), the most a frame's texture work took %.2f ms; storage made "
                "before the first frame back: %s\n",
                defs[i].name, p->returns, bs_bench_player_loads(), p->return_frames, p->return_makes,

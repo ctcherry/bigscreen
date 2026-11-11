@@ -160,12 +160,12 @@ typedef struct entry {
     bool deep;              /* queued as a deep prefetch (under the lock) */
     unsigned rank;          /* the order it was asked for in its frame (last_wanted's) */
     int io_slot;            /* its last load's art_io record (ticket 37), -1 = none */
-    bool pinned;            /* shown by the screen the playback screen covers: kept (ticket 39) */
+    bool pinned;            /* shown by the screen the playback screen covers: kept (ticket 41) */
     unsigned char gone;     /* why it last left the GPU or its decoded pixels went (gone_kind) */
     uint64_t gone_frame;    /* the frame that happened in */
 } entry;
 
-/* Why art isn't resident now that it was or nearly was (ticket 39's log). */
+/* Why art isn't resident now that it was or nearly was (ticket 41's log). */
 typedef enum gone_kind { G_NEVER, G_CAP, G_ROOM, G_FB, G_STALE, G_KINDS } gone_kind;
 static const char *const gone_names[G_KINDS] = {
     "never on the GPU before", "evicted over the resident cap", "evicted to make room for a prefetch",
@@ -579,7 +579,7 @@ static void count_make(bs_textures *tc, double took)
     tc->slow_makes[1] += took > 4.0;
 }
 
-/* New storage made on the loop for e (ticket 39): in the frames after
+/* New storage made on the loop for e (ticket 41): in the frames after
  * playback, or slow, it is logged with what it was for and why it wasn't
  * resident. */
 static void note_make(bs_textures *tc, const entry *e, double took)
@@ -1761,7 +1761,7 @@ static void prune_waiting(bs_textures *tc)
     for (size_t i = 0; i < tc->waiting.count; i++) {
         entry *e = tc->waiting.items[i];
         if (e->pinned) {
-            tc->waiting.items[kept++] = e; /* the covered screen's (ticket 39): only the cap below drops it */
+            tc->waiting.items[kept++] = e; /* the covered screen's (ticket 41): only the cap below drops it */
         } else if (bs_fit_stale(tc->frame, e->last_wanted, STALE_FRAMES)) {
             forget_decoded(tc, e);
         } else if (tc->directed && bs_prefetch_drop_decoded(tc->frame, e->last_wanted, e->drawn >= e->queued_at)) {
@@ -2094,7 +2094,7 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kin
             tc->upload_max[0] = took;
         if (took > tc->upload_max[1])
             tc->upload_max[1] = took;
-        if (tc->frame < tc->return_until) { /* ticket 39: the frames after playback */
+        if (tc->frame < tc->return_until) { /* ticket 41: the frames after playback */
             if (took > tc->return_frame_max_ms)
                 tc->return_frame_max_ms = took;
             if (took > tc->return_frame_worst_ms)

@@ -1,5 +1,5 @@
 /*
- * `--bench`'s stand-in Player (ticket 39), so its `return` phase can play
+ * `--bench`'s stand-in Player (ticket 41), so its `return` phase can play
  * and stop on a Movie page without libmpv and without a display switch:
  * the dev box must never switch modes, and the bench measures our side of
  * the way back from playback, not mpv's.

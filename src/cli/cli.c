@@ -766,7 +766,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
     /* The ports are complete before the opener starts: the core keeps them. */
     if (os)
         bs_app_os_add_ports(os, font_dir, &a.ports);
-    if (g_bench) /* the return phase plays with a stand-in: no libmpv, no display switch (ticket 39) */
+    if (g_bench) /* the return phase plays with a stand-in: no libmpv, no display switch (ticket 41) */
         bs_bench_player_install(&a.ports);
     a.setup_ms = bs_mono_ms() - t0 - os_ms;
 
