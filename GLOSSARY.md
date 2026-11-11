@@ -53,7 +53,7 @@ What bigscreen records about whether a Movie or Episode has been watched, and ho
 _Avoid_: Progress, history, scrobble
 
 **Resume Point**:
-The position in a partly watched Movie or Episode that playback restarts from.
+The position in a partly watched Movie or Episode that playback restarts from. Resume starts 5 s before it on purpose (the resume rewind, `BS_RESUME_REWIND_MS`), so the viewer catches the moment they left; a Resume Point under 5 s starts from the beginning.
 _Avoid_: Bookmark, progress
 
 **Watched**:

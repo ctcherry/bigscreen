@@ -374,6 +374,17 @@ static void test_a_refused_load_is_a_message(void)
 
 /* ---- Resume and Play from start --------------------------------------------- */
 
+/* Log lines, for the tests that check what the log says. */
+static char log_buf[4096];
+
+static void capture(void *self, bs_log_level level, const char *module, const char *message)
+{
+    (void)self, (void)level, (void)module;
+    size_t n = strlen(log_buf);
+    snprintf(log_buf + n, sizeof log_buf - n, "%s\n", message);
+}
+
+/* The log line gives the Resume Point too (ticket 51). */
 static void test_resume_starts_5_s_before_the_resume_point(void)
 {
     test_env *env = test_env_new();
@@ -381,10 +392,14 @@ static void test_resume_starts_5_s_before_the_resume_point(void)
     watch_until(env, 0, 600, 5400);
     open_page(core, 0);
     CHECK_STR(focused_line(core), "Resume from 10:00");
+    log_buf[0] = '\0';
+    bs_log_set_sink(capture, NULL);
     press(core, BS_ACTION_SELECT);
+    bs_log_set_sink(NULL, NULL);
     char *expected = bs_xasprintf("load %s/m01.mkv start=595 paused", env->share_dir);
     CHECK_STR(fake_player_last(&env->player, "load"), expected);
     free(expected);
+    CHECK_CONTAINS(log_buf, "play tmdb:1001 from 595000 ms (Resume Point 600000 ms, 5 s back): ");
     test_env_free(env);
 }
 
@@ -695,15 +710,6 @@ static void test_the_end_of_the_file_returns_to_the_page_watched(void)
 
 /* The log says why a film's playback ended: "ended" only when it played
  * to its end, else who closed it. */
-static char log_buf[4096];
-
-static void capture(void *self, bs_log_level level, const char *module, const char *message)
-{
-    (void)self, (void)level, (void)module;
-    size_t n = strlen(log_buf);
-    snprintf(log_buf + n, sizeof log_buf - n, "%s\n", message);
-}
-
 static void test_the_log_tells_a_stop_from_the_end_of_the_file(void)
 {
     test_env *env = test_env_new();

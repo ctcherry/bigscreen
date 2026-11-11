@@ -14,7 +14,7 @@
 #define BS_HOME_ROW_CAP 20
 
 /* Playback Controller */
-#define BS_RESUME_REWIND_MS 5000
+#define BS_RESUME_REWIND_MS 5000 /* resume starts this far before the Resume Point, on purpose */
 #define BS_OVERLAY_HIDE_MS 4000
 #define BS_SEEK_STEP_MS 10000
 #define BS_BURN_IN_DIM_MS (5 * 60 * 1000)
