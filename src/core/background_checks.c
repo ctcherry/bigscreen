@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "core/core_internal.h"
+#include "core/fs_errors.h"
 #include "core/log.h"
 #include "core/path_map.h"
 #include "core/sources/radarr.h"
@@ -213,7 +214,7 @@ static void probe_result(bs_core *core, const probe *p, int err)
         return;
     }
     char *mapped = bs_core_shown_path(core, p->mapped);
-    BS_LOG_W("check", "%s sample file %s: %s", source_name(p->kind), mapped, strerror(err));
+    BS_LOG_W("check", "%s sample file %s: %s", source_name(p->kind), mapped, bs_fs_strerror(err));
     bs_fs_stat st;
     bool share_up = p->share_root && fs->stat(fs->self, p->share_root, &st) == 0;
     if (!share_up) {

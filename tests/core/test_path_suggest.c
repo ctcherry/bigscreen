@@ -200,10 +200,10 @@ static void test_found_roots_that_cannot_be_opened_are_skipped(void)
     CHECK_INT(s->skipped.count, 3);
     if (s->skipped.count == 3) {
         CHECK_CONTAINS(s->skipped.items[0], "Y: (\\\\nas\\gone) skipped: can't be reached (");
-        CHECK_STR(s->skipped.items[1], "\\\\nas\\missing skipped: doesn't exist.");
-        char *denied = bs_xasprintf("\\\\nas\\private skipped: can't be opened (%s).", strerror(EACCES));
-        CHECK_STR(s->skipped.items[2], denied);
-        free(denied);
+        CHECK_CONTAINS(s->skipped.items[0], "can't be reached (server nas not found or not answering).");
+        /* A share the server doesn't have (Windows' ERROR_BAD_NET_NAME). */
+        CHECK_STR(s->skipped.items[1], "\\\\nas\\missing skipped: isn't there (share \"missing\" not found on nas).");
+        CHECK_STR(s->skipped.items[2], "\\\\nas\\private skipped: can't be opened (permission denied).");
     }
     /* The rest are still searched. */
     const bs_path_suggestion *sonarr = item(s, BS_SOURCE_SONARR), *radarr = item(s, BS_SOURCE_RADARR);
@@ -227,6 +227,30 @@ static void test_found_roots_that_cannot_be_opened_are_skipped(void)
     CHECK_INT(s->skipped.count, 0);
     if (s->problems.count)
         CHECK_CONTAINS(s->problems.items[0], "The share root D:\\Media doesn't exist. Pass the drive or share");
+    bs_path_suggestions_free(s);
+    bs_share_roots_clear(&roots);
+
+    /* A share the admin named that the server doesn't have says so, not
+     * "can't be reached" (winbox: --share-root \\Vault\NoSuchShare). */
+    bs_share_roots_add(&roots, BS_SHARE_ROOT_FOLDER, "//Vault/NoSuchShare", NULL);
+    roots.items[0].given = true;
+    s = bs_path_suggest(config, &env->fs.port, &env->http.port, &roots);
+    CHECK_INT(s->problems.count, 1);
+    if (s->problems.count)
+        CHECK_CONTAINS(s->problems.items[0], "The share root \\\\Vault\\NoSuchShare isn't there (share "
+                                             "\"NoSuchShare\" not found on Vault). Pass the drive or share");
+    bs_path_suggestions_free(s);
+    bs_share_roots_clear(&roots);
+
+    /* A failed sign-in names the server and the fix. */
+    fake_fs_fail(&env->fs, "//nas/locked", BS_FS_ESIGNIN);
+    bs_share_roots_add(&roots, BS_SHARE_ROOT_FOLDER, "//nas/locked", NULL);
+    roots.items[0].given = true;
+    s = bs_path_suggest(config, &env->fs.port, &env->http.port, &roots);
+    CHECK_INT(s->problems.count, 1);
+    if (s->problems.count)
+        CHECK_STR(s->problems.items[0], "The share root \\\\nas\\locked can't be opened (Windows couldn't sign in "
+                                        "to nas). Check the credentials Windows has saved for nas (Credential Manager).");
     bs_path_suggestions_free(s);
     bs_share_roots_clear(&roots);
 

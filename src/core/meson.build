@@ -15,6 +15,7 @@ core_sources = files(
   'library.c',
   'library_unplayable.c',
   'failure.c',
+  'fs_errors.c',
   'file_check.c',
   'log.c',
   'menu.c',

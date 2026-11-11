@@ -41,8 +41,15 @@ typedef struct bs_clock_port {
  * API key files and the XDG dirs (the spec's "Media Share filesystem" port,
  * widened to all files; ADR 0008). Functions return 0 or an errno value, so
  * failures can be classified (ENOENT, EACCES, EIO, ...). A fake can also
- * "hang" a path to stand in for a stuck CIFS mount.
+ * "hang" a path to stand in for a stuck CIFS mount. A share the server
+ * doesn't have is ENOENT, a server that isn't found or isn't answering is
+ * EHOSTUNREACH, and one more code that isn't an errno is below
+ * (core/fs_errors.h words them all).
  */
+
+/* The OS couldn't sign in to a share's server with the credentials it has
+ * (Windows' ERROR_LOGON_FAILURE). Not an errno: far above all of them. */
+#define BS_FS_ESIGNIN 31326
 
 typedef struct bs_fs_stat {
     bool is_dir;

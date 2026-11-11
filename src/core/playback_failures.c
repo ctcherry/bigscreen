@@ -39,6 +39,7 @@
 
 #include "core/core_internal.h"
 #include "core/failure.h"
+#include "core/fs_errors.h"
 #include "core/library.h"
 #include "core/log.h"
 #include "core/playback.h"
@@ -194,7 +195,7 @@ static void on_answer(bs_core *core, bs_playback *p, int err)
     bool up = share_reachable(core, p->share_root, p->path, err);
     if (up)
         bs_core_notice_clear(core, "media-share");
-    fail(core, p, bs_failure_from_errno(err, up), NULL, strerror(err), false);
+    fail(core, p, bs_failure_from_errno(err, up), NULL, bs_fs_strerror(err), false);
 }
 
 static void start_probe(bs_core *core, bs_playback *p)
@@ -251,7 +252,7 @@ bool bs_playback_on_fs_result(bs_core *core, bs_playback *p, uint64_t id, int er
         on_answer(core, p, err);
     } else {
         char *shown = bs_core_shown_path(core, root);
-        BS_LOG_D("playback", "late start check on %s: %s", shown, err ? strerror(err) : "fine");
+        BS_LOG_D("playback", "late start check on %s: %s", shown, err ? bs_fs_strerror(err) : "fine");
         free(shown);
         if (!err)
             bs_core_notice_clear(core, "media-share");

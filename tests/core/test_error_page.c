@@ -177,6 +177,7 @@ static void test_on_windows_the_page_shows_paths_with_backslashes(void)
     test_env *env = test_env_new();
     fake_fs_windows(&env->fs, test_env_mkdir(env, "drives"));
     test_env_mkdir(env, "drives/D/Media/TV");
+    test_env_mkdir(env, "drives/UNC/Vault/Public"); /* the share is there, its Movies folder isn't */
     char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/tv\"\nto = 'D:\\Media\\TV'\n"
                               "[[path_map]]\nfrom = \"/movies\"\nto = '\\\\Vault\\Public\\Movies'\n",
                               test_minimal_config);

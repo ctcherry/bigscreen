@@ -8,6 +8,7 @@
 #include "core/background_checks.h"
 #include "core/catalog_sync.h"
 #include "core/core_internal.h"
+#include "core/fs_errors.h"
 #include "core/input_mapper.h"
 #include "core/library.h"
 #include "core/log.h"
@@ -131,7 +132,7 @@ static sqlite3 *open_store(const bs_core_init *init, const char *dir, const char
     if (err) {
         char *shown = bs_path_display(fs->path_style, dir);
         bs_diags_add(diags, BS_ERROR, "", 0, "bigscreen can't create its %s folder %s (%s). Check that folder's permissions.",
-                     label, shown, strerror(err));
+                     label, shown, bs_fs_strerror(err));
         free(shown);
         return NULL;
     }
