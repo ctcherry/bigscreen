@@ -230,6 +230,7 @@ struct bs_textures {
     uint8_t *ring_map;    /* mapped for good (GL_ARB_buffer_storage), else NULL: mapped per chunk */
     size_t ring_head, ring_used;
     bool storage;         /* immutable texture storage */
+    bool warmed;          /* warm_up_storage has run */
     struct up_frame {
         GLsync fence;     /* after the frame's chunks */
         GLuint q[2];      /* GL timestamps around them */
@@ -908,6 +909,70 @@ static bool start_upload(bs_textures *tc, entry *e)
     return !reused;
 }
 
+/* Ticket 27: on winbox (NVIDIA) the first new storage of the first
+ * session after install took 26-37 ms, a driver warm-up, and it fell on
+ * the frame that made the first art. Before the first frame, this makes
+ * one small texture the way art is made (RGBA8 storage with its mip
+ * chain, then rows copied in from the staging buffer) and deletes it, so
+ * the driver has warmed up before the first art. Not in the idle prewarm:
+ * the first idle moment comes after the first screen's fade-in, about
+ * 0.5 s after the first art's upload. Only when the loop uploads: the
+ * upload thread makes storage in its own context, off the loop. Nothing
+ * is on the GPU yet, so the staging ring is free; a buffer of its own
+ * otherwise. BIGSCREEN_EXP_STORAGE_WARMUP=0 turns it off. */
+#define WARM_SIDE 256
+
+static void warm_up_storage(bs_textures *tc)
+{
+    tc->warmed = true;
+    if (tc->gl_thread || !env_on("BIGSCREEN_EXP_STORAGE_WARMUP") || !ring_ready(tc))
+        return;
+    int levels = bs_image_mip_levels(WARM_SIDE, WARM_SIDE);
+    size_t n = (size_t)WARM_SIDE * WARM_SIDE * 4;
+    double t0 = bs_mono_ms();
+    GLuint id = 0;
+    glGenTextures(1, &id);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0); /* NULL below is "no pixels", not an offset */
+    glBindTexture(GL_TEXTURE_2D, id);
+    if (tc->storage)
+        glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, WARM_SIDE, WARM_SIDE);
+    for (int l = 0; !tc->storage && l < levels; l++) {
+        int side = WARM_SIDE >> l > 0 ? WARM_SIDE >> l : 1;
+        glTexImage2D(GL_TEXTURE_2D, l, GL_RGBA8, side, side, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels - 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    double t1 = bs_mono_ms();
+    uint8_t *zeros = bs_xcalloc(1, n);
+    GLuint pbo = 0;
+    size_t off = 0;
+    bool ring = tc->frame_count == 0 && tc->ring_used == 0 && tc->ring_head + n <= RING_BYTES;
+    if (ring) {
+        off = tc->ring_head;
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, tc->ring);
+        if (tc->ring_map)
+            memcpy(tc->ring_map + off, zeros, n);
+        else
+            glBufferSubData(GL_PIXEL_UNPACK_BUFFER, (GLintptr)off, (GLsizeiptr)n, zeros);
+    } else {
+        glGenBuffers(1, &pbo);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+        glBufferData(GL_PIXEL_UNPACK_BUFFER, (GLsizeiptr)n, zeros, GL_STREAM_DRAW);
+    }
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, WARM_SIDE, WARM_SIDE, GL_RGBA, GL_UNSIGNED_BYTE,
+                    (const void *)(uintptr_t)off);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    if (pbo)
+        glDeleteBuffers(1, &pbo);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDeleteTextures(1, &id);
+    double t2 = bs_mono_ms();
+    free(zeros);
+    BS_LOG_I("ui", "art storage warmed up before the first frame: new storage %.2f ms, first copy %.2f ms "
+                   "(%dx%d, %d levels, %s)",
+             t1 - t0, t2 - t1, WARM_SIDE, WARM_SIDE, levels, ring ? "staging ring" : "own buffer");
+}
+
 /* The next rows of tc->cur's current level, at most max_bytes (at least
  * a row), staged and copied into the texture; false if the ring is full. */
 static bool upload_chunk(bs_textures *tc, struct up_frame *f, size_t max_bytes)
@@ -1380,6 +1445,8 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kin
 
 void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms)
 {
+    if (!tc->warmed) /* the first frame: no art loaded yet */
+        warm_up_storage(tc);
     take_loads(tc, now_ms, budget_ms, budget_ms < BS_UPLOAD_BUDGET_IDLE_MS ? F_ANIM : F_IDLE);
     tc->ready_shown = 0;
 }
