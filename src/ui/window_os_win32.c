@@ -12,7 +12,12 @@
  * subclass then wakes the loop so it stops or starts drawing. The display
  * going off by SC_MONITORPOWER, the power plan's timeout or the session
  * locking all count; a TV turned off by its own remote doesn't, unless
- * the Display then drops (ticket 18). */
+ * the Display then drops (ticket 18).
+ *
+ * Icons: SDL_RegisterApp sets only the class's icons, so WM_GETICON on the
+ * window answered 0 for ICON_BIG, ICON_SMALL and ICON_SMALL2 (winbox).
+ * The window gets its own from the exe's icon resource (bigscreen.rc's
+ * icon 1), each at the system's size, loaded once for the process. */
 #include "ui/window_os.h"
 
 #include <stdlib.h>
@@ -64,11 +69,61 @@ static LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
+static HWND hwnd_of(SDL_Window *window)
+{
+    return window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL)
+                  : NULL;
+}
+
+/* The exe's icon at the system metric's size; NULL without one. Kept for
+ * the process (both windows share them; never destroyed). */
+static HICON exe_icon(int metric_x, int metric_y)
+{
+    return LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(metric_x),
+                      GetSystemMetrics(metric_y), LR_DEFAULTCOLOR);
+}
+
+/* An icon's width in pixels, 0 for none. */
+static int icon_width(HICON icon)
+{
+    ICONINFO info;
+    if (!icon || !GetIconInfo(icon, &info))
+        return 0;
+    BITMAP bm = {0};
+    GetObjectW(info.hbmColor ? info.hbmColor : info.hbmMask, sizeof bm, &bm);
+    if (info.hbmColor)
+        DeleteObject(info.hbmColor);
+    DeleteObject(info.hbmMask);
+    return (int)bm.bmWidth;
+}
+
+void bs_window_os_set_icons(SDL_Window *window)
+{
+    static HICON big, small;
+    HWND hwnd = hwnd_of(window);
+    if (!hwnd)
+        return;
+    if (!big)
+        big = exe_icon(SM_CXICON, SM_CYICON);
+    if (!small)
+        small = exe_icon(SM_CXSMICON, SM_CYSMICON);
+    if (!big || !small) {
+        BS_LOG_W("ui", "can't load the exe's icon (error %lu): the window keeps its class icon",
+                 (unsigned long)GetLastError());
+        return;
+    }
+    SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)big);
+    SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)small);
+    /* What the taskbar and Alt+Tab will be told. */
+    BS_LOG_I("ui", "window icons: WM_GETICON gives %d px big, %d px small, %d px small2",
+             icon_width((HICON)SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0)),
+             icon_width((HICON)SendMessageW(hwnd, WM_GETICON, ICON_SMALL, 0)),
+             icon_width((HICON)SendMessageW(hwnd, WM_GETICON, ICON_SMALL2, 0)));
+}
+
 bs_window_os *bs_window_os_attach(SDL_Window *window)
 {
-    HWND hwnd = window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER,
-                                                NULL)
-                       : NULL;
+    HWND hwnd = hwnd_of(window);
     if (!hwnd)
         return NULL;
     bs_window_os *w = bs_xcalloc(1, sizeof *w);

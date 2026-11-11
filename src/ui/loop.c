@@ -809,6 +809,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     bs_workers_start(opt);
     L.devices = bs_devices_start(L.window, pads);
     bs_ui_raise_attach(L.window); /* a second launch can now raise it */
+    bs_window_os_set_icons(L.window);
     L.winos = bs_window_os_attach(L.window);
     bs_cold_mark(BS_COLD_WORKERS);
     L.core = await_core(L.core, opt, &awaited);
