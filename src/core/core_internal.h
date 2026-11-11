@@ -105,4 +105,20 @@ struct bs_rail *bs_core_rail(bs_core *core);
 bs_pad_mapper *bs_core_pad_mapper(bs_core *core);
 void bs_core_model_changed(bs_core *core);
 
+/* The mouse wheel's gesture (device_input.c, Windows ticket 46): what it
+ * scrolls and where its last step left focus, so while the pointer stays
+ * still the next notch carries on from there (rows slide under a still
+ * pointer), and the fractions of a notch not yet stepped. */
+typedef struct bs_wheel_gesture {
+    bool on;
+    bs_section_kind kind; /* the kind of section it scrolls (not the rail) */
+    bs_screen_kind top;
+    size_t depth;
+    bool overlay, rail;
+    int rail_entry;
+    bs_focus focus;
+    double rest_x, rest_y; /* notches owed, under one either way */
+} bs_wheel_gesture;
+bs_wheel_gesture *bs_core_wheel_gesture(bs_core *core);
+
 #endif

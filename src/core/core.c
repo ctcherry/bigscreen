@@ -123,6 +123,8 @@ struct bs_core {
     bool help_open;
     int64_t help_due_ms; /* monotonic: it closes by itself; only while open */
     bool help_swallowed[BS_ACTION_COUNT];
+    /* Windows ticket 46 */
+    bs_wheel_gesture wheel;
 };
 
 /* Revisions are numbered across cores, so the renderer, which compares them,
@@ -1339,3 +1341,4 @@ bs_screen *bs_core_top_screen(bs_core *core) { return top_screen(core); }
 bs_rail *bs_core_rail(bs_core *core) { return &core->rail; }
 bs_pad_mapper *bs_core_pad_mapper(bs_core *core) { return core->pad; }
 void bs_core_model_changed(bs_core *core) { core->model_dirty = true; }
+bs_wheel_gesture *bs_core_wheel_gesture(bs_core *core) { return &core->wheel; }

@@ -595,6 +595,73 @@ static void test_the_rows_come_in_order_and_up_down_move_between_them(void)
     test_env_free(env);
 }
 
+/* The wheel (Windows ticket 46): down and up move between the rows, a row
+ * a notch, clamped at the first and last. The rows slide up under a still
+ * pointer as focus goes down (the focused row sits at the top), so each
+ * notch arrives with the pointer over the row below the focused one, or
+ * over nothing below the last; that used to pull focus down whichever way
+ * the wheel turned. */
+static void wheel_y(bs_core *core, int section, float dy)
+{
+    bs_core_on_mouse(core, &(bs_raw_mouse){.kind = BS_MOUSE_WHEEL, .target = {.section = section, .item = 0},
+                                           .wheel_y = dy});
+}
+static void wheel_x(bs_core *core, int section, float dx)
+{
+    bs_core_on_mouse(core, &(bs_raw_mouse){.kind = BS_MOUSE_WHEEL, .target = {.section = section, .item = 0},
+                                           .wheel_x = dx});
+}
+
+static void test_the_wheel_moves_between_the_rows_both_ways(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {a_movie(1, "Paused", OLD), a_movie(2, "New A", days_ago(1)), a_movie(3, "New B", days_ago(2))};
+    fake_series series[] = {a_series(10, "Next", 3, OLD), a_series(20, "Fresh", 2, days_ago(1))};
+    start(env, movies, 3, series, 2);
+    bs_core *core = seed_all(env, sql_of(resume_row("tmdb:1", 600000, DAY), watched_row(ep_key(10, 1), DAY), NULL));
+    CHECK_ROWS(core, "Continue Watching | Next Up | Recently Added Episodes | Recently Added Movies");
+    /* The pointer rests over Next Up, focused by hover; it slides to the top. */
+    bs_core_on_mouse(core, &(bs_raw_mouse){.kind = BS_MOUSE_MOVED, .target = {.section = 1, .item = 0}});
+    CHECK_STR(focused_row_title(core), "Next Up");
+    wheel_y(core, 2, -1);
+    CHECK_STR(focused_row_title(core), "Recently Added Episodes");
+    wheel_y(core, 3, -1);
+    CHECK_STR(focused_row_title(core), "Recently Added Movies");
+    wheel_y(core, BS_TARGET_NONE, -1); /* the last row: stays */
+    CHECK_STR(focused_row_title(core), "Recently Added Movies");
+    wheel_y(core, BS_TARGET_NONE, 1);
+    CHECK_STR(focused_row_title(core), "Recently Added Episodes");
+    wheel_y(core, 3, 1);
+    CHECK_STR(focused_row_title(core), "Next Up");
+    wheel_y(core, 2, 1);
+    CHECK_STR(focused_row_title(core), "Continue Watching");
+    wheel_y(core, 1, 1); /* the first row: stays */
+    CHECK_STR(focused_row_title(core), "Continue Watching");
+    CHECK(!model(core)->rail.focused);
+    /* With the pointer still, a key moved focus: the wheel goes on from
+     * there, a row at a time, not to the row under the pointer. */
+    press(core, BS_ACTION_DOWN);
+    CHECK_STR(focused_row_title(core), "Next Up");
+    wheel_y(core, 3, -1);
+    CHECK_STR(focused_row_title(core), "Recently Added Episodes");
+    wheel_y(core, 3, -2);
+    CHECK_STR(focused_row_title(core), "Recently Added Movies");
+    wheel_y(core, 3, 2);
+    CHECK_STR(focused_row_title(core), "Next Up");
+    /* Sideways (a tilt wheel, a touchpad) moves along the focused row, and
+     * stops at its first card rather than going on to the rail. */
+    wheel_y(core, 3, -2);
+    CHECK_STR(focused_row_title(core), "Recently Added Movies");
+    wheel_x(core, 2, 1);
+    CHECK_STR(focused_line(core, 0), "New B");
+    wheel_x(core, 2, -1);
+    CHECK_STR(focused_line(core, 0), "New A");
+    wheel_x(core, 2, -1);
+    CHECK_STR(focused_line(core, 0), "New A");
+    CHECK(!model(core)->rail.focused);
+    test_env_free(env);
+}
+
 /* ---- The information area ----------------------------------------------------------- */
 
 static void test_the_information_area_follows_focus(void)
@@ -744,6 +811,7 @@ int main(void)
     RUN(test_rows_never_repeat_a_series_or_movie);
     RUN(test_each_row_is_capped_at_20);
     RUN(test_the_rows_come_in_order_and_up_down_move_between_them);
+    RUN(test_the_wheel_moves_between_the_rows_both_ways);
     RUN(test_the_information_area_follows_focus);
     RUN(test_select_on_a_recently_added_episode_opens_its_series_page_on_it);
     RUN(test_select_on_a_recently_added_movie_opens_its_page);
