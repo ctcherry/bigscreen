@@ -66,6 +66,40 @@ static void test_our_linux_threads_are_ours(void)
     CHECK(!bs_bench_comm_is_driver(NULL));
 }
 
+static void test_only_sdls_wayland_cursor_thread_is_exempt(void)
+{
+    /* SDL names it "wl_cursor_surface"; comm keeps 15 characters. */
+    CHECK(bs_bench_comm_is_wayland_cursor("wl_cursor_surfa"));
+    CHECK(bs_bench_comm_is_wayland_cursor("wl_cursor_surface"));
+    /* Other SDL threads (and ours) still count. */
+    CHECK(!bs_bench_comm_is_wayland_cursor("SDL_LibdecorNe"));
+    CHECK(!bs_bench_comm_is_wayland_cursor("SDLTimer"));
+    CHECK(!bs_bench_comm_is_wayland_cursor("SDL_joystick"));
+    CHECK(!bs_bench_comm_is_wayland_cursor("wl_cursor"));
+    CHECK(!bs_bench_comm_is_wayland_cursor("wl_cursor_surf"));
+    CHECK(!bs_bench_comm_is_wayland_cursor("bigscreen"));
+    CHECK(!bs_bench_comm_is_wayland_cursor("xwl_cursor_surfa"));
+    CHECK(!bs_bench_comm_is_wayland_cursor(""));
+    CHECK(!bs_bench_comm_is_wayland_cursor(NULL));
+}
+
+static void test_cursor_thread_is_in_neither_the_bar_nor_the_guard(void)
+{
+    bs_bench_split s;
+    bs_bench_split_init(&s, 10.0);
+    bs_bench_split_add(&s, "SDLTimer", true, 3);
+    bs_bench_split_add_compositor(&s, 14); /* 1.4/s: over the bar on its own */
+    bs_bench_split_add_compositor(&s, 0);
+    CHECK_INT(s.ours, 3);
+    CHECK_INT(s.driver, 0);
+    CHECK_INT(s.compositor, 14);
+    CHECK(fabs(bs_bench_split_ours_per_s(&s) - 0.3) < 1e-9);
+    CHECK(bs_bench_split_ours_per_s(&s) < BS_BENCH_IDLE_WAKE_BAR_PER_S);
+    CHECK(fabs(bs_bench_split_compositor_per_s(&s) - 1.4) < 1e-9);
+    CHECK_INT(bs_bench_split_driver(&s).threads, 0);
+    CHECK_INT(s.module_n, 0);
+}
+
 static void test_split_counts_ours_and_driver_threads_by_module(void)
 {
     /* winbox on c36c5a9: two NVIDIA threads, one per GL context, and a
@@ -208,6 +242,8 @@ int main(void)
     RUN(test_driver_and_os_modules_are_not_ours);
     RUN(test_mesa_queue_threads_are_drivers);
     RUN(test_our_linux_threads_are_ours);
+    RUN(test_only_sdls_wayland_cursor_thread_is_exempt);
+    RUN(test_cursor_thread_is_in_neither_the_bar_nor_the_guard);
     RUN(test_split_counts_ours_and_driver_threads_by_module);
     RUN(test_split_keeps_modules_most_first_and_folds_the_rest);
     RUN(test_a_thread_counts_as_active_at_one_per_second);

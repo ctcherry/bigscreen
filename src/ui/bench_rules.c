@@ -59,6 +59,12 @@ bool bs_bench_comm_is_driver(const char *comm)
     return p > q && is_digits(p);
 }
 
+bool bs_bench_comm_is_wayland_cursor(const char *comm)
+{
+    /* comm is cut at 15 characters; a full name starts the same way. */
+    return comm && strncmp(comm, "wl_cursor_surfa", 15) == 0;
+}
+
 #define OTHERS "(others)"
 
 static int find_module(const bs_bench_split *s, const char *name)
@@ -115,6 +121,13 @@ void bs_bench_split_add(bs_bench_split *s, const char *origin, bool ours, long n
     }
 }
 
+void bs_bench_split_add_compositor(bs_bench_split *s, long n)
+{
+    if (n > 0)
+        s->compositor += n;
+}
+
+double bs_bench_split_compositor_per_s(const bs_bench_split *s) { return s->secs > 0 ? (double)s->compositor / s->secs : 0; }
 double bs_bench_split_ours_per_s(const bs_bench_split *s) { return s->secs > 0 ? (double)s->ours / s->secs : 0; }
 double bs_bench_split_driver_per_s(const bs_bench_split *s) { return s->secs > 0 ? (double)s->driver / s->secs : 0; }
 

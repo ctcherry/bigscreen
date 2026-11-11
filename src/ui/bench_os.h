@@ -61,6 +61,9 @@ typedef struct bs_bench_os_thread {
      * Linux the comm. "?" when unknown. */
     char origin[64];
     bool ours; /* unknown counts as ours */
+    /* SDL's Wayland cursor thread: driven by the compositor, in neither
+     * count (ours is false then). */
+    bool compositor;
 } bs_bench_os_thread;
 void bs_bench_os_thread_info(unsigned long tid, bs_bench_os_thread *out);
 /* Turn the display off and back on (BIGSCREEN_BENCH_DPMS=1). They return

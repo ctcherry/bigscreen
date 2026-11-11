@@ -11,6 +11,11 @@
  *     driver thread our design causes (a second GL context left alive)
  *     still counts against us.
  *
+ *   - SDL's Wayland cursor thread is neither: the compositor drives the
+ *     cursor surface (about 1.4 wakeups/s on KDE), so it sits outside the
+ *     bar (decision 2026-11-11) and outside the guard, and is reported as
+ *     its own line, so it isn't hidden. Nothing else is exempt.
+ *
  * Which threads are ours is per OS: bench_os_win32.c asks
  * bs_bench_module_is_ours of each thread's start module, bench_os_linux.c
  * asks bs_bench_comm_is_driver of its comm.
@@ -43,6 +48,11 @@ bool bs_bench_module_is_ours(const char *module);
  * Everything else in the process is ours. */
 bool bs_bench_comm_is_driver(const char *comm);
 
+/* Linux: whether a thread's comm is SDL's Wayland cursor thread. SDL3 names
+ * it "wl_cursor_surface" (src/video/wayland/SDL_waylandmouse.c); comm keeps
+ * 15 characters, "wl_cursor_surfa". Matches that prefix and nothing else. */
+bool bs_bench_comm_is_wayland_cursor(const char *comm);
+
 /* Driver/OS threads that woke in a window, by module (Windows) or comm
  * (Linux), most wakeups first. */
 typedef struct bs_bench_module {
@@ -56,6 +66,7 @@ typedef struct bs_bench_module {
 typedef struct bs_bench_split {
     double secs;
     long ours, driver;  /* wakeups */
+    long compositor;    /* wakeups of the Wayland cursor thread: in neither */
     int driver_threads; /* driver/OS threads at BS_BENCH_DRIVER_ACTIVE_PER_S or more */
     bs_bench_module modules[BS_BENCH_MAX_MODULES];
     int module_n; /* past BS_BENCH_MAX_MODULES, the rest go in the last */
@@ -66,7 +77,10 @@ void bs_bench_split_init(bs_bench_split *s, double secs);
 /* One thread's `n` wakeups in the window, from `origin` (its module or
  * comm). Keeps the modules sorted. */
 void bs_bench_split_add(bs_bench_split *s, const char *origin, bool ours, long n);
+/* The Wayland cursor thread's `n` wakeups: counted apart from both sides. */
+void bs_bench_split_add_compositor(bs_bench_split *s, long n);
 double bs_bench_split_ours_per_s(const bs_bench_split *s);
+double bs_bench_split_compositor_per_s(const bs_bench_split *s);
 double bs_bench_split_driver_per_s(const bs_bench_split *s);
 
 /* The driver/OS side of a window, or a baseline. */

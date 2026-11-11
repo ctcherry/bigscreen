@@ -189,7 +189,7 @@ struct bs_bench {
     bs_bench_driver drv_base;
     bs_bench_split base_split; /* when measured here */
     double base_pause_ms;      /* the sample's time, taken off the cold start */
-    char guard_what[160], guard_note[96];
+    char guard_what[160], guard_note[96], cursor_note[48];
     char modules_note[512];
     double cold_ms, cold_abs;
     bool gave_up;
@@ -256,6 +256,16 @@ static void note_thread(phase *p, unsigned long tid, long n, const bs_bench_os_t
         p->top_n++;
 }
 
+/* One thread's wakeups into a window's split: ours, the driver's/the OS's,
+ * or the compositor-driven cursor thread's, which is neither. */
+static void split_thread(bs_bench_split *s, const bs_bench_os_thread *who, long n)
+{
+    if (who->compositor)
+        bs_bench_split_add_compositor(s, n);
+    else
+        bs_bench_split_add(s, who->origin, who->ours, n);
+}
+
 static void phase_end(bs_bench *b, double now)
 {
     if (b->cur < 0)
@@ -296,7 +306,7 @@ static void phase_end(bs_bench *b, double now)
             bs_bench_os_thread_info(end[i].tid, &who);
             if (end[i].tid == b->main_tid)
                 who.ours = true;
-            bs_bench_split_add(&p->split, who.origin, who.ours, d);
+            split_thread(&p->split, &who, d);
             note_thread(p, end[i].tid, d, &who);
         }
     }
@@ -627,7 +637,7 @@ static void driver_baseline(bs_bench *b)
         bs_bench_os_thread_info(end[i].tid, &who);
         if (end[i].tid == b->main_tid)
             who.ours = true;
-        bs_bench_split_add(&b->base_split, who.origin, who.ours, d);
+        split_thread(&b->base_split, &who, d);
     }
     b->drv_base = bs_bench_split_driver(&b->base_split);
     b->base_from = "in-process";
@@ -994,6 +1004,10 @@ static void idle_wakeup_bars(bs_bench *b, const phase *p, const char *pname, bar
         modules_text(&p->split, b->modules_note, sizeof b->modules_note);
         add_bar(bars, nb, pname, "driver/OS threads by module (reported, not judged)", NAN, NAN, "", V_INFO,
                 b->modules_note);
+        snprintf(b->cursor_note, sizeof b->cursor_note, "%.2f/s",
+                 bs_bench_split_compositor_per_s(&p->split));
+        add_bar(bars, nb, pname, "SDL's Wayland cursor thread, compositor-driven (reported, not judged)", NAN, NAN,
+                "", V_INFO, b->cursor_note);
     }
     bs_bench_driver idle = p->switches_known ? bs_bench_split_driver(&p->split) : (bs_bench_driver){0};
     bs_bench_guard g = bs_bench_driver_guard(idle, b->base_from ? b->drv_base : (bs_bench_driver){0});
@@ -1168,6 +1182,9 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
                 bool known = p->switches_known;
                 fprintf(jf, "\"own_ctx_switches\": %ld, ", p->split.ours);
                 json_num(jf, "own_ctx_switches_per_s", known ? bs_bench_split_ours_per_s(&p->split) : NAN, false);
+                fprintf(jf, "\"cursor_thread_ctx_switches\": %ld, ", p->split.compositor);
+                json_num(jf, "cursor_thread_ctx_switches_per_s",
+                         known ? bs_bench_split_compositor_per_s(&p->split) : NAN, false);
                 fprintf(jf, "\"driver_ctx_switches\": %ld, ", p->split.driver);
                 json_num(jf, "driver_ctx_switches_per_s", known ? bs_bench_split_driver_per_s(&p->split) : NAN,
                          false);
@@ -1243,7 +1260,9 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             printf("  none\n");
         for (int k = 0; k < p->top_n; k++)
             printf("  %6ld  %6.2f/s  tid %-8lu %s [%s]%s\n", p->top[k].n, s > 0 ? (double)p->top[k].n / s : 0,
-                   p->top[k].tid, p->top[k].who.name, p->top[k].who.ours ? "ours" : "driver/OS",
+                   p->top[k].tid, p->top[k].who.name, p->top[k].who.compositor ? "compositor cursor"
+                                            : p->top[k].who.ours  ? "ours"
+                                                                  : "driver/OS",
                    p->top[k].tid == b->main_tid ? " [the loop]" : "");
         if (p->switches_known) {
             char mods[512];
@@ -1251,6 +1270,8 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             printf("  bigscreen's own threads %.2f/s; driver/OS threads %.2f/s, %d at >= %.0f/s: %s\n",
                    bs_bench_split_ours_per_s(&p->split), bs_bench_split_driver_per_s(&p->split),
                    p->split.driver_threads, BS_BENCH_DRIVER_ACTIVE_PER_S, mods);
+            printf("  SDL's Wayland cursor thread (compositor-driven, outside the bar) %.2f/s\n",
+                   bs_bench_split_compositor_per_s(&p->split));
         }
     }
     printf("\ndriver baseline (one plain GL window and context, before the renderer and workers): ");
