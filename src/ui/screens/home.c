@@ -305,6 +305,11 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     bs_gfx_clip(&window);
     for (size_t i = 0; i < m->section_count; i++)
         draw_row(p, ctx, m, &m->sections[i], title_y[i] - scroll);
+    bs_gfx_clip(NULL);
+    /* The ring outside the rows' window (ticket 39): the focused card rests
+     * at LEFT or one card right of it, so only its glow crosses the rail's
+     * edge, and the clip cut it there. The rail is drawn after the screen,
+     * so its icons and open drawer still go over it. */
     if (p->have_ring && m->focus.section >= 0) {
         bs_rect r = {(float)bs_tween_value(&p->ring_x, ctx->now_ms) - RING_GAP,
                      (float)bs_tween_value(&p->ring_y, ctx->now_ms) - RING_GAP,
@@ -312,7 +317,6 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
                      (float)bs_tween_value(&p->ring_h, ctx->now_ms) + 2 * RING_GAP};
         bs_gfx_ring(r, BS_CARD_RADIUS + RING_GAP, RING_WIDTH, RING_GLOW, bs_accent());
     }
-    bs_gfx_clip(NULL);
 }
 
 const bs_painter bs_painter_home = {
