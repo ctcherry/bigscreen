@@ -108,6 +108,15 @@ const bs_migration bs_catalog_migrations[] = {
      "  detail TEXT,"
      "  PRIMARY KEY (path, size, date_added_ms)"
      ")"},
+    /* Cold start (ticket 27): Home reads every Series' Episode list, and
+     * the Series lists ask about each Series' Episodes. An index holding
+     * every column those read answers them without visiting the table
+     * (whose rows carry the raw JSON). It replaces episode_series, which
+     * is its prefix. */
+    {5, "episode list index",
+     "CREATE INDEX episode_list ON episode"
+     "  (series_key, season, number, key, title, air_date, air_ms, runtime_min, episode_file_id);"
+     "DROP INDEX episode_series"},
 };
 
 const size_t bs_catalog_migration_count = sizeof bs_catalog_migrations / sizeof bs_catalog_migrations[0];
