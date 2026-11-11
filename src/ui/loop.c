@@ -80,6 +80,7 @@ typedef struct loop {
     int sub_pos;            /* mpv sub-pos as last set; 0 = not yet */
     bs_bench *bench;        /* --bench's hooks (bench.c); NULL otherwise */
     bool pads_later;        /* SDL_INIT_GAMEPAD waits for the first frame (O14) */
+    bool targeted;          /* bs_ui_display_target has run (after the first frame, or before the first press) */
     double first_frame_ms;  /* when the first frame was swapped; 0 = not yet */
     bool cold_logged;       /* the cold start's stages are in the log */
     bool prewarm;           /* idle work ahead of need left (bs_renderer_prewarm) */
@@ -186,6 +187,16 @@ static void on_display_event(loop *L, const SDL_Event *e)
     bs_display_adapter_displays_changed(L->opt->display);
 }
 
+/* Tells the Display Mode Switcher which Display the window is on. At
+ * start-up it waits for the first frame, since on Windows it reads the
+ * Displays several times (~100 ms on winbox, ticket 32), but never
+ * past the first press: it must come before any switch. */
+static void target_display(loop *L)
+{
+    L->targeted = true;
+    bs_ui_display_target(L->window, L->opt->display);
+}
+
 /* The OS moved the window to another display (spec item 14: follow the
  * OS, never move it back). Fullscreen is put back only if it was lost. */
 static void on_window_display_changed(loop *L)
@@ -195,7 +206,7 @@ static void on_window_display_changed(loop *L)
     BS_LOG_I("ui", "the window is now on display %u (%s) at %.0f ms", (unsigned)id, name ? name : "none",
              bs_mono_ms());
     bs_display_follow_moved(&L->follow, id != 0);
-    bs_ui_display_target(L->window, L->opt->display); /* the Display to switch moves with it */
+    target_display(L); /* the Display to switch moves with it */
     if (L->fullscreen && !(SDL_GetWindowFlags(L->window) & SDL_WINDOW_FULLSCREEN)) {
         BS_LOG_I("ui", "the window lost fullscreen on the move: putting it back");
         if (!SDL_SetWindowFullscreen(L->window, true))
@@ -206,6 +217,10 @@ static void on_window_display_changed(loop *L)
 
 static void handle_event(loop *L, const SDL_Event *e)
 {
+    /* A press before the first frame could start a Play (and a switch). */
+    if (!L->targeted && (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+                         e->type == SDL_EVENT_JOYSTICK_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN))
+        target_display(L);
     /* Pads and the mouse (ticket 23). */
     if (L->devices && bs_devices_on_event(L->devices, L->core, e, L->fb_w, L->fb_h, bs_mono_ms())) {
         if (L->core)
@@ -652,8 +667,16 @@ static void run(loop *L)
         SDL_GL_SwapWindow(L->window);
         bs_pacer_after_swap(L->pacer); /* Windows: DwmFlush (pacer_win32.c) */
         check_vsync_lie(L, bs_mono_ms());
-        if (!L->first_frame_ms)
+        if (!L->first_frame_ms) {
             L->first_frame_ms = bs_mono_ms();
+            if (!L->targeted) {
+                double t0 = bs_mono_ms(), took;
+                target_display(L);
+                took = bs_mono_ms() - t0;
+                if (took >= 0.5) /* Windows reads the Displays; Linux has nothing to do */
+                    BS_LOG_I("ui", "the Display the window is on, found after the first frame in %.1f ms", took);
+            }
+        }
         if (!L->cold_logged)
             cold_start_frame(L, model);
         if (L->bench)
@@ -774,7 +797,11 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         goto out;
     }
     bs_cold_mark(BS_COLD_CONTEXT);
+    /* The steps from the context to the shaders mark, for the log (ticket
+     * 32: ~130 ms on winbox with every program from a saved binary). */
+    double step[5], t_step = bs_mono_ms();
     L.pacer = bs_pacer_create(L.window);
+    step[0] = bs_mono_ms() - t_step, t_step += step[0];
     SDL_SyncWindow(L.window);
     if (fixed) {
         /* A HiDPI output (scale 2) doubles the window's pixels: shrink its
@@ -787,10 +814,12 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         }
     }
     SDL_GetWindowSizeInPixels(L.window, &L.fb_w, &L.fb_h);
-    bs_ui_display_target(L.window, opt->display); /* before any switch: the Display it is on */
+    step[1] = bs_mono_ms() - t_step, t_step += step[1];
+    /* Which Display it is on: after the first frame (target_display). */
     BS_LOG_I("ui", "SDL %d.%d.%d, %s, GL %s (%s), %dx%d pixels", SDL_MAJOR_VERSION, SDL_MINOR_VERSION,
              SDL_MICRO_VERSION, SDL_GetCurrentVideoDriver(), (const char *)glGetString(GL_VERSION),
              (const char *)glGetString(GL_RENDERER), L.fb_w, L.fb_h);
+    step[2] = bs_mono_ms() - t_step, t_step += step[2];
     /* Before the renderer (its upload context) and the workers: the bench
      * samples one plain GL window and context as the driver baseline. */
     if (opt->bench) {
@@ -799,7 +828,12 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         bs_pacer_set_observer(L.pacer, bs_bench_frame_callback, L.bench);
     }
     bs_gfx_set_program_cache(opt->cache_dir);
+    step[3] = bs_mono_ms() - t_step, t_step += step[3];
     L.renderer = bs_renderer_create(opt->font_dir, opt->art_dir, error);
+    step[4] = bs_cold_ms(BS_COLD_SHADERS) >= 0 ? bs_cold_ms(BS_COLD_SHADERS) - bs_cold_ms(BS_COLD_CONTEXT) : -1;
+    BS_LOG_I("ui", "context to shaders, ms: pacer %.1f, window sync %.1f, GL strings %.1f, program cache %.1f, "
+                   "then the batch drawer (above); %.0f in all",
+             step[0], step[1], step[2], step[3], step[4]);
     if (!L.renderer)
         goto out;
     bs_cold_mark(BS_COLD_RENDERER);

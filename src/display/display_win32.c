@@ -125,14 +125,14 @@ static size_t read_legacy_modes(const wchar_t *device, DWORD bits, bs_display_os
     return n;
 }
 
-void bs_display_win32_list_read(bs_display_win32_list *out)
+static void list_read(bs_display_win32_list *out, bool modes)
 {
     *out = (bs_display_win32_list){0};
     size_t path_count;
     ccd_path *paths = read_ccd_paths(&path_count);
-    bs_display_os_mode *legacy = malloc(BS_DISPLAY_WIN32_MODES_MAX * 4 * sizeof *legacy);
-    DWORD *indices = malloc(BS_DISPLAY_WIN32_MODES_MAX * 4 * sizeof *indices);
-    if (!legacy || !indices)
+    bs_display_os_mode *legacy = modes ? malloc(BS_DISPLAY_WIN32_MODES_MAX * 4 * sizeof *legacy) : NULL;
+    DWORD *indices = modes ? malloc(BS_DISPLAY_WIN32_MODES_MAX * 4 * sizeof *indices) : NULL;
+    if (modes && (!legacy || !indices))
         abort();
     DISPLAY_DEVICEW dd = {.cb = sizeof dd};
     for (DWORD i = 0; EnumDisplayDevicesW(NULL, i, &dd, 0); i++, dd = (DISPLAY_DEVICEW){.cb = sizeof dd}) {
@@ -158,7 +158,9 @@ void bs_display_win32_list_read(bs_display_win32_list *out)
         to_utf8(d->adapter, sizeof d->adapter, dd.DeviceString);
         bs_display_device_name(d->name, sizeof d->name, ccd->friendly, device);
 
-        size_t n = read_legacy_modes(dd.DeviceName, cur.dmBitsPerPel, legacy, indices, BS_DISPLAY_WIN32_MODES_MAX * 4);
+        size_t n = modes ? read_legacy_modes(dd.DeviceName, cur.dmBitsPerPel, legacy, indices,
+                                             BS_DISPLAY_WIN32_MODES_MAX * 4)
+                         : 0;
         for (size_t k = 0; k < n; k++)
             bs_display_modes_add(d->modes, &d->mode_count, BS_DISPLAY_WIN32_MODES_MAX, &legacy[k]);
         bs_display_modes_sort(d->modes, d->mode_count);
@@ -179,6 +181,9 @@ void bs_display_win32_list_read(bs_display_win32_list *out)
     free(legacy);
     free(paths);
 }
+
+void bs_display_win32_list_read(bs_display_win32_list *out) { list_read(out, true); }
+void bs_display_win32_list_read_names(bs_display_win32_list *out) { list_read(out, false); }
 
 void bs_display_win32_list_free(bs_display_win32_list *list)
 {
@@ -233,7 +238,7 @@ bool bs_display_win32_monitor_name(void *hmonitor, char *out, size_t size)
     if (!monitor_device(hmonitor, device, sizeof device))
         return false;
     bs_display_win32_list list;
-    bs_display_win32_list_read(&list);
+    bs_display_win32_list_read_names(&list);
     const bs_display_win32 *d = find_device(&list, device);
     if (d)
         snprintf(out, size, "%s", d->name);
@@ -349,7 +354,7 @@ static void to_wide(wchar_t *out, size_t size, const char *text)
 static void describe_now(const char *device, char *reason, size_t size)
 {
     bs_display_win32_list list;
-    bs_display_win32_list_read(&list);
+    bs_display_win32_list_read_names(&list);
     const bs_display_win32 *now = find_device(&list, device);
     if (now)
         snprintf(reason, size, "now %dx%d@%.3f Hz", (int)now->current.width, (int)now->current.height,

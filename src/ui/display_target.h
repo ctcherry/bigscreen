@@ -1,6 +1,7 @@
 /*
  * Which Display the window is on, for the Display Mode Switcher's default
- * Display (ADR 0012): the loop tells it once the window is open and again
+ * Display (ADR 0012): the loop tells it once the first frame is up (or at
+ * the first press, if that comes sooner: before any switch) and again
  * whenever the window moves to another Display.
  *
  *   display_target_linux.c  nothing: the Wayland backend's default is
@@ -19,7 +20,7 @@
 
 struct bs_display_adapter;
 
-/* The window is open, or now on another Display. `display` may be NULL. */
+/* The window is up, or now on another Display. `display` may be NULL. */
 void bs_ui_display_target(SDL_Window *window, struct bs_display_adapter *display);
 
 #endif

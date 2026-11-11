@@ -29,7 +29,7 @@ struct bs_display_os {
 static size_t read_present(bs_display_os *os, bs_display_answers *q)
 {
     bs_display_win32_list list;
-    bs_display_win32_list_read(&list);
+    bs_display_win32_list_read_names(&list);
     const char *names[BS_DISPLAY_PRESENCE_MAX];
     size_t n = 0;
     for (size_t i = 0; i < list.count && n < BS_DISPLAY_PRESENCE_MAX; i++)
@@ -58,11 +58,14 @@ const char *bs_display_os_label(bs_display_os *os)
     return "Windows (ChangeDisplaySettingsExW, exact rates from QueryDisplayConfig)";
 }
 
+/* Only find_mode reads the modes (display_win32.h): the rest are asked at
+ * start-up and on every display event, and need the names and current
+ * modes alone. */
 bool bs_display_os_can_switch(bs_display_os *os)
 {
     (void)os;
     bs_display_win32_list list;
-    bs_display_win32_list_read(&list);
+    bs_display_win32_list_read_names(&list);
     bool any = list.count > 0;
     bs_display_win32_list_free(&list);
     return any;
@@ -72,10 +75,10 @@ bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_displ
 {
     (void)os;
     bs_display_win32_list list;
-    bs_display_win32_list_read(&list);
+    bs_display_win32_list_read_names(&list);
     const bs_display_win32 *d = bs_display_win32_find(&list, display);
     if (d) {
-        *out = (bs_display_os_info){.current = d->current, .mode_count = d->mode_count};
+        *out = (bs_display_os_info){.current = d->current}; /* modes not read: mode_count 0 */
         snprintf(out->name, sizeof out->name, "%s", d->name);
         snprintf(out->description, sizeof out->description, "%s on %s", d->device, d->adapter);
     }
@@ -104,7 +107,7 @@ bool bs_display_os_find_mode(bs_display_os *os, const char *display, const bs_di
 static uint32_t change(bs_display_os *os, const char *display, const bs_display_os_mode *mode)
 {
     bs_display_win32_list list;
-    bs_display_win32_list_read(&list);
+    bs_display_win32_list_read_names(&list); /* set_mode reads the modes it picks from */
     const bs_display_win32 *d = bs_display_win32_find(&list, display);
     uint32_t id = 0;
     if (d) {

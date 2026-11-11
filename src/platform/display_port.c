@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "core/log.h"
 #include "core/util.h"
@@ -33,6 +34,14 @@ struct bs_display_adapter {
     bool pending_restore;
     bool pending_wrote_marker;
 };
+
+/* Monotonic ms, for the start-up line. */
+static double now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
+}
 
 static int32_t to_mhz(double hz) { return (int32_t)lround(hz * 1000.0); }
 
@@ -238,9 +247,11 @@ static void log_displays(bs_display_adapter *a)
     if (bs_display_os_current_mode(a->os, a->output, &info) && info.current.width > 0) {
         if (bs_display_os_can_switch(a->os))
             snprintf(a->name, sizeof a->name, "%s", info.name); /* ours from now on (ticket 17) */
-        BS_LOG_I("display", "switching %s (%s): now %dx%d@%.3f Hz, %zu modes", info.name, info.description,
-                 (int)info.current.width, (int)info.current.height, info.current.refresh_mhz / 1000.0,
-                 info.mode_count);
+        char modes[32] = "";
+        if (info.mode_count)
+            snprintf(modes, sizeof modes, ", %zu modes", info.mode_count);
+        BS_LOG_I("display", "switching %s (%s): now %dx%d@%.3f Hz%s", info.name, info.description,
+                 (int)info.current.width, (int)info.current.height, info.current.refresh_mhz / 1000.0, modes);
     } else {
         BS_LOG_W("display", "no enabled output%s%s%s: no refresh-rate switching", a->output ? " called \"" : "",
                  a->output ? a->output : "", a->output ? "\"" : "");
@@ -252,6 +263,9 @@ static void log_displays(bs_display_adapter *a)
 static bs_display_restore restore_leftover(bs_display_adapter *a, const char *when)
 {
     char detail[256];
+    bs_display_marker leftover;
+    if (bs_display_marker_read(a->marker_path, &leftover) == ENOENT)
+        return BS_DISPLAY_RESTORE_NONE; /* the usual start: no Display to ask about */
     if (!a->os || !bs_display_os_can_switch(a->os)) {
         bs_display_marker m;
         if (bs_display_marker_read(a->marker_path, &m) == 0)
@@ -314,14 +328,19 @@ bs_display_adapter *bs_display_adapter_create(const char *cache_dir, const char 
     a->shown_marker = bs_path_display(bs_host_fs()->path_style, a->marker_path);
     a->output = output && output[0] ? bs_xstrdup(output) : NULL;
     char *error = NULL;
+    double t0 = now_ms();
     a->os = bs_display_os_open(&a->answers, &error);
+    double t1 = now_ms();
     if (!a->os) {
         BS_LOG_I("display", "%s: no refresh-rate switching", error);
         free(error);
     } else {
         log_displays(a);
     }
+    double t2 = now_ms();
     restore_leftover(a, "at startup");
+    BS_LOG_I("display", "the adapter opened in %.1f ms: backend %.1f, Displays %.1f, the backstop %.1f", now_ms() - t0,
+             t1 - t0, t2 - t1, now_ms() - t2);
     return a;
 }
 

@@ -502,8 +502,7 @@ bool bs_gfx_init(char **error)
     G.prog = link(vs_src, fs_src, error);
     if (!G.prog)
         return false;
-    BS_LOG_I("ui", "the batch drawer's program %s in %.1f ms", PC.loaded ? "loaded from its saved binary" : "compiled",
-             bs_mono_ms() - t0);
+    double linked = bs_mono_ms() - t0;
     glUseProgram(G.prog);
     glUniform1i(glGetUniformLocation(G.prog, "uTex"), 0);
     G.u_screen = glGetUniformLocation(G.prog, "uScreen");
@@ -528,6 +527,8 @@ bool bs_gfx_init(char **error)
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     G.alpha = 1;
+    BS_LOG_I("ui", "the batch drawer's program %s in %.1f ms, its buffers in %.1f ms",
+             PC.loaded ? "loaded from its saved binary" : "compiled", linked, bs_mono_ms() - t0 - linked);
     bs_cold_mark(BS_COLD_SHADERS);
     return true;
 }

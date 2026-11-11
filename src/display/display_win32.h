@@ -51,6 +51,11 @@ typedef struct bs_display_win32_list {
 
 /* Reads every Display now. An empty list when there are none. */
 void bs_display_win32_list_read(bs_display_win32_list *out);
+/* The same without the modes (mode_count 0, current_index -1): what the
+ * Displays are called and their current mode. Listing the modes is one
+ * EnumDisplaySettingsExW call per mode, the slow part with some drivers,
+ * so only what switches or lists the modes reads them. */
+void bs_display_win32_list_read_names(bs_display_win32_list *out);
 void bs_display_win32_list_free(bs_display_win32_list *list);
 
 /* The Display called `name` (its friendly name or its device), or with
