@@ -78,9 +78,14 @@ bool bs_state_save_grid_prefs(sqlite3 *db, const char *grid, bs_grid_prefs prefs
  * when nothing is. Subtitle kinds other than full/SDH/forced/off aren't
  * stored (ticket 13). */
 bool bs_state_track_memory(sqlite3 *db, const char *key, bs_track_memory *out);
-/* The Household changed the audio / subtitles during playback: remember it
- * for `key`, leaving the other half as it is. `lang` is normalized. */
+/* The Household picked the audio / subtitles during playback: remember it
+ * for `key`, leaving the other half as it is. `lang` is normalized. Only
+ * explicit picks are remembered, never what the rules chose (ticket 50). */
 bool bs_state_remember_audio(sqlite3 *db, const char *key, const char *lang, char **error);
 bool bs_state_remember_subtitles(sqlite3 *db, const char *key, const char *lang, bs_track_kind kind, char **error);
+/* The Household picked Auto: forget the audio / subtitles pick for `key`
+ * (the other half stays; a row left empty goes). */
+bool bs_state_forget_audio(sqlite3 *db, const char *key, char **error);
+bool bs_state_forget_subtitles(sqlite3 *db, const char *key, char **error);
 
 #endif

@@ -818,6 +818,7 @@ static void test_an_audio_choice_on_one_episode_carries_to_the_next(void)
     press(core, BS_ACTION_SELECT);
     CHECK(picker_open(core));
     press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_DOWN); /* under Auto and English */
     press(core, BS_ACTION_SELECT); /* More languages… */
     press(core, BS_ACTION_SELECT); /* Japanese */
     CHECK_STR(fake_player_last(&env->player, "aid"), "aid 2");
@@ -861,10 +862,87 @@ static void test_a_picker_left_open_closes_when_auto_play_moves_on(void)
     test_env_free(env);
 }
 
+/* Ticket 50: a subtitle pick is remembered for the Series and carries to
+ * the next Episode; Auto forgets it for the whole Series. */
+static const bs_player_track series_tracks[] = {
+    {.id = 1, .audio = true, .lang = "eng", .codec = "ac3", .channels = 6, .is_default = true},
+    {.id = 2, .audio = true, .lang = "jpn", .codec = "ac3", .channels = 6},
+    {.id = 1, .lang = "eng", .codec = "subrip"},
+    {.id = 2, .lang = "spa", .codec = "subrip"},
+};
+
+static void loaded_with_subtitles(bs_core *core)
+{
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_TRACK_LIST, .tracks = series_tracks,
+                                                     .track_count = 4});
+    loaded(core, 0);
+}
+
+static void open_subtitles_picker(bs_core *core)
+{
+    if (!pb(core)->overlay)
+        press(core, BS_ACTION_DOWN);
+    for (int i = 0; i < 3; i++)
+        press(core, BS_ACTION_LEFT);
+    press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_RIGHT); /* Subtitles is the third button */
+    press(core, BS_ACTION_SELECT);
+    CHECK(picker_open(core));
+}
+
+static const char *picker_line(bs_core *core, int i)
+{
+    const bs_model_section *s = &model(core)->overlay.sections[0];
+    return i < (int)s->item_count ? s->items[i].lines[0] : "";
+}
+
+static void test_a_subtitle_pick_carries_across_the_series_and_auto_resets_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded_with_subtitles(core);
+    play_to(core, 60);
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid no"); /* English audio: off by the rule */
+    open_subtitles_picker(core);
+    CHECK_STR(picker_line(core, 0), "Auto (Off)");
+    press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_SELECT); /* English */
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid 1");
+    CHECK_INT(state_int(env, "SELECT count(*) FROM track_choice WHERE key = ?1 AND sub_lang = 'en'", PINES), 1);
+    CHECK_INT(state_int(env, "SELECT count(*) FROM track_choice WHERE key = ?1", EP(5101)), 0); /* not per Episode */
+
+    play_to(core, DURATION - 1);
+    eof(core); /* Auto-plays S1·E2 */
+    CHECK_STR(pb(core)->title, "S1·E2 · Second Growth");
+    bs_ptr_list_clear(&env->player.commands, free);
+    loaded_with_subtitles(core);
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid 1"); /* the Series' pick */
+    open_subtitles_picker(core);
+    const bs_model_section *sec = &model(core)->overlay.sections[0];
+    CHECK(sec->item_count > 2 && sec->items[2].selected && sec->items[2].badge != NULL);
+    press(core, BS_ACTION_UP);
+    press(core, BS_ACTION_UP);
+    press(core, BS_ACTION_SELECT); /* Auto */
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid no");
+    CHECK_INT(state_int(env, "SELECT count(*) FROM track_choice WHERE key = ?1", PINES), 0);
+
+    /* Another Episode of the Series, started by hand: Auto there too. */
+    press(core, BS_ACTION_BACK); /* the overlay hides */
+    press(core, BS_ACTION_BACK); /* stops */
+    play_row(core, PINES, "Season 2", "S2·E1");
+    bs_ptr_list_clear(&env->player.commands, free);
+    loaded_with_subtitles(core);
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid no");
+    test_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_an_audio_choice_on_one_episode_carries_to_the_next);
     RUN(test_a_picker_left_open_closes_when_auto_play_moves_on);
+    RUN(test_a_subtitle_pick_carries_across_the_series_and_auto_resets_it);
     RUN(test_an_episode_plays_through_path_mapping_with_its_heading);
     RUN(test_an_episode_resumes_and_marks_watched_at_the_threshold);
     RUN(test_a_multi_episode_file_plays_once_and_tracks_every_episode);

@@ -1,7 +1,10 @@
 /* Track Rules (ticket 13): the decision table of wayfinder 16 for audio and
  * subtitles row by row, remembered choices winning, language tags, and the
- * picker's entries and labels with look-alikes merged. Pure: track lists
- * and preferences in, choices and labels out. */
+ * picker's entries and labels with look-alikes merged. Tickets 49 and 50:
+ * empty audio_languages falling back to subtitle_languages, the subtitles
+ * for a given audio, the reasons the log gives, and the Auto entry with its
+ * label and the chosen mark. Pure: track lists and preferences in, choices
+ * and labels out. */
 #include <stdlib.h>
 
 #include "../test.h"
@@ -34,17 +37,40 @@ static bs_track_choice plain(const bs_player_track *t, size_t n)
 
 /* ---- Audio ------------------------------------------------------------------------ */
 
+/* With no language lists at all (ticket 49 puts subtitle_languages before the default). */
 static void test_audio_is_the_default_flagged_track(void)
 {
     bs_player_track t[] = {audio(1, "eng", "ac3", 6), audio(2, "jpn", "ac3", 6), audio(3, "eng", "dts", 6)};
     t[1].is_default = true;
-    CHECK_INT(plain(t, N(t)).audio_id, 2);
+    bs_track_choice c = choose(t, N(t), NULL, 0, NULL, 0, NULL);
+    CHECK_INT(c.audio_id, 2);
+    CHECK_INT(c.audio_by, BS_TRACK_BY_DEFAULT);
 }
 
 static void test_audio_without_a_default_is_the_first_track(void)
 {
     bs_player_track t[] = {audio(4, "jpn", "ac3", 6), audio(5, "eng", "ac3", 6)};
-    CHECK_INT(plain(t, N(t)).audio_id, 4);
+    CHECK_INT(choose(t, N(t), NULL, 0, NULL, 0, NULL).audio_id, 4);
+}
+
+/* Ticket 49: empty audio_languages try subtitle_languages in order, then the default. */
+static void test_empty_audio_languages_fall_back_to_subtitle_languages(void)
+{
+    /* The Empire Strikes Back: Italian flagged default, English second. */
+    bs_player_track t[] = {audio(1, "ita", "dts", 6), audio(2, "eng", "dts", 6), audio(3, "fre", "ac3", 6)};
+    t[0].is_default = true;
+    bs_track_choice c = plain(t, N(t));
+    CHECK_INT(c.audio_id, 2);
+    CHECK_INT(c.audio_by, BS_TRACK_BY_SUBTITLE_LANGUAGES);
+    const char *const fr_en[] = {"fr", "en"};
+    CHECK_INT(choose(t, N(t), NULL, 0, fr_en, 2, NULL).audio_id, 3); /* in order */
+    const char *const de[] = {"de"};
+    c = choose(t, N(t), NULL, 0, de, 1, NULL);
+    CHECK_INT(c.audio_id, 1); /* none of them in the file: the default */
+    CHECK_INT(c.audio_by, BS_TRACK_BY_DEFAULT);
+    /* audio_languages set: only those, then the default, never subtitle_languages. */
+    const char *const ja[] = {"ja"};
+    CHECK_INT(choose(t, N(t), ja, 1, EN, 1, NULL).audio_id, 1);
 }
 
 static void test_audio_never_picks_a_commentary_track(void)
@@ -200,6 +226,59 @@ static void test_a_remembered_kind_missing_from_this_file_falls_back(void)
     CHECK_INT(choose(t, N(t), NULL, 0, EN, 1, &mem).subtitle_id, 0); /* no forced track: the table (off) */
 }
 
+/* ---- Subtitles for an audio, and the log's account (ticket 50) -------------------------- */
+
+static void test_subtitles_for_a_given_audio(void)
+{
+    bs_track_prefs prefs = {NULL, 0, EN, 1};
+    bs_player_track t[] = {audio(1, "ita", "dts", 6), audio(2, "eng", "dts", 6), sub(10, "eng", NULL),
+                           sub(11, "eng", "Forced")};
+    bs_track_choice c = bs_track_choose_subtitles(t, N(t), &prefs, NULL, 1);
+    CHECK_INT(c.subtitle_id, 10); /* Italian: the full English ones */
+    CHECK_INT(c.subtitles_by, BS_TRACK_BY_FOREIGN_AUDIO);
+    c = bs_track_choose_subtitles(t, N(t), &prefs, NULL, 2);
+    CHECK_INT(c.subtitle_id, 11); /* English: only the forced */
+    CHECK_INT(c.subtitles_by, BS_TRACK_BY_FORCED);
+    CHECK_INT(c.audio_id, 2);
+    c = bs_track_choose_subtitles(t, N(t), &prefs, NULL, 0);
+    CHECK_STR(c.audio_lang, "und"); /* no audio: counts as the Household's */
+    CHECK_INT(c.subtitle_id, 11);
+}
+
+static void test_the_log_says_what_is_remembered_and_what_the_rules_chose(void)
+{
+    bs_player_track t[] = {audio(1, "ita", "dts", 6), audio(2, "eng", "dts", 6), sub(1, "eng", NULL),
+                           sub(2, "spa", NULL)};
+    t[0].is_default = true;
+    bs_track_memory mem = {.has_audio = true, .audio_lang = "en"};
+    bs_track_choice c = choose(t, N(t), NULL, 0, EN, 1, &mem);
+    char *s = bs_track_describe(t, N(t), &c);
+    CHECK_STR(s, "audio #2 English (remembered), subtitles off (rule: audio is English)");
+    free(s);
+    const char *const it[] = {"it"};
+    c = choose(t, N(t), it, 1, EN, 1, NULL);
+    s = bs_track_describe(t, N(t), &c);
+    CHECK_STR(s, "audio #1 Italian (rule: audio_languages), subtitles #1 English (rule: audio is Italian)");
+    free(s);
+    mem = (bs_track_memory){.has_audio = true, .audio_lang = "de", .has_subtitles = true, .sub_lang = "es",
+                            .sub_kind = BS_TRACK_FULL};
+    c = choose(t, N(t), NULL, 0, EN, 1, &mem);
+    s = bs_track_describe(t, N(t), &c);
+    CHECK_STR(s, "audio #2 English (rule: subtitle_languages; the remembered language isn't in this file), "
+                 "subtitles #2 Spanish (remembered)");
+    free(s);
+    const char *const fr[] = {"fr"};
+    c = choose(t, N(t), NULL, 0, fr, 1, NULL);
+    s = bs_track_describe(t, N(t), &c);
+    CHECK_STR(s, "audio #1 Italian (rule: the file's default), subtitles off (rule: audio is Italian, none in "
+                 "subtitle_languages)");
+    free(s);
+    c = choose(NULL, 0, NULL, 0, EN, 1, NULL);
+    s = bs_track_describe(NULL, 0, &c);
+    CHECK_STR(s, "audio as the Player chose (no track to choose), subtitles off (rule: audio is undetermined)");
+    free(s);
+}
+
 /* ---- Tags and kinds ----------------------------------------------------------------- */
 
 static void test_language_tags_normalize(void)
@@ -254,7 +333,7 @@ static bs_track_menu menu(const bs_player_track *t, size_t n, bool want_audio, i
 {
     bs_track_prefs prefs = {NULL, 0, EN, 1};
     bs_track_menu m;
-    bs_track_menu_build(t, n, want_audio, &prefs, current, expanded, &m);
+    bs_track_menu_build(t, n, want_audio, &prefs, current, expanded, NULL, &m);
     return m;
 }
 
@@ -371,13 +450,115 @@ static void test_other_languages_are_under_more_languages(void)
     bs_track_menu_free(&m);
 }
 
+/* ---- The Auto entry (ticket 50) -------------------------------------------------------- */
+
+static bs_track_menu auto_menu(const bs_player_track *t, size_t n, bool want_audio, int64_t current,
+                               bs_track_auto a)
+{
+    bs_track_prefs prefs = {NULL, 0, EN, 1};
+    bs_track_menu m;
+    bs_track_menu_build(t, n, want_audio, &prefs, current, false, &a, &m);
+    return m;
+}
+
+static void test_auto_comes_first_and_names_what_the_rules_choose(void)
+{
+    bs_player_track t[] = {audio(1, "ita", "dts", 6), audio(2, "eng", "dts", 6), sub(10, "eng", NULL),
+                           sub(11, "eng", "Forced"), sub(12, "eng", "SDH")};
+    bs_track_menu m = auto_menu(t, N(t), true, 2, (bs_track_auto){.following = true, .resolves_to = 2});
+    CHECK_STR(m.entries[0].label, "Auto (English · DTS 5.1)");
+    CHECK(m.entries[0].is_auto && m.entries[0].selected && !m.entries[0].chosen);
+    CHECK_INT(m.entries[0].track_id, 0);
+    CHECK_STR(m.entries[1].label, "English · DTS 5.1");
+    CHECK(!m.entries[1].selected); /* Auto is the selected entry, not the track it plays */
+    bs_track_menu_free(&m);
+    /* Subtitles: Auto, then Off; the inner kind loses its parentheses. */
+    m = auto_menu(t, N(t), false, 11, (bs_track_auto){.following = true, .resolves_to = 11});
+    CHECK_STR(m.entries[0].label, "Auto (English forced)");
+    CHECK_STR(m.entries[1].label, "Off");
+    CHECK(m.entries[0].selected && !m.entries[1].selected);
+    bs_track_menu_free(&m);
+    m = auto_menu(t, N(t), false, 12, (bs_track_auto){.following = true, .resolves_to = 12});
+    CHECK_STR(m.entries[0].label, "Auto (English SDH)");
+    bs_track_menu_free(&m);
+    m = auto_menu(t, N(t), false, 0, (bs_track_auto){.following = true, .resolves_to = 0});
+    CHECK_STR(m.entries[0].label, "Auto (Off)");
+    CHECK(!m.entries[1].selected); /* Off plays, but through Auto */
+    bs_track_menu_free(&m);
+}
+
+static void test_a_remembered_pick_is_selected_and_chosen(void)
+{
+    bs_player_track t[] = {audio(1, "eng", "dts", 6), sub(10, "eng", NULL), sub(11, "eng", "Forced")};
+    bs_track_menu m = auto_menu(t, N(t), false, 0, (bs_track_auto){.chosen = true, .resolves_to = 11});
+    CHECK_STR(m.entries[0].label, "Auto (English forced)");
+    CHECK(!m.entries[0].selected && !m.entries[0].chosen);
+    CHECK(m.entries[1].off && m.entries[1].selected && m.entries[1].chosen); /* a picked Off */
+    bs_track_menu_free(&m);
+    m = auto_menu(t, N(t), false, 10, (bs_track_auto){.chosen = true, .resolves_to = 11});
+    CHECK(m.entries[2].selected && m.entries[2].chosen && !m.entries[1].selected);
+    bs_track_menu_free(&m);
+    /* A pick for this time only (a commentary): selected, not chosen. */
+    bs_player_track a[] = {audio(1, "eng", "dts", 6), audio(2, "eng", "aac", 2)};
+    a[1].title = "Commentary";
+    m = auto_menu(a, N(a), true, 2, (bs_track_auto){.resolves_to = 1});
+    CHECK(!m.entries[0].selected && m.entries[2].selected && !m.entries[2].chosen);
+    bs_track_menu_free(&m);
+}
+
+static void test_auto_labels_with_no_tracks_only_forced_and_und_audio(void)
+{
+    bs_track_menu m = auto_menu(NULL, 0, true, 0, (bs_track_auto){.following = true});
+    CHECK_INT(m.count, 1);
+    CHECK_STR(m.entries[0].label, "Auto");
+    bs_track_menu_free(&m);
+    m = auto_menu(NULL, 0, false, 0, (bs_track_auto){.following = true});
+    CHECK_INT(m.count, 2);
+    CHECK_STR(m.entries[0].label, "Auto (Off)");
+    CHECK_STR(m.entries[1].label, "Off");
+    bs_track_menu_free(&m);
+
+    /* Only forced subtitles: English audio turns them on; Italian audio still
+     * has nothing fuller, so the forced ones. */
+    bs_track_prefs prefs = {NULL, 0, EN, 1};
+    bs_player_track f[] = {audio(1, "eng", "ac3", 6), audio(2, "ita", "ac3", 6), sub(10, "eng", "Forced")};
+    f[2].forced = true;
+    int64_t id = bs_track_choose_subtitles(f, N(f), &prefs, NULL, 1).subtitle_id;
+    CHECK_INT(id, 10);
+    m = auto_menu(f, N(f), false, id, (bs_track_auto){.following = true, .resolves_to = id});
+    CHECK_STR(m.entries[0].label, "Auto (English forced)");
+    bs_track_menu_free(&m);
+    CHECK_INT(bs_track_choose_subtitles(f, N(f), &prefs, NULL, 2).subtitle_id, 10);
+
+    /* und audio: the rules play it, it counts as the Household's (subtitles off). */
+    bs_player_track u[] = {audio(1, "und", "aac", 2), sub(10, "eng", NULL)};
+    bs_track_choice c = bs_track_choose(u, N(u), &prefs, NULL);
+    CHECK_INT(c.audio_id, 1);
+    m = auto_menu(u, N(u), true, 1, (bs_track_auto){.following = true, .resolves_to = c.audio_id});
+    CHECK_STR(m.entries[0].label, "Auto (Unknown 1 · AAC Stereo)");
+    bs_track_menu_free(&m);
+    m = auto_menu(u, N(u), false, 0, (bs_track_auto){.following = true, .resolves_to = c.subtitle_id});
+    CHECK_STR(m.entries[0].label, "Auto (Off)");
+    bs_track_menu_free(&m);
+}
+
+/* What Auto resolves to may be under More languages…: the label still names it. */
+static void test_auto_names_a_track_under_more_languages(void)
+{
+    bs_player_track t[] = {audio(1, "eng", "ac3", 6), audio(2, "jpn", "ac3", 6)};
+    bs_track_menu m = auto_menu(t, N(t), true, 1, (bs_track_auto){.resolves_to = 2});
+    CHECK_STR(m.entries[0].label, "Auto (Japanese · Dolby Digital 5.1)");
+    CHECK_STR(m.entries[m.count - 1].label, "More languages…");
+    bs_track_menu_free(&m);
+}
+
 static void test_preferred_languages_follow_the_config_order(void)
 {
     bs_player_track t[] = {sub(10, "eng", NULL), sub(11, "spa", NULL), sub(12, "fre", NULL)};
     const char *const es_en[] = {"es", "en"};
     bs_track_prefs prefs = {NULL, 0, es_en, 2};
     bs_track_menu m;
-    bs_track_menu_build(t, N(t), false, &prefs, 0, false, &m);
+    bs_track_menu_build(t, N(t), false, &prefs, 0, false, NULL, &m);
     CHECK_STR(m.entries[1].label, "Spanish");
     CHECK_STR(m.entries[2].label, "English");
     CHECK_STR(m.entries[3].label, "More languages…");
@@ -389,6 +570,7 @@ int main(void)
     RUN(test_audio_is_the_default_flagged_track);
     RUN(test_audio_without_a_default_is_the_first_track);
     RUN(test_audio_never_picks_a_commentary_track);
+    RUN(test_empty_audio_languages_fall_back_to_subtitle_languages);
     RUN(test_audio_languages_prefer_a_language);
     RUN(test_audio_language_prefers_the_default_flagged_one_of_it);
     RUN(test_remembered_audio_wins_over_everything);
@@ -404,6 +586,8 @@ int main(void)
     RUN(test_remembered_off_beats_foreign_audio);
     RUN(test_remembered_subtitles_win_over_the_defaults);
     RUN(test_a_remembered_kind_missing_from_this_file_falls_back);
+    RUN(test_subtitles_for_a_given_audio);
+    RUN(test_the_log_says_what_is_remembered_and_what_the_rules_chose);
     RUN(test_language_tags_normalize);
     RUN(test_track_kinds);
     RUN(test_audio_labels);
@@ -414,5 +598,9 @@ int main(void)
     RUN(test_und_tracks_show_as_unknown_numbers_or_their_title);
     RUN(test_other_languages_are_under_more_languages);
     RUN(test_preferred_languages_follow_the_config_order);
+    RUN(test_auto_comes_first_and_names_what_the_rules_choose);
+    RUN(test_a_remembered_pick_is_selected_and_chosen);
+    RUN(test_auto_labels_with_no_tracks_only_forced_and_und_audio);
+    RUN(test_auto_names_a_track_under_more_languages);
     return test_report();
 }

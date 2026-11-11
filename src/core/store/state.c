@@ -345,3 +345,38 @@ bool bs_state_remember_subtitles(sqlite3 *db, const char *key, const char *lang,
         *error = bs_xasprintf("state.db: remembering the subtitles of %s: %s", key, sqlite3_errmsg(db));
     return ok;
 }
+
+static bool forget(sqlite3 *db, const char *key, const char *set_sql, const char *what, char **error)
+{
+    bool ok = bs_db_begin(db, error);
+    if (!ok)
+        return false;
+    sqlite3_stmt *st;
+    const char *const sqls[] = {set_sql, "DELETE FROM track_choice WHERE key = ?1 AND audio_lang IS NULL "
+                                         "AND sub_kind IS NULL"};
+    for (size_t i = 0; ok && i < 2; i++) {
+        ok = sqlite3_prepare_v2(db, sqls[i], -1, &st, NULL) == SQLITE_OK;
+        if (ok) {
+            bs_db_bind_text(st, 1, key);
+            ok = sqlite3_step(st) == SQLITE_DONE;
+            sqlite3_finalize(st);
+        }
+    }
+    if (!ok) {
+        *error = bs_xasprintf("state.db: forgetting the %s of %s: %s", what, key, sqlite3_errmsg(db));
+        bs_db_rollback(db);
+        return false;
+    }
+    return bs_db_commit(db, error);
+}
+
+bool bs_state_forget_audio(sqlite3 *db, const char *key, char **error)
+{
+    return forget(db, key, "UPDATE track_choice SET audio_lang = NULL WHERE key = ?1", "audio", error);
+}
+
+bool bs_state_forget_subtitles(sqlite3 *db, const char *key, char **error)
+{
+    return forget(db, key, "UPDATE track_choice SET sub_lang = NULL, sub_kind = NULL WHERE key = ?1", "subtitles",
+                  error);
+}

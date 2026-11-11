@@ -70,6 +70,15 @@ const bs_migration bs_state_migrations[] = {
      "  sub_lang TEXT,"
      "  sub_kind TEXT CHECK (sub_kind IN ('full', 'sdh', 'forced', 'off'))"
      ")"},
+    /* Tickets 50 and 53: from here on a track_choice column holds only the
+     * Household's explicit pick for that kind (NULL is "Auto"). The
+     * subtitles of rows from before go back to Auto (ticket 53: The Empire
+     * Strikes Back kept coming back with subtitles the Household had turned
+     * off); the audio, only ever written by an audio pick, stays. Rows left
+     * with nothing are dropped. No other table is touched. */
+    {7, "track choices: explicit picks only",
+     "UPDATE track_choice SET sub_lang = NULL, sub_kind = NULL;"
+     "DELETE FROM track_choice WHERE audio_lang IS NULL"},
 };
 
 const size_t bs_state_migration_count = sizeof bs_state_migrations / sizeof bs_state_migrations[0];
