@@ -15,10 +15,27 @@ static int kernel_code(const SDL_KeyboardEvent *e)
     return raw;
 }
 
+/* What the key gives with Shift or AltGr held, by the real layout: SDL 3.4
+ * puts the unshifted keycode in key events (SDL_GetKeyFromScancode with
+ * key_event true ignores the modifiers), so Shift+/ is "/" there; asked
+ * with key_event false it applies them from the keymap ("?" on US and UK,
+ * Shift+ß on German, Shift+, on French). NULL when that's the same key. */
+static const char *typed_name(const SDL_KeyboardEvent *e)
+{
+    if (!(e->mod & (SDL_KMOD_SHIFT | SDL_KMOD_MODE)) || e->scancode == SDL_SCANCODE_UNKNOWN)
+        return NULL;
+    SDL_Keycode typed = SDL_GetKeyFromScancode(e->scancode, e->mod, false);
+    if (typed == SDLK_UNKNOWN || typed == e->key || (typed & (SDLK_SCANCODE_MASK | SDLK_EXTENDED_MASK)))
+        return NULL;
+    const char *name = SDL_GetKeyName(typed);
+    return name && name[0] ? name : NULL;
+}
+
 bs_raw_key bs_keys_raw(const SDL_KeyboardEvent *e)
 {
     const char *name = e->key != SDLK_UNKNOWN ? SDL_GetKeyName(e->key) : "";
-    return (bs_raw_key){.name = name ? name : "", .kernel_code = kernel_code(e), .down = e->down};
+    return (bs_raw_key){
+        .name = name ? name : "", .kernel_code = kernel_code(e), .down = e->down, .typed = typed_name(e)};
 }
 
 bool bs_keys_name_known(const char *name) { return SDL_GetKeyFromName(name) != SDLK_UNKNOWN; }

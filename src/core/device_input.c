@@ -62,10 +62,14 @@ static void on_intent(void *user, const bs_pad_intent *intent)
         tap(core, intent->action);
         break;
     case BS_PAD_INTENT_LETTER_OR_CHAPTER:
-        letter_or_chapter(core, intent->step);
-        break;
     case BS_PAD_INTENT_DELETE:
-        delete_char(core);
+        /* Not Actions, so the keys overlay (ticket 36) takes them here. */
+        if (bs_core_help_shown(core))
+            bs_core_help_input(core, false);
+        else if (intent->kind == BS_PAD_INTENT_DELETE)
+            delete_char(core);
+        else
+            letter_or_chapter(core, intent->step);
         break;
     }
 }
@@ -100,6 +104,8 @@ static bool focused_at(const bs_screen_model *m, const bs_pointer_target *t)
 
 bool bs_core_focus(bs_core *core, const bs_pointer_target *target)
 {
+    if (bs_core_help_shown(core))
+        return false; /* the keys overlay covers everything (ticket 36) */
     const bs_screen_model *m = bs_core_model(core);
     bs_rail *rail = bs_core_rail(core);
     if (target->section == BS_TARGET_RAIL) {
@@ -199,6 +205,13 @@ static void wheel(bs_core *core, const bs_raw_mouse *e)
 
 void bs_core_on_mouse(bs_core *core, const bs_raw_mouse *event)
 {
+    /* The keys overlay (ticket 36): any click closes it, without acting
+     * beneath; the wheel keeps it up, a move does nothing. */
+    if (bs_core_help_shown(core)) {
+        if (event->kind != BS_MOUSE_MOVED)
+            bs_core_help_input(core, event->kind != BS_MOUSE_WHEEL);
+        return;
+    }
     switch (event->kind) {
     case BS_MOUSE_MOVED:
         if (target_present(&event->target))

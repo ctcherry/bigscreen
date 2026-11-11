@@ -40,6 +40,11 @@ bool bs_core_root_has_focus_target(const bs_core *core);
 bs_screen_kind bs_core_top_kind(const bs_core *core);
 /* Whether the top screen is an overlay (Menu, Exit confirm). */
 bool bs_core_overlay_on_top(const bs_core *core);
+/* The keys overlay (Windows ticket 36): whether it is open, and input
+ * from the pad or the mouse while it is (a click closes it, anything else
+ * keeps it up). Does nothing while it is closed. */
+bool bs_core_help_shown(const bs_core *core);
+void bs_core_help_input(bs_core *core, bool close);
 /* "Exit bigscreen?" was answered Yes: the model's quit_requested goes true. */
 void bs_core_request_quit(bs_core *core);
 

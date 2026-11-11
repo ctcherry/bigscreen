@@ -91,6 +91,10 @@ fullscreen = false
 
 To use another key, add `toggle_fullscreen = ["F11"]` under `[keys]`. On Windows the fullscreen window also stays on top of other windows while it is in front, and steps back as soon as you Alt+Tab, press the Windows key or open something else, so it never hides them. KDE Plasma on Wayland doesn't let an app ask to stay on top. Fullscreen covers the panel all the same.
 
+## The keys, on screen
+
+Press **?** or **F1** anywhere in bigscreen, during a film too, to see what every key does, with the keys you set under `[keys]`. **Esc**, **?** or **F1** closes it, and it closes by itself after 30 seconds. On a gamepad, hold **View** (the button left of the Xbox button) for half a second; a quick press still opens Search. In Search, **?** types a question mark, so use **F1** there. To use other keys, add `show_help = ["F2"]` under `[keys]`.
+
 ## Starting bigscreen at login (off by default)
 
 Copy the menu entry into your autostart folder:

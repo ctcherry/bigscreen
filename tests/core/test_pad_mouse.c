@@ -89,9 +89,13 @@ static void test_face_buttons_act_on_press_and_the_rest_do_nothing(void)
     button(m, &r, BS_PAD_B, true);
     button(m, &r, BS_PAD_Y, true);
     button(m, &r, BS_PAD_START, true);
-    button(m, &r, BS_PAD_VIEW, true);
     button(m, &r, BS_PAD_X, true);
-    CHECK_STR(take(&r), "tap back, tap menu, tap menu, tap search, delete");
+    CHECK_STR(take(&r), "tap back, tap menu, tap menu, delete");
+    /* View is held: the Input Mapper searches on a short release, or shows
+     * the keys when held (ticket 36) */
+    button(m, &r, BS_PAD_VIEW, true);
+    button(m, &r, BS_PAD_VIEW, false);
+    CHECK_STR(take(&r), "pad0:view search down, pad0:view search up");
     button(m, &r, BS_PAD_GUIDE, true);
     button(m, &r, BS_PAD_L3, true);
     button(m, &r, BS_PAD_R3, true);

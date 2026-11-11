@@ -14,11 +14,18 @@
  * showing). Long-press: a keyboard or remote select is delayed to its
  * release (PRESS then RELEASE) if held under BS_LONG_PRESS_MS; at that
  * mark menu fires at once (PRESS, RELEASE) and the release does nothing.
+ * A held search (the pad's View) does the same with show_help (ticket 36).
+ *
+ * Symbols on a shifted key (Windows ticket 36): SDL 3.4 names a key by its
+ * unshifted keycode, so Shift+/ arrives as "/" (search). The platform also
+ * passes the key with its modifiers applied (`typed`, "?"), and a binding
+ * of that name wins, except in text mode, where it is a typed character.
  */
 #ifndef BS_INPUT_MAPPER_H
 #define BS_INPUT_MAPPER_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "core/action.h"
@@ -30,6 +37,10 @@ typedef struct bs_raw_key {
     const char *name; /* SDL_GetKeyName: "Return", "AC Back", "" when SDL has none */
     int kernel_code;  /* Linux KEY_*; 0 = unknown */
     bool down;
+    /* Appended by Windows ticket 36: the name of what the key gives with
+     * Shift or AltGr held ("?" for Shift+/ on US layouts, Shift+ß on
+     * German ones); NULL with neither held, or when it's the same key. */
+    const char *typed;
 } bs_raw_key;
 
 /* Whether SDL knows a key name (SDL_GetKeyFromName != SDLK_UNKNOWN); the
@@ -63,12 +74,18 @@ void bs_input_mapper_free(bs_input_mapper *m);
 
 /* What a key maps to now (no state); false for none. For `bigscreen keys`. */
 bool bs_input_mapper_lookup(const bs_input_mapper *m, const char *name, int kernel_code, bs_action *out);
+/* The keys bound to `action` now, configured ones first, each as SDL names
+ * it ("Return" for "enter"; "?", "F1") or "scancode:N": up to `max` into
+ * `out` (valid while the mapper lives), and their number. For the keys
+ * overlay (ticket 36). */
+size_t bs_input_mapper_keys_for(const bs_input_mapper *m, bs_action action, const char **out, size_t max);
 
 void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t now_ms, const bs_input_context *ctx,
                             bs_input_emit_fn emit, void *user);
 /* A held Action from a source with no key name (a pad's d-pad or stick,
  * `source` any stable string): PRESS now, REPEAT while held, RELEASE on up.
- * No long-press. */
+ * No long-press, except search (the pad's View): PRESS and RELEASE on a
+ * short release, show_help when held to BS_LONG_PRESS_MS. */
 void bs_input_mapper_on_held(bs_input_mapper *m, const char *source, bs_action action, bool down, int64_t now_ms,
                              bs_input_emit_fn emit, void *user);
 /* Emits whatever repeat or long-press is due at `now_ms`. */

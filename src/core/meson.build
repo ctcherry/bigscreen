@@ -40,6 +40,7 @@ core_sources = files(
   'watch_rules.c',
   'background_checks.c',
   'input_mapper.c',
+  'help.c',
   'pad_mapper.c',
   'device_input.c',
   'notices.c',

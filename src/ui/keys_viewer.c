@@ -190,7 +190,11 @@ int bs_keys_viewer_run(const bs_input_mapper *mapper, const char *font_dir, char
                 quit = true;
             } else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
                 bs_raw_key k = bs_keys_raw(&e.key);
-                add_press(&v, mapper, k.name, k.kernel_code);
+                /* A shifted symbol that is bound ("?", ticket 36) shows by
+                 * that name, as the Input Mapper matches it. */
+                bs_action ignored;
+                bool typed = k.typed && bs_input_mapper_lookup(mapper, k.typed, 0, &ignored);
+                add_press(&v, mapper, typed ? k.typed : k.name, typed ? 0 : k.kernel_code);
                 dirty = true;
             } else if (e.type == SDL_EVENT_WINDOW_EXPOSED || e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
                 dirty = true;

@@ -100,6 +100,9 @@ static bool held_button(int b, bs_action *action, const char **name)
     case BS_PAD_RB:
         *action = BS_ACTION_PAGE_DOWN, *name = "rb";
         return true;
+    case BS_PAD_VIEW: /* a tap searches, a hold shows the keys (the Input Mapper's long-press) */
+        *action = BS_ACTION_SEARCH, *name = "view";
+        return true;
     default:
         return false;
     }
@@ -128,9 +131,6 @@ static void on_button(pad_state *p, int b, bool down, bs_pad_emit_fn emit, void 
     case BS_PAD_Y:
     case BS_PAD_START:
         tap(BS_ACTION_MENU, emit, user);
-        break;
-    case BS_PAD_VIEW:
-        tap(BS_ACTION_SEARCH, emit, user);
         break;
     case BS_PAD_X:
         emit(user, &(bs_pad_intent){.kind = BS_PAD_INTENT_DELETE});

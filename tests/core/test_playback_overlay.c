@@ -459,6 +459,34 @@ static void test_toggle_fullscreen_works_during_playback(void)
     test_env_free(env);
 }
 
+/* Windows ticket 36: the keys overlay over a film. Nothing reaches the
+ * film while it is up, and Back closes it without stopping or showing the
+ * Playback Overlay, its release included (the playback screen takes
+ * releases). */
+static void test_the_keys_overlay_over_a_film_takes_the_keys(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 400);
+    tap(core, BS_ACTION_SHOW_HELP);
+    CHECK(bs_core_model(core)->help.active);
+    CHECK(bs_core_model(core)->help.groups[BS_HELP_PLAYBACK].current);
+    tap(core, BS_ACTION_RIGHT);
+    tap(core, BS_ACTION_SELECT);
+    tap(core, BS_ACTION_PAGE_DOWN);
+    CHECK_INT(seeks(env), 0);
+    CHECK(!pb(core)->overlay);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    tap(core, BS_ACTION_BACK);
+    CHECK(!bs_core_model(core)->help.active);
+    CHECK_INT(bs_model_top(bs_core_model(core))->kind, BS_SCREEN_playback);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    CHECK(!pb(core)->overlay);
+    tap(core, BS_ACTION_RIGHT); /* the film has the keys again */
+    CHECK_INT(seeks(env), 1);
+    test_env_free(env);
+}
+
 /* ---- Shift, LB/RB, FF/RW --------------------------------------------------- */
 
 static void test_shift_tap_seeks_60_s_and_letting_go_of_shift_goes_back_to_10(void)
@@ -736,6 +764,7 @@ int main(void)
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on Movies */
     RUN(test_the_overlay_starts_hidden);
     RUN(test_toggle_fullscreen_works_during_playback);
+    RUN(test_the_keys_overlay_over_a_film_takes_the_keys);
     RUN(test_ok_pauses_and_shows_the_overlay_on_the_bar);
     RUN(test_ok_while_paused_resumes_and_hides_it);
     RUN(test_the_overlay_stays_while_paused);

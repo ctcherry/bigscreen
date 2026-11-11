@@ -6,6 +6,7 @@
 #include "core/util.h"
 #include "ui/accent.h"
 #include "ui/gfx.h"
+#include "ui/help_overlay.h"
 #include "ui/hit.h"
 #include "ui/rail.h"
 #include "ui/screens/painter.h"
@@ -26,6 +27,8 @@ struct bs_renderer {
     int overlay_kind;  /* -1 = no overlay */
     bs_tween overlay_fade; /* 0..1: the dim and the overlay fade in together */
     bs_rail_paint *rail;
+    bool help;           /* the keys overlay was up at the last update (ticket 36) */
+    bs_tween help_fade;  /* 0..1: it fades in over everything */
 };
 
 /* How dark the screen beneath an overlay gets: drawn at ~40%. */
@@ -50,6 +53,7 @@ bs_renderer *bs_renderer_create(const char *font_dir, const char *art_dir, char 
     r->overlay_kind = -1;
     bs_tween_snap(&r->fade, 1);
     bs_tween_snap(&r->overlay_fade, 1);
+    bs_tween_snap(&r->help_fade, 1);
     return r;
 }
 
@@ -81,6 +85,12 @@ bool bs_renderer_update(bs_renderer *r, const bs_screen_model *model, double now
     r->have_model = true;
     r->revision = model->revision;
     bs_rail_paint_update(r->rail, model, now_ms);
+    /* The keys overlay fades in and goes at once, like an overlay. */
+    if (model->help.active && !r->help) {
+        bs_tween_snap(&r->help_fade, 0);
+        bs_tween_retarget(&r->help_fade, 1, now_ms, BS_SCREEN_FADE_MS);
+    }
+    r->help = model->help.active;
     /* An overlay opening or closing leaves the screen beneath alone. */
     const bs_model_screen *content = bs_model_content(model);
     if (!content) {
@@ -117,6 +127,8 @@ static double tweens_end(const bs_renderer *r, double now_ms)
     double end = bs_tween_active(&r->fade, now_ms) ? bs_tween_end_ms(&r->fade) : -1;
     if (bs_tween_active(&r->overlay_fade, now_ms) && bs_tween_end_ms(&r->overlay_fade) > end)
         end = bs_tween_end_ms(&r->overlay_fade);
+    if (r->help && bs_tween_active(&r->help_fade, now_ms) && bs_tween_end_ms(&r->help_fade) > end)
+        end = bs_tween_end_ms(&r->help_fade);
     double rail_end = bs_rail_paint_animations_end(r->rail, now_ms);
     if (rail_end > end)
         end = rail_end;
@@ -187,6 +199,14 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
         bs_gfx_set_alpha(overlay_a);
         bs_gfx_prof_layer(BS_GFX_LAYER_OVERLAY);
         bs_painter_for((bs_screen_kind)r->overlay_kind)->draw(r->state[r->overlay_kind], model, &ctx);
+        bs_gfx_prof_layer(BS_GFX_LAYER_AUTO);
+        bs_gfx_set_alpha(1);
+    }
+    /* The keys overlay (Windows ticket 36) over all of it, a film included. */
+    if (r->help) {
+        bs_gfx_set_alpha((float)bs_tween_value(&r->help_fade, now_ms));
+        bs_gfx_prof_layer(BS_GFX_LAYER_OVERLAY);
+        bs_help_overlay_draw(r->text, model);
         bs_gfx_prof_layer(BS_GFX_LAYER_AUTO);
         bs_gfx_set_alpha(1);
     }
