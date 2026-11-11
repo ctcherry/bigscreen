@@ -179,6 +179,16 @@ static mark_cache *fresh_cache(sqlite3 *db)
     c->valid = true;
     c->changes = changes;
     sqlite3_stmt *st = NULL;
+    /* Nearly always none: then the join below, which maps every file's
+     * path, isn't worth running (cold start, ticket 27). */
+    bool any = true;
+    if (sqlite3_prepare_v2(db, "SELECT EXISTS (SELECT 1 FROM unplayable)", -1, &st, NULL) == SQLITE_OK) {
+        any = sqlite3_step(st) != SQLITE_ROW || sqlite3_column_int(st, 0) != 0;
+        sqlite3_finalize(st);
+        st = NULL;
+    }
+    if (!any)
+        return c;
     if (sqlite3_prepare_v2(db, marks_sql, -1, &st, NULL) != SQLITE_OK) {
         BS_LOG_E("library", "Unplayable query failed: %s", sqlite3_errmsg(db));
         return c;

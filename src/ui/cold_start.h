@@ -5,7 +5,9 @@
  *
  * Marks are taken on the loop's clock (mono.h); bs_cold_set_origin says
  * where on that clock the process started (the loop asks the OS, through
- * bench_os.h). The first mark of a stage wins. Main thread only.
+ * bench_os.h). The first mark of a stage wins. Main thread only: a stage
+ * done on another thread (the core, opened while the window starts) is
+ * marked with its time once that thread is joined.
  */
 #ifndef BS_UI_COLD_START_H
 #define BS_UI_COLD_START_H
@@ -35,9 +37,10 @@ const char *bs_cold_name(bs_cold_stage stage);
 
 /* Where the process started, on the loop's clock (ms). */
 void bs_cold_set_origin(double process_start_ms);
-/* Leave `ms` out of every stage marked from now on (the bench's driver
- * baseline sample). */
-void bs_cold_pause(double ms);
+/* Leave the time from `from_ms` to `to_ms` (loop clock) out of every stage
+ * that ended after it, and the part before a stage's end out of one that
+ * ended during it (the bench's driver baseline sample). */
+void bs_cold_pause(double from_ms, double to_ms);
 /* The stage is done now / at `at_ms` on the loop's clock. */
 void bs_cold_mark(bs_cold_stage stage);
 void bs_cold_mark_at(bs_cold_stage stage, double at_ms);

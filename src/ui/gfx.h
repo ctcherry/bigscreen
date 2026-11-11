@@ -47,6 +47,10 @@ typedef struct bs_color {
 #define BS_COLOR_TEXT_DIM ((bs_color){0.94f, 0.92f, 0.88f, 0.55f})
 #define BS_COLOR_AMBER ((bs_color){1.0f, 0.74f, 0.36f, 1})
 
+/* Where linked programs are saved and loaded from (<cache_dir>/gl), so
+ * later starts skip the compiler; NULL = nowhere. With the GL context
+ * current, before bs_gfx_init. */
+void bs_gfx_set_program_cache(const char *cache_dir);
 /* Compiles the shader and creates the buffers. false + *error on failure. */
 bool bs_gfx_init(char **error);
 void bs_gfx_shutdown(void);

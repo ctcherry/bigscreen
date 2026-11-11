@@ -60,6 +60,17 @@ static int migrate(sqlite3 *db, const char *shown, const bs_migration *migration
     return SQLITE_OK;
 }
 
+/* Reads straight from a memory map instead of a read call per page: Home's
+ * first build reads a few MB of the catalog, and on Windows each read is a
+ * system call (cold start, ticket 27). Best effort; 256 MB is address
+ * space, not memory. */
+static void set_mmap(sqlite3 *db, const char *schema)
+{
+    char *sql = bs_xasprintf("PRAGMA %s.mmap_size = 268435456", schema);
+    sqlite3_exec(db, sql, NULL, NULL, NULL);
+    free(sql);
+}
+
 sqlite3 *bs_db_open(const char *path, bs_path_style style, const bs_migration *migrations, size_t count,
                     char **error)
 {
@@ -81,6 +92,7 @@ sqlite3 *bs_db_open(const char *path, bs_path_style style, const bs_migration *m
         sqlite3_close(db);
         return NULL;
     }
+    set_mmap(db, "main");
     return db;
 }
 
@@ -99,6 +111,7 @@ bool bs_db_attach(sqlite3 *db, const char *path, const char *name, char **error)
         *error = bs_xasprintf("can't attach %s: %s", path, sqlite3_errmsg(db));
         return false;
     }
+    set_mmap(db, name);
     return true;
 }
 

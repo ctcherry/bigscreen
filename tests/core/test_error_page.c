@@ -191,6 +191,79 @@ static void test_on_windows_the_page_shows_paths_with_backslashes(void)
     test_env_free(env);
 }
 
+/* A plain launch runs the blocking tier in steps (cli.c, ticket 27): the
+ * config, then the Media Share's [[path_map]] folders on their own thread
+ * and the dirs beside the window. Together they make the same report as
+ * bs_startup_run_blocking, in the same order. */
+static void test_the_checks_in_steps_make_the_same_report(void)
+{
+    test_env *env = test_env_new();
+    const char *tv = test_env_mkdir(env, "media/tv");
+    char *toml = bs_xasprintf("%sbogus = 1\n"
+                              "[[path_map]]\nfrom = \"/tv\"\nto = \"%s\"\n"
+                              "[[path_map]]\nfrom = \"/movies\"\nto = \"%s/missing\"\n"
+                              "[keys]\nfly = [\"F\"]\n",
+                              test_minimal_config, tv, tv);
+    test_env_write(env, "config/bigscreen/config.toml", toml, 0600);
+    fake_fs_fail(&env->fs, env->dirs.data, 13 /* EACCES */);
+    bs_paths paths = {.config_file = env->config_path, .dirs = env->dirs};
+    bs_startup *whole = bs_startup_run_blocking(&env->fs.port, &paths, env->config_path);
+
+    bs_startup *steps = bs_startup_run_config(&env->fs.port, &paths, env->config_path);
+    bs_startup_check_dirs(steps, &env->fs.port, &paths);
+    bs_check_report shares;
+    bs_startup_check_shares(steps, &env->fs.port, &shares);
+    CHECK_INT(shares.count, 2);
+    bs_startup_add_shares(steps, &shares);
+    CHECK_INT(shares.count, 0);
+
+    CHECK_INT(steps->report.count, whole->report.count);
+    CHECK(whole->report.count >= 8); /* config warn + pass, 2 rules, keys warn, 3 dirs */
+    for (size_t i = 0; i < whole->report.count && i < steps->report.count; i++) {
+        CHECK_INT(steps->report.items[i].status, whole->report.items[i].status);
+        CHECK_STR(steps->report.items[i].key, whole->report.items[i].key);
+        CHECK_STR(steps->report.items[i].message, whole->report.items[i].message);
+    }
+    CHECK(!bs_startup_ok(steps));
+    bs_startup_free(steps);
+    bs_startup_free(whole);
+    free(toml);
+    test_env_free(env);
+}
+
+/* The Media Share answers after the first frame (cli.c): the core opened
+ * without its lines shows Home; once a failed one is in, the core opened
+ * again is the Error page, listing it. */
+static void test_a_share_that_fails_late_turns_home_into_the_error_page(void)
+{
+    test_env *env = test_env_new();
+    const char *tv = test_env_mkdir(env, "media/tv");
+    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/tv\"\nto = \"%s/gone\"\n", test_minimal_config, tv);
+    test_env_write(env, "config/bigscreen/config.toml", toml, 0600);
+    bs_paths paths = {.config_file = env->config_path, .dirs = env->dirs};
+    bs_startup *startup = bs_startup_run_config(&env->fs.port, &paths, env->config_path);
+    bs_startup_check_dirs(startup, &env->fs.port, &paths);
+    CHECK(bs_startup_ok(startup));
+    bs_core *core = bs_core_open_for_startup(startup, &env->ports, &env->dirs, false);
+    CHECK(top_kind(core) != BS_SCREEN_error_page);
+    bs_core_close(core);
+
+    bs_check_report shares;
+    bs_startup_check_shares(startup, &env->fs.port, &shares);
+    bs_startup_add_shares(startup, &shares);
+    CHECK(!bs_startup_ok(startup));
+    core = bs_core_open_for_startup(startup, &env->ports, &env->dirs, false);
+    CHECK_INT(top_kind(core), BS_SCREEN_error_page);
+    char *text = sentences(core);
+    CHECK_CONTAINS(text, "[[path_map]] rule 1 to");
+    CHECK_CONTAINS(text, "doesn't exist. Check that the Media Share is mounted, or fix the path.");
+    free(text);
+    bs_core_close(core);
+    bs_startup_free(startup);
+    free(toml);
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
@@ -204,5 +277,7 @@ int main(void)
     RUN(test_the_page_takes_every_action_without_going_anywhere);
     RUN(test_an_unwritable_cache_dir_is_a_blocking_failure);
     RUN(test_on_windows_the_page_shows_paths_with_backslashes);
+    RUN(test_the_checks_in_steps_make_the_same_report);
+    RUN(test_a_share_that_fails_late_turns_home_into_the_error_page);
     return test_report();
 }

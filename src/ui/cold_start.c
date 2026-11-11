@@ -11,11 +11,15 @@ static const char *const names[BS_COLD_COUNT] = {
     "first_frame", "home", "gamepad",
 };
 
+#define MAX_PAUSES 4
+
 static struct {
     bool have_origin;
-    double origin, paused;
+    double origin;
     bool marked[BS_COLD_COUNT];
-    double at[BS_COLD_COUNT]; /* loop clock, less the pauses so far */
+    double at[BS_COLD_COUNT]; /* loop clock */
+    double pause_from[MAX_PAUSES], pause_to[MAX_PAUSES];
+    int pauses;
 } C;
 
 const char *bs_cold_name(bs_cold_stage stage)
@@ -29,10 +33,13 @@ void bs_cold_set_origin(double process_start_ms)
     C.have_origin = true;
 }
 
-void bs_cold_pause(double ms)
+void bs_cold_pause(double from_ms, double to_ms)
 {
-    if (ms > 0)
-        C.paused += ms;
+    if (to_ms > from_ms && C.pauses < MAX_PAUSES) {
+        C.pause_from[C.pauses] = from_ms;
+        C.pause_to[C.pauses] = to_ms;
+        C.pauses++;
+    }
 }
 
 void bs_cold_mark_at(bs_cold_stage stage, double at_ms)
@@ -40,7 +47,17 @@ void bs_cold_mark_at(bs_cold_stage stage, double at_ms)
     if ((int)stage < 0 || (int)stage >= BS_COLD_COUNT || C.marked[stage])
         return;
     C.marked[stage] = true;
-    C.at[stage] = at_ms - C.paused;
+    C.at[stage] = at_ms;
+}
+
+/* How much of the pauses fell before `at`. */
+static double paused_before(double at)
+{
+    double ms = 0;
+    for (int i = 0; i < C.pauses; i++)
+        if (C.pause_from[i] < at)
+            ms += (at < C.pause_to[i] ? at : C.pause_to[i]) - C.pause_from[i];
+    return ms;
 }
 
 void bs_cold_mark(bs_cold_stage stage) { bs_cold_mark_at(stage, bs_mono_ms()); }
@@ -49,7 +66,7 @@ double bs_cold_ms(bs_cold_stage stage)
 {
     if ((int)stage < 0 || (int)stage >= BS_COLD_COUNT || !C.marked[stage] || !C.have_origin)
         return -1;
-    double ms = C.at[stage] - C.origin;
+    double ms = C.at[stage] - paused_before(C.at[stage]) - C.origin;
     return ms < 0 ? 0 : ms;
 }
 

@@ -56,6 +56,28 @@ static void test_a_bad_config_tries_the_window_and_prints_its_sentences(void)
     cli_env_free(env);
 }
 
+/* The Media Share's [[path_map]] folders are checked beside the window
+ * (ticket 27); a missing one still reaches the terminal, even when the
+ * window fails first. */
+static void test_a_missing_share_folder_still_prints_its_sentence(void)
+{
+    cli_env *env = cli_env_new();
+    char *missing = bs_path_join(cli_path_style(), env->root, "share/nope");
+    char *toml = bs_xasprintf("[sonarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"s\"\n"
+                              "[radarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"r\"\n"
+                              "[[path_map]]\nfrom = \"/data\"\nto = \"%s\"\n",
+                              missing);
+    cli_env_write_config(env, toml, 0600);
+    cli_result r = cli_run(env, NULL);
+    CHECK_INT(r.exit_code, 1);
+    CHECK_CONTAINS(r.out, "doesn't exist. Check that the Media Share is mounted, or fix the path.");
+    CHECK_CONTAINS(r.out, "bigscreen couldn't open its window");
+    cli_result_free(&r);
+    free(toml);
+    free(missing);
+    cli_env_free(env);
+}
+
 /* The harness's "no display" switch (on by default on Windows, where there
  * is always a display): SDL's dummy driver has no OpenGL, so the window
  * fails the same way. */
@@ -154,6 +176,7 @@ int main(void)
     RUN(test_a_launch_without_a_display_fails_with_a_sentence);
     RUN(test_a_bad_config_tries_the_window_and_prints_its_sentences);
     RUN(test_the_dummy_video_driver_also_means_no_window);
+    RUN(test_a_missing_share_folder_still_prints_its_sentence);
     RUN(test_sync_once_fills_the_catalog_without_a_window);
     RUN(test_sync_once_fetches_art_into_the_cache);
     RUN(test_sync_once_is_not_for_check_or_paths);

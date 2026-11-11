@@ -25,6 +25,7 @@ int bs_app_window_run(bs_core *core, const bs_app_window *win, struct bs_mpv_pla
     const char *delay = getenv("BIGSCREEN_SCREENSHOT_DELAY_MS");
     bs_ui_options ui = {
         .font_dir = win->font_dir,
+        .cache_dir = win->cache_dir,
         .windowed = windowed && windowed[0] && strcmp(windowed, "0") != 0,
         .bench = win->bench,
         .screenshot_path = getenv("BIGSCREEN_SCREENSHOT"),
@@ -36,6 +37,9 @@ int bs_app_window_run(bs_core *core, const bs_app_window *win, struct bs_mpv_pla
         .restart = win->restart,
         .restart_ctx = win->restart_ctx,
         .display = display,
+        .await_core = win->await_core,
+        .poll_core = win->poll_core,
+        .core_ctx = win->core_ctx,
     };
     if (ui.screenshot_path && !ui.screenshot_path[0])
         ui.screenshot_path = NULL;
