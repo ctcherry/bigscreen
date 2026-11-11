@@ -566,6 +566,7 @@ typedef struct app {
     atomic_bool shares_done;  /* the shares thread is done: joining it won't wait */
     bs_check_report shares_report; /* its lines, until they go into the startup */
     double config_ms;         /* how long the config and [keys] took (main thread) */
+    double os_ms, setup_ms;   /* then app_os.h's start, and the font, art and Player setup */
     /* Loop clock (mono.h): */
     double opener_start_ms, checks_ms, core_ms, shares_start_ms, shares_end_ms;
 } app;
@@ -668,9 +669,11 @@ static bs_core *app_await_core(void *ctx)
     double waited = bs_mono_ms() - t0;
     bs_cold_mark_at(BS_COLD_CHECKS, a->checks_ms);
     bs_cold_mark_at(BS_COLD_CORE, a->core_ms);
-    BS_LOG_I("startup", "checks and core beside the window: config %.0f ms first, then dirs %.0f ms and core %.0f ms "
-                        "on their own thread; the window waited %.0f ms for them",
-             a->config_ms, a->checks_ms - a->opener_start_ms, a->core_ms - a->checks_ms, waited);
+    BS_LOG_I("startup", "checks and core beside the window: config %.0f ms, display and instance %.0f ms, art and "
+                        "Player %.0f ms first; then dirs %.0f ms and core %.0f ms on their own thread; the window "
+                        "waited %.0f ms for them",
+             a->config_ms, a->os_ms, a->setup_ms, a->checks_ms - a->opener_start_ms, a->core_ms - a->checks_ms,
+             waited);
     if (a->sharing && atomic_load(&a->shares_done) && join_shares(a))
         finish_shares(a, true);
     else if (a->sharing)
@@ -719,7 +722,9 @@ static bs_core *app_restart(void *ctx, bs_core *old)
 static int run_app(const bs_paths *paths, bs_startup **startup, const char *config_path, bool sync_once,
                    double config_ms)
 {
+    double t0 = bs_mono_ms();
     bs_app_os *os = sync_once ? NULL : bs_app_os_start(paths);
+    double os_ms = bs_mono_ms() - t0;
     if (sync_once) {
         log_report(*startup);
         if (!bs_startup_ok(*startup)) {
@@ -748,6 +753,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
         .config_path = config_path,
         .startup = startup,
         .config_ms = config_ms,
+        .os_ms = os_ms,
         .ports =
             {
                 .clock = bs_host_clock(),
@@ -759,6 +765,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
     /* The ports are complete before the opener starts: the core keeps them. */
     if (os)
         bs_app_os_add_ports(os, font_dir, &a.ports);
+    a.setup_ms = bs_mono_ms() - t0 - os_ms;
 
     int rc = BS_EXIT_FAILED;
     if (sync_once) {
