@@ -1,12 +1,12 @@
 #include "ui/hit.h"
 #include "ui/rail.h"
 
-#include <math.h>
 #include <stdlib.h>
 
 #include "ui/accent.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
+#include "ui/icons.h"
 #include "ui/tween.h"
 
 /* Canvas units. Everything across is placed from the icon column's centre,
@@ -14,7 +14,6 @@
 #define ICON_CX BS_SIDE_CX
 #define ICON_FIRST_CY 120.0f
 #define ICON_PITCH 104.0f
-#define STROKE 3.2f
 #define BAR_X (ICON_CX - 34.0f) /* the current-section bar, left of the icon */
 #define BAR_W 5.0f
 #define BAR_H 64.0f
@@ -75,58 +74,7 @@ double bs_rail_paint_animations_end(const bs_rail_paint *p, double now_ms)
     return end;
 }
 
-/* ---- Icons: polylines in a box about 36 units square ------------------------ */
-
-typedef struct pt {
-    float x, y;
-} pt;
-
-static void polyline(float cx, float cy, const pt *pts, int n, bs_color c)
-{
-    for (int i = 0; i + 1 < n; i++)
-        bs_gfx_line(cx + pts[i].x, cy + pts[i].y, cx + pts[i + 1].x, cy + pts[i + 1].y, STROKE, c);
-}
-
-static void icon_home(float cx, float cy, bs_color c)
-{
-    const pt roof[] = {{-16, -1}, {0, -15}, {16, -1}};
-    const pt walls[] = {{-11, -3}, {-11, 15}, {-3.5f, 15}, {-3.5f, 5}, {3.5f, 5}, {3.5f, 15}, {11, 15}, {11, -3}};
-    polyline(cx, cy, roof, 3, c);
-    polyline(cx, cy, walls, 8, c);
-}
-
-static void icon_movies(float cx, float cy, bs_color c)
-{
-    const pt frame[] = {{-15, -15}, {15, -15}, {15, 15}, {-15, 15}, {-15, -15}};
-    polyline(cx, cy, frame, 5, c);
-    bs_gfx_line(cx - 8, cy - 15, cx - 8, cy + 15, STROKE, c);
-    bs_gfx_line(cx + 8, cy - 15, cx + 8, cy + 15, STROKE, c);
-    for (int i = -1; i <= 1; i++) {
-        float y = cy + 8.0f * (float)i;
-        bs_gfx_line(cx - 15, y, cx - 8, y, STROKE, c);
-        bs_gfx_line(cx + 8, y, cx + 15, y, STROKE, c);
-    }
-}
-
-static void icon_series(float cx, float cy, bs_color c)
-{
-    const pt body[] = {{-17, -7}, {17, -7}, {17, 15}, {-17, 15}, {-17, -7}};
-    const pt antenna[] = {{-8, -16}, {0, -8}, {8, -16}};
-    polyline(cx, cy, body, 5, c);
-    polyline(cx, cy, antenna, 3, c);
-}
-
-static void icon_search(float cx, float cy, bs_color c)
-{
-    const float r = 11, ox = -3, oy = -3;
-    const int segs = 24;
-    for (int i = 0; i < segs; i++) {
-        float a0 = 6.2831853f * (float)i / segs, a1 = 6.2831853f * (float)(i + 1) / segs;
-        bs_gfx_line(cx + ox + r * cosf(a0), cy + oy + r * sinf(a0), cx + ox + r * cosf(a1), cy + oy + r * sinf(a1),
-                    STROKE, c);
-    }
-    bs_gfx_line(cx + 5.5f, cy + 5.5f, cx + 15, cy + 15, STROKE, c);
-}
+/* ---- Icons (icons.h: one coverage shape each, on whole pixels) -------------- */
 
 static void draw_icon(int entry, float cx, float cy, bs_color c)
 {
@@ -135,20 +83,13 @@ static void draw_icon(int entry, float cx, float cy, bs_color c)
         bs_gfx_rrect((bs_rect){cx - 9, cy - 9, 18, 18}, 9, c, c);
         return;
     }
-    switch (entry) {
-    case BS_RAIL_HOME:
-        icon_home(cx, cy, c);
-        break;
-    case BS_RAIL_MOVIES:
-        icon_movies(cx, cy, c);
-        break;
-    case BS_RAIL_SERIES:
-        icon_series(cx, cy, c);
-        break;
-    default:
-        icon_search(cx, cy, c);
-        break;
-    }
+    static const bs_icon icons[BS_RAIL_ENTRY_COUNT] = {
+        [BS_RAIL_HOME] = BS_ICON_HOME,
+        [BS_RAIL_MOVIES] = BS_ICON_MOVIES,
+        [BS_RAIL_SERIES] = BS_ICON_SERIES,
+        [BS_RAIL_SEARCH] = BS_ICON_SEARCH,
+    };
+    bs_icon_draw(icons[entry], cx, cy, 1, c);
 }
 
 /* ---- Drawing ------------------------------------------------------------------ */
@@ -207,6 +148,8 @@ void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text 
         bs_gfx_ring(row, 18, 3.5f, 8, with_alpha(bs_accent(), t));
     }
 
+    /* Every icon, then every label: the icons share one texture and the
+     * labels another, so drawing them in turn would flush at each. */
     int entries = BS_RAIL_ENTRY_COUNT + (model->notices.label ? 1 : 0);
     for (int i = 0; i < entries; i++) {
         float cy = entry_cy(i);
@@ -217,8 +160,13 @@ void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text 
         bool lit = i == r->current || i == r->focus_entry;
         bs_color c = notices ? bs_accent() : lit ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.6f};
         draw_icon(i, ICON_CX, cy, c);
-        const char *label = notices ? model->notices.label : r->labels[i];
-        if (t > 0.05f && label)
+    }
+    if (t <= 0.05f)
+        return;
+    for (int i = 0; i < entries; i++) {
+        float cy = entry_cy(i);
+        const char *label = i == BS_RAIL_ENTRY_COUNT ? model->notices.label : r->labels[i];
+        if (label)
             bs_text_draw(text, i == r->focus_entry ? BS_FONT_SEMIBOLD : BS_FONT_MEDIUM, LABEL_SIZE, LABEL_X,
                          cy + LABEL_SIZE * 0.36f, label,
                          with_alpha(i == r->focus_entry ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.75f}, t));

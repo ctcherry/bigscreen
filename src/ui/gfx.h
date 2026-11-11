@@ -72,8 +72,9 @@ void bs_gfx_clip(const bs_rect *canvas_rect);
 void bs_gfx_hgradient(bs_rect r, bs_color left, bs_color right);
 /* Filled rounded rectangle with a vertical gradient (top -> bottom). */
 void bs_gfx_rrect(bs_rect r, float radius, bs_color top, bs_color bottom);
-/* A line segment `width` wide with round ends, in canvas units; icons are
- * drawn from these. */
+/* A line segment `width` wide with round ends, in canvas units. Icons
+ * aren't drawn from these (strokes overlapping at a joint add up their
+ * alpha): see icons.h. */
 void bs_gfx_line(float x0, float y0, float x1, float y1, float width, bs_color c);
 /* A ring `width` wide just outside the rect's edge (radius is the rect's
  * corner radius), then a soft glow fading over `glow` units beyond it. */
@@ -127,6 +128,11 @@ long bs_gfx_frame_number(void);
 /* For text.c: the atlas texture and one glyph quad in window pixels. */
 void bs_gfx_set_atlas(unsigned texture, int atlas_size);
 void bs_gfx_glyph(float px, float py, float pw, float ph, float u0, float v0, float u1, float v1, bs_color c);
+/* A single-channel coverage texture's texels (u, v in 0..1) drawn on a
+ * quad in window pixels, tinted c (icons.c). It is sampled from a unit of
+ * its own, so icons batch with glyphs and shapes. */
+void bs_gfx_mask(unsigned texture, float px, float py, float pw, float ph, float u0, float v0, float u1, float v1,
+                 bs_color c);
 /* Draws what is queued now (before the atlas is rewritten). */
 void bs_gfx_flush(void);
 
