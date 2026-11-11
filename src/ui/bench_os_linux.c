@@ -3,6 +3,7 @@
 #include "ui/bench_os.h"
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -118,6 +119,56 @@ double bs_bench_os_gpu_busy_ms(void)
     }
     closedir(d);
     return any ? ns / 1e6 : -1;
+}
+
+/* i915: cardN/gt_act_freq_mhz and gt_RP0_freq_mhz; xe: cardN/device/tile0/gt0/freq0/act_freq and rp0_freq.
+ * The first card that has them; opened once, read with pread. */
+static int freq_fd = -2;
+static double freq_max = -1;
+
+static double read_mhz(int fd)
+{
+    char buf[32];
+    ssize_t n = pread(fd, buf, sizeof buf - 1, 0);
+    if (n <= 0)
+        return -1;
+    buf[n] = 0;
+    return atof(buf);
+}
+
+static void open_freq(void)
+{
+    freq_fd = -1;
+    static const char *const files[][2] = {{"gt_act_freq_mhz", "gt_RP0_freq_mhz"},
+                                           {"device/tile0/gt0/freq0/act_freq", "device/tile0/gt0/freq0/rp0_freq"}};
+    for (int card = 0; card < 8 && freq_fd < 0; card++) {
+        for (size_t k = 0; k < sizeof files / sizeof files[0] && freq_fd < 0; k++) {
+            char path[128];
+            snprintf(path, sizeof path, "/sys/class/drm/card%d/%s", card, files[k][1]);
+            int mfd = open(path, O_RDONLY | O_CLOEXEC);
+            if (mfd < 0)
+                continue;
+            double max = read_mhz(mfd);
+            close(mfd);
+            snprintf(path, sizeof path, "/sys/class/drm/card%d/%s", card, files[k][0]);
+            int fd = open(path, O_RDONLY | O_CLOEXEC);
+            if (fd >= 0 && max > 0 && read_mhz(fd) >= 0) {
+                freq_fd = fd;
+                freq_max = max;
+                BS_LOG_I("bench", "GPU clock from /sys/class/drm/card%d (%s), top %.0f MHz", card, files[k][0], max);
+            } else if (fd >= 0) {
+                close(fd);
+            }
+        }
+    }
+}
+
+double bs_bench_os_gpu_mhz(double *max_mhz)
+{
+    if (freq_fd == -2)
+        open_freq();
+    *max_mhz = freq_max;
+    return freq_fd >= 0 ? read_mhz(freq_fd) : -1;
 }
 
 /* starttime in /proc/self/stat is clock ticks since boot, so the clock to

@@ -134,6 +134,7 @@ typedef struct phase {
     int snap_n;
     dv sw_int, cb_int, cpu, gpu, tot, lat;
     dv layer[BS_GFX_LAYER_COUNT]; /* GPU ms per frame by layer (BIGSCREEN_BENCH_LAYERS) */
+    dv mhz; /* the GPU's clock per frame, sampled at its swap (ticket 42) */
     long frames, late_frames, slots, missed, cb_slots, cont_n, wakes;
     long sleeps; /* the loop went to sleep (and so woke again) */
     thread_wakes top[TOP_THREADS]; /* idle phases: the threads that switched most */
@@ -171,6 +172,7 @@ typedef struct qslot {
     int phase;
     double cpu;
     long frame; /* index into the trace, or -1 */
+    double mhz; /* the GPU's clock at the frame's swap, -1 unknown (ticket 42) */
 } qslot;
 
 /* BIGSCREEN_BENCH_TRACE: one line per frame drawn, for finding what a
@@ -215,6 +217,8 @@ struct bs_bench {
     int ncols;   /* layers reported: the coarse ones, or all with BIGSCREEN_BENCH_LAYERS=2 */
     dv up_t0, up_t1; /* the upload thread's batches (CPU, ms since t_create), for the trace */
     unsigned long long up_k;
+    double gpu_max_mhz; /* bs_bench_os_gpu_mhz's top clock, -1 unknown */
+    int last_q;         /* the query slot of the frame being swapped, -1 none */
     char *trace_path; /* BIGSCREEN_BENCH_TRACE */
     bool pres_on;     /* presentation feedback (pacer.h) */
     bs_bench_present *pres; /* one per swap, with pres_on */
@@ -718,6 +722,7 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
     b->cold_ms = -1;
     b->cur = -1;
     b->pending_input = -1;
+    b->last_q = -1;
     const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
     b->hz = dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0;
     b->period_ms = 1000.0 / b->hz;
@@ -776,6 +781,7 @@ void bs_bench_destroy(bs_bench *b)
         free(b->ph[i].cpu.v);
         free(b->ph[i].gpu.v);
         free(b->ph[i].tot.v);
+        free(b->ph[i].mhz.v);
         free(b->ph[i].lat.v);
         free(b->ph[i].art_lat.v);
         for (int l = 0; l < BS_GFX_LAYER_COUNT; l++)
@@ -817,6 +823,8 @@ void bs_bench_frame_end(bs_bench *b)
         b->q[b->qi].phase = b->fr_phase;
         b->q[b->qi].cpu = b->fr_cpu;
         b->q[b->qi].frame = b->trace_path || b->pres_on ? (long)b->swaps : -1;
+        b->q[b->qi].mhz = -1;
+        b->last_q = b->qi;
         b->qi = (b->qi + 1) % QRING;
         b->q_active = false;
     }
@@ -882,6 +890,8 @@ static void poll_queries(bs_bench *b)
             phase *p = &b->ph[s->phase];
             dv_push(&p->gpu, (double)ns / 1e6);
             dv_push(&p->tot, s->cpu + (double)ns / 1e6);
+            if (s->mhz > 0)
+                dv_push(&p->mhz, s->mhz);
         }
     }
 }
@@ -895,6 +905,12 @@ static double cb_since_start(const bs_bench *b, uint32_t stamp)
 
 void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
 {
+    /* The GPU's clock while it runs the frame just swapped (ticket 42):
+     * sampled now, as at the frame's end it is often still waking up. */
+    if (b->last_q >= 0) {
+        b->q[b->last_q].mhz = bs_bench_os_gpu_mhz(&b->gpu_max_mhz);
+        b->last_q = -1;
+    }
 
     if (b->timer_queries)
         poll_queries(b);
@@ -1389,6 +1405,9 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
                 fprintf(jf, "}, ");
             }
             json_num(jf, "gpu_busy_per_frame_ms", gpu_busy_per_frame(p), false);
+            json_num(jf, "gpu_clock_mhz_mean", p->mhz.n ? mean(&p->mhz) : NAN, false);
+            json_num(jf, "gpu_clock_top_mhz", p->mhz.n ? b->gpu_max_mhz : NAN, false);
+            json_num(jf, "gpu_clock_mhz_p50", p->mhz.n ? pct(&p->mhz, 50) : NAN, false);
             json_num(jf, "process_cpu_pct", cpu_pct, !b->layers);
             if (b->layers) {
                 fprintf(jf, "\"gpu_layers_ms\": {");
@@ -1488,6 +1507,22 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             const phase *p = &b->ph[i];
             if (p->ran && p->frames > 0 && !isnan(gpu_busy_per_frame(p)))
                 printf("  %-12s busy %5.2f, timer mean %5.2f\n", defs[i].name, gpu_busy_per_frame(p), mean(&p->gpu));
+        }
+    }
+    bool clock_known = false;
+    for (int i = 0; i < P_COUNT; i++)
+        clock_known = clock_known || (b->ph[i].ran && b->ph[i].mhz.n);
+    if (clock_known) {
+        /* Ticket 42: the GPU's governor clocks down when the GPU has little
+         * to do (KWin not compositing us, for one), and the same frame then
+         * takes longer: gpu ms are time, not work. */
+        printf("\nGPU clock while each frame runs (sysfs, sampled at its swap), MHz mean and p50 of a %.0f top, beside\n"
+               "the GPU ms mean/p95 (the same work takes longer at a lower clock):\n", b->gpu_max_mhz);
+        for (int i = 0; i < P_COUNT; i++) {
+            phase *p = &b->ph[i];
+            if (p->ran && p->mhz.n)
+                printf("  %-12s %5.0f / %5.0f MHz; gpu %5.2f/%5.2f\n", defs[i].name, mean(&p->mhz), pct(&p->mhz, 50),
+                       mean(&p->gpu), pct(&p->gpu, 95));
         }
     }
     if (b->pres_on) {
