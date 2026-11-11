@@ -60,6 +60,7 @@ typedef struct bs_playback_config {
     int64_t relock_delay_film_ms;  /* into 23.976/24/25 */
     int64_t relock_delay_60_ms;    /* back to 60/59.94 */
     int64_t relock_delay_59_60_ms; /* between 59.94 and 60 */
+    int cache_mb;                  /* mpv's read-ahead cache, MiB; 0 = mpv's own (cache=auto) */
 } bs_playback_config;
 
 typedef struct bs_config {

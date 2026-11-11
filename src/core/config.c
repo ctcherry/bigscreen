@@ -25,6 +25,7 @@
 #define DEFAULT_RELOCK_FILM_MS 5500
 #define DEFAULT_RELOCK_60_MS 4500
 #define DEFAULT_RELOCK_59_60_MS 4000
+#define DEFAULT_CACHE_MB 500
 
 #define MINUTE_MS (60LL * 1000)
 #define HOUR_MS (60 * MINUTE_MS)
@@ -85,6 +86,8 @@ static const key_spec playback_keys[] = {
     {"relock_delay_film", KEY_DURATION, AT(playback.relock_delay_film_ms), 0, 30000, "5.5s", NULL},
     {"relock_delay_60", KEY_DURATION, AT(playback.relock_delay_60_ms), 0, 30000, "4.5s", NULL},
     {"relock_delay_59_60", KEY_DURATION, AT(playback.relock_delay_59_60_ms), 0, 30000, "4s", NULL},
+    {"cache_mb", KEY_INT, AT(playback.cache_mb), 0, 4096, "500",
+     "Set it to 500, or 0 to leave the cache to mpv (cache=auto)."},
 };
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -672,6 +675,7 @@ static void set_defaults(bs_config *c)
     c->playback.relock_delay_film_ms = DEFAULT_RELOCK_FILM_MS;
     c->playback.relock_delay_60_ms = DEFAULT_RELOCK_60_MS;
     c->playback.relock_delay_59_60_ms = DEFAULT_RELOCK_59_60_MS;
+    c->playback.cache_mb = DEFAULT_CACHE_MB;
 }
 
 static void free_source(bs_source_config *s)

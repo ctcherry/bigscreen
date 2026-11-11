@@ -85,6 +85,7 @@ static void test_minimal_config_is_fully_defaulted(void)
         CHECK_INT(c->playback.relock_delay_film_ms, 5500);
         CHECK_INT(c->playback.relock_delay_60_ms, 4500);
         CHECK_INT(c->playback.relock_delay_59_60_ms, 4000);
+        CHECK_INT(c->playback.cache_mb, 500);
         CHECK_INT(c->mpv_count, 0);
         CHECK_INT(c->path_map_count, 0);
         CHECK_INT(c->key_count, 0);
@@ -127,6 +128,7 @@ static void test_every_key_can_be_set(void)
         "relock_delay_film = \"6s\"\n"
         "relock_delay_60 = \"4.25s\"\n"
         "relock_delay_59_60 = \"3500ms\"\n"
+        "cache_mb = 1024\n"
         "[mpv]\n"
         "sub-font-size = 52\n"
         "deband = true\n"
@@ -161,6 +163,7 @@ static void test_every_key_can_be_set(void)
     CHECK_INT(c->playback.relock_delay_film_ms, 6000);
     CHECK_INT(c->playback.relock_delay_60_ms, 4250);
     CHECK_INT(c->playback.relock_delay_59_60_ms, 3500);
+    CHECK_INT(c->playback.cache_mb, 1024);
 
     CHECK_INT(c->mpv_count, 3);
     if (c->mpv_count == 3) {
@@ -504,6 +507,46 @@ static void test_still_watching_range(void)
     test_env *env = test_env_new();
     const bs_config_result *r = load(env, SOURCES "[playback]\nstill_watching_after = -1\n");
     EXPECT_ERROR(r, "playback.still_watching_after", "is -1 but must be between 0 and 50. Set it to 3, or 0 to never ask.");
+    test_env_free(env);
+}
+
+/* Ticket 30: the read-ahead cache, MiB; 0 leaves mpv on cache=auto. */
+static void test_cache_mb_range_and_type(void)
+{
+    test_env *env = test_env_new();
+    const bs_config_result *r = load(env, SOURCES "[playback]\ncache_mb = 0\n");
+    EXPECT_OK(r);
+    if (r->config)
+        CHECK_INT(r->config->playback.cache_mb, 0);
+    test_env_free(env);
+
+    env = test_env_new();
+    r = load(env, SOURCES "[playback]\ncache_mb = 4096\n");
+    EXPECT_OK(r);
+    if (r->config)
+        CHECK_INT(r->config->playback.cache_mb, 4096);
+    test_env_free(env);
+
+    env = test_env_new();
+    r = load(env, SOURCES "[playback]\ncache_mb = 4097\n");
+    EXPECT_ERROR(r, "playback.cache_mb",
+                 "playback.cache_mb is 4097 but must be between 0 and 4096. Set it to 500, or 0 to leave the "
+                 "cache to mpv (cache=auto).");
+    test_env_free(env);
+
+    env = test_env_new();
+    r = load(env, SOURCES "[playback]\ncache_mb = -1\n");
+    EXPECT_ERROR(r, "playback.cache_mb", "playback.cache_mb is -1 but must be between 0 and 4096.");
+    test_env_free(env);
+
+    env = test_env_new();
+    r = load(env, SOURCES "[playback]\ncache_mb = \"500MB\"\n");
+    EXPECT_ERROR(r, "playback.cache_mb", "playback.cache_mb must be a whole number, such as 500.");
+    test_env_free(env);
+
+    env = test_env_new();
+    r = load(env, SOURCES "[playback]\ncache_mb = 512.5\n");
+    EXPECT_ERROR(r, "playback.cache_mb", "playback.cache_mb must be a whole number, such as 500.");
     test_env_free(env);
 }
 
@@ -869,6 +912,7 @@ static void template_documents_real_keys_and_defaults(bs_path_style style)
         CHECK(r->config->watched_threshold == 90.0);
         CHECK_INT(r->config->quick_check_interval_ms, 15LL * 60 * 1000);
         CHECK_INT(r->config->playback.relock_delay_film_ms, 5500);
+        CHECK_INT(r->config->playback.cache_mb, 500);
         CHECK(r->config->path_map_count >= 1);
         if (r->config->path_map_count)
             CHECK_STR(r->config->path_map[0].to, style == BS_PATH_WINDOWS ? "Z:/TV" : "/var/mnt/nas/tv");
@@ -926,6 +970,7 @@ int main(void)
     RUN(test_duration_edges_are_allowed);
     RUN(test_log_level_values);
     RUN(test_still_watching_range);
+    RUN(test_cache_mb_range_and_type);
     RUN(test_empty_language_code_is_an_error);
     RUN(test_mpv_values_must_be_scalars);
     RUN(test_mpv_must_be_a_table);
