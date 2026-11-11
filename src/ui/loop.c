@@ -384,10 +384,11 @@ static void handle_event(loop *L, const SDL_Event *e)
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP: {
         /* The core's Input Mapper turns raw keys into Actions (bindings,
-         * repeat, long-press). OS key repeat is ignored. */
+         * repeat, long-press). It ignores OS key repeat, except Search's
+         * Backspace (Windows ticket 54), so repeats go in marked. */
         if (L->devices)
             bs_devices_other_input(L->devices); /* the pointer goes at once */
-        if (!L->core || (e->type == SDL_EVENT_KEY_DOWN && e->key.repeat))
+        if (!L->core)
             break;
         sync_text_input(L, bs_core_model(L->core));
         bs_raw_key key = bs_keys_raw(&e->key);

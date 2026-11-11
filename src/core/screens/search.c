@@ -13,9 +13,21 @@
  * Model sections, in order: ROW "Search" (one text item: the query), the
  * KEYBOARD, and the results GRID (its empty text is the hint, or "No ...
  * match"). Typed text comes from a physical keyboard (bs_core_on_text; "\b"
- * deletes a character, which is the pad's X). Back
- * deletes a character while the query isn't empty and is the usual Back only
- * when it is.
+ * deletes a character: the keyboard's Backspace, at the OS repeat, and the
+ * pad's X). Back (Escape, a remote's Back, the pad's B) is always the usual
+ * Back, and Backspace in an empty field does nothing (Windows ticket 54).
+ *
+ * The field like a text field (Windows ticket 54): opening Search with "/"
+ * or from the rail (on_opened) shows the query selected; the first typed
+ * character replaces it, "\b" clears it, anything else keeps it. The
+ * keyboard's Enter (a select with `from_enter`) goes to the first result,
+ * or does nothing with none; it presses the focused on-screen key only
+ * while the on-screen keyboard is being driven: since the last typed
+ * character an arrow moved its focus, or a key was pressed. So Enter after
+ * typing goes to the results, and a remote whose OK arrives as KEY_ENTER
+ * (named "Return" like the keyboard's) still types the key it moved to.
+ * A remote's OK (Select, KEY_OK), the pad's A and a click always press it.
+ * Up from the results' top row goes back to the keyboard.
  *
  * The query, results and focus live in this screen's state, which the
  * section switch keeps while bigscreen runs. The index is rebuilt (lazily,
@@ -55,6 +67,8 @@ typedef struct search_state {
     area area;
     int key;    /* focused key */
     int result; /* focused result; kept while the focus is on the keyboard */
+    bool selected;  /* the query shows selected: typing replaces it */
+    bool on_screen; /* the on-screen keyboard is driven: Enter presses its key */
 } search_state;
 
 /* ---- Keys and results ----------------------------------------------------------- */
@@ -218,14 +232,25 @@ static bool on_text(bs_core *core, bs_screen *screen, const char *utf8)
         size_t n = 1;
         while (((unsigned char)p[n] & 0xC0) == 0x80)
             n++;
-        if (*p == '\b') { /* pad X (ticket 23): one character off */
-            typed = typed || s->query_len > 0;
-            delete_char(s);
+        if (*p == '\b') { /* Backspace, pad X (ticket 23): one character off, or the selection */
+            typed = typed || s->query_len > 0 || s->selected;
+            if (s->selected)
+                clear_query(s);
+            else
+                delete_char(s);
+            s->selected = false;
+            s->on_screen = false;
         } else if ((unsigned char)*p >= 0x20 && *p != 0x7F && *p != '/') {
             char one[8] = {0};
             memcpy(one, p, n < 7 ? n : 7);
+            if (s->selected) { /* typing over the selection */
+                s->query[0] = '\0';
+                s->query_len = 0;
+                s->selected = false;
+            }
             append_text(s, one);
             typed = true;
+            s->on_screen = false;
         }
         p += n;
     }
@@ -257,15 +282,24 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
     ensure_fresh(core, s);
     bs_action action = event->action;
 
-    if (action == BS_ACTION_BACK) { /* Back, or Backspace: delete while there is anything to */
-        if (!s->query_len)
-            return false;
-        delete_char(s);
-        return true;
+    /* Anything but typing keeps the query and drops its selection. */
+    if (s->selected) {
+        s->selected = false;
+        bs_core_model_changed(core);
     }
+    if (action == BS_ACTION_BACK) /* the usual Back; Backspace deletes as text */
+        return false;
     if (s->area == AREA_KEYBOARD) {
         if (action == BS_ACTION_SELECT) {
+            if (event->from_enter && !s->on_screen) { /* Enter after typing: to the results */
+                if (!s->hits.count)
+                    return false;
+                s->area = AREA_RESULTS;
+                s->result = 0;
+                return true;
+            }
             press_key(s, s->key);
+            s->on_screen = true;
             return true;
         }
         if (!bs_action_is_direction(action))
@@ -280,6 +314,7 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
         if (next < 0)
             return false;
         s->key = next;
+        s->on_screen = true;
         return true;
     }
     /* Results. */
@@ -306,11 +341,22 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
         s->result = next;
         return true;
     }
-    if (action == BS_ACTION_LEFT && s->result % RESULT_COLUMNS == 0) {
-        s->area = AREA_KEYBOARD;
+    if ((action == BS_ACTION_LEFT && s->result % RESULT_COLUMNS == 0) ||
+        (action == BS_ACTION_UP && s->result < RESULT_COLUMNS)) {
+        s->area = AREA_KEYBOARD; /* to the key it left */
+        s->on_screen = true;
         return true;
     }
     return false;
+}
+
+/* "/" or the rail opened Search: the query shows selected, to type over. */
+static void on_opened(bs_core *core, bs_screen *screen)
+{
+    search_state *s = screen->state;
+    s->selected = s->query_len > 0;
+    s->on_screen = false;
+    bs_core_model_changed(core);
 }
 
 /* The focused result's information area (the same as its page's). */
@@ -361,6 +407,7 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     bs_model_item *query = bs_model_add_item(model, field, BS_CARD_TEXT, BS_SUBJECT_NONE, NULL);
     if (s->query_len)
         bs_model_item_set_line(query, 0, "%s", s->query);
+    query->selected = s->selected && s->query_len; /* drawn highlighted (Windows ticket 54) */
 
     int keyboard = bs_model_add_section(model, BS_SECTION_KEYBOARD, "Keyboard", KEY_COLUMNS);
     for (int k = 0; k < KEY_COUNT; k++) {
@@ -425,4 +472,5 @@ const bs_screen_ops bs_screen_search = {
     .on_text = on_text,
     .build_model = build_model,
     .on_focus = on_focus,
+    .on_opened = on_opened,
 };

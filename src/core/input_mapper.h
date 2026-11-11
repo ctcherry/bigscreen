@@ -16,6 +16,13 @@
  * mark menu fires at once (PRESS, RELEASE) and the release does nothing.
  * A held search (the pad's View) does the same with show_help (ticket 36).
  *
+ * Search's field (Windows ticket 54): in text mode the keyboard's
+ * Backspace is not Back but a text edit (bs_input_text_edit: "\b", OS
+ * repeat included, so a held Backspace deletes at the OS rate), and a
+ * select from the keyboard's Enter (Return, Keypad Enter) carries
+ * `from_enter`, which Search reads to go to its results. Every other OS
+ * repeat is dropped here: the mapper's own repeat drives held keys.
+ *
  * Symbols on a shifted key (Windows ticket 36): SDL 3.4 names a key by its
  * unshifted keycode, so Shift+/ arrives as "/" (search). The platform also
  * passes the key with its modifiers applied (`typed`, "?"), and a binding
@@ -32,7 +39,7 @@
 #include "core/config.h"
 #include "core/startup.h"
 
-/* One key edge from a device. OS key repeat is not passed in. */
+/* One key edge from a device. */
 typedef struct bs_raw_key {
     const char *name; /* SDL_GetKeyName: "Return", "AC Back", "" when SDL has none */
     int kernel_code;  /* Linux KEY_*; 0 = unknown */
@@ -41,6 +48,9 @@ typedef struct bs_raw_key {
      * Shift or AltGr held ("?" for Shift+/ on US layouts, Shift+ß on
      * German ones); NULL with neither held, or when it's the same key. */
     const char *typed;
+    /* Appended by Windows ticket 54: an OS repeat of a key held down. The
+     * mapper ignores it, except for a text edit (bs_input_text_edit). */
+    bool repeat;
 } bs_raw_key;
 
 /* Whether SDL knows a key name (SDL_GetKeyFromName != SDLK_UNKNOWN); the
@@ -80,6 +90,13 @@ bool bs_input_mapper_lookup(const bs_input_mapper *m, const char *name, int kern
  * overlay (ticket 36). */
 size_t bs_input_mapper_keys_for(const bs_input_mapper *m, bs_action action, const char **out, size_t max);
 
+/* The text a key edits in text mode instead of acting, or NULL: "\b" for
+ * the keyboard's Backspace held down (a press or an OS repeat). The caller
+ * types it (bs_core_on_text) and doesn't pass the key on; its release may
+ * still go to bs_input_mapper_on_key. */
+const char *bs_input_text_edit(const bs_raw_key *key, const bs_input_context *ctx);
+
+/* An OS repeat (`key->repeat`) is ignored. */
 void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t now_ms, const bs_input_context *ctx,
                             bs_input_emit_fn emit, void *user);
 /* A held Action from a source with no key name (a pad's d-pad or stick,

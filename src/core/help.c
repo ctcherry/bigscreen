@@ -218,8 +218,9 @@ void bs_help_build(const bs_input_mapper *mapper, bs_help_context context, bs_mo
 
     if (context == BS_HELP_IN_TEXT) {
         char *keys = non_typing_help_keys(mapper);
-        out->note = keys ? bs_xasprintf("In Search, letters, digits and symbols type. %s opens this list.", keys)
-                         : bs_xstrdup("In Search, letters, digits and symbols type.");
+        /* Enter to the results: Windows ticket 54. */
+        const char *typing = "In Search, letters, digits and symbols type, and Enter goes to the results.";
+        out->note = keys ? bs_xasprintf("%s %s opens this list.", typing, keys) : bs_xstrdup(typing);
         free(keys);
     } else if (context == BS_HELP_IN_ERROR_PAGE) {
         out->note = bs_xstrdup("On this page Enter, Esc and the arrows always work, whatever [keys] says.");

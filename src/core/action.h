@@ -65,6 +65,10 @@ typedef enum bs_action_phase {
 typedef struct bs_action_event {
     bs_action action;
     bs_action_phase phase; /* appended by ticket 12 */
+    /* Appended by Windows ticket 54: a select from the keyboard's Enter
+     * (Return or Keypad Enter by SDL's name), not a remote's OK or the
+     * pad's A. Search's field reads it; everything else ignores it. */
+    bool from_enter;
 } bs_action_event;
 
 /* "page_up" etc.; NULL for an out-of-range value. */

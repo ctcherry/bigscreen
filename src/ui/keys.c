@@ -35,7 +35,7 @@ bs_raw_key bs_keys_raw(const SDL_KeyboardEvent *e)
 {
     const char *name = e->key != SDLK_UNKNOWN ? SDL_GetKeyName(e->key) : "";
     return (bs_raw_key){
-        .name = name ? name : "", .kernel_code = kernel_code(e), .down = e->down, .typed = typed_name(e)};
+        .name = name ? name : "", .kernel_code = kernel_code(e), .down = e->down, .typed = typed_name(e), .repeat = e->repeat};
 }
 
 bool bs_keys_name_known(const char *name) { return SDL_GetKeyFromName(name) != SDLK_UNKNOWN; }

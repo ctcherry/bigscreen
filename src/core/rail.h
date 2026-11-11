@@ -10,6 +10,12 @@
  *   - On the rail Up/Down move between entries and never wrap, Select opens
  *     the entry's section (a fresh root screen), Back asks "Exit
  *     bigscreen?" (the exit_confirm screen, default No).
+ *   - Search opened with "/" (Windows ticket 54) remembers the section it
+ *     came from: Back on Search's root goes back to that section (its root,
+ *     with its state kept) instead of to the rail. Opening any section from
+ *     the rail forgets it.
+ *   - A section opened by the Household (the rail, "/") hears so through
+ *     its root's on_opened, even when it was showing already.
  *   - While an overlay (Exit confirm, the Menu) is on top the rail is left
  *     alone. The rail takes Left/Back only beside a section's root (depth
  *     1); deeper, Back pops one level (bs_core_on_action).
@@ -29,6 +35,10 @@ typedef struct bs_rail {
     int current; /* bs_rail_section whose root screen is showing */
     int cursor;  /* the entry under focus while focused */
     bool focused;
+    /* Appended by Windows ticket 54: where Back on Search's root goes, when
+     * "/" opened it (`search_back`). */
+    bool search_back;
+    int search_back_to;
 } bs_rail;
 
 /* The root screen of a section. */
@@ -37,6 +47,9 @@ bs_screen_kind bs_rail_screen_for(bs_rail_section section);
 /* Opens a section from anywhere (the `/` Action): leaves the rail, pops
  * back to the section's root and shows it with its state kept. */
 void bs_rail_select(bs_core *core, bs_rail *rail, bs_rail_section section);
+/* The `/` Action: bs_rail_select(Search), remembering the section it came
+ * from for Back (Windows ticket 54). */
+void bs_rail_open_search(bs_core *core, bs_rail *rail);
 
 /* Before the top screen sees the Action. True = the rail consumed it. */
 bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_event *event);

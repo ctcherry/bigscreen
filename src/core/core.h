@@ -62,7 +62,7 @@ void bs_core_close(bs_core *core);
 /* An Action from the Input Mapper (see action.h). */
 void bs_core_on_action(bs_core *core, const bs_action_event *event);
 
-/* A raw key edge from a keyboard or remote (OS repeat excluded): the Input
+/* A raw key edge from a keyboard or remote (an OS repeat marked): the Input
  * Mapper turns it into Actions, with repeat and long-press on the core's
  * deadlines. Time is the Clock port's. */
 void bs_core_on_key(bs_core *core, const bs_raw_key *key);

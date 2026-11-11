@@ -81,15 +81,15 @@ static void rig_free(rig *r)
 
 static void key(rig *r, const char *name, int code, bool down)
 {
-    bs_input_mapper_on_key(r->m, &(bs_raw_key){name, code, down, NULL}, r->now, &r->ctx, record, &r->out);
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){name, code, down, NULL, false}, r->now, &r->ctx, record, &r->out);
 }
 
 /* A key with Shift held: `typed` is what SDL's layout gives with it (keys.c). */
 static char *tap_typed(rig *r, const char *name, const char *typed, int code)
 {
     r->out.n = 0;
-    bs_input_mapper_on_key(r->m, &(bs_raw_key){name, code, true, typed}, r->now, &r->ctx, record, &r->out);
-    bs_input_mapper_on_key(r->m, &(bs_raw_key){name, code, false, typed}, r->now, &r->ctx, record, &r->out);
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){name, code, true, typed, false}, r->now, &r->ctx, record, &r->out);
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){name, code, false, typed, false}, r->now, &r->ctx, record, &r->out);
     return dump(&r->out);
 }
 
@@ -414,10 +414,83 @@ static void test_in_text_mode_letters_digits_and_space_type_instead(void)
     EXPECT_TAP(r, "M", 50, "");
     EXPECT_TAP(r, "Space", 57, "");
     EXPECT_TAP(r, "7", 8, "");
-    EXPECT_TAP(r, "Backspace", 14, "back:press back:release");
+    EXPECT_TAP(r, "Backspace", 14, ""); /* a text edit (Windows ticket 54) */
+    EXPECT_TAP(r, "Escape", 1, "back:press back:release");
     EXPECT_TAP(r, "Down", 108, "down:press down:release");
     EXPECT_TAP(r, "/", 53, "search:press search:release");
     EXPECT_TAP(r, "F", 33, ""); /* toggle_fullscreen's F types too (ticket 34) */
+    rig_free(r);
+}
+
+/* Windows ticket 54: in text mode the keyboard's Backspace is "\b" to type,
+ * its OS repeats too; elsewhere it is Back and not a text edit. */
+static void test_in_text_mode_backspace_is_a_text_edit_with_its_os_repeat(void)
+{
+    bs_input_context text = {.text_mode = true}, browse = {0};
+    bs_raw_key down = {"Backspace", 14, true, NULL, false};
+    bs_raw_key repeat = {"Backspace", 14, true, NULL, true};
+    bs_raw_key up = {"Backspace", 14, false, NULL, false};
+    bs_raw_key escape = {"Escape", 1, true, NULL, false};
+    CHECK_STR(bs_input_text_edit(&down, &text), "\b");
+    CHECK_STR(bs_input_text_edit(&repeat, &text), "\b");
+    CHECK(bs_input_text_edit(&up, &text) == NULL);
+    CHECK(bs_input_text_edit(&escape, &text) == NULL);
+    CHECK(bs_input_text_edit(&down, &browse) == NULL);
+    rig *r = rig_new(NULL);
+    EXPECT_TAP(r, "Backspace", 14, "back:press back:release");
+    rig_free(r);
+}
+
+/* SDL's repeats of a held key go in marked; the mapper drops them (its own
+ * repeat drives held keys), so OK and Play never fire twice. */
+static void test_os_repeats_are_ignored(void)
+{
+    rig *r = rig_new(NULL);
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){"Down", 108, true, NULL, false}, r->now, &r->ctx, record, &r->out);
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){"Down", 108, true, NULL, true}, r->now, &r->ctx, record, &r->out);
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){"MediaPlayPause", 164, true, NULL, false}, r->now, &r->ctx, record,
+                           &r->out);
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){"MediaPlayPause", 164, true, NULL, true}, r->now, &r->ctx, record,
+                           &r->out);
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){"MediaPlayPause", 164, false, NULL, false}, r->now, &r->ctx, record,
+                           &r->out);
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){"Down", 108, false, NULL, false}, r->now, &r->ctx, record, &r->out);
+    char *got = dump(&r->out);
+    CHECK_STR(got, "down:press play_pause:press play_pause:release down:release");
+    free(got);
+    r->out.n = 0;
+    key(r, "Return", 28, true);
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){"Return", 28, true, NULL, true}, r->now, &r->ctx, record, &r->out);
+    key(r, "Return", 28, false);
+    got = dump(&r->out);
+    CHECK_STR(got, "select:press select:release");
+    free(got);
+    rig_free(r);
+}
+
+/* A select from the keyboard's Enter is marked `from_enter` (Search goes to
+ * its results); a remote's OK and the pad's select aren't. */
+static void test_a_select_from_enter_is_marked(void)
+{
+    rig *r = rig_new(NULL);
+    r->ctx.text_mode = true;
+    const char *names[] = {"Return", "Keypad Enter", "Select", "Space", ""};
+    const int codes[] = {28, 96, 353, 57, 352};
+    const bool marked[] = {true, true, false, false, false};
+    for (size_t i = 0; i < 5; i++) {
+        r->ctx.text_mode = i != 3; /* Space selects outside text mode */
+        r->out.n = 0;
+        key(r, names[i], codes[i], true);
+        key(r, names[i], codes[i], false);
+        CHECK_INT((int)r->out.n, 2);
+        for (size_t j = 0; j < r->out.n; j++) {
+            CHECK_INT(r->out.ev[j].action, BS_ACTION_SELECT);
+            CHECK_INT(r->out.ev[j].from_enter, marked[i]);
+        }
+    }
+    r->out.n = 0;
+    bs_input_mapper_on_held(r->m, "pad0:dpad_up", BS_ACTION_UP, true, r->now, record, &r->out);
+    CHECK_INT(r->out.ev[0].from_enter, false);
     rig_free(r);
 }
 
@@ -547,7 +620,7 @@ static bs_core *start_with_movies(test_env *env, size_t count, const char *keys_
 
 static void ckey(bs_core *core, const char *name, int code, bool down)
 {
-    bs_core_on_key(core, &(bs_raw_key){name, code, down, NULL});
+    bs_core_on_key(core, &(bs_raw_key){name, code, down, NULL, false});
 }
 
 /* Advances the fake clock in 10 ms steps, ticking the core when its deadline passes. */
@@ -711,6 +784,9 @@ int main(void)
     RUN(test_select_held_to_500ms_opens_the_menu_and_the_release_does_nothing);
     RUN(test_the_menu_key_acts_at_once_with_no_long_press);
     RUN(test_in_text_mode_letters_digits_and_space_type_instead);
+    RUN(test_in_text_mode_backspace_is_a_text_edit_with_its_os_repeat);
+    RUN(test_os_repeats_are_ignored);
+    RUN(test_a_select_from_enter_is_marked);
     RUN(test_the_error_page_always_takes_enter_escape_and_the_arrows);
     RUN(test_toggle_fullscreen_is_f_and_can_be_remapped);
     RUN(test_show_help_is_question_mark_and_f1);

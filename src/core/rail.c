@@ -1,6 +1,7 @@
 #include "core/rail.h"
 
 #include "core/core_internal.h"
+#include "core/screens/screen.h"
 
 static const char *const labels[BS_RAIL_ENTRY_COUNT] = {
     [BS_RAIL_HOME] = "Home",
@@ -32,6 +33,14 @@ static int entry_count(const bs_core *core)
     return BS_RAIL_ENTRY_COUNT + (bs_notices_count(bs_core_notices(core)) > 0 ? 1 : 0);
 }
 
+/* The Household opened the section showing now (Windows ticket 54). */
+static void opened(bs_core *core)
+{
+    bs_screen *top = bs_core_top_screen(core);
+    if (top && bs_core_screen_depth(core) == 1 && bs_screen_table[top->kind]->on_opened)
+        bs_screen_table[top->kind]->on_opened(core, top);
+}
+
 void bs_rail_select(bs_core *core, bs_rail *rail, bs_rail_section section)
 {
     rail->focused = false;
@@ -39,6 +48,16 @@ void bs_rail_select(bs_core *core, bs_rail *rail, bs_rail_section section)
         rail->current = (int)section;
         bs_core_switch_section(core, bs_rail_screen_for(section));
     }
+    opened(core);
+}
+
+void bs_rail_open_search(bs_core *core, bs_rail *rail)
+{
+    if (rail->current != BS_RAIL_SEARCH) {
+        rail->search_back = true;
+        rail->search_back_to = rail->current;
+    }
+    bs_rail_select(core, rail, BS_RAIL_SEARCH);
 }
 
 /* An overlay (Exit confirm, Menu) has the input; the rail waits beneath. */
@@ -68,10 +87,14 @@ bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_even
         rail->focused = false;
         if (rail->cursor == BS_RAIL_ENTRY_COUNT) {
             bs_core_push_screen(core, BS_SCREEN_notices_page, NULL);
-        } else if (rail->cursor != rail->current) {
+            return true;
+        }
+        rail->search_back = false;
+        if (rail->cursor != rail->current) {
             rail->current = rail->cursor;
             bs_core_switch_section(core, bs_rail_screen_for((bs_rail_section)rail->current));
         }
+        opened(core);
         return true;
     case BS_ACTION_BACK:
         bs_core_push_screen(core, BS_SCREEN_exit_confirm, NULL);
@@ -97,10 +120,12 @@ bool bs_rail_activate(bs_core *core, bs_rail *rail, int entry)
     if (confirm_on_top(core) || entry < 0 || entry >= entry_count(core))
         return false;
     rail->focused = false;
-    if (entry == BS_RAIL_ENTRY_COUNT)
+    if (entry == BS_RAIL_ENTRY_COUNT) {
         bs_core_push_screen(core, BS_SCREEN_notices_page, NULL);
-    else
+    } else {
+        rail->search_back = false;
         bs_rail_select(core, rail, (bs_rail_section)entry);
+    }
     return true;
 }
 
@@ -111,6 +136,12 @@ bool bs_rail_on_action_declined(bs_core *core, bs_rail *rail, const bs_action_ev
         return false;
     if (event->action != BS_ACTION_LEFT && event->action != BS_ACTION_BACK)
         return false;
+    /* Back on Search opened with "/": back where "/" was pressed. */
+    if (event->action == BS_ACTION_BACK && rail->current == BS_RAIL_SEARCH && rail->search_back) {
+        rail->search_back = false;
+        bs_rail_select(core, rail, (bs_rail_section)rail->search_back_to);
+        return true;
+    }
     rail->focused = true;
     rail->cursor = rail->current;
     return true;
