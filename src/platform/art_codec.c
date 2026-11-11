@@ -148,7 +148,13 @@ bool bs_image_decode(const unsigned char *data, size_t len, int min_w, int min_h
 static bool load(const char *path, int min_w, int min_h, const bs_image_want *want, bs_image *out, char **error)
 {
     *out = (bs_image){0};
+    /* Ticket 37: each step timed when asked (want->ns), with no other change. */
+    uint64_t *ns = want ? want->ns : NULL;
+    uint64_t t0 = ns ? bs_art_io_now() : 0;
     FILE *f = bs_osfile_open_read(path);
+    uint64_t t1 = ns ? bs_art_io_now() : 0;
+    if (ns)
+        ns[BS_ART_IO_OPEN] += t1 - t0;
     if (!f) {
         *error = bs_xstrdup(strerror(errno));
         return false;
@@ -166,8 +172,15 @@ static bool load(const char *path, int min_w, int min_h, const bs_image_want *wa
             break;
     }
     bool read_ok = !ferror(f);
+    uint64_t t2 = ns ? bs_art_io_now() : 0;
     fclose(f);
+    uint64_t t3 = ns ? bs_art_io_now() : 0;
     bool ok = read_ok && decode(data, len, min_w, min_h, want, out, error);
+    if (ns) {
+        ns[BS_ART_IO_READ] += t2 - t1;
+        ns[BS_ART_IO_CLOSE] += t3 - t2;
+        ns[BS_ART_IO_DECODE] += bs_art_io_now() - t3;
+    }
     if (!read_ok)
         *error = bs_xstrdup("read error");
     free(data);

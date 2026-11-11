@@ -67,10 +67,25 @@ art_image_dep = declare_dependency(
   dependencies: [core_dep, m_dep],
 )
 
+# Art I/O timing (ticket 37): the per-stage records and their pure
+# summing up, linked by the Artwork port and the renderer's loaders, and
+# by tests/platform/ on its own.
+bigscreen_art_io = static_library('bigscreen_art_io',
+  files('art_io.c'),
+  include_directories: src_inc,
+  dependencies: [core_dep],
+)
+
+art_io_dep = declare_dependency(
+  link_with: bigscreen_art_io,
+  include_directories: src_inc,
+  dependencies: [core_dep],
+)
+
 # The real Artwork port: workers, codecs (libjpeg, libwebp, libpng), title
 # cards (FreeType), downloads on the network thread. Linked by the binary
 # and by the renderer (whose texture loader decodes the cached variants).
-artwork_deps = [core_dep, platform_dep, http_curl_dep, art_image_dep, jpeg_dep, webp_dep, png_dep,
+artwork_deps = [core_dep, platform_dep, http_curl_dep, art_image_dep, art_io_dep, jpeg_dep, webp_dep, png_dep,
                 freetype_dep, threads_dep, osfile_dep]
 
 bigscreen_artwork = static_library('bigscreen_artwork',

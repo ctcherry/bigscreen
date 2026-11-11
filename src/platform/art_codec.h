@@ -11,6 +11,7 @@
 #include <stddef.h>
 
 #include "platform/art_image.h"
+#include "platform/art_io.h"
 
 /* Decodes a JPEG, WebP or PNG held in memory (the format is sniffed).
  * JPEGs are scaled down while decoding (libjpeg's 1/8 steps) to the
@@ -24,11 +25,14 @@ bool bs_image_load(const char *path, int min_w, int min_h, bs_image *out, char *
 /* For the texture loader: the file's own size goes to `fit` (if any),
  * which says the smallest size it may be decoded at (a JPEG then scales
  * while decoding, as above; PNG and WebP come out full size), and `rgba`
- * decodes a JPEG straight to opaque RGBA. */
+ * decodes a JPEG straight to opaque RGBA. With `ns` (art_io.h, ticket
+ * 37), the steady-clock ns spent opening, reading, closing and decoding the
+ * file are added to ns[BS_ART_IO_OPEN] and so on; nothing else changes. */
 typedef struct bs_image_want {
     void (*fit)(void *ctx, int w, int h, int *min_w, int *min_h);
     void *ctx;
     bool rgba;
+    uint64_t *ns; /* NULL, or BS_ART_IO_STAGES of them */
 } bs_image_want;
 bool bs_image_load_as(const char *path, const bs_image_want *want, bs_image *out, char **error);
 
