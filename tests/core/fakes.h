@@ -142,6 +142,7 @@ typedef struct fake_player {
      *   "stop", "display-fps-override <fps>" */
     bs_ptr_list commands;
     int load_result; /* what load returns; 0 by default */
+    int cache_mb;    /* the last load's cache_mb; -1 before any load */
 } fake_player;
 
 void fake_player_init(fake_player *player);

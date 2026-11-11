@@ -10,6 +10,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "ui/mpv_cache.h"
 
 /* Observed properties, by reply id. */
 enum {
@@ -169,6 +170,12 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
         set_option(p, defaults[i].name, defaults[i].value ? defaults[i].value : p->hwdec, "default");
     if (p->font_dir)
         set_option(p, "sub-fonts-dir", p->font_dir, "default");
+    /* The read-ahead cache ([playback] cache_mb, ticket 30), before [mpv]
+     * so an [mpv] cache option still wins. */
+    bs_mpv_cache cache;
+    bs_mpv_cache_options(load->cache_mb, &cache);
+    for (size_t i = 0; i < cache.count; i++)
+        set_option(p, cache.options[i].name, cache.options[i].value, "[playback] cache_mb");
     /* The config's [mpv] overrides, last. They are the same for every load
      * (the config is read once), so they are applied once, here. */
     for (size_t i = 0; i < load->option_count; i++) {
@@ -229,6 +236,37 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
     return true;
 }
 
+/* The cache settings mpv has, [mpv] overrides included, in one line;
+ * byte sizes in MiB (mpv gives bytes), seconds without the decimals. */
+static void log_cache(bs_mpv_player *p)
+{
+    static const char *const names[] = {"cache", "demuxer-max-bytes", "demuxer-max-back-bytes", "cache-secs",
+                                        "cache-pause"};
+    char line[256] = "";
+    size_t len = 0;
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        char *v = mpv_get_property_string(p->mpv, names[i]);
+        char shown[64];
+        snprintf(shown, sizeof shown, "%s", v ? v : "?");
+        char *end = NULL;
+        if (v && strstr(names[i], "-bytes")) {
+            long long bytes = strtoll(v, &end, 10);
+            if (end != v && !*end)
+                snprintf(shown, sizeof shown, bytes % (1 << 20) ? "%lld" : "%lldMiB",
+                         bytes % (1 << 20) ? bytes : bytes >> 20);
+        } else if (v && strcmp(names[i], "cache-secs") == 0) {
+            double secs = strtod(v, &end);
+            if (end != v && !*end)
+                snprintf(shown, sizeof shown, "%.10g", secs);
+        }
+        mpv_free(v);
+        int n = snprintf(line + len, sizeof line - len, "%s%s=%s", i ? " " : "", names[i], shown);
+        if (n > 0 && (size_t)n < sizeof line - len)
+            len += (size_t)n;
+    }
+    BS_LOG_I("mpv", "cache: %s", line);
+}
+
 /* ---- Port ------------------------------------------------------------------- */
 
 static void command(bs_mpv_player *p, uint64_t reply, const char **args)
@@ -252,6 +290,7 @@ static int port_load(void *self, const bs_player_load *load)
         abandon(p, "and starting a new one");
     if (!start_mpv(p, load))
         return -1;
+    log_cache(p);
     p->last_error[0] = '\0';
     /* display-fps-override comes from the core once the hold is over
      * (core/playback_switch.c), at the rate the display has then. */

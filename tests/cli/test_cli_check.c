@@ -118,6 +118,29 @@ static void test_warnings_alone_pass(void)
     cli_env_free(env);
 }
 
+/* Ticket 30: the read-ahead cache's size; a bad value names the key. */
+static void test_cache_mb_is_checked(void)
+{
+    cli_env *env = cli_env_new();
+    char *toml = config_with_share(env, "[playback]\ncache_mb = 1024\n");
+    cli_env_write_config(env, toml, 0600);
+    cli_result r = cli_run(env, "--check", NULL);
+    CHECK_INT(r.exit_code, 0);
+    CHECK_CONTAINS(r.out, "Startup checks passed.");
+    cli_result_free(&r);
+    free(toml);
+
+    toml = config_with_share(env, "[playback]\ncache_mb = 8192\n");
+    cli_env_write_config(env, toml, 0600);
+    r = cli_run(env, "--check", NULL);
+    CHECK_INT(r.exit_code, 1);
+    CHECK_CONTAINS(r.out, "✗ playback.cache_mb is 8192 but must be between 0 and 4096. Set it to 500, or 0 to "
+                          "leave the cache to mpv (cache=auto). (line 2)");
+    cli_result_free(&r);
+    free(toml);
+    cli_env_free(env);
+}
+
 static void test_every_config_problem_is_listed(void)
 {
     cli_env *env = cli_env_new();
@@ -246,6 +269,7 @@ int main(void)
     RUN(test_missing_to_fails);
     RUN(test_to_that_is_a_file_fails);
     RUN(test_warnings_alone_pass);
+    RUN(test_cache_mb_is_checked);
     RUN(test_every_config_problem_is_listed);
     RUN(test_toml_syntax_error_fails);
     RUN(test_config_flag_is_honoured);

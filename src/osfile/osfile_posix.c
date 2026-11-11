@@ -128,3 +128,51 @@ int bs_osfile_dir_usage(const char *dir, size_t *files, long long *bytes)
     closedir(d);
     return 0;
 }
+
+int bs_osfile_list_files(const char *dir, bs_osfile_entry **entries, size_t *count)
+{
+    *entries = NULL;
+    *count = 0;
+    DIR *d = opendir(dir);
+    if (!d)
+        return errno;
+    size_t cap = 0;
+    int err = 0;
+    for (struct dirent *e; (e = readdir(d));) {
+        struct stat st;
+        if (e->d_name[0] == '.' || fstatat(dirfd(d), e->d_name, &st, 0) != 0 || !S_ISREG(st.st_mode))
+            continue;
+        if (*count == cap) {
+            cap = cap ? cap * 2 : 16;
+            bs_osfile_entry *more = realloc(*entries, cap * sizeof **entries);
+            if (!more) {
+                err = ENOMEM;
+                break;
+            }
+            *entries = more;
+        }
+        char *name = strdup(e->d_name);
+        if (!name) {
+            err = ENOMEM;
+            break;
+        }
+        (*entries)[(*count)++] = (bs_osfile_entry){
+            .name = name,
+            .mtime = (int64_t)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec,
+        };
+    }
+    closedir(d);
+    if (err) {
+        bs_osfile_list_free(*entries, *count);
+        *entries = NULL;
+        *count = 0;
+    }
+    return err;
+}
+
+void bs_osfile_list_free(bs_osfile_entry *entries, size_t count)
+{
+    for (size_t i = 0; i < count; i++)
+        free(entries[i].name);
+    free(entries);
+}

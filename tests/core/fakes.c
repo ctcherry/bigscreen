@@ -371,6 +371,7 @@ static int player_load(void *self, const bs_player_load *load)
     if (load->option_count)
         snprintf(options, sizeof options, " options=%zu", load->option_count);
     record(p, bs_xasprintf("load %s start=%g%s%s", load->path, load->start_s, load->paused ? " paused" : "", options));
+    p->cache_mb = load->cache_mb;
     return p->load_result;
 }
 static void player_set_pause(void *self, bool paused) { record(self, bs_xasprintf("pause %s", paused ? "yes" : "no")); }
@@ -389,6 +390,7 @@ static void player_fps(void *self, double fps) { record(self, bs_xasprintf("disp
 void fake_player_init(fake_player *player)
 {
     *player = (fake_player){
+        .cache_mb = -1,
         .port =
             {
                 .self = player,

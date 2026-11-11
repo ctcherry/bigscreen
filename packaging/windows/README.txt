@@ -50,3 +50,12 @@ Fill in the Sonarr and Radarr URLs and API keys, then run
 
 The log is %LOCALAPPDATA%\bigscreen\bigscreen.log. Check it first when
 something looks wrong.
+
+Films on a network share
+------------------------
+
+bigscreen reads ahead into memory while it plays, 500 MiB by default, so
+a slow moment on the share (\\server\share\...) doesn't stall the
+picture. To change it, set cache_mb under [playback] in config.toml
+(0-4096; 0 leaves it to mpv, which reads only about a second ahead from
+a share). Each Play logs the cache settings in use on a "cache:" line.

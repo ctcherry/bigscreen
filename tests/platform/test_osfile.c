@@ -231,6 +231,41 @@ static void test_sizes_and_dir_usage(void)
     free(missing);
 }
 
+static int by_name(const void *a, const void *b)
+{
+    return strcmp(((const bs_osfile_entry *)a)->name, ((const bs_osfile_entry *)b)->name);
+}
+
+/* The files in a folder with their times (the program cache's pruning):
+ * no dot files; a missing folder is ENOENT. */
+static void test_list_files(void)
+{
+    char *a = path_in("b.bin"), *b = path_in("a.bin"), *hidden = path_in(".tmp"), *missing = path_in("missing");
+    write_new(a, "1");
+    write_new(b, "22");
+    write_new(hidden, "x");
+    bs_osfile_entry *list = NULL;
+    size_t n = 0;
+    CHECK_INT(bs_osfile_list_files(dir, &list, &n), 0);
+    CHECK_INT((int)n, 2);
+    if (n == 2) {
+        qsort(list, n, sizeof *list, by_name);
+        CHECK_STR(list[0].name, "a.bin");
+        CHECK_STR(list[1].name, "b.bin");
+        CHECK(list[0].mtime > 0 && list[1].mtime > 0);
+    }
+    bs_osfile_list_free(list, n);
+    CHECK_INT(bs_osfile_list_files(missing, &list, &n), ENOENT);
+    CHECK_INT((int)n, 0);
+    CHECK_INT(bs_osfile_remove(a), 0);
+    CHECK_INT(bs_osfile_remove(b), 0);
+    CHECK_INT(bs_osfile_remove(hidden), 0);
+    free(a);
+    free(b);
+    free(hidden);
+    free(missing);
+}
+
 int main(void)
 {
     dir = osfile_test_temp_dir();
@@ -244,6 +279,7 @@ int main(void)
     RUN(test_every_handle_is_non_inheritable);
     RUN(test_non_ascii_names_round_trip);
     RUN(test_sizes_and_dir_usage);
+    RUN(test_list_files);
     osfile_test_remove_dir(dir);
     free(dir);
     return test_report();

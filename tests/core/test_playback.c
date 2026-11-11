@@ -215,6 +215,32 @@ static void test_mpv_overrides_from_the_config_go_with_the_load(void)
     test_env_free(env);
 }
 
+/* Ticket 30: the read-ahead cache goes with every load, 500 MiB unless
+ * [playback] cache_mb says otherwise (0: mpv's own, cache=auto). */
+static void play_with_cache(const char *playback, int expected)
+{
+    test_env *env = test_env_new();
+    char *toml = bs_xasprintf("%s%s[[path_map]]\nfrom = \"/movies\"\nto = \"%s\"\n", test_minimal_config, playback,
+                              env->share_dir);
+    test_env_load_config(env, toml);
+    free(toml);
+    serve_movies(env, 1, NULL);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    open_page(core, 0);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    CHECK_INT(env->player.cache_mb, expected);
+    test_env_free(env);
+}
+
+static void test_the_cache_size_from_the_config_goes_with_the_load(void)
+{
+    play_with_cache("", 500);
+    play_with_cache("[playback]\ncache_mb = 1024\n", 1024);
+    play_with_cache("[playback]\ncache_mb = 0\n", 0);
+}
+
 /* 06 dropped its direct catalog.db check of the file path: Play covers it,
  * including after Radarr upgraded the file. */
 static void test_after_an_upgrade_play_loads_the_new_file(void)
@@ -762,6 +788,7 @@ int main(void)
     RUN(test_play_loads_the_path_mapped_file_paused_from_the_start);
     RUN(test_the_first_frame_unpauses_it);
     RUN(test_mpv_overrides_from_the_config_go_with_the_load);
+    RUN(test_the_cache_size_from_the_config_goes_with_the_load);
     RUN(test_after_an_upgrade_play_loads_the_new_file);
     RUN(test_a_file_no_rule_maps_is_a_message_and_back_returns_to_the_page);
     RUN(test_a_file_missing_from_the_share_is_a_message);

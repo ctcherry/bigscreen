@@ -92,6 +92,11 @@
     "#relock_delay_film = \"5.5s\"\n" \
     "#relock_delay_60 = \"4.5s\"\n" \
     "#relock_delay_59_60 = \"4s\"\n" \
+    "# How far ahead mpv reads the file into memory, in MiB (0-4096), for\n" \
+    "# every file, local or on the Media Share. 0 leaves it to mpv, which\n" \
+    "# reads only about a second ahead unless it counts the file as a\n" \
+    "# network stream. Up to this much RAM is used while playing.\n" \
+    "#cache_mb = 500\n" \
     "\n" \
     "# ---- mpv options -------------------------------------------------------------\n" \
     "# Any mpv option, applied after bigscreen's own, for example:\n" \

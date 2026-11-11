@@ -139,6 +139,7 @@ typedef struct bs_player_load {
     bool paused;
     const bs_player_option *options; /* applied in order, after defaults */
     size_t option_count;
+    int cache_mb; /* the read-ahead cache ([playback] cache_mb), MiB; 0 = mpv's own */
 } bs_player_load;
 
 /*
@@ -154,6 +155,8 @@ typedef struct bs_player_load {
  * `options` are the config's [mpv] overrides: the adapter applies them
  * after its own defaults, and never overrides them with its own per-file
  * settings (video-sync, the 2160p HDR clip settings, display-fps-override).
+ * `cache_mb` sizes the read-ahead cache (ticket 30): applied after the
+ * defaults and before `options`, so [mpv] can still change any of it.
  */
 typedef struct bs_player_port {
     void *self;

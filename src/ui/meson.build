@@ -5,7 +5,7 @@
 # SDL or GL, so tests/ui/ can link it on its own.
 bigscreen_ui_math = static_library('bigscreen_ui_math',
   files('atlas_alloc.c', 'backdrop.c', 'bench_rules.c', 'cold_start.c', 'dev_aids.c', 'display_follow.c',
-        'grid_layout.c', 'hit.c', 'pace_rules.c', 'text_wrap.c', 'texture_rules.c', 'tween.c', 'visibility.c'),
+        'grid_layout.c', 'hit.c', 'mpv_cache.c', 'pace_rules.c', 'program_cache_rules.c', 'text_wrap.c', 'texture_rules.c', 'tween.c', 'visibility.c'),
   include_directories: src_inc,
   dependencies: m_dep,
 )
