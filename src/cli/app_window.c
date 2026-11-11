@@ -25,6 +25,7 @@ int bs_app_window_run(bs_core *core, const bs_app_window *win, struct bs_mpv_pla
     const char *delay = getenv("BIGSCREEN_SCREENSHOT_DELAY_MS");
     bs_ui_options ui = {
         .font_dir = win->font_dir,
+        .cache_dir = win->cache_dir,
         .windowed = windowed && windowed[0] && strcmp(windowed, "0") != 0,
         .bench = win->bench,
         .screenshot_path = getenv("BIGSCREEN_SCREENSHOT"),

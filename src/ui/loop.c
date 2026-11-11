@@ -798,6 +798,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
                                   bs_pacer_label(L.pacer, true));
         bs_pacer_set_observer(L.pacer, bs_bench_frame_callback, L.bench);
     }
+    bs_gfx_set_program_cache(opt->cache_dir);
     L.renderer = bs_renderer_create(opt->font_dir, opt->art_dir, error);
     if (!L.renderer)
         goto out;

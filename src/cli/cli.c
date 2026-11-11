@@ -788,6 +788,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
         }
         bs_app_window window = {
             .font_dir = font_dir,
+            .cache_dir = paths->dirs.cache,
             .bench = g_bench,
             .artwork = artwork,
             .art_dir = art_dir,

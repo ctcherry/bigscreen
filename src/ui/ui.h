@@ -31,6 +31,7 @@
 
 typedef struct bs_ui_options {
     const char *font_dir; /* holds Inter-*.ttf */
+    const char *cache_dir; /* linked GL programs are saved under it (gfx.h); NULL = not saved */
     bool windowed;        /* dev: a 1920x1080 window instead of fullscreen */
     /* Dev (BIGSCREEN_WINDOW_SIZE): a window of exactly this many
      * framebuffer pixels, not resizable, so the window manager neither

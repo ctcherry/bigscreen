@@ -5,12 +5,15 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "core/log.h"
 #include "core/util.h"
+#include "osfile/osfile.h"
+#include "platform/platform.h"
 #include "ui/cold_start.h"
 #include "ui/mono.h"
 
@@ -73,6 +76,7 @@ static struct {
     GLuint prog, fbo, tex;
     GLint a1, a2;
     int w, h;
+    bool failed; /* the program didn't link: no premix */
 } M;
 
 static struct {
@@ -257,17 +261,132 @@ static GLuint compile(GLenum type, const char *src, char **error)
     return s;
 }
 
+/* ---- Program binaries (ticket 27) ----
+ * A linked program is kept in <cache>/gl/<key>.bin and loaded with
+ * glProgramBinary next time, which skips the driver's compiler. The key
+ * hashes both sources with GL_VENDOR, GL_RENDERER and GL_VERSION, so a new
+ * driver or GPU makes new files and never loads an old one. A binary the
+ * driver refuses is compiled from source and saved again.
+ * BIGSCREEN_EXP_PROGRAM_CACHE=0 turns it off. */
+
+#define PC_MAGIC 0x42505331u /* "BPS1" */
+#define PC_MAX_BYTES (8u << 20)
+
+static struct {
+    char *dir; /* NULL = off */
+    uint64_t driver;
+    int loaded, compiled; /* this run */
+} PC;
+
+static uint64_t fnv1a(uint64_t h, const char *s)
+{
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++)
+        h = (h ^ *p) * 1099511628211ull;
+    return (h ^ 0xff) * 1099511628211ull; /* a separator */
+}
+
+static char *program_path(const char *vsrc, const char *fsrc)
+{
+    uint64_t key = fnv1a(fnv1a(PC.driver, vsrc), fsrc);
+    return bs_xasprintf("%s/%016llx.bin", PC.dir, (unsigned long long)key);
+}
+
+void bs_gfx_set_program_cache(const char *cache_dir)
+{
+    free(PC.dir);
+    PC.dir = NULL;
+    const char *exp = getenv("BIGSCREEN_EXP_PROGRAM_CACHE");
+    if (!cache_dir || (exp && strcmp(exp, "0") == 0))
+        return;
+    GLint formats = 0;
+    if (epoxy_gl_version() >= 41 || epoxy_has_gl_extension("GL_ARB_get_program_binary"))
+        glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
+    if (formats <= 0) {
+        BS_LOG_D("ui", "the driver keeps no program binaries: compiling the UI programs each start");
+        return;
+    }
+    char *dir = bs_path_join(bs_host_fs()->path_style, cache_dir, "gl");
+    if (bs_host_fs()->make_dirs(NULL, dir, 0700) != 0) {
+        free(dir);
+        return;
+    }
+    PC.dir = dir;
+    uint64_t h = 1469598103934665603ull;
+    h = fnv1a(h, (const char *)glGetString(GL_VENDOR));
+    h = fnv1a(h, (const char *)glGetString(GL_RENDERER));
+    PC.driver = fnv1a(h, (const char *)glGetString(GL_VERSION));
+}
+
+/* The program from its saved binary, or 0. */
+static GLuint program_load(const char *path)
+{
+    FILE *f = bs_osfile_open_read(path);
+    if (!f)
+        return 0;
+    uint32_t head[3] = {0};
+    void *data = NULL;
+    GLuint prog = 0;
+    if (fread(head, sizeof head, 1, f) == 1 && head[0] == PC_MAGIC && head[2] > 0 && head[2] <= PC_MAX_BYTES) {
+        data = bs_xmalloc(head[2]);
+        if (fread(data, 1, head[2], f) == head[2]) {
+            prog = glCreateProgram();
+            glProgramBinary(prog, (GLenum)head[1], data, (GLsizei)head[2]);
+            GLint ok = 0;
+            glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+            if (!ok) {
+                BS_LOG_D("ui", "the driver refused a saved program; compiling it again");
+                glDeleteProgram(prog);
+                prog = 0;
+            }
+        }
+    }
+    free(data);
+    fclose(f);
+    return prog;
+}
+
+static void program_save(GLuint prog, const char *path)
+{
+    GLint len = 0;
+    glGetProgramiv(prog, GL_PROGRAM_BINARY_LENGTH, &len);
+    if (len <= 0 || (uint32_t)len > PC_MAX_BYTES)
+        return;
+    void *data = bs_xmalloc((size_t)len);
+    GLsizei got = 0;
+    GLenum format = 0;
+    glGetProgramBinary(prog, len, &got, &format, data);
+    bs_osfile_replace r;
+    if (got > 0 && bs_osfile_replace_begin(&r, path, 0600) == 0) {
+        uint32_t head[3] = {PC_MAGIC, (uint32_t)format, (uint32_t)got};
+        bool ok = fwrite(head, sizeof head, 1, r.file) == 1 && fwrite(data, 1, (size_t)got, r.file) == (size_t)got;
+        if (ok)
+            bs_osfile_replace_commit(&r, false);
+        else
+            bs_osfile_replace_abort(&r);
+    }
+    free(data);
+}
+
 static GLuint link(const char *vsrc, const char *fsrc, char **error)
 {
+    char *path = PC.dir ? program_path(vsrc, fsrc) : NULL;
+    GLuint prog = path ? program_load(path) : 0;
+    if (prog) {
+        PC.loaded++;
+        free(path);
+        return prog;
+    }
     GLuint vs = compile(GL_VERTEX_SHADER, vsrc, error);
-    if (!vs)
-        return 0;
-    GLuint fs = compile(GL_FRAGMENT_SHADER, fsrc, error);
+    GLuint fs = vs ? compile(GL_FRAGMENT_SHADER, fsrc, error) : 0;
     if (!fs) {
-        glDeleteShader(vs);
+        if (vs)
+            glDeleteShader(vs);
+        free(path);
         return 0;
     }
-    GLuint prog = glCreateProgram();
+    prog = glCreateProgram();
+    if (path)
+        glProgramParameteri(prog, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
     glAttachShader(prog, vs);
     glAttachShader(prog, fs);
     glLinkProgram(prog);
@@ -278,8 +397,13 @@ static GLuint link(const char *vsrc, const char *fsrc, char **error)
     if (!ok) {
         *error = bs_xstrdup("the UI shader didn't link");
         glDeleteProgram(prog);
+        free(path);
         return 0;
     }
+    PC.compiled++;
+    if (path)
+        program_save(prog, path);
+    free(path);
     return prog;
 }
 
@@ -290,15 +414,18 @@ static void tint_locations(GLuint prog, GLint loc[6])
         loc[i] = glGetUniformLocation(prog, names[i]);
 }
 
-bool bs_gfx_init(char **error)
+/* The premix program, linked on first use (or by bs_gfx_prewarm): only
+ * a cross-fade needs it, so the first frame doesn't wait for it. */
+static bool premix_ready(void)
 {
-    G.prog = link(vs_src, fs_src, error);
-    if (!G.prog)
-        return false;
-    M.prog = link(base_vs_src, premix_fs_src, error);
+    if (M.prog || M.failed)
+        return M.prog != 0;
+    char *error = NULL;
+    M.prog = link(base_vs_src, premix_fs_src, &error);
     if (!M.prog) {
-        glDeleteProgram(G.prog);
-        G.prog = 0;
+        BS_LOG_E("ui", "%s; cross-fades mix in the base pass instead", error);
+        free(error);
+        M.failed = true;
         return false;
     }
     glUseProgram(M.prog);
@@ -306,6 +433,18 @@ bool bs_gfx_init(char **error)
     glUniform1i(glGetUniformLocation(M.prog, "uB"), 2);
     M.a1 = glGetUniformLocation(M.prog, "uA1");
     M.a2 = glGetUniformLocation(M.prog, "uA2");
+    glUseProgram(G.prog);
+    return true;
+}
+
+bool bs_gfx_init(char **error)
+{
+    double t0 = bs_mono_ms();
+    G.prog = link(vs_src, fs_src, error);
+    if (!G.prog)
+        return false;
+    BS_LOG_I("ui", "the batch drawer's program %s in %.1f ms", PC.loaded ? "loaded from its saved binary" : "compiled",
+             bs_mono_ms() - t0);
     glUseProgram(G.prog);
     glUniform1i(glGetUniformLocation(G.prog, "uTex"), 0);
     G.u_screen = glGetUniformLocation(G.prog, "uScreen");
@@ -349,6 +488,10 @@ void bs_gfx_shutdown(void)
         glDeleteProgram(BP.p[i].prog);
     if (M.prog)
         glDeleteProgram(M.prog);
+    if (PC.dir)
+        BS_LOG_I("ui", "UI programs: %d from saved binaries, %d compiled", PC.loaded, PC.compiled);
+    free(PC.dir);
+    memset(&PC, 0, sizeof PC);
     if (M.fbo)
         glDeleteFramebuffers(1, &M.fbo);
     if (M.tex)
@@ -627,6 +770,10 @@ bool bs_gfx_prewarm(void)
     if (exp && strcmp(exp, "0") == 0)
         return false;
     int n_sigs = (int)(sizeof prewarm_sigs / sizeof *prewarm_sigs);
+    if (!M.prog && !M.failed) {
+        premix_ready();
+        return true;
+    }
     while (prewarmed < n_sigs) {
         const char *sig = prewarm_sigs[prewarmed++];
         bool have = false;
@@ -677,6 +824,8 @@ static void premix(void)
         float qw = a->quad[2] - a->quad[0], qh = a->quad[3] - a->quad[1];
         if (aw != b->tw || ah != b->th || aw <= 0 || ah <= 0 || qw < (float)aw || qh < (float)ah ||
             qw * qh < premix_min_area() * (float)aw * (float)ah)
+            continue;
+        if (!premix_ready())
             continue;
         if (!M.fbo)
             glGenFramebuffers(1, &M.fbo);

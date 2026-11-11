@@ -31,6 +31,7 @@ typedef struct bs_app_os bs_app_os;
 /* What the window needs from cli.c. */
 typedef struct bs_app_window {
     const char *font_dir;
+    const char *cache_dir; /* saved GL programs go under it */
     bool bench; /* --bench */
     struct bs_artwork *artwork; /* may be NULL */
     const char *art_dir;
