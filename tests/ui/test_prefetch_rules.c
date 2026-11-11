@@ -168,6 +168,53 @@ static void test_stale_prefetches_are_dropped_and_shown_art_is_not(void)
     CHECK(!bs_prefetch_drop_decoded(0, 0, false));
 }
 
+/* Tiers: the slot about to scroll in is near, the way it moves. */
+static void test_the_near_slot_leads_the_window(void)
+{
+    bs_prefetch_track t = {0};
+    int out[16];
+    /* Rows 10-13 in view, going down: row 14 is near, and leads the slots. */
+    int n = bs_prefetch_slots(&t, &GRID, 10, 13, 100, 0, out, 16);
+    CHECK_INT(bs_prefetch_near(&t, 10, 13, 100), 1);
+    CHECK(n >= 1);
+    CHECK_INT(out[0], 14);
+    /* Going up: row 9. */
+    bs_prefetch_note(&t, 10, 3, 0);
+    bs_prefetch_note(&t, 9, 3, 100);
+    bs_prefetch_slots(&t, &GRID, 10, 13, 100, 100, out, 16);
+    CHECK_INT(bs_prefetch_near(&t, 10, 13, 100), 1);
+    CHECK_INT(out[0], 9);
+    /* At the top going up, the window turns down: row 4 is near. */
+    bs_prefetch_slots(&t, &GRID, 0, 3, 100, 100, out, 16);
+    CHECK_INT(bs_prefetch_near(&t, 0, 3, 100), 1);
+    CHECK_INT(out[0], 4);
+    /* Nothing ahead either way (all in view), or nothing at all. */
+    CHECK_INT(bs_prefetch_near(&t, 0, 3, 4), 0);
+    CHECK_INT(bs_prefetch_near(&t, 0, -1, 0), 0);
+}
+
+/* One loader stays for visible and near art; a lone loader takes deep
+ * work only when it has none. */
+static void test_deep_prefetches_leave_a_loader(void)
+{
+    CHECK(bs_prefetch_deep_may_start(0, 2));
+    CHECK(!bs_prefetch_deep_may_start(1, 2));
+    CHECK(bs_prefetch_deep_may_start(1, 3));
+    CHECK(!bs_prefetch_deep_may_start(2, 3));
+    CHECK(bs_prefetch_deep_may_start(0, 1));
+    CHECK(!bs_prefetch_deep_may_start(1, 1));
+}
+
+/* Queued deep prefetches make way for visible and near loads. */
+static void test_deep_prefetches_make_way(void)
+{
+    CHECK_INT(bs_prefetch_preempt(3, 6, 2, 3), 0); /* room enough */
+    CHECK_INT(bs_prefetch_preempt(6, 6, 2, 4), 2);
+    CHECK_INT(bs_prefetch_preempt(6, 6, 5, 3), 3); /* only the deep ones go */
+    CHECK_INT(bs_prefetch_preempt(6, 6, 2, 0), 0);
+    CHECK_INT(bs_prefetch_preempt(5, 6, 0, 5), 0);
+}
+
 int main(void)
 {
     RUN(test_forward_until_a_move_says_otherwise);
@@ -180,5 +227,8 @@ int main(void)
     RUN(test_slots_stop_at_the_ends);
     RUN(test_in_view_from_the_leading_edge);
     RUN(test_stale_prefetches_are_dropped_and_shown_art_is_not);
+    RUN(test_the_near_slot_leads_the_window);
+    RUN(test_deep_prefetches_leave_a_loader);
+    RUN(test_deep_prefetches_make_way);
     return test_report();
 }

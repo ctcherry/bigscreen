@@ -71,6 +71,30 @@ int bs_prefetch_slots(const bs_prefetch_track *t, const bs_prefetch_reach *r, in
  * leading edge the way it moves. */
 int bs_prefetch_in_view(const bs_prefetch_track *t, int first, int last, int i);
 
+/* ---- Tiers (BIGSCREEN_EXP_PREFETCH_TIERS) ----
+ * Art in view, then "near" art (about to scroll in: the first slot
+ * ahead, the way it moves), then the deeper prefetch. Near art loads and
+ * uploads ahead of deep art, and deep art never holds a loader that
+ * visible or near art could use. */
+typedef enum bs_prefetch_tier { BS_TIER_VISIBLE, BS_TIER_NEAR, BS_TIER_DEEP } bs_prefetch_tier;
+
+#define BS_PREFETCH_NEAR_SLOTS 1 /* slots ahead of the view that count as near */
+
+/* Of bs_prefetch_slots' slots (the same track, view and count), how many
+ * lead it as near: the first BS_PREFETCH_NEAR_SLOTS ahead, the way it
+ * moves (the other way at an end), as far as there are slots. */
+int bs_prefetch_near(const bs_prefetch_track *t, int first, int last, int count);
+
+/* Whether a deep prefetch may start on a loader now: `deep_busy` loaders
+ * already decode deep prefetches, of `loaders`. One loader is always kept
+ * for visible and near art (any, with a single loader, when idle). */
+bool bs_prefetch_deep_may_start(int deep_busy, int loaders);
+
+/* Jobs to take back from the loaders' queue: queued deep prefetches not
+ * started yet, at most `deep_queued`, so the `wanted` visible and near
+ * loads not queued yet find room among `max` queued (`queued` now). */
+int bs_prefetch_preempt(int queued, int max, int wanted, int deep_queued);
+
 /* Decoded art waiting for its upload, last asked for in frame
  * `last_wanted`: drop it now if it was only prefetched (`shown` false: not
  * drawn since its load started) and has been out of the window for more
