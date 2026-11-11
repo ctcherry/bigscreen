@@ -78,7 +78,7 @@ double bs_card_draw_poster(bs_paint_ctx *ctx, const bs_model_item *item, bs_rect
     if (art < 1)
         draw_placeholder(ctx, item, r);
     if (tex) {
-        bs_gfx_image(r, BS_CARD_RADIUS, tex->id, art);
+        bs_gfx_image_opaque(r, BS_CARD_RADIUS, tex->id, art);
         double end = tex->ready_ms + BS_ART_FADE_MS;
         if (end > ctx->now_ms)
             fade_end = end;
@@ -112,7 +112,7 @@ double bs_card_draw_landscape(bs_paint_ctx *ctx, const bs_model_item *item, bs_r
     if (art_alpha < 1)
         bs_gfx_rrect(r, BS_CARD_RADIUS, (bs_color){0.17f, 0.17f, 0.19f, 1}, (bs_color){0.095f, 0.095f, 0.11f, 1});
     if (art)
-        bs_gfx_image(r, BS_CARD_RADIUS, art->id, art_alpha);
+        bs_gfx_image_opaque(r, BS_CARD_RADIUS, art->id, art_alpha);
     /* Shade toward the foot so the line reads over bright art. The fanart
      * card has it baked in (artwork.h), so it is drawn only over what the
      * art doesn't cover yet. */

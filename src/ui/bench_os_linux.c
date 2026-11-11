@@ -74,6 +74,52 @@ double bs_bench_os_cpu_ms(void)
     return ms;
 }
 
+/* Each DRM client is counted once (a client's fd may be open several
+ * times: dup'd, or the render node opened again by another library). */
+double bs_bench_os_gpu_busy_ms(void)
+{
+    DIR *d = opendir("/proc/self/fdinfo");
+    if (!d)
+        return -1;
+    unsigned long long ids[16];
+    int nids = 0;
+    double ns = 0;
+    bool any = false;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9')
+            continue;
+        char path[300];
+        snprintf(path, sizeof path, "/proc/self/fdinfo/%.255s", e->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f)
+            continue;
+        char line[256];
+        unsigned long long id = 0, busy = 0;
+        bool have_id = false, have_busy = false;
+        while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "drm-client-id: %llu", &id) == 1)
+                have_id = true;
+            else if (sscanf(line, "drm-engine-render: %llu", &busy) == 1 ||
+                     sscanf(line, "drm-engine-gfx: %llu", &busy) == 1)
+                have_busy = true;
+        }
+        fclose(f);
+        if (!have_id || !have_busy)
+            continue;
+        bool seen = false;
+        for (int i = 0; i < nids; i++)
+            seen = seen || ids[i] == id;
+        if (seen || nids == 16)
+            continue;
+        ids[nids++] = id;
+        ns += (double)busy;
+        any = true;
+    }
+    closedir(d);
+    return any ? ns / 1e6 : -1;
+}
+
 /* starttime in /proc/self/stat is clock ticks since boot, so the clock to
  * hold it against is CLOCK_BOOTTIME. */
 double bs_bench_os_since_start_ms(void)

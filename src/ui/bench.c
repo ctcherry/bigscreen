@@ -127,6 +127,7 @@ typedef struct phase {
     bool ran;
     double t0, t1;
     double cpu0_ms, cpu1_ms;
+    double gpu0_ms, gpu1_ms; /* this process's GPU busy (bs_bench_os_gpu_busy_ms), -1 = unknown */
     long sw_all, sw_main; /* context switches during the phase (bench_os.h says which) */
     bs_bench_os_switches snap[MAX_TIDS];
     int snap_n;
@@ -210,6 +211,9 @@ struct bs_bench {
     double rev_changed_at;
     bool timer_queries;
     bool layers; /* BIGSCREEN_BENCH_LAYERS: per-layer GPU timestamps */
+    int ncols;   /* layers reported: the coarse ones, or all with BIGSCREEN_BENCH_LAYERS=2 */
+    dv up_t0, up_t1; /* the upload thread's batches (CPU, ms since t_create), for the trace */
+    unsigned long long up_k;
     char *trace_path; /* BIGSCREEN_BENCH_TRACE */
     double w0, w1;    /* the last wait for a frame callback */
     trace_rec *trace;
@@ -286,6 +290,7 @@ static void phase_end(bs_bench *b, double now)
     phase *p = &b->ph[b->cur];
     p->t1 = now;
     p->cpu1_ms = bs_bench_os_cpu_ms();
+    p->gpu1_ms = bs_bench_os_gpu_busy_ms();
     p->io1 = bs_art_io_mark();
     bs_textures_counts art;
     bs_textures_read_counts(b->tex, &art);
@@ -346,6 +351,7 @@ static void set_phase(bs_bench *b, int idx, double now)
     p->t0 = now;
     p->grace_ms = idx == P_STANDBY ? b->standby_grace_s * 1000.0 : HIDE_GRACE_MS;
     p->cpu0_ms = bs_bench_os_cpu_ms();
+    p->gpu0_ms = bs_bench_os_gpu_busy_ms();
     p->io0 = bs_art_io_mark();
     p->snap_n = bs_bench_os_thread_switches(p->snap, MAX_TIDS);
     p->return_storage_ms = -1;
@@ -722,8 +728,11 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
             glGenQueries(1, &b->q[i].id);
     e = getenv("BIGSCREEN_BENCH_LAYERS");
     b->layers = b->timer_queries && e && e[0] && strcmp(e, "0") != 0;
-    if (b->layers)
-        bs_gfx_prof_enable();
+    if (b->layers) {
+        int level = atoi(e) >= 2 ? 2 : 1;
+        bs_gfx_prof_enable(level);
+        b->ncols = level >= 2 ? BS_GFX_LAYER_COUNT : BS_GFX_LAYER_COARSE;
+    }
     e = getenv("BIGSCREEN_BENCH_TRACE");
     if (e && e[0])
         b->trace_path = bs_xstrdup(e);
@@ -762,6 +771,8 @@ void bs_bench_destroy(bs_bench *b)
         for (int l = 0; l < BS_GFX_LAYER_COUNT; l++)
             free(b->ph[i].layer[l].v);
     }
+    free(b->up_t0.v);
+    free(b->up_t1.v);
     free(b->steps);
     free(b->trace);
     free(b->trace_path);
@@ -822,10 +833,25 @@ static double mean(const dv *d)
     return d->n ? sum / (double)d->n : NAN;
 }
 
+/* The phase's GPU busy for this process (bench_os.h) a frame drawn, ms;
+ * NAN when unknown. */
+static double gpu_busy_per_frame(const phase *p)
+{
+    if (p->gpu0_ms < 0 || p->gpu1_ms < 0 || p->frames <= 0)
+        return NAN;
+    return (p->gpu1_ms - p->gpu0_ms) / (double)p->frames;
+}
+
 static void poll_queries(bs_bench *b)
 {
     if (b->layers)
         bs_gfx_prof_poll(layer_result, b);
+    double c0, c1;
+    while (b->layers && b->trace_path && bs_gfx_prof_upload_span_cpu(b->up_k, &c0, &c1)) {
+        dv_push(&b->up_t0, c0 - b->t_create);
+        dv_push(&b->up_t1, c1 - b->t_create);
+        b->up_k++;
+    }
     for (int i = 0; i < QRING; i++) {
         qslot *s = &b->q[i];
         if (!s->busy)
@@ -1304,10 +1330,11 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
                 json_modules(jf, &p->split);
                 fprintf(jf, ", ");
             }
+            json_num(jf, "gpu_busy_per_frame_ms", gpu_busy_per_frame(p), false);
             json_num(jf, "process_cpu_pct", cpu_pct, !b->layers);
             if (b->layers) {
                 fprintf(jf, "\"gpu_layers_ms\": {");
-                for (int l = 0; l < BS_GFX_LAYER_COUNT; l++) {
+                for (int l = 0; l < b->ncols; l++) {
                     dv *ld = &p->layer[l];
                     fprintf(jf, "%s\"%s\": {", l ? ", " : "", bs_gfx_layer_names[l]);
                     json_num(jf, "mean", mean(ld), false);
@@ -1376,18 +1403,33 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
     }
     if (b->layers) {
         printf("\nGPU ms per frame by layer (mean/p95):\n%-12s", "phase");
-        for (int l = 0; l < BS_GFX_LAYER_COUNT; l++)
+        for (int l = 0; l < b->ncols; l++)
             printf(" %11s", bs_gfx_layer_names[l]);
         printf("\n");
         for (int i = 0; i < P_COUNT; i++) {
             if (!b->ph[i].ran || !b->ph[i].layer[0].n)
                 continue;
             printf("%-12s", defs[i].name);
-            for (int l = 0; l < BS_GFX_LAYER_COUNT; l++) {
+            for (int l = 0; l < b->ncols; l++) {
                 dv *d = &b->ph[i].layer[l];
                 printf(" %5.2f/%5.2f", mean(d), pct(d, 95));
             }
             printf("\n");
+        }
+    }
+    bool busy_known = false;
+    for (int i = 0; i < P_COUNT; i++)
+        busy_known = busy_known || (b->ph[i].ran && !isnan(gpu_busy_per_frame(&b->ph[i])));
+    if (busy_known) {
+        /* Ticket 42: a GL timer spans whatever else the GPU ran meanwhile
+         * (the compositor, preempting); the kernel's count is ours only,
+         * the upload thread's work included. */
+        printf("\nGPU busy, this process only (the kernel's per-client count, the upload thread's included),\n"
+               "ms a frame drawn, against the GL timer's mean (which also spans other processes' work):\n");
+        for (int i = 0; i < P_COUNT; i++) {
+            const phase *p = &b->ph[i];
+            if (p->ran && p->frames > 0 && !isnan(gpu_busy_per_frame(p)))
+                printf("  %-12s busy %5.2f, timer mean %5.2f\n", defs[i].name, gpu_busy_per_frame(p), mean(&p->gpu));
         }
     }
     printf("\nwake events and the longest drain (workers into the core, on the loop thread):\n");
@@ -1457,8 +1499,17 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
                 const trace_rec *t = &b->trace[i];
                 fprintf(tf, "%s %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f", t->phase >= 0 ? defs[t->phase].name : "-", t->begin,
                         t->cpu, t->gpu, t->swap, t->interval, t->w0, t->w1, t->cb);
-                for (int l = 0; b->layers && l < BS_GFX_LAYER_COUNT; l++)
+                for (int l = 0; b->layers && l < b->ncols; l++)
                     fprintf(tf, " %s=%.2f", bs_gfx_layer_names[l], t->layer[l]);
+                if (b->layers) { /* the upload thread's batches during the frame, CPU ms (ticket 42) */
+                    double up = 0;
+                    for (size_t k = 0; k < b->up_t0.n; k++) {
+                        double lo = b->up_t0.v[k] > t->begin ? b->up_t0.v[k] : t->begin;
+                        double hi = b->up_t1.v[k] < t->swap ? b->up_t1.v[k] : t->swap;
+                        up += hi > lo ? hi - lo : 0;
+                    }
+                    fprintf(tf, " upcpu=%.2f", up);
+                }
                 fprintf(tf, "\n");
             }
             bs_osfile_replace_commit(&trace, false);

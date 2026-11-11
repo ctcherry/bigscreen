@@ -40,6 +40,13 @@ extern const char bs_bench_os_manual_hint[];
 
 /* Process CPU time so far (user + system, every thread), ms. */
 double bs_bench_os_cpu_ms(void);
+/* This process's GPU time so far on the render engine, ms, as the kernel
+ * counts it per client (Linux: /proc/self/fdinfo's drm-engine-render, i915,
+ * or drm-engine-gfx, amdgpu): its own work only, the upload thread's
+ * included, without other processes' (the compositor's) that a GL timer
+ * query spanning a preemption counts. -1 when the OS or driver won't say
+ * (Windows; Linux's xe, which counts cycles). Ticket 42. */
+double bs_bench_os_gpu_busy_ms(void);
 /* How long ago the process started, ms (on Linux, a plain launch counts
  * from its watcher parent's start: the same exe, forked after loading). */
 double bs_bench_os_since_start_ms(void);

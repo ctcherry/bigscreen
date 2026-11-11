@@ -4,6 +4,7 @@
 #include <epoxy/gl.h>
 #include <math.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -42,6 +43,8 @@ static struct {
     bool masked;  /* a queued quad samples it */
     vtx verts[MAX_VERTS];
     int nv;
+    int nb;        /* the queued batch's first vertex (0 unless the frame is deferred) */
+    bool noblend;  /* the queued batch is opaque: drawn with blending off */
     int fb_w, fb_h;
     bs_view view;
     float alpha;
@@ -126,6 +129,7 @@ static struct {
 
 const char *const bs_gfx_layer_names[BS_GFX_LAYER_COUNT] = {
     "upload", "clear", "backdrop", "scrim", "cards", "text", "ring", "rail", "premix", "overlay",
+    "base-edge", "standin", "card-art", "icons", "up-thread",
 };
 
 #define PROF_FRAMES 6
@@ -133,6 +137,7 @@ const char *const bs_gfx_layer_names[BS_GFX_LAYER_COUNT] = {
 
 static struct {
     bool on;
+    int level; /* 1 = the coarse layers, 2 = the finer ones too */
     GLuint q[PROF_FRAMES][PROF_MAX + 1];
     unsigned char layer[PROF_FRAMES][PROF_MAX];
     int n[PROF_FRAMES], tag[PROF_FRAMES];
@@ -142,11 +147,83 @@ static struct {
     int queued;     /* the layer of the queued quads, or -1 */
 } P = {.cur = -1, .forced = -1, .queued = -1};
 
+/* A finer layer (gfx.h) as the coarse one it is part of. */
+static int prof_coarse(int layer)
+{
+    switch (layer) {
+    case BS_GFX_LAYER_BASE_EDGE:
+    case BS_GFX_LAYER_STANDIN:
+        return BS_GFX_LAYER_BACKDROP;
+    case BS_GFX_LAYER_ART:
+    case BS_GFX_LAYER_ICONS:
+        return BS_GFX_LAYER_CARDS;
+    default:
+        return layer;
+    }
+}
+
+/* The upload thread's batches (path A), for the up-thread layer and the
+ * bench's trace (ticket 42): a ring the upload thread writes and the loop
+ * reads. A slot read while it's rewritten gives one wrong span in a dev
+ * measurement, no more. */
+#define SPANS 64
+static struct {
+    atomic_bool wanted;
+    atomic_ullong head;
+    atomic_ullong gpu[SPANS][2];
+    _Atomic double cpu[SPANS][2];
+} US;
+
+bool bs_gfx_prof_spans_wanted(void) { return atomic_load_explicit(&US.wanted, memory_order_relaxed); }
+
+void bs_gfx_prof_upload_span(unsigned long long gpu0, unsigned long long gpu1, double cpu0, double cpu1)
+{
+    unsigned long long h = atomic_load(&US.head);
+    int i = (int)(h % SPANS);
+    atomic_store(&US.gpu[i][0], gpu0);
+    atomic_store(&US.gpu[i][1], gpu1);
+    atomic_store(&US.cpu[i][0], cpu0);
+    atomic_store(&US.cpu[i][1], cpu1);
+    atomic_store(&US.head, h + 1);
+}
+
+static double overlap(double a0, double a1, double b0, double b1)
+{
+    double lo = a0 > b0 ? a0 : b0, hi = a1 < b1 ? a1 : b1;
+    return hi > lo ? hi - lo : 0;
+}
+
+/* ms of the recent batches' GPU spans within [t0, t1] (ns). */
+static double upload_gpu_overlap(GLuint64 t0, GLuint64 t1)
+{
+    unsigned long long h = atomic_load(&US.head);
+    double ms = 0;
+    for (unsigned long long k = h > SPANS ? h - SPANS : 0; k < h; k++) {
+        int i = (int)(k % SPANS);
+        ms += overlap((double)t0, (double)t1, (double)atomic_load(&US.gpu[i][0]), (double)atomic_load(&US.gpu[i][1])) /
+              1e6;
+    }
+    return ms;
+}
+
+bool bs_gfx_prof_upload_span_cpu(unsigned long long k, double *cpu0, double *cpu1)
+{
+    unsigned long long h = atomic_load(&US.head);
+    if (k >= h || h - k > SPANS)
+        return false;
+    int i = (int)(k % SPANS);
+    *cpu0 = atomic_load(&US.cpu[i][0]);
+    *cpu1 = atomic_load(&US.cpu[i][1]);
+    return true;
+}
+
 static void prof_mark(int layer)
 {
     int s = P.cur;
     if (s < 0 || P.n[s] >= PROF_MAX)
         return;
+    if (P.level < 2)
+        layer = prof_coarse(layer);
     glQueryCounter(P.q[s][P.n[s] + 1], GL_TIMESTAMP);
     P.layer[s][P.n[s]++] = (unsigned char)layer;
 }
@@ -539,9 +616,12 @@ bool bs_gfx_init(char **error)
     return true;
 }
 
+static void occlusion_log(void);
+
 void bs_gfx_shutdown(void)
 {
     bs_icons_release();
+    occlusion_log();
     if (G.frames)
         BS_LOG_I("ui", "draw calls: %.1f a frame on average, %ld at most, over %ld frames", (double)G.draws / (double)G.frames,
                  G.draws_max, G.frames);
@@ -579,15 +659,225 @@ void bs_gfx_shutdown(void)
 }
 
 static void base_emit(void);
+static void batch_end(void);
 static void set_tint_uniforms(const GLint *loc);
 static void bleed(bs_rect r, float margin, float out[4]);
 
-void bs_gfx_flush(void)
+/* ---- Deferred frames: the base pass leaves out what opaque art covers
+ * (ticket 42, BIGSCREEN_EXP_OCCLUDE=1; off by default) ----
+ * Once the base pass has its layers and something else is drawn, the rest
+ * of the frame's batches are recorded instead of drawn, with the state each
+ * needs (textures, scissor, tint, blending). Opaque art (bs_gfx_image_opaque
+ * at full alpha) adds the pixels it will cover to a list. At the frame's
+ * end (or a public bs_gfx_flush, the atlas's rewrite) the base pass is drawn
+ * with those pixels left out (more cells: draw_cells), then the batches are
+ * replayed from one vertex buffer upload. The picture is the same: opaque
+ * art's pixels never depended on what was beneath. (The window has no
+ * depth buffer, so the cut is by scissor.) */
+#define CMD_MAX 512
+#define OCC_MAX 96
+
+typedef struct tint_state {
+    bool on;
+    float dim_quad[4], dim_a, scrim_shape[4], scrim_p[4], scrim_quad[4];
+} tint_state;
+
+typedef struct cmd {
+    int first, count;
+    GLuint tex, mask; /* mask 0 = none */
+    bool clip, noblend;
+    int sc[4];  /* the scissor, GL's (x, y from the bottom, w, h) */
+    int tint;   /* index into D.tints */
+    int layer;
+} cmd;
+
+static struct {
+    int on;       /* -1 = not looked at yet */
+    bool deferring;
+    cmd c[CMD_MAX];
+    int n;
+    tint_state tints[CMD_MAX];
+    int ntints;
+    int sc[4]; /* the current clip's scissor while deferring */
+    tint_state base_tint; /* the tint when the base pass closed */
+    int occ[OCC_MAX][4]; /* x0, y0, x1, y1, window pixels from the top left */
+    int nocc;
+    long frames, occluded_px; /* for the exit log */
+} D = {.on = -1};
+
+/* BIGSCREEN_EXP_OPAQUE_ART=1 (ticket 42, off by default): opaque art's
+ * inside (all but its rounded corners' squares) is drawn with blending off
+ * as its own batch, the same pixels without reading the framebuffer. */
+static int opaque_art = -1;
+
+static bool exp_on(const char *name)
 {
+    const char *e = getenv(name);
+    return e && strcmp(e, "1") == 0;
+}
+
+static void occlusion_log(void)
+{
+    if (D.frames)
+        BS_LOG_I("ui", "BIGSCREEN_EXP_OCCLUDE: %ld frames deferred, the base pass left out %.2f Mpixels a frame on average",
+                 D.frames, (double)D.occluded_px / 1e6 / (double)D.frames);
+}
+
+static bool occlude_on(void)
+{
+    if (D.on < 0) {
+        D.on = 0;
+        if (exp_on("BIGSCREEN_EXP_OCCLUDE")) {
+            D.on = 1;
+            BS_LOG_I("ui", "BIGSCREEN_EXP_OCCLUDE: the base pass leaves out what opaque art covers");
+        }
+    }
+    return D.on > 0;
+}
+
+static void tint_from(tint_state *t)
+{
+    memset(t, 0, sizeof *t); /* padding too: tints are compared with memcmp */
+    t->on = T.on;
+    memcpy(t->dim_quad, T.dim_quad, sizeof t->dim_quad);
+    t->dim_a = T.dim_a;
+    memcpy(t->scrim_shape, T.scrim_shape, sizeof t->scrim_shape);
+    memcpy(t->scrim_p, T.scrim_p, sizeof t->scrim_p);
+    memcpy(t->scrim_quad, T.scrim_quad, sizeof t->scrim_quad);
+}
+
+static void tint_to(const tint_state *t)
+{
+    T.on = t->on;
+    memcpy(T.dim_quad, t->dim_quad, sizeof T.dim_quad);
+    T.dim_a = t->dim_a;
+    memcpy(T.scrim_shape, t->scrim_shape, sizeof T.scrim_shape);
+    memcpy(T.scrim_p, t->scrim_p, sizeof T.scrim_p);
+    memcpy(T.scrim_quad, t->scrim_quad, sizeof T.scrim_quad);
+}
+
+static void resolve(void);
+
+static void record_batch(void)
+{
+    tint_state t;
+    tint_from(&t);
+    if (D.ntints == 0 || memcmp(&D.tints[D.ntints - 1], &t, sizeof t) != 0)
+        D.tints[D.ntints++] = t;
+    cmd *c = &D.c[D.n++];
+    *c = (cmd){.first = G.nb, .count = G.nv - G.nb, .tex = G.bound, .mask = G.masked ? G.mask : 0, .clip = G.clip,
+               .noblend = G.noblend, .tint = D.ntints - 1,
+               .layer = P.queued < 0 ? BS_GFX_LAYER_CARDS : P.queued};
+    memcpy(c->sc, D.sc, sizeof c->sc);
+    G.masked = false;
+    G.noblend = false;
+    G.nb = G.nv;
+    if (D.n == CMD_MAX || D.ntints == CMD_MAX)
+        resolve(); /* not expected: draws what is recorded, and goes on undeferred */
+}
+
+/* Draws the base pass (occluded) and the recorded batches; the rest of
+ * the frame is drawn as it comes. */
+static void resolve(void)
+{
+    D.deferring = false;
+    tint_state now;
+    tint_from(&now);
+    tint_to(&D.base_tint);
+    base_emit();
+    tint_to(&now);
+    if (G.nv) {
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(vtx) * (size_t)G.nv), G.verts, GL_STREAM_DRAW);
+        int tint = -1;
+        bool clip = false;
+        for (int i = 0; i < D.n; i++) {
+            const cmd *c = &D.c[i];
+            if (c->clip) {
+                glEnable(GL_SCISSOR_TEST);
+                glScissor(c->sc[0], c->sc[1], c->sc[2], c->sc[3]);
+            } else if (clip) {
+                glDisable(GL_SCISSOR_TEST);
+            }
+            clip = c->clip;
+            if (c->tint != tint) {
+                tint = c->tint;
+                tint_state cur;
+                tint_from(&cur);
+                tint_to(&D.tints[tint]);
+                set_tint_uniforms(G.u_tint);
+                tint_to(&cur);
+            }
+            if (c->mask) {
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, c->mask);
+            }
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, c->tex);
+            if (c->noblend)
+                glDisable(GL_BLEND);
+            glDrawArrays(GL_TRIANGLES, c->first, c->count);
+            if (c->noblend)
+                glEnable(GL_BLEND);
+            G.frame_draws++;
+            if (P.on)
+                prof_mark(c->layer);
+        }
+        /* Back to the state now. */
+        set_tint_uniforms(G.u_tint);
+        if (G.clip) {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(D.sc[0], D.sc[1], D.sc[2], D.sc[3]);
+        } else {
+            glDisable(GL_SCISSOR_TEST);
+        }
+    }
+    D.n = D.ntints = 0;
+    D.nocc = 0;
+    G.nv = G.nb = 0;
+}
+
+/* Where the base pass would be drawn now: deferred, if it has layers and
+ * occlusion is on, else drawn. */
+static void base_close(void)
+{
+    if (B.pending && B.opaque && B.n > 0 && occlude_on()) {
+        B.pending = false;
+        D.deferring = true;
+        D.frames++;
+        tint_from(&D.base_tint);
+        return;
+    }
     if (B.pending)
         base_emit();
-    if (!G.nv)
+}
+
+/* Pixels opaque art will cover: [x0, x1) x [y0, y1) whose centres are a
+ * pixel or more inside, within the clip. */
+static void add_occluder(float x0, float y0, float x1, float y1)
+{
+    if (!D.deferring || D.nocc == OCC_MAX)
         return;
+    int a = (int)ceilf(x0) + 1, b = (int)ceilf(y0) + 1, c = (int)floorf(x1) - 1, d = (int)floorf(y1) - 1;
+    if (G.clip) { /* D.sc is bottom-up */
+        int cx0 = D.sc[0], cx1 = D.sc[0] + D.sc[2], cy0 = G.fb_h - (D.sc[1] + D.sc[3]), cy1 = G.fb_h - D.sc[1];
+        a = a > cx0 ? a : cx0, c = c < cx1 ? c : cx1, b = b > cy0 ? b : cy0, d = d < cy1 ? d : cy1;
+    }
+    if (c - a < 16 || d - b < 16)
+        return;
+    int *o = D.occ[D.nocc++];
+    o[0] = a, o[1] = b, o[2] = c, o[3] = d;
+}
+
+static void batch_end(void)
+{
+    if (B.pending)
+        base_close();
+    if (G.nv == G.nb)
+        return;
+    if (D.deferring) {
+        record_batch();
+        return;
+    }
     if (G.masked) {
         /* Bound each time: the base pass uses unit 1 too. */
         glActiveTexture(GL_TEXTURE1);
@@ -597,32 +887,48 @@ void bs_gfx_flush(void)
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, G.bound);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(vtx) * (size_t)G.nv), G.verts, GL_STREAM_DRAW);
+    if (G.noblend)
+        glDisable(GL_BLEND);
     glDrawArrays(GL_TRIANGLES, 0, G.nv);
+    if (G.noblend)
+        glEnable(GL_BLEND);
+    G.noblend = false;
     G.frame_draws++;
-    G.nv = 0;
+    G.nv = G.nb = 0;
     if (P.on)
         prof_mark(P.queued < 0 ? BS_GFX_LAYER_CARDS : P.queued);
+}
+
+void bs_gfx_flush(void)
+{
+    batch_end();
+    if (D.deferring)
+        resolve();
 }
 
 static void prof_tag(int auto_layer)
 {
     if (!P.on)
         return;
-    int l = P.forced >= 0 ? P.forced : auto_layer;
+    int l = P.forced >= 0 ? P.forced : P.level < 2 ? prof_coarse(auto_layer) : auto_layer;
     if (l != P.queued) {
-        bs_gfx_flush();
+        batch_end();
         P.queued = l;
     }
 }
 
-void bs_gfx_prof_enable(void)
+void bs_gfx_prof_enable(int level)
 {
     if (P.on)
         return;
     for (int i = 0; i < PROF_FRAMES; i++)
         glGenQueries(PROF_MAX + 1, P.q[i]);
     P.on = true;
+    P.level = level < 2 ? 1 : 2;
+    atomic_store(&US.wanted, true);
 }
+
+int bs_gfx_prof_level(void) { return P.on ? P.level : 0; }
 
 bool bs_gfx_prof_enabled(void) { return P.on; }
 
@@ -666,14 +972,16 @@ void bs_gfx_prof_poll(void (*cb)(void *ctx, int tag, const double ms[BS_GFX_LAYE
         if (!ready)
             break;
         double ms[BS_GFX_LAYER_COUNT] = {0};
-        GLuint64 prev = 0;
+        GLuint64 prev = 0, first;
         glGetQueryObjectui64v(P.q[s][0], GL_QUERY_RESULT, &prev);
+        first = prev;
         for (int i = 0; i < P.n[s]; i++) {
             GLuint64 t = 0;
             glGetQueryObjectui64v(P.q[s][i + 1], GL_QUERY_RESULT, &t);
             ms[P.layer[s][i]] += (double)(t - prev) / 1e6;
             prev = t;
         }
+        ms[BS_GFX_LAYER_UPTHREAD] = upload_gpu_overlap(first, prev);
         P.busy[s] = false;
         cb(ctx, P.tag[s], ms);
     }
@@ -751,9 +1059,15 @@ static void base_source(char *src, size_t size, const int *kinds, const int *uni
     snprintf(src, size, "%s", base_fs_head);
     for (int r = 0; r < nrects; r++)
         append(src, size, "  float c%d=uExact==1 ? cover(p,uQ[%d],uS[%d]) : uK[%d];\n", r, r, r, r);
+    /* A measurement only (ticket 42): the images not fetched, a flat grey
+     * instead, to tell the fetch's cost from the writes'. Not for use. */
+    const char *flat = getenv("BIGSCREEN_EXP_DIAG_BASE_FLAT");
+    bool no_fetch = flat && strcmp(flat, "1") == 0;
     for (int i = 0; i < n; i++) {
         append(src, size, "  if(uExact==1 || uK[%d]>0.0){\n", rects[i]);
-        if (kinds[i] == 2 && lods[i])
+        if (kinds[i] == 2 && no_fetch)
+            append(src, size, "  { s=vec4(0.2,0.2,0.2,1.0)*uC0[%d]*c%d; }\n", i, rects[i]);
+        else if (kinds[i] == 2 && lods[i])
             append(src, size,
                    "  { vec4 t=textureLod(uImg%d,p*uUV[%d].xy+uUV[%d].zw,uLod[%d]); s=vec4(t.rgb*t.a,t.a)*uC0[%d]*c%d; }\n",
                    units[i], i, i, i, i, rects[i]);
@@ -1026,10 +1340,10 @@ static int cmp_int(const void *a, const void *b) { return *(const int *)a - *(co
 /* The base pass, cell by cell: the screen cut at every edge where some
  * layer's coverage changes, so the coverage is worked out per pixel only in
  * the thin bands along the layers' edges, and is a constant elsewhere. */
-static void draw_cells(const base_prog *bp, float q[][4], float sh[][4], int nr)
+static void draw_cells(const base_prog *bp, float q[][4], float sh[][4], int nr, int layer)
 {
     int in[BASE_MAX][4], out[BASE_MAX][4]; /* x0, x1, y0, y1 */
-    int xs[4 * BASE_MAX + 4], ys[4 * BASE_MAX + 4], nx = 0, ny = 0;
+    int xs[4 * BASE_MAX + 4 + 2 * OCC_MAX], ys[4 * BASE_MAX + 4 + 2 * OCC_MAX], nx = 0, ny = 0;
     nx = add_cut(xs, nx, 0);
     nx = add_cut(xs, nx, G.fb_w);
     ny = add_cut(ys, ny, 0);
@@ -1052,6 +1366,13 @@ static void draw_cells(const base_prog *bp, float q[][4], float sh[][4], int nr)
         ny = add_cut(ys, ny, O.y0);
         ny = add_cut(ys, ny, O.y1);
     }
+    /* Ticket 42's occluders: opaque art drawn later this frame. */
+    for (int o = 0; o < D.nocc; o++) {
+        nx = add_cut(xs, nx, D.occ[o][0]);
+        nx = add_cut(xs, nx, D.occ[o][2]);
+        ny = add_cut(ys, ny, D.occ[o][1]);
+        ny = add_cut(ys, ny, D.occ[o][3]);
+    }
     qsort(xs, (size_t)nx, sizeof *xs, cmp_int);
     qsort(ys, (size_t)ny, sizeof *ys, cmp_int);
     glEnable(GL_SCISSOR_TEST);
@@ -1059,27 +1380,51 @@ static void draw_cells(const base_prog *bp, float q[][4], float sh[][4], int nr)
         int y0 = ys[j], y1 = ys[j + 1];
         if (y1 <= y0)
             continue;
-        for (int i = 0; i + 1 < nx; i++) {
-            int x0 = xs[i], x1 = xs[i + 1];
-            if (x1 <= x0)
-                continue;
-            if (O.on && x0 >= O.x0 && x1 <= O.x1 && y0 >= O.y0 && y1 <= O.y1)
-                continue; /* drawn over opaquely later */
+        /* With occluders, neighbouring cells alike are drawn as one run. */
+        int run0 = -1, run1 = -1;
+        bool run_exact = false;
+        float run_k[BASE_MAX];
+        for (int i = 0; i + 1 < nx + 1; i++) {
+            bool last = i + 1 >= nx;
+            int x0 = last ? 0 : xs[i], x1 = last ? 0 : xs[i + 1];
+            bool skip = last || x1 <= x0;
+            if (!skip && O.on && x0 >= O.x0 && x1 <= O.x1 && y0 >= O.y0 && y1 <= O.y1)
+                skip = true; /* drawn over opaquely later */
+            for (int o = 0; !skip && o < D.nocc; o++) {
+                const int *c = D.occ[o];
+                skip = x0 >= c[0] && x1 <= c[2] && y0 >= c[1] && y1 <= c[3];
+                if (skip)
+                    D.occluded_px += (long)(x1 - x0) * (y1 - y0);
+            }
             float k[BASE_MAX];
             bool exact = false;
-            for (int r = 0; r < nr; r++) {
+            for (int r = 0; !skip && r < nr; r++) {
                 bool inside = x0 >= in[r][0] && x1 <= in[r][1] && y0 >= in[r][2] && y1 <= in[r][3];
                 bool outside = x1 <= out[r][0] || x0 >= out[r][1] || y1 <= out[r][2] || y0 >= out[r][3];
                 k[r] = inside ? 1.0f : 0.0f;
                 if (!inside && !outside)
                     exact = true;
             }
-            glUniform1i(bp->exact, exact);
-            if (nr)
-                glUniform1fv(bp->k, nr, k);
-            glScissor(x0, G.fb_h - y1, x1 - x0, y1 - y0); /* GL's origin is bottom-left */
-            glDrawArrays(GL_TRIANGLES, 0, 3);
-            G.frame_draws++;
+            if (!skip && D.nocc && run0 >= 0 && run1 == x0 && exact == run_exact &&
+                (nr == 0 || memcmp(k, run_k, sizeof(float) * (size_t)nr) == 0)) {
+                run1 = x1; /* the run goes on */
+                continue;
+            }
+            if (run0 >= 0) { /* draw the run so far */
+                glUniform1i(bp->exact, run_exact);
+                if (nr)
+                    glUniform1fv(bp->k, nr, run_k);
+                glScissor(run0, G.fb_h - y1, run1 - run0, y1 - y0); /* GL's origin is bottom-left */
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                G.frame_draws++;
+                if (P.on)
+                    prof_mark(run_exact ? BS_GFX_LAYER_BASE_EDGE : layer);
+                run0 = -1;
+            }
+            if (skip)
+                continue;
+            run0 = x0, run1 = x1, run_exact = exact;
+            memcpy(run_k, k, sizeof k);
         }
     }
     glDisable(GL_SCISSOR_TEST);
@@ -1154,11 +1499,14 @@ static void base_emit(void)
      * no clear needed. */
     if (B.opaque)
         glDisable(GL_BLEND);
-    draw_cells(bp, q, sh, nr);
+    bool standin = false;
+    for (int i = 0; i < B.n; i++)
+        standin = standin || lods[i];
+    draw_cells(bp, q, sh, nr, standin ? BS_GFX_LAYER_STANDIN : BS_GFX_LAYER_BACKDROP);
+    D.nocc = 0;
     if (B.opaque)
         glEnable(GL_BLEND);
     glUseProgram(G.prog);
-    prof_mark(BS_GFX_LAYER_BACKDROP);
 }
 
 /* Takes a full-width radius-0 shape into the base pass if nothing has been
@@ -1213,7 +1561,7 @@ void bs_gfx_set_tint(const bs_gfx_tint *t)
     /* What's queued was drawn under the old tint. Nothing drawn yet: the
      * base pass still collects, and takes the tint when it is drawn. */
     if (!B.pending)
-        bs_gfx_flush();
+        batch_end();
     T.on = t != NULL;
     if (t) {
         float s = G.view.scale;
@@ -1256,15 +1604,19 @@ float bs_gfx_alpha(void) { return G.alpha; }
 
 void bs_gfx_clip(const bs_rect *r)
 {
-    bs_gfx_flush();
+    batch_end();
     G.clip = r != NULL;
     if (!r) {
-        glDisable(GL_SCISSOR_TEST);
+        if (!D.deferring)
+            glDisable(GL_SCISSOR_TEST);
         return;
     }
     float s = G.view.scale;
     int x0 = (int)floorf(r->x * s + G.view.off_x), x1 = (int)ceilf((r->x + r->w) * s + G.view.off_x);
     int y0 = (int)floorf(r->y * s + G.view.off_y), y1 = (int)ceilf((r->y + r->h) * s + G.view.off_y);
+    D.sc[0] = x0, D.sc[1] = G.fb_h - y1, D.sc[2] = x1 - x0, D.sc[3] = y1 - y0;
+    if (D.deferring)
+        return; /* the batches recorded from now on carry it */
     glEnable(GL_SCISSOR_TEST);
     glScissor(x0, G.fb_h - y1, x1 - x0, y1 - y0); /* GL's origin is bottom-left */
 }
@@ -1274,9 +1626,12 @@ static void push_quad_dir(float x0, float y0, float x1, float y1, float cx, floa
                           float glow, bool horizontal)
 {
     if (B.pending)
-        base_emit();
-    if (G.nv + 6 > MAX_VERTS)
-        bs_gfx_flush();
+        base_close();
+    if (G.nv + 6 > MAX_VERTS) {
+        batch_end();
+        if (D.deferring)
+            resolve();
+    }
     float at = top.a * G.alpha, ab = bottom.a * G.alpha;
     vtx base = {.hx = hx, .hy = hy, .rad = rad, .mode = (float)mode, .width = width, .glow = glow};
     vtx c[4];
@@ -1398,9 +1753,12 @@ void bs_gfx_line(float x0, float y0, float x1, float y1, float width, bs_color c
     float cx = (ax + bx) / 2, cy = (ay + by) / 2;
     prof_tag(BS_GFX_LAYER_CARDS);
     if (B.pending)
-        base_emit();
-    if (G.nv + 6 > MAX_VERTS)
-        bs_gfx_flush();
+        base_close();
+    if (G.nv + 6 > MAX_VERTS) {
+        batch_end();
+        if (D.deferring)
+            resolve();
+    }
     float a = c.a * G.alpha;
     vtx c4[4];
     for (int i = 0; i < 4; i++) {
@@ -1455,7 +1813,7 @@ void bs_gfx_soft_rect(bs_rect r, float radius, float soft, bs_color c)
 static void use_texture(GLuint texture)
 {
     if (texture != G.bound) {
-        bs_gfx_flush();
+        batch_end();
         G.bound = texture;
     }
 }
@@ -1463,7 +1821,7 @@ static void use_texture(GLuint texture)
 void bs_gfx_set_atlas(unsigned texture, int atlas_size)
 {
     if (texture != G.atlas && G.bound == G.atlas)
-        bs_gfx_flush();
+        batch_end();
     G.atlas = texture;
     G.atlas_size = atlas_size;
 }
@@ -1478,9 +1836,9 @@ void bs_gfx_glyph(float px, float py, float pw, float ph, float u0, float v0, fl
 void bs_gfx_mask(unsigned texture, float px, float py, float pw, float ph, float u0, float v0, float u1, float v1,
                  bs_color c)
 {
-    prof_tag(BS_GFX_LAYER_CARDS);
+    prof_tag(BS_GFX_LAYER_ICONS);
     if (texture != G.mask) {
-        bs_gfx_flush();
+        batch_end();
         G.mask = texture;
     }
     push_quad(px, py, px + pw, py + ph, 0, 0, 0, 0, u0, v0, u1, v1, c, c, 0, MODE_MASK, 0, 0);
@@ -1503,10 +1861,63 @@ void bs_gfx_image(bs_rect r, float radius, unsigned texture, float opacity)
         if (base_take(&l, texture))
             return;
     }
-    prof_tag(r.w >= BS_CANVAS_W && r.h >= BS_CANVAS_H ? BS_GFX_LAYER_BACKDROP : BS_GFX_LAYER_CARDS);
+    prof_tag(r.w >= BS_CANVAS_W && r.h >= BS_CANVAS_H ? BS_GFX_LAYER_BACKDROP : BS_GFX_LAYER_ART);
     use_texture(texture);
     push_quad(x0, y0, x0 + w, y0 + h, x0 + w / 2, y0 + h / 2, w / 2, h / 2, 0, 0, 1, 1, white, white, radius * s,
               MODE_IMAGE, 0, 0);
+}
+
+/* Part [px0, px1) x [py0, py1) of an image quad over x0..x1, y0..y1. */
+static void push_image_part(float px0, float py0, float px1, float py1, float x0, float y0, float x1, float y1,
+                            float rad, bs_color white)
+{
+    float w = x1 - x0, h = y1 - y0;
+    push_quad(px0, py0, px1, py1, x0 + w / 2, y0 + h / 2, w / 2, h / 2, (px0 - x0) / w, (py0 - y0) / h,
+              (px1 - x0) / w, (py1 - y0) / h, white, white, rad, MODE_IMAGE, 0, 0);
+}
+
+void bs_gfx_image_opaque(bs_rect r, float radius, unsigned texture, float opacity)
+{
+    if (!texture || opacity <= 0)
+        return;
+    if (opaque_art < 0)
+        opaque_art = exp_on("BIGSCREEN_EXP_OPAQUE_ART");
+    float s = G.view.scale;
+    float x0 = r.x * s + G.view.off_x, y0 = r.y * s + G.view.off_y;
+    float x1 = x0 + r.w * s, y1 = y0 + r.h * s;
+    float rad = radius * s;
+    if (opacity * G.alpha < 1 || radius <= 0) {
+        bs_gfx_image(r, radius, texture, opacity);
+        return;
+    }
+    if (B.pending)
+        base_close();
+    /* Inset so the rounded corners' pixels are left out too: a point that
+     * far in from both edges is inside the corner's circle. */
+    float k = rad * 0.3f;
+    add_occluder(x0 + k, y0 + k, x1 - k, y1 - k);
+    float in = rad + 1;
+    if (!opaque_art || x1 - x0 < 2 * in + 8 || y1 - y0 < 2 * in + 8) {
+        bs_gfx_image(r, radius, texture, opacity);
+        return;
+    }
+    bs_color white = {1, 1, 1, opacity};
+    prof_tag(BS_GFX_LAYER_ART);
+    use_texture(texture);
+    if (G.nv + 30 > MAX_VERTS) {
+        batch_end();
+        if (D.deferring)
+            resolve();
+    }
+    /* The inside, its own batch with blending off; then the rim. */
+    batch_end();
+    push_image_part(x0 + in, y0 + in, x1 - in, y1 - in, x0, y0, x1, y1, rad, white);
+    G.noblend = true;
+    batch_end();
+    const float strips[4][4] = {{x0, y0, x1, y0 + in}, {x0, y1 - in, x1, y1}, {x0, y0 + in, x0 + in, y1 - in},
+                                {x1 - in, y0 + in, x1, y1 - in}};
+    for (int i = 0; i < 4; i++)
+        push_image_part(strips[i][0], strips[i][1], strips[i][2], strips[i][3], x0, y0, x1, y1, rad, white);
 }
 
 void bs_gfx_backdrop(unsigned texture, int tex_w, int tex_h, float opacity, float shade, float lod)

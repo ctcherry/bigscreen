@@ -13,6 +13,7 @@
 #include "core/util.h"
 #include "platform/art_codec.h"
 #include "platform/art_io.h"
+#include "ui/gfx.h"
 #include "ui/mono.h"
 #include "ui/prefetch_rules.h"
 #include "ui/renderer.h"
@@ -1576,6 +1577,12 @@ static void *upload_main(void *arg)
         tc->upq = NULL;
         pthread_mutex_unlock(&tc->lock);
         double t0 = bs_mono_ms();
+        /* The batch's GPU span, for the bench's per-layer timing (ticket 42). */
+        GLuint span_q[2] = {0, 0};
+        if (bs_gfx_prof_spans_wanted()) {
+            glGenQueries(2, span_q);
+            glQueryCounter(span_q[0], GL_TIMESTAMP);
+        }
         size_t n = 0;
         for (entry *e = batch; e; e = e->job_next, n++) {
             uint64_t u0 = bs_art_io_now();
@@ -1584,7 +1591,16 @@ static void *upload_main(void *arg)
         }
         /* On the GPU before the loop may draw them. */
         uint64_t w0 = bs_art_io_now();
+        if (span_q[0])
+            glQueryCounter(span_q[1], GL_TIMESTAMP);
         up_wait_gpu();
+        if (span_q[0]) {
+            GLuint64 g0 = 0, g1 = 0;
+            glGetQueryObjectui64v(span_q[0], GL_QUERY_RESULT, &g0);
+            glGetQueryObjectui64v(span_q[1], GL_QUERY_RESULT, &g1);
+            glDeleteQueries(2, span_q);
+            bs_gfx_prof_upload_span(g0, g1, t0, bs_mono_ms());
+        }
         uint64_t waited = (bs_art_io_now() - w0) / n; /* ticket 37: the batch's wait, shared out */
         for (entry *e = batch; e; e = e->job_next)
             bs_art_io_add(e->io_slot, BS_ART_IO_UPLOAD, waited);
