@@ -203,6 +203,20 @@ static void mouse(bs_core *core, bs_mouse_kind kind, bs_pointer_target t, float 
     bs_core_on_mouse(core, &(bs_raw_mouse){.kind = kind, .target = t, .wheel_x = wx, .wheel_y = wy});
 }
 
+/* A move: what is under the pointer, and the row edge zone it is in, if
+ * any (Windows ticket 47). */
+static void moved(bs_devices *d, bs_core *core, float wx, float wy, int fb_w, int fb_h)
+{
+    float density = SDL_GetWindowPixelDensity(d->window);
+    if (density <= 0)
+        density = 1;
+    float x, y;
+    bs_view_to_canvas(bs_view_fit(fb_w, fb_h), wx * density, wy * density, &x, &y);
+    bool overlay = bs_core_model(core)->overlay.active;
+    bs_core_on_mouse(core, &(bs_raw_mouse){.kind = BS_MOUSE_MOVED, .target = bs_hits_find(x, y, overlay),
+                                           .edge = bs_hits_find_edge(x, y, overlay)});
+}
+
 /* ---- Events --------------------------------------------------------------------------------------- */
 
 bool bs_devices_on_event(bs_devices *d, bs_core *core, const SDL_Event *e, int fb_w, int fb_h, double now)
@@ -234,7 +248,7 @@ bool bs_devices_on_event(bs_devices *d, bs_core *core, const SDL_Event *e, int f
             return true;
         show_pointer(d, now);
         if (core)
-            mouse(core, BS_MOUSE_MOVED, under(d, core, e->motion.x, e->motion.y, fb_w, fb_h), 0, 0);
+            moved(d, core, e->motion.x, e->motion.y, fb_w, fb_h);
         return true;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: {
         show_pointer(d, now);

@@ -7,6 +7,7 @@
 #include "core/artwork.h"
 #include "core/background_checks.h"
 #include "core/catalog_sync.h"
+#include "core/edge_scroll.h"
 #include "core/core_internal.h"
 #include "core/fs_errors.h"
 #include "core/help.h"
@@ -125,6 +126,8 @@ struct bs_core {
     bool help_swallowed[BS_ACTION_COUNT];
     /* Windows ticket 46 */
     bs_wheel_gesture wheel;
+    /* Windows ticket 47: the mouse's edge scroll on a card row. */
+    bs_edge_scroll edge;
 };
 
 /* Revisions are numbered across cores, so the renderer, which compares them,
@@ -397,6 +400,7 @@ bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags)
     core->notices = bs_notices_new();
     core->checks = bs_bg_checks_new();
     core->first_retry_due_ms = -1;
+    bs_edge_scroll_init(&core->edge);
     bs_model_clear(&core->model);
     core->mapper = make_mapper(core, init);
     core->pad = bs_pad_mapper_new();
@@ -574,6 +578,9 @@ static bool open_menu(bs_core *core)
 
 void bs_core_on_action(bs_core *core, const bs_action_event *event)
 {
+    /* A key, the pad or the wheel: the edge scroll stops (ticket 47). */
+    if (event->phase != BS_ACTION_RELEASE)
+        bs_edge_scroll_stop(&core->edge, true);
     /* Fullscreen or a window (Windows ticket 34): the loop's to carry out,
      * on any screen, playback and the Error page included, but never while
      * text is typed (a key remapped from F would otherwise act in Search). */
@@ -747,6 +754,7 @@ int64_t bs_core_next_deadline_ms(const bs_core *core)
     next = earliest(next, bs_input_mapper_next_deadline_ms(core->mapper));
     if (core->help_open)
         next = earliest(next, core->help_due_ms);
+    next = earliest(next, bs_edge_scroll_deadline(&core->edge));
     return core->checks_due ? monotonic_now(core) : next;
 }
 
@@ -1246,6 +1254,7 @@ void bs_core_tick(bs_core *core)
         core->model_dirty = true;
     if (core->help_open && now >= core->help_due_ms)
         help_set(core, false); /* no input for BS_HELP_TIMEOUT_MS */
+    bs_edge_scroll_tick(core, &core->edge, now);
 }
 
 /* ---- Screen Model ------------------------------------------------------------ */
@@ -1287,6 +1296,7 @@ const bs_screen_model *bs_core_model(bs_core *core)
     core->model.quit_requested = core->quit_requested;
     core->model.retry_requested = core->retry_requested;
     core->model.fullscreen_toggles = core->fullscreen_toggles;
+    core->model.focus_by_pointer = core->edge.pointer_focus; /* Windows ticket 47 */
     core->model.display_gone = bs_playback_display_lost(core->playback); /* ticket 17 */
     if (core->config)
         core->model.accent = core->config->ui.accent; /* Windows ticket 33 */
@@ -1339,6 +1349,7 @@ const bs_screen *bs_core_content_screen(const bs_core *core)
 
 bs_screen *bs_core_top_screen(bs_core *core) { return top_screen(core); }
 bs_rail *bs_core_rail(bs_core *core) { return &core->rail; }
+bs_edge_scroll *bs_core_edge_scroll(bs_core *core) { return &core->edge; }
 bs_pad_mapper *bs_core_pad_mapper(bs_core *core) { return core->pad; }
 void bs_core_model_changed(bs_core *core) { core->model_dirty = true; }
 bs_wheel_gesture *bs_core_wheel_gesture(bs_core *core) { return &core->wheel; }

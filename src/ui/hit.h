@@ -28,6 +28,13 @@ void bs_hit_rail(int entry, bs_rect r);
 /* Whatever is under the canvas point (x, y); section BS_TARGET_NONE when
  * nothing is. While an overlay is up only its own items count. */
 bs_pointer_target bs_hits_find(float x, float y, bool overlay_active);
+/* Windows ticket 47: the row `section` (of model->sections) has an edge
+ * zone (dir -1 left, +1 right) at `r`; a step there brings card `item`
+ * into view. bs_hits_find looks through zones to the cards beneath (a click
+ * there still clicks the card); bs_hits_find_edge gives the zone when it is
+ * the topmost thing under the point (not while an overlay is up). */
+void bs_hit_edge(const bs_screen_model *model, const bs_model_section *section, int dir, int item, bs_rect r);
+bs_pointer_edge bs_hits_find_edge(float x, float y, bool overlay_active);
 
 /* A framebuffer pixel to the canvas (the inverse of bs_view_fit). */
 void bs_view_to_canvas(bs_view view, float px, float py, float *x, float *y);

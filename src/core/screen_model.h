@@ -381,6 +381,11 @@ typedef struct bs_screen_model {
     /* Appended by Windows ticket 36: the keys overlay. While it is active
      * wants_text is false (keys close it, nothing types underneath). */
     bs_model_help help;
+    /* Appended by Windows ticket 47: focus last moved by the pointer (hover
+     * or an edge zone), not by a key, the pad or the wheel. A card row then
+     * slides only as far as brings the focused card wholly into view, so
+     * hovering a card never slides the row from under the pointer. */
+    bool focus_by_pointer;
 } bs_screen_model;
 
 /* ---- Reading ------------------------------------------------------------ */

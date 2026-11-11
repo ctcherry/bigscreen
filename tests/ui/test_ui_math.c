@@ -4,6 +4,7 @@
 #include <math.h>
 
 #include "../test.h"
+#include "core/tunables.h"
 #include "ui/backdrop.h"
 #include "ui/grid_layout.h"
 #include "ui/hit.h"
@@ -251,6 +252,78 @@ static void test_the_pointer_finds_a_row_card_only_where_it_shows(void)
     CHECK_INT(bs_hits_find(BS_ROW_CLIP_LEFT - 20, 600, false).section, BS_TARGET_NONE); /* under the rail */
     CHECK_INT(bs_hits_find(1900, 600, false).item, 9);
     CHECK_INT(bs_hits_find(BS_CANVAS_W + 20, 600, false).section, BS_TARGET_NONE);
+}
+
+/* ---- The mouse on a row (Windows ticket 47) -------------------------------------- */
+
+static const bs_row_layout land_row = {.left = BS_CONTENT_LEFT, .top = 420, .card_w = 420, .card_h = 236, .gap = 22};
+
+static void test_hover_never_slides_a_row_while_the_card_is_wholly_in_view(void)
+{
+    /* At rest 4 landscape cards (0..3) and 8 posters (0..7) are wholly in view. */
+    for (int f = 0; f < 4; f++)
+        CHECK(NEAR(bs_row_slide_for_pointer(&land_row, f, 0), 0));
+    for (int f = 0; f < 8; f++)
+        CHECK(NEAR(bs_row_slide_for_pointer(&poster_row, f, 0), 0));
+    /* The next one slides a card in, just far enough to show it whole. */
+    float s = bs_row_slide_for_pointer(&land_row, 4, 0);
+    CHECK(NEAR(s, 442));
+    bs_rect r = bs_row_card(&land_row, 4, s);
+    CHECK(r.x + r.w <= BS_CANVAS_W);
+    CHECK(NEAR(bs_row_slide_for_pointer(&poster_row, 8, 0), 222));
+    /* Slid along by the keys (focus second), hovering any card in view keeps it. */
+    float k = bs_row_slide_for_focus(&land_row, 6);
+    for (int f = 5; f <= 8; f++)
+        CHECK(NEAR(bs_row_slide_for_pointer(&land_row, f, k), k));
+    /* A card gone under the left area comes back to the text margin. */
+    s = bs_row_slide_for_pointer(&land_row, 4, k);
+    CHECK(NEAR(bs_row_card(&land_row, 4, s).x, BS_CONTENT_LEFT));
+}
+
+static void test_edge_zones_are_narrow_strips_at_the_rows_ends_where_there_is_more(void)
+{
+    /* At rest only the right zone; its first step brings in the card cut by the edge. */
+    CHECK_INT(bs_row_edge_item(&land_row, 0, 20, -1), -1);
+    CHECK_INT(bs_row_edge_item(&land_row, 0, 20, 1), 4);
+    CHECK_INT(bs_row_edge_item(&poster_row, 0, 20, 1), 8);
+    /* A short row that fits has none. */
+    CHECK_INT(bs_row_edge_item(&land_row, 0, 4, 1), -1);
+    /* Slid: the left zone brings back the card under the left area. */
+    float k = bs_row_slide_for_focus(&land_row, 6);
+    CHECK_INT(bs_row_edge_item(&land_row, k, 20, -1), 4);
+    CHECK_INT(bs_row_edge_item(&land_row, k, 20, 1), 9);
+    CHECK_INT(bs_row_edge_item(&land_row, k, 9, 1), -1); /* the last card is in view */
+    /* BS_EDGE_ZONE_W wide, as tall as the cards, from the rail's edge and to the screen's. */
+    bs_rect l = bs_row_edge_zone(&land_row, -1), r = bs_row_edge_zone(&land_row, 1);
+    CHECK(NEAR(l.x, BS_ROW_CLIP_LEFT) && NEAR(l.w, BS_EDGE_ZONE_W));
+    CHECK(NEAR(r.x + r.w, BS_CANVAS_W) && NEAR(r.w, BS_EDGE_ZONE_W));
+    CHECK(NEAR(l.y, land_row.top) && NEAR(l.h, land_row.card_h) && NEAR(r.h, land_row.card_h));
+    /* Narrower than a card: most of the end cards stays hoverable. */
+    CHECK(BS_EDGE_ZONE_W < poster_row.card_w / 2);
+}
+
+static void test_the_pointer_finds_an_edge_zone_over_the_card_beneath(void)
+{
+    bs_model_section content[1] = {{0}}, overlay[1] = {{0}};
+    bs_screen_model m = {.sections = content, .section_count = 1};
+    m.overlay.sections = overlay;
+    m.overlay.section_count = 1;
+    bs_hits_begin();
+    bs_hit_item(&m, &content[0], 3, (bs_rect){1456, 420, 442, 236});
+    bs_hit_edge(&m, &content[0], 1, 4, (bs_rect){1840, 420, 80, 236});
+    bs_hit_edge(&m, &overlay[0], 1, 4, (bs_rect){1840, 0, 80, 100}); /* never the overlay's */
+    bs_pointer_edge e = bs_hits_find_edge(1880, 500, false);
+    CHECK_INT(e.dir, 1);
+    CHECK_INT(e.section, 0);
+    CHECK_INT(e.item, 4);
+    /* A click there still finds the card. */
+    CHECK_INT(bs_hits_find(1880, 500, false).item, 3);
+    CHECK_INT(bs_hits_find_edge(1800, 500, false).dir, 0); /* on the card, outside the zone */
+    CHECK_INT(bs_hits_find_edge(1900, 50, false).dir, 0);
+    CHECK_INT(bs_hits_find_edge(1900, 500, true).dir, 0); /* an overlay is up */
+    /* Something drawn over the zone (the rail's drawer) hides it. */
+    bs_hit_rail(1, (bs_rect){1800, 400, 200, 300});
+    CHECK_INT(bs_hits_find_edge(1900, 500, false).dir, 0);
 }
 
 /* ---- Backdrop cross-fade ---------------------------------------------------- */
@@ -603,6 +676,9 @@ int main(void)
     RUN(test_cards_pass_under_the_left_area_and_fade_at_the_rails_edge);
     RUN(test_a_rows_window_is_the_rails_edge_to_the_screens_edge);
     RUN(test_the_pointer_finds_a_row_card_only_where_it_shows);
+    RUN(test_hover_never_slides_a_row_while_the_card_is_wholly_in_view);
+    RUN(test_edge_zones_are_narrow_strips_at_the_rows_ends_where_there_is_more);
+    RUN(test_the_pointer_finds_an_edge_zone_over_the_card_beneath);
     RUN(test_the_pointer_finds_the_item_drawn_under_it);
     RUN(test_pixels_map_back_to_the_canvas);
     RUN(test_search_results_clear_the_overview_and_the_focus_ring);

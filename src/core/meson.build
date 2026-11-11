@@ -43,6 +43,7 @@ core_sources = files(
   'help.c',
   'pad_mapper.c',
   'device_input.c',
+  'edge_scroll.c',
   'notices.c',
   'screens/error_page.c',
   'screens/library_wait.c',
