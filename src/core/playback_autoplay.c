@@ -5,15 +5,18 @@
  *   - The next Episode is the regular Episode after the last one the file
  *     covers, by Season and number, never skipping a Missing one. Specials
  *     have none: nothing Auto-plays during or after one.
- *   - The prompt ("Next episode · S2·E6 · Title", 10 s countdown) comes at
- *     the first chapter titled like "Credits" / "End Credits" in the second
- *     half of the file (an "Opening Credits" never counts), else the last
- *     credits_fallback of it (not before half). It shows only when the
- *     next Episode is in the same Season and plays, and "Still watching?"
- *     isn't due. OK plays now; Back dismisses it and the file ends to the
- *     page. Countdown end, OK, or the file ending plays the next Episode
- *     and marks the current one(s) Watched. The countdown holds while
- *     paused.
+ *   - The prompt ("Next episode · S2·E6 · Title") comes at the first
+ *     chapter titled like "Credits" / "End Credits" in the second half of
+ *     the file (an "Opening Credits" never counts), with a 10 s countdown.
+ *     With no such chapter it comes for the last credits_fallback of the
+ *     file (15 s by default, not before half; ticket 48), and its
+ *     countdown is the file's time left, so it ends with the file and
+ *     nothing is cut: there Auto-play starts at the end of the file, never
+ *     before. It shows only when the next Episode is in the same Season
+ *     and plays, and "Still watching?" isn't due. OK plays now; Back
+ *     dismisses it and the file ends to the page. Countdown end, OK, or
+ *     the file ending plays the next Episode and marks the current one(s)
+ *     Watched. The countdown holds while paused.
  *   - When the file ends with no Auto-play to do, an end screen
  *     (BS_PLAYBACK_END) shows instead: "End of Season 2" with "Play S3·E1"
  *     (no countdown); "S2·E6 missing"; "S2·E6 can't be played" (ticket 21);
@@ -180,7 +183,8 @@ static bool credits_title(const char *title)
     return title && bs_strcasestr(title, "credit") && !bs_strcasestr(title, "open");
 }
 
-/* When the prompt comes; -1 while the duration is unknown. */
+/* When the prompt comes; -1 while the duration is unknown. Without a
+ * credits chapter, credits_to_eof: the countdown runs to the file's end. */
 static int64_t credits_at(const bs_core *core, bs_playback *p)
 {
     if (p->credits_ms >= 0)
@@ -191,6 +195,7 @@ static int64_t credits_at(const bs_core *core, bs_playback *p)
     for (size_t i = 0; i < p->chapter_count; i++) {
         if (p->chapter_ms[i] >= half && credits_title(p->chapter_titles[i])) {
             p->credits_ms = p->chapter_ms[i];
+            p->credits_to_eof = false;
             BS_LOG_D("playback", "credits chapter \"%s\" at %lld ms", p->chapter_titles[i],
                      (long long)p->credits_ms);
             return p->credits_ms;
@@ -198,6 +203,7 @@ static int64_t credits_at(const bs_core *core, bs_playback *p)
     }
     int64_t fallback = p->duration_ms - bs_core_config(core)->playback.credits_fallback_ms;
     p->credits_ms = fallback > half ? fallback : half;
+    p->credits_to_eof = true;
     return p->credits_ms;
 }
 
@@ -218,11 +224,15 @@ static void arm_step(bs_playback *p, int64_t now)
     p->countdown_step_ms = left > 0 ? p->countdown_due_ms - (left - 1) / 1000 * 1000 : p->countdown_due_ms;
 }
 
-/* Whole seconds left on the countdown. */
+static int whole_s(int64_t ms) { return ms > 0 ? (int)((ms + 999) / 1000) : 0; }
+
+/* Whole seconds left on the countdown: of the file without a credits
+ * chapter (it holds with the picture), else of the 10 s. */
 static int countdown_s(const bs_playback *p, int64_t now)
 {
-    int64_t left = p->countdown_due_ms >= 0 ? p->countdown_due_ms - now : p->countdown_left_ms;
-    return left > 0 ? (int)((left + 999) / 1000) : 0;
+    if (p->credits_to_eof)
+        return whole_s(p->duration_ms - p->position_ms);
+    return whole_s(p->countdown_due_ms >= 0 ? p->countdown_due_ms - now : p->countdown_left_ms);
 }
 
 bool bs_pb_autoplay_on_position(bs_core *core, bs_playback *p)
@@ -230,9 +240,25 @@ bool bs_pb_autoplay_on_position(bs_core *core, bs_playback *p)
     if (!is_episode(p))
         return false;
     bool want = prompt_wanted(core, p);
-    if (want == p->prompt_up)
-        return false;
+    if (want == p->prompt_up) {
+        if (!want || !p->credits_to_eof)
+            return false;
+        /* The countdown runs with the file: a new second shows. */
+        int left = countdown_s(p, 0);
+        bool changed = left != p->countdown_shown_s;
+        p->countdown_shown_s = left;
+        return changed;
+    }
     p->prompt_up = want;
+    if (want && p->credits_to_eof) {
+        /* No timer: the end of the file plays the next Episode. */
+        p->countdown_due_ms = -1;
+        p->countdown_shown_s = countdown_s(p, 0);
+        p->countdown_left_ms = p->duration_ms - p->credits_ms;
+        BS_LOG_I("playback", "Next Episode prompt: %s at the end of the file, in %d s", p->next.heading,
+                 p->countdown_shown_s);
+        return true;
+    }
     p->countdown_left_ms = BS_AUTOPLAY_COUNTDOWN_MS;
     int64_t now = bs_pb_monotonic_now(core);
     p->countdown_due_ms = want && p->phase == BS_PLAYBACK_PLAYING ? now + p->countdown_left_ms : -1;
@@ -245,8 +271,8 @@ bool bs_pb_autoplay_on_position(bs_core *core, bs_playback *p)
 
 void bs_pb_autoplay_paused_changed(bs_core *core, bs_playback *p)
 {
-    if (!p->prompt_up)
-        return;
+    if (!p->prompt_up || p->credits_to_eof)
+        return; /* without a credits chapter the countdown holds with the file */
     int64_t now = bs_pb_monotonic_now(core);
     if (p->phase == BS_PLAYBACK_PAUSED && p->countdown_due_ms >= 0) {
         p->countdown_left_ms = p->countdown_due_ms > now ? p->countdown_due_ms - now : 0;
@@ -424,4 +450,5 @@ void bs_pb_autoplay_build_model(const bs_playback *p, bs_screen_model *model, bs
     out->prompt = true;
     out->prompt_label = bs_xasprintf("Next episode · %s", p->next.heading);
     out->countdown_s = countdown_s(p, p->clock->monotonic_ms(p->clock->self));
+    out->countdown_total_s = whole_s(p->credits_to_eof ? p->countdown_left_ms : BS_AUTOPLAY_COUNTDOWN_MS);
 }

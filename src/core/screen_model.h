@@ -256,7 +256,8 @@ typedef struct bs_model_playback {
     /* Appended by ticket 14. `title` is "S2·E5 · Title" for an Episode
      * (subject kind EPISODE). The Next Episode prompt (PLAYING / PAUSED):
      * `prompt_label` "Next episode · S2·E6 · Title" and the countdown's
-     * whole seconds left (frozen while paused). END: which stop screen and
+     * whole seconds left (frozen while paused; without a credits chapter,
+     * the file's time left, ticket 48). END: which stop screen and
      * its heading. */
     bool prompt;
     char *prompt_label;
@@ -272,6 +273,10 @@ typedef struct bs_model_playback {
     char *heading;
     char *detail;
     bool waiting;
+    /* Appended by Windows ticket 48: the prompt's countdown in whole
+     * seconds when it came (10 at a credits chapter; with none, what was
+     * left of the file), so the bar runs down from full. */
+    int countdown_total_s;
 } bs_model_playback;
 
 /* Notices (appended by ticket 20; core/notices.h). `items` are the active,

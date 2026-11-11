@@ -48,7 +48,8 @@
  * file comes from Library Rules (bs_library_episode_file) through Sonarr's
  * Path Mapping; a multi-episode file plays once and its Resume Point and
  * Watched go to every Episode on it. Near the end the Next Episode prompt
- * counts down to Auto-play of the next regular Episode in the Season; at a
+ * counts down to Auto-play of the next regular Episode in the Season (at a
+ * credits chapter, 10 s; without one, to the end of the file); at a
  * Season's end, a missing next Episode or after "Still watching?" many
  * Auto-plays it stops on an end screen (BS_PLAYBACK_END) instead. Between
  * Auto-played Episodes the playback screen stays, and the display keeps

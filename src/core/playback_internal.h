@@ -136,6 +136,8 @@ struct bs_playback {
     } next;
     /* The Next Episode prompt. */
     int64_t credits_ms;         /* when it comes; -1 = not known yet */
+    bool credits_to_eof;        /* no credits chapter (ticket 48): the countdown runs with the file to its end */
+    int countdown_shown_s;      /*   ... and the whole seconds the model last showed */
     bool prompt_up;
     bool prompt_dismissed;      /* Back: the file ends to the page */
     int64_t countdown_due_ms;   /* playing: when Auto-play starts; -1 = paused or none */

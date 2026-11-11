@@ -1,8 +1,9 @@
 /* Episode playback and Auto-play (ticket 14): Episodes play from the Series
  * page through Path Mapping with an "S1·E1 · Title" heading; a
  * multi-episode file saves and marks every Episode it covers; the Next
- * Episode prompt at a credits chapter, else for the last credits_fallback,
- * with its 10 s countdown, OK and Back; Auto-play to the next regular
+ * Episode prompt at a credits chapter with its 10 s countdown, else for
+ * the last credits_fallback counting down to the end of the file (ticket
+ * 48), OK and Back; Auto-play to the next regular
  * Episode by number (after a multi-episode file's last one); the
  * end-of-Season screen, the missing screen, specials, "Still watching?"
  * and its reset; the mid-Episode Next Episode button; no display restore
@@ -122,6 +123,13 @@ static void loaded_full(bs_core *core, double credits_at, double fps)
 }
 
 static void loaded(bs_core *core, double credits_at) { loaded_full(core, credits_at, 0); }
+
+/* A file of `duration` seconds with no chapters at all. */
+static void loaded_bare(bs_core *core, double duration)
+{
+    event(core, BS_PLAYER_DURATION, duration);
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 1080});
+}
 
 static void play_to(bs_core *core, double s)
 {
@@ -287,16 +295,187 @@ static void test_the_prompt_comes_at_the_credits_chapter_and_counts_down_to_auto
     test_env_free(env);
 }
 
-static void test_without_a_credits_chapter_the_prompt_takes_the_last_30_s(void)
+/* Ticket 48: without a credits chapter the prompt takes the last 15 s and
+ * counts down with the file, so Auto-play comes at its end, never before. */
+static void test_without_a_credits_chapter_the_prompt_takes_the_last_15_s_to_the_end(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env, NULL);
     play_main(core, PINES);
     loaded(core, 0);
-    play_to(core, DURATION - 31);
+    play_to(core, DURATION - 30); /* where it came before */
     CHECK(!pb(core)->prompt);
-    play_to(core, DURATION - 30);
+    play_to(core, DURATION - 15.1);
+    CHECK(!pb(core)->prompt);
+    play_to(core, DURATION - 15);
     CHECK(pb(core)->prompt);
+    CHECK_STR(pb(core)->prompt_label, "Next episode · S1·E2 · Second Growth");
+    CHECK_INT(pb(core)->countdown_s, 15);
+    CHECK_INT(pb(core)->countdown_total_s, 15);
+    advance_s(env, 60); /* the clock alone moves nothing */
+    CHECK_INT(pb(core)->countdown_s, 15);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    play_to(core, DURATION - 9.5);
+    CHECK_INT(pb(core)->countdown_s, 10);
+    play_to(core, DURATION - 0.2);
+    CHECK_INT(pb(core)->countdown_s, 1);
+    CHECK_INT(pb(core)->countdown_total_s, 15);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    CHECK_INT(fake_player_count(&env->player, "stop"), 0);
+    eof(core);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S01E02.mkv start=0 paused");
+    CHECK_INT(watched_of(env, EP(5101)), 1);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_STR(pb(core)->title, "S1·E2 · Second Growth");
+    test_env_free(env);
+}
+
+/* The report: Ancient Aliens, 2642 s with no chapters, lost its last 30 s. */
+static void test_a_2642_s_episode_without_chapters_plays_to_its_end(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded_bare(core, 2642);
+    event(core, BS_PLAYER_TIME_POS, 2612);
+    CHECK(!pb(core)->prompt);
+    event(core, BS_PLAYER_TIME_POS, 2626.9);
+    CHECK(!pb(core)->prompt);
+    event(core, BS_PLAYER_TIME_POS, 2627);
+    CHECK(pb(core)->prompt);
+    CHECK_INT(pb(core)->countdown_s, 15);
+    for (int s = 2628; s <= 2641; s++) {
+        advance(env, 1000);
+        event(core, BS_PLAYER_TIME_POS, s);
+        CHECK_INT(pb(core)->countdown_s, 2642 - s);
+    }
+    advance_s(env, 5); /* mpv still on the last frames */
+    CHECK_INT(pb(core)->countdown_s, 1);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    eof(core);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S01E02.mkv start=0 paused");
+    test_env_free(env);
+}
+
+/* A file under twice the window prompts from its half, counting what's left. */
+static void test_a_short_file_without_chapters_prompts_from_its_half(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded_bare(core, 20);
+    event(core, BS_PLAYER_TIME_POS, 9.9);
+    CHECK(!pb(core)->prompt);
+    event(core, BS_PLAYER_TIME_POS, 10);
+    CHECK(pb(core)->prompt);
+    CHECK_INT(pb(core)->countdown_s, 10);
+    CHECK_INT(pb(core)->countdown_total_s, 10);
+    advance_s(env, 30);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    eof(core);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S01E02.mkv start=0 paused");
+    test_env_free(env);
+}
+
+/* Ticket 48 leaves a credits chapter as it was: 10 s, then Auto-play,
+ * even with the file still running. */
+static void test_a_credits_chapter_still_auto_plays_after_10_s_before_the_end(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, DURATION - 60);
+    play_to(core, DURATION - 60);
+    CHECK(pb(core)->prompt);
+    CHECK_INT(pb(core)->countdown_s, 10);
+    CHECK_INT(pb(core)->countdown_total_s, 10);
+    play_to(core, DURATION - 55); /* the picture moving doesn't move it */
+    CHECK_INT(pb(core)->countdown_s, 10);
+    advance_s(env, 9);
+    CHECK_INT(pb(core)->countdown_s, 1);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    advance(env, 1000);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S01E02.mkv start=0 paused");
+    CHECK_INT(watched_of(env, EP(5101)), 1);
+    test_env_free(env);
+}
+
+/* Seeking back before the prompt hides it, and crossing again shows it
+ * afresh, with or without a credits chapter. */
+static void test_seeking_back_hides_the_prompt_in_both_modes(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, 2400);
+    play_to(core, 2400);
+    advance_s(env, 4);
+    CHECK_INT(pb(core)->countdown_s, 6);
+    play_to(core, 1000);
+    CHECK(!pb(core)->prompt);
+    advance_s(env, 30);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    play_to(core, 2405);
+    CHECK(pb(core)->prompt);
+    CHECK_INT(pb(core)->countdown_s, 10); /* restarted */
+    test_env_free(env);
+
+    env = test_env_new();
+    core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, 0);
+    play_to(core, DURATION - 12);
+    CHECK_INT(pb(core)->countdown_s, 12);
+    play_to(core, 1000);
+    CHECK(!pb(core)->prompt);
+    play_to(core, DURATION - 8);
+    CHECK(pb(core)->prompt);
+    CHECK_INT(pb(core)->countdown_s, 8);
+    eof(core);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S01E02.mkv start=0 paused");
+    test_env_free(env);
+}
+
+/* Without a credits chapter, Back dismisses it and the file ends to the
+ * page; pausing holds its countdown with the picture. */
+static void test_without_a_credits_chapter_back_and_pause_behave_as_with_one(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, 0);
+    play_to(core, DURATION - 10);
+    CHECK(pb(core)->prompt);
+    press(core, BS_ACTION_BACK);
+    CHECK(!pb(core)->prompt);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    play_to(core, DURATION - 5);
+    CHECK(!pb(core)->prompt); /* a dismissal sticks for the file */
+    play_to(core, DURATION - 1);
+    eof(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    test_env_free(env);
+
+    env = test_env_new();
+    core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, 0);
+    play_to(core, DURATION - 7);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PAUSED);
+    advance_s(env, 60);
+    CHECK(pb(core)->prompt);
+    CHECK_INT(pb(core)->countdown_s, 7);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    advance_s(env, 60);
+    CHECK_INT(pb(core)->countdown_s, 7);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    play_to(core, DURATION - 1);
+    eof(core);
+    CHECK_STR(loaded_file(env), "/Tall Pines/S01E02.mkv start=0 paused");
     test_env_free(env);
 }
 
@@ -371,9 +550,10 @@ static void test_the_end_of_the_file_during_the_countdown_auto_plays_at_once(voi
     test_env *env = test_env_new();
     bs_core *core = start(env, NULL);
     play_main(core, PINES);
-    loaded(core, 0);
+    loaded(core, DURATION - 5); /* its 10 s outlast the file */
     play_to(core, DURATION - 5);
     CHECK(pb(core)->prompt);
+    CHECK_INT(pb(core)->countdown_s, 10);
     eof(core);
     CHECK_STR(loaded_file(env), "/Tall Pines/S01E02.mkv start=0 paused");
     CHECK_INT(top_kind(core), BS_SCREEN_playback);
@@ -386,9 +566,10 @@ static void test_after_a_multi_episode_file_auto_play_continues_after_its_last_e
     bs_core *core = start(env, NULL);
     play_row(core, PINES, "Season 2", "S2·E2–E3");
     loaded(core, 0);
-    play_to(core, DURATION - 20);
+    play_to(core, DURATION - 15);
     CHECK_STR(pb(core)->prompt_label, "Next episode · S2·E4 · Smoke");
-    advance_s(env, 10);
+    play_to(core, DURATION - 1);
+    eof(core);
     CHECK_STR(loaded_file(env), "/Tall Pines/S02E04.mkv start=0 paused");
     CHECK_INT(watched_of(env, EP(5202)), 1);
     CHECK_INT(watched_of(env, EP(5203)), 1);
@@ -889,11 +1070,11 @@ static const bs_player_track two_audio[] = {
     {.id = 2, .audio = true, .lang = "jpn", .codec = "ac3", .channels = 6},
 };
 
-static void loaded_with_tracks(bs_core *core)
+static void loaded_with_tracks(bs_core *core, double credits_at)
 {
     bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_TRACK_LIST, .tracks = two_audio,
                                                      .track_count = 2});
-    loaded(core, 0);
+    loaded(core, credits_at);
 }
 
 static bool picker_open(bs_core *core)
@@ -906,7 +1087,7 @@ static void test_an_audio_choice_on_one_episode_carries_to_the_next(void)
     test_env *env = test_env_new();
     bs_core *core = start(env, NULL);
     play_main(core, PINES);
-    loaded_with_tracks(core);
+    loaded_with_tracks(core, 0);
     play_to(core, 60);
     press(core, BS_ACTION_DOWN); /* the overlay's buttons: Audio is the second */
     press(core, BS_ACTION_RIGHT);
@@ -922,7 +1103,7 @@ static void test_an_audio_choice_on_one_episode_carries_to_the_next(void)
     eof(core); /* Auto-plays S1·E2 */
     CHECK_STR(loaded_file(env), "/Tall Pines/S01E02.mkv start=0 paused");
     bs_ptr_list_clear(&env->player.commands, free);
-    loaded_with_tracks(core);
+    loaded_with_tracks(core, 0);
     CHECK_STR(fake_player_last(&env->player, "aid"), "aid 2"); /* remembered for the Series */
     test_env_free(env);
 }
@@ -932,7 +1113,7 @@ static void test_a_picker_left_open_closes_when_auto_play_moves_on(void)
     test_env *env = test_env_new();
     bs_core *core = start(env, NULL);
     play_main(core, PINES);
-    loaded_with_tracks(core);
+    loaded_with_tracks(core, DURATION - 20);
     play_to(core, DURATION - 20);
     CHECK(pb(core)->prompt);
     press(core, BS_ACTION_MENU);
@@ -946,7 +1127,7 @@ static void test_a_picker_left_open_closes_when_auto_play_moves_on(void)
     env = test_env_new();
     core = start(env, NULL);
     play_row(core, PINES, "Season 1", "S1·E3");
-    loaded_with_tracks(core);
+    loaded_with_tracks(core, 0);
     play_to(core, DURATION - 1);
     press(core, BS_ACTION_MENU);
     eof(core);
@@ -1042,7 +1223,12 @@ int main(void)
     RUN(test_an_episode_resumes_and_marks_watched_at_the_threshold);
     RUN(test_a_multi_episode_file_plays_once_and_tracks_every_episode);
     RUN(test_the_prompt_comes_at_the_credits_chapter_and_counts_down_to_auto_play);
-    RUN(test_without_a_credits_chapter_the_prompt_takes_the_last_30_s);
+    RUN(test_without_a_credits_chapter_the_prompt_takes_the_last_15_s_to_the_end);
+    RUN(test_a_2642_s_episode_without_chapters_plays_to_its_end);
+    RUN(test_a_short_file_without_chapters_prompts_from_its_half);
+    RUN(test_a_credits_chapter_still_auto_plays_after_10_s_before_the_end);
+    RUN(test_seeking_back_hides_the_prompt_in_both_modes);
+    RUN(test_without_a_credits_chapter_back_and_pause_behave_as_with_one);
     RUN(test_the_credits_fallback_comes_from_the_config);
     RUN(test_ok_on_the_prompt_plays_the_next_episode_now);
     RUN(test_back_dismisses_the_prompt_and_the_file_ends_to_the_series_page);

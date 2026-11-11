@@ -79,7 +79,7 @@ static void test_minimal_config_is_fully_defaulted(void)
         CHECK_INT(c->log_level, BS_LOG_INFO);
         CHECK(c->playback.auto_play);
         CHECK_INT(c->playback.still_watching_after, 3);
-        CHECK_INT(c->playback.credits_fallback_ms, 30000);
+        CHECK_INT(c->playback.credits_fallback_ms, 15000);
         CHECK_INT(c->playback.audio_languages.count, 0);
         CHECK_INT(c->playback.subtitle_languages.count, 1);
         if (c->playback.subtitle_languages.count == 1)

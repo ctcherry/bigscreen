@@ -20,7 +20,7 @@
 #define DEFAULT_LOG_LEVEL BS_LOG_INFO
 #define DEFAULT_AUTO_PLAY true
 #define DEFAULT_STILL_WATCHING_AFTER 3
-#define DEFAULT_CREDITS_FALLBACK_MS 30000
+#define DEFAULT_CREDITS_FALLBACK_MS 15000 /* ticket 48: Auto-play at the end of the file, never before */
 #define DEFAULT_SUBTITLE_LANGUAGE "en"
 #define DEFAULT_REFRESH_RATE_SWITCHING true
 #define DEFAULT_RELOCK_FILM_MS 5500
@@ -82,7 +82,7 @@ static const key_spec top_keys[] = {
 static const key_spec playback_keys[] = {
     {"auto_play", KEY_BOOL, AT(playback.auto_play), 0, 0, NULL, NULL},
     {"still_watching_after", KEY_INT, AT(playback.still_watching_after), 0, 50, "3", "Set it to 3, or 0 to never ask."},
-    {"credits_fallback", KEY_DURATION, AT(playback.credits_fallback_ms), 0, 10 * MINUTE_MS, "30s", NULL},
+    {"credits_fallback", KEY_DURATION, AT(playback.credits_fallback_ms), 0, 10 * MINUTE_MS, "15s", NULL},
     {"audio_languages", KEY_LANGUAGES, AT(playback.audio_languages), 0, 0, NULL, NULL},
     {"subtitle_languages", KEY_LANGUAGES, AT(playback.subtitle_languages), 0, 0, NULL, NULL},
     {"refresh_rate_switching", KEY_BOOL, AT(playback.refresh_rate_switching), 0, 0, NULL, NULL},
