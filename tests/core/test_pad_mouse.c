@@ -805,6 +805,27 @@ static void test_in_playback_a_click_on_the_film_pauses_and_the_overlay_buttons_
     test_env_free(env);
 }
 
+/* Coverage pass (2026-11-12), ticket 46: a flung wheel (a free-spin wheel,
+ * a touchpad flick) moves at most ten rows an event, both ways, and the
+ * excess isn't carried into the next notch. */
+static void test_a_flung_wheel_moves_at_most_ten_rows_an_event(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 300, NULL);
+    const int c = BS_POSTER_GRID_COLUMNS;
+    int g = section_index(core, BS_SECTION_GRID);
+    mouse(core, BS_MOUSE_MOVED, g, 0);
+    wheel_at(core, g, 0, -25.0f);
+    CHECK_INT(focus_item(core), 10 * c);
+    wheel_at(core, g, 0, -1.0f); /* the 15 over the cap were dropped */
+    CHECK_INT(focus_item(core), 11 * c);
+    wheel_at(core, g, 0, 40.0f);
+    CHECK_INT(focus_item(core), 1 * c);
+    wheel_at(core, g, 0, 1.0f);
+    CHECK_INT(focus_item(core), 0);
+    test_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_face_buttons_act_on_press_and_the_rest_do_nothing);
@@ -830,6 +851,7 @@ int main(void)
     RUN(test_the_wheel_goes_back_up_the_episodes_as_it_came_down);
     RUN(test_the_wheel_goes_back_up_the_search_results_as_it_came_down);
     RUN(test_fractions_of_a_notch_add_up_to_whole_steps_both_ways);
+    RUN(test_a_flung_wheel_moves_at_most_ten_rows_an_event);
     RUN(test_the_error_page_buttons_are_clickable);
     RUN(test_in_playback_a_click_on_the_film_pauses_and_the_overlay_buttons_take_hover);
     return test_report();

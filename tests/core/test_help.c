@@ -381,6 +381,93 @@ static void test_the_pad_view_held_opens_it(void)
     test_env_free(env);
 }
 
+/* ---- Coverage pass (2026-11-12): more screens beneath, and no timer while closed -- */
+
+/* Over the Menu (an overlay screen): Esc closes the keys overlay only, and
+ * the Menu is still up beneath with its focus; Esc again closes the Menu. */
+static void test_over_the_menu_back_closes_only_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, NULL);
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_MENU});
+    CHECK_INT(top(core), BS_SCREEN_menu);
+    bs_focus menu_focus = model(core)->overlay.focus;
+    press(core, F1);
+    CHECK(shown(core));
+    CHECK_INT(top(core), BS_SCREEN_menu);
+    press(core, DOWN);
+    press(core, ENTER); /* would choose a Menu entry beneath */
+    CHECK_INT(top(core), BS_SCREEN_menu);
+    press(core, ESC);
+    CHECK(!shown(core));
+    CHECK_INT(top(core), BS_SCREEN_menu);
+    CHECK_INT(model(core)->overlay.focus.section, menu_focus.section);
+    CHECK_INT(model(core)->overlay.focus.item, menu_focus.item);
+    press(core, ESC);
+    CHECK_INT(top(core), BS_SCREEN_movies_grid);
+    test_env_free(env);
+}
+
+/* On Home and on a Series page, with ? and F1. */
+static void test_it_opens_on_home_and_a_series_page(void)
+{
+    int saved = test_start_section;
+    test_start_section = BS_RAIL_HOME;
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, NULL);
+    CHECK_INT(top(core), BS_SCREEN_home);
+    press(core, QUESTION);
+    CHECK(shown(core));
+    CHECK_INT(top(core), BS_SCREEN_home);
+    press(core, ENTER); /* would open the focused card beneath */
+    press(core, QUESTION);
+    CHECK(!shown(core));
+    CHECK_INT(top(core), BS_SCREEN_home);
+    CHECK(!model(core)->rail.focused);
+    test_env_free(env);
+    test_start_section = saved;
+
+    env = test_env_new();
+    test_env_load_config(env, test_minimal_config);
+    static const fake_episode eps[] = {{1, 1, 9101, "One", "2025-01-01T02:00:00Z", 91, NULL, 45}};
+    fake_series series[] = {{.id = 1, .tvdb = 900, .title = "Show", .year = 2025, .episodes = eps, .episode_count = 1}};
+    fake_sonarr_serve(&env->http, series, 1);
+    core = test_env_start(env);
+    bs_core_tick(core);
+    test_open_section(core, BS_RAIL_SERIES);
+    press(core, ENTER);
+    CHECK_INT(top(core), BS_SCREEN_series_page);
+    press(core, F1);
+    CHECK(shown(core));
+    press(core, BACKSPACE);
+    CHECK(!shown(core));
+    CHECK_INT(top(core), BS_SCREEN_series_page); /* Back closed it, not the page */
+    test_env_free(env);
+}
+
+/* Nothing is scheduled for it while it is closed: the core's next deadline
+ * is the same before it opens and after it closes (by a key or by its
+ * timeout), and while open it is at most the 30 s timeout away. */
+static void test_nothing_is_scheduled_while_it_is_closed(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, NULL);
+    int64_t before = bs_core_next_deadline_ms(core);
+    press(core, F1);
+    CHECK(shown(core));
+    int64_t open = bs_core_next_deadline_ms(core);
+    CHECK(open >= 0 && open <= env->clock.monotonic_ms + BS_HELP_TIMEOUT_MS);
+    press(core, ESC);
+    CHECK(!shown(core));
+    CHECK_INT(bs_core_next_deadline_ms(core), before);
+    /* Closed by its timeout: the same. */
+    press(core, F1);
+    advance(env, core, BS_HELP_TIMEOUT_MS + 100);
+    CHECK(!shown(core));
+    CHECK_INT(bs_core_next_deadline_ms(core), before);
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES;
@@ -395,5 +482,8 @@ int main(void)
     RUN(test_a_remapped_key_opens_it_and_shows_in_the_list);
     RUN(test_it_opens_on_the_error_page);
     RUN(test_the_pad_view_held_opens_it);
+    RUN(test_over_the_menu_back_closes_only_it);
+    RUN(test_it_opens_on_home_and_a_series_page);
+    RUN(test_nothing_is_scheduled_while_it_is_closed);
     return test_report();
 }

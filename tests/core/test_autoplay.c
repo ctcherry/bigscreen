@@ -1214,6 +1214,31 @@ static void test_a_subtitle_pick_carries_across_the_series_and_auto_resets_it(vo
     test_env_free(env);
 }
 
+/* Coverage pass (2026-11-12), ticket 45: a plain refresh (a mark through
+ * the main button's Menu) moves the Season to Play's new target when
+ * nothing was picked by hand and focus isn't on a row; with focus on a
+ * row the Season stays. */
+static void test_a_mark_on_the_main_button_moves_the_season_to_plays(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with(env, NULL, 3);
+    CHECK(open_series(core, RIDGE));
+    CHECK_STR(main_label(core), "Play S1·E1");
+    CHECK_STR(selected_tab(core), "Season 1");
+    CHECK_INT(focused_section(core), BS_SECTION_BUTTONS);
+    CHECK(menu_choose(core, "Mark watched")); /* S1·E1: Play moves to S2·E1 */
+    CHECK_STR(main_label(core), "Play S2·E1");
+    CHECK_STR(selected_tab(core), "Season 2");
+    CHECK_INT(focused_section(core), BS_SECTION_BUTTONS);
+    /* Focus on a row: a mark there leaves the Season where it is. */
+    CHECK(mark_row(core, "Season 2", "S2·E1"));
+    CHECK(mark_row(core, "Season 2", "S2·E2")); /* Play moves to S3·E1 */
+    CHECK_STR(main_label(core), "Play S3·E1");
+    CHECK_STR(selected_tab(core), "Season 2");
+    CHECK_INT(focused_section(core), BS_SECTION_EPISODE_LIST);
+    test_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_an_audio_choice_on_one_episode_carries_to_the_next);
@@ -1260,5 +1285,6 @@ int main(void)
     RUN(test_a_playback_return_overrides_a_hand_picked_season);
     RUN(test_a_hand_picked_season_is_kept_when_nothing_was_played);
     RUN(test_a_fresh_series_page_selects_plays_season);
+    RUN(test_a_mark_on_the_main_button_moves_the_season_to_plays);
     return test_report();
 }
