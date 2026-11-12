@@ -162,11 +162,17 @@ static bool audio_quiet(bs_core *core, bs_playback *p, int64_t *until)
         return true;
     case BS_PB_RELEASE_FAILED:
         return timer_quiet(core, p, until);
-    case BS_PB_RELEASE_ASKED:
-        if (now >= d->release_asked_ms + release)
+    case BS_PB_RELEASE_ASKED: {
+        int64_t cap = d->release_asked_ms + release;
+        /* Audio played since it was asked: its answer won't count, and
+         * the cap alone would be too soon. The timer's rule holds too. */
+        if (d->release_stale && d->audio_open_until_ms > cap)
+            cap = d->audio_open_until_ms;
+        if (now >= cap)
             return true; /* no answer: the cap */
-        *until = d->release_asked_ms + release;
+        *until = cap;
         return false;
+    }
     default:
         break;
     }

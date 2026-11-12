@@ -99,6 +99,7 @@ struct bs_mpv_player {
     bool release_wanted;   /* release_audio asked; the sink not yet asked (the AO is open, playing) */
     int64_t release_wanted_ns;
     bool release_running;  /* the sink was asked, its answer not delivered yet */
+    bool release_again;    /* asked again meanwhile: that answer is dropped and the sink asked afresh */
     atomic_bool release_done; /* the sink answered (release_result holds it) */
     bs_audio_sink_result release_result;
     /* Ticket 51: a run of identical mpv lines is logged once, then counted. */
@@ -450,16 +451,13 @@ static void release_if_quiet(bs_mpv_player *p)
     bs_audio_sink_release(p->sink);
 }
 
-static void port_release_audio(void *self)
+static void start_release(bs_mpv_player *p)
 {
-    bs_mpv_player *p = self;
     if (!p->sink)
         p->sink = bs_audio_sink_create(on_sink_done, p); /* no load since the start */
-    p->release_wanted = true;
     p->release_wanted_ns = (int64_t)SDL_GetTicksNS();
     if (!p->sink) {
         /* Answered "couldn't" in the next drain. */
-        p->release_wanted = false;
         p->release_running = true;
         p->release_result = (bs_audio_sink_result){.closed = false};
         snprintf(p->release_result.note, sizeof p->release_result.note, "no connection to the sound server");
@@ -467,11 +465,22 @@ static void port_release_audio(void *self)
         on_wakeup(p);
         return;
     }
+    p->release_wanted = true;
+    release_if_quiet(p);
+}
+
+static void port_release_audio(void *self)
+{
+    bs_mpv_player *p = self;
     if (p->release_running) {
-        p->release_wanted = false; /* the answer in flight is taken as this one's */
+        /* The core asks again only once it has stopped waiting for the
+         * last answer (its cap), and audio may have played since that
+         * release was made: its answer would be stale. It is dropped when
+         * it comes, and the sink asked afresh (one answer, to this ask). */
+        p->release_again = true;
         return;
     }
-    release_if_quiet(p);
+    start_release(p);
 }
 
 /* The sink's answer, as BS_PLAYER_AUDIO_RELEASED. */
@@ -480,6 +489,13 @@ static bool deliver_release(bs_mpv_player *p, void (*deliver)(void *ctx, const b
     if (!atomic_exchange(&p->release_done, false))
         return false;
     p->release_running = false;
+    if (p->release_again) {
+        p->release_again = false;
+        BS_LOG_D("mpv", "an audio release asked before the last ask answered (%s): asking the sink again",
+                 p->release_result.closed ? "closed" : "couldn't");
+        start_release(p);
+        return deliver_release(p, deliver, ctx); /* answered at once (no sink), else in a later drain */
+    }
     const bs_audio_sink_result *r = &p->release_result;
     if (r->closed)
         BS_LOG_I("mpv", "audio device closed %.1f ms after release was asked (sink %.1f ms): %s",
