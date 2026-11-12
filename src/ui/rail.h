@@ -1,8 +1,8 @@
 /*
  * The rail as drawn: chrome over every section (visual reference
  * A-movies-grid), not a screen painter. Icons only while collapsed, with a
- * short amber bar at the current section; it opens into a drawer with
- * labels and an amber focus ring while the Screen Model says it has focus.
+ * short accent bar at the current section; it opens into a drawer with
+ * labels and an accent focus ring while the Screen Model says it has focus.
  * Opening, closing and the ring's slide are presentation tweens (ADR 0010).
  *
  * Icons are drawn from line segments (gfx.h), so there are no image assets
