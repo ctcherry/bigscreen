@@ -21,10 +21,10 @@
 #include "ui/accent.h"
 #include "ui/cards.h"
 #include "ui/grid_layout.h"
+#include "ui/grid_motion.h"
 #include "ui/hit.h"
 #include "ui/prefetch_rules.h"
 #include "ui/screens/painter.h"
-#include "ui/tween.h"
 
 #define RING_GAP BS_RING_GAP /* ring sits this far outside the card */
 #define RING_WIDTH BS_RING_WIDTH
@@ -42,11 +42,7 @@ static const bs_prefetch_reach REACH = {.screens = 1.0f, .run_screens = 2.0f, .m
 #define STRIP_PILL_W (2 * BS_SIDE_HALF_W)
 
 typedef struct grid_paint {
-    bs_grid_layout layout;
-    int focus;     /* -1 = none */
-    int last_focus; /* the last poster focused: keeps the scroll while focus is elsewhere */
-    bs_tween ring_x, ring_y; /* content space, top-left of the focused card */
-    bs_tween scroll;
+    bs_grid_motion motion; /* the ring and the scroll (grid_motion.h) */
     double fade_end; /* when the last poster fade drawn ends; -1 = none */
     bs_prefetch_track track; /* the scroll target's moves, in rows */
 } grid_paint;
@@ -74,41 +70,22 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     grid_paint *p = state;
     int focus;
     const bs_model_section *g = the_grid(m, &focus);
-    p->layout = bs_grid_layout_posters(g && g->columns > 0 ? g->columns : 7);
     int count = g ? (int)g->item_count : 0;
-    if (focus >= 0)
-        p->last_focus = focus;
-    else if (entered || p->last_focus >= count)
-        p->last_focus = count > 0 ? (entered ? 0 : count - 1) : 0;
-    float scroll = bs_grid_scroll_for_focus(&p->layout, focus >= 0 ? focus : p->last_focus, count);
-    bs_rect cell = bs_grid_cell(&p->layout, focus < 0 ? 0 : focus);
-    bool snap = entered || p->focus < 0 || focus < 0;
-    p->focus = focus;
+    float scroll = bs_grid_motion_update(&p->motion, g ? g->columns : 0, focus, count, now, entered);
     if (entered)
         p->track = (bs_prefetch_track){0};
-    float pitch = bs_grid_row_pitch(&p->layout);
-    float view = (p->layout.view_bottom - p->layout.top) / pitch; /* rows in view */
+    const bs_grid_layout *L = &p->motion.layout;
+    float pitch = bs_grid_row_pitch(L);
+    float view = (L->view_bottom - L->top) / pitch; /* rows in view */
     bs_prefetch_note(&p->track, scroll / pitch, view, now);
-    if (snap) {
-        bs_tween_snap(&p->ring_x, cell.x);
-        bs_tween_snap(&p->ring_y, cell.y);
-        bs_tween_snap(&p->scroll, scroll);
-        return;
-    }
-    bs_tween_retarget(&p->ring_x, cell.x, now, BS_FOCUS_SLIDE_MS);
-    bs_tween_retarget(&p->ring_y, cell.y, now, BS_FOCUS_SLIDE_MS);
-    bs_tween_retarget(&p->scroll, scroll, now, BS_FOCUS_SLIDE_MS);
 }
 
 static double animations_end(const void *state, double now)
 {
     const grid_paint *p = state;
-    const bs_tween *tw[] = {&p->ring_x, &p->ring_y, &p->scroll};
     double end = p->fade_end > now ? p->fade_end : -1;
-    for (size_t i = 0; i < sizeof tw / sizeof tw[0]; i++)
-        if (bs_tween_active(tw[i], now) && bs_tween_end_ms(tw[i]) > end)
-            end = bs_tween_end_ms(tw[i]);
-    return end;
+    double slide = bs_grid_motion_end(&p->motion, now);
+    return slide > end ? slide : end;
 }
 
 static void draw_card(grid_paint *p, bs_paint_ctx *ctx, const bs_model_item *item, bs_rect r)
@@ -203,7 +180,7 @@ static void draw_strip(bs_paint_ctx *ctx, const bs_screen_model *m)
 static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
 {
     grid_paint *p = state;
-    const bs_grid_layout *L = &p->layout;
+    const bs_grid_layout *L = &p->motion.layout;
     int focus;
     const bs_model_section *g = the_grid(m, &focus);
     const char *title = g && g->title ? g->title : "Movies";
@@ -221,7 +198,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
 
     /* Cards scroll under the heading: clip them where the first row rests,
      * so the margin under the header stays clear (ticket 62). */
-    float scroll = (float)bs_tween_value(&p->scroll, ctx->now_ms);
+    float scroll = bs_grid_motion_scroll(&p->motion, ctx->now_ms);
     bs_rect cards_clip = bs_scroll_clip(L->top, scroll, 0);
     bs_gfx_clip(&cards_clip);
     int first, last;
@@ -277,9 +254,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
          * rest; the room scrolls away with that row. */
         bs_rect ring_clip = bs_scroll_clip(L->top, scroll, BS_FOCUS_REACH);
         bs_gfx_clip(&ring_clip);
-        bs_rect r = {(float)bs_tween_value(&p->ring_x, ctx->now_ms), (float)bs_tween_value(&p->ring_y, ctx->now_ms),
-                     L->card_w, L->card_h};
-        r.y -= scroll;
+        bs_rect r = bs_grid_motion_ring(&p->motion, ctx->now_ms);
         r.x -= RING_GAP;
         r.y -= RING_GAP;
         r.w += 2 * RING_GAP;

@@ -23,3 +23,8 @@ bool bs_dev_shot_due(double delay_ms, double anchor_ms, double now_ms, bool sett
         return settled;
     return now_ms >= anchor_ms + delay_ms;
 }
+
+bool bs_dev_end_due(double shot_ms, double now_ms, bool settled)
+{
+    return settled || now_ms >= shot_ms + BS_DEV_FINISH_MS;
+}

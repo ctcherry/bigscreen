@@ -12,6 +12,9 @@
 
 #include <stdbool.h>
 
+/* Focus outline slide and the grid scroll that goes with it. */
+#define BS_FOCUS_SLIDE_MS 120.0
+
 typedef struct bs_tween {
     double from;
     double to;

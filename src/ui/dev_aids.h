@@ -26,4 +26,12 @@ char *bs_dev_next_token(char **next);
  * the frame is settled. */
 bool bs_dev_shot_due(double delay_ms, double anchor_ms, double now_ms, bool settled);
 
+/* After the shot (ticket 63): the app ends once a settled frame is on
+ * screen, or BS_DEV_FINISH_MS after the shot at the latest. A shot taken
+ * mid-motion (a delay) then doesn't leave the window frozen with the focus
+ * ring between two rows while the app closes; the PNG keeps the frame it
+ * asked for. */
+#define BS_DEV_FINISH_MS 1000.0
+bool bs_dev_end_due(double shot_ms, double now_ms, bool settled);
+
 #endif
