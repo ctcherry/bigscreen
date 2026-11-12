@@ -898,10 +898,36 @@ static void test_the_first_bound_key_of_each_playback_is_logged_with_what_took_i
     CHECK_NOT_CONTAINS(key_log, "OS repeat");
     CHECK_CONTAINS(key_log, "first key of this playback (playing, overlay hidden, 0 ms after Play): \"Escape\" (code 1) "
                             "-> back, pressed; taken by playback: stopped\n");
+    /* Ticket 66: logged as the key is taken, before the stop (whose
+     * display restore is synchronous on Windows), not after it. */
+    const char *esc = strstr(key_log, "\"Escape\" (code 1) -> back, pressed; taken by playback: stopped\n");
+    CHECK(esc && strstr(esc, "stopped by the user: "));
     /* One line per session. */
     const char *first = strstr(key_log, "first key of this playback");
     const char *second = first ? strstr(first + 1, "first key of this playback") : NULL;
     CHECK(second && !strstr(second + 1, "first key of this playback"));
+    test_env_free(env);
+}
+
+/* Ticket 66: a stop while starting is logged before the stop too, saying
+ * what took it. */
+static void test_the_first_key_is_logged_before_a_stop_while_starting(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    tap(core, BS_ACTION_SELECT); /* the page */
+    tap(core, BS_ACTION_SELECT); /* Play */
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_STARTING);
+    key_log[0] = 0;
+    bs_log_set_level(BS_LOG_DEBUG);
+    bs_log_set_sink(capture, NULL);
+    escape(core);
+    bs_log_set_sink(NULL, NULL);
+    bs_log_set_level(BS_LOG_INFO);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    const char *line = strstr(key_log, "-> back, pressed; taken by playback: stopped (starting)\n");
+    CHECK(line != NULL);
+    CHECK(line && strstr(line, "stopped by the user: "));
     test_env_free(env);
 }
 
@@ -946,5 +972,6 @@ int main(void)
     RUN(test_after_a_release_without_its_code_the_next_films_first_escape_stops_it);
     RUN(test_after_a_lost_release_the_next_films_first_escape_stops_it);
     RUN(test_the_first_bound_key_of_each_playback_is_logged_with_what_took_it);
+    RUN(test_the_first_key_is_logged_before_a_stop_while_starting);
     return test_report();
 }

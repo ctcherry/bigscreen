@@ -444,7 +444,11 @@ bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 
 bool bs_playback_active(const bs_playback *p) { return p->active; }
 
-void bs_playback_note(bs_playback *p, const char *what) { p->input_note = what; }
+void bs_playback_note(bs_core *core, bs_playback *p, const char *what)
+{
+    p->input_note = what;
+    bs_core_first_key_now(core);
+}
 
 static const char *phase_name(const bs_playback *p)
 {

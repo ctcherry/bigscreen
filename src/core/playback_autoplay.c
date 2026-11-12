@@ -403,18 +403,21 @@ bool bs_playback_autoplay_input(bs_core *core, bs_playback *p, const bs_action_e
     p->chain.autoplays = 0; /* someone is there */
     bs_action a = event->action;
     if (end) {
+        /* Said first: a finish clears the session, and its display restore
+         * can be slow (ticket 66). */
+        bs_playback_note(core, p, "the end screen");
         if ((a == BS_ACTION_SELECT || a == BS_ACTION_PLAY_PAUSE) && end_has_play(p)) {
             BS_LOG_I("playback", "end screen: playing %s", p->next.key);
             bs_pb_start(core, p, &(bs_subject){.kind = BS_SUBJECT_EPISODE, .key = p->next.key}, false);
         } else if (a == BS_ACTION_SELECT || a == BS_ACTION_PLAY_PAUSE || a == BS_ACTION_BACK || a == BS_ACTION_STOP) {
             bs_pb_finish(core, p, false, true, "end screen");
         }
-        p->input_note = "the end screen"; /* after: a finish clears the session */
         return true;
     }
     if (!p->prompt_up || !running(p) || p->ov_visible || p->dimmed)
         return false;
     if (a == BS_ACTION_SELECT) {
+        bs_playback_note(core, p, "played the next Episode from the prompt");
         play_next(core, p, false, true, "Next Episode prompt");
         return true;
     }

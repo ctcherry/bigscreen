@@ -14,6 +14,7 @@
 #include "ui/hdmi_eld.h"
 #include "ui/log_repeat.h"
 #include "ui/mpv_cache.h"
+#include "ui/mpv_stop.h"
 
 /* Observed properties, by reply id. */
 enum {
@@ -31,6 +32,8 @@ enum {
 
 /* The reply id of an asynchronous loadfile. */
 #define LOAD_REPLY 100
+/* A stop's file probe (mpv_stop.h): this plus the probe's number. */
+#define PROBE_REPLY_BASE 0x10000
 
 /* Subtitles: text subtitles (SRT) in Inter at 10-foot size with a soft
  * shadow. The size is mpv's, in units of a 720-line screen. */
@@ -79,12 +82,10 @@ struct bs_mpv_player {
      * demuxer thread sits in a kernel read that `stop` can't interrupt,
      * and that handle never plays again, and mpv_terminate_destroy would
      * block until the read returns (found with a FUSE file whose reads
-     * block; a FIFO is cancelled fine). Past STUCK_NS the handle is
-     * abandoned: the next load starts a fresh one, and quitting doesn't
-     * wait for it. */
-    bool stopping;          /* a stop was sent, its end-file not seen yet */
-    int64_t stop_ns;
-    size_t abandoned;
+     * block; a FIFO is cancelled fine). A stuck handle is abandoned: the
+     * next load starts a fresh one, and quitting doesn't wait for it.
+     * When it counts as stuck: mpv_stop.h. */
+    bs_mpv_stop stop;
     int64_t cache_log_ns; /* the last demuxer cache debug line (log_cache_state) */
     /* Ticket 52: the HDMI ELD logged when the AO opened, checked again
      * when audio first starts (after the hold). */
@@ -107,29 +108,29 @@ struct bs_mpv_player {
 };
 
 static void flush_repeats(bs_mpv_player *p);
+static void log_message(bs_mpv_player *p, const mpv_event_log_message *m);
 static void on_sink_done(void *ctx, const bs_audio_sink_result *result);
 
-#define STUCK_NS 2000000000LL /* a stop's end-file normally comes in ~0.1 s */
+static int64_t now_ns(void) { return (int64_t)SDL_GetTicksNS(); }
 
-static bool stuck(const bs_mpv_player *p)
+/* Leaves a stuck handle (and its render context) running, unreferenced.
+ * `wait`: what the wait at quit read (NULL at a new load). */
+static void abandon(bs_mpv_player *p, const char *why, const bs_mpv_stop_wait_result *wait)
 {
-    return p->stopping &&(int64_t)SDL_GetTicksNS() - p->stop_ns > STUCK_NS;
-}
-
-/* Leaves a stuck handle (and its render context) running, unreferenced. */
-static void abandon(bs_mpv_player *p, const char *why)
-{
+    char read[96] = "";
+    if (wait)
+        snprintf(read, sizeof read, "; %.1f s of that read at quit, %zu events, none the end of file",
+                 (double)wait->listened_ns / 1e9, wait->events);
     BS_LOG_W("mpv",
-             "the stopped file never ended %.1f s after the stop (a read blocked on the Media Share?): leaving that "
+             "the stopped file never ended %.1f s after the stop%s (a read blocked on the Media Share?): leaving that "
              "mpv behind %s",
-             (double)((int64_t)SDL_GetTicksNS() - p->stop_ns) / 1e9, why);
+             (double)(now_ns() - p->stop.stop_ns) / 1e9, read, why);
     mpv_set_wakeup_callback(p->mpv, NULL, NULL);
     if (p->gl)
         mpv_render_context_set_update_callback(p->gl, NULL, NULL);
     p->mpv = NULL;
     p->gl = NULL;
-    p->stopping = false;
-    p->abandoned++;
+    bs_mpv_stop_abandoned(&p->stop, now_ns(), why, wait);
     p->ao_open = false; /* the next mpv's is closed */
 }
 
@@ -316,8 +317,8 @@ static void set_display_fps(bs_mpv_player *p, double fps)
 static int port_load(void *self, const bs_player_load *load)
 {
     bs_mpv_player *p = self;
-    if (p->mpv && stuck(p))
-        abandon(p, "and starting a new one");
+    if (p->mpv && bs_mpv_stop_stuck(&p->stop, now_ns()))
+        abandon(p, "at a new load", NULL);
     if (!start_mpv(p, load))
         return -1;
     if (p->release_on && !p->sink)
@@ -398,10 +399,9 @@ static void port_stop(void *self)
     p->current_entry = 0;
     const char *args[] = {"stop", NULL};
     command(p, 0, args);
-    if (!p->stopping) {
-        p->stopping = true; /* until its end-file: see stuck() */
-        p->stop_ns = (int64_t)SDL_GetTicksNS();
-    }
+    /* Until its end-file, or the probe finds no file to end: mpv_stop.h. */
+    uint64_t probe = bs_mpv_stop_sent(&p->stop, now_ns());
+    mpv_get_property_async(p->mpv, PROBE_REPLY_BASE + probe, "path", MPV_FORMAT_STRING);
 }
 
 static void port_fps(void *self, double fps)
@@ -552,31 +552,75 @@ void bs_mpv_player_destroy(bs_mpv_player *p)
 
 const bs_player_port *bs_mpv_player_port(bs_mpv_player *p) { return &p->port; }
 
-void bs_mpv_player_attach(bs_mpv_player *p, SDL_Window *window) { p->window = window; }
+void bs_mpv_player_attach(bs_mpv_player *p, SDL_Window *window)
+{
+    p->window = window;
+    bs_mpv_stop_attach(&p->stop);
+}
+
+/* A stop's file probe answered: true when it ends the stop (mpv_stop.h). */
+static bool probe_answer(bs_mpv_player *p, const mpv_event *ev)
+{
+    if (ev->reply_userdata <= PROBE_REPLY_BASE)
+        return false;
+    bool no_file = ev->error == MPV_ERROR_PROPERTY_UNAVAILABLE;
+    if (!bs_mpv_stop_probe_answer(&p->stop, ev->reply_userdata - PROBE_REPLY_BASE, no_file))
+        return false;
+    BS_LOG_D("mpv", "the stop found no file in mpv (nothing to end) after %.1f ms",
+             (double)(now_ns() - p->stop.stop_ns) / 1e6);
+    return true;
+}
+
+/* mpv's queue for the wait at quit (mpv_stop.h); mpv's log lines are
+ * still logged, so a slow stop says what mpv was doing. */
+static bs_mpv_stop_event quit_next(void *self, double timeout_s)
+{
+    bs_mpv_player *p = self;
+    mpv_event *ev = mpv_wait_event(p->mpv, timeout_s);
+    switch (ev->event_id) {
+    case MPV_EVENT_NONE:
+        return BS_MPV_STOP_EV_NONE;
+    case MPV_EVENT_END_FILE:
+        return BS_MPV_STOP_EV_END_FILE;
+    case MPV_EVENT_LOG_MESSAGE:
+        log_message(p, ev->data);
+        return BS_MPV_STOP_EV_OTHER;
+    case MPV_EVENT_GET_PROPERTY_REPLY:
+        return probe_answer(p, ev) ? BS_MPV_STOP_EV_NO_FILE : BS_MPV_STOP_EV_OTHER;
+    default:
+        return BS_MPV_STOP_EV_OTHER;
+    }
+}
+
+static int64_t quit_now(void *self)
+{
+    (void)self;
+    return now_ns();
+}
 
 void bs_mpv_player_detach(bs_mpv_player *p)
 {
+    /* The loop's end and the Player's destroy both detach: once. */
+    if (!bs_mpv_stop_detach(&p->stop))
+        return;
     if (p->mpv && (p->current_entry || p->awaiting_start))
         port_stop(p);
-    /* A stop still unanswered: give it STUCK_NS to end the file, else
-     * leave that mpv behind (mpv_terminate_destroy would wait on the
-     * blocked read, and bigscreen could never quit). */
-    /* Once past STUCK_NS, still read what is already queued (ticket 66):
-     * after the loop quits nothing drains, so a healthy stop's END_FILE
-     * can sit in the queue while the window and workers close. Only an
-     * empty queue (or a flood) past the limit counts as stuck. */
-    for (int late_events = 0; p->mpv && p->stopping;) {
-        bool late = stuck(p);
-        mpv_event *ev = mpv_wait_event(p->mpv, late ? 0 : 0.1);
-        if (ev->event_id == MPV_EVENT_END_FILE)
-            p->stopping = false;
-        else if (late && (ev->event_id == MPV_EVENT_NONE || ++late_events > 1000))
-            break;
+    /* A stop still unanswered: read mpv's queue until it ends the file or
+     * counts as stuck (mpv_stop.h), else leave that mpv behind
+     * (mpv_terminate_destroy would wait on the blocked read, and bigscreen
+     * could never quit). */
+    if (p->mpv && p->stop.stopping) {
+        bs_mpv_stop_wait_result wait =
+            bs_mpv_stop_wait(&p->stop, &(bs_mpv_stop_queue){.self = p, .next = quit_next, .now_ns = quit_now});
+        if (wait.stuck)
+            abandon(p, "at quit", &wait);
+        else
+            BS_LOG_D("mpv", "the stop ended %.1f ms after it was sent (%.1f ms read at quit, %zu events)",
+                     (double)(now_ns() - p->stop.stop_ns) / 1e6, (double)wait.listened_ns / 1e6, wait.events);
     }
-    if (p->mpv && p->stopping)
-        abandon(p, "so bigscreen can quit");
-    if (p->abandoned)
-        BS_LOG_W("mpv", "%zu mpv instance(s) stuck on the Media Share are left to the process exit", p->abandoned);
+    char summary[1024];
+    if (bs_mpv_stop_summary(&p->stop, now_ns(), summary, sizeof summary))
+        BS_LOG_W("mpv", "%s", summary);
     if (p->gl) {
         mpv_render_context_free(p->gl); /* needs the GL context current */
         p->gl = NULL;
@@ -855,6 +899,7 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
     while (p->mpv) {
         mpv_event *ev = mpv_wait_event(p->mpv, 0);
         if (ev->event_id == MPV_EVENT_NONE) {
+            bs_mpv_stop_looked(&p->stop, now_ns());
             bs_log_repeat_report r;
             if (bs_log_repeat_tick(&p->repeat, (int64_t)SDL_GetTicksNS(), &r))
                 log_repeats(&r);
@@ -866,6 +911,9 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
         switch (ev->event_id) {
         case MPV_EVENT_LOG_MESSAGE:
             log_message(p, ev->data);
+            break;
+        case MPV_EVENT_GET_PROPERTY_REPLY:
+            probe_answer(p, ev);
             break;
         case MPV_EVENT_COMMAND_REPLY:
             if (ev->reply_userdata == LOAD_REPLY && ev->error < 0 && p->awaiting_start) {
@@ -885,7 +933,7 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             break;
         case MPV_EVENT_END_FILE: {
             mpv_event_end_file *ef = ev->data;
-            p->stopping = false; /* mpv got past the file: not stuck */
+            bs_mpv_stop_end_file(&p->stop); /* mpv got past the file: not stuck */
             flush_repeats(p);    /* a run's count before the file's end */
             if (!p->current_entry || ef->playlist_entry_id != p->current_entry)
                 break; /* a file the core has already let go of */

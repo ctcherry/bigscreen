@@ -131,6 +131,13 @@ struct bs_core {
     bs_edge_scroll edge;
     /* Windows ticket 56: what took the last press, for the first key's log. */
     const char *taken_by;
+    /* Ticket 66: the first key's line, while its press is being handled
+     * (bs_core_first_key_now). */
+    struct {
+        bool pending;
+        const bs_raw_key *key;
+        char state[160];
+    } first_key;
 };
 
 /* Revisions are numbered across cores, so the renderer, which compares them,
@@ -715,10 +722,18 @@ static void log_first_key(bs_core *core, const bs_raw_key *key, const char *stat
              key->kernel_code, bs_action_name(action), what, taken);
 }
 
+void bs_core_first_key_now(bs_core *core)
+{
+    if (!core->first_key.pending || !first_key_bound(core))
+        return;
+    core->first_key.pending = false;
+    log_first_key(core, core->first_key.key, core->first_key.state);
+}
+
 void bs_core_on_key(bs_core *core, const bs_raw_key *key)
 {
-    char state[160];
-    bool first = key->down && bs_playback_first_key(core, core->playback, state, sizeof state);
+    bool first = key->down && bs_playback_first_key(core, core->playback, core->first_key.state,
+                                                    sizeof core->first_key.state);
     if (first)
         core->taken_by = NULL;
     bs_input_context ctx = input_context(core);
@@ -731,12 +746,16 @@ void bs_core_on_key(bs_core *core, const bs_raw_key *key)
         bs_core_on_text(core, edit);
         return;
     }
+    core->first_key.pending = first;
+    core->first_key.key = key;
     bs_input_mapper_on_key(core->mapper, key, monotonic_now(core), &ctx, emit_to_core, core);
-    if (!first)
-        return;
+    bool pending = core->first_key.pending;
+    core->first_key.pending = false;
+    if (!pending)
+        return; /* not the first key, or logged while its press was handled */
     /* Not bound, so no Action ran and this is still the same session. */
     if (first_key_bound(core))
-        log_first_key(core, key, state);
+        log_first_key(core, key, core->first_key.state);
     else
         bs_playback_first_key_again(core->playback);
 }
