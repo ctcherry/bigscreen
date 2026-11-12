@@ -45,11 +45,65 @@ bool bs_mpv_stop_stuck(const bs_mpv_stop *s, int64_t now_ns)
     return s->stopping && now_ns - s->stop_ns > BS_MPV_STOP_STUCK_NS;
 }
 
+/* An event read at now_ns, by name, into the first free kind or "more". */
+static void tally_add(bs_mpv_stop_tally *t, const char *name, int64_t now_ns)
+{
+    t->events++;
+    t->last_ns = now_ns;
+    if (!name)
+        name = "?";
+    for (size_t i = 0; i < t->used; i++) {
+        if (strncmp(t->kinds[i].name, name, sizeof t->kinds[i].name - 1) == 0) {
+            t->kinds[i].count++;
+            return;
+        }
+    }
+    if (t->used == BS_MPV_STOP_KINDS) {
+        t->more++;
+        return;
+    }
+    snprintf(t->kinds[t->used].name, sizeof t->kinds[t->used].name, "%s", name);
+    t->kinds[t->used++].count = 1;
+}
+
+void bs_mpv_stop_quit_log(bs_mpv_stop *s, const char *prefix, const char *text)
+{
+    size_t n = strlen(text);
+    while (n && (text[n - 1] == '\n' || text[n - 1] == '\r'))
+        n--;
+    snprintf(s->quit.last_log, sizeof s->quit.last_log, "[%s] %.*s", prefix, (int)n, text);
+}
+
+void bs_mpv_stop_tally_text(const bs_mpv_stop_tally *t, int64_t stop_ns, char *out, size_t size)
+{
+    if (!size)
+        return;
+    out[0] = '\0';
+    if (!t->events)
+        return;
+    size_t len = 0;
+    for (size_t i = 0; i < t->used && len < size; i++) {
+        int n = snprintf(out + len, size - len, "%s%s x%zu", i ? ", " : "", t->kinds[i].name, t->kinds[i].count);
+        len = n < 0 ? size : len + (size_t)n;
+    }
+    if (t->more && len < size) {
+        int n = snprintf(out + len, size - len, ", +%zu more", t->more);
+        len = n < 0 ? size : len + (size_t)n;
+    }
+    if (len < size) {
+        int n = snprintf(out + len, size - len, ", the last %.1f s after the stop", (double)(t->last_ns - stop_ns) / 1e9);
+        len = n < 0 ? size : len + (size_t)n;
+    }
+    if (t->last_log[0] && len < size)
+        snprintf(out + len, size - len, ", the last log line \"%s\"", t->last_log);
+}
+
 bs_mpv_stop_wait_result bs_mpv_stop_wait(bs_mpv_stop *s, const bs_mpv_stop_queue *q)
 {
     bs_mpv_stop_wait_result r = {0};
     if (!s->stopping)
         return r;
+    s->quit = (bs_mpv_stop_tally){0};
     int64_t start = q->now_ns(q->self);
     /* Observed before the wait: the stop to the loop's last look. */
     int64_t seen = s->looked_ns > s->stop_ns ? s->looked_ns - s->stop_ns : 0;
@@ -63,12 +117,15 @@ bs_mpv_stop_wait_result bs_mpv_stop_wait(bs_mpv_stop *s, const bs_mpv_stop_queue
         double timeout = late ? 0 : (double)(limit - now) / 1e9;
         if (timeout > BS_MPV_STOP_POLL_S)
             timeout = BS_MPV_STOP_POLL_S;
-        bs_mpv_stop_event ev = q->next(q->self, timeout);
+        const char *name = NULL;
+        bs_mpv_stop_event ev = q->next(q->self, timeout, &name);
         now = q->now_ns(q->self);
-        if (ev == BS_MPV_STOP_EV_NONE)
+        if (ev == BS_MPV_STOP_EV_NONE) {
             s->looked_ns = now; /* read to the end: what comes next is new */
-        else
+        } else {
             r.events++;
+            tally_add(&s->quit, name, now);
+        }
         if (ev == BS_MPV_STOP_EV_END_FILE || ev == BS_MPV_STOP_EV_NO_FILE) {
             s->stopping = false; /* "no file" comes only for the latest probe */
             continue;
@@ -100,10 +157,13 @@ static void verdict(bool answering, int64_t life_age_ns, bool short_form, char *
 void bs_mpv_stop_abandon_line(const bs_mpv_stop *s, int64_t now_ns, const char *why,
                               const bs_mpv_stop_wait_result *wait, char *out, size_t size)
 {
-    char read[96] = "";
-    if (wait)
-        snprintf(read, sizeof read, "; %.1f s of that read at quit, %zu events, none the end of file",
-                 (double)wait->listened_ns / 1e9, wait->events);
+    char read[640] = "";
+    if (wait) {
+        char what[512];
+        bs_mpv_stop_tally_text(&s->quit, s->stop_ns, what, sizeof what);
+        snprintf(read, sizeof read, "; %.1f s of that read at quit, %zu events, none the end of file%s%s",
+                 (double)wait->listened_ns / 1e9, wait->events, what[0] ? ": " : "", what);
+    }
     char because[128];
     verdict(s->answering, s->life_ns - s->stop_ns, false, because, sizeof because);
     snprintf(out, size, "mpv didn't finish stopping within %.1f s%s (%s): leaving that mpv behind %s",
@@ -112,7 +172,7 @@ void bs_mpv_stop_abandon_line(const bs_mpv_stop *s, int64_t now_ns, const char *
 
 void bs_mpv_stop_abandoned(bs_mpv_stop *s, int64_t now_ns, const char *why, const bs_mpv_stop_wait_result *wait)
 {
-    if (s->abandoned < BS_MPV_STOP_RECORDS)
+    if (s->abandoned < BS_MPV_STOP_RECORDS) {
         s->records[s->abandoned] = (bs_mpv_stop_record){.why = why,
                                                         .at_ns = now_ns,
                                                         .stop_age_ns = now_ns - s->stop_ns,
@@ -120,6 +180,9 @@ void bs_mpv_stop_abandoned(bs_mpv_stop *s, int64_t now_ns, const char *why, cons
                                                         .events = wait ? wait->events : 0,
                                                         .answering = s->answering,
                                                         .life_age_ns = s->life_ns - s->stop_ns};
+        if (wait)
+            s->records[s->abandoned].read = s->quit;
+    }
     s->abandoned++;
     s->stopping = false; /* the next handle has no stop */
 }
@@ -146,10 +209,12 @@ bool bs_mpv_stop_summary(bs_mpv_stop *s, int64_t now_ns, char *out, size_t size)
             break;
         }
         const bs_mpv_stop_record *r = &s->records[i];
-        char listened[96] = "";
+        char what[512];
+        bs_mpv_stop_tally_text(&r->read, r->at_ns - r->stop_age_ns, what, sizeof what);
+        char listened[640] = "";
         if (r->listened_ns > 0 || r->events)
-            snprintf(listened, sizeof listened, ", %.1f s of it read at quit (%zu events, no end of file)",
-                     (double)r->listened_ns / 1e9, r->events);
+            snprintf(listened, sizeof listened, ", %.1f s of it read at quit (%zu events%s%s, no end of file)",
+                     (double)r->listened_ns / 1e9, r->events, what[0] ? ": " : "", what);
         char ago[48] = "";
         if (now_ns - r->at_ns >= 50000000)
             snprintf(ago, sizeof ago, " %.1f s ago", (double)(now_ns - r->at_ns) / 1e9);

@@ -18,7 +18,7 @@
 #include "ui/dynlib.h"
 
 #define MPV_FUNCS(X)                                                                                        \
-    X(mpv_client_api_version) X(mpv_error_string) X(mpv_free) X(mpv_create) X(mpv_initialize)               \
+    X(mpv_client_api_version) X(mpv_error_string) X(mpv_event_name) X(mpv_free) X(mpv_create) X(mpv_initialize)               \
     X(mpv_terminate_destroy) X(mpv_set_option_string) X(mpv_command_async) X(mpv_set_property_async)        \
     X(mpv_get_property) X(mpv_get_property_async) X(mpv_get_property_string) X(mpv_observe_property)        \
     X(mpv_request_log_messages)                                                                             \
@@ -66,6 +66,7 @@ mpv_handle *mpv_create(void) { return load() ? FN(mpv_create)() : NULL; }
  * call from jumping to NULL. */
 unsigned long mpv_client_api_version(void) { return load() ? FN(mpv_client_api_version)() : 0; }
 const char *mpv_error_string(int error) { return load() ? FN(mpv_error_string)(error) : "libmpv isn't loaded"; }
+const char *mpv_event_name(mpv_event_id event) { return load() ? FN(mpv_event_name)(event) : "?"; }
 void mpv_free(void *data)
 {
     if (data && load())
