@@ -20,7 +20,8 @@
 #define MPV_FUNCS(X)                                                                                        \
     X(mpv_client_api_version) X(mpv_error_string) X(mpv_free) X(mpv_create) X(mpv_initialize)               \
     X(mpv_terminate_destroy) X(mpv_set_option_string) X(mpv_command_async) X(mpv_set_property_async)        \
-    X(mpv_get_property) X(mpv_get_property_string) X(mpv_observe_property) X(mpv_request_log_messages)      \
+    X(mpv_get_property) X(mpv_get_property_async) X(mpv_get_property_string) X(mpv_observe_property)        \
+    X(mpv_request_log_messages)                                                                             \
     X(mpv_wait_event) X(mpv_set_wakeup_callback) X(mpv_free_node_contents) X(mpv_render_context_create)     \
     X(mpv_render_context_set_update_callback) X(mpv_render_context_update) X(mpv_render_context_render)     \
     X(mpv_render_context_report_swap) X(mpv_render_context_free)
@@ -91,6 +92,10 @@ int mpv_set_property_async(mpv_handle *ctx, uint64_t reply_userdata, const char 
 int mpv_get_property(mpv_handle *ctx, const char *name, mpv_format format, void *data)
 {
     return load() ? FN(mpv_get_property)(ctx, name, format, data) : MPV_ERROR_UNINITIALIZED;
+}
+int mpv_get_property_async(mpv_handle *ctx, uint64_t reply_userdata, const char *name, mpv_format format)
+{
+    return load() ? FN(mpv_get_property_async)(ctx, reply_userdata, name, format) : MPV_ERROR_UNINITIALIZED;
 }
 char *mpv_get_property_string(mpv_handle *ctx, const char *name)
 {

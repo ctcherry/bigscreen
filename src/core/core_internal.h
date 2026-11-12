@@ -47,6 +47,12 @@ bool bs_core_help_shown(const bs_core *core);
 void bs_core_help_input(bs_core *core, bool close);
 /* "Exit bigscreen?" was answered Yes: the model's quit_requested goes true. */
 void bs_core_request_quit(bs_core *core);
+/* Windows tickets 56 and 66: the playback screen has said what it does
+ * with the press (bs_playback_note) and is about to do it: the first key's
+ * line is logged now, if this press is that key, before a stop's slow part
+ * (on Windows the display restore runs synchronously in it, about 0.9 s on
+ * winbox). Otherwise the line is logged once the press is handled. */
+void bs_core_first_key_now(bs_core *core);
 
 /* A manual mark on a Movie (later an Episode) by outside id: writes
  * state.db at once (store/state.c) and refreshes every screen, so ticks and

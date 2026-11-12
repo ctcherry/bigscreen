@@ -359,8 +359,8 @@ static void on_press(bs_core *core, bs_playback *p, bs_action a, int64_t now)
 {
     p->input_note = "acted";
     if (a == BS_ACTION_STOP) {
+        bs_playback_note(core, p, "stopped");
         bs_playback_stop(core, p);
-        p->input_note = "stopped";
         return;
     }
     if (p->dimmed) {
@@ -408,8 +408,8 @@ static void on_press(bs_core *core, bs_playback *p, bs_action a, int64_t now)
             hide(p);
             p->input_note = "hid the Playback Overlay";
         } else {
+            bs_playback_note(core, p, "stopped");
             bs_playback_stop(core, p);
-            p->input_note = "stopped";
         }
         break;
     case BS_ACTION_LEFT: /* on the buttons; never wraps */
@@ -461,15 +461,16 @@ void bs_playback_on_input(bs_core *core, bs_playback *p, const bs_action_event *
         if (!press)
             return;
         bool message = p->phase == BS_PLAYBACK_MESSAGE;
-        const char *note = "nothing while starting";
         if (a == BS_ACTION_SELECT || a == BS_ACTION_PLAY_PAUSE) {
+            /* A message: dismissing it ends the session. */
+            bs_playback_note(core, p, message ? "dismissed the message" : "nothing while starting");
             bs_playback_toggle_pause(core, p);
-            note = message ? "dismissed the message" : note;
         } else if (a == BS_ACTION_BACK || a == BS_ACTION_STOP) {
+            bs_playback_note(core, p, message ? "dismissed the message" : "stopped (starting)");
             bs_playback_stop(core, p);
-            note = message ? "dismissed the message" : "stopped (starting)";
+        } else {
+            bs_playback_note(core, p, "nothing while starting");
         }
-        p->input_note = note; /* after: a stop clears the session */
         return;
     }
     int64_t now = bs_pb_monotonic_now(core);
