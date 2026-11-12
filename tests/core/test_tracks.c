@@ -709,6 +709,75 @@ static void test_migration_7_keeps_audio_and_watch_state_and_drops_old_subtitles
     test_env_free(env);
 }
 
+/* ---- Closing (ticket 55) ------------------------------------------------------------------ */
+
+/* Closing with the picker open (ticket 55). A stop Action never reaches
+ * the session: the picker on top takes it. bs_core_closing ends the session
+ * anyway, while the Player and the art workers are there, so that
+ * bs_core_close, which runs after they are gone (cli.c), has nothing left
+ * to end. */
+static int gone_calls;
+static void art_gone(void *self, bool paused)
+{
+    (void)self;
+    (void)paused;
+    gone_calls++;
+}
+
+static void test_closing_with_the_picker_open_ends_the_session_first(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_film(env);
+    event(core, BS_PLAYER_TIME_POS, 600);
+    tap(core, BS_ACTION_MENU);
+    CHECK(picker_open(core));
+    forget_commands(env);
+    fake_artwork_reset(&env->artwork);
+    /* What the window's loop sent before: the picker takes it. */
+    tap(core, BS_ACTION_STOP);
+    CHECK(picker_open(core));
+    CHECK_INT(model(core)->playback.phase, BS_PLAYBACK_PLAYING);
+    CHECK_INT(fake_player_count(&env->player, "stop"), 0);
+
+    bs_core_closing(core);
+    CHECK(!picker_open(core));
+    CHECK_INT(model(core)->playback.phase, BS_PLAYBACK_OFF);
+    CHECK(bs_model_top(model(core))->kind != BS_SCREEN_playback);
+    CHECK_INT(fake_player_count(&env->player, "stop"), 1);
+    CHECK(fake_artwork_has(&env->artwork, "paused no")); /* art downloads resume, while the workers are there */
+    CHECK_INT(state_int(env, "SELECT resume_ms FROM watch_state WHERE key = 'tmdb:1001'"), 600000);
+
+    /* Again is harmless. Then the CLI's order: the Player and the art
+     * workers go before the core closes; the core touches neither. */
+    bs_core_closing(core);
+    CHECK_INT(fake_player_count(&env->player, "stop"), 1);
+    bs_artwork_port gone = {.self = NULL, .set_paused = art_gone};
+    env->ports.artwork = &gone;
+    env->ports.player = NULL;
+    gone_calls = 0;
+    test_env_stop(env);
+    CHECK_INT(gone_calls, 0);
+    test_env_free(env);
+}
+
+/* The same with the keys overlay open over the picker: it takes every
+ * Action first. */
+static void test_closing_with_the_keys_overlay_over_the_picker(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_film(env);
+    tap(core, BS_ACTION_MENU);
+    tap(core, BS_ACTION_SHOW_HELP);
+    CHECK(picker_open(core) && model(core)->help.active);
+    forget_commands(env);
+    bs_core_closing(core);
+    CHECK_INT(model(core)->playback.phase, BS_PLAYBACK_OFF);
+    CHECK_INT(fake_player_count(&env->player, "stop"), 1);
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on the Movies grid */
@@ -723,6 +792,8 @@ int main(void)
     RUN(test_more_languages_expands_in_place);
     RUN(test_back_closes_the_picker_without_a_change);
     RUN(test_the_picker_closes_when_the_file_ends);
+    RUN(test_closing_with_the_picker_open_ends_the_session_first);
+    RUN(test_closing_with_the_keys_overlay_over_the_picker);
     RUN(test_picking_a_subtitle_track_plays_and_remembers_it);
     RUN(test_picking_an_audio_track_plays_and_remembers_its_language);
     RUN(test_a_commentary_pick_is_for_this_time_only);

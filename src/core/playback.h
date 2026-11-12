@@ -155,6 +155,11 @@ bool bs_playback_autoplay_input(bs_core *core, bs_playback *p, const bs_action_e
 bool bs_playback_focus_button(bs_core *core, bs_playback *p, int button);
 /* The screen is leaving the stack some other way (the core closing). */
 void bs_playback_abandon(bs_core *core, bs_playback *p);
+/* The app is closing (ticket 55): ends the session whatever is on top of
+ * the playback screen (the track picker, an end screen), saving its Resume
+ * Point, stopping the Player and asking the display back, now. Again, or
+ * with nothing playing, is harmless. */
+void bs_playback_close(bs_core *core, bs_playback *p);
 void bs_playback_build_model(const bs_playback *p, bs_screen_model *model);
 
 /* ---- Track selection and pickers (playback_tracks.c, ticket 13) ----------------

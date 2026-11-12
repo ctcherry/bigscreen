@@ -466,6 +466,13 @@ void bs_playback_stop(bs_core *core, bs_playback *p)
 
 void bs_playback_abandon(bs_core *core, bs_playback *p) { bs_pb_finish(core, p, true, false, "closing"); }
 
+void bs_playback_close(bs_core *core, bs_playback *p)
+{
+    /* Not through the input: the picker on top would take the stop. */
+    bs_pb_finish(core, p, true, true, "closing");
+    bs_pb_switch_restore_now(core, p); /* no waiting for the audio device (ticket 52) */
+}
+
 void bs_playback_free(bs_core *core, bs_playback *p)
 {
     if (!p)

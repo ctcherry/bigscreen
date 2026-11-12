@@ -470,6 +470,13 @@ bs_core *bs_core_open_for_startup(const bs_startup *startup, const bs_ports *por
     return core;
 }
 
+void bs_core_closing(bs_core *core)
+{
+    if (!core)
+        return;
+    bs_playback_close(core, core->playback);
+}
+
 void bs_core_close(bs_core *core)
 {
     if (!core)

@@ -818,6 +818,10 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
         };
         rc = bs_app_os_run_window(os, NULL, &window);
         app_await_core(&a); /* the window always waits for it; this is in case it never ran */
+        /* The window's loop ended any session as it closed; this is in
+         * case it didn't: before the display is put back and the art
+         * workers go, never in bs_core_close (ticket 55). */
+        bs_core_closing(a.core);
     }
     /* The window is gone and the Resume Point saved. Put the display back,
      * stop listening, let go of the lock and tell the Supervisor before the
