@@ -242,9 +242,3 @@ void bs_playback_open_track_picker(bs_core *core, bs_playback *p, unsigned secti
         return;
     bs_core_push_screen(core, BS_SCREEN_track_picker, &(bs_track_picker_params){.sections = sections});
 }
-
-void bs_pb_tracks_close_picker(bs_core *core)
-{
-    if (bs_core_screen_depth(core) && bs_core_top_kind(core) == BS_SCREEN_track_picker)
-        bs_core_pop_screen(core);
-}

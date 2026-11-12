@@ -825,7 +825,8 @@ static void test_sync_carries_on_during_playback_while_images_wait(void)
     /* The new art is asked for, but the port stays paused until playback ends. */
     CHECK(fake_artwork_count(&env->artwork, "request poster radarr:4:") == 1);
     CHECK(!fake_artwork_has(&env->artwork, "paused no"));
-    press(core, BS_ACTION_BACK); /* stop */
+    press(core, BS_ACTION_BACK); /* "Stop watching?" */
+    ANSWER_STOP(core);           /* stop */
     CHECK(fake_artwork_has(&env->artwork, "paused no"));
     press(core, BS_ACTION_BACK);
     CHECK_INT(top_kind(core), BS_SCREEN_home);

@@ -380,6 +380,7 @@ static void test_a_mark_shows_on_the_poster_and_page_and_play_clears_it(void)
     loaded(core, 5400);
     CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK(model(core)->info.unplayable == NULL);
     press(core, BS_ACTION_BACK);
     CHECK(!grid_item(core, 0)->unplayable);
@@ -449,6 +450,7 @@ static void test_unplayable_movies_leave_continue_watching_and_recently_added(vo
     loaded(core, 5400);
     event(core, BS_PLAYER_TIME_POS, 600);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     press(core, BS_ACTION_BACK);
     /* Movie 02 fails. */
     play(core, 1);
@@ -502,6 +504,7 @@ static void test_an_unplayable_episode_keeps_its_next_up_card_with_the_mark(void
     event(core, BS_PLAYER_TIME_POS, 2690);
     event(core, BS_PLAYER_PERCENT_POS, 99.6);
     press(core, BS_ACTION_STOP); /* (Back would dismiss the Next Episode prompt) */
+    ANSWER_STOP(core);
     CHECK_INT(top_kind(core), BS_SCREEN_series_page);
     press(core, BS_ACTION_BACK);
     test_open_section(core, BS_RAIL_HOME);
@@ -762,7 +765,8 @@ static void test_back_works_while_waiting_mid_play(void)
     cache_reading(core, true);
     advance(env, 6000);
     CHECK(pb(core)->waiting);
-    press(core, BS_ACTION_BACK); /* the overlay isn't up: Back stops */
+    press(core, BS_ACTION_BACK); /* the overlay isn't up: Back asks */
+    ANSWER_STOP(core);           /* Stop */
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     CHECK_INT(fake_player_count(&env->player, "stop"), 1);
     CHECK_INT(watch_column(env, "resume_ms", "tmdb:1001"), 600000);

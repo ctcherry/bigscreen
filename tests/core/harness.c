@@ -156,6 +156,17 @@ static bs_core *opened(bs_core *core)
     return core;
 }
 
+bool test_answer_stop(bs_core *core)
+{
+    const bs_screen_model *m = bs_core_model(core);
+    if (!m->overlay.active || m->overlay.kind != BS_SCREEN_exit_confirm || !m->overlay.title ||
+        strcmp(m->overlay.title, "Stop watching?") != 0)
+        return false;
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_RIGHT});
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_SELECT});
+    return true;
+}
+
 bs_core *test_env_start(test_env *env)
 {
     if (!env->config_result)

@@ -352,14 +352,15 @@ bool bs_pb_autoplay_on_eof(bs_core *core, bs_playback *p)
 
 int64_t bs_pb_autoplay_next_deadline_ms(const bs_playback *p)
 {
-    if (!running(p) || !p->prompt_up || p->countdown_due_ms < 0)
+    /* "Stop watching?" holds the countdown (ticket 68); it paused, too. */
+    if (!running(p) || !p->prompt_up || p->countdown_due_ms < 0 || p->stop_asked)
         return -1;
     return bs_pb_min_deadline(p->countdown_step_ms, p->countdown_due_ms);
 }
 
 bool bs_pb_autoplay_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 {
-    if (!running(p) || !p->prompt_up || p->countdown_due_ms < 0)
+    if (!running(p) || !p->prompt_up || p->countdown_due_ms < 0 || p->stop_asked)
         return false;
     if (now_ms >= p->countdown_due_ms) {
         play_next(core, p, true, true, "Next Episode countdown");

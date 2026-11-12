@@ -190,6 +190,10 @@ struct bs_playback {
     int64_t started_ms;      /* monotonic: Play (or the next Episode) */
     bool first_key_seen;
     const char *input_note;  /* what the playback screen did with the last press */
+
+    /* -- ticket 68: "Stop watching?" (playback_overlay.c) -- */
+    bool stop_asked;         /* the dialog is up over the playback screen */
+    bool stop_resume;        /*   and it paused playback: Keep watching plays on */
 };
 
 int64_t bs_pb_monotonic_now(const bs_core *core);
@@ -203,6 +207,9 @@ void bs_pb_begin_playing(bs_core *core, bs_playback *p);
 void bs_pb_start_saving(bs_core *core, bs_playback *p);
 /* Mirrors a pause or resume into the session (saves on pause). */
 void bs_pb_set_paused(bs_core *core, bs_playback *p, bool paused);
+/* Closes an overlay over the playback screen (the track picker, "Stop
+ * watching?"): the session ends or changes under it. */
+void bs_pb_close_overlays(bs_core *core);
 /* Ends the session: save, stop the Player, release the art, pop the screen. */
 void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, const char *why);
 /* The earlier of two monotonic deadlines, where -1 means none. */
@@ -269,9 +276,6 @@ void bs_pb_tracks_on_loaded(bs_core *core, bs_playback *p);
 bool bs_pb_tracks_on_list(bs_core *core, bs_playback *p, const bs_player_event *e);
 /* Frees the session's tracks (from clear_session). */
 void bs_pb_tracks_free(bs_playback *p);
-/* Closes the track picker if it is the screen on top (the session ends
- * under it). */
-void bs_pb_tracks_close_picker(bs_core *core);
 
 /* playback_overlay.c (ticket 12), called from playback.c: */
 /* Playing starts (from bs_pb_begin_playing): the overlay's state resets. */

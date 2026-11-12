@@ -229,6 +229,7 @@ static void test_an_episode_resumes_and_marks_watched_at_the_threshold(void)
     loaded(core, 0);
     play_to(core, 600);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(resume_of(env, EP(5101)), 600000);
     CHECK(activity_of(env, PINES) > 0);
     CHECK_STR(main_label(core), "Play S1·E1");
@@ -250,6 +251,7 @@ static void test_a_multi_episode_file_plays_once_and_tracks_every_episode(void)
     loaded(core, 0);
     play_to(core, 900);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(resume_of(env, EP(5202)), 900000);
     CHECK_INT(resume_of(env, EP(5203)), 900000);
     CHECK(focus_row(core, "Season 2", "S2·E2–E3"));
@@ -545,6 +547,42 @@ static void test_the_countdown_holds_while_paused(void)
     test_env_free(env);
 }
 
+/* Ticket 68: "Stop watching?" (from the stop key; Back would dismiss the
+ * prompt) holds the countdown; Keep watching lets it run on, and the
+ * Auto-play that follows asks nothing. */
+static void test_the_countdown_holds_while_stop_watching_is_up(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, PINES);
+    loaded(core, 2400);
+    play_to(core, 2400);
+    advance_s(env, 3);
+    CHECK_INT(pb(core)->countdown_s, 7);
+    press(core, BS_ACTION_STOP);
+    CHECK(model(core)->overlay.active);
+    CHECK_STR(model(core)->overlay.title, "Stop watching?");
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PAUSED);
+    advance_s(env, 60);
+    CHECK_INT(pb(core)->countdown_s, 7);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    /* Even if the Player plays on under it (unpaused from elsewhere), the
+     * countdown doesn't fire while the dialog is up. */
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_PAUSE, .flag = false});
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    CHECK(bs_core_next_deadline_ms(core) < 0 || bs_core_next_deadline_ms(core) > env->clock.monotonic_ms + 7000);
+    advance_s(env, 60);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    CHECK(model(core)->overlay.active);
+    press(core, BS_ACTION_SELECT); /* Keep watching */
+    CHECK(!model(core)->overlay.active);
+    advance_s(env, 1);
+    CHECK_INT(fake_player_count(&env->player, "load "), 2);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK(!model(core)->overlay.active);
+    test_env_free(env);
+}
+
 static void test_the_end_of_the_file_during_the_countdown_auto_plays_at_once(void)
 {
     test_env *env = test_env_new();
@@ -584,6 +622,7 @@ static void test_an_auto_played_episode_resumes_from_its_resume_point(void)
     loaded(core, 0);
     play_to(core, 600);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK(focus_row(core, "Season 1", "S1·E1"));
     press(core, BS_ACTION_SELECT);
     loaded(core, 0);
@@ -824,6 +863,7 @@ static void test_the_next_episode_button_is_hidden_when_the_next_one_cannot_play
     CHECK_STR(focus_last_overlay_button(core), "Subtitles");
     press(core, BS_ACTION_BACK);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     play_row(core, PINES, "Season 2", "S2·E6"); /* S3·E1 is missing */
     loaded(core, 0);
     play_to(core, 600);
@@ -852,6 +892,7 @@ static void test_no_display_restore_between_auto_played_episodes_and_one_at_the_
     CHECK_INT(fake_display_count(&env->display, ""), 1);
     play_to(core, 600);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(top_kind(core), BS_SCREEN_series_page);
     CHECK_INT(fake_display_count(&env->display, "restore"), 1);
     CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
@@ -881,6 +922,7 @@ static void test_sonarrs_frame_rate_switches_early_and_once_across_auto_play(voi
     CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
     CHECK_INT(fake_display_count(&env->display, ""), 1);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
     test_env_free(env);
 }
@@ -928,6 +970,7 @@ static void test_focus_returns_to_the_row_started_from(void)
     loaded(core, 0);
     play_to(core, 600);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(focused_section(core), BS_SECTION_EPISODE_LIST);
     CHECK_STR(focused_line(core), "S1·E3");
     test_env_free(env);
@@ -944,6 +987,7 @@ static void test_focus_moves_to_the_main_button_when_it_moved_on(void)
     loaded(core, 0);
     play_to(core, 600);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(top_kind(core), BS_SCREEN_series_page);
     CHECK_INT(focused_section(core), BS_SECTION_BUTTONS);
     CHECK_STR(focused_line(core), "Play S1·E2");
@@ -1010,6 +1054,7 @@ static void test_a_playback_return_overrides_a_hand_picked_season(void)
     loaded(core, 0);
     play_to(core, 600);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(top_kind(core), BS_SCREEN_series_page);
     CHECK_STR(main_label(core), "Play S1·E1");
     CHECK_STR(selected_tab(core), "Season 1");
@@ -1057,6 +1102,7 @@ static void test_a_menu_mark_does_not_move_focus_to_the_main_button(void)
     loaded(core, 0);
     play_to(core, 600);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK(mark_row(core, "Season 1", "S1·E1"));
     CHECK_INT(focused_section(core), BS_SECTION_EPISODE_LIST);
     CHECK_STR(focused_line(core), "S1·E1");
@@ -1206,7 +1252,8 @@ static void test_a_subtitle_pick_carries_across_the_series_and_auto_resets_it(vo
 
     /* Another Episode of the Series, started by hand: Auto there too. */
     press(core, BS_ACTION_BACK); /* the overlay hides */
-    press(core, BS_ACTION_BACK); /* stops */
+    press(core, BS_ACTION_BACK); /* "Stop watching?" */
+    ANSWER_STOP(core);           /* stops */
     play_row(core, PINES, "Season 2", "S2·E1");
     bs_ptr_list_clear(&env->player.commands, free);
     loaded_with_subtitles(core);
@@ -1258,6 +1305,7 @@ int main(void)
     RUN(test_ok_on_the_prompt_plays_the_next_episode_now);
     RUN(test_back_dismisses_the_prompt_and_the_file_ends_to_the_series_page);
     RUN(test_the_countdown_holds_while_paused);
+    RUN(test_the_countdown_holds_while_stop_watching_is_up);
     RUN(test_the_end_of_the_file_during_the_countdown_auto_plays_at_once);
     RUN(test_after_a_multi_episode_file_auto_play_continues_after_its_last_episode);
     RUN(test_an_auto_played_episode_resumes_from_its_resume_point);

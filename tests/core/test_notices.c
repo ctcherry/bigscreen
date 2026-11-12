@@ -396,7 +396,8 @@ static void test_a_notice_raised_during_playback_toasts_after_it(void)
     advance(env, 10 * BS_NOTICE_TOAST_MS);
     CHECK(model(core)->notices.toast == NULL);
 
-    press(core, BS_ACTION_BACK); /* stop: back on the page */
+    press(core, BS_ACTION_BACK); /* "Stop watching?" */
+    ANSWER_STOP(core);           /* stop: back on the page */
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     CHECK(model(core)->notices.toast != NULL);
     CHECK_INT(model(core)->next_deadline_ms, env->clock.monotonic_ms + BS_NOTICE_TOAST_MS);

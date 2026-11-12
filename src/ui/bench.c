@@ -500,8 +500,9 @@ static void build_script(bs_bench *b)
     /* The way back from playback (ticket 41): on the next three Movies,
      * open the page, Play (its first button) with the stand-in Player
      * (bench_player.h: no file, no display switch), let the playback
-     * screen draw every vsync for a few seconds, Stop, and watch the
-     * page's first frames back; then close it. */
+     * screen draw every vsync for a few seconds, Stop (stop, then Right
+     * and OK in "Stop watching?", ticket 68), and watch the page's first
+     * frames back; then close it. */
     add_step(b, t, S_PHASE, NULL, P_RETURN);
     for (int m = 0; m < 3; m++) {
         key_tap(b, t, "Return");
@@ -509,7 +510,9 @@ static void build_script(bs_bench *b)
         key_tap(b, t, "Return");
         t += 5000;
         add_step(b, t, S_ACT, NULL, BS_ACTION_STOP);
-        t += 2500;
+        add_step(b, t + 300, S_ACT, NULL, BS_ACTION_RIGHT);
+        add_step(b, t + 600, S_ACT, NULL, BS_ACTION_SELECT);
+        t += 600 + 2500;
         key_tap(b, t, "Escape");
         t += 900;
         key_tap(b, t, "Right");

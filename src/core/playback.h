@@ -43,6 +43,9 @@
  * Stopping (Back, the stop Action, the end of the file, the core closing):
  * save, stop the Player, release the Artwork downloads, pop the playback
  * screen so focus is back on the page's button, and refresh every screen.
+ * Back and stop while it plays or is paused ask first (ticket 68, "Stop
+ * watching?"); the end of the file, Auto-play, a failure and closing
+ * don't.
  *
  * Episodes and Auto-play (playback_autoplay.c, ticket 14): an Episode's
  * file comes from Library Rules (bs_library_episode_file) through Sonarr's
@@ -140,16 +143,27 @@ const char *bs_playback_input_note(const bs_playback *p);
 bool bs_playback_holding(const bs_playback *p);
 /* OK / Space / play_pause. */
 void bs_playback_toggle_pause(bs_core *core, bs_playback *p);
-/* Back / stop: stops at once and returns to the page (also dismisses a
- * start-failure message). */
+/* Stops at once and returns to the page (also dismisses a start-failure
+ * message): Back or stop while starting or in the hold, and Stop in "Stop
+ * watching?". */
 void bs_playback_stop(bs_core *core, bs_playback *p);
+/* Ticket 68: Back (with nothing open for it to close) and stop, while
+ * playing or paused, open "Stop watching?" (the exit_confirm screen with
+ * BS_CONFIRM_STOP) over the playback screen, Keep watching focused. Opening
+ * it pauses playback if it was playing; the display stays as it is. The
+ * answer: Stop stops as bs_playback_stop; Keep watching (or Back) closes
+ * it and plays on if it paused it, else it stays paused. While it is up
+ * the Next Episode countdown can't fire. */
+void bs_playback_answer_stop(bs_core *core, bs_playback *p, bool stop);
+/* The dialog left the stack (answered, or closed under it). */
+void bs_playback_stop_closed(bs_playback *p);
 /* Every Action the playback screen gets, presses and releases
  * (playback_overlay.c, ticket 12): the Playback Overlay, seeking and
  * scrubbing, chapters, waking from the burn-in dim. With the overlay
  * hidden: OK/Space/play_pause pause and show it (focused on the progress
  * bar), Left/Right seek -/+10 s with the mini progress bar, Up/Down show
  * it focused on the buttons, Menu (the track picker, ticket 13), Back
- * stops. Shown: on the bar Left/Right seek, Down goes to the buttons; on
+ * and stop ask "Stop watching?" (ticket 68). Shown: on the bar Left/Right seek, Down goes to the buttons; on
  * the buttons Left/Right move between them, Up goes to the bar, OK
  * presses; Back hides it. Holding a seek key past 400 ms scrubs a preview
  * marker, seeking once on release; Back cancels. Shift (fast_modifier),

@@ -131,7 +131,8 @@ static void watch_until(test_env *env, int index, double s, double duration_s)
     press(env->core, BS_ACTION_SELECT);
     loaded(env->core, duration_s);
     play_to(env->core, s, duration_s);
-    press(env->core, BS_ACTION_BACK); /* stop: back on the page */
+    press(env->core, BS_ACTION_BACK); /* "Stop watching?" */
+    ANSWER_STOP(env->core);             /* Stop: back on the page */
     press(env->core, BS_ACTION_BACK); /* the grid */
 }
 
@@ -499,7 +500,8 @@ static void test_pause_saves_and_holds_the_saves_until_resumed(void)
     test_env_free(env);
 }
 
-static void test_back_stops_at_once_saves_and_returns_to_the_starting_button(void)
+/* Back asks "Stop watching?" (ticket 68); Stop there stops at once. */
+static void test_back_and_stop_saves_and_returns_to_the_starting_button(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env, NULL);
@@ -511,6 +513,7 @@ static void test_back_stops_at_once_saves_and_returns_to_the_starting_button(voi
     play_to(core, 900, 5400);
     fake_artwork_reset(&env->artwork);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_STR(fake_player_last(&env->player, ""), "stop");
     CHECK(fake_artwork_has(&env->artwork, "paused no"));
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
@@ -536,6 +539,7 @@ static void test_play_returns_focus_to_play_which_now_reads_resume(void)
     loaded(core, 5400);
     play_to(core, 125, 5400);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_STR(focused_line(core), "Resume from 2:05");
     press(core, BS_ACTION_BACK);
     CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
@@ -552,6 +556,7 @@ static void test_the_stop_action_and_closing_also_save(void)
     loaded(core, 5400);
     play_to(core, 200, 5400);
     press(core, BS_ACTION_STOP);
+    ANSWER_STOP(core);
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     CHECK_INT(resume_of(env, "tmdb:1001"), 200000);
 
@@ -628,6 +633,7 @@ static void test_stopping_near_the_start_clears_an_earlier_resume_point(void)
     loaded(core, 5400);
     play_to(core, 30, 5400);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(resume_of(env, "tmdb:1001"), -1);
     CHECK_STR(focused_line(core), "Play"); /* Play from start went with it */
     test_env_free(env);
@@ -651,6 +657,7 @@ static void test_passing_90_percent_marks_it_watched_and_stop_saves_no_resume_po
     CHECK_INT(resume_of(env, "tmdb:1001"), -1);
     play_to(core, 950, 1000);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(resume_of(env, "tmdb:1001"), -1);
     CHECK_INT(watch_column(env, "watched", "tmdb:1001"), 1);
     const bs_model_section *b = bs_model_find_section(model(core), BS_SECTION_BUTTONS);
@@ -721,6 +728,7 @@ static void test_the_log_tells_a_stop_from_the_end_of_the_file(void)
     loaded(core, 5400);
     play_to(core, 200, 5400);
     press(core, BS_ACTION_STOP);
+    ANSWER_STOP(core);
     CHECK_CONTAINS(log_buf, "stopped by the user: tmdb:1001 closed");
     CHECK(!strstr(log_buf, "tmdb:1001 ended"));
 
@@ -807,7 +815,7 @@ int main(void)
     RUN(test_a_resume_point_under_5_s_resumes_from_0);
     RUN(test_the_resume_point_is_saved_about_every_10_s_while_playing);
     RUN(test_pause_saves_and_holds_the_saves_until_resumed);
-    RUN(test_back_stops_at_once_saves_and_returns_to_the_starting_button);
+    RUN(test_back_and_stop_saves_and_returns_to_the_starting_button);
     RUN(test_play_returns_focus_to_play_which_now_reads_resume);
     RUN(test_the_stop_action_and_closing_also_save);
     RUN(test_back_while_starting_stops_without_saving);

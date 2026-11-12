@@ -66,8 +66,10 @@ static inline const bs_model_item *grid_item(bs_core *core, const char *key)
  * the grid doesn't have it. */
 static inline bool open_series(bs_core *core, const char *key)
 {
-    while (bs_model_top(model(core))->kind != BS_SCREEN_series_grid && model(core)->screen_count > 1)
+    while (bs_model_top(model(core))->kind != BS_SCREEN_series_grid && model(core)->screen_count > 1) {
         press(core, BS_ACTION_BACK);
+        test_answer_stop(core); /* playback asks "Stop watching?" (ticket 68) */
+    }
     open_series_grid(core);
     const bs_model_section *g = grid(core);
     int index = -1;

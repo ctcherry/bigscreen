@@ -11,6 +11,7 @@
 #include "core/library.h"
 #include "core/log.h"
 #include "core/path_map.h"
+#include "core/screens/screen.h"
 #include "core/store/db.h"
 #include "core/store/state.h"
 #include "core/tunables.h"
@@ -292,6 +293,13 @@ void bs_pb_begin_playing(bs_core *core, bs_playback *p)
     bs_pb_fail_on_progress(core, p); /* the watchdog (ticket 21) */
 }
 
+void bs_pb_close_overlays(bs_core *core)
+{
+    const bs_screen *content = bs_core_content_screen(core);
+    if (bs_core_overlay_on_top(core) && content && content->kind == BS_SCREEN_playback)
+        bs_core_pop_screen(core);
+}
+
 /* Ends the session: saves, stops the Player, releases the art, and pops the
  * playback screen unless it is already leaving. */
 void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, const char *why)
@@ -322,10 +330,11 @@ void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, con
         p->chain = (struct bs_pb_chain){0};
     }
     clear_session(p);
-    /* A picker open when the file ended (ticket 13), also when the next
-     * Episode or an end screen follows (ticket 14). */
+    /* A picker (ticket 13) or "Stop watching?" (ticket 68) open when the
+     * file ended, also when the next Episode or an end screen follows
+     * (ticket 14). */
     if (pop || continuing)
-        bs_pb_tracks_close_picker(core);
+        bs_pb_close_overlays(core);
     if (pop && bs_core_screen_depth(core) && bs_core_top_kind(core) == BS_SCREEN_playback)
         bs_core_pop_screen(core);
     if (changed)
