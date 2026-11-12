@@ -1,6 +1,7 @@
 /* The idle wakeup bar's rules; see bench_rules.h. */
 #include "ui/bench_rules.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -290,4 +291,70 @@ void bs_bench_present_summarize(const bs_bench_present *recs, size_t n, int phas
         out->latency_p50_ms = out->latency_p95_ms = -1;
     }
     free(lat);
+}
+
+bs_bench_window_mode bs_bench_phase_mode(long frames, long fullscreen_frames)
+{
+    return frames > 0 && fullscreen_frames >= frames ? BS_BENCH_FULLSCREEN : BS_BENCH_WINDOWED;
+}
+
+void bs_bench_frame_bars(bs_bench_window_mode mode, const bs_bench_frame_stats *s, bs_bench_frame_verdict *out)
+{
+    memset(out, 0, sizeof *out);
+    bool fullscreen = mode == BS_BENCH_FULLSCREEN;
+    double half = s->period_ms / 2;
+    out->cost_judged = !fullscreen;
+    out->cost_has_gpu = !isnan(s->cpu_gpu_p95_ms);
+    out->cost_ms = out->cost_has_gpu ? s->cpu_gpu_p95_ms : s->cpu_p95_ms;
+    out->cost_ok = !isnan(out->cost_ms) && out->cost_ms <= half;
+    out->missed_pct = s->slots ? 100.0 * (double)s->missed / (double)s->slots : 0;
+    out->missed_ok = s->slots > 0 && out->missed_pct <= BS_BENCH_MISSED_BAR_PCT;
+    out->interval_judged = fullscreen;
+    out->interval_limit_ms = BS_BENCH_INTERVAL_P99_PERIODS * s->period_ms;
+    out->interval_ok = s->slots > 0 && !isnan(s->interval_p99_ms) && s->interval_p99_ms <= out->interval_limit_ms;
+}
+
+bs_bench_pin bs_bench_clock_pin(const bs_bench_gpu_clocks *c)
+{
+    if (!c->known || c->min_mhz <= 0 || c->max_mhz <= 0 || c->top_mhz <= 0)
+        return BS_BENCH_PIN_UNKNOWN;
+    if (c->min_mhz < c->max_mhz - 0.5)
+        return BS_BENCH_PIN_NONE;
+    return c->min_mhz >= c->top_mhz - 0.5 ? BS_BENCH_PIN_TOP : BS_BENCH_PIN_BELOW;
+}
+
+bool bs_bench_clock_held(double p50_mhz, double pin_mhz)
+{
+    return pin_mhz > 0 && p50_mhz >= 0.95 * pin_mhz;
+}
+
+/* One "echo <mhz> | sudo tee <file>" line. */
+static int tee_line(char *out, size_t n, int at, double mhz, const char *path)
+{
+    size_t left = (size_t)at < n ? n - (size_t)at : 0;
+    return at + snprintf(left ? out + at : NULL, left, "echo %.0f | sudo tee %s\n", mhz, path);
+}
+
+int bs_bench_pin_commands(const bs_bench_gpu_clocks *c, char *out, size_t n)
+{
+    if (n)
+        out[0] = '\0';
+    bs_bench_pin pin = bs_bench_clock_pin(c);
+    if (pin == BS_BENCH_PIN_UNKNOWN)
+        return 0;
+    /* Already pinned, "as now" would undo nothing: the hardware's range
+     * instead (a reboot also puts the driver's defaults back). */
+    double min = pin == BS_BENCH_PIN_NONE ? c->min_mhz : c->floor_mhz;
+    double max = pin == BS_BENCH_PIN_NONE ? c->max_mhz : c->top_mhz;
+    int at = 0;
+    size_t left = n;
+    at += snprintf(out, left, "# pin at the top clock (max first: the driver refuses min > max)\n");
+    at = tee_line(out, n, at, c->top_mhz, c->max_path);
+    at = tee_line(out, n, at, c->top_mhz, c->min_path);
+    left = (size_t)at < n ? n - (size_t)at : 0;
+    at += snprintf(left ? out + at : NULL, left, "# undo: %s (min first; a reboot also undoes it)\n",
+                   pin == BS_BENCH_PIN_NONE ? "the limits as they are now" : "the hardware's range");
+    at = tee_line(out, n, at, min, c->min_path);
+    at = tee_line(out, n, at, max, c->max_path);
+    return at;
 }

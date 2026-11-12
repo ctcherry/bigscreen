@@ -171,6 +171,50 @@ double bs_bench_os_gpu_mhz(double *max_mhz)
     return freq_fd >= 0 ? read_mhz(freq_fd) : -1;
 }
 
+static double read_mhz_at(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    double v = read_mhz(fd);
+    close(fd);
+    return v;
+}
+
+/* Ticket 60: the same card's limits. i915: cardN/gt_{min,max,RPn,RP0}_freq_mhz;
+ * xe: cardN/device/tile0/gt0/freq0/{min,max,rpn,rp0}_freq. */
+void bs_bench_os_gpu_clocks(bs_bench_gpu_clocks *out)
+{
+    static const struct {
+        const char *driver, *dir, *min, *max, *floor, *top;
+    } kinds[] = {{"i915", "", "gt_min_freq_mhz", "gt_max_freq_mhz", "gt_RPn_freq_mhz", "gt_RP0_freq_mhz"},
+                 {"xe", "device/tile0/gt0/freq0/", "min_freq", "max_freq", "rpn_freq", "rp0_freq"}};
+    memset(out, 0, sizeof *out);
+    for (int card = 0; card < 8; card++) {
+        for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+            char path[160];
+            snprintf(path, sizeof path, "/sys/class/drm/card%d/%s%s", card, kinds[k].dir, kinds[k].top);
+            double top = read_mhz_at(path);
+            if (top <= 0)
+                continue;
+            snprintf(path, sizeof path, "/sys/class/drm/card%d/%s%s", card, kinds[k].dir, kinds[k].floor);
+            out->floor_mhz = read_mhz_at(path);
+            snprintf(out->min_path, sizeof out->min_path, "/sys/class/drm/card%d/%s%s", card, kinds[k].dir,
+                     kinds[k].min);
+            snprintf(out->max_path, sizeof out->max_path, "/sys/class/drm/card%d/%s%s", card, kinds[k].dir,
+                     kinds[k].max);
+            out->min_mhz = read_mhz_at(out->min_path);
+            out->max_mhz = read_mhz_at(out->max_path);
+            out->top_mhz = top;
+            out->driver = kinds[k].driver;
+            out->known = out->min_mhz > 0 && out->max_mhz > 0;
+            return;
+        }
+    }
+}
+
+const char bs_bench_os_gpu_clock_hint[] = "";
+
 /* starttime in /proc/self/stat is clock ticks since boot, so the clock to
  * hold it against is CLOCK_BOOTTIME. */
 double bs_bench_os_since_start_ms(void)
