@@ -129,6 +129,8 @@ bool bs_gfx_prewarm(void);
 /* Frames ended so far (bs_gfx_end): the number of the frame being drawn,
  * for caches that keep what this frame uses. */
 long bs_gfx_frame_number(void);
+/* The draw calls of the last frame ended (the bench's trace). */
+long bs_gfx_last_frame_draws(void);
 
 /* For text.c: the atlas texture and one glyph quad in window pixels. */
 void bs_gfx_set_atlas(unsigned texture, int atlas_size);
