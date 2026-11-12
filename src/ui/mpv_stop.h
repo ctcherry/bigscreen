@@ -43,6 +43,11 @@
  * at the first detach. Detach is idempotent: the loop's end and the
  * Player's destroy both call it.
  *
+ * What the wait at quit read is tallied, so an abandon at quit says what
+ * mpv was doing: each event's name with its count (a fixed number of
+ * names; the rest counted as "more"), when the last one came after the
+ * stop, and the last mpv log line read, cut short.
+ *
  * Pure (the caller passes the time, and the queue behind an interface), so
  * tests/ui/ can drive it with a scripted queue.
  */
@@ -58,6 +63,10 @@
 #define BS_MPV_STOP_POLL_S 0.1            /* the wait's step before the limit */
 #define BS_MPV_STOP_LATE_EVENTS 1000      /* past the limit: at most this many more events read */
 #define BS_MPV_STOP_RECORDS 4             /* abandons described in the summary; more are counted */
+#define BS_MPV_STOP_KINDS 6               /* event names tallied at quit; more are counted */
+#define BS_MPV_STOP_NAME 40               /* an event's name, e.g. "property-change(core-idle)" */
+#define BS_MPV_STOP_LOG_TEXT 81           /* the last mpv log line read at quit: 80 chars */
+#define BS_MPV_STOP_TRACE_NS 1000000000LL /* at quit, events read this long after the stop are logged */
 
 /* What the wait read from mpv's queue. */
 typedef enum bs_mpv_stop_event {
@@ -67,12 +76,28 @@ typedef enum bs_mpv_stop_event {
     BS_MPV_STOP_EV_OTHER,    /* anything else (log lines, property changes, the probe's "a file") */
 } bs_mpv_stop_event;
 
-/* mpv's queue (mpv_wait_event) and the clock, for bs_mpv_stop_wait. */
+/* mpv's queue (mpv_wait_event) and the clock, for bs_mpv_stop_wait.
+ * `next` sets *name to the event's name (mpv_event_name(), or e.g.
+ * "property-change(core-idle)"), valid until the next call; NULL when
+ * nothing came. */
 typedef struct bs_mpv_stop_queue {
     void *self;
-    bs_mpv_stop_event (*next)(void *self, double timeout_s);
+    bs_mpv_stop_event (*next)(void *self, double timeout_s, const char **name);
     int64_t (*now_ns)(void *self);
 } bs_mpv_stop_queue;
+
+/* What the wait at quit read. Fixed size: no allocation. */
+typedef struct bs_mpv_stop_tally {
+    struct {
+        char name[BS_MPV_STOP_NAME];
+        size_t count;
+    } kinds[BS_MPV_STOP_KINDS];
+    size_t used;    /* kinds in use */
+    size_t more;    /* events whose name found no free kind */
+    size_t events;  /* all of them */
+    int64_t last_ns; /* when the last one was read */
+    char last_log[BS_MPV_STOP_LOG_TEXT]; /* "[prefix] text" of the last log line, cut short ("": none) */
+} bs_mpv_stop_tally;
 
 /* One abandoned handle. */
 typedef struct bs_mpv_stop_record {
@@ -83,6 +108,7 @@ typedef struct bs_mpv_stop_record {
     size_t events;        /* events read meanwhile */
     bool answering;       /* mpv's core showed life since the stop (a slow teardown), else none (unresponsive) */
     int64_t life_age_ns;  /* when answering: its last sign of life, after the stop */
+    bs_mpv_stop_tally read; /* at quit: what was read */
 } bs_mpv_stop_record;
 
 typedef struct bs_mpv_stop {
@@ -95,6 +121,7 @@ typedef struct bs_mpv_stop {
     bool detached;    /* detach ran since the last attach */
     size_t abandoned; /* handles left behind */
     size_t reported;  /* of those, already in a summary */
+    bs_mpv_stop_tally quit; /* what the latest wait at quit read */
     bs_mpv_stop_record records[BS_MPV_STOP_RECORDS];
 } bs_mpv_stop;
 
@@ -122,6 +149,13 @@ void bs_mpv_stop_end_file(bs_mpv_stop *s);
  * the core alive. An older probe's answer is stale (a load and another
  * stop came after it) and changes nothing. */
 bool bs_mpv_stop_probe_answer(bs_mpv_stop *s, uint64_t probe, bool no_file, int64_t now_ns);
+/* An mpv log line was read during the wait at quit: kept, cut to 80
+ * chars, as "[prefix] text" (trailing newlines dropped). */
+void bs_mpv_stop_quit_log(bs_mpv_stop *s, const char *prefix, const char *text);
+/* The tally as text: "log-message x3, property-change(core-idle) x2, the
+ * last 2.7 s after the stop, the last log line "[cplayer] ..."" (stop_ns:
+ * when the stop was sent). Empty when nothing was read. */
+void bs_mpv_stop_tally_text(const bs_mpv_stop_tally *t, int64_t stop_ns, char *out, size_t size);
 /* The stop is past the limit at now_ns with nothing to show for it: the
  * check at a new load, where the loop has been draining the queue (a
  * silent hung mpv may not wake the loop, so the time since the stop

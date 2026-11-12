@@ -106,6 +106,7 @@ struct bs_mpv_player {
     bs_audio_sink_result release_result;
     /* Ticket 51: a run of identical mpv lines is logged once, then counted. */
     bs_log_repeat repeat;
+    char quit_name[BS_MPV_STOP_NAME]; /* the wait at quit's latest event, named (quit_next) */
 };
 
 static void flush_repeats(bs_mpv_player *p);
@@ -118,7 +119,7 @@ static int64_t now_ns(void) { return (int64_t)SDL_GetTicksNS(); }
  * `wait`: what the wait at quit read (NULL at a new load). */
 static void abandon(bs_mpv_player *p, const char *why, const bs_mpv_stop_wait_result *wait)
 {
-    char line[384];
+    char line[1024];
     bs_mpv_stop_abandon_line(&p->stop, now_ns(), why, wait, line, sizeof line);
     BS_LOG_W("mpv", "%s", line);
     mpv_set_wakeup_callback(p->mpv, NULL, NULL);
@@ -568,19 +569,35 @@ static bool probe_answer(bs_mpv_player *p, const mpv_event *ev)
 }
 
 /* mpv's queue for the wait at quit (mpv_stop.h); mpv's log lines are
- * still logged, so a slow stop says what mpv was doing. */
-static bs_mpv_stop_event quit_next(void *self, double timeout_s)
+ * still logged, so a slow stop says what mpv was doing. Each event is
+ * named for the tally (a property's name included), and logged once the
+ * stop is BS_MPV_STOP_TRACE_NS old, so a slow teardown's sequence shows. */
+static bs_mpv_stop_event quit_next(void *self, double timeout_s, const char **name)
 {
     bs_mpv_player *p = self;
     mpv_event *ev = mpv_wait_event(p->mpv, timeout_s);
-    switch (ev->event_id) {
-    case MPV_EVENT_NONE:
+    if (ev->event_id == MPV_EVENT_NONE)
         return BS_MPV_STOP_EV_NONE;
+    if (ev->event_id == MPV_EVENT_PROPERTY_CHANGE || ev->event_id == MPV_EVENT_GET_PROPERTY_REPLY) {
+        const mpv_event_property *prop = ev->data;
+        snprintf(p->quit_name, sizeof p->quit_name, "%s(%s)", mpv_event_name(ev->event_id),
+                 prop && prop->name ? prop->name : "?");
+        *name = p->quit_name;
+    } else {
+        *name = mpv_event_name(ev->event_id);
+    }
+    int64_t age = now_ns() - p->stop.stop_ns;
+    if (age >= BS_MPV_STOP_TRACE_NS)
+        BS_LOG_D("mpv", "at quit, %.2f s after the stop: %s", (double)age / 1e9, *name);
+    switch (ev->event_id) {
     case MPV_EVENT_END_FILE:
         return BS_MPV_STOP_EV_END_FILE;
-    case MPV_EVENT_LOG_MESSAGE:
-        log_message(p, ev->data);
+    case MPV_EVENT_LOG_MESSAGE: {
+        const mpv_event_log_message *m = ev->data;
+        bs_mpv_stop_quit_log(&p->stop, m->prefix, m->text);
+        log_message(p, m);
         return BS_MPV_STOP_EV_OTHER;
+    }
     case MPV_EVENT_GET_PROPERTY_REPLY:
         return probe_answer(p, ev) ? BS_MPV_STOP_EV_NO_FILE : BS_MPV_STOP_EV_OTHER;
     default:
@@ -610,11 +627,15 @@ void bs_mpv_player_detach(bs_mpv_player *p)
             bs_mpv_stop_wait(&p->stop, &(bs_mpv_stop_queue){.self = p, .next = quit_next, .now_ns = quit_now});
         if (wait.stuck)
             abandon(p, "at quit", &wait);
-        else
-            BS_LOG_D("mpv", "the stop ended %.1f ms after it was sent (%.1f ms read at quit, %zu events)",
-                     (double)(now_ns() - p->stop.stop_ns) / 1e6, (double)wait.listened_ns / 1e6, wait.events);
+        else if (bs_log_enabled(BS_LOG_DEBUG)) {
+            char what[512];
+            bs_mpv_stop_tally_text(&p->stop.quit, p->stop.stop_ns, what, sizeof what);
+            BS_LOG_D("mpv", "the stop ended %.1f ms after it was sent (%.1f ms read at quit, %zu events%s%s)",
+                     (double)(now_ns() - p->stop.stop_ns) / 1e6, (double)wait.listened_ns / 1e6, wait.events,
+                     what[0] ? ": " : "", what);
+        }
     }
-    char summary[1024];
+    char summary[4096];
     if (bs_mpv_stop_summary(&p->stop, now_ns(), summary, sizeof summary))
         BS_LOG_W("mpv", "%s", summary);
     if (p->gl) {

@@ -11,21 +11,37 @@
 /* A scripted queue: each event becomes readable at its time; `flood`
  * makes an OTHER event readable at every read once the script is used up,
  * and `trickle` one every `trickle` ns (from 0). Reading takes `cost` of
- * clock time. */
+ * clock time. An event's name is its item's (default: one per kind); a
+ * flood's or trickle's is "log-message". An item with `log` set is a log
+ * line, handed to the stop as the adapter does. */
 typedef struct script {
     int64_t now;
     struct {
         int64_t at;
         bs_mpv_stop_event ev;
-    } items[16];
+        const char *name;
+        const char *log;
+    } items[24];
     int count, next;
     bool flood;
     int64_t trickle, trickled; /* trickled: the last trickle event's time */
     int64_t cost;
     int reads;
+    bs_mpv_stop *stop; /* for log lines */
 } script;
 
-static bs_mpv_stop_event script_next(void *self, double timeout_s)
+static const char *const kind_names[] = {"none", "end-file", "get-property-reply(path)", "log-message"};
+
+static bs_mpv_stop_event script_item(script *q, const char **name)
+{
+    int i = q->next++;
+    *name = q->items[i].name ? q->items[i].name : kind_names[q->items[i].ev];
+    if (q->items[i].log && q->stop)
+        bs_mpv_stop_quit_log(q->stop, "cplayer", q->items[i].log);
+    return q->items[i].ev;
+}
+
+static bs_mpv_stop_event script_next(void *self, double timeout_s, const char **name)
 {
     script *q = self;
     q->reads++;
@@ -33,15 +49,16 @@ static bs_mpv_stop_event script_next(void *self, double timeout_s)
     if (q->next < q->count) {
         int64_t at = q->items[q->next].at;
         if (at <= q->now)
-            return q->items[q->next++].ev;
+            return script_item(q, name);
         int64_t wait = (int64_t)(timeout_s * 1e9);
         if (at <= q->now + wait) {
             q->now = at;
-            return q->items[q->next++].ev;
+            return script_item(q, name);
         }
         q->now += wait;
         return BS_MPV_STOP_EV_NONE;
     }
+    *name = "log-message";
     if (q->flood)
         return BS_MPV_STOP_EV_OTHER;
     if (q->trickle) {
@@ -61,6 +78,7 @@ static int64_t script_now(void *self) { return ((script *)self)->now; }
 
 static bs_mpv_stop_wait_result wait_on(bs_mpv_stop *s, script *q)
 {
+    q->stop = s;
     bs_mpv_stop_queue queue = {.self = q, .next = script_next, .now_ns = script_now};
     return bs_mpv_stop_wait(s, &queue);
 }
@@ -70,6 +88,13 @@ static void add(script *q, int64_t at, bs_mpv_stop_event ev)
     q->items[q->count].at = at;
     q->items[q->count].ev = ev;
     q->count++;
+}
+
+static void add_named(script *q, int64_t at, const char *name, const char *log)
+{
+    add(q, at, BS_MPV_STOP_EV_OTHER);
+    q->items[q->count - 1].name = name;
+    q->items[q->count - 1].log = log;
 }
 
 static void test_end_file_queued_past_the_limit_is_not_stuck(void)
@@ -304,8 +329,8 @@ static void test_an_answering_stop_that_never_ends_is_left_at_5_s(void)
     char line[384];
     bs_mpv_stop_abandon_line(&s, q.now, "at quit", &r, line, sizeof line);
     CHECK_STR(line, "mpv didn't finish stopping within 5.0 s; 5.0 s of that read at quit, 16 events, none the end "
-                    "of file (its core was still answering 4.8 s after the stop: a slow teardown, e.g. software 4K "
-                    "decode): leaving that mpv behind at quit");
+                    "of file: log-message x16, the last 4.8 s after the stop (its core was still answering 4.8 s "
+                    "after the stop: a slow teardown, e.g. software 4K decode): leaving that mpv behind at quit");
     bs_mpv_stop_abandoned(&s, q.now, "at quit", &r);
     CHECK(s.records[0].answering);
     CHECK_INT(s.records[0].life_age_ns, 4800 * MS);
@@ -401,6 +426,84 @@ static void test_many_abandons_are_counted(void)
     CHECK_INT(strlen(tiny), sizeof tiny - 1);
 }
 
+static void test_the_abandon_line_says_what_was_read(void)
+{
+    /* winbox: the stop at 0, detach 0.9 s later (the mode change);
+     * five events queued meanwhile, then nothing: left at 2.9 s. */
+    bs_mpv_stop s = {0};
+    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_looked(&s, -5 * MS);
+    script q = {.now = 900 * MS};
+    add_named(&q, 100 * MS, "log-message", "short line\n");
+    add_named(&q, 200 * MS, "property-change(core-idle)", NULL);
+    add_named(&q, 300 * MS, "log-message", "another\n");
+    add_named(&q, 400 * MS, "property-change(core-idle)", NULL);
+    add_named(&q, 500 * MS, "log-message",
+              "a very long line from the teardown of the video decoder threads that goes on past eighty characters\n");
+    bs_mpv_stop_wait_result r = wait_on(&s, &q);
+    CHECK(r.stuck);
+    CHECK(!r.answering);
+    CHECK_INT(r.events, 5);
+    CHECK_INT(s.quit.used, 2);
+    CHECK_INT(s.quit.kinds[0].count, 3);
+    CHECK_INT(s.quit.kinds[1].count, 2);
+    CHECK_INT(s.quit.last_ns, 900 * MS);
+    CHECK_INT(strlen(s.quit.last_log), BS_MPV_STOP_LOG_TEXT - 1);
+    char line[1024];
+    bs_mpv_stop_abandon_line(&s, q.now, "at quit", &r, line, sizeof line);
+    CHECK_STR(line, "mpv didn't finish stopping within 2.9 s; 2.0 s of that read at quit, 5 events, none the end "
+                    "of file: log-message x3, property-change(core-idle) x2, the last 0.9 s after the stop, the "
+                    "last log line \"[cplayer] a very long line from the teardown of the video decoder threads "
+                    "that g\" (its core stopped answering: a read blocked on the Media Share?): leaving that "
+                    "mpv behind at quit");
+    bs_mpv_stop_abandoned(&s, q.now, "at quit", &r);
+    char summary[1024];
+    CHECK(bs_mpv_stop_summary(&s, q.now, summary, sizeof summary));
+    CHECK_STR(summary, "1 mpv instance(s) that didn't finish stopping are left to the process exit: #1 left at quit, "
+                       "2.9 s after its stop, 2.0 s of it read at quit (5 events: log-message x3, "
+                       "property-change(core-idle) x2, the last 0.9 s after the stop, the last log line \"[cplayer] a "
+                       "very long line from the teardown of the video decoder threads that g\", no end of "
+                       "file), its core stopped answering (a read blocked on the Media Share?)");
+}
+
+static void test_the_tally_is_bounded(void)
+{
+    /* More names than kinds: the rest counted as "more". A slow teardown
+     * that answers; the last event 4.0 s after the stop. */
+    static const char *const names[] = {"a", "b", "c", "d", "e", "f", "g", "h"};
+    bs_mpv_stop s = {0};
+    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_looked(&s, 50 * MS);
+    script q = {.now = 100 * MS};
+    for (int i = 0; i < 8; i++)
+        add_named(&q, (i + 1) * 500 * MS, names[i], NULL);
+    add_named(&q, 4000 * MS, "a", NULL);
+    bs_mpv_stop_wait_result r = wait_on(&s, &q);
+    CHECK(r.stuck);
+    CHECK(r.answering);
+    CHECK_INT(r.events, 9);
+    CHECK_INT(s.quit.used, BS_MPV_STOP_KINDS);
+    CHECK_INT(s.quit.more, 2);
+    char text[512];
+    bs_mpv_stop_tally_text(&s.quit, s.stop_ns, text, sizeof text);
+    CHECK_STR(text, "a x2, b x1, c x1, d x1, e x1, f x1, +2 more, the last 4.0 s after the stop");
+    char tiny[12];
+    bs_mpv_stop_tally_text(&s.quit, s.stop_ns, tiny, sizeof tiny); /* cut short, never overrun */
+    CHECK_INT(strlen(tiny), sizeof tiny - 1);
+    /* A new wait starts a new tally; nothing read: no text. */
+    bs_mpv_stop_abandoned(&s, q.now, "at quit", &r);
+    bs_mpv_stop_sent(&s, 10 * S);
+    script q2 = {.now = 10 * S};
+    add(&q2, 10 * S + 10 * MS, BS_MPV_STOP_EV_END_FILE);
+    r = wait_on(&s, &q2);
+    CHECK(!r.stuck);
+    CHECK_INT(s.quit.events, 1);
+    CHECK_STR(s.quit.kinds[0].name, "end-file");
+    bs_mpv_stop_tally empty = {0};
+    bs_mpv_stop_tally_text(&empty, 0, text, sizeof text);
+    CHECK_STR(text, "");
+}
+
 int main(void)
 {
     RUN(test_end_file_queued_past_the_limit_is_not_stuck);
@@ -425,5 +528,7 @@ int main(void)
     RUN(test_a_new_load_keeps_2_s_for_an_answering_stop);
     RUN(test_no_abandons_no_summary);
     RUN(test_many_abandons_are_counted);
+    RUN(test_the_abandon_line_says_what_was_read);
+    RUN(test_the_tally_is_bounded);
     return test_report();
 }
