@@ -34,6 +34,13 @@ bs_rect bs_view_bleed(bs_view v, int fb_w, int fb_h, bs_rect r, float margin)
 
 bs_rect bs_rect_outset(bs_rect r, float d) { return (bs_rect){r.x - d, r.y - d, r.w + 2 * d, r.h + 2 * d}; }
 
+bs_rect bs_scroll_clip(float rest_top, float scroll, float reach)
+{
+    float room = reach - (scroll > 0 ? scroll : 0);
+    float top = rest_top - (room > 0 ? room : 0);
+    return (bs_rect){0, top, BS_CANVAS_W, BS_CANVAS_H - top};
+}
+
 bs_rect bs_cover_rect(float img_w, float img_h, bs_rect dst)
 {
     if (!(img_w > 0) || !(img_h > 0) || !(dst.w > 0) || !(dst.h > 0))

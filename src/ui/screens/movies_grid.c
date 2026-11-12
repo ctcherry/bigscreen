@@ -219,11 +219,11 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         return;
     }
 
-    /* Cards scroll under the heading, so clip just above the first row
-     * (leaving room for the focus glow). */
-    float clip_top = L->top - BS_FOCUS_REACH;
-    bs_gfx_clip(&(bs_rect){0, clip_top, BS_CANVAS_W, BS_CANVAS_H - clip_top});
+    /* Cards scroll under the heading: clip them where the first row rests,
+     * so the margin under the header stays clear (ticket 62). */
     float scroll = (float)bs_tween_value(&p->scroll, ctx->now_ms);
+    bs_rect cards_clip = bs_scroll_clip(L->top, scroll, 0);
+    bs_gfx_clip(&cards_clip);
     int first, last;
     bs_grid_visible_rows(L, scroll, count, RING_GLOW, &first, &last);
     /* Rows just out of view load ahead, so scrolling finds them ready. */
@@ -273,6 +273,10 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     }
     bs_gfx_set_alpha(alpha);
     if (focus >= 0) {
+        /* The ring's clip leaves the first row's glow room above it at
+         * rest; the room scrolls away with that row. */
+        bs_rect ring_clip = bs_scroll_clip(L->top, scroll, BS_FOCUS_REACH);
+        bs_gfx_clip(&ring_clip);
         bs_rect r = {(float)bs_tween_value(&p->ring_x, ctx->now_ms), (float)bs_tween_value(&p->ring_y, ctx->now_ms),
                      L->card_w, L->card_h};
         r.y -= scroll;

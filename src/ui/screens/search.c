@@ -220,9 +220,12 @@ static void draw_results(search_paint *p, bs_paint_ctx *ctx, const bs_screen_mod
         }
         return;
     }
-    float clip_top = L->top - BS_FOCUS_REACH;
-    bs_gfx_clip(&(bs_rect){0, clip_top, BS_CANVAS_W, BS_CANVAS_H - clip_top});
+    /* Cut where the first row rests, so the margin above stays clear while
+     * scrolling (ticket 62). The ring is drawn after, unclipped: it moves
+     * to where the focused card will be once the scroll settles. */
     float scroll = (float)bs_tween_value(&p->scroll, ctx->now_ms);
+    bs_rect clip = bs_scroll_clip(L->top, scroll, 0);
+    bs_gfx_clip(&clip);
     int first, last;
     bs_grid_visible_rows(L, scroll, count, RING_GLOW, &first, &last);
     int rows = (count + L->columns - 1) / L->columns;

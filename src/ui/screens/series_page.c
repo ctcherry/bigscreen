@@ -340,10 +340,15 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     bs_color divider = {0.94f, 0.92f, 0.88f, 0.12f};
     bs_gfx_rrect((bs_rect){ROW_LEFT, LIST_TOP, RIGHT - ROW_LEFT, 2}, 0, divider, divider);
 
-    /* The Episode list, scrolled, clipped under the divider. */
+    /* The Episode list, scrolled, clipped where its first row rests (less
+     * the 1 the line between two rows starts above a row, so a scrolled
+     * list keeps that line as its top edge), so the margin under the
+     * divider stays clear while it scrolls (ticket 62). The ring is drawn
+     * after, unclipped, where the row will settle. */
     float scroll = (float)bs_tween_value(&p->scroll, ctx->now_ms);
     float list_y = LIST_TOP + 12;
-    bs_gfx_clip(&(bs_rect){0, LIST_TOP + 2, BS_CANVAS_W, BS_CANVAS_H - LIST_TOP - 2});
+    bs_rect list_clip = bs_scroll_clip(list_y - 1, scroll, 0);
+    bs_gfx_clip(&list_clip);
     int count = s.list ? (int)s.list->item_count : 0;
     for (int i = 0; i < count; i++) {
         float top = list_y + (float)i * ROW_H - scroll;

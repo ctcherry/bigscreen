@@ -109,6 +109,16 @@ typedef struct bs_grid_layout {
     float title_x, title_baseline; /* section heading ("Movies") */
 } bs_grid_layout;
 
+/* A scrolling list's or grid's clip (ticket 62): everything from the line
+ * where its first row rests (`rest_top`) down to the canvas's bottom, so
+ * rows scrolling up are cut there and the margin above (between the
+ * heading and the first row) stays clear at all times. `reach` is room
+ * above that line for the first row's focus glow (BS_FOCUS_REACH for the
+ * ring, 0 for the cards): it is whole at rest (scroll 0) and slides away
+ * with the first row as the list scrolls, gone once scroll >= reach, so
+ * the glow never pops and nothing is drawn in the margin mid-scroll. */
+bs_rect bs_scroll_clip(float rest_top, float scroll, float reach);
+
 /* Columns across [BS_CONTENT_LEFT, BS_CONTENT_RIGHT]: between the rail and
  * the letter strip (ticket 19), the same gap from each. */
 bs_grid_layout bs_grid_layout_posters(int columns);
