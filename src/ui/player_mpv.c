@@ -10,6 +10,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "ui/audio_sink.h"
 #include "ui/hdmi_eld.h"
 #include "ui/log_repeat.h"
 #include "ui/mpv_cache.h"
@@ -89,11 +90,23 @@ struct bs_mpv_player {
      * when audio first starts (after the hold). */
     char eld[512];
     bool audio_started;
+    /* Ticket 52c (BIGSCREEN_EXP_AUDIO_AFTER_HOLD): closing the audio device
+     * before a mode change. The sink connects on the first load. */
+    bool release_on;       /* the flag is on and a sink can be made here */
+    bs_audio_sink *sink;
+    bool ao_open;          /* audio-out-params is set: mpv's AO is open */
+    bool paused;           /* mpv's pause property */
+    bool release_wanted;   /* release_audio asked; the sink not yet asked (the AO is open, playing) */
+    int64_t release_wanted_ns;
+    bool release_running;  /* the sink was asked, its answer not delivered yet */
+    atomic_bool release_done; /* the sink answered (release_result holds it) */
+    bs_audio_sink_result release_result;
     /* Ticket 51: a run of identical mpv lines is logged once, then counted. */
     bs_log_repeat repeat;
 };
 
 static void flush_repeats(bs_mpv_player *p);
+static void on_sink_done(void *ctx, const bs_audio_sink_result *result);
 
 #define STUCK_NS 2000000000LL /* a stop's end-file normally comes in ~0.1 s */
 
@@ -114,6 +127,7 @@ static void abandon(bs_mpv_player *p, const char *why)
     p->gl = NULL;
     p->stopping = false;
     p->abandoned++;
+    p->ao_open = false; /* the next mpv's is closed */
 }
 
 /* ---- Setup ---------------------------------------------------------------- */
@@ -303,6 +317,8 @@ static int port_load(void *self, const bs_player_load *load)
         abandon(p, "and starting a new one");
     if (!start_mpv(p, load))
         return -1;
+    if (p->release_on && !p->sink)
+        p->sink = bs_audio_sink_create(on_sink_done, p); /* connected on the first Play (ticket 52c) */
     log_cache(p);
     p->last_error[0] = '\0';
     /* display-fps-override comes from the core once the hold is over
@@ -410,6 +426,70 @@ static int audio_release_from_env(void)
     return n == 1 ? AUDIO_RELEASE_MS : n > 60000 ? 60000 : (int)n;
 }
 
+/* ---- Closing the audio device (ticket 52c) ---------------------------------- */
+
+/* On the sink's thread: hand the answer to the loop's (drain). */
+static void on_sink_done(void *ctx, const bs_audio_sink_result *result)
+{
+    bs_mpv_player *p = ctx;
+    p->release_result = *result;
+    atomic_store(&p->release_done, true);
+    on_wakeup(p);
+}
+
+/* The AO has closed, or mpv is paused (its stream corked): the sink can
+ * close the device now. */
+static void release_if_quiet(bs_mpv_player *p)
+{
+    if (!p->release_wanted || (p->mpv && p->ao_open && !p->paused))
+        return;
+    p->release_wanted = false;
+    p->release_running = true;
+    BS_LOG_D("mpv", "audio output %s after %.1f ms: suspending the idle sinks", p->ao_open ? "paused" : "closed",
+             (double)((int64_t)SDL_GetTicksNS() - p->release_wanted_ns) / 1e6);
+    bs_audio_sink_release(p->sink);
+}
+
+static void port_release_audio(void *self)
+{
+    bs_mpv_player *p = self;
+    if (!p->sink)
+        p->sink = bs_audio_sink_create(on_sink_done, p); /* no load since the start */
+    p->release_wanted = true;
+    p->release_wanted_ns = (int64_t)SDL_GetTicksNS();
+    if (!p->sink) {
+        /* Answered "couldn't" in the next drain. */
+        p->release_wanted = false;
+        p->release_running = true;
+        p->release_result = (bs_audio_sink_result){.closed = false};
+        snprintf(p->release_result.note, sizeof p->release_result.note, "no connection to the sound server");
+        atomic_store(&p->release_done, true);
+        on_wakeup(p);
+        return;
+    }
+    if (p->release_running) {
+        p->release_wanted = false; /* the answer in flight is taken as this one's */
+        return;
+    }
+    release_if_quiet(p);
+}
+
+/* The sink's answer, as BS_PLAYER_AUDIO_RELEASED. */
+static bool deliver_release(bs_mpv_player *p, void (*deliver)(void *ctx, const bs_player_event *event), void *ctx)
+{
+    if (!atomic_exchange(&p->release_done, false))
+        return false;
+    p->release_running = false;
+    const bs_audio_sink_result *r = &p->release_result;
+    if (r->closed)
+        BS_LOG_I("mpv", "audio device closed %.1f ms after release was asked (sink %.1f ms): %s",
+                 (double)((int64_t)SDL_GetTicksNS() - p->release_wanted_ns) / 1e6, r->ms, r->note);
+    else
+        BS_LOG_W("mpv", "couldn't close the audio device: %s", r->note);
+    deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_AUDIO_RELEASED, .number = r->closed ? 1 : 0});
+    return true;
+}
+
 bs_mpv_player *bs_mpv_player_create(const char *font_dir, const char *hwdec)
 {
     bs_mpv_player *p = bs_xcalloc(1, sizeof *p);
@@ -426,9 +506,15 @@ bs_mpv_player *bs_mpv_player_create(const char *font_dir, const char *hwdec)
         .set_display_fps_override = port_fps,
         .audio_release_ms = audio_release_from_env(),
     };
-    if (p->port.audio_release_ms)
-        BS_LOG_I("mpv", "BIGSCREEN_EXP_AUDIO_AFTER_HOLD: display mode changes wait until %d ms after audio last played",
+    if (p->port.audio_release_ms) {
+        /* Not on Windows or without libpulse (audio_sink_none.c): the timer alone. */
+        p->release_on = bs_audio_sink_available();
+        if (p->release_on)
+            p->port.release_audio = port_release_audio;
+        BS_LOG_I("mpv", "BIGSCREEN_EXP_AUDIO_AFTER_HOLD: display mode changes wait %suntil %d ms after audio last played",
+                 p->release_on ? "for the idle sinks to be suspended (on pipewire-pulse), else " : "",
                  p->port.audio_release_ms);
+    }
     return p;
 }
 
@@ -437,6 +523,7 @@ void bs_mpv_player_destroy(bs_mpv_player *p)
     if (!p)
         return;
     bs_mpv_player_detach(p);
+    bs_audio_sink_destroy(p->sink);
     for (size_t i = 0; i < p->user_count; i++)
         free(p->user[i]);
     free(p->user);
@@ -477,6 +564,7 @@ void bs_mpv_player_detach(bs_mpv_player *p)
     p->window = NULL;
     p->awaiting_start = false;
     p->current_entry = 0;
+    p->ao_open = false;
 }
 
 void bs_mpv_player_set_wake(bs_mpv_player *p, void (*wake)(void)) { atomic_store(&p->wake, wake); }
@@ -736,6 +824,9 @@ static void log_cache_state(bs_mpv_player *p)
 size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs_player_event *event), void *ctx)
 {
     size_t delivered = 0;
+    release_if_quiet(p); /* no mpv (abandoned or not started): nothing open */
+    if (deliver_release(p, deliver, ctx))
+        delivered++;
     while (p->mpv) {
         mpv_event *ev = mpv_wait_event(p->mpv, 0);
         if (ev->event_id == MPV_EVENT_NONE) {
@@ -814,11 +905,17 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
                 break;
             }
             if (ev->reply_userdata == OBS_AUDIO_OUT) {
-                if (prop->format == MPV_FORMAT_NODE)
+                p->ao_open = prop->format == MPV_FORMAT_NODE;
+                if (p->ao_open)
                     log_audio_out(p);
                 else
                     BS_LOG_D("mpv", "audio out closed");
+                release_if_quiet(p);
                 break;
+            }
+            if (ev->reply_userdata == OBS_PAUSE && prop->format == MPV_FORMAT_FLAG) {
+                p->paused = *(int *)prop->data != 0;
+                release_if_quiet(p);
             }
             if (!p->current_entry || prop->format == MPV_FORMAT_NONE)
                 break;

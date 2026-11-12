@@ -334,6 +334,8 @@ void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, con
 
 bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_event *e)
 {
+    if (e->kind == BS_PLAYER_AUDIO_RELEASED) /* also between sessions (ticket 52c) */
+        return bs_pb_switch_on_audio_released(core, p, e->number > 0);
     if (!p->active || p->phase == BS_PLAYBACK_MESSAGE || !p->player_loaded)
         return false;
     switch (e->kind) {

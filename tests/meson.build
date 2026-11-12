@@ -222,6 +222,25 @@ test('test_mpv_lazy', test_mpv_lazy, suite: 'ui',
   env: host_system == 'windows' ? {'WINEPATH': host_drive + (mpv_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
 )
 
+# The audio sink (src/ui/audio_sink.h, ticket 52c): libpulse opened on
+# first use, against no sound server so the machine's audio is untouched;
+# audio_sink_none.c on Windows and without libpulse.
+if host_system == 'windows'
+  audio_sink_test_src = files('../src/ui/audio_sink_none.c', '../src/ui/dynlib_win32.c')
+  audio_sink_test_deps = []
+else
+  audio_sink_test_src = files(libpulse_dep.found() ? '../src/ui/audio_sink_pulse.c' : '../src/ui/audio_sink_none.c',
+                              '../src/ui/dynlib_posix.c')
+  audio_sink_test_deps = [libpulse_dep.partial_dependency(compile_args: true, includes: true), dependency('dl')]
+endif
+test_audio_sink = executable('test_audio_sink', files('ui/test_audio_sink.c') + audio_sink_test_src,
+  include_directories: src_inc,
+  dependencies: [core_dep, threads_dep] + audio_sink_test_deps,
+)
+test('test_audio_sink', test_audio_sink, suite: 'ui',
+  env: {'PULSE_SERVER': 'unix:/nonexistent/bigscreen-test/native'},
+)
+
 # tests/platform/: the Artwork Pipeline's pure pixel work (resize, crop,
 # blur, the baked backdrop); no codecs, files, threads or GL.
 platform_tests = [
