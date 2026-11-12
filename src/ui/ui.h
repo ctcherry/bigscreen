@@ -49,7 +49,8 @@ typedef struct bs_ui_options {
                                     first frame settles; without a screenshot the app
                                     then keeps running */
     double screenshot_delay_ms;  /* < 0: shoot the next settled frame; else the
-                                    first frame this long after the actions */
+                                    first frame this long after the actions (with
+                                    none, after the first settled frame) */
     /* The Artwork Pipeline (may be NULL): its finished handles are drained
      * on wake, and the renderer's texture cache reads art_dir. */
     struct bs_artwork *artwork;
