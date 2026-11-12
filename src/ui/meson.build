@@ -1,11 +1,11 @@
 # The Platform Loop and the Renderer: everything that needs SDL, GL,
 # HarfBuzz/FreeType or (on Linux) Wayland. Core tests never link it.
 
-# Pure layout and tween math (and the dev aids' parsing, the bench's idle wakeup rules, the mpv log's repeat counter), with no
+# Pure layout and tween math (and the dev aids' parsing, the bench's idle wakeup rules, the mpv log's repeat counter, what is kept awake), with no
 # SDL or GL, so tests/ui/ can link it on its own.
 bigscreen_ui_math = static_library('bigscreen_ui_math',
   files('accent.c', 'atlas_alloc.c', 'backdrop.c', 'bench_rules.c', 'cold_start.c', 'dev_aids.c', 'display_follow.c',
-        'grid_layout.c', 'grid_motion.c', 'hdmi_eld.c', 'hit.c', 'icon_shape.c', 'log_repeat.c', 'mpv_cache.c', 'pace_rules.c', 'prefetch_rules.c', 'program_cache_rules.c', 'text_wrap.c', 'texture_rules.c', 'tween.c', 'visibility.c',
+        'grid_layout.c', 'grid_motion.c', 'hdmi_eld.c', 'hit.c', 'icon_shape.c', 'keep_awake.c', 'log_repeat.c', 'mpv_cache.c', 'pace_rules.c', 'prefetch_rules.c', 'program_cache_rules.c', 'text_wrap.c', 'texture_rules.c', 'tween.c', 'visibility.c',
         'window_mode.c'),
   include_directories: src_inc,
   dependencies: m_dep,
@@ -48,7 +48,7 @@ ui_keys_dep = declare_dependency(
 # the window's monitor as the Display to switch (display_target_win32.c),
 # and the window minimised or the display off counting as hidden
 # (window_os_win32.c; nothing on Linux), and ES_SYSTEM_REQUIRED beside
-# SDL's display-required during playback (keep_awake_win32.c).
+# SDL's display-required during playback and the bench (keep_awake_win32.c).
 # Closing the audio device before a mode change (audio_sink.h, ticket 52c):
 # libpulse on Linux when its headers are there (the Flatpak's SDK has
 # them, for libmpv's ao_pulse), else audio_sink_none.c, as on Windows. Like

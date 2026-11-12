@@ -173,8 +173,11 @@ void bs_bench_os_thread_info(unsigned long tid, bs_bench_os_thread *out)
     out->ours = bs_bench_module_is_ours(out->origin);
 }
 
-/* SDL swallows SC_MONITORPOWER only while it inhibits the screensaver, which
- * the loop does during playback alone, so the window passes it on. */
+/* SDL's window procedure swallows SC_MONITORPOWER while it inhibits the
+ * screensaver, which the loop does for the whole bench (keep_awake.h), so
+ * the message goes to DefWindowProcW, past SDL. The loop let go of
+ * ES_DISPLAY_REQUIRED just before (S_HOLD); the screensaver stays held
+ * off, as SDL still swallows SC_SCREENSAVE. */
 void bs_bench_os_display_off(SDL_Window *window)
 {
     HWND hwnd = window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL)
@@ -184,7 +187,7 @@ void bs_bench_os_display_off(SDL_Window *window)
         return;
     }
     BS_LOG_I("bench", "SC_MONITORPOWER 2: display off");
-    SendMessageW(hwnd, WM_SYSCOMMAND, SC_MONITORPOWER, 2);
+    DefWindowProcW(hwnd, WM_SYSCOMMAND, SC_MONITORPOWER, 2);
 }
 
 /* SC_MONITORPOWER -1 no longer turns the display on (Windows 10 and later);
