@@ -79,7 +79,7 @@ double bs_rail_paint_animations_end(const bs_rail_paint *p, double now_ms)
 static void draw_icon(int entry, float cx, float cy, bs_color c)
 {
     if (entry >= BS_RAIL_ENTRY_COUNT) {
-        /* A quiet amber dot: there is something to read, nothing urgent. */
+        /* A quiet accent dot: there is something to read, nothing urgent. */
         bs_gfx_rrect((bs_rect){cx - 9, cy - 9, 18, 18}, 9, c, c);
         return;
     }
@@ -137,7 +137,7 @@ void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text 
                          with_alpha(shade, 0));
     }
 
-    /* The amber bar marks the current section whether collapsed or open. */
+    /* The accent bar marks the current section whether collapsed or open. */
     float bar_cy = (float)bs_tween_value(&p->bar_y, now_ms);
     bs_gfx_rrect((bs_rect){BAR_X, bar_cy - BAR_H / 2, BAR_W, BAR_H}, BAR_W / 2, bs_accent(), bs_accent());
 
@@ -158,8 +158,7 @@ void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text 
         bs_hit_rail(i, (bs_rect){0, cy - ROW_H / 2, hit_w, ROW_H});
         bool notices = i == BS_RAIL_ENTRY_COUNT;
         bool lit = i == r->current || i == r->focus_entry;
-        bs_color c = notices ? bs_accent() : lit ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.6f};
-        draw_icon(i, ICON_CX, cy, c);
+        draw_icon(i, ICON_CX, cy, bs_rail_icon_color_of(model->accent, notices, lit));
     }
     if (t <= 0.05f)
         return;

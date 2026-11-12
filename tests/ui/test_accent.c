@@ -89,6 +89,22 @@ static void test_labels_on_the_accent_are_dark_or_light_by_its_luminance(void)
     CHECK(same(bs_accent_on_of((bs_rgb){0.5f, 0, 0.5f}), BS_COLOR_TEXT));
 }
 
+static void test_the_rails_icons_are_neutral_white_whatever_the_accent(void)
+{
+    /* Ticket 59: the current icon is white with no warm cast, never the
+     * accent; the bar and ring carry the accent. Only the Notices dot is it. */
+    static const bs_rgb accents[] = {BS_ACCENT_DEFAULT, {1, 0x5F / 255.0f, 0}, {0x3C / 255.0f, 0xC8 / 255.0f, 0xC8 / 255.0f}};
+    for (size_t i = 0; i < sizeof accents / sizeof accents[0]; i++) {
+        bs_color lit = bs_rail_icon_color_of(accents[i], false, true);
+        bs_color dim = bs_rail_icon_color_of(accents[i], false, false);
+        CHECK(same(lit, (bs_color){1, 1, 1, 1}));
+        CHECK(dim.r == dim.g && dim.g == dim.b && dim.r == 1); /* neutral, not the warm off-white */
+        CHECK(dim.a > 0.3f && dim.a < 1);
+        CHECK(same(bs_rail_icon_color_of(accents[i], true, false), bs_accent_color_of(accents[i])));
+        CHECK(same(bs_rail_icon_color_of(accents[i], true, true), bs_accent_color_of(accents[i])));
+    }
+}
+
 int main(void)
 {
     RUN(test_the_default_gives_the_old_constants_exactly);
@@ -97,5 +113,6 @@ int main(void)
     RUN(test_the_low_shade_keeps_the_ambers_ratios);
     RUN(test_luminance_runs_from_black_to_white);
     RUN(test_labels_on_the_accent_are_dark_or_light_by_its_luminance);
+    RUN(test_the_rails_icons_are_neutral_white_whatever_the_accent);
     return test_report();
 }

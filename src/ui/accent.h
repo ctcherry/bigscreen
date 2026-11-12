@@ -43,4 +43,13 @@ double bs_rgb_luminance(bs_rgb c);
  * it always had. */
 bs_color bs_accent_on_of(bs_rgb accent);
 
+/* The rail's icons (ticket 59). The current section's icon, and the
+ * focused one in the open drawer, is neutral white, never the accent: the
+ * bar left of it and the focus ring carry the accent. The others are the
+ * same white, dimmed. The Notices dot is the accent itself; nothing is
+ * drawn on it, so it needs no light/dark flip. */
+#define BS_RAIL_ICON_LIT ((bs_color){1, 1, 1, 1})
+#define BS_RAIL_ICON_DIM ((bs_color){1, 1, 1, 0.6f})
+bs_color bs_rail_icon_color_of(bs_rgb accent, bool notices, bool lit);
+
 #endif
