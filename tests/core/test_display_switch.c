@@ -783,6 +783,45 @@ static void test_with_release_an_answer_after_audio_played_again_is_ignored(void
     test_env_free(env);
 }
 
+/* Audio plays again while a release is out, which then never answers:
+ * the cap from that old ask isn't enough, as audio played since. The
+ * timer's rule from the last audio holds too. */
+static void test_with_release_a_stale_ask_with_no_answer_also_waits_for_the_timer(void)
+{
+    test_env *env = release_env();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold_with_release(env);
+    press(core, BS_ACTION_BACK); /* asked; never answered */
+    CHECK_INT(releases(env), 2);
+    press(core, BS_ACTION_SELECT); /* Play again at once */
+    loaded(core, FILM);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    advance(env, 3000);
+    press(core, BS_ACTION_BACK); /* audio stopped 3 s after the ask */
+    advance(env, 3000);           /* the old ask's cap */
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    advance(env, 2999);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    advance(env, 1); /* 6 s after audio last played */
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
+/* bigscreen closing while a release is out: the display goes back at once,
+ * without waiting for the answer. */
+static void test_with_release_closing_mid_release_puts_it_back_at_once(void)
+{
+    test_env *env = release_env();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold_with_release(env);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(releases(env), 2);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    test_env_stop(env);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 1);
+    test_env_free(env);
+}
+
 /* Back while the early switch waits: the answer switches nothing, and the
  * next Play asks again rather than trusting it. */
 static void test_with_release_back_while_the_early_switch_waits_switches_nothing(void)
@@ -1217,6 +1256,8 @@ int main(void)
     RUN(test_with_release_a_first_frame_before_the_answer_holds_for_it);
     RUN(test_with_release_a_switch_right_after_a_film_waits_for_the_answer);
     RUN(test_with_release_an_answer_after_audio_played_again_is_ignored);
+    RUN(test_with_release_a_stale_ask_with_no_answer_also_waits_for_the_timer);
+    RUN(test_with_release_closing_mid_release_puts_it_back_at_once);
     RUN(test_with_release_back_while_the_early_switch_waits_switches_nothing);
     RUN(test_a_catalog_frame_rate_switches_before_the_first_frame);
     RUN(test_the_first_frame_before_the_early_answer_holds_for_it);

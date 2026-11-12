@@ -248,6 +248,16 @@ test_audio_sink = executable('test_audio_sink', files('ui/test_audio_sink.c') + 
   include_directories: src_inc,
   dependencies: [core_dep, threads_dep] + audio_sink_test_deps,
 )
+# The pulse sink's state machine against a fake libpulse compiled into
+# the test (no server, no thread): its caps and failure paths.
+if host_system != 'windows' and libpulse_dep.found()
+  test_audio_sink_pulse = executable('test_audio_sink_pulse',
+    files('ui/test_audio_sink_pulse.c', '../src/ui/dynlib_posix.c'),
+    include_directories: src_inc,
+    dependencies: [core_dep, libpulse_dep.partial_dependency(compile_args: true, includes: true), dependency('dl')],
+  )
+  test('test_audio_sink_pulse', test_audio_sink_pulse, suite: 'ui')
+endif
 # PULSE_SERVER only where libpulse can be loaded: the Windows test zip
 # ships each test's env, and the stub needs none.
 test('test_audio_sink', test_audio_sink, suite: 'ui',

@@ -185,9 +185,10 @@ typedef struct bs_player_port {
      * the audio device now. Once the Player's audio output has closed (or
      * it is paused), the adapter suspends the idle sinks (pipewire-pulse,
      * ui/audio_sink.h) and answers with exactly one
-     * BS_PLAYER_AUDIO_RELEASED; the core asks it only with
-     * audio_release_ms > 0, before a mode change, and keeps
-     * audio_release_ms as the cap and the fallback. */
+     * BS_PLAYER_AUDIO_RELEASED (asked again before that answer: one
+     * answer in all, from a release made after the last ask); the core
+     * asks it only with audio_release_ms > 0, before a mode change, and
+     * keeps audio_release_ms as the cap and the fallback. */
     void (*release_audio)(void *self);
 } bs_player_port;
 

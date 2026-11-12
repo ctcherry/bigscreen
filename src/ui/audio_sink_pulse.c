@@ -24,7 +24,8 @@
     X(pa_context_connect) X(pa_context_disconnect) X(pa_context_errno) X(pa_context_get_server_info)          \
     X(pa_context_get_sink_info_list) X(pa_context_get_state) X(pa_context_new) X(pa_context_rttime_new)       \
     X(pa_context_rttime_restart) X(pa_context_set_state_callback) X(pa_context_set_subscribe_callback)        \
-    X(pa_context_subscribe) X(pa_context_suspend_sink_by_index) X(pa_context_unref) X(pa_operation_unref)     \
+    X(pa_context_subscribe) X(pa_context_suspend_sink_by_index) X(pa_context_unref) X(pa_operation_cancel)   \
+    X(pa_operation_get_state) X(pa_operation_unref)                                                           \
     X(pa_rtclock_now) X(pa_strerror) X(pa_threaded_mainloop_free) X(pa_threaded_mainloop_get_api)             \
     X(pa_threaded_mainloop_lock) X(pa_threaded_mainloop_new) X(pa_threaded_mainloop_set_name)                 \
     X(pa_threaded_mainloop_start) X(pa_threaded_mainloop_stop) X(pa_threaded_mainloop_unlock)
@@ -66,6 +67,7 @@ static bool load_pulse(void)
 #define CONNECT_CAP_US (2000 * PA_USEC_PER_MSEC) /* the server hasn't answered: give up */
 #define RUNNING_CAP_US (250 * PA_USEC_PER_MSEC)  /* a stream still draining */
 #define SUSPEND_CAP_US (100 * PA_USEC_PER_MSEC)  /* the acks and SUSPENDED */
+#define LIST_CAP_US (100 * PA_USEC_PER_MSEC)     /* past RUNNING_CAP_US: the last sink list */
 #define MAX_SINKS 32
 
 typedef enum { STAGE_NONE, STAGE_CONNECTING, STAGE_WAIT_IDLE, STAGE_SUSPENDING } release_stage;
@@ -83,8 +85,10 @@ struct bs_audio_sink {
     void *done_ctx;
     int pipewire;    /* the server: 1 pipewire-pulse, -1 something else, 0 not known yet */
     char server[80]; /* its name and version, for the note */
+    bool reconnect;  /* the server misbehaved (no name, no sink list): connect again at the next release */
     /* The release in flight. */
     bool busy, again;
+    unsigned gen;    /* counts releases, to tell a finished one from the next */
     release_stage stage;
     pa_usec_t t0, deadline;
     pa_time_event *timer;
@@ -95,6 +99,8 @@ struct bs_audio_sink {
     /* What is being suspended. */
     uint32_t targets[MAX_SINKS];
     int target_count;
+    pa_operation *suspend_ops[MAX_SINKS]; /* cancelled when the release ends: a late ack mustn't count for the next */
+    int suspend_op_count;
     int acks_left;
     bool ack_failed;
     char left_running[96]; /* a sink another stream kept RUNNING, for the note */
@@ -113,9 +119,21 @@ static void stop_timer(bs_audio_sink *s)
     }
 }
 
+/* Cancels the suspends still unanswered (a release past its cap). */
+static void drop_suspends(bs_audio_sink *s)
+{
+    for (int i = 0; i < s->suspend_op_count; i++) {
+        if (PA(pa_operation_get_state)(s->suspend_ops[i]) == PA_OPERATION_RUNNING)
+            PA(pa_operation_cancel)(s->suspend_ops[i]);
+        PA(pa_operation_unref)(s->suspend_ops[i]);
+    }
+    s->suspend_op_count = 0;
+}
+
 static void begin(bs_audio_sink *s)
 {
     s->busy = true;
+    s->gen++;
     s->stage = STAGE_CONNECTING;
     s->t0 = PA(pa_rtclock_now)();
     step(s);
@@ -124,6 +142,7 @@ static void begin(bs_audio_sink *s)
 static void finish(bs_audio_sink *s, bool closed, const char *fmt, ...)
 {
     stop_timer(s);
+    drop_suspends(s);
     bs_audio_sink_result r = {.closed = closed, .ms = ms_since(s->t0)};
     va_list ap;
     va_start(ap, fmt);
@@ -192,12 +211,13 @@ static void suspend_idle(bs_audio_sink *s)
     s->acks_left = s->target_count;
     s->ack_failed = false;
     arm_timer(s, s->deadline);
-    for (int i = 0; i < s->target_count; i++) {
+    unsigned gen = s->gen;
+    for (int i = 0; i < s->target_count && s->gen == gen && s->busy; i++) {
         pa_operation *op = PA(pa_context_suspend_sink_by_index)(s->ctx, s->targets[i], 1, on_suspended, s);
         if (op)
-            PA(pa_operation_unref)(op);
+            s->suspend_ops[s->suspend_op_count++] = op;
         else
-            on_suspended(s->ctx, 0, s);
+            on_suspended(s->ctx, 0, s); /* may finish this release */
     }
 }
 
@@ -332,9 +352,21 @@ static void on_timer(pa_mainloop_api *api, pa_time_event *e, const struct timeva
     case STAGE_CONNECTING:
         finish(s, false, "the pulse server didn't answer in %d ms", (int)(CONNECT_CAP_US / PA_USEC_PER_MSEC));
         break;
-    case STAGE_WAIT_IDLE:
+    case STAGE_WAIT_IDLE: {
+        if (PA(pa_rtclock_now)() >= s->deadline + LIST_CAP_US) {
+            /* The server took the requests but answers none of them:
+             * a fresh connection for the next release. */
+            s->reconnect = true;
+            finish(s, false, "the sinks weren't listed in %d ms",
+                   (int)((RUNNING_CAP_US + LIST_CAP_US) / PA_USEC_PER_MSEC));
+            break;
+        }
+        unsigned gen = s->gen;
         list_sinks(s); /* past the cap: whatever is IDLE now */
+        if (s->gen == gen && s->busy && s->stage == STAGE_WAIT_IDLE)
+            arm_timer(s, s->deadline + LIST_CAP_US); /* and at most this long for that list */
         break;
+    }
     case STAGE_SUSPENDING:
         finish_suspended(s, false);
         break;
@@ -345,10 +377,16 @@ static void on_timer(pa_mainloop_api *api, pa_time_event *e, const struct timeva
 
 static void on_server(pa_context *c, const pa_server_info *info, void *userdata)
 {
-    (void)c;
     bs_audio_sink *s = userdata;
-    const char *name = info && info->server_name ? info->server_name : "?";
-    snprintf(s->server, sizeof s->server, "%s %s", name, info && info->server_version ? info->server_version : "");
+    if (!info) {
+        /* Not "not PipeWire" for good: connect again at the next release. */
+        s->reconnect = true;
+        if (s->busy)
+            finish(s, false, "couldn't read the sound server's name: %s", PA(pa_strerror)(PA(pa_context_errno)(c)));
+        return;
+    }
+    const char *name = info->server_name ? info->server_name : "?";
+    snprintf(s->server, sizeof s->server, "%s %s", name, info->server_version ? info->server_version : "");
     s->pipewire = strstr(name, "PipeWire") ? 1 : -1;
     step(s);
 }
@@ -373,6 +411,8 @@ static void on_state(pa_context *c, void *userdata)
         op = PA(pa_context_get_server_info)(c, on_server, s);
         if (op)
             PA(pa_operation_unref)(op);
+        else
+            on_server(c, NULL, s);
         return;
     }
     if (!PA_CONTEXT_IS_GOOD(st) && s->busy)
@@ -388,6 +428,7 @@ static bool connect_context(bs_audio_sink *s)
     if (!s->ctx)
         return false;
     s->pipewire = 0;
+    s->reconnect = false;
     PA(pa_context_set_state_callback)(s->ctx, on_state, s);
     PA(pa_context_set_subscribe_callback)(s->ctx, on_event, s);
     /* No autospawn: a session without a sound server answers "couldn't". */
@@ -398,6 +439,7 @@ static bool connect_context(bs_audio_sink *s)
 static void drop_context(bs_audio_sink *s)
 {
     stop_timer(s);
+    drop_suspends(s);
     if (!s->ctx)
         return;
     PA(pa_context_set_state_callback)(s->ctx, NULL, NULL);
@@ -458,7 +500,7 @@ void bs_audio_sink_release(bs_audio_sink *s)
     } else {
         /* The server went away (a PipeWire restart) or never answered:
          * connect again. Only here, outside the context's callbacks. */
-        if (!s->ctx || !PA_CONTEXT_IS_GOOD(PA(pa_context_get_state)(s->ctx))) {
+        if (!s->ctx || s->reconnect || !PA_CONTEXT_IS_GOOD(PA(pa_context_get_state)(s->ctx))) {
             drop_context(s);
             if (!connect_context(s)) {
                 PA(pa_threaded_mainloop_unlock)(s->ml);
