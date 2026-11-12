@@ -225,11 +225,19 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
     void *x11 = wl ? NULL : SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
     void *win32 = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL); /* for the log */
     mpv_opengl_init_params gl_init = {.get_proc_address = get_proc_address};
-    int advanced = 1;
+    /* No MPV_RENDER_PARAM_ADVANCED_CONTROL. With it, software decode on an
+     * NVIDIA or AMD GL (mpv's direct rendering) gets each frame buffer
+     * from this thread through mpv_render_context_update, with no timeout,
+     * and render.h then forbids this thread ever waiting on mpv's core.
+     * The loop does wait on it (mpv_get_property, the synchronous Windows
+     * mode switch, the quit's stop), so the decoder, the core and the loop
+     * deadlocked: playback froze at its start, and the stop at quit never
+     * ended (winbox, GTX 9xx, 2160p HEVC with no d3d11 decode;
+     * reproduced on Linux with a GTX 1650). Without it mpv's waits on the
+     * render thread time out, and the cost is a copy per decoded frame. */
     mpv_render_param params[] = {
         {MPV_RENDER_PARAM_API_TYPE, (void *)MPV_RENDER_API_TYPE_OPENGL},
         {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl_init},
-        {MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced},
         {wl ? MPV_RENDER_PARAM_WL_DISPLAY : x11 ? MPV_RENDER_PARAM_X11_DISPLAY : MPV_RENDER_PARAM_INVALID,
          wl ? wl : x11},
         {MPV_RENDER_PARAM_INVALID, NULL},
@@ -619,9 +627,9 @@ void bs_mpv_player_detach(bs_mpv_player *p)
     if (p->mpv && (p->current_entry || p->awaiting_start))
         port_stop(p);
     /* A stop still unanswered: read mpv's queue until it ends the file or
-     * runs out of time (2 s, or 5 s while mpv's core still answers;
-     * mpv_stop.h), else leave that mpv behind (mpv_terminate_destroy would
-     * wait on it, and bigscreen could never quit). */
+     * runs out of time (2 s observed; mpv_stop.h), else leave that mpv
+     * behind (mpv_terminate_destroy would wait on it, and bigscreen could
+     * never quit). */
     if (p->mpv && p->stop.stopping) {
         bs_mpv_stop_wait_result wait =
             bs_mpv_stop_wait(&p->stop, &(bs_mpv_stop_queue){.self = p, .next = quit_next, .now_ns = quit_now});

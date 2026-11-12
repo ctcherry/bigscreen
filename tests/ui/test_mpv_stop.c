@@ -131,14 +131,14 @@ static void test_a_flood_past_the_limit_is_capped(void)
 {
     bs_mpv_stop s = {0};
     bs_mpv_stop_sent(&s, 0);
-    bs_mpv_stop_looked(&s, 3 * S);
-    /* Events made after the last look show a live core: up to 5 s
-     * observed (2 s more), then at most BS_MPV_STOP_LATE_EVENTS more. */
-    script q = {.now = 3 * S, .flood = true, .cost = MS};
+    bs_mpv_stop_looked(&s, 1 * S);
+    /* A live core flooding the queue: read up to 2 s observed (1 s more),
+     * then at most BS_MPV_STOP_LATE_EVENTS more. */
+    script q = {.now = 1 * S, .flood = true, .cost = MS};
     bs_mpv_stop_wait_result r = wait_on(&s, &q);
     CHECK(r.stuck);
     CHECK(r.answering);
-    CHECK_INT(r.events, 1999 + BS_MPV_STOP_LATE_EVENTS + 1); /* 1 ms reads up to 5 s observed, then the cap */
+    CHECK_INT(r.events, 1000 + BS_MPV_STOP_LATE_EVENTS + 1); /* 1 ms reads up to 2 s observed, then the cap */
 }
 
 static void test_end_file_within_the_limit_ends_the_wait(void)
@@ -295,10 +295,10 @@ static void test_the_summary_says_which_abandons(void)
                     "file), its core still answering 4.8 s after the stop (a slow teardown?)");
 }
 
-static void test_a_slow_teardown_that_answers_is_not_stuck(void)
+static void test_a_slow_teardown_that_answers_is_left_at_2_s(void)
 {
-    /* winbox: software 2160p HEVC; mpv's teardown logs as it goes and
-     * the file ends 3.5 s after the stop, past the 2 s limit. */
+    /* mpv's teardown logs as it goes and the file would end 3.5 s after
+     * the stop: past the 2 s limit, which holds whatever the core does. */
     bs_mpv_stop s = {0};
     bs_mpv_stop_sent(&s, 0);
     bs_mpv_stop_looked(&s, -5 * MS);
@@ -307,15 +307,13 @@ static void test_a_slow_teardown_that_answers_is_not_stuck(void)
         add(&q, i * 500 * MS, BS_MPV_STOP_EV_OTHER);
     add(&q, 3500 * MS, BS_MPV_STOP_EV_END_FILE);
     bs_mpv_stop_wait_result r = wait_on(&s, &q);
-    CHECK(!r.stuck);
+    CHECK(r.stuck);
     CHECK(r.answering);
-    CHECK(!s.stopping);
-    CHECK_INT(r.events, 7);
-    CHECK_INT(r.listened_ns, 3490 * MS);
-    CHECK_INT(s.abandoned, 0);
+    CHECK_INT(r.events, 4); /* 0.5 s to 2.0 s */
+    CHECK_INT(r.listened_ns, BS_MPV_STOP_STUCK_NS);
 }
 
-static void test_an_answering_stop_that_never_ends_is_left_at_5_s(void)
+static void test_an_answering_stop_that_never_ends_is_left_at_2_s(void)
 {
     bs_mpv_stop s = {0};
     bs_mpv_stop_sent(&s, 0);
@@ -324,16 +322,65 @@ static void test_an_answering_stop_that_never_ends_is_left_at_5_s(void)
     bs_mpv_stop_wait_result r = wait_on(&s, &q);
     CHECK(r.stuck);
     CHECK(r.answering);
-    CHECK_INT(r.listened_ns, BS_MPV_STOP_SLOW_NS);
-    CHECK_INT(r.events, 16); /* 0.3 s to 4.8 s */
+    CHECK_INT(r.listened_ns, BS_MPV_STOP_STUCK_NS);
+    CHECK_INT(r.events, 6); /* 0.3 s to 1.8 s */
     char line[384];
     bs_mpv_stop_abandon_line(&s, q.now, "at quit", &r, line, sizeof line);
-    CHECK_STR(line, "mpv didn't finish stopping within 5.0 s; 5.0 s of that read at quit, 16 events, none the end "
-                    "of file: log-message x16, the last 4.8 s after the stop (its core was still answering 4.8 s "
+    CHECK_STR(line, "mpv didn't finish stopping within 2.0 s; 2.0 s of that read at quit, 6 events, none the end "
+                    "of file: log-message x6, the last 1.8 s after the stop (its core was still answering 1.8 s "
                     "after the stop: a slow teardown, e.g. software 4K decode): leaving that mpv behind at quit");
     bs_mpv_stop_abandoned(&s, q.now, "at quit", &r);
     CHECK(s.records[0].answering);
-    CHECK_INT(s.records[0].life_age_ns, 4800 * MS);
+    CHECK(!s.records[0].silent);
+    CHECK_INT(s.records[0].life_age_ns, 1800 * MS);
+}
+
+static void test_a_core_that_went_silent_is_told_from_one_still_answering(void)
+{
+    /* The render API deadlock (player_mpv.c's start_mpv): the teardown
+     * starts, says a little, then blocks for good. Its last sign of life is
+     * 1.6 s old at the abandon: it went silent, it isn't still answering. */
+    bs_mpv_stop s = {0};
+    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_looked(&s, -5 * MS);
+    script q = {.now = 10 * MS};
+    add_named(&q, 200 * MS, "audio-reconfig", NULL);
+    add_named(&q, 400 * MS, "log-message", "[vo/libmpv] mpv_render_context_render() not being called or stuck.");
+    bs_mpv_stop_wait_result r = wait_on(&s, &q);
+    CHECK(r.stuck);
+    CHECK(r.answering);
+    CHECK_INT(r.listened_ns, BS_MPV_STOP_STUCK_NS);
+    char line[512];
+    bs_mpv_stop_abandon_line(&s, q.now, "at quit", &r, line, sizeof line);
+    CHECK_STR(line, "mpv didn't finish stopping within 2.0 s; 2.0 s of that read at quit, 2 events, none the end "
+                    "of file: audio-reconfig x1, log-message x1, the last 0.4 s after the stop, the last log line "
+                    "\"[cplayer] [vo/libmpv] mpv_render_context_render() not being called or stuck.\" (its core "
+                    "went silent 0.4 s after the stop): leaving that mpv behind at quit");
+    bs_mpv_stop_abandoned(&s, q.now, "at quit", &r);
+    CHECK(s.records[0].silent);
+    CHECK(bs_mpv_stop_summary(&s, q.now, line, sizeof line));
+    CHECK_STR(line, "1 mpv instance(s) that didn't finish stopping are left to the process exit: #1 left at quit, "
+                    "2.0 s after its stop, 2.0 s of it read at quit (2 events: audio-reconfig x1, log-message x1, "
+                    "the last 0.4 s after the stop, the last log line \"[cplayer] [vo/libmpv] "
+                    "mpv_render_context_render() not being called or stuck.\", no end of file), its core went "
+                    "silent 0.4 s after the stop");
+}
+
+static void test_silent_is_more_than_a_second_without_life(void)
+{
+    /* The line is drawn at BS_MPV_STOP_SILENT_NS since the last sign of
+     * life, at the abandon. */
+    char line[384];
+    bs_mpv_stop s = {0};
+    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_looked(&s, 1 * MS);
+    bs_mpv_stop_heard(&s, 500 * MS);
+    bs_mpv_stop_abandon_line(&s, 1500 * MS, "at a new load", NULL, line, sizeof line);
+    CHECK_STR(line, "mpv didn't finish stopping within 1.5 s (its core was still answering 0.5 s after the stop: a "
+                    "slow teardown, e.g. software 4K decode): leaving that mpv behind at a new load");
+    bs_mpv_stop_abandon_line(&s, 1501 * MS, "at a new load", NULL, line, sizeof line);
+    CHECK_STR(line, "mpv didn't finish stopping within 1.5 s (its core went silent 0.5 s after the stop): leaving "
+                    "that mpv behind at a new load");
 }
 
 static void test_a_silent_stop_is_left_at_2_s_as_unresponsive(void)
@@ -376,7 +423,8 @@ static void test_events_left_from_before_the_stop_are_not_life(void)
 static void test_the_probes_a_file_counts_as_life(void)
 {
     /* The probe's answer is a reply to the stop's own request: life even
-     * before the queue was found empty. Nothing else comes: left at 5 s. */
+     * before the queue was found empty. Nothing else comes: left at 2 s,
+     * and by then the core has gone silent. */
     bs_mpv_stop s = {0};
     uint64_t probe = bs_mpv_stop_sent(&s, 0);
     bs_mpv_stop_looked(&s, -5 * MS);
@@ -385,10 +433,14 @@ static void test_the_probes_a_file_counts_as_life(void)
     bs_mpv_stop_wait_result r = wait_on(&s, &q);
     CHECK(r.stuck);
     CHECK(r.answering);
-    CHECK_INT(r.listened_ns, BS_MPV_STOP_SLOW_NS);
+    CHECK_INT(r.listened_ns, BS_MPV_STOP_STUCK_NS);
+    char line[384];
+    bs_mpv_stop_abandon_line(&s, q.now, "at quit", &r, line, sizeof line);
+    CHECK_STR(line, "mpv didn't finish stopping within 2.0 s; 2.0 s of that read at quit, 0 events, none the end "
+                    "of file (its core went silent 0.0 s after the stop): leaving that mpv behind at quit");
 }
 
-static void test_a_new_load_keeps_2_s_for_an_answering_stop(void)
+static void test_a_new_load_gives_an_answering_stop_2_s(void)
 {
     bs_mpv_stop s = {0};
     uint64_t probe = bs_mpv_stop_sent(&s, 0);
@@ -396,8 +448,8 @@ static void test_a_new_load_keeps_2_s_for_an_answering_stop(void)
     CHECK(bs_mpv_stop_stuck(&s, 2001 * MS));
     char line[384];
     bs_mpv_stop_abandon_line(&s, 2500 * MS, "at a new load", NULL, line, sizeof line);
-    CHECK_STR(line, "mpv didn't finish stopping within 2.5 s (its core was still answering 0.0 s after the stop: a "
-                    "slow teardown, e.g. software 4K decode): leaving that mpv behind at a new load");
+    CHECK_STR(line, "mpv didn't finish stopping within 2.5 s (its core went silent 0.0 s after the stop): leaving "
+                    "that mpv behind at a new load");
 }
 
 static void test_no_abandons_no_summary(void)
@@ -469,15 +521,15 @@ static void test_the_abandon_line_says_what_was_read(void)
 static void test_the_tally_is_bounded(void)
 {
     /* More names than kinds: the rest counted as "more". A slow teardown
-     * that answers; the last event 4.0 s after the stop. */
+     * that answers; the last event 1.8 s after the stop. */
     static const char *const names[] = {"a", "b", "c", "d", "e", "f", "g", "h"};
     bs_mpv_stop s = {0};
     bs_mpv_stop_sent(&s, 0);
     bs_mpv_stop_looked(&s, 50 * MS);
     script q = {.now = 100 * MS};
     for (int i = 0; i < 8; i++)
-        add_named(&q, (i + 1) * 500 * MS, names[i], NULL);
-    add_named(&q, 4000 * MS, "a", NULL);
+        add_named(&q, (i + 1) * 200 * MS, names[i], NULL);
+    add_named(&q, 1800 * MS, "a", NULL);
     bs_mpv_stop_wait_result r = wait_on(&s, &q);
     CHECK(r.stuck);
     CHECK(r.answering);
@@ -486,7 +538,7 @@ static void test_the_tally_is_bounded(void)
     CHECK_INT(s.quit.more, 2);
     char text[512];
     bs_mpv_stop_tally_text(&s.quit, s.stop_ns, text, sizeof text);
-    CHECK_STR(text, "a x2, b x1, c x1, d x1, e x1, f x1, +2 more, the last 4.0 s after the stop");
+    CHECK_STR(text, "a x2, b x1, c x1, d x1, e x1, f x1, +2 more, the last 1.8 s after the stop");
     char tiny[12];
     bs_mpv_stop_tally_text(&s.quit, s.stop_ns, tiny, sizeof tiny); /* cut short, never overrun */
     CHECK_INT(strlen(tiny), sizeof tiny - 1);
@@ -520,12 +572,14 @@ int main(void)
     RUN(test_stuck_at_a_new_load);
     RUN(test_a_second_detach_is_a_no_op_and_the_summary_comes_once);
     RUN(test_the_summary_says_which_abandons);
-    RUN(test_a_slow_teardown_that_answers_is_not_stuck);
-    RUN(test_an_answering_stop_that_never_ends_is_left_at_5_s);
+    RUN(test_a_slow_teardown_that_answers_is_left_at_2_s);
+    RUN(test_an_answering_stop_that_never_ends_is_left_at_2_s);
+    RUN(test_a_core_that_went_silent_is_told_from_one_still_answering);
+    RUN(test_silent_is_more_than_a_second_without_life);
     RUN(test_a_silent_stop_is_left_at_2_s_as_unresponsive);
     RUN(test_events_left_from_before_the_stop_are_not_life);
     RUN(test_the_probes_a_file_counts_as_life);
-    RUN(test_a_new_load_keeps_2_s_for_an_answering_stop);
+    RUN(test_a_new_load_gives_an_answering_stop_2_s);
     RUN(test_no_abandons_no_summary);
     RUN(test_many_abandons_are_counted);
     RUN(test_the_abandon_line_says_what_was_read);
