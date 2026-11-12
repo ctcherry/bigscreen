@@ -644,6 +644,30 @@ static void test_a_clip_grown_by_the_rings_reach_holds_its_glow(void)
     CHECK(RECT(r, 61, 125, 1998, 910));
 }
 
+/* Ticket 62: a scrolling grid is cut where its first row rests, with room
+ * for that row's focus glow only while it is at rest. */
+static void test_a_scrolling_grid_is_clipped_where_its_first_row_rests(void)
+{
+    bs_grid_layout g = bs_grid_layout_posters(7);
+    /* The cards: at the first row's resting top, at rest and mid-scroll. */
+    CHECK(RECT(bs_scroll_clip(g.top, 0, 0), 0, g.top, BS_CANVAS_W, BS_CANVAS_H - g.top));
+    CHECK(RECT(bs_scroll_clip(g.top, 150, 0), 0, g.top, BS_CANVAS_W, BS_CANVAS_H - g.top));
+    /* The ring at rest: the glow's whole reach above the first row... */
+    bs_rect ring = bs_scroll_clip(g.top, 0, BS_FOCUS_REACH);
+    CHECK(NEAR(ring.y, g.top - BS_FOCUS_REACH));
+    CHECK(NEAR(ring.y + ring.h, BS_CANVAS_H));
+    /* ...which still clears the Movies header (its buttons end at 146). */
+    CHECK(ring.y >= 128.0f - 42.0f + 60.0f - 1.0f);
+    /* ...sliding away with the first row as it scrolls, never past it. */
+    CHECK(NEAR(bs_scroll_clip(g.top, 10, BS_FOCUS_REACH).y, g.top - BS_FOCUS_REACH + 10));
+    CHECK(NEAR(bs_scroll_clip(g.top, BS_FOCUS_REACH, BS_FOCUS_REACH).y, g.top));
+    CHECK(NEAR(bs_scroll_clip(g.top, 400, BS_FOCUS_REACH).y, g.top));
+    /* A scroll below zero (none today) never opens more than the reach. */
+    CHECK(NEAR(bs_scroll_clip(g.top, -20, BS_FOCUS_REACH).y, g.top - BS_FOCUS_REACH));
+    /* Search's results: the same rule from their own top. */
+    CHECK(NEAR(bs_scroll_clip(BS_SEARCH_RESULTS_TOP, 300, 0).y, BS_SEARCH_RESULTS_TOP));
+}
+
 int main(void)
 {
     RUN(test_the_backdrop_rule_is_fanart_else_poster);
@@ -683,5 +707,6 @@ int main(void)
     RUN(test_pixels_map_back_to_the_canvas);
     RUN(test_search_results_clear_the_overview_and_the_focus_ring);
     RUN(test_a_clip_grown_by_the_rings_reach_holds_its_glow);
+    RUN(test_a_scrolling_grid_is_clipped_where_its_first_row_rests);
     return test_report();
 }
