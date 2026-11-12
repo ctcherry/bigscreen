@@ -86,12 +86,12 @@ art_io_dep = declare_dependency(
 # cards (FreeType), downloads on the network thread. Linked by the binary
 # and by the renderer (whose texture loader decodes the cached variants).
 # The art store (ticket 37b) is here too: the seam (art_store.c), the
-# files and the trial's one-file backends (SQLite; the pack in phase 2).
+# files and the trial's one-file backends (SQLite and the pack).
 artwork_deps = [core_dep, platform_dep, http_curl_dep, art_image_dep, art_io_dep, jpeg_dep, webp_dep, png_dep,
                 freetype_dep, threads_dep, osfile_dep, sqlite_dep]
 
 bigscreen_artwork = static_library('bigscreen_artwork',
-  files('art_codec.c', 'art_store.c', 'art_store_files.c', 'art_store_sqlite.c', 'art_titlecard.c', 'artwork.c'),
+  files('art_codec.c', 'art_store.c', 'art_store_files.c', 'art_store_pack.c', 'art_store_sqlite.c', 'art_titlecard.c', 'artwork.c'),
   include_directories: src_inc,
   dependencies: artwork_deps,
 )

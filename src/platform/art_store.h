@@ -10,15 +10,16 @@
  *           every OS)
  *   sqlite  art.v1.db in the cache folder: one row per variant, read with
  *           sqlite3_blob_read (art_store_sqlite.c)
- *   pack    phase 2: an append-only pack file (not built yet; falls back
- *           to files)
+ *   pack    art.v1.pack in the cache folder: append-only records, an
+ *           index in memory saved as art.v1.idx, positional reads
+ *           (art_store_pack.c)
  *
  * During the trial the files stay the source of truth: with a one-file
  * store every put and remove also goes to the files, a store miss reads
  * the file and imports its bytes on the store's own thread, and the first
  * launch with the store imports every file in the art folder. Turning the
  * flag off, or running an older build, just works. A corrupt store
- * (SQLITE_CORRUPT or SQLITE_NOTADB) is renamed to <name>.bad and the
+ * (SQLITE_CORRUPT or SQLITE_NOTADB; a pack with a bad header) is renamed to <name>.bad and the
  * files serve the rest of the run; the next launch imports again.
  *
  * Keys are the file name's stem, "<safe>-<fnv64>" (bs_art_key), so the
@@ -73,7 +74,7 @@ typedef struct bs_art_store_reader bs_art_store_reader;
 
 typedef struct bs_art_store_options {
     const char *art_dir;   /* the files; created if missing */
-    const char *store_dir; /* where art.v1.db goes (the cache folder); NULL = art_dir */
+    const char *store_dir; /* where art.v1.db or art.v1.pack goes (the cache folder); NULL = art_dir */
     bs_art_store_kind kind;
     /* Imports (a miss's file, and every file at the first launch) on the
      * store's thread. Tests may turn it off and call bs_art_store_import_now. */

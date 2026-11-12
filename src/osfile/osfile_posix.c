@@ -178,3 +178,81 @@ void bs_osfile_list_free(bs_osfile_entry *entries, size_t count)
         free(entries[i].name);
     free(entries);
 }
+
+/* ---- Positional I/O ------------------------------------------------------------ */
+
+struct bs_osfile_fd {
+    int fd;
+};
+
+int bs_osfile_fd_open(const char *path, bool write, unsigned mode, bs_osfile_fd **out)
+{
+    *out = NULL;
+    int fd = open(path, (write ? O_RDWR | O_CREAT : O_RDONLY) | O_CLOEXEC, (mode_t)mode);
+    if (fd < 0)
+        return errno;
+    bs_osfile_fd *f = malloc(sizeof *f);
+    if (!f)
+        abort();
+    f->fd = fd;
+    *out = f;
+    return 0;
+}
+
+void bs_osfile_fd_close(bs_osfile_fd *f)
+{
+    if (!f)
+        return;
+    close(f->fd);
+    free(f);
+}
+
+int bs_osfile_pread(bs_osfile_fd *f, void *buf, size_t len, long long offset, size_t *got)
+{
+    *got = 0;
+    while (*got < len) {
+        ssize_t n = pread(f->fd, (char *)buf + *got, len - *got, (off_t)(offset + (long long)*got));
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return errno;
+        }
+        if (n == 0)
+            break;
+        *got += (size_t)n;
+    }
+    return 0;
+}
+
+int bs_osfile_pwrite(bs_osfile_fd *f, const void *buf, size_t len, long long offset)
+{
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = pwrite(f->fd, (const char *)buf + done, len - done, (off_t)(offset + (long long)done));
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return errno;
+        }
+        if (n == 0)
+            return EIO;
+        done += (size_t)n;
+    }
+    return 0;
+}
+
+int bs_osfile_fd_size(bs_osfile_fd *f, long long *size)
+{
+    struct stat st;
+    if (fstat(f->fd, &st) != 0)
+        return errno;
+    *size = (long long)st.st_size;
+    return 0;
+}
+
+int bs_osfile_fd_truncate(bs_osfile_fd *f, long long size)
+{
+    return ftruncate(f->fd, (off_t)size) == 0 ? 0 : errno;
+}
+
+int bs_osfile_fd_sync(bs_osfile_fd *f) { return fsync(f->fd) == 0 ? 0 : errno; }

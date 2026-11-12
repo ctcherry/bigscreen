@@ -1,8 +1,9 @@
 /* The art store (ticket 37b): the seam's keys and names, the files backend
- * (today's behaviour, byte for byte), encoding to memory, and the SQLite
- * backend: dual writes, a miss read from the file and imported, the bulk
- * import, concurrent readers and writers, and a corrupt database falling
- * back to the files. */
+ * (today's behaviour, byte for byte), encoding to memory, and both one-file
+ * backends (SQLite and the pack): dual writes, a miss read from the file
+ * and imported, the bulk import, concurrent readers and writers, and a
+ * corrupt store falling back to the files. The pack's own: the tail past
+ * an older idx (or no idx), a torn tail, a bad CRC, and compaction. */
 #include <errno.h>
 #include <png.h>
 #include <pthread.h>
@@ -20,6 +21,7 @@
 #include "platform/art_codec.h"
 #include "platform/art_io.h"
 #include "platform/art_store.h"
+#include "platform/art_store_backend.h"
 
 /* ---- Helpers -------------------------------------------------------------------- */
 
@@ -318,14 +320,19 @@ static void test_the_files_store_reads_what_the_loader_read(void)
     drop_dirs(&d);
 }
 
-/* ---- SQLite ------------------------------------------------------------------------ */
+/* ---- Both one-file stores ---------------------------------------------------------- */
 
-static void test_sqlite_writes_both_and_reads_the_store(void)
+/* The one-file store the shared tests run against (BOTH runs each twice). */
+static bs_art_store_kind K = BS_ART_STORE_SQLITE;
+
+static const char *store_name(void) { return K == BS_ART_STORE_SQLITE ? "art.v1.db" : "art.v1.pack"; }
+
+static void test_writes_both_and_reads_the_store(void)
 {
     dirs d = make_dirs();
-    bs_art_store *s = open_store(&d, BS_ART_STORE_SQLITE, true);
-    CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_SQLITE);
-    char *db = file_in(d.root, "art.v1.db");
+    bs_art_store *s = open_store(&d, K, true);
+    CHECK_INT(bs_art_store_kind_of(s), K);
+    char *db = file_in(d.root, store_name());
     CHECK(exists(db));
     bs_art_store_stats st;
     bs_art_store_read_stats(s, &st);
@@ -341,7 +348,7 @@ static void test_sqlite_writes_both_and_reads_the_store(void)
     CHECK(holds(s, NULL, "k-1", BS_ART_LOGO, 2)); /* the writer's connection */
     CHECK_INT(hits(s), 3);
 
-    /* Timed as the lookup (open) and the blob read (read). */
+    /* Timed as the lookup (open) and the blob or range read (read). */
     uint64_t ns[BS_ART_IO_STAGES] = {0};
     unsigned char *bytes = NULL;
     size_t len = 0;
@@ -373,7 +380,7 @@ static void test_sqlite_writes_both_and_reads_the_store(void)
     bs_art_store_close(s);
 
     /* Reopened: the import is done (an empty art folder), and the row is there. */
-    s = open_store(&d, BS_ART_STORE_SQLITE, false);
+    s = open_store(&d, K, false);
     bs_art_store_read_stats(s, &st);
     CHECK(st.import_done && st.import_ms < 0);
     CHECK(holds(s, NULL, "k-1", BS_ART_LOGO, 2));
@@ -396,7 +403,7 @@ static void test_a_miss_reads_the_file_and_imports_it(void)
     bs_art_store_close(files);
 
     /* No thread: the bulk import is pending, run nothing yet. */
-    bs_art_store *s = open_store(&d, BS_ART_STORE_SQLITE, false);
+    bs_art_store *s = open_store(&d, K, false);
     bs_art_store_stats st;
     bs_art_store_read_stats(s, &st);
     CHECK(!st.import_done);
@@ -434,7 +441,7 @@ static void test_the_first_launch_imports_the_art_folder(void)
     fputs("half", f);
     fclose(f);
 
-    bs_art_store *s = open_store(&d, BS_ART_STORE_SQLITE, true);
+    bs_art_store *s = open_store(&d, K, true);
     bs_art_store_wait_import(s);
     bs_art_store_stats st;
     bs_art_store_read_stats(s, &st);
@@ -458,7 +465,7 @@ static void test_the_first_launch_imports_the_art_folder(void)
     bs_art_store_reader_close(r);
     bs_art_store_close(s);
 
-    s = open_store(&d, BS_ART_STORE_SQLITE, true); /* once only */
+    s = open_store(&d, K, true); /* once only */
     bs_art_store_wait_import(s);
     bs_art_store_read_stats(s, &st);
     CHECK(st.import_done && st.imported == 0 && st.import_ms < 0);
@@ -518,6 +525,8 @@ static void *conc_writer(void *arg)
         bool have = false;
         const bs_art_variant v = BS_ART_CARD;
         bs_art_store_have(c->s, key, &v, 1, &have);
+        if (i % 40 == 39)
+            bs_art_store_idle(c->s); /* the pack compacts (its threshold is lowered for the tests) */
     }
     return NULL;
 }
@@ -525,7 +534,7 @@ static void *conc_writer(void *arg)
 static void test_readers_and_writers_run_at_once(void)
 {
     dirs d = make_dirs();
-    bs_art_store *s = open_store(&d, BS_ART_STORE_SQLITE, true);
+    bs_art_store *s = open_store(&d, K, true);
     conc c[4] = {{s, 0, 0}, {s, 1, 0}, {s, 0, 0}, {s, 1, 0}};
     pthread_t t[4];
     for (int i = 0; i < 4; i++)
@@ -550,7 +559,7 @@ static void test_readers_and_writers_run_at_once(void)
     CHECK_INT(disagree, 0);
     bs_art_store_stats st;
     bs_art_store_read_stats(s, &st);
-    CHECK(!st.fell_back && st.kind == BS_ART_STORE_SQLITE);
+    CHECK(!st.fell_back && st.kind == K);
     bs_art_store_reader_close(r);
     bs_art_store_close(s);
     drop_dirs(&d);
@@ -570,30 +579,30 @@ static void write_junk(const char *path, long offset, size_t n)
     fclose(f);
 }
 
-static void test_a_file_that_isnt_a_database_falls_back_to_the_files(void)
+static void test_a_file_that_isnt_a_store_falls_back_to_the_files(void)
 {
     dirs d = make_dirs();
     bs_art_store *files = open_store(&d, BS_ART_STORE_FILES, false);
     CHECK(put(files, "f-1", BS_ART_CARD, 3));
     bs_art_store_close(files);
-    char *db = file_in(d.root, "art.v1.db"), *bad = file_in(d.root, "art.v1.db.bad");
+    char *db = file_in(d.root, store_name()), *bad = bs_xasprintf("%s.bad", db);
     write_junk(db, 0, 8192);
 
-    bs_art_store *s = open_store(&d, BS_ART_STORE_SQLITE, true);
+    bs_art_store *s = open_store(&d, K, true);
     CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_FILES);
     bs_art_store_stats st;
     bs_art_store_read_stats(s, &st);
-    CHECK(st.fell_back && st.asked == BS_ART_STORE_SQLITE);
+    CHECK(st.fell_back && st.asked == K);
     CHECK(exists(bad) && !exists(db));
     CHECK(holds(s, NULL, "f-1", BS_ART_CARD, 3));
     CHECK(put(s, "f-2", BS_ART_CARD, 4));
     bs_art_store_close(s);
 
     /* The next launch starts a new store and imports again. */
-    s = open_store(&d, BS_ART_STORE_SQLITE, true);
+    s = open_store(&d, K, true);
     bs_art_store_wait_import(s);
     bs_art_store_read_stats(s, &st);
-    CHECK(!st.fell_back && st.kind == BS_ART_STORE_SQLITE && st.imported == 2);
+    CHECK(!st.fell_back && st.kind == K && st.imported == 2);
     bs_art_store_close(s);
     free(db);
     free(bad);
@@ -654,30 +663,313 @@ static void test_corruption_found_while_running_falls_back_for_the_run(void)
     drop_dirs(&d);
 }
 
-/* Phase 2's backend isn't built: the files serve. */
-static void test_a_backend_not_built_uses_the_files(void)
+/* ---- The pack ---------------------------------------------------------------------- */
+
+static long long size_of(const char *path)
+{
+    long long n = -1;
+    bs_osfile_size(path, &n);
+    return n;
+}
+
+/* Deletes every art file, so only the store can answer. */
+static void drop_art_files(const dirs *d)
+{
+    bs_osfile_entry *list = NULL;
+    size_t n = 0;
+    if (bs_osfile_list_files(d->art, &list, &n) != 0)
+        return;
+    for (size_t i = 0; i < n; i++) {
+        char *p = file_in(d->art, list[i].name);
+        bs_osfile_remove(p);
+        free(p);
+    }
+    bs_osfile_list_free(list, n);
+}
+
+static bs_art_store *open_pack(const dirs *d)
+{
+    bs_art_store *s = open_store(d, BS_ART_STORE_PACK, false);
+    CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_PACK);
+    bs_art_store_import_now(s); /* the marker */
+    return s;
+}
+
+static void put_cards(bs_art_store *s, const char *prefix, int from, int to)
+{
+    char key[32];
+    for (int i = from; i < to; i++) {
+        snprintf(key, sizeof key, "%s-%d", prefix, i);
+        CHECK(put(s, key, BS_ART_CARD, i));
+    }
+}
+
+/* How many of prefix-from..to the store holds (with `seed` i), and how
+ * many it lacks (ENOENT); anything else counts in neither. */
+static void count_cards(bs_art_store *s, const char *prefix, int from, int to, int *held, int *gone)
+{
+    *held = *gone = 0;
+    char key[32];
+    for (int i = from; i < to; i++) {
+        snprintf(key, sizeof key, "%s-%d", prefix, i);
+        unsigned char *bytes = NULL;
+        size_t len = 0;
+        int err = bs_art_store_get(s, NULL, key, BS_ART_CARD, &bytes, &len, NULL);
+        free(bytes);
+        if (err == ENOENT)
+            (*gone)++;
+        else if (!err && holds(s, NULL, key, BS_ART_CARD, i))
+            (*held)++;
+    }
+}
+
+static void restore(const char *path, const unsigned char *bytes, size_t len)
+{
+    bs_osfile_remove(path);
+    CHECK(bs_image_write_bytes(path, bytes, len, &(char *){NULL}));
+}
+
+static void cut(const char *path, long long size)
+{
+    bs_osfile_fd *f = NULL;
+    CHECK_INT(bs_osfile_fd_open(path, true, 0666, &f), 0);
+    if (f)
+        CHECK_INT(bs_osfile_fd_truncate(f, size), 0);
+    bs_osfile_fd_close(f);
+}
+
+/* An idx that covers only the pack's start: the tail (new images, a
+ * forget's tombstone, a 5 MB image bigger than the scan's buffer) is read
+ * at open. Then no idx at all: the whole pack is read. */
+static void test_pack_reads_the_tail_past_an_older_index(void)
 {
     dirs d = make_dirs();
-    bs_art_store *s = open_store(&d, BS_ART_STORE_PACK, true);
-    CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_FILES);
-    CHECK(put(s, "p-1", BS_ART_CARD, 1));
-    CHECK(holds(s, NULL, "p-1", BS_ART_CARD, 1));
+    char *idx = file_in(d.root, "art.v1.idx");
+    bs_art_store *s = open_pack(&d);
+    put_cards(s, "a", 0, 4);
     bs_art_store_close(s);
+    size_t old_len = 0;
+    unsigned char *old = slurp(idx, &old_len);
+    CHECK(old != NULL);
+
+    s = open_pack(&d);
+    put_cards(s, "a", 4, 6);
+    CHECK_INT(bs_art_store_remove(s, "a-0", BS_ART_CARD), 0);
+    size_t big_len = 5u << 20;
+    unsigned char *big = bs_xmalloc(big_len);
+    for (size_t i = 0; i < big_len; i++)
+        big[i] = (unsigned char)(i * 2654435761u >> 13);
+    CHECK(bs_art_store_put(s, "big", BS_ART_BACKDROP, big, big_len, 1, 1, &(char *){NULL}));
+    bs_art_store_close(s);
+    restore(idx, old, old_len);
+    drop_art_files(&d);
+
+    for (int round = 0; round < 2; round++) {
+        s = open_store(&d, BS_ART_STORE_PACK, false);
+        bs_art_store_stats st;
+        bs_art_store_read_stats(s, &st);
+        CHECK(st.import_done && st.index_ms >= 0);
+        int held, gone;
+        count_cards(s, "a", 0, 6, &held, &gone);
+        CHECK(held == 5 && gone == 1);
+        unsigned char *got = NULL;
+        size_t got_len = 0;
+        CHECK_INT(bs_art_store_get(s, NULL, "big", BS_ART_BACKDROP, &got, &got_len, NULL), 0);
+        CHECK(got_len == big_len && got && memcmp(got, big, big_len) == 0);
+        free(got);
+        bs_art_store_read_stats(s, &st);
+        CHECK(st.misses == 0 || st.misses == 1); /* a-0's miss only */
+        bs_art_store_close(s);
+        bs_osfile_remove(idx); /* round 2: no idx */
+    }
+    free(big);
+    free(old);
+    free(idx);
     drop_dirs(&d);
 }
 
+/* A record torn at the pack's end (a crash between append and flush): cut
+ * away at open, the records before it served, and the pack goes on. */
+static void test_pack_cuts_a_torn_tail(void)
+{
+    dirs d = make_dirs();
+    char *idx = file_in(d.root, "art.v1.idx"), *pack = file_in(d.root, "art.v1.pack");
+    bs_art_store *s = open_pack(&d);
+    put_cards(s, "t", 0, 2);
+    bs_art_store_close(s);
+    size_t old_len = 0;
+    unsigned char *old = slurp(idx, &old_len);
+    long long good = size_of(pack);
+
+    s = open_pack(&d);
+    put_cards(s, "t", 2, 3);
+    bs_art_store_close(s);
+    restore(idx, old, old_len);
+    cut(pack, size_of(pack) - 7);
+    drop_art_files(&d);
+
+    s = open_store(&d, BS_ART_STORE_PACK, false);
+    CHECK_INT(size_of(pack), good);
+    int held, gone;
+    count_cards(s, "t", 0, 3, &held, &gone);
+    CHECK(held == 2 && gone == 1);
+    put_cards(s, "t", 3, 4);
+    bs_art_store_close(s);
+
+    /* Torn under an idx that covered it: the idx no longer fits, so the
+     * whole pack is read. */
+    cut(pack, size_of(pack) - 3);
+    drop_art_files(&d);
+    s = open_store(&d, BS_ART_STORE_PACK, false);
+    CHECK_INT(size_of(pack), good);
+    count_cards(s, "t", 0, 4, &held, &gone);
+    CHECK(held == 2 && gone == 2);
+    bs_art_store_stats st;
+    bs_art_store_read_stats(s, &st);
+    CHECK(!st.fell_back && st.kind == BS_ART_STORE_PACK);
+    bs_art_store_close(s);
+    free(old);
+    free(idx);
+    free(pack);
+    drop_dirs(&d);
+}
+
+/* A record whose bytes don't match its CRC ends the scan: it and what
+ * follows are cut away. */
+static void test_pack_cuts_a_record_with_a_bad_crc(void)
+{
+    dirs d = make_dirs();
+    char *idx = file_in(d.root, "art.v1.idx"), *pack = file_in(d.root, "art.v1.pack");
+    bs_art_store *s = open_pack(&d);
+    put_cards(s, "b", 0, 2);
+    bs_art_store_close(s);
+    long long good = size_of(pack);
+    bs_osfile_remove(idx);
+
+    s = open_pack(&d);
+    put_cards(s, "b", 2, 4);
+    bs_art_store_close(s);
+    bs_osfile_remove(idx);
+    write_junk(pack, (long)good + 40, 1); /* inside b-2's bytes */
+    drop_art_files(&d);
+
+    s = open_store(&d, BS_ART_STORE_PACK, false);
+    CHECK_INT(size_of(pack), good);
+    int held, gone;
+    count_cards(s, "b", 0, 4, &held, &gone);
+    CHECK(held == 2 && gone == 2);
+    bs_art_store_close(s);
+    free(idx);
+    free(pack);
+    drop_dirs(&d);
+}
+
+/* Forgets leave dead bytes; idle copies the live records into the next
+ * generation, a loader's handle follows, and the next launch takes the
+ * newest generation and deletes the rest. */
+static void test_pack_compacts_into_a_new_generation(void)
+{
+    dirs d = make_dirs();
+    char *gen0 = file_in(d.root, "art.v1.pack"), *gen1 = file_in(d.root, "art.v1.1.pack");
+    bs_art_store *s = open_pack(&d);
+    put_cards(s, "c", 0, 20);
+    char key[32];
+    for (int i = 0; i < 15; i++) {
+        snprintf(key, sizeof key, "c-%d", i);
+        CHECK_INT(bs_art_store_remove(s, key, BS_ART_CARD), 0);
+    }
+    bs_art_store_reader *r = bs_art_store_reader_open(s);
+    CHECK(holds(s, r, "c-15", BS_ART_CARD, 15));
+    long long before = size_of(gen0);
+    bs_art_store_idle(s);
+    CHECK(exists(gen1) && !exists(gen0));
+    CHECK(size_of(gen1) < before / 2);
+    bool all = true;
+    for (int i = 15; i < 20; i++) {
+        snprintf(key, sizeof key, "c-%d", i);
+        all = all && holds(s, r, key, BS_ART_CARD, i) && holds(s, NULL, key, BS_ART_CARD, i);
+    }
+    CHECK(all);
+    put_cards(s, "c", 20, 21);
+    CHECK(holds(s, r, "c-20", BS_ART_CARD, 20));
+    bs_art_store_stats st;
+    bs_art_store_read_stats(s, &st);
+    CHECK(!st.fell_back && st.misses == 0);
+    bs_art_store_reader_close(r);
+    bs_art_store_close(s);
+
+    /* Left over from a compaction cut short: an older pack and a temp file. */
+    write_junk(gen0, 0, 64);
+    char *tmp = file_in(d.root, "art.v1.2.pack.tmp");
+    write_junk(tmp, 0, 64);
+    drop_art_files(&d);
+    s = open_store(&d, BS_ART_STORE_PACK, false);
+    CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_PACK);
+    CHECK(!exists(gen0) && !exists(tmp) && exists(gen1));
+    int held, gone;
+    count_cards(s, "c", 0, 21, &held, &gone);
+    CHECK(held == 6 && gone == 15);
+    bs_art_store_read_stats(s, &st);
+    CHECK(st.import_done);
+    bs_art_store_close(s);
+    free(tmp);
+    free(gen0);
+    free(gen1);
+    drop_dirs(&d);
+}
+
+/* The pack cut short behind the store's back while it runs: the short
+ * read is corruption, the pack goes to .bad and the files serve. */
+static void test_pack_cut_while_running_falls_back_for_the_run(void)
+{
+    dirs d = make_dirs();
+    char *pack = file_in(d.root, "art.v1.pack"), *bad = file_in(d.root, "art.v1.pack.bad");
+    bs_art_store *s = open_pack(&d);
+    put_cards(s, "m", 0, 2);
+    bs_art_store_reader *r = bs_art_store_reader_open(s);
+    cut(pack, 16);
+    CHECK(holds(s, r, "m-1", BS_ART_CARD, 1)); /* found short, then read from the file */
+    CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_FILES);
+    CHECK(exists(bad) && !exists(pack));
+    CHECK(holds(s, r, "m-0", BS_ART_CARD, 0));
+    CHECK(put(s, "m-2", BS_ART_LOGO, 2));
+    bs_art_store_stats st;
+    bs_art_store_read_stats(s, &st);
+    CHECK(st.fell_back && st.hits == 0);
+    bs_art_store_reader_close(r);
+    bs_art_store_close(s);
+    free(pack);
+    free(bad);
+    drop_dirs(&d);
+}
+
+#define BOTH(fn)                                                                           \
+    do {                                                                                   \
+        K = BS_ART_STORE_SQLITE;                                                           \
+        fprintf(stderr, "sqlite: ");                                                       \
+        RUN(fn);                                                                           \
+        K = BS_ART_STORE_PACK;                                                             \
+        fprintf(stderr, "pack:   ");                                                       \
+        RUN(fn);                                                                           \
+    } while (0)
+
 int main(void)
 {
+    bs_art_pack_compact_dead = 1; /* compact at 25% dead, however small */
     RUN(test_keys_are_the_file_names_stems);
     RUN(test_the_flag_names_the_backend);
     RUN(test_encoding_to_memory_gives_the_bytes_the_file_had);
     RUN(test_the_files_store_reads_what_the_loader_read);
-    RUN(test_sqlite_writes_both_and_reads_the_store);
-    RUN(test_a_miss_reads_the_file_and_imports_it);
-    RUN(test_the_first_launch_imports_the_art_folder);
-    RUN(test_readers_and_writers_run_at_once);
-    RUN(test_a_file_that_isnt_a_database_falls_back_to_the_files);
+    BOTH(test_writes_both_and_reads_the_store);
+    BOTH(test_a_miss_reads_the_file_and_imports_it);
+    BOTH(test_the_first_launch_imports_the_art_folder);
+    BOTH(test_readers_and_writers_run_at_once);
+    BOTH(test_a_file_that_isnt_a_store_falls_back_to_the_files);
     RUN(test_corruption_found_while_running_falls_back_for_the_run);
-    RUN(test_a_backend_not_built_uses_the_files);
+    RUN(test_pack_reads_the_tail_past_an_older_index);
+    RUN(test_pack_cuts_a_torn_tail);
+    RUN(test_pack_cuts_a_record_with_a_bad_crc);
+    RUN(test_pack_compacts_into_a_new_generation);
+    RUN(test_pack_cut_while_running_falls_back_for_the_run);
     return test_report();
 }

@@ -22,10 +22,10 @@
 
 const char *const bs_art_store_names[BS_ART_STORE_KINDS] = {"files", "sqlite", "pack"};
 
-/* The one-file backends this build has, by kind (phase 2 adds pack). */
+/* The one-file backends this build has, by kind. */
 static const bs_art_backend_ops *backend_ops(bs_art_store_kind kind)
 {
-    return kind == BS_ART_STORE_SQLITE ? &bs_art_sqlite_ops : NULL;
+    return kind == BS_ART_STORE_SQLITE ? &bs_art_sqlite_ops : kind == BS_ART_STORE_PACK ? &bs_art_pack_ops : NULL;
 }
 
 bool bs_art_store_parse(const char *value, bs_art_store_kind *out)
@@ -344,8 +344,7 @@ bs_art_store *bs_art_store_open(const bs_art_store_options *opt)
         const bs_art_backend_ops *ops = backend_ops(opt->kind);
         const char *store_dir = opt->store_dir ? opt->store_dir : opt->art_dir;
         if (!ops) {
-            BS_LOG_W("art", "BIGSCREEN_EXP_ART_STORE=%s isn't in this build; the art files serve",
-                     bs_art_store_names[opt->kind]);
+            BS_LOG_W("art", "art store kind %d isn't in this build; the art files serve", (int)opt->kind);
         } else if (fs->make_dirs(fs->self, store_dir, 0700) == 0) {
             bool broken = false;
             s->b = ops->open(store_dir, &broken, &s->open_ms, &s->index_ms);
