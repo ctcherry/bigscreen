@@ -50,6 +50,7 @@ static struct {
     float alpha;
     bool clip;     /* a scissor rect is set */
     long draws, frames, draws_max, frame_draws; /* draw calls, for the exit log */
+    long last_draws; /* the last frame's, for the bench's trace */
     GLint u_tint[6]; /* on, dim quad, dim alpha, scrim shape, scrim params, scrim quad */
 } G;
 
@@ -1583,6 +1584,7 @@ void bs_gfx_end(void)
 {
     bs_gfx_flush();
     G.draws += G.frame_draws;
+    G.last_draws = G.frame_draws;
     G.frames++;
     if (G.frame_draws > G.draws_max)
         G.draws_max = G.frame_draws;
@@ -1598,6 +1600,8 @@ void bs_gfx_end(void)
 bs_view bs_gfx_view(void) { return G.view; }
 
 long bs_gfx_frame_number(void) { return G.frames; }
+
+long bs_gfx_last_frame_draws(void) { return G.last_draws; }
 
 void bs_gfx_set_alpha(float alpha) { G.alpha = alpha; }
 float bs_gfx_alpha(void) { return G.alpha; }

@@ -189,6 +189,7 @@ typedef struct trace_rec {
     double cb; /* that callback's compositor stamp, ms since the bench started if the compositor
                 * stamps with CLOCK_MONOTONIC (KWin does), or -1 */
     float layer[BS_GFX_LAYER_COUNT]; /* with BIGSCREEN_BENCH_LAYERS */
+    long draws;                      /* the frame's draw calls */
 } trace_rec;
 
 struct bs_bench {
@@ -1011,7 +1012,8 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
         b->trace[b->trace_n++] = (trace_rec){.phase = b->cur, .begin = b->fr_t0 - b->t_create, .cpu = b->fr_cpu,
                                              .swap = now - b->t_create, .gpu = -1,
                                              .interval = b->have_prev && !b->slept ? now - b->last_swap : -1, .w0 = b->w0 - b->t_create, .w1 = b->w1 - b->t_create,
-                                             .cb = b->owns && b->cb_begin_valid ? cb_since_start(b, b->cb_at_begin) : -1};
+                                             .cb = b->owns && b->cb_begin_valid ? cb_since_start(b, b->cb_at_begin) : -1,
+                                             .draws = bs_gfx_last_frame_draws()};
     }
     if (b->pres_on) {
         if (b->pres_n == b->pres_cap) {
@@ -1786,6 +1788,7 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
                 const trace_rec *t = &b->trace[i];
                 fprintf(tf, "%s %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f", t->phase >= 0 ? defs[t->phase].name : "-", t->begin,
                         t->cpu, t->gpu, t->swap, t->interval, t->w0, t->w1, t->cb);
+                fprintf(tf, " draws=%ld", t->draws);
                 for (int l = 0; b->layers && l < b->ncols; l++)
                     fprintf(tf, " %s=%.2f", bs_gfx_layer_names[l], t->layer[l]);
                 if (b->layers) { /* the upload thread's batches during the frame, CPU ms (ticket 42) */
