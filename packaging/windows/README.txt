@@ -19,29 +19,116 @@ Requirements
 Where to put it
 ---------------
 
-Keep this folder at %LOCALAPPDATA%\Programs\bigscreen. To update, close
-bigscreen and replace the whole folder with the new one: unpack the new zip
-into a new, empty folder, delete the old bigscreen folder, then move the new
-one into its place. Don't unpack the zip over the old folder (for example
-Expand-Archive -Force into %LOCALAPPDATA%\Programs): that can leave the old
-build's files in place, BUILD.txt included. In PowerShell, in the folder
-that holds the zip, paste this whole block (if it stops with an error, close
-whatever has a file open and paste it again):
+Keep this folder at %LOCALAPPDATA%\Programs\bigscreen. To update, replace
+the whole folder with the new one; don't unpack the zip over the old
+folder (for example Expand-Archive -Force into %LOCALAPPDATA%\Programs):
+that can leave the old build's files in place, BUILD.txt included.
+
+Quit bigscreen first. Then, in PowerShell, in the folder that holds the
+new zip and its SHA256SUMS, paste this whole block. It checks the zip,
+refuses while bigscreen is running, unpacks the zip into a new, empty
+bigscreen-new folder, renames the old bigscreen folder to bigscreen-old,
+moves the new one into its place, and only then deletes bigscreen-old.
+A step that fails leaves the old install whole:
 
   & {
       $ErrorActionPreference = 'Stop'
+      $zip = Join-Path $PWD.ProviderPath 'bigscreen-windows-x86_64.zip'
       $programs = "$env:LOCALAPPDATA\Programs"
+      $cur = "$programs\bigscreen"
       $new = "$programs\bigscreen-new"
-      if (Test-Path $new) { Remove-Item -Recurse -Force $new }
-      Expand-Archive bigscreen-windows-x86_64.zip $new
-      if (Test-Path "$programs\bigscreen") { Remove-Item -Recurse -Force "$programs\bigscreen" }
-      Move-Item "$new\bigscreen" "$programs\bigscreen"
-      Remove-Item $new
-      Get-Content "$programs\bigscreen\BUILD.txt"
-      & "$programs\bigscreen\bigscreen.com" --version
+      $old = "$programs\bigscreen-old"
+      function Fail($msg) { Write-Host "NOT UPDATED: $msg" -ForegroundColor Red }
+      function Drop($dir) { if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force } }
+
+      # Check the zip, refuse while bigscreen runs, unpack into a fresh bigscreen-new.
+      try {
+          $want = ((Select-String -LiteralPath SHA256SUMS -Pattern ' bigscreen-windows-x86_64\.zip$').Line -split ' ')[0]
+          $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip -ErrorAction Stop).Hash
+          if ($got -ne $want) {
+              Fail 'sha256 MISMATCH: this zip is not the one SHA256SUMS names. Nothing was changed; download both files again.'
+              return
+          }
+          'sha256 OK'
+          $running = Get-Process bigscreen -ErrorAction SilentlyContinue
+          if ($running) {
+              Fail "bigscreen is running (process id $($running.Id -join ', ')). Quit bigscreen first, then paste this block again. Nothing was changed."
+              return
+          }
+          if (-not (Test-Path -LiteralPath $cur) -and (Test-Path -LiteralPath $old)) {
+              Rename-Item -LiteralPath $old -NewName 'bigscreen'
+              "Put back $cur from an update that stopped halfway."
+          }
+          Drop $new
+          Drop $old
+          Expand-Archive -LiteralPath $zip -DestinationPath $new -ErrorAction Stop
+          if (-not (Test-Path -LiteralPath "$new\bigscreen\bigscreen.exe")) { throw 'The zip holds no bigscreen\bigscreen.exe.' }
+      } catch {
+          $why = $_.Exception.Message
+          try { Drop $new } catch { }
+          Fail "$why The old install is untouched."
+          return
+      }
+
+      # Move the old folder aside in one rename: it fails as a whole while a file in it is open.
+      $hadOld = Test-Path -LiteralPath $cur
+      if ($hadOld) {
+          try { Rename-Item -LiteralPath $cur -NewName 'bigscreen-old' }
+          catch {
+              $why = $_.Exception.Message
+              try { Drop $new } catch { }
+              Fail "could not move $cur aside: $why Something still has a file in it open. Quit bigscreen, close any Explorer, PowerShell or editor window open in that folder, then paste this block again. The old install is untouched."
+              return
+          }
+      }
+
+      # Move the new build in; if that fails, put the old folder back.
+      try { Move-Item -LiteralPath "$new\bigscreen" -Destination $cur }
+      catch {
+          $why = $_.Exception.Message
+          $back = ''
+          if ($hadOld) {
+              try { Rename-Item -LiteralPath $old -NewName 'bigscreen'; $back = 'The old install is back in place.' }
+              catch { $back = "The old install is in $old; paste this block again and it puts it back first." }
+          }
+          try { Drop $new } catch { }
+          Fail "could not move the new build into place ($cur): $why $back"
+          return
+      }
+
+      # Only now delete the old build.
+      try { Drop $new } catch { }
+      if ($hadOld) {
+          try { Drop $old }
+          catch { Write-Warning "The new build is installed, but $old could not be deleted fully ($($_.Exception.Message)). The next update deletes it." }
+      }
+      (Select-String -LiteralPath "$cur\BUILD.txt" -Pattern '^commit:').Line
+      & "$cur\bigscreen.com" --version
   }
 
-The last two lines name the same commit. Your settings and watch state
+It prints "sha256 OK", then the installed BUILD.txt's commit line and
+"bigscreen --version": both name the same commit. If it stops, it prints
+a red line starting "NOT UPDATED:" and leaves the old install as it was:
+
+  "sha256 MISMATCH: ..."          the zip is damaged or doesn't go with
+                                  SHA256SUMS; download both again.
+  "bigscreen is running (process id 1234). Quit bigscreen first, ..."
+                                  quit it (and any bigscreen command in
+                                  another terminal), paste again. The
+                                  block never closes bigscreen for you.
+  "could not move ...\bigscreen aside: The process cannot access the
+  file because it is being used by another process. ..."
+                                  something else has a file or the folder
+                                  open (an Explorer or PowerShell window
+                                  in it, an editor); close it, paste
+                                  again. The Windows part of this text
+                                  can differ ("Access to the path ... is
+                                  denied.").
+
+If the window was closed while the block ran, the old install may be left
+in bigscreen-old; the next paste puts it back first.
+
+Your settings and watch state
 live elsewhere and are kept:
 
   config     %APPDATA%\bigscreen\config.toml
