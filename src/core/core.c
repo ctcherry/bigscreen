@@ -1,6 +1,7 @@
 #include "core/core.h"
 
 #include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -128,6 +129,8 @@ struct bs_core {
     bs_wheel_gesture wheel;
     /* Windows ticket 47: the mouse's edge scroll on a card row. */
     bs_edge_scroll edge;
+    /* Windows ticket 56: what took the last press, for the first key's log. */
+    const char *taken_by;
 };
 
 /* Revisions are numbered across cores, so the renderer, which compares them,
@@ -591,7 +594,10 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event)
     /* Fullscreen or a window (Windows ticket 34): the loop's to carry out,
      * on any screen, playback and the Error page included, but never while
      * text is typed (a key remapped from F would otherwise act in Search). */
+    if (event->phase != BS_ACTION_RELEASE)
+        core->taken_by = "not handled";
     if (event->action == BS_ACTION_TOGGLE_FULLSCREEN) {
+        core->taken_by = "the fullscreen toggle";
         if (event->phase == BS_ACTION_PRESS && !bs_core_model(core)->wants_text) {
             core->fullscreen_toggles++;
             core->model_dirty = true;
@@ -608,10 +614,12 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event)
         return;
     }
     if (core->help_open && event->phase != BS_ACTION_RELEASE) {
+        core->taken_by = "the keys overlay";
         help_on_action(core, event);
         return;
     }
     if (event->action == BS_ACTION_SHOW_HELP) {
+        core->taken_by = "the keys overlay";
         if (event->phase == BS_ACTION_PRESS) {
             help_set(core, true);
         }
@@ -626,17 +634,22 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event)
     }
     core->rail_auto = false; /* the Household is driving now */
     if (bs_rail_on_action_before(core, &core->rail, event)) {
+        core->taken_by = "the rail";
         core->model_dirty = true;
         return;
     }
     bs_screen *screen = top_screen(core);
+    if (screen)
+        core->taken_by = ops_of(screen)->name;
     if (screen && ops_of(screen)->on_action && ops_of(screen)->on_action(core, screen, event)) {
         core->model_dirty = true;
         return;
     }
+    core->taken_by = "not handled";
     /* Back goes up one level; the screen below kept its own state, so focus
      * is back where it was. Only a section's root has the rail beside it. */
     if (event->action == BS_ACTION_BACK && core->screen_count > 1) {
+        core->taken_by = "Back: up a screen";
         pop_screen(core);
         return;
     }
@@ -677,8 +690,30 @@ static bs_input_context input_context(bs_core *core)
     return ctx;
 }
 
+/* Windows ticket 56: the first key of each playback, at debug, with the
+ * session's state then, what the Input Mapper made of it and what took
+ * the Action ("the first Escape didn't stop it" on winbox). */
+static void log_first_key(bs_core *core, const bs_raw_key *key, const char *state)
+{
+    bs_action action = BS_ACTION_COUNT;
+    const char *what = bs_input_mapper_last_key(core->mapper, &action);
+    const char *note = bs_playback_input_note(core->playback);
+    char mapped[64] = "";
+    if (action != BS_ACTION_COUNT)
+        snprintf(mapped, sizeof mapped, " -> %s", bs_action_name(action));
+    char taken[160] = "";
+    if (action != BS_ACTION_COUNT && core->taken_by)
+        snprintf(taken, sizeof taken, "; taken by %s%s%s", core->taken_by, note ? ": " : "", note ? note : "");
+    BS_LOG_D("input", "first key of this playback (%s): \"%s\" (code %d)%s%s, %s%s", state, key->name ? key->name : "",
+             key->kernel_code, key->repeat ? " (OS repeat)" : "", mapped, what, taken);
+}
+
 void bs_core_on_key(bs_core *core, const bs_raw_key *key)
 {
+    char state[160];
+    bool first = key->down && bs_playback_first_key(core, core->playback, state, sizeof state);
+    if (first)
+        core->taken_by = NULL;
     bs_input_context ctx = input_context(core);
     /* Search's Backspace (Windows ticket 54): a character off, at the OS
      * repeat; never Back. */
@@ -688,6 +723,8 @@ void bs_core_on_key(bs_core *core, const bs_raw_key *key)
         return;
     }
     bs_input_mapper_on_key(core->mapper, key, monotonic_now(core), &ctx, emit_to_core, core);
+    if (first)
+        log_first_key(core, key, state);
 }
 
 void bs_core_on_held_action(bs_core *core, const char *source, bs_action action, bool down)

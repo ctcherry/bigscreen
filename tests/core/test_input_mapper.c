@@ -468,6 +468,88 @@ static void test_os_repeats_are_ignored(void)
     rig_free(r);
 }
 
+/* Windows ticket 56: when the window loses the keyboard with a key down,
+ * SDL makes up its release with no kernel code (SDL_ResetKeyboard) and the
+ * real one never comes. It still lets go of the key, so the next press
+ * acts at once. */
+static void test_a_release_without_its_key_code_lets_go_of_the_key(void)
+{
+    rig *r = rig_new(NULL);
+    key(r, "Escape", 1, true);
+    key(r, "Escape", 0, false); /* SDL's, on losing the keyboard */
+    char *got = dump(&r->out);
+    CHECK_STR(got, "back:press back:release");
+    free(got);
+    got = tap(r, "Escape", 1);
+    CHECK_STR(got, "back:press back:release");
+    free(got);
+    /* A held Down: its repeat stops with that release. */
+    r->out.n = 0;
+    key(r, "Down", 108, true);
+    key(r, "Down", 0, false);
+    run_to(r, r->now + 1000);
+    got = dump(&r->out);
+    CHECK_STR(got, "down:press down:release");
+    free(got);
+    rig_free(r);
+}
+
+/* A key pressed again with no release between (the release was lost): the
+ * old press is let go of and this one acts, never swallowed. A held
+ * select's long-press doesn't fire for the lost one. */
+static void test_a_press_whose_release_was_lost_is_a_new_press(void)
+{
+    rig *r = rig_new(NULL);
+    key(r, "Escape", 1, true);
+    key(r, "Escape", 1, true);
+    key(r, "Escape", 1, false);
+    char *got = dump(&r->out);
+    CHECK_STR(got, "back:press back:release back:press back:release");
+    free(got);
+    r->out.n = 0;
+    key(r, "Return", 28, true);
+    run_to(r, r->now + 100);
+    key(r, "Return", 28, true);
+    run_to(r, r->now + 100);
+    key(r, "Return", 28, false);
+    got = dump(&r->out);
+    CHECK_STR(got, "select:press select:release");
+    free(got);
+    /* An OS repeat is still a repeat. */
+    r->out.n = 0;
+    key(r, "Escape", 1, true);
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){"Escape", 1, true, NULL, true}, r->now, &r->ctx, record, &r->out);
+    key(r, "Escape", 1, false);
+    got = dump(&r->out);
+    CHECK_STR(got, "back:press back:release");
+    free(got);
+    rig_free(r);
+}
+
+/* What the last key down came to, for the first-key log. */
+static void test_the_last_key_says_what_it_came_to(void)
+{
+    rig *r = rig_new(NULL);
+    bs_action a = BS_ACTION_COUNT;
+    key(r, "Escape", 1, true);
+    CHECK_STR(bs_input_mapper_last_key(r->m, &a), "pressed");
+    CHECK_INT(a, BS_ACTION_BACK);
+    bs_input_mapper_on_key(r->m, &(bs_raw_key){"Escape", 1, true, NULL, true}, r->now, &r->ctx, record, &r->out);
+    a = BS_ACTION_COUNT;
+    CHECK_STR(bs_input_mapper_last_key(r->m, &a), "an OS repeat, ignored");
+    CHECK_INT(a, BS_ACTION_COUNT);
+    key(r, "Escape", 1, false);
+    key(r, "Return", 28, true);
+    CHECK_STR(bs_input_mapper_last_key(r->m, &a), "waits for its release (long-press)");
+    CHECK_INT(a, BS_ACTION_SELECT);
+    key(r, "Return", 28, false);
+    a = BS_ACTION_COUNT;
+    key(r, "F13", 183, true);
+    CHECK_STR(bs_input_mapper_last_key(r->m, &a), "not bound");
+    CHECK_INT(a, BS_ACTION_COUNT);
+    rig_free(r);
+}
+
 /* A select from the keyboard's Enter is marked `from_enter` (Search goes to
  * its results); a remote's OK and the pad's select aren't. */
 static void test_a_select_from_enter_is_marked(void)
@@ -786,6 +868,9 @@ int main(void)
     RUN(test_in_text_mode_letters_digits_and_space_type_instead);
     RUN(test_in_text_mode_backspace_is_a_text_edit_with_its_os_repeat);
     RUN(test_os_repeats_are_ignored);
+    RUN(test_a_release_without_its_key_code_lets_go_of_the_key);
+    RUN(test_a_press_whose_release_was_lost_is_a_new_press);
+    RUN(test_the_last_key_says_what_it_came_to);
     RUN(test_a_select_from_enter_is_marked);
     RUN(test_the_error_page_always_takes_enter_escape_and_the_arrows);
     RUN(test_toggle_fullscreen_is_f_and_can_be_remapped);

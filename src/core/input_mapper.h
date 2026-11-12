@@ -96,7 +96,10 @@ size_t bs_input_mapper_keys_for(const bs_input_mapper *m, bs_action action, cons
  * still go to bs_input_mapper_on_key. */
 const char *bs_input_text_edit(const bs_raw_key *key, const bs_input_context *ctx);
 
-/* An OS repeat (`key->repeat`) is ignored. */
+/* An OS repeat (`key->repeat`) is ignored. A release matches its key's
+ * press by name when its kernel code differs (SDL's made-up release on
+ * losing the keyboard has none), and a press of a key the mapper still
+ * holds is a new press: its release was lost (Windows ticket 56). */
 void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t now_ms, const bs_input_context *ctx,
                             bs_input_emit_fn emit, void *user);
 /* A held Action from a source with no key name (a pad's d-pad or stick,
@@ -105,6 +108,10 @@ void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t n
  * short release, show_help when held to BS_LONG_PRESS_MS. */
 void bs_input_mapper_on_held(bs_input_mapper *m, const char *source, bs_action action, bool down, int64_t now_ms,
                              bs_input_emit_fn emit, void *user);
+/* What the last key down came to, for the log: "pressed", "waits for its
+ * release (long-press)", "an OS repeat, ignored", "typed", "not bound"...
+ * `*action` is set when it mapped to one. */
+const char *bs_input_mapper_last_key(const bs_input_mapper *m, bs_action *action);
 /* Emits whatever repeat or long-press is due at `now_ms`. */
 void bs_input_mapper_tick(bs_input_mapper *m, int64_t now_ms, const bs_input_context *ctx, bs_input_emit_fn emit,
                           void *user);

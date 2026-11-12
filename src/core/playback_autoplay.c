@@ -409,6 +409,7 @@ bool bs_playback_autoplay_input(bs_core *core, bs_playback *p, const bs_action_e
         } else if (a == BS_ACTION_SELECT || a == BS_ACTION_PLAY_PAUSE || a == BS_ACTION_BACK || a == BS_ACTION_STOP) {
             bs_pb_finish(core, p, false, true, "end screen");
         }
+        p->input_note = "the end screen"; /* after: a finish clears the session */
         return true;
     }
     if (!p->prompt_up || !running(p) || p->ov_visible || p->dimmed)
@@ -418,6 +419,7 @@ bool bs_playback_autoplay_input(bs_core *core, bs_playback *p, const bs_action_e
         return true;
     }
     if (a == BS_ACTION_BACK) {
+        p->input_note = "dismissed the Next Episode prompt";
         BS_LOG_I("playback", "Next Episode prompt dismissed");
         p->prompt_up = false;
         p->prompt_dismissed = true;

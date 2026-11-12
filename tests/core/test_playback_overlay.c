@@ -6,9 +6,12 @@
  * Player events and Clock advances in; the Player's commands, the Screen
  * Model and state.db out. */
 #include <sqlite3.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "../test.h"
+#include "core/log.h"
 #include "core/tunables.h"
 #include "harness.h"
 
@@ -759,6 +762,130 @@ static void test_the_release_of_the_key_that_started_playback_does_nothing(void)
     test_env_free(env);
 }
 
+/* ---- The first key (Windows ticket 56) ------------------------------------------- */
+
+static void raw_key(bs_core *core, const char *name, int code, bool down)
+{
+    bs_core_on_key(core, &(bs_raw_key){.name = name, .kernel_code = code, .down = down});
+}
+
+static void escape(bs_core *core)
+{
+    raw_key(core, "Escape", 1, true);
+    raw_key(core, "Escape", 1, false);
+}
+
+static char key_log[8192];
+
+static void capture(void *self, bs_log_level level, const char *module, const char *message)
+{
+    size_t n = strlen(key_log);
+    snprintf(key_log + n, sizeof key_log - n, "%s\n", message);
+}
+
+/* Back (Escape) stops on its first press with the overlay hidden, also as
+ * the very first key of the session, and during the start and the hold. */
+static void test_the_first_escape_stops_playback(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 100);
+    escape(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_STR(fake_player_last(&env->player, ""), "stop");
+    /* Starting: before the first frame. */
+    tap(core, BS_ACTION_SELECT);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_STARTING);
+    escape(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    test_env_free(env);
+}
+
+/* The stated exception (v1 issue 16): with the overlay shown, Back hides
+ * it; the next Back stops. */
+static void test_with_the_overlay_shown_the_first_escape_hides_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 100);
+    tap(core, BS_ACTION_UP); /* the overlay, on the buttons */
+    CHECK(pb(core)->overlay);
+    escape(core);
+    CHECK(!pb(core)->overlay);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    escape(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    test_env_free(env);
+}
+
+/* winbox's case: the Escape that stopped the last film was still down
+ * when the window lost the keyboard (the display going back), so SDL made
+ * up its release with no key code and dropped the real one. The next
+ * film's first Escape stops it. */
+static void test_after_a_release_without_its_code_the_next_films_first_escape_stops_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 100);
+    raw_key(core, "Escape", 1, true);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    raw_key(core, "Escape", 0, false); /* SDL_ResetKeyboard's */
+    tap(core, BS_ACTION_SELECT);       /* Play again */
+    event(core, BS_PLAYER_LOADED, 1080);
+    play_to(core, 100);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    escape(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_INT(fake_player_count(&env->player, "stop"), 2);
+    test_env_free(env);
+}
+
+/* And when no release came at all: a press of a key still held is a new
+ * press, so the first Escape stops. */
+static void test_after_a_lost_release_the_next_films_first_escape_stops_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 100);
+    raw_key(core, "Escape", 1, true); /* its release never comes */
+    tap(core, BS_ACTION_SELECT);
+    event(core, BS_PLAYER_LOADED, 1080);
+    play_to(core, 100);
+    raw_key(core, "Escape", 1, true);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    test_env_free(env);
+}
+
+/* The first key of each session is logged at debug: the state, the key,
+ * the Action and what took it; later keys aren't. */
+static void test_the_first_key_of_each_playback_is_logged_with_what_took_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    key_log[0] = 0;
+    bs_log_set_level(BS_LOG_DEBUG);
+    bs_log_set_sink(capture, NULL);
+    playing_at(env, 100);
+    fake_clock_advance(&env->clock, 2500);
+    raw_key(core, "Up", 103, true); /* the overlay */
+    raw_key(core, "Up", 103, false);
+    escape(core);                   /* hides it: not logged */
+    escape(core);                   /* stops */
+    tap(core, BS_ACTION_SELECT);    /* again */
+    event(core, BS_PLAYER_LOADED, 1080);
+    play_to(core, 100);
+    bs_core_on_key(core, &(bs_raw_key){.name = "Escape", .kernel_code = 1, .down = true, .repeat = true});
+    escape(core);
+    bs_log_set_sink(NULL, NULL);
+    bs_log_set_level(BS_LOG_INFO);
+    CHECK_CONTAINS(key_log, "first key of this playback (playing, overlay hidden, 2500 ms after Play): \"Up\" (code "
+                            "103) -> up, pressed; taken by playback: acted\n");
+    CHECK_NOT_CONTAINS(key_log, "first key of this playback (playing, overlay shown");
+    CHECK_CONTAINS(key_log, "first key of this playback (playing, overlay hidden, 0 ms after Play): \"Escape\" (code 1) "
+                            "(OS repeat), an OS repeat, ignored\n");
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on Movies */
@@ -795,5 +922,10 @@ int main(void)
     RUN(test_other_screens_ignore_releases);
     RUN(test_playback_ignores_repeats);
     RUN(test_the_release_of_the_key_that_started_playback_does_nothing);
+    RUN(test_the_first_escape_stops_playback);
+    RUN(test_with_the_overlay_shown_the_first_escape_hides_it);
+    RUN(test_after_a_release_without_its_code_the_next_films_first_escape_stops_it);
+    RUN(test_after_a_lost_release_the_next_films_first_escape_stops_it);
+    RUN(test_the_first_key_of_each_playback_is_logged_with_what_took_it);
     return test_report();
 }

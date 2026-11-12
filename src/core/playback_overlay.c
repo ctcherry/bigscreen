@@ -357,12 +357,15 @@ static void press_button(bs_core *core, bs_playback *p)
 
 static void on_press(bs_core *core, bs_playback *p, bs_action a, int64_t now)
 {
+    p->input_note = "acted";
     if (a == BS_ACTION_STOP) {
         bs_playback_stop(core, p);
+        p->input_note = "stopped";
         return;
     }
     if (p->dimmed) {
         /* Burn-in: the first input only brings the picture back. */
+        p->input_note = "woke the dimmed picture";
         p->dimmed = false;
         p->idle_since_ms = now;
         show(p, -1, now);
@@ -372,6 +375,7 @@ static void on_press(bs_core *core, bs_playback *p, bs_action a, int64_t now)
         p->idle_since_ms = now;
     if (p->key_held) {
         if (p->scrubbing) {
+            p->input_note = a == BS_ACTION_BACK ? "cancelled the scrub" : "nothing while scrubbing";
             if (a == BS_ACTION_BACK)
                 cancel_hold(p, now);
             return; /* nothing else while scrubbing */
@@ -399,10 +403,14 @@ static void on_press(bs_core *core, bs_playback *p, bs_action a, int64_t now)
         bs_playback_toggle_pause(core, p);
         break;
     case BS_ACTION_BACK:
-        if (p->ov_visible)
+        /* Overlay shown: Back hides it (v1 issue 16), else it stops. */
+        if (p->ov_visible) {
             hide(p);
-        else
+            p->input_note = "hid the Playback Overlay";
+        } else {
             bs_playback_stop(core, p);
+            p->input_note = "stopped";
+        }
         break;
     case BS_ACTION_LEFT: /* on the buttons; never wraps */
         if (p->ov_focus > 0)
@@ -452,10 +460,16 @@ void bs_playback_on_input(bs_core *core, bs_playback *p, const bs_action_event *
         /* Starting, or a start-failure message. */
         if (!press)
             return;
-        if (a == BS_ACTION_SELECT || a == BS_ACTION_PLAY_PAUSE)
+        bool message = p->phase == BS_PLAYBACK_MESSAGE;
+        const char *note = "nothing while starting";
+        if (a == BS_ACTION_SELECT || a == BS_ACTION_PLAY_PAUSE) {
             bs_playback_toggle_pause(core, p);
-        else if (a == BS_ACTION_BACK || a == BS_ACTION_STOP)
+            note = message ? "dismissed the message" : note;
+        } else if (a == BS_ACTION_BACK || a == BS_ACTION_STOP) {
             bs_playback_stop(core, p);
+            note = message ? "dismissed the message" : "stopped (starting)";
+        }
+        p->input_note = note; /* after: a stop clears the session */
         return;
     }
     int64_t now = bs_pb_monotonic_now(core);
