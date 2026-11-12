@@ -477,6 +477,8 @@ bool bs_playback_first_key(bs_core *core, bs_playback *p, char *state, size_t si
     return true;
 }
 
+void bs_playback_first_key_again(bs_playback *p) { p->first_key_seen = false; }
+
 const char *bs_playback_input_note(const bs_playback *p) { return p->input_note; }
 
 void bs_playback_toggle_pause(bs_core *core, bs_playback *p)

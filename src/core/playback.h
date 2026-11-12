@@ -123,11 +123,14 @@ bool bs_playback_display_lost(const bs_playback *p);
 bool bs_playback_active(const bs_playback *p);
 /* Windows ticket 56: the first key of each session is logged at debug
  * with what took it. bs_playback_first_key is true once per session, for
- * its first key down, with the session's state then in `state`;
+ * its first key down, with the session's state then in `state`, and
+ * bs_playback_first_key_again hands the line to the next key down (ticket
+ * 66: that key didn't map to an Action, so the session is unchanged);
  * bs_playback_note records what the playback screen did with a press
  * ("stopped", "hid the overlay"), bs_playback_input_note reads it back
  * (NULL: nothing said since). */
 bool bs_playback_first_key(bs_core *core, bs_playback *p, char *state, size_t size);
+void bs_playback_first_key_again(bs_playback *p);
 void bs_playback_note(bs_playback *p, const char *what);
 const char *bs_playback_input_note(const bs_playback *p);
 /* The hold: loaded and paused while the display switches and re-locks
