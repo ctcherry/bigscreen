@@ -56,6 +56,11 @@ bs_color bs_rail_icon_color_of(bs_rgb a, bool notices, bool lit)
     return notices ? bs_accent_color_of(a) : lit ? BS_RAIL_ICON_LIT : BS_RAIL_ICON_DIM;
 }
 
+bs_color bs_rail_label_color_of(bool lit)
+{
+    return lit ? BS_RAIL_LABEL_LIT : BS_RAIL_LABEL_DIM;
+}
+
 void bs_accent_use(bs_rgb a)
 {
     if (cur.ready && cur.rgb.r == a.r && cur.rgb.g == a.g && cur.rgb.b == a.b)

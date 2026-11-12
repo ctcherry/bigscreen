@@ -105,6 +105,22 @@ static void test_the_rails_icons_are_neutral_white_whatever_the_accent(void)
     }
 }
 
+static void test_the_rails_labels_are_neutral_white_whatever_the_accent(void)
+{
+    /* Ticket 59b: the labels are white like the icons; no accent, no warm cast. */
+    bs_color lit = bs_rail_label_color_of(true);
+    bs_color dim = bs_rail_label_color_of(false);
+    CHECK(same(lit, (bs_color){1, 1, 1, 1}));
+    CHECK(dim.r == 1 && dim.g == 1 && dim.b == 1);
+    CHECK(dim.a > 0.5f && dim.a < 1);
+    /* Never the accent, whichever one is set. */
+    static const bs_rgb accents[] = {BS_ACCENT_DEFAULT, {1, 0x5F / 255.0f, 0}};
+    for (size_t i = 0; i < sizeof accents / sizeof accents[0]; i++) {
+        bs_color a = bs_accent_color_of(accents[i]);
+        CHECK(!same(lit, a) && !same(dim, a));
+    }
+}
+
 int main(void)
 {
     RUN(test_the_default_gives_the_old_constants_exactly);
@@ -114,5 +130,6 @@ int main(void)
     RUN(test_luminance_runs_from_black_to_white);
     RUN(test_labels_on_the_accent_are_dark_or_light_by_its_luminance);
     RUN(test_the_rails_icons_are_neutral_white_whatever_the_accent);
+    RUN(test_the_rails_labels_are_neutral_white_whatever_the_accent);
     return test_report();
 }
