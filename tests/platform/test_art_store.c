@@ -377,6 +377,7 @@ static void test_writes_both_and_reads_the_store(void)
     CHECK(!exists(path));
     CHECK_INT(bs_art_store_get(s, r, "k-1", BS_ART_CARD, &bytes, &len, NULL), ENOENT);
     bs_art_store_reader_close(r);
+    bs_art_store_wait_import(s); /* closing mid-import leaves no done marker */
     bs_art_store_close(s);
 
     /* Reopened: the import is done (an empty art folder), and the row is there. */

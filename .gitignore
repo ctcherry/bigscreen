@@ -3,3 +3,4 @@
 /packaging/flatpak/out/
 /packaging/windows/out/
 /.bigscreen-commit
+/bigscreen-bench.json

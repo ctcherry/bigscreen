@@ -28,7 +28,7 @@ mise exec -- meson setup build-win \
   --cross-file meson/cross/windows-x86_64.ini \
   --cross-file ~/.cache/bigscreen-win/x86_64/prefix.ini
 mise exec -- meson compile -C build-win
-mise exec -- meson test -C build-win                   # under Wine, via meson/cross/wine-wrapper.sh
+mise exec -- meson test -C build-win --suite bigscreen   # under Wine, via meson/cross/wine-wrapper.sh; --suite bigscreen skips the subproject tests (zlib, utf8proc, ...)
 ```
 
 `build-deps.sh` checks every download's sha256 and keeps the pinned libmpv 7z in `~/.cache/bigscreen-win/mirror/`, the only copy that outlives upstream (shinchiro deletes releases after about 30 days), so back that folder up. The other libraries are WrapDB wraps in `subprojects/`, built statically (the first setup downloads them). The Wine prefix is `~/.cache/bigscreen-win/wineprefix`, made on first use with no display driver. `build-deps.sh` also needs `cmake`, `ninja` and `7z`.
@@ -91,6 +91,43 @@ build/src/cli/bigscreen --config fixture.toml               # the window
 ```
 
 (`fixture.toml`: `[sonarr]` and `[radarr]` with `url = "http://127.0.0.1:7878"` and any `api_key`.) The window syncs by itself at start-up (asynchronously) and fetches the art; `--sync-once` does the same headless (catalog and art) and exits. The fixture serves art at `/api/v3/mediacover/...`, varied by Movie id so every path shows (title cards, blurred-poster backdrops, a WebP, a failing download); `--slow-art <ms>` delays each image so the fade-in can be watched, and `--copies N` serves N copies of every Movie for big-library runs (`--copies 40` is 2,080 Movies). Dev-only environment variables: `BIGSCREEN_WINDOWED=1`; `BIGSCREEN_OUTPUT=HDMI-A-2` picks the output to switch (default: the only enabled one, else the primary); `BIGSCREEN_SCREENSHOT=out.png` writes the first settled frame and exits; `BIGSCREEN_ACTIONS=down,right,key:Down` sends Actions (or key presses) to the real window once the first frame settles. On its own it then leaves the app running; with `BIGSCREEN_SCREENSHOT` the screenshot is of the next settled frame after them, or of the first frame `BIGSCREEN_SCREENSHOT_DELAY_MS` after them, and the app exits. Without actions the delay counts from the first settled frame, so a screen that settles at once (the Error page, "Getting your library...") still waits. An Action name or `key:Name` is a tap (press and release); `hold:right`/`release:right` and `keydown:Right`/`keyup:Right` send one edge, and `wait:<ms>` sends the rest later (e.g. `select,select,wait:3000,hold:right,wait:1500` plays the first Movie and scrubs). The pointer has `move:<x>:<y>` and `wheel:<notches>:<x>:<y>` (canvas units, 1920x1080 whatever the window's size; positive notches are up, fractions allowed), and `size:<w>x<h>` resizes a windowed run. After the screenshot the app still runs on until a settled frame is on screen (at most 1 s), so a shot taken mid-motion doesn't leave the window frozen there; the PNG is the frame asked for. To run it without a window on the desktop, start a headless nested KWin on its own D-Bus session, `dbus-run-session -- kwin_wayland --virtual --width 1920 --height 1080 --socket bs-dev --no-lockscreen &`, and run bigscreen with `WAYLAND_DISPLAY=bs-dev SDL_VIDEO_DRIVER=wayland` (and `DISPLAY` unset); with `KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1` on the KWin, `spectacle -b -n -f -o shot.png` run with the same `WAYLAND_DISPLAY` and that session's `DBUS_SESSION_BUS_ADDRESS` captures what the compositor shows. `BIGSCREEN_DEV_FAKE_PLAYER=1` plays with `--bench`'s stand-in Player (`src/ui/bench_player.h`) instead of libmpv: no file is opened, the display is never switched, and with the first frame it sends a made-up track list (English audio and subtitles, ten more languages behind "More languages…"), so the Playback Overlay, its Audio and Subtitles buttons and the track picker open on the dev box (ticket 39). The core still checks the file first, so the Movie's path has to map (`[[path_map]]`) to a readable file; any placeholder does. No position is sent, so nothing is marked played. Dev only: never on a real setup.
+
+## Environment switches
+
+Every `BIGSCREEN_*` variable the code reads (`grep -rhoE 'BIGSCREEN_[A-Z0-9_]+' src | sort -u`). "On" means on unless set to `0`. The `EXP_` ones are experiments or kill switches for default-on work; they may be renamed or dropped (ticket numbers are in `.scratch/`). Dev aids are for the dev box and tests, not for users.
+
+| Name (`BIGSCREEN_` +) | Default | What it does | Ticket |
+|---|---|---|---|
+| `DATA_DIR` | next to the binary, then the installed data folder | a data root whose `fonts/` holds the shipped font (Flatpak and dev override) | user-facing |
+| `OUTPUT` | the output the window is on | names the Display to switch (dev) | spec, ADR 0006 |
+| `WINDOWED` | off | a normal window whatever `[ui] fullscreen` says | dev aid |
+| `WINDOW_SIZE` | off | `<w>x<h>`: a fixed-size window of that many framebuffer pixels (implies `WINDOWED`) | dev aid |
+| `SCREENSHOT` | off | `<file.png>`: write a frame and exit | dev aid |
+| `SCREENSHOT_DELAY_MS` | short | wait this long before the shot | dev aid |
+| `ACTIONS` | off | `down,right,...`: Actions sent to the UI before the shot | dev aid |
+| `KEYS_INJECT` | off | `Name:code,...`: synthetic key presses for the `keys` viewer | dev aid, 36 |
+| `DEV_FAKE_PLAYER` | off | a stand-in Player with made-up tracks | dev aid, 39/41 |
+| `DEBUG_EDGE_ZONES` | off | tints the edge-scroll zones | dev aid, 47 |
+| `BENCH_JSON` | `./bigscreen-bench.json` | where `--bench` writes its JSON | bench, 24 |
+| `BENCH_SHORT`, `BENCH_LAYERS`, `BENCH_TRACE`, `BENCH_DRIVER_BASELINE` | off | `--bench` knobs: quarter-length script, GPU time per layer, per-frame trace file, stored CPU baseline | bench, 24 |
+| `BENCH_STANDBY_S`, `BENCH_STANDBY_GRACE_S`, `BENCH_DPMS` | off | `--bench` standby phase (seconds, grace, turn the display off during it) | bench, 24 |
+| `BENCH_CAPACITY` | off | the GPU-clock capacity diagnostic | bench, 60 |
+| `UPLOAD_THREAD` | on Linux, off Windows | art uploads on their own thread rather than the loop's pump | 27 |
+| `UPLOAD_PUMP`, `ART_FIT` | on | uploads between frames; art fitted to its drawn size (kill switches) | 27 |
+| `DWM_FLUSH` | on when composited (Windows) | `DwmFlush` after each swap | W13/W14 |
+| `FRAMES_IN_FLIGHT`, `PRESENTATION` | 1 / off | Wayland pacing flags | 24 |
+| `EXP_ART_STORE` | `files` | art as files, `sqlite` or `pack` | 37b |
+| `EXP_AUDIO_AFTER_HOLD` | off | wait for the HDMI PCM to close before mode sets (6 s) | 52 |
+| `EXP_OCCLUDE` | off | the base pass skips pixels under opaque art | 42 |
+| `EXP_OPAQUE_ART`, `EXP_DIAG_BASE_FLAT` | off | opaque art without blending; a flat colour in place of the image fetch (measurement only) | 42 |
+| `EXP_PREFETCH` | on at or below 1.25x 1080p | direction-aware prefetch | 31 |
+| `EXP_PREFETCH_TIERS`, `EXP_PREFETCH_DEEP`, `EXP_PREFETCH_KEEP_MS` | off / on / unset | prefetch tiers, depth and the eviction keep window | 31 |
+| `EXP_POOL_ROTATE` | on | a full pool drops its oldest | 31 |
+| `EXP_PIN_COVERED`, `EXP_RETURN_STORAGE` | on | art and storage kept across playback | 41 |
+| `EXP_FIRST_STORAGE` | on (loop path) | card storage after the first frame | 57 |
+| `EXP_STORAGE_WARMUP`, `EXP_UPLOAD_CAP`, `EXP_PROGRAM_CACHE`, `EXP_PREWARM`, `EXP_GLYPH_PREWARM`, `EXP_LATE_PADS`, `EXP_DISPLAY_BESIDE` | on | performance work; `=0` turns each off | 27, perf |
+| `EXP_PREMIX_MIN` | 1.5 | premix area threshold (1 = as before) | perf |
+| `EXP_TIMER_RES` | off | Windows 1 ms timer resolution back on | research 6 |
 
 ## Controllers and Steam Input
 
