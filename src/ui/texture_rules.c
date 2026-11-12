@@ -92,3 +92,26 @@ size_t bs_fit_over_cap(size_t total, size_t cap, const size_t *bytes, size_t n)
         total -= bytes[i] < total ? bytes[i] : total;
     return i;
 }
+
+double bs_fit_median(const double *v, size_t n)
+{
+    double s[16];
+    if (n == 0)
+        return 0;
+    if (n > 16)
+        n = 16;
+    for (size_t i = 0; i < n; i++) { /* insertion sort of a copy */
+        size_t j = i;
+        for (; j > 0 && s[j - 1] > v[i]; j--)
+            s[j] = s[j - 1];
+        s[j] = v[i];
+    }
+    return n % 2 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+}
+
+bool bs_fit_may_make_storage(bool first_step, bool later, double spent_ms, double budget_ms, double make_ms)
+{
+    if (first_step)
+        return spent_ms < budget_ms / 4;
+    return later && spent_ms + make_ms < budget_ms;
+}

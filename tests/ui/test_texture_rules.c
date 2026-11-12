@@ -120,6 +120,34 @@ static void test_over_cap_drops_the_first_until_under(void)
     CHECK(bs_fit_over_cap(50, 100, NULL, 0) == 0);
 }
 
+static void test_new_storage_first_step_or_when_it_fits(void)
+{
+    /* First step: under a quarter of the budget spent, whatever its cost. */
+    CHECK(bs_fit_may_make_storage(true, true, 0.0, 1.0, 5.0));
+    CHECK(bs_fit_may_make_storage(true, false, 0.24, 1.0, 0.1));
+    CHECK(!bs_fit_may_make_storage(true, true, 0.25, 1.0, 0.1));
+    /* Later: only if its estimate fits what is left. */
+    CHECK(bs_fit_may_make_storage(false, true, 0.8, 1.0, 0.08));  /* a poster's after a poster's chunks */
+    CHECK(!bs_fit_may_make_storage(false, true, 0.8, 1.0, 0.2));
+    CHECK(!bs_fit_may_make_storage(false, true, 0.5, 1.0, 0.5));  /* exactly the budget: no */
+    CHECK(!bs_fit_may_make_storage(false, true, 0.1, 1.0, 3.0));  /* a backdrop's: never on top of chunks */
+    CHECK(!bs_fit_may_make_storage(false, true, 1.2, 1.0, 0.0));  /* over already */
+    /* Switched off (BIGSCREEN_EXP_STORAGE_LATER=0): the first step only. */
+    CHECK(!bs_fit_may_make_storage(false, false, 0.0, 1.0, 0.01));
+}
+
+static void test_median_ignores_the_odd_slow_one(void)
+{
+    CHECK(bs_fit_median(NULL, 0) == 0);
+    double one[] = {0.3};
+    CHECK(bs_fit_median(one, 1) == 0.3);
+    double odd[] = {0.08, 3.1, 0.07, 0.09, 0.06};
+    CHECK(bs_fit_median(odd, 5) == 0.08);
+    CHECK(odd[1] == 3.1 && odd[4] == 0.06); /* unchanged */
+    double even[] = {4.0, 1.0, 3.0, 2.0};
+    CHECK(bs_fit_median(even, 4) == 2.5);
+}
+
 static void test_caps_grow_with_the_framebuffer_up_to_a_limit(void)
 {
     size_t mb = 1u << 20;
@@ -195,6 +223,8 @@ int main(void)
     RUN(test_texture_bytes);
     RUN(test_decoded_art_goes_stale_after_keep_frames);
     RUN(test_over_cap_drops_the_first_until_under);
+    RUN(test_new_storage_first_step_or_when_it_fits);
+    RUN(test_median_ignores_the_odd_slow_one);
     RUN(test_caps_grow_with_the_framebuffer_up_to_a_limit);
     RUN(test_the_first_cards_storage_is_the_size_their_art_decodes_at);
     return test_report();
