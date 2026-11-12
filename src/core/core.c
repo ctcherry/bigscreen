@@ -692,20 +692,27 @@ static bs_input_context input_context(bs_core *core)
 
 /* Windows ticket 56: the first key of each playback, at debug, with the
  * session's state then, what the Input Mapper made of it and what took
- * the Action ("the first Escape didn't stop it" on winbox). */
+ * the Action ("the first Escape didn't stop it" on winbox). Ticket
+ * 66: the first key that maps to an Action; a modifier alone (the Alt a
+ * run sheet taps to take the foreground) or an unbound key leaves the
+ * line to the next key. */
+static bool first_key_bound(const bs_core *core)
+{
+    bs_action action = BS_ACTION_COUNT;
+    bs_input_mapper_last_key(core->mapper, &action);
+    return action != BS_ACTION_COUNT && action != BS_ACTION_FAST_MODIFIER;
+}
+
 static void log_first_key(bs_core *core, const bs_raw_key *key, const char *state)
 {
     bs_action action = BS_ACTION_COUNT;
     const char *what = bs_input_mapper_last_key(core->mapper, &action);
     const char *note = bs_playback_input_note(core->playback);
-    char mapped[64] = "";
-    if (action != BS_ACTION_COUNT)
-        snprintf(mapped, sizeof mapped, " -> %s", bs_action_name(action));
     char taken[160] = "";
-    if (action != BS_ACTION_COUNT && core->taken_by)
+    if (core->taken_by)
         snprintf(taken, sizeof taken, "; taken by %s%s%s", core->taken_by, note ? ": " : "", note ? note : "");
-    BS_LOG_D("input", "first key of this playback (%s): \"%s\" (code %d)%s%s, %s%s", state, key->name ? key->name : "",
-             key->kernel_code, key->repeat ? " (OS repeat)" : "", mapped, what, taken);
+    BS_LOG_D("input", "first key of this playback (%s): \"%s\" (code %d) -> %s, %s%s", state, key->name ? key->name : "",
+             key->kernel_code, bs_action_name(action), what, taken);
 }
 
 void bs_core_on_key(bs_core *core, const bs_raw_key *key)
@@ -719,12 +726,19 @@ void bs_core_on_key(bs_core *core, const bs_raw_key *key)
      * repeat; never Back. */
     const char *edit = bs_input_text_edit(key, &ctx);
     if (edit) {
+        if (first)
+            bs_playback_first_key_again(core->playback);
         bs_core_on_text(core, edit);
         return;
     }
     bs_input_mapper_on_key(core->mapper, key, monotonic_now(core), &ctx, emit_to_core, core);
-    if (first)
+    if (!first)
+        return;
+    /* Not bound, so no Action ran and this is still the same session. */
+    if (first_key_bound(core))
         log_first_key(core, key, state);
+    else
+        bs_playback_first_key_again(core->playback);
 }
 
 void bs_core_on_held_action(bs_core *core, const char *source, bs_action action, bool down)

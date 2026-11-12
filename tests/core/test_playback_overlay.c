@@ -856,9 +856,11 @@ static void test_after_a_lost_release_the_next_films_first_escape_stops_it(void)
     test_env_free(env);
 }
 
-/* The first key of each session is logged at debug: the state, the key,
- * the Action and what took it; later keys aren't. */
-static void test_the_first_key_of_each_playback_is_logged_with_what_took_it(void)
+/* The first bound key of each session is logged at debug: the state, the
+ * key, the Action and what took it; later keys aren't. Ticket 66: a
+ * modifier alone (winbox's run-sheet Alt tap, or Shift, the fast
+ * modifier), an unbound key or an OS repeat doesn't take the line. */
+static void test_the_first_bound_key_of_each_playback_is_logged_with_what_took_it(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env);
@@ -866,7 +868,15 @@ static void test_the_first_key_of_each_playback_is_logged_with_what_took_it(void
     bs_log_set_level(BS_LOG_DEBUG);
     bs_log_set_sink(capture, NULL);
     playing_at(env, 100);
-    fake_clock_advance(&env->clock, 2500);
+    fake_clock_advance(&env->clock, 1000);
+    raw_key(core, "Left Alt", 56, true); /* the run sheet's Alt tap */
+    raw_key(core, "Left Alt", 56, false);
+    raw_key(core, "Left Shift", 42, true); /* bound, but a modifier alone */
+    raw_key(core, "Left Shift", 42, false);
+    raw_key(core, "F7", 65, true); /* not bound */
+    raw_key(core, "F7", 65, false);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    fake_clock_advance(&env->clock, 1500);
     raw_key(core, "Up", 103, true); /* the overlay */
     raw_key(core, "Up", 103, false);
     escape(core);                   /* hides it: not logged */
@@ -876,13 +886,22 @@ static void test_the_first_key_of_each_playback_is_logged_with_what_took_it(void
     play_to(core, 100);
     bs_core_on_key(core, &(bs_raw_key){.name = "Escape", .kernel_code = 1, .down = true, .repeat = true});
     escape(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     bs_log_set_sink(NULL, NULL);
     bs_log_set_level(BS_LOG_INFO);
     CHECK_CONTAINS(key_log, "first key of this playback (playing, overlay hidden, 2500 ms after Play): \"Up\" (code "
                             "103) -> up, pressed; taken by playback: acted\n");
+    CHECK_NOT_CONTAINS(key_log, "\"Left Alt\"");
+    CHECK_NOT_CONTAINS(key_log, "\"Left Shift\"");
+    CHECK_NOT_CONTAINS(key_log, "\"F7\"");
     CHECK_NOT_CONTAINS(key_log, "first key of this playback (playing, overlay shown");
+    CHECK_NOT_CONTAINS(key_log, "OS repeat");
     CHECK_CONTAINS(key_log, "first key of this playback (playing, overlay hidden, 0 ms after Play): \"Escape\" (code 1) "
-                            "(OS repeat), an OS repeat, ignored\n");
+                            "-> back, pressed; taken by playback: stopped\n");
+    /* One line per session. */
+    const char *first = strstr(key_log, "first key of this playback");
+    const char *second = first ? strstr(first + 1, "first key of this playback") : NULL;
+    CHECK(second && !strstr(second + 1, "first key of this playback"));
     test_env_free(env);
 }
 
@@ -926,6 +945,6 @@ int main(void)
     RUN(test_with_the_overlay_shown_the_first_escape_hides_it);
     RUN(test_after_a_release_without_its_code_the_next_films_first_escape_stops_it);
     RUN(test_after_a_lost_release_the_next_films_first_escape_stops_it);
-    RUN(test_the_first_key_of_each_playback_is_logged_with_what_took_it);
+    RUN(test_the_first_bound_key_of_each_playback_is_logged_with_what_took_it);
     return test_report();
 }

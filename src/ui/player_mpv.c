@@ -119,8 +119,10 @@ static bool stuck(const bs_mpv_player *p)
 /* Leaves a stuck handle (and its render context) running, unreferenced. */
 static void abandon(bs_mpv_player *p, const char *why)
 {
-    BS_LOG_W("mpv", "the stopped file never ended (a read blocked on the Media Share?): leaving that mpv behind %s",
-             why);
+    BS_LOG_W("mpv",
+             "the stopped file never ended %.1f s after the stop (a read blocked on the Media Share?): leaving that "
+             "mpv behind %s",
+             (double)((int64_t)SDL_GetTicksNS() - p->stop_ns) / 1e9, why);
     mpv_set_wakeup_callback(p->mpv, NULL, NULL);
     if (p->gl)
         mpv_render_context_set_update_callback(p->gl, NULL, NULL);
@@ -559,10 +561,17 @@ void bs_mpv_player_detach(bs_mpv_player *p)
     /* A stop still unanswered: give it STUCK_NS to end the file, else
      * leave that mpv behind (mpv_terminate_destroy would wait on the
      * blocked read, and bigscreen could never quit). */
-    while (p->mpv && p->stopping && !stuck(p)) {
-        mpv_event *ev = mpv_wait_event(p->mpv, 0.1);
+    /* Once past STUCK_NS, still read what is already queued (ticket 66):
+     * after the loop quits nothing drains, so a healthy stop's END_FILE
+     * can sit in the queue while the window and workers close. Only an
+     * empty queue (or a flood) past the limit counts as stuck. */
+    for (int late_events = 0; p->mpv && p->stopping;) {
+        bool late = stuck(p);
+        mpv_event *ev = mpv_wait_event(p->mpv, late ? 0 : 0.1);
         if (ev->event_id == MPV_EVENT_END_FILE)
             p->stopping = false;
+        else if (late && (ev->event_id == MPV_EVENT_NONE || ++late_events > 1000))
+            break;
     }
     if (p->mpv && p->stopping)
         abandon(p, "so bigscreen can quit");
