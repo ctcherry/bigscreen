@@ -111,11 +111,14 @@ static size_t index_of(test_env *env, const char *prefix)
 
 static void forget_commands(test_env *env) { bs_ptr_list_clear(&env->player.commands, free); }
 
-/* Back (the overlay first hides) stops and returns to the Movie page. */
+/* Back (the overlay first hides) asks "Stop watching?" (ticket 68), and
+ * Stop there returns to the Movie page. */
 static void stop(test_env *env)
 {
-    for (int i = 0; i < 3 && bs_model_top(bs_core_model(env->core))->kind == BS_SCREEN_playback; i++)
+    for (int i = 0; i < 3 && bs_model_top(bs_core_model(env->core))->kind == BS_SCREEN_playback; i++) {
         tap(env->core, BS_ACTION_BACK);
+        test_answer_stop(env->core);
+    }
     forget_commands(env);
 }
 

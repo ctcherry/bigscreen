@@ -68,6 +68,13 @@ void test_open_section(bs_core *core, bs_rail_section section);
 extern int test_start_section;
 void test_env_stop(test_env *env);
 
+/* Ticket 68: Back or stop during playback asks "Stop watching?" (Keep
+ * watching focused). This answers Stop, as the Household would: Right,
+ * then OK. False (and nothing pressed) when the dialog isn't up. Test
+ * files use ANSWER_STOP(core), which CHECKs that it was. */
+bool test_answer_stop(bs_core *core);
+#define ANSWER_STOP(core) CHECK(test_answer_stop(core))
+
 /* What the CLI does at launch and again for Try again: run the blocking
  * startup checks over config.toml as it is now (writing the template when
  * there is none), then open the core for the result, which is the Error

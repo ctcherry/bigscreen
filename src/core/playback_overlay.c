@@ -26,6 +26,7 @@
 #include "core/log.h"
 #include "core/playback.h"
 #include "core/playback_internal.h"
+#include "core/screens/exit_confirm.h"
 #include "core/tunables.h"
 #include "core/util.h"
 
@@ -306,6 +307,53 @@ static void chapter_seek(bs_core *core, bs_playback *p, int dir, int64_t now)
     seek_to(core, p, p->chapter_ms[cur], now, "previous chapter");
 }
 
+/* ---- "Stop watching?" (ticket 68) ------------------------------------------------ */
+
+/* Back with nothing else to close, or stop: pause and ask. The overlay
+ * shows beneath, as for any pause; the display stays as it is. */
+static void ask_stop(bs_core *core, bs_playback *p, int64_t now)
+{
+    bs_playback_note(core, p, "asked \"Stop watching?\"");
+    BS_LOG_I("playback", "Stop watching? asked");
+    if (p->key_held)
+        cancel_hold(p, now); /* its release would reach the dialog */
+    p->shift = false;        /* likewise */
+    p->stop_resume = p->phase == BS_PLAYBACK_PLAYING;
+    if (p->stop_resume) {
+        const bs_player_port *player = bs_core_ports(core)->player;
+        player->set_pause(player->self, true);
+        bs_pb_set_paused(core, p, true);
+    }
+    p->stop_asked = true;
+    bs_core_push_screen(core, BS_SCREEN_exit_confirm, &(bs_confirm_params){.kind = BS_CONFIRM_STOP});
+}
+
+void bs_playback_answer_stop(bs_core *core, bs_playback *p, bool stop)
+{
+    bool resume = p->stop_resume;
+    if (bs_core_screen_depth(core) && bs_core_top_kind(core) == BS_SCREEN_exit_confirm)
+        bs_core_pop_screen(core); /* bs_playback_stop_closed */
+    if (!p->active)
+        return;
+    if (stop) {
+        bs_playback_note(core, p, "stopped (Stop watching?)");
+        bs_playback_stop(core, p);
+        return;
+    }
+    BS_LOG_I("playback", "Stop watching? Keep watching%s", resume ? ": playing on" : "");
+    if (p->phase != BS_PLAYBACK_PAUSED)
+        return;
+    if (resume) {
+        bs_playback_toggle_pause(core, p); /* after a Display loss, the switch first (ticket 17) */
+    } else {
+        /* Someone is there: the burn-in counts from now. */
+        p->dimmed = false;
+        p->idle_since_ms = bs_pb_monotonic_now(core);
+    }
+}
+
+void bs_playback_stop_closed(bs_playback *p) { p->stop_asked = p->stop_resume = false; }
+
 /* ---- Input ------------------------------------------------------------------ */
 
 /* A seek key's direction and speed; false for any other Action. */
@@ -359,8 +407,7 @@ static void on_press(bs_core *core, bs_playback *p, bs_action a, int64_t now)
 {
     p->input_note = "acted";
     if (a == BS_ACTION_STOP) {
-        bs_playback_note(core, p, "stopped");
-        bs_playback_stop(core, p);
+        ask_stop(core, p, now); /* ticket 68: asks, also over the dim or the overlay */
         return;
     }
     if (p->dimmed) {
@@ -403,13 +450,13 @@ static void on_press(bs_core *core, bs_playback *p, bs_action a, int64_t now)
         bs_playback_toggle_pause(core, p);
         break;
     case BS_ACTION_BACK:
-        /* Overlay shown: Back hides it (v1 issue 16), else it stops. */
+        /* Overlay shown: Back hides it (v1 issue 16), else it asks
+         * "Stop watching?" (ticket 68). */
         if (p->ov_visible) {
             hide(p);
             p->input_note = "hid the Playback Overlay";
         } else {
-            bs_playback_note(core, p, "stopped");
-            bs_playback_stop(core, p);
+            ask_stop(core, p, now);
         }
         break;
     case BS_ACTION_LEFT: /* on the buttons; never wraps */

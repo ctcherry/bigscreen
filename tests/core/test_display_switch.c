@@ -268,6 +268,7 @@ static void test_30_and_60_fps_on_a_60_hz_display_do_not_switch(void)
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
     CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 60");
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(fake_display_count(&env->display, ""), 0); /* nothing to put back */
     press(core, BS_ACTION_BACK);
     play(core, 1);
@@ -323,6 +324,7 @@ static void test_a_switch_that_cannot_be_asked_for_plays_at_the_current_rate(voi
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
     CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 60");
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(fake_display_count(&env->display, "restore"), 0);
     test_env_free(env);
 }
@@ -338,6 +340,7 @@ static void test_failed_plays_at_once_at_the_current_rate_and_nothing_is_put_bac
     CHECK_INT(unpaused(env), 1);
     CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 60");
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     CHECK_INT(fake_display_count(&env->display, "restore"), 0);
     test_env_free(env);
@@ -352,6 +355,7 @@ static void test_stopping_puts_the_original_mode_back(void)
     play_film_past_the_hold(env);
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
     answer(env, true);
@@ -431,6 +435,7 @@ static void test_playing_again_while_the_restore_is_answered_waits_for_it(void)
     bs_core *core = start(env, NULL);
     play_film_past_the_hold(env);
     press(core, BS_ACTION_BACK); /* restore asked, not answered yet */
+    ANSWER_STOP(core);
     press(core, BS_ACTION_SELECT); /* Play again at once */
     loaded(core, FILM);
     CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
@@ -450,6 +455,7 @@ static void test_a_60_hz_film_right_after_a_restore_waits_for_the_re_lock(void)
     bs_core *core = start(env, NULL);
     play_film_past_the_hold(env);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     answer(env, true); /* put back to 60: the TV re-locks for 4.5 s */
     press(core, BS_ACTION_BACK);
     advance(env, 1000);
@@ -485,6 +491,7 @@ static void test_with_the_audio_wait_stopping_puts_it_back_once_the_audio_device
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
     advance(env, 60000);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     CHECK_STR(fake_player_last(&env->player, ""), "stop"); /* the file is stopped first */
     CHECK_INT(fake_display_count(&env->display, "restore"), 0);
@@ -507,6 +514,7 @@ static void test_with_the_audio_wait_a_long_pause_before_stopping_puts_it_back_a
     CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
     advance(env, 6000);
     press(core, BS_ACTION_STOP);
+    ANSWER_STOP(core);
     CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
     test_env_free(env);
 }
@@ -530,6 +538,7 @@ static void test_with_the_audio_wait_playing_again_at_the_same_rate_keeps_the_mo
     bs_core *core = start(env, NULL);
     play_film_past_the_hold(env);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     advance(env, 1000);
     press(core, BS_ACTION_SELECT); /* Play again */
     loaded(core, FILM);
@@ -538,6 +547,7 @@ static void test_with_the_audio_wait_playing_again_at_the_same_rate_keeps_the_mo
     CHECK_INT(fake_display_count(&env->display, "restore"), 0); /* the put-off restore is dropped */
     CHECK_INT(fake_display_count(&env->display, "switch"), 1);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     advance(env, 6000);
     CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
     test_env_free(env);
@@ -549,6 +559,7 @@ static void test_with_the_audio_wait_a_switch_right_after_a_film_holds_until_the
     bs_core *core = start(env, NULL);
     play_film_past_the_hold(env);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     press(core, BS_ACTION_BACK);
     advance(env, 2000);
     play(core, 1);
@@ -571,6 +582,7 @@ static void test_with_the_audio_wait_closing_puts_it_back_at_once(void)
     bs_core *core = start(env, NULL);
     play_film_past_the_hold(env);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(fake_display_count(&env->display, "restore"), 0);
     test_env_stop(env); /* bigscreen closing during the wait */
     CHECK_INT(fake_display_count(&env->display, "restore"), 1);
@@ -633,6 +645,7 @@ static void test_with_release_stopping_puts_it_back_as_soon_as_the_audio_device_
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
     advance(env, 60000);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     /* The file is stopped, then the Player asked to close the device. */
     size_t n = env->player.commands.count;
@@ -662,6 +675,7 @@ static void test_with_release_a_player_that_cannot_close_it_falls_back_to_the_ti
     advance(env, 5500);
     advance(env, 60000);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(releases(env), 2);
     advance(env, 30);
     released(core, false);
@@ -682,6 +696,7 @@ static void test_with_release_no_answer_goes_ahead_after_the_cap(void)
     play_film_past_the_hold_with_release(env);
     advance(env, 60000);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(releases(env), 2);
     CHECK_INT(bs_core_next_deadline_ms(core), env->clock.monotonic_ms + 6000);
     advance(env, 5999);
@@ -746,6 +761,7 @@ static void test_with_release_a_switch_right_after_a_film_waits_for_the_answer(v
     bs_core *core = start(env, NULL);
     play_film_past_the_hold_with_release(env);
     press(core, BS_ACTION_BACK); /* release asked; not answered yet */
+    ANSWER_STOP(core);
     press(core, BS_ACTION_BACK);
     play(core, 1);
     loaded(core, 60.0); /* the display is still at 23.976: back to 60 */
@@ -769,6 +785,7 @@ static void test_with_release_an_answer_after_audio_played_again_is_ignored(void
     bs_core *core = start(env, NULL);
     play_film_past_the_hold_with_release(env);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     press(core, BS_ACTION_SELECT); /* Play again at once */
     loaded(core, FILM); /* already at 23.976: plays */
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
@@ -776,6 +793,7 @@ static void test_with_release_an_answer_after_audio_played_again_is_ignored(void
     CHECK_INT(fake_display_count(&env->display, "restore"), 0);
     advance(env, 10000);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(releases(env), 3);
     CHECK_INT(fake_display_count(&env->display, "restore"), 0);
     released(core, true);
@@ -792,12 +810,14 @@ static void test_with_release_a_stale_ask_with_no_answer_also_waits_for_the_time
     bs_core *core = start(env, NULL);
     play_film_past_the_hold_with_release(env);
     press(core, BS_ACTION_BACK); /* asked; never answered */
+    ANSWER_STOP(core);
     CHECK_INT(releases(env), 2);
     press(core, BS_ACTION_SELECT); /* Play again at once */
     loaded(core, FILM);
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
     advance(env, 3000);
     press(core, BS_ACTION_BACK); /* audio stopped 3 s after the ask */
+    ANSWER_STOP(core);
     advance(env, 3000);           /* the old ask's cap */
     CHECK_INT(fake_display_count(&env->display, "restore"), 0);
     advance(env, 2999);
@@ -815,6 +835,7 @@ static void test_with_release_closing_mid_release_puts_it_back_at_once(void)
     bs_core *core = start(env, NULL);
     play_film_past_the_hold_with_release(env);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(releases(env), 2);
     CHECK_INT(fake_display_count(&env->display, "restore"), 0);
     test_env_stop(env);
@@ -877,6 +898,7 @@ static void test_a_catalog_frame_rate_switches_before_the_first_frame(void)
     CHECK_STR(env->player.commands.items[n - 1], "pause no");
     /* Back puts the original mode back, as ever. */
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
     test_env_free(env);
 }
@@ -940,6 +962,7 @@ static void test_mpv_disagreeing_switches_again(void)
     CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 25");
     /* The original mode is still the one put back. */
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
     test_env_free(env);
 }
@@ -1207,6 +1230,7 @@ static void test_the_switch_is_logged_before_it_is_asked_and_timed(void)
     answer(env, true);
     advance(env, 5500);
     press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     advance(env, 700);
     answer(env, true);
     bs_log_set_sink(NULL, NULL);

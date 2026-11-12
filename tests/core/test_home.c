@@ -739,7 +739,8 @@ static void test_select_on_continue_watching_resumes_at_once(void)
     bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_DURATION, .number = 3000});
     bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 1080});
     bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_TIME_POS, .number = 600});
-    press(core, BS_ACTION_BACK); /* stop */
+    press(core, BS_ACTION_BACK); /* "Stop watching?" */
+    ANSWER_STOP(core);           /* stop */
     press(core, BS_ACTION_BACK); /* the grid */
     test_open_section(core, BS_RAIL_HOME);
     CHECK_INT(top_kind(core), BS_SCREEN_home);

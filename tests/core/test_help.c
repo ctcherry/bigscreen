@@ -101,7 +101,7 @@ static void test_the_default_list(void)
     CHECK_ROW(&h, BS_HELP_PLAYBACK, "Back / forward 10 s", "\xe2\x86\x90 \xe2\x86\x92");
     CHECK_ROW(&h, BS_HELP_PLAYBACK, "Back / forward 60 s", "Page Up Page Down Rewind Fast Forward");
     CHECK_ROW(&h, BS_HELP_PLAYBACK, "Hold for 60 s steps", "Shift");
-    CHECK_ROW(&h, BS_HELP_PLAYBACK, "Stop", "Esc Backspace Stop");
+    CHECK_ROW(&h, BS_HELP_PLAYBACK, "Stop (asks first)", "Esc Backspace Stop");
     CHECK_ROW(&h, BS_HELP_APP, "Fullscreen or window", "F");
     CHECK_ROW(&h, BS_HELP_APP, "These shortcuts", "? F1");
     CHECK(h.note == NULL);

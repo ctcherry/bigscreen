@@ -139,6 +139,7 @@ static void test_loss_mid_playback_pauses_ends_the_switch_and_keeps_the_marker(v
     /* The switch is over: stopping asks for no restore against the
      * missing Display, nor does closing. */
     press(core, BS_ACTION_STOP);
+    ANSWER_STOP(core);
     CHECK_INT(model(core)->playback.phase, BS_PLAYBACK_OFF);
     test_env_stop(env);
     CHECK_INT(calls(env, "restore"), 0);
@@ -229,6 +230,7 @@ static void test_play_after_return_switches_again_with_settle(void)
     CHECK_STR(env->player.commands.items[n - 1], "pause no");
     /* And the end of the session puts the desktop back as usual. */
     press(core, BS_ACTION_STOP);
+    ANSWER_STOP(core);
     CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
     test_env_free(env);
 }
@@ -429,6 +431,7 @@ static void test_late_answers_are_ignored_and_playback_stays_paused(void)
     bs_core *core = start(env);
     playing_switched(env);
     press(core, BS_ACTION_STOP); /* restore asked */
+    ANSWER_STOP(core);
     CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
     play(core);
     loaded(core, FILM);

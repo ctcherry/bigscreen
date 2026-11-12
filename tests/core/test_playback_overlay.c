@@ -226,7 +226,7 @@ static void test_on_the_buttons_left_and_right_move_focus_without_wrapping(void)
     test_env_free(env);
 }
 
-static void test_back_hides_the_overlay_and_back_again_stops(void)
+static void test_back_hides_the_overlay_and_back_again_asks_to_stop(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env);
@@ -237,6 +237,7 @@ static void test_back_hides_the_overlay_and_back_again_stops(void)
     CHECK_INT(top_kind(core), BS_SCREEN_playback);
     CHECK_INT(fake_player_count(&env->player, "stop"), 0);
     tap(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     CHECK_STR(fake_player_last(&env->player, ""), "stop");
     test_env_free(env);
@@ -762,6 +763,240 @@ static void test_the_release_of_the_key_that_started_playback_does_nothing(void)
     test_env_free(env);
 }
 
+/* ---- "Stop watching?" (ticket 68) ------------------------------------------------- */
+
+static bool asking(bs_core *core)
+{
+    const bs_screen_model *m = model(core);
+    return m->overlay.active && m->overlay.kind == BS_SCREEN_exit_confirm && m->overlay.title &&
+           strcmp(m->overlay.title, "Stop watching?") == 0;
+}
+
+/* The dialog's focused button. */
+static const char *dialog_focus(bs_core *core)
+{
+    const bs_model_section *b = bs_model_overlay_find_section(model(core), BS_SECTION_BUTTONS);
+    int i = model(core)->overlay.focus.item;
+    return b && i >= 0 && (size_t)i < b->item_count ? b->items[i].lines[0] : NULL;
+}
+
+static void test_back_pauses_and_asks_with_keep_watching_focused(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 100);
+    size_t displays = fake_display_count(&env->display, "");
+    tap(core, BS_ACTION_BACK);
+    CHECK(asking(core));
+    CHECK_INT(bs_model_content(model(core))->kind, BS_SCREEN_playback); /* beneath it */
+    const bs_model_section *b = bs_model_overlay_find_section(model(core), BS_SECTION_BUTTONS);
+    CHECK(b && b->item_count == 2);
+    if (b && b->item_count == 2) {
+        CHECK_STR(b->items[0].lines[0], "Keep watching");
+        CHECK_STR(b->items[1].lines[0], "Stop");
+    }
+    CHECK_STR(dialog_focus(core), "Keep watching");
+    CHECK_STR(fake_player_last(&env->player, "pause"), "pause yes");
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PAUSED);
+    CHECK_INT(fake_player_count(&env->player, "stop"), 0);
+    CHECK_INT(fake_display_count(&env->display, ""), displays); /* the display stays */
+    /* OK on Keep watching: it plays on. */
+    tap(core, BS_ACTION_SELECT);
+    CHECK(!model(core)->overlay.active);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_STR(fake_player_last(&env->player, "pause"), "pause no");
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    CHECK(!pb(core)->overlay);
+    test_env_free(env);
+}
+
+static void test_already_paused_it_stays_paused(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 100);
+    tap(core, BS_ACTION_SELECT); /* pause: the overlay */
+    tap(core, BS_ACTION_BACK);   /* hides it */
+    CHECK(!asking(core));
+    size_t pauses = fake_player_count(&env->player, "pause");
+    tap(core, BS_ACTION_BACK);
+    CHECK(asking(core));
+    CHECK_INT(fake_player_count(&env->player, "pause"), pauses);
+    tap(core, BS_ACTION_SELECT); /* Keep watching */
+    CHECK(!model(core)->overlay.active);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PAUSED);
+    CHECK_INT(fake_player_count(&env->player, "pause"), pauses);
+    test_env_free(env);
+}
+
+/* Back again, or the remote's Play, means Keep watching. */
+static void test_back_back_and_play_dismiss_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 100);
+    tap(core, BS_ACTION_BACK);
+    tap(core, BS_ACTION_RIGHT); /* on Stop */
+    CHECK_STR(dialog_focus(core), "Stop");
+    tap(core, BS_ACTION_BACK);
+    CHECK(!model(core)->overlay.active);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    tap(core, BS_ACTION_BACK);
+    CHECK(asking(core));
+    CHECK_STR(dialog_focus(core), "Keep watching"); /* a fresh dialog */
+    tap(core, BS_ACTION_PLAY_PAUSE);
+    CHECK(!model(core)->overlay.active);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    CHECK_INT(fake_player_count(&env->player, "stop"), 0);
+    test_env_free(env);
+}
+
+/* Stop stops as Back did before: saved, the Player stopped, the page. */
+static void test_stop_in_the_dialog_stops(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 600);
+    tap(core, BS_ACTION_BACK);
+    tap(core, BS_ACTION_RIGHT);
+    tap(core, BS_ACTION_LEFT); /* and back: never wraps */
+    CHECK_STR(dialog_focus(core), "Keep watching");
+    tap(core, BS_ACTION_RIGHT);
+    tap(core, BS_ACTION_SELECT);
+    CHECK(!model(core)->overlay.active);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_STR(fake_player_last(&env->player, ""), "stop");
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_OFF);
+    CHECK_STR(focused_button(core), "Resume from 10:00");
+    test_env_free(env);
+}
+
+/* The stop key (MediaStop, Cancel) asks too, also with the overlay up or
+ * the picture dimmed; in the dialog it does nothing (not a second stop). */
+static void test_the_stop_key_asks_too(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 100);
+    tap(core, BS_ACTION_UP); /* the overlay, on the buttons */
+    tap(core, BS_ACTION_STOP);
+    CHECK(asking(core));
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PAUSED);
+    tap(core, BS_ACTION_STOP);
+    CHECK(asking(core));
+    CHECK_INT(fake_player_count(&env->player, "stop"), 0);
+    tap(core, BS_ACTION_RIGHT);
+    tap(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_STR(fake_player_last(&env->player, ""), "stop");
+    test_env_free(env);
+}
+
+/* Nothing in the dialog reaches the film: no seeks, no picker, no pause. */
+static void test_the_dialog_takes_every_key(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 100);
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_TRACK_LIST});
+    tap(core, BS_ACTION_BACK);
+    size_t commands = env->player.commands.count;
+    tap(core, BS_ACTION_SEEK_FORWARD);
+    tap(core, BS_ACTION_FAST_FORWARD);
+    tap(core, BS_ACTION_NEXT_CHAPTER);
+    tap(core, BS_ACTION_MENU);
+    tap(core, BS_ACTION_SEARCH);
+    tap(core, BS_ACTION_UP);
+    tap(core, BS_ACTION_DOWN);
+    CHECK(asking(core));
+    CHECK_INT(env->player.commands.count, commands);
+    CHECK_INT(seeks(env), 0);
+    test_env_free(env);
+}
+
+/* Back closes what is open first: the overlay, the track picker. */
+static void test_panels_close_first(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 100);
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_TRACK_LIST});
+    tap(core, BS_ACTION_MENU);
+    CHECK_INT(model(core)->overlay.kind, BS_SCREEN_track_picker);
+    tap(core, BS_ACTION_BACK);
+    CHECK(!model(core)->overlay.active);
+    tap(core, BS_ACTION_DOWN); /* the overlay */
+    CHECK(pb(core)->overlay);
+    tap(core, BS_ACTION_BACK);
+    CHECK(!pb(core)->overlay);
+    CHECK(!model(core)->overlay.active);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    tap(core, BS_ACTION_BACK);
+    CHECK(asking(core));
+    test_env_free(env);
+}
+
+/* No dialog where the session ends without the Household's Back: the end
+ * of the file, a failure mid-film, 30 min paused and closing take it down
+ * with them. */
+static void test_the_end_of_the_file_closes_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, FILM_S - 1);
+    tap(core, BS_ACTION_BACK);
+    CHECK(asking(core));
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_EOF});
+    CHECK(!model(core)->overlay.active);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    test_env_free(env);
+}
+
+static void test_a_failure_mid_film_closes_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 600);
+    tap(core, BS_ACTION_BACK);
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_ERROR,
+                                                      .text = "demuxer error"});
+    CHECK(!model(core)->overlay.active);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+    tap(core, BS_ACTION_BACK); /* the message: back to the page at once */
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    test_env_free(env);
+}
+
+static void test_30_min_paused_under_it_stops(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 600);
+    tap(core, BS_ACTION_BACK);
+    advance(env, BS_BURN_IN_STOP_MS);
+    CHECK(!model(core)->overlay.active);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_STR(fake_player_last(&env->player, ""), "stop");
+    test_env_free(env);
+}
+
+/* Closing (quit, the window's close, Windows' WM_CLOSE: bs_core_closing,
+ * ticket 55) ends the session under it without asking. */
+static void test_closing_ends_it_without_asking(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 600);
+    tap(core, BS_ACTION_BACK);
+    bs_core_closing(core);
+    CHECK(!model(core)->overlay.active);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_STR(fake_player_last(&env->player, ""), "stop");
+    test_env_free(env);
+}
+
 /* ---- The first key (Windows ticket 56) ------------------------------------------- */
 
 static void raw_key(bs_core *core, const char *name, int code, bool down)
@@ -775,6 +1010,15 @@ static void escape(bs_core *core)
     raw_key(core, "Escape", 1, false);
 }
 
+/* Ticket 68: Stop in "Stop watching?", with the keys: Right, then Enter. */
+static void right_enter(bs_core *core)
+{
+    raw_key(core, "Right", 106, true);
+    raw_key(core, "Right", 106, false);
+    raw_key(core, "Return", 28, true);
+    raw_key(core, "Return", 28, false);
+}
+
 static char key_log[8192];
 
 static void capture(void *self, bs_log_level level, const char *module, const char *message)
@@ -783,14 +1027,17 @@ static void capture(void *self, bs_log_level level, const char *module, const ch
     snprintf(key_log + n, sizeof key_log - n, "%s\n", message);
 }
 
-/* Back (Escape) stops on its first press with the overlay hidden, also as
- * the very first key of the session, and during the start and the hold. */
+/* Back (Escape) takes its first press with the overlay hidden, also as
+ * the very first key of the session: "Stop watching?" (ticket 68), and
+ * Right, Enter stop. During the start and the hold it stops at once. */
 static void test_the_first_escape_stops_playback(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env);
     playing_at(env, 100);
     escape(core);
+    CHECK_INT(model(core)->overlay.kind, BS_SCREEN_exit_confirm);
+    right_enter(core);
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     CHECK_STR(fake_player_last(&env->player, ""), "stop");
     /* Starting: before the first frame. */
@@ -802,7 +1049,7 @@ static void test_the_first_escape_stops_playback(void)
 }
 
 /* The stated exception (v1 issue 16): with the overlay shown, Back hides
- * it; the next Back stops. */
+ * it; the next Back asks, and Right, Enter stop. */
 static void test_with_the_overlay_shown_the_first_escape_hides_it(void)
 {
     test_env *env = test_env_new();
@@ -814,6 +1061,7 @@ static void test_with_the_overlay_shown_the_first_escape_hides_it(void)
     CHECK(!pb(core)->overlay);
     CHECK_INT(top_kind(core), BS_SCREEN_playback);
     escape(core);
+    right_enter(core);
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     test_env_free(env);
 }
@@ -821,37 +1069,45 @@ static void test_with_the_overlay_shown_the_first_escape_hides_it(void)
 /* winbox's case: the Escape that stopped the last film was still down
  * when the window lost the keyboard (the display going back), so SDL made
  * up its release with no key code and dropped the real one. The next
- * film's first Escape stops it. */
+ * film's first Escape takes it. (Since ticket 68 Escape asks and Enter's
+ * release stops, but a release without its code can still come.) */
 static void test_after_a_release_without_its_code_the_next_films_first_escape_stops_it(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env);
     playing_at(env, 100);
     raw_key(core, "Escape", 1, true);
-    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     raw_key(core, "Escape", 0, false); /* SDL_ResetKeyboard's */
+    right_enter(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     tap(core, BS_ACTION_SELECT);       /* Play again */
     event(core, BS_PLAYER_LOADED, 1080);
     play_to(core, 100);
     CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
     escape(core);
+    CHECK_INT(model(core)->overlay.kind, BS_SCREEN_exit_confirm);
+    right_enter(core);
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     CHECK_INT(fake_player_count(&env->player, "stop"), 2);
     test_env_free(env);
 }
 
 /* And when no release came at all: a press of a key still held is a new
- * press, so the first Escape stops. */
+ * press, so the first Escape takes it. */
 static void test_after_a_lost_release_the_next_films_first_escape_stops_it(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env);
     playing_at(env, 100);
     raw_key(core, "Escape", 1, true); /* its release never comes */
+    right_enter(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     tap(core, BS_ACTION_SELECT);
     event(core, BS_PLAYER_LOADED, 1080);
     play_to(core, 100);
     raw_key(core, "Escape", 1, true);
+    CHECK_INT(model(core)->overlay.kind, BS_SCREEN_exit_confirm);
+    right_enter(core);
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     test_env_free(env);
 }
@@ -880,12 +1136,15 @@ static void test_the_first_bound_key_of_each_playback_is_logged_with_what_took_i
     raw_key(core, "Up", 103, true); /* the overlay */
     raw_key(core, "Up", 103, false);
     escape(core);                   /* hides it: not logged */
-    escape(core);                   /* stops */
+    escape(core);                   /* "Stop watching?" */
+    right_enter(core);              /* stops */
     tap(core, BS_ACTION_SELECT);    /* again */
     event(core, BS_PLAYER_LOADED, 1080);
     play_to(core, 100);
     bs_core_on_key(core, &(bs_raw_key){.name = "Escape", .kernel_code = 1, .down = true, .repeat = true});
-    escape(core);
+    escape(core);                   /* "Stop watching?" (ticket 68): logged */
+    CHECK_INT(model(core)->overlay.kind, BS_SCREEN_exit_confirm);
+    right_enter(core);              /* not logged */
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     bs_log_set_sink(NULL, NULL);
     bs_log_set_level(BS_LOG_INFO);
@@ -897,11 +1156,12 @@ static void test_the_first_bound_key_of_each_playback_is_logged_with_what_took_i
     CHECK_NOT_CONTAINS(key_log, "first key of this playback (playing, overlay shown");
     CHECK_NOT_CONTAINS(key_log, "OS repeat");
     CHECK_CONTAINS(key_log, "first key of this playback (playing, overlay hidden, 0 ms after Play): \"Escape\" (code 1) "
-                            "-> back, pressed; taken by playback: stopped\n");
-    /* Ticket 66: logged as the key is taken, before the stop (whose
-     * display restore is synchronous on Windows), not after it. */
-    const char *esc = strstr(key_log, "\"Escape\" (code 1) -> back, pressed; taken by playback: stopped\n");
-    CHECK(esc && strstr(esc, "stopped by the user: "));
+                            "-> back, pressed; taken by playback: asked \"Stop watching?\"\n");
+    /* Ticket 66: logged as the key is taken, before what it does; ticket
+     * 68: the Escape that asked, then the stop after Right, Enter. */
+    const char *esc = strstr(key_log, "\"Escape\" (code 1) -> back, pressed; taken by playback: asked \"Stop watching?\"\n");
+    CHECK(esc && strstr(esc, "Stop watching? asked") && strstr(esc, "stopped by the user: "));
+    CHECK_NOT_CONTAINS(key_log, "\"Return\"");
     /* One line per session. */
     const char *first = strstr(key_log, "first key of this playback");
     const char *second = first ? strstr(first + 1, "first key of this playback") : NULL;
@@ -942,7 +1202,7 @@ int main(void)
     RUN(test_the_overlay_stays_while_paused);
     RUN(test_up_and_down_show_it_on_the_buttons_and_it_hides_after_4_s);
     RUN(test_on_the_buttons_left_and_right_move_focus_without_wrapping);
-    RUN(test_back_hides_the_overlay_and_back_again_stops);
+    RUN(test_back_hides_the_overlay_and_back_again_asks_to_stop);
     RUN(test_ends_at_is_now_plus_the_time_left_and_moves_on_while_paused);
     RUN(test_left_and_right_seek_10_s_exactly_with_the_mini_bar);
     RUN(test_quick_taps_add_up);
@@ -967,6 +1227,17 @@ int main(void)
     RUN(test_other_screens_ignore_releases);
     RUN(test_playback_ignores_repeats);
     RUN(test_the_release_of_the_key_that_started_playback_does_nothing);
+    RUN(test_back_pauses_and_asks_with_keep_watching_focused);
+    RUN(test_already_paused_it_stays_paused);
+    RUN(test_back_back_and_play_dismiss_it);
+    RUN(test_stop_in_the_dialog_stops);
+    RUN(test_the_stop_key_asks_too);
+    RUN(test_the_dialog_takes_every_key);
+    RUN(test_panels_close_first);
+    RUN(test_the_end_of_the_file_closes_it);
+    RUN(test_a_failure_mid_film_closes_it);
+    RUN(test_30_min_paused_under_it_stops);
+    RUN(test_closing_ends_it_without_asking);
     RUN(test_the_first_escape_stops_playback);
     RUN(test_with_the_overlay_shown_the_first_escape_hides_it);
     RUN(test_after_a_release_without_its_code_the_next_films_first_escape_stops_it);

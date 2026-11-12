@@ -8,7 +8,9 @@
  * seeking, Back) is bs_playback_on_input's (playback_overlay.c).
  *
  * While a start-failure message shows, OK and Back both return to the page.
- * During the display-switch hold only Back and stop apply (ticket 10).
+ * During the display-switch hold only Back and stop apply (ticket 10), and
+ * stop at once. Playing or paused, they ask "Stop watching?" first (ticket
+ * 68, an overlay over this screen).
  * Auto-play's end screens and the Next Episode prompt take their OK and
  * Back before anything else (ticket 14, bs_playback_autoplay_input).
  */

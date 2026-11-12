@@ -118,7 +118,7 @@ static const row_def playback[] = {
     {"Hold for 60 s steps", {BS_ACTION_FAST_MODIFIER, NONE, NONE, NONE}},
     {"Chapter back / next", {BS_ACTION_PREV_CHAPTER, BS_ACTION_NEXT_CHAPTER, NONE, NONE}},
     {"Audio and subtitles", {BS_ACTION_MENU, NONE, NONE, NONE}},
-    {"Stop", {BS_ACTION_BACK, BS_ACTION_STOP, NONE, NONE}},
+    {"Stop (asks first)", {BS_ACTION_BACK, BS_ACTION_STOP, NONE, NONE}}, /* ticket 68 */
 };
 
 static const row_def app[] = {

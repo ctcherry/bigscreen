@@ -1,7 +1,9 @@
 /*
- * "Exit bigscreen?": an overlay over the dimmed section (the renderer dims
- * it). A centred question with No and Yes buttons, the focused one ringed
- * in amber (the ring slides between them). Reads the model's overlay part.
+ * The confirm dialog ("Exit bigscreen?", "Stop watching?", ticket 68): an
+ * overlay over the dimmed screen beneath (the renderer dims it). A centred
+ * question with two buttons, the focused one ringed in the accent (the
+ * ring slides between them). The buttons are 240 wide, wider when a label
+ * needs it (both the same). Reads the model's overlay part.
  */
 #include <stdlib.h>
 
@@ -16,33 +18,35 @@
 #define BTN_H 96.0f
 #define BTN_GAP 48.0f
 #define BTN_Y 520.0f
+#define LABEL_PAD 48.0f /* at least this either side of a label */
 
 typedef struct confirm_paint {
     bool seen;
-    bs_tween ring_x;
+    bs_tween ring; /* the focused button's index, sliding */
 } confirm_paint;
 
 static void *create(void) { return calloc(1, sizeof(confirm_paint)); }
 static void destroy(void *state) { free(state); }
 
-static float button_x(int i) { return BS_CANVAS_W / 2 - BTN_W - BTN_GAP / 2 + (float)i * (BTN_W + BTN_GAP); }
+/* Button `i` (fractional while the ring slides) of width `w`. */
+static float button_x(double i, float w) { return BS_CANVAS_W / 2 - w - BTN_GAP / 2 + (float)i * (w + BTN_GAP); }
 
 static void update(void *state, const bs_screen_model *m, double now, bool entered)
 {
     confirm_paint *p = state;
-    double x = button_x(m->overlay.focus.item < 0 ? 0 : m->overlay.focus.item);
+    double i = m->overlay.focus.item < 0 ? 0 : m->overlay.focus.item;
     if (entered || !p->seen) {
         p->seen = true;
-        bs_tween_snap(&p->ring_x, x);
+        bs_tween_snap(&p->ring, i);
     } else {
-        bs_tween_retarget(&p->ring_x, x, now, BS_FOCUS_SLIDE_MS);
+        bs_tween_retarget(&p->ring, i, now, BS_FOCUS_SLIDE_MS);
     }
 }
 
 static double animations_end(const void *state, double now)
 {
     const confirm_paint *p = state;
-    return bs_tween_active(&p->ring_x, now) ? bs_tween_end_ms(&p->ring_x) : -1;
+    return bs_tween_active(&p->ring, now) ? bs_tween_end_ms(&p->ring) : -1;
 }
 
 static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
@@ -53,13 +57,19 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         return;
     const char *title = m->overlay.title ? m->overlay.title : "";
     float tw = bs_text_width(ctx->text, BS_FONT_SEMIBOLD, 72, title);
+    float bw = BTN_W;
+    for (size_t i = 0; i < s->item_count; i++) {
+        float lw = bs_text_width(ctx->text, BS_FONT_MEDIUM, 40, s->items[i].lines[0] ? s->items[i].lines[0] : "");
+        if (lw + 2 * LABEL_PAD > bw)
+            bw = lw + 2 * LABEL_PAD;
+    }
     /* A scrim behind the question, full strength 120 units inside its edge. */
-    float sw = (tw > 2 * BTN_W + BTN_GAP ? tw : 2 * BTN_W + BTN_GAP) + 2 * (100 + 120);
+    float sw = (tw > 2 * bw + BTN_GAP ? tw : 2 * bw + BTN_GAP) + 2 * (100 + 120);
     float top = 440 - 72 - 40 - 120, bottom = BTN_Y + BTN_H + 40 + 120;
     bs_gfx_soft_rect((bs_rect){(BS_CANVAS_W - sw) / 2, top, sw, bottom - top}, 240, 120, (bs_color){0, 0, 0, 0.85f});
     bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, 72, (BS_CANVAS_W - tw) / 2, 440, title, BS_COLOR_TEXT);
     for (size_t i = 0; i < s->item_count; i++) {
-        bs_rect r = {button_x((int)i), BTN_Y, BTN_W, BTN_H};
+        bs_rect r = {button_x((double)i, bw), BTN_Y, bw, BTN_H};
         bs_hit_item(m, s, (int)i, r);
         bs_gfx_rrect(r, 20, (bs_color){0.17f, 0.17f, 0.19f, 1}, (bs_color){0.11f, 0.11f, 0.13f, 1});
         const char *label = s->items[i].lines[0] ? s->items[i].lines[0] : "";
@@ -68,7 +78,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
                      BS_COLOR_TEXT);
     }
     if (m->overlay.focus.item >= 0) {
-        bs_rect r = {(float)bs_tween_value(&p->ring_x, ctx->now_ms) - 5, BTN_Y - 5, BTN_W + 10, BTN_H + 10};
+        bs_rect r = {button_x(bs_tween_value(&p->ring, ctx->now_ms), bw) - 5, BTN_Y - 5, bw + 10, BTN_H + 10};
         bs_gfx_ring(r, 25, 4, 10, bs_accent());
     }
 }
