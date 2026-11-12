@@ -18,6 +18,7 @@
 #include "core/startup.h"
 #include "core/tunables.h"
 #include "core/util.h"
+#include "platform/art_store.h"
 #include "platform/artwork.h"
 #include "platform/http_curl.h"
 #include "platform/platform.h"
@@ -759,7 +760,16 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
     /* The Artwork Pipeline: art in <cache>/art, title cards in Inter. */
     char *art_dir = bs_path_join(host_style(), paths->dirs.cache, "art");
     char *title_font = font_dir ? bs_path_join(host_style(), font_dir, "Inter-SemiBold.ttf") : NULL;
-    bs_artwork *artwork = bs_artwork_create(&(bs_artwork_options){.art_dir = art_dir, .font_path = title_font});
+    /* Where the art is kept (ticket 37b's trial): the files, or with
+     * BIGSCREEN_EXP_ART_STORE=sqlite also art.v1.db in the cache folder. */
+    const char *store_env = getenv("BIGSCREEN_EXP_ART_STORE");
+    bs_art_store_kind store_kind;
+    if (!bs_art_store_parse(store_env, &store_kind))
+        BS_LOG_W("app", "BIGSCREEN_EXP_ART_STORE=%s is not files, sqlite or pack; the art files serve", store_env);
+    bs_art_store *art_store = bs_art_store_open(
+        &(bs_art_store_options){.art_dir = art_dir, .store_dir = paths->dirs.cache, .kind = store_kind});
+    bs_artwork *artwork = bs_artwork_create(
+        &(bs_artwork_options){.art_dir = art_dir, .font_path = title_font, .store = art_store});
 
     /* HTTP is asynchronous (the network thread; answers are drained into
      * the core by the loop, or by sync_headless). */
@@ -821,6 +831,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
             .windowed = cr && cr->config && !cr->config->ui.fullscreen,
             .artwork = artwork,
             .art_dir = art_dir,
+            .art_store = art_store,
             .restart = app_restart,
             .restart_ctx = &a,
             .await_core = app_await_core,
@@ -848,6 +859,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
      * workers), then the workers, then the core they were feeding (the one
      * Try again may have replaced). */
     bs_artwork_destroy(artwork);
+    bs_art_store_close(art_store); /* after the window's loaders and the workers */
     bs_core_close(a.core);
     bs_app_os_free(os);
     free(title_font);

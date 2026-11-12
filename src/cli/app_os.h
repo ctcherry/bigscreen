@@ -25,6 +25,7 @@
 #include "core/ports.h"
 
 struct bs_artwork;
+struct bs_art_store;
 
 typedef struct bs_app_os bs_app_os;
 
@@ -36,6 +37,7 @@ typedef struct bs_app_window {
     bool windowed; /* [ui] fullscreen = false: start in a normal window */
     struct bs_artwork *artwork; /* may be NULL */
     const char *art_dir;
+    struct bs_art_store *art_store; /* the art store (ticket 37b); may be NULL */
     /* Try again on the Error page: start over and return the new core
      * (closing `old`), or NULL to give up. */
     bs_core *(*restart)(void *ctx, bs_core *old);

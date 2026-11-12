@@ -17,6 +17,7 @@
 #include "../test.h"
 #include "core/util.h"
 #include "platform/art_codec.h"
+#include "platform/art_store.h"
 #include "platform/artwork.h"
 #include "osfile/osfile.h"
 #include "osfile_test_os.h"
@@ -199,6 +200,8 @@ static char *tiny_png(const char *dir, size_t *len)
 /* ---- The pipeline ----------------------------------------------------------------- */
 
 static char *art_dir;
+static bs_art_store_kind store_kind; /* the art store the pipeline is given (ticket 37b) */
+static bs_art_store *store;          /* NULL: the pipeline opens the files itself */
 
 /* One worker, so the queue order is exactly the order asked (two workers
  * checking the cache at once can swap neighbours). */
@@ -206,7 +209,11 @@ static bs_artwork *start(void)
 {
     reset_fetches();
     art_dir = osfile_test_temp_dir(); /* per OS: $TMPDIR or /tmp, or Windows' temp folder */
-    bs_artwork *art = bs_artwork_create(&(bs_artwork_options){.art_dir = art_dir, .workers = 1, .fetch = fake_fetch});
+    store = store_kind == BS_ART_STORE_FILES
+                ? NULL
+                : bs_art_store_open(&(bs_art_store_options){.art_dir = art_dir, .kind = store_kind});
+    bs_artwork *art = bs_artwork_create(
+        &(bs_artwork_options){.art_dir = art_dir, .workers = 1, .fetch = fake_fetch, .store = store});
     bs_artwork_set_wake(art, on_made);
     return art;
 }
@@ -216,6 +223,8 @@ static void stop_after(bs_artwork *art, size_t downloads)
     answer_all(downloads);
     bs_artwork_wait_idle(art);
     bs_artwork_destroy(art);
+    bs_art_store_close(store);
+    store = NULL;
     osfile_test_remove_dir(art_dir);
     free(art_dir);
 }
@@ -431,6 +440,21 @@ static void test_an_old_landscape_card_is_baked_without_a_download(void)
     bs_image_free(&card);
     free(error);
     free(path);
+    if (store) { /* the one-file store has the new card and not the old */
+        bs_art_store_wait_import(store);
+        char key[BS_ART_KEY_MAX];
+        bs_art_key(h, key);
+        bs_art_store_stats before, after;
+        bs_art_store_read_stats(store, &before);
+        unsigned char *bytes = NULL;
+        size_t len = 0;
+        CHECK_INT(bs_art_store_get(store, NULL, key, BS_ART_LANDSCAPE, &bytes, &len, NULL), 0);
+        free(bytes);
+        bs_art_store_read_stats(store, &after);
+        CHECK_INT(after.hits, before.hits + 1);
+        CHECK_INT(bs_art_store_get(store, NULL, key, BS_ART_CARD, &bytes, &len, NULL), ENOENT);
+        free(bytes);
+    }
     stop_after(art, 0);
 }
 
@@ -442,6 +466,11 @@ int main(void)
     RUN(test_a_handle_hurried_before_the_sync_asks_for_it_is_urgent_when_it_comes);
     RUN(test_hurrying_a_handle_nobody_asks_for_changes_nothing);
     RUN(test_a_hurried_request_comes_before_downloads_waiting_to_decode);
+    RUN(test_an_old_landscape_card_is_baked_without_a_download);
+    /* The same through the SQLite store: the pipeline's checks, its read
+     * of the old card and its writes go through the seam. */
+    store_kind = BS_ART_STORE_SQLITE;
+    RUN(test_the_handle_on_screen_is_downloaded_first);
     RUN(test_an_old_landscape_card_is_baked_without_a_download);
     reset_fetches();
     return test_report();

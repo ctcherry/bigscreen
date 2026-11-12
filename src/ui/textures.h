@@ -51,8 +51,12 @@ typedef struct bs_texture {
 
 typedef struct bs_textures bs_textures;
 
-/* art_dir may be NULL (no art: get always returns NULL). */
-bs_textures *bs_textures_create(const char *art_dir);
+struct bs_art_store;
+
+/* art_dir may be NULL (no art: get always returns NULL). The loaders read
+ * the art through `store` (art_store.h, ticket 37b); NULL = the files in
+ * art_dir. */
+bs_textures *bs_textures_create(const char *art_dir, struct bs_art_store *store);
 void bs_textures_destroy(bs_textures *tc);
 
 const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_variant variant);

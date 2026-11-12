@@ -32,9 +32,13 @@
 typedef struct bs_renderer bs_renderer;
 struct bs_artwork;
 
+struct bs_art_store;
+
 /* Needs the GL context current. art_dir (the Artwork Pipeline's cache, may
- * be NULL) is where the texture cache finds art. NULL + *error on failure. */
-bs_renderer *bs_renderer_create(const char *font_dir, const char *art_dir, char **error);
+ * be NULL) is where the texture cache finds art, read through art_store
+ * (NULL = the files). NULL + *error on failure. */
+bs_renderer *bs_renderer_create(const char *font_dir, const char *art_dir, struct bs_art_store *art_store,
+                                char **error);
 void bs_renderer_destroy(bs_renderer *r);
 
 /* Notes a model. Returns true when it differs from the last one (so a frame

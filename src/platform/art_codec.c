@@ -21,6 +21,8 @@ typedef struct jpeg_err {
     jmp_buf jump;
     char message[JMSG_LENGTH_MAX];
     uint8_t *owned; /* freed on a longjmp (kept here, not in a local, so setjmp can't clobber it) */
+    unsigned char *mem; /* jpeg_mem_dest's buffer (libjpeg mallocs it; freed on a longjmp) */
+    unsigned long mem_len;
 } jpeg_err;
 
 static void jpeg_fail(j_common_ptr cinfo)
@@ -145,6 +147,54 @@ bool bs_image_decode(const unsigned char *data, size_t len, int min_w, int min_h
     return decode(data, len, min_w, min_h, NULL, out, error);
 }
 
+bool bs_image_decode_as(const unsigned char *data, size_t len, const bs_image_want *want, bs_image *out, char **error)
+{
+    uint64_t *ns = want ? want->ns : NULL;
+    uint64_t t0 = ns ? bs_art_io_now() : 0;
+    bool ok = decode(data, len, 0, 0, want, out, error);
+    if (ns)
+        ns[BS_ART_IO_DECODE] += bs_art_io_now() - t0;
+    return ok;
+}
+
+static unsigned be32(const unsigned char *p) { return (unsigned)p[0] << 24 | (unsigned)p[1] << 16 | (unsigned)p[2] << 8 | p[3]; }
+
+bool bs_image_peek_size(const unsigned char *data, size_t len, int *w, int *h)
+{
+    *w = *h = 0;
+    if (len >= 24 && memcmp(data, "\x89PNG\r\n\x1a\n", 8) == 0 && memcmp(data + 12, "IHDR", 4) == 0) {
+        *w = (int)be32(data + 16);
+        *h = (int)be32(data + 20);
+        return *w > 0 && *h > 0;
+    }
+    if (len < 4 || data[0] != 0xFF || data[1] != 0xD8)
+        return false;
+    /* JPEG: walk the markers to the first start-of-frame. */
+    size_t i = 2;
+    while (i + 4 <= len) {
+        if (data[i] != 0xFF) {
+            i++;
+            continue;
+        }
+        unsigned m = data[i + 1];
+        if (m == 0xFF || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) { /* fill, TEM, RSTn: no length */
+            i++;
+            continue;
+        }
+        size_t seg = (size_t)data[i + 2] << 8 | data[i + 3];
+        bool sof = m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC;
+        if (sof && i + 9 <= len) {
+            *h = (int)((unsigned)data[i + 5] << 8 | data[i + 6]);
+            *w = (int)((unsigned)data[i + 7] << 8 | data[i + 8]);
+            return *w > 0 && *h > 0;
+        }
+        if (m == 0xDA || seg < 2) /* start of scan before any frame: give up */
+            return false;
+        i += 2 + seg;
+    }
+    return false;
+}
+
 static bool load(const char *path, int min_w, int min_h, const bs_image_want *want, bs_image *out, char **error)
 {
     *out = (bs_image){0};
@@ -197,50 +247,30 @@ bool bs_image_load_as(const char *path, const bs_image_want *want, bs_image *out
     return load(path, 0, 0, want, out, error);
 }
 
-/* ---- Writing ------------------------------------------------------------------ */
+/* ---- Encoding and writing ---------------------------------------------------- */
 
-/* Variants are written through osfile's replace, so a reader (the texture
- * loader) never sees half a file. Not synced: a variant lost to a crash is
- * simply made again. */
-static bool begin_write(bs_osfile_replace *r, const char *path, char **error)
+bool bs_image_encode_jpeg(const bs_image *img, int quality, unsigned char **data, size_t *len, char **error)
 {
-    int err = bs_osfile_replace_begin(r, path, 0666);
-    if (err)
-        *error = bs_xstrdup(strerror(err));
-    return !err;
-}
-
-static bool finish_write(bs_osfile_replace *r, bool ok, char **error)
-{
-    if (!ok) {
-        bs_osfile_replace_abort(r);
-        return false;
-    }
-    int err = bs_osfile_replace_commit(r, false);
-    if (err)
-        *error = bs_xstrdup(strerror(err));
-    return !err;
-}
-
-bool bs_image_write_jpeg(const char *path, const bs_image *img, int quality, char **error)
-{
-    bs_osfile_replace r;
-    if (!begin_write(&r, path, error))
-        return false;
+    *data = NULL;
+    *len = 0;
+    *error = NULL;
     struct jpeg_compress_struct cinfo;
     jpeg_err err;
     cinfo.err = jpeg_std_error(&err.mgr);
     err.mgr.error_exit = jpeg_fail;
     err.mgr.emit_message = jpeg_quiet;
     err.owned = NULL;
+    err.mem = NULL;
+    err.mem_len = 0;
     if (setjmp(err.jump)) {
         jpeg_destroy_compress(&cinfo);
         free(err.owned);
+        free(err.mem);
         *error = bs_xasprintf("JPEG: %s", err.message);
-        return finish_write(&r, false, error);
+        return false;
     }
     jpeg_create_compress(&cinfo);
-    jpeg_stdio_dest(&cinfo, r.file);
+    jpeg_mem_dest(&cinfo, &err.mem, &err.mem_len);
     cinfo.image_width = (JDIMENSION)img->w;
     cinfo.image_height = (JDIMENSION)img->h;
     cinfo.input_components = 3;
@@ -259,23 +289,80 @@ bool bs_image_write_jpeg(const char *path, const bs_image *img, int quality, cha
     jpeg_finish_compress(&cinfo);
     jpeg_destroy_compress(&cinfo);
     free(rgb);
-    return finish_write(&r, true, error);
+    *data = err.mem;
+    *len = err.mem_len;
+    return true;
 }
 
-bool bs_image_write_png(const char *path, const bs_image *img, char **error)
+bool bs_image_encode_png(const bs_image *img, unsigned char **data, size_t *len, char **error)
 {
-    bs_osfile_replace r;
-    if (!begin_write(&r, path, error))
-        return false;
+    *data = NULL;
+    *len = 0;
+    *error = NULL;
     png_image png = {
         .version = PNG_IMAGE_VERSION,
         .width = (png_uint_32)img->w,
         .height = (png_uint_32)img->h,
         .format = img->channels == 4 ? PNG_FORMAT_RGBA : PNG_FORMAT_RGB,
     };
-    bool ok = png_image_write_to_stdio(&png, r.file, 0, img->px, 0, NULL);
-    if (!ok)
-        *error = bs_xasprintf("PNG: %s", png.message);
+    /* Once for the size, once into a buffer of it. */
+    png_alloc_size_t size = 0;
+    bool ok = png_image_write_to_memory(&png, NULL, &size, 0, img->px, 0, NULL) && size > 0;
+    unsigned char *buf = NULL;
+    if (ok) {
+        buf = bs_xmalloc(size);
+        ok = png_image_write_to_memory(&png, buf, &size, 0, img->px, 0, NULL);
+    }
+    if (!ok) {
+        *error = bs_xasprintf("PNG: %s", png.message[0] ? png.message : "can't encode");
+        free(buf);
+        png_image_free(&png);
+        return false;
+    }
     png_image_free(&png);
-    return finish_write(&r, ok, error);
+    *data = buf;
+    *len = size;
+    return true;
+}
+
+bool bs_image_write_bytes(const char *path, const unsigned char *data, size_t len, char **error)
+{
+    *error = NULL;
+    /* Through osfile's replace, so a reader (the texture loader) never sees
+     * half a file. Not synced: a variant lost to a crash is simply made
+     * again. */
+    bs_osfile_replace r;
+    int err = bs_osfile_replace_begin(&r, path, 0666);
+    if (err) {
+        *error = bs_xstrdup(strerror(err));
+        return false;
+    }
+    if (len && fwrite(data, 1, len, r.file) != len) {
+        err = errno ? errno : EIO;
+        bs_osfile_replace_abort(&r);
+        *error = bs_xstrdup(strerror(err));
+        return false;
+    }
+    err = bs_osfile_replace_commit(&r, false);
+    if (err)
+        *error = bs_xstrdup(strerror(err));
+    return !err;
+}
+
+bool bs_image_write_jpeg(const char *path, const bs_image *img, int quality, char **error)
+{
+    unsigned char *data;
+    size_t len;
+    bool ok = bs_image_encode_jpeg(img, quality, &data, &len, error) && bs_image_write_bytes(path, data, len, error);
+    free(data);
+    return ok;
+}
+
+bool bs_image_write_png(const char *path, const bs_image *img, char **error)
+{
+    unsigned char *data;
+    size_t len;
+    bool ok = bs_image_encode_png(img, &data, &len, error) && bs_image_write_bytes(path, data, len, error);
+    free(data);
+    return ok;
 }

@@ -12,9 +12,9 @@
 #include "platform/art_codec.h"
 #include "platform/art_image.h"
 #include "platform/art_io.h"
+#include "platform/art_store.h"
 #include "platform/art_titlecard.h"
 #include "platform/net_curl.h"
-#include "osfile/osfile.h"
 #include "platform/platform.h"
 
 /* `path` as a person reads it, for the log. Free it. */
@@ -30,23 +30,11 @@ static char *shown_path(const char *path) { return bs_path_display(bs_host_fs()-
 
 /* ---- Names ---------------------------------------------------------------------- */
 
-static const char *const variant_suffix[BS_ART_VARIANT_COUNT] = {"card.jpg", "backdrop.jpg", "logo.png",
-                                                                        "card2.jpg"};
-
 char *bs_art_variant_path(const char *art_dir, const char *handle, bs_art_variant variant)
 {
-    uint64_t h = 1469598103934665603ull;
-    for (const unsigned char *p = (const unsigned char *)handle; *p; p++)
-        h = (h ^ *p) * 1099511628211ull;
-    char safe[96];
-    size_t n = 0;
-    for (const char *p = handle; *p && n < sizeof safe - 1; p++) {
-        char c = *p;
-        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-';
-        safe[n++] = ok ? c : '_';
-    }
-    safe[n] = '\0';
-    return bs_xasprintf("%s/%s-%016llx.%s", art_dir, safe, (unsigned long long)h, variant_suffix[variant]);
+    char key[BS_ART_KEY_MAX];
+    bs_art_key(handle, key);
+    return bs_art_key_path(art_dir, key, variant);
 }
 
 /* The variants a job makes. Returns how many. */
@@ -231,6 +219,8 @@ static void free_queue(opq *q)
 struct bs_artwork {
     bs_artwork_port port;
     char *dir;
+    bs_art_store *store;
+    bool own_store; /* opened here (no store in the options) */
     char *font;
     pthread_mutex_t lock;
     pthread_cond_t work; /* workers wait on it */
@@ -372,19 +362,30 @@ static void on_fetched(void *ctx, bs_http_response *response)
 
 /* ---- Making the variants ------------------------------------------------------ */
 
+/* Encoded once, then put in the store (the file, and a one-file store's
+ * copy). */
 static bool write_variant(bs_artwork *a, const char *handle, bs_art_variant v, const bs_image *img)
 {
-    char *path = bs_art_variant_path(a->dir, handle, v);
+    char key[BS_ART_KEY_MAX];
+    bs_art_key(handle, key);
+    unsigned char *data = NULL;
+    size_t len = 0;
     char *error = NULL;
-    bool ok = v == BS_ART_LOGO ? bs_image_write_png(path, img, &error)
-                               : bs_image_write_jpeg(path, img, JPEG_QUALITY, &error);
+    bool ok = v == BS_ART_LOGO ? bs_image_encode_png(img, &data, &len, &error)
+                               : bs_image_encode_jpeg(img, JPEG_QUALITY, &data, &len, &error);
+    if (ok) {
+        free(error);
+        ok = bs_art_store_put(a->store, key, v, data, len, img->w, img->h, &error);
+    }
     if (!ok) {
+        char *path = bs_art_key_path(a->dir, key, v);
         char *shown = shown_path(path);
-        BS_LOG_W("artwork", "couldn't write %s: %s", shown, error);
+        BS_LOG_W("artwork", "couldn't write %s: %s", shown, error ? error : "failed");
         free(shown);
+        free(path);
     }
     free(error);
-    free(path);
+    free(data);
     return ok;
 }
 
@@ -438,17 +439,22 @@ static bool convert_landscape(bs_artwork *a, const op *o)
 {
     const bs_clock_port *clock = bs_host_clock();
     int64_t t0 = clock->monotonic_ms(clock->self);
-    char *old = bs_art_variant_path(a->dir, o->handle, BS_ART_CARD);
-    char *backdrop = bs_art_variant_path(a->dir, o->handle, BS_ART_BACKDROP);
-    long long size = 0;
+    char key[BS_ART_KEY_MAX];
+    bs_art_key(o->handle, key);
     uint64_t ns[BS_ART_IO_STAGES] = {0}; /* ticket 37: each step timed */
     uint64_t s0 = bs_art_io_now();
-    bool ok = bs_osfile_size(backdrop, &size) == 0 && size > 0;
+    const bs_art_variant backdrop = BS_ART_BACKDROP;
+    bool ok = false;
+    bs_art_store_have(a->store, key, &backdrop, 1, &ok);
     ns[BS_ART_IO_STAT] = bs_art_io_now() - s0;
     bs_image card = {0};
     char *error = NULL;
     bs_image_want want = {.ns = ns}; /* as bs_image_load(old, 0, 0, ...) */
-    bool read = ok && bs_image_load_as(old, &want, &card, &error);
+    unsigned char *bytes = NULL;
+    size_t len = 0;
+    bool read = ok && bs_art_store_get(a->store, NULL, key, BS_ART_CARD, &bytes, &len, ns) == 0 &&
+                bs_image_decode_as(bytes, len, &want, &card, &error);
+    free(bytes);
     ok = read && card.w == BS_ART_LANDSCAPE_W && card.h == BS_ART_LANDSCAPE_H;
     if (ok) {
         uint64_t b0 = bs_art_io_now();
@@ -463,7 +469,7 @@ static bool convert_landscape(bs_artwork *a, const op *o)
                 bs_art_io_add(slot, (bs_art_io_stage)st, ns[st]);
     }
     if (ok) {
-        bs_osfile_remove(old);
+        bs_art_store_remove(a->store, key, BS_ART_CARD);
         int64_t ms = clock->monotonic_ms(clock->self) - t0;
         pthread_mutex_lock(&a->lock);
         a->converted++;
@@ -472,8 +478,6 @@ static bool convert_landscape(bs_artwork *a, const op *o)
     }
     bs_image_free(&card);
     free(error);
-    free(backdrop);
-    free(old);
     return ok;
 }
 
@@ -518,17 +522,17 @@ static bool have_all(bs_artwork *a, const op *o)
 {
     bs_art_variant v[2];
     int n = variants_for(o->role, o->fallback, v);
-    uint64_t ns = 0; /* ticket 37: the size checks timed, one record a request */
+    char key[BS_ART_KEY_MAX];
+    bs_art_key(o->handle, key);
+    bool have[2] = {false, false};
+    /* Ticket 37: the size checks timed, one record a request (with a
+     * one-file store, its index lookup). */
+    uint64_t t0 = bs_art_io_now();
+    bs_art_store_have(a->store, key, v, n, have);
+    bs_art_io_add(bs_art_io_begin(BS_ART_IO_CHECK), BS_ART_IO_STAT, bs_art_io_now() - t0);
     bool all = true;
-    for (int i = 0; i < n && all; i++) {
-        char *path = bs_art_variant_path(a->dir, o->handle, v[i]);
-        long long size = 0;
-        uint64_t t0 = bs_art_io_now();
-        all = bs_osfile_size(path, &size) == 0 && size > 0;
-        ns += bs_art_io_now() - t0;
-        free(path);
-    }
-    bs_art_io_add(bs_art_io_begin(BS_ART_IO_CHECK), BS_ART_IO_STAT, ns);
+    for (int i = 0; i < n; i++)
+        all = all && have[i];
     return all;
 }
 
@@ -566,15 +570,17 @@ static bool do_request(bs_artwork *a, op *o)
 
 static void do_forget(bs_artwork *a, const op *o)
 {
+    char key[BS_ART_KEY_MAX];
+    bs_art_key(o->handle, key);
     for (int v = 0; v < BS_ART_VARIANT_COUNT; v++) {
-        char *path = bs_art_variant_path(a->dir, o->handle, (bs_art_variant)v);
-        int err = bs_osfile_remove(path);
+        int err = bs_art_store_remove(a->store, key, (bs_art_variant)v);
         if (err && err != ENOENT) {
+            char *path = bs_art_key_path(a->dir, key, (bs_art_variant)v);
             char *shown = shown_path(path);
             BS_LOG_W("artwork", "couldn't delete %s: %s", shown, strerror(err));
             free(shown);
+            free(path);
         }
-        free(path);
     }
     pthread_mutex_lock(&a->lock);
     a->worked_since_log = true;
@@ -596,7 +602,7 @@ static void log_cache(bs_artwork *a, const char *when)
                  converted, converted == 1 ? "" : "s", (long long)convert_ms);
     size_t files = 0;
     long long bytes = 0;
-    if (bs_osfile_dir_usage(a->dir, &files, &bytes) != 0)
+    if (bs_art_store_usage(a->store, &files, &bytes) != 0)
         return;
     pthread_mutex_lock(&a->lock);
     size_t made = a->made, failed = a->failed;
@@ -608,6 +614,7 @@ static void log_cache(bs_artwork *a, const char *when)
     } else
         BS_LOG_I("artwork", "%zu images made, %zu failed so far; cache now %zu files, %.1f MB", made, failed, files,
                  bytes / 1048576.0);
+    bs_art_store_idle(a->store); /* a one-file store's line and upkeep */
 }
 
 static void *worker_main(void *arg)
@@ -745,6 +752,11 @@ bs_artwork *bs_artwork_create(const bs_artwork_options *opt)
     a->port = (bs_artwork_port){
         .self = a, .request = port_request, .forget = port_forget, .set_paused = port_set_paused};
     a->dir = bs_xstrdup(opt->art_dir);
+    a->store = opt->store;
+    if (!a->store) {
+        a->store = bs_art_store_open(&(bs_art_store_options){.art_dir = opt->art_dir});
+        a->own_store = true;
+    }
     a->font = opt->font_path ? bs_xstrdup(opt->font_path) : NULL;
     a->fetch = opt->fetch;
     a->fetch_ctx = opt->fetch_ctx;
@@ -790,6 +802,8 @@ void bs_artwork_destroy(bs_artwork *a)
     pthread_cond_destroy(&a->work);
     pthread_cond_destroy(&a->idle);
     bs_title_card_shutdown();
+    if (a->own_store)
+        bs_art_store_close(a->store);
     free(a->dir);
     free(a->font);
     free(a);

@@ -21,7 +21,8 @@
  * Files live in <cache>/art/ named after the handle, so a reader (the
  * renderer's texture cache) finds them with bs_art_variant_path. They are
  * written through a temporary file and renamed, so a reader never sees half
- * a file. There's no eviction; forget() deletes a handle's files, and the
+ * a file. Every read, write and check goes through the art store
+ * (art_store.h, ticket 37b), which may also keep them in one file. There's no eviction; forget() deletes a handle's files, and the
  * cache size is logged at start and after each burst of work. A failed
  * download is logged and nothing else: the card keeps its placeholder.
  *
@@ -65,6 +66,7 @@ typedef enum bs_art_variant {
 char *bs_art_variant_path(const char *art_dir, const char *handle, bs_art_variant variant);
 
 typedef struct bs_artwork bs_artwork;
+struct bs_art_store;
 
 /* Starts a download, like bs_net_submit (net_curl.h): `done` is called
  * exactly once, on any thread, with the response (which it then owns). */
@@ -73,6 +75,9 @@ typedef void (*bs_artwork_fetch_fn)(void *ctx, const bs_http_request *request,
 
 typedef struct bs_artwork_options {
     const char *art_dir;   /* created if missing */
+    /* Where the variants are kept (art_store.h, ticket 37b); NULL = the
+     * files in art_dir (a store the pipeline opens and closes itself). */
+    struct bs_art_store *store;
     const char *font_path; /* Inter SemiBold, for title cards; may be NULL */
     int workers;           /* decode threads; 0 = 2 */
     /* Downloads; NULL = the network thread. Tests pass their own. */

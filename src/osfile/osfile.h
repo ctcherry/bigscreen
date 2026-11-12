@@ -65,6 +65,11 @@ void bs_osfile_replace_abort(bs_osfile_replace *r);
 /* Deletes a file. ENOENT if it isn't there. */
 int bs_osfile_remove(const char *path);
 
+/* Moves a file to `to`, replacing any file there (rename(); on win32
+ * MoveFileExW with REPLACE_EXISTING, retried for about 100 ms while
+ * something has either open). ENOENT if `from` isn't there. */
+int bs_osfile_rename(const char *from, const char *to);
+
 /* The size of a regular file in bytes. ENOENT if it isn't there; EISDIR
  * for a folder. */
 int bs_osfile_size(const char *path, long long *size);

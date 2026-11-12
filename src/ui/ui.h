@@ -54,6 +54,7 @@ typedef struct bs_ui_options {
      * on wake, and the renderer's texture cache reads art_dir. */
     struct bs_artwork *artwork;
     const char *art_dir;
+    struct bs_art_store *art_store; /* where the art is read (ticket 37b); NULL = the files in art_dir */
     /* The libmpv Player (may be NULL): attached to the window here, its
      * events drained on wake, its frames drawn under the playback screen. */
     struct bs_mpv_player *player;

@@ -13,6 +13,7 @@
 #include "core/util.h"
 #include "platform/art_codec.h"
 #include "platform/art_io.h"
+#include "platform/art_store.h"
 #include "ui/gfx.h"
 #include "ui/mono.h"
 #include "ui/prefetch_rules.h"
@@ -175,6 +176,8 @@ static const char *const variant_names[BS_ART_VARIANT_COUNT] = {"card", "backdro
 
 struct bs_textures {
     char *art_dir;
+    bs_art_store *store;  /* the art is read through it (ticket 37b) */
+    bool own_store;       /* opened here (none given) */
     bs_artwork *artwork; /* to hurry art on screen that isn't made yet; may be NULL */
     entry *buckets[BUCKETS];
     uint64_t frame;
@@ -397,6 +400,7 @@ static void fit_size(void *ctx, int w, int h, int *min_w, int *min_h)
 static void *loader_main(void *arg)
 {
     bs_textures *tc = arg;
+    bs_art_store_reader *reader = bs_art_store_reader_open(tc->store); /* this thread's own */
     pthread_mutex_lock(&tc->lock);
     while (!tc->stop) {
         if (tc->trash.count) {
@@ -427,7 +431,8 @@ static void *loader_main(void *arg)
             tc->jobs_tail = prev;
         bool deep = e->deep;
         tc->deep_busy += deep;
-        char *path = bs_art_variant_path(tc->art_dir, e->handle, e->variant);
+        char key[BS_ART_KEY_MAX];
+        bs_art_key(e->handle, key);
         fit_ctx fit = {.kind = fit_kind(e->variant), .on = tc->fit, .fb_w = tc->load_fb_w, .fb_h = tc->load_fb_h};
         pthread_mutex_unlock(&tc->lock);
         /* Only the loader touches e->pixels while E_QUEUED. JPEGs come
@@ -435,7 +440,13 @@ static void *loader_main(void *arg)
         char *error = NULL;
         uint64_t ns[BS_ART_IO_STAGES] = {0}; /* ticket 37: each step timed */
         bs_image_want want = {.fit = fit_size, .ctx = &fit, .rgba = true, .ns = ns};
-        if (!bs_image_load_as(path, &want, &e->pixels, &error)) {
+        unsigned char *bytes = NULL;
+        size_t len = 0;
+        /* The store's lookup and read are timed as open and read (ticket 37b). */
+        bool loaded = bs_art_store_get(tc->store, reader, key, e->variant, &bytes, &len, ns) == 0 &&
+                      bs_image_decode_as(bytes, len, &want, &e->pixels, &error);
+        free(bytes);
+        if (!loaded) {
             e->pixels = (bs_image){0};
         } else if (e->pixels.channels == 3) {
             uint64_t t0 = bs_art_io_now();
@@ -462,7 +473,6 @@ static void *loader_main(void *arg)
                 bs_art_io_add(e->io_slot, (bs_art_io_stage)st, ns[st]);
         }
         free(error);
-        free(path);
         pthread_mutex_lock(&tc->lock);
         if (deep) {
             tc->deep_busy--;
@@ -482,6 +492,7 @@ static void *loader_main(void *arg)
         pthread_mutex_lock(&tc->lock);
     }
     pthread_mutex_unlock(&tc->lock);
+    bs_art_store_reader_close(reader);
     return NULL;
 }
 
@@ -501,7 +512,7 @@ static bool env_set(const char *name)
     return v && *v && strcmp(v, "0") != 0;
 }
 
-bs_textures *bs_textures_create(const char *art_dir)
+bs_textures *bs_textures_create(const char *art_dir, bs_art_store *store)
 {
     bs_textures *tc = bs_xcalloc(1, sizeof *tc);
     tc->fit = env_on("BIGSCREEN_ART_FIT");
@@ -543,6 +554,11 @@ bs_textures *bs_textures_create(const char *art_dir)
     pthread_cond_init(&tc->up_work, NULL);
     if (art_dir) {
         tc->art_dir = bs_xstrdup(art_dir);
+        tc->store = store;
+        if (!tc->store) {
+            tc->store = bs_art_store_open(&(bs_art_store_options){.art_dir = art_dir});
+            tc->own_store = true;
+        }
         if (start_upload_thread(tc))
             BS_LOG_I("ui", "art uploads on their own thread (a shared GL context)");
         else
@@ -788,6 +804,8 @@ void bs_textures_destroy(bs_textures *tc)
     pthread_mutex_destroy(&tc->lock);
     pthread_cond_destroy(&tc->work);
     pthread_cond_destroy(&tc->up_work);
+    if (tc->own_store)
+        bs_art_store_close(tc->store);
     free(tc->art_dir);
     free(tc);
 }
