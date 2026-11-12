@@ -36,6 +36,11 @@ static bool wait_answers(int n)
 
 static void test_with_no_sound_server_each_release_answers_once_that_it_could_not(void)
 {
+    if (!bs_audio_sink_available()) {
+        /* The stub (Windows, or no libpulse): nothing to connect to. */
+        CHECK(bs_audio_sink_create(done, NULL) == NULL);
+        return;
+    }
     const char *server = getenv("PULSE_SERVER");
     CHECK(server && strstr(server, "nonexistent"));
     if (!server || !strstr(server, "nonexistent"))
