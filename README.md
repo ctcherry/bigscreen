@@ -110,7 +110,7 @@ Every `BIGSCREEN_*` variable the code reads (`grep -rhoE 'BIGSCREEN_[A-Z0-9_]+' 
 | `DEBUG_EDGE_ZONES` | off | tints the edge-scroll zones | dev aid, 47 |
 | `BENCH_JSON` | `./bigscreen-bench.json` | where `--bench` writes its JSON | bench, 24 |
 | `BENCH_SHORT`, `BENCH_LAYERS`, `BENCH_TRACE`, `BENCH_DRIVER_BASELINE` | off | `--bench` knobs: quarter-length script, GPU time per layer, per-frame trace file, stored CPU baseline | bench, 24 |
-| `BENCH_STANDBY_S`, `BENCH_STANDBY_GRACE_S`, `BENCH_DPMS` | off | `--bench` standby phase (seconds, grace, turn the display off during it) | bench, 24 |
+| `BENCH_STANDBY_S`, `BENCH_STANDBY_GRACE_S`, `BENCH_DPMS` | off | `--bench` standby phase (seconds, grace, turn the display off during it; `BENCH_DPMS=1` alone skips standby, set `BENCH_STANDBY_S` too) | bench, 24 |
 | `BENCH_CAPACITY` | off | the GPU-clock capacity diagnostic | bench, 60 |
 | `UPLOAD_THREAD` | on Linux, off Windows | art uploads on their own thread rather than the loop's pump | 27 |
 | `UPLOAD_PUMP`, `ART_FIT` | on | uploads between frames; art fitted to its drawn size (kill switches) | 27 |

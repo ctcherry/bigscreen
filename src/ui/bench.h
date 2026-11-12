@@ -45,7 +45,8 @@
  *   BIGSCREEN_BENCH_JSON=<file>   where the JSON goes (default ./bigscreen-bench.json)
  *   BIGSCREEN_BENCH_STANDBY_S=<n> add a standby phase of n seconds: the operator turns
  *                                 the TV off meanwhile (see the ticket), 0/unset = skip
- *   BIGSCREEN_BENCH_DPMS=1        turn the display off at the start of the standby phase
+ *   BIGSCREEN_BENCH_DPMS=1        turn the display off at the start of the standby phase (needs
+ *                                 BIGSCREEN_BENCH_STANDBY_S too: DPMS alone skips standby)
  *                                 and on at its end (bench_os.h: `kscreen-doctor --dpms`
  *                                 on Linux; SC_MONITORPOWER, then a SendInput move, on Windows)
  *
