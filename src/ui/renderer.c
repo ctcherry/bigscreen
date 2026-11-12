@@ -34,7 +34,8 @@ struct bs_renderer {
 /* How dark the screen beneath an overlay gets: drawn at ~40%. */
 #define OVERLAY_DIM 0.6f
 
-bs_renderer *bs_renderer_create(const char *font_dir, const char *art_dir, char **error)
+bs_renderer *bs_renderer_create(const char *font_dir, const char *art_dir, struct bs_art_store *art_store,
+                                char **error)
 {
     if (!bs_gfx_init(error))
         return NULL;
@@ -45,7 +46,7 @@ bs_renderer *bs_renderer_create(const char *font_dir, const char *art_dir, char 
         free(r);
         return NULL;
     }
-    r->textures = bs_textures_create(art_dir);
+    r->textures = bs_textures_create(art_dir, art_store);
     for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
         r->state[k] = bs_painter_for((bs_screen_kind)k)->create();
     r->rail = bs_rail_paint_create();

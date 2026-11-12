@@ -1,0 +1,683 @@
+/* The art store (ticket 37b): the seam's keys and names, the files backend
+ * (today's behaviour, byte for byte), encoding to memory, and the SQLite
+ * backend: dual writes, a miss read from the file and imported, the bulk
+ * import, concurrent readers and writers, and a corrupt database falling
+ * back to the files. */
+#include <errno.h>
+#include <png.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <jpeglib.h>
+#include <sqlite3.h>
+
+#include "../test.h"
+#include "core/util.h"
+#include "osfile/osfile.h"
+#include "osfile_test_os.h"
+#include "platform/art_codec.h"
+#include "platform/art_io.h"
+#include "platform/art_store.h"
+
+/* ---- Helpers -------------------------------------------------------------------- */
+
+typedef struct dirs {
+    char *root; /* the store's folder (the cache) */
+    char *art;  /* root/art */
+} dirs;
+
+static dirs make_dirs(void)
+{
+    dirs d;
+    d.root = osfile_test_temp_dir();
+    d.art = bs_xasprintf("%s/art", d.root);
+    return d;
+}
+
+static void drop_dirs(dirs *d)
+{
+    osfile_test_remove_dir(d->root);
+    free(d->root);
+    free(d->art);
+}
+
+static char *file_in(const char *dir, const char *name) { return bs_xasprintf("%s/%s", dir, name); }
+
+static bool exists(const char *path)
+{
+    long long size = 0;
+    return bs_osfile_size(path, &size) == 0;
+}
+
+/* A whole file's bytes (malloc'd), or NULL. */
+static unsigned char *slurp(const char *path, size_t *len)
+{
+    FILE *f = bs_osfile_open_read(path);
+    *len = 0;
+    if (!f)
+        return NULL;
+    unsigned char *buf = NULL;
+    size_t cap = 0;
+    for (;;) {
+        if (*len == cap)
+            buf = bs_xrealloc(buf, cap = cap ? cap * 2 : 4096);
+        size_t n = fread(buf + *len, 1, cap - *len, f);
+        *len += n;
+        if (!n)
+            break;
+    }
+    fclose(f);
+    return buf;
+}
+
+/* An image whose pixels depend on `seed`. */
+static bs_image pattern(int w, int h, int channels, int seed)
+{
+    bs_image img = bs_image_new(w, h, channels);
+    for (size_t i = 0; i < (size_t)w * h * channels; i++)
+        img.px[i] = (uint8_t)((i * 7 + (size_t)seed * 31) & 0xff);
+    return img;
+}
+
+/* A variant's bytes as the pipeline would make them. */
+static unsigned char *encoded(bs_art_variant v, int seed, size_t *len)
+{
+    unsigned char *data = NULL;
+    char *error = NULL;
+    bs_image img = pattern(48, 32, v == BS_ART_LOGO ? 4 : 3, seed);
+    bool ok = v == BS_ART_LOGO ? bs_image_encode_png(&img, &data, len, &error)
+                               : bs_image_encode_jpeg(&img, 88, &data, len, &error);
+    CHECK(ok);
+    free(error);
+    bs_image_free(&img);
+    return data;
+}
+
+static bs_art_store *open_store(const dirs *d, bs_art_store_kind kind, bool thread)
+{
+    return bs_art_store_open(&(bs_art_store_options){
+        .art_dir = d->art, .store_dir = d->root, .kind = kind, .no_import_thread = !thread});
+}
+
+static bool put(bs_art_store *s, const char *key, bs_art_variant v, int seed)
+{
+    size_t len = 0;
+    unsigned char *data = encoded(v, seed, &len);
+    char *error = NULL;
+    bool ok = bs_art_store_put(s, key, v, data, len, 48, 32, &error);
+    free(error);
+    free(data);
+    return ok;
+}
+
+/* The bytes in the store for key equal those `seed` makes. */
+static bool holds(bs_art_store *s, bs_art_store_reader *r, const char *key, bs_art_variant v, int seed)
+{
+    size_t want_len = 0, len = 0;
+    unsigned char *want = encoded(v, seed, &want_len), *got = NULL;
+    int err = bs_art_store_get(s, r, key, v, &got, &len, NULL);
+    bool same = err == 0 && len == want_len && memcmp(got, want, len) == 0;
+    free(want);
+    free(got);
+    return same;
+}
+
+static size_t hits(bs_art_store *s)
+{
+    bs_art_store_stats st;
+    bs_art_store_read_stats(s, &st);
+    return st.hits;
+}
+
+/* ---- Keys and names --------------------------------------------------------------- */
+
+static void test_keys_are_the_file_names_stems(void)
+{
+    char key[BS_ART_KEY_MAX];
+    bs_art_key("radarr:12:poster:3", key);
+    CHECK_STR(key, "radarr_12_poster_3-5bcf2817420a461a");
+    char *path = bs_art_variant_path("/c/art", "radarr:12:poster:3", BS_ART_LANDSCAPE);
+    CHECK_STR(path, "/c/art/radarr_12_poster_3-5bcf2817420a461a.card2.jpg");
+    free(path);
+    path = bs_art_key_path("/c/art", key, BS_ART_LOGO);
+    CHECK_STR(path, "/c/art/radarr_12_poster_3-5bcf2817420a461a.logo.png");
+    free(path);
+
+    bs_art_variant v = BS_ART_CARD;
+    char back[BS_ART_KEY_MAX];
+    CHECK(bs_art_parse_name("radarr_12_poster_3-5bcf2817420a461a.backdrop.jpg", back, &v));
+    CHECK_STR(back, key);
+    CHECK_INT(v, BS_ART_BACKDROP);
+    CHECK(bs_art_parse_name("x-00.card2.jpg", back, &v) && v == BS_ART_LANDSCAPE);
+    CHECK(!bs_art_parse_name("x-00.card.jpg.tmp-12-3", back, &v)); /* a write in progress */
+    CHECK(!bs_art_parse_name("art.v1.db", back, &v));
+    CHECK(!bs_art_parse_name(".card.jpg", back, &v));
+    CHECK(!bs_art_parse_name("noext", back, &v));
+}
+
+static void test_the_flag_names_the_backend(void)
+{
+    bs_art_store_kind k = BS_ART_STORE_SQLITE;
+    CHECK(bs_art_store_parse(NULL, &k) && k == BS_ART_STORE_FILES);
+    CHECK(bs_art_store_parse("", &k) && k == BS_ART_STORE_FILES);
+    CHECK(bs_art_store_parse("sqlite", &k) && k == BS_ART_STORE_SQLITE);
+    CHECK(bs_art_store_parse("pack", &k) && k == BS_ART_STORE_PACK);
+    CHECK(!bs_art_store_parse("SQLite", &k) && k == BS_ART_STORE_FILES);
+}
+
+/* ---- Encoding: the same bytes as writing straight to a file did ------------------ */
+
+static void jpeg_quiet(j_common_ptr c, int level) { (void)c, (void)level; }
+
+/* What bs_image_write_jpeg did before the seam: libjpeg straight into the file. */
+static void reference_jpeg(const char *path, const bs_image *img, int quality)
+{
+    FILE *f = fopen(path, "wb");
+    struct jpeg_compress_struct c;
+    struct jpeg_error_mgr e;
+    c.err = jpeg_std_error(&e);
+    e.emit_message = jpeg_quiet;
+    jpeg_create_compress(&c);
+    jpeg_stdio_dest(&c, f);
+    c.image_width = (JDIMENSION)img->w;
+    c.image_height = (JDIMENSION)img->h;
+    c.input_components = 3;
+    c.in_color_space = JCS_RGB;
+    jpeg_set_defaults(&c);
+    jpeg_set_quality(&c, quality, TRUE);
+    jpeg_start_compress(&c, TRUE);
+    uint8_t *rgb = bs_xmalloc((size_t)img->w * 3);
+    while (c.next_scanline < c.image_height) {
+        const uint8_t *src = img->px + (size_t)c.next_scanline * img->w * img->channels;
+        for (int x = 0; x < img->w; x++)
+            memcpy(rgb + (size_t)x * 3, src + (size_t)x * img->channels, 3);
+        JSAMPROW row = rgb;
+        jpeg_write_scanlines(&c, &row, 1);
+    }
+    jpeg_finish_compress(&c);
+    jpeg_destroy_compress(&c);
+    free(rgb);
+    fclose(f);
+}
+
+static void reference_png(const char *path, const bs_image *img)
+{
+    FILE *f = fopen(path, "wb");
+    png_image png = {.version = PNG_IMAGE_VERSION,
+                     .width = (png_uint_32)img->w,
+                     .height = (png_uint_32)img->h,
+                     .format = img->channels == 4 ? PNG_FORMAT_RGBA : PNG_FORMAT_RGB};
+    png_image_write_to_stdio(&png, f, 0, img->px, 0, NULL);
+    png_image_free(&png);
+    fclose(f);
+}
+
+static void test_encoding_to_memory_gives_the_bytes_the_file_had(void)
+{
+    dirs d = make_dirs();
+    char *ref = file_in(d.root, "ref"), *mine = file_in(d.root, "mine");
+    for (int c = 3; c <= 4; c++) {
+        bs_image img = pattern(97, 61, c, c);
+        size_t ref_len = 0, len = 0, file_len = 0;
+        unsigned char *data = NULL, *ref_bytes, *file_bytes;
+        char *error = NULL;
+
+        reference_jpeg(ref, &img, 88);
+        ref_bytes = slurp(ref, &ref_len);
+        CHECK(bs_image_encode_jpeg(&img, 88, &data, &len, &error));
+        CHECK(ref_bytes && len == ref_len && memcmp(data, ref_bytes, len) == 0);
+        CHECK(bs_image_write_jpeg(mine, &img, 88, &error));
+        file_bytes = slurp(mine, &file_len);
+        CHECK(file_bytes && file_len == ref_len && memcmp(file_bytes, ref_bytes, ref_len) == 0);
+        int w = 0, h = 0;
+        CHECK(bs_image_peek_size(data, len, &w, &h) && w == 97 && h == 61);
+        free(data), free(ref_bytes), free(file_bytes);
+
+        reference_png(ref, &img);
+        ref_bytes = slurp(ref, &ref_len);
+        CHECK(bs_image_encode_png(&img, &data, &len, &error));
+        CHECK(ref_bytes && len == ref_len && memcmp(data, ref_bytes, len) == 0);
+        CHECK(bs_image_write_png(mine, &img, &error));
+        file_bytes = slurp(mine, &file_len);
+        CHECK(file_bytes && file_len == ref_len && memcmp(file_bytes, ref_bytes, ref_len) == 0);
+        CHECK(bs_image_peek_size(data, len, &w, &h) && w == 97 && h == 61);
+        CHECK(!bs_image_peek_size(data, 10, &w, &h));
+        free(data), free(ref_bytes), free(file_bytes);
+        free(error);
+        bs_image_free(&img);
+    }
+    free(ref);
+    free(mine);
+    drop_dirs(&d);
+}
+
+/* ---- The files backend: today's behaviour -------------------------------------- */
+
+static void fit_half(void *ctx, int w, int h, int *min_w, int *min_h)
+{
+    int *seen = ctx;
+    seen[0] = w, seen[1] = h;
+    *min_w = w / 2;
+    *min_h = h / 2;
+}
+
+static void test_the_files_store_reads_what_the_loader_read(void)
+{
+    dirs d = make_dirs();
+    bs_art_store *s = open_store(&d, BS_ART_STORE_FILES, true);
+    CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_FILES);
+    char key[BS_ART_KEY_MAX];
+    bs_art_key("sonarr:1:poster:1", key);
+    bs_image img = pattern(160, 96, 3, 5);
+    unsigned char *jpeg = NULL;
+    size_t jpeg_len = 0;
+    char *error = NULL;
+    CHECK(bs_image_encode_jpeg(&img, 88, &jpeg, &jpeg_len, &error));
+    CHECK(bs_art_store_put(s, key, BS_ART_CARD, jpeg, jpeg_len, img.w, img.h, &error));
+    char *path = bs_art_key_path(d.art, key, BS_ART_CARD);
+    size_t file_len = 0;
+    unsigned char *file = slurp(path, &file_len);
+    CHECK(file && file_len == jpeg_len && memcmp(file, jpeg, jpeg_len) == 0);
+
+    /* The store's bytes, decoded, are the pixels bs_image_load_as gives. */
+    int seen_a[2] = {0}, seen_b[2] = {0};
+    uint64_t ns_a[BS_ART_IO_STAGES] = {0}, ns_b[BS_ART_IO_STAGES] = {0};
+    bs_image_want want_a = {.fit = fit_half, .ctx = seen_a, .rgba = true, .ns = ns_a};
+    bs_image_want want_b = {.fit = fit_half, .ctx = seen_b, .rgba = true, .ns = ns_b};
+    bs_image a = {0}, b = {0};
+    CHECK(bs_image_load_as(path, &want_a, &a, &error));
+    unsigned char *bytes = NULL;
+    size_t len = 0;
+    CHECK_INT(bs_art_store_get(s, NULL, key, BS_ART_CARD, &bytes, &len, ns_b), 0);
+    CHECK(bs_image_decode_as(bytes, len, &want_b, &b, &error));
+    CHECK(a.w == b.w && a.h == b.h && a.channels == b.channels && a.channels == 4);
+    CHECK(a.w == 80 && seen_b[0] == 160 && seen_b[1] == 96);
+    CHECK(a.px && b.px && memcmp(a.px, b.px, (size_t)a.w * a.h * a.channels) == 0);
+    for (int st = BS_ART_IO_OPEN; st <= BS_ART_IO_DECODE; st++) /* each stage timed, as before */
+        CHECK(ns_b[st] > 0 || st == BS_ART_IO_CLOSE);
+    free(bytes);
+
+    bool have[2] = {false, true};
+    const bs_art_variant vs[2] = {BS_ART_CARD, BS_ART_BACKDROP};
+    bs_art_store_have(s, key, vs, 2, have);
+    CHECK(have[0] && !have[1]);
+    CHECK_INT(bs_art_store_get(s, NULL, key, BS_ART_BACKDROP, &bytes, &len, NULL), ENOENT);
+    CHECK(bytes == NULL);
+    CHECK_INT(bs_art_store_remove(s, key, BS_ART_CARD), 0);
+    CHECK(!exists(path));
+    CHECK_INT(bs_art_store_remove(s, key, BS_ART_CARD), ENOENT);
+    /* No store file is made. */
+    char *db = file_in(d.root, "art.v1.db");
+    CHECK(!exists(db));
+    free(db);
+    bs_image_free(&a), bs_image_free(&b), bs_image_free(&img);
+    free(file), free(jpeg), free(path), free(error);
+    bs_art_store_close(s);
+    drop_dirs(&d);
+}
+
+/* ---- SQLite ------------------------------------------------------------------------ */
+
+static void test_sqlite_writes_both_and_reads_the_store(void)
+{
+    dirs d = make_dirs();
+    bs_art_store *s = open_store(&d, BS_ART_STORE_SQLITE, true);
+    CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_SQLITE);
+    char *db = file_in(d.root, "art.v1.db");
+    CHECK(exists(db));
+    bs_art_store_stats st;
+    bs_art_store_read_stats(s, &st);
+    CHECK(st.open_ms >= 0 && st.index_ms >= 0);
+
+    CHECK(put(s, "k-1", BS_ART_CARD, 1));
+    CHECK(put(s, "k-1", BS_ART_LOGO, 2));
+    char *path = bs_art_key_path(d.art, "k-1", BS_ART_CARD);
+    CHECK(exists(path)); /* the files stay the source of truth */
+    bs_art_store_reader *r = bs_art_store_reader_open(s);
+    CHECK(holds(s, r, "k-1", BS_ART_CARD, 1));
+    CHECK(holds(s, r, "k-1", BS_ART_LOGO, 2));
+    CHECK(holds(s, NULL, "k-1", BS_ART_LOGO, 2)); /* the writer's connection */
+    CHECK_INT(hits(s), 3);
+
+    /* Timed as the lookup (open) and the blob read (read). */
+    uint64_t ns[BS_ART_IO_STAGES] = {0};
+    unsigned char *bytes = NULL;
+    size_t len = 0;
+    CHECK_INT(bs_art_store_get(s, r, "k-1", BS_ART_CARD, &bytes, &len, ns), 0);
+    CHECK(ns[BS_ART_IO_OPEN] > 0 && ns[BS_ART_IO_READ] > 0);
+    free(bytes);
+
+    bool have[3];
+    const bs_art_variant vs[3] = {BS_ART_CARD, BS_ART_LOGO, BS_ART_BACKDROP};
+    bs_art_store_have(s, "k-1", vs, 3, have);
+    CHECK(have[0] && have[1] && !have[2]);
+    /* From the store's index alone: with the file gone it is still there. */
+    char *logo = bs_art_key_path(d.art, "k-1", BS_ART_LOGO);
+    size_t logo_len = 0;
+    unsigned char *logo_bytes = slurp(logo, &logo_len);
+    bs_osfile_remove(logo);
+    bs_art_store_have(s, "k-1", vs + 1, 1, have);
+    CHECK(have[0]);
+    bs_osfile_remove(logo);
+    CHECK(bs_image_write_bytes(logo, logo_bytes, logo_len, &(char *){NULL}));
+    free(logo_bytes);
+    free(logo);
+
+    /* Remove goes to both. */
+    CHECK_INT(bs_art_store_remove(s, "k-1", BS_ART_CARD), 0);
+    CHECK(!exists(path));
+    CHECK_INT(bs_art_store_get(s, r, "k-1", BS_ART_CARD, &bytes, &len, NULL), ENOENT);
+    bs_art_store_reader_close(r);
+    bs_art_store_close(s);
+
+    /* Reopened: the import is done (an empty art folder), and the row is there. */
+    s = open_store(&d, BS_ART_STORE_SQLITE, false);
+    bs_art_store_read_stats(s, &st);
+    CHECK(st.import_done && st.import_ms < 0);
+    CHECK(holds(s, NULL, "k-1", BS_ART_LOGO, 2));
+    CHECK_INT(hits(s), 1);
+    bs_art_store_close(s);
+    free(path);
+    free(db);
+    drop_dirs(&d);
+}
+
+/* Art written by an older build (or with the flag off): read from the file,
+ * then imported, then read from the store. A forget before the import keeps
+ * it from coming back. */
+static void test_a_miss_reads_the_file_and_imports_it(void)
+{
+    dirs d = make_dirs();
+    bs_art_store *files = open_store(&d, BS_ART_STORE_FILES, false);
+    CHECK(put(files, "old-1", BS_ART_CARD, 7));
+    CHECK(put(files, "old-2", BS_ART_CARD, 8));
+    bs_art_store_close(files);
+
+    /* No thread: the bulk import is pending, run nothing yet. */
+    bs_art_store *s = open_store(&d, BS_ART_STORE_SQLITE, false);
+    bs_art_store_stats st;
+    bs_art_store_read_stats(s, &st);
+    CHECK(!st.import_done);
+    CHECK(holds(s, NULL, "old-1", BS_ART_CARD, 7));
+    CHECK(holds(s, NULL, "old-2", BS_ART_CARD, 8));
+    bs_art_store_read_stats(s, &st);
+    CHECK(st.hits == 0 && st.misses == 2);
+    CHECK_INT(bs_art_store_remove(s, "old-2", BS_ART_CARD), 0); /* forgotten while its import waits */
+    bs_art_store_import_now(s);
+    bs_art_store_read_stats(s, &st);
+    CHECK_INT(st.imported, 1);
+    CHECK(st.import_done && st.import_ms >= 0);
+    CHECK(holds(s, NULL, "old-1", BS_ART_CARD, 7));
+    CHECK_INT(hits(s), 1);
+    unsigned char *bytes = NULL;
+    size_t len = 0;
+    CHECK_INT(bs_art_store_get(s, NULL, "old-2", BS_ART_CARD, &bytes, &len, NULL), ENOENT);
+    bs_art_store_close(s);
+    drop_dirs(&d);
+}
+
+static void test_the_first_launch_imports_the_art_folder(void)
+{
+    dirs d = make_dirs();
+    bs_art_store *files = open_store(&d, BS_ART_STORE_FILES, false);
+    char key[BS_ART_KEY_MAX];
+    for (int i = 0; i < 70; i++) { /* more than one batch */
+        snprintf(key, sizeof key, "t-%d", i);
+        CHECK(put(files, key, (bs_art_variant)(i % BS_ART_VARIANT_COUNT), i));
+    }
+    bs_art_store_close(files);
+    /* Not art: left alone. */
+    char *stray = file_in(d.art, "t-1.card.jpg.tmp-1-1");
+    FILE *f = fopen(stray, "wb");
+    fputs("half", f);
+    fclose(f);
+
+    bs_art_store *s = open_store(&d, BS_ART_STORE_SQLITE, true);
+    bs_art_store_wait_import(s);
+    bs_art_store_stats st;
+    bs_art_store_read_stats(s, &st);
+    CHECK_INT(st.imported, 70);
+    CHECK(st.import_done && st.import_ms >= 0);
+    /* With the files gone, the store still has them all. */
+    for (int i = 0; i < 70; i++) {
+        snprintf(key, sizeof key, "t-%d", i);
+        char *path = bs_art_key_path(d.art, key, (bs_art_variant)(i % BS_ART_VARIANT_COUNT));
+        bs_osfile_remove(path);
+        free(path);
+    }
+    bs_art_store_reader *r = bs_art_store_reader_open(s);
+    bool all = true;
+    for (int i = 0; i < 70; i++) {
+        snprintf(key, sizeof key, "t-%d", i);
+        all = all && holds(s, r, key, (bs_art_variant)(i % BS_ART_VARIANT_COUNT), i);
+    }
+    CHECK(all);
+    CHECK_INT(hits(s), 70);
+    bs_art_store_reader_close(r);
+    bs_art_store_close(s);
+
+    s = open_store(&d, BS_ART_STORE_SQLITE, true); /* once only */
+    bs_art_store_wait_import(s);
+    bs_art_store_read_stats(s, &st);
+    CHECK(st.import_done && st.imported == 0 && st.import_ms < 0);
+    bs_art_store_close(s);
+    free(stray);
+    drop_dirs(&d);
+}
+
+/* Two loaders read while two workers write and delete. Every read is
+ * the right bytes or nothing, and at the end the store and the files
+ * agree. */
+#define CONC_KEYS 48
+#define CONC_ROUNDS 300
+
+typedef struct conc {
+    bs_art_store *s;
+    int id;
+    int bad;
+} conc;
+
+static void *conc_reader(void *arg)
+{
+    conc *c = arg;
+    bs_art_store_reader *r = bs_art_store_reader_open(c->s);
+    for (int i = 0; i < CONC_ROUNDS * 2; i++) {
+        int k = (i * 13 + c->id * 7) % CONC_KEYS;
+        char key[32];
+        snprintf(key, sizeof key, "c-%d", k);
+        unsigned char *bytes = NULL;
+        size_t len = 0;
+        int err = bs_art_store_get(c->s, r, key, BS_ART_CARD, &bytes, &len, NULL);
+        if (err == 0) {
+            size_t want_len = 0;
+            unsigned char *want = encoded(BS_ART_CARD, k, &want_len);
+            c->bad += len != want_len || memcmp(bytes, want, len) != 0;
+            free(want);
+        } else if (err != ENOENT) {
+            c->bad++;
+        }
+        free(bytes);
+    }
+    bs_art_store_reader_close(r);
+    return NULL;
+}
+
+static void *conc_writer(void *arg)
+{
+    conc *c = arg;
+    for (int i = 0; i < CONC_ROUNDS; i++) {
+        int k = (i * 5) % (CONC_KEYS / 2) * 2 + c->id; /* each worker its own handles, as the pipeline's */
+        char key[32];
+        snprintf(key, sizeof key, "c-%d", k);
+        if (i % 7 == 6)
+            bs_art_store_remove(c->s, key, BS_ART_CARD);
+        else
+            c->bad += !put(c->s, key, BS_ART_CARD, k);
+        bool have = false;
+        const bs_art_variant v = BS_ART_CARD;
+        bs_art_store_have(c->s, key, &v, 1, &have);
+    }
+    return NULL;
+}
+
+static void test_readers_and_writers_run_at_once(void)
+{
+    dirs d = make_dirs();
+    bs_art_store *s = open_store(&d, BS_ART_STORE_SQLITE, true);
+    conc c[4] = {{s, 0, 0}, {s, 1, 0}, {s, 0, 0}, {s, 1, 0}};
+    pthread_t t[4];
+    for (int i = 0; i < 4; i++)
+        CHECK(pthread_create(&t[i], NULL, i < 2 ? conc_reader : conc_writer, &c[i]) == 0);
+    for (int i = 0; i < 4; i++)
+        pthread_join(t[i], NULL);
+    for (int i = 0; i < 4; i++)
+        CHECK_INT(c[i].bad, 0);
+    bs_art_store_wait_import(s);
+    /* The store and the files agree at the end. */
+    bs_art_store_reader *r = bs_art_store_reader_open(s);
+    int disagree = 0;
+    for (int k = 0; k < CONC_KEYS; k++) {
+        char key[32];
+        snprintf(key, sizeof key, "c-%d", k);
+        char *path = bs_art_key_path(d.art, key, BS_ART_CARD);
+        bool file = exists(path);
+        free(path);
+        bool there = holds(s, r, key, BS_ART_CARD, k);
+        disagree += file != there;
+    }
+    CHECK_INT(disagree, 0);
+    bs_art_store_stats st;
+    bs_art_store_read_stats(s, &st);
+    CHECK(!st.fell_back && st.kind == BS_ART_STORE_SQLITE);
+    bs_art_store_reader_close(r);
+    bs_art_store_close(s);
+    drop_dirs(&d);
+}
+
+/* ---- Corruption ------------------------------------------------------------------- */
+
+static void write_junk(const char *path, long offset, size_t n)
+{
+    FILE *f = fopen(path, offset ? "r+b" : "wb");
+    CHECK(f != NULL);
+    if (!f)
+        return;
+    fseek(f, offset, SEEK_SET);
+    for (size_t i = 0; i < n; i++)
+        fputc((int)((i * 131 + 17) & 0xff), f);
+    fclose(f);
+}
+
+static void test_a_file_that_isnt_a_database_falls_back_to_the_files(void)
+{
+    dirs d = make_dirs();
+    bs_art_store *files = open_store(&d, BS_ART_STORE_FILES, false);
+    CHECK(put(files, "f-1", BS_ART_CARD, 3));
+    bs_art_store_close(files);
+    char *db = file_in(d.root, "art.v1.db"), *bad = file_in(d.root, "art.v1.db.bad");
+    write_junk(db, 0, 8192);
+
+    bs_art_store *s = open_store(&d, BS_ART_STORE_SQLITE, true);
+    CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_FILES);
+    bs_art_store_stats st;
+    bs_art_store_read_stats(s, &st);
+    CHECK(st.fell_back && st.asked == BS_ART_STORE_SQLITE);
+    CHECK(exists(bad) && !exists(db));
+    CHECK(holds(s, NULL, "f-1", BS_ART_CARD, 3));
+    CHECK(put(s, "f-2", BS_ART_CARD, 4));
+    bs_art_store_close(s);
+
+    /* The next launch starts a new store and imports again. */
+    s = open_store(&d, BS_ART_STORE_SQLITE, true);
+    bs_art_store_wait_import(s);
+    bs_art_store_read_stats(s, &st);
+    CHECK(!st.fell_back && st.kind == BS_ART_STORE_SQLITE && st.imported == 2);
+    bs_art_store_close(s);
+    free(db);
+    free(bad);
+    drop_dirs(&d);
+}
+
+/* The art table's root page, from a database nothing has open. */
+static long long art_root_page(const char *db_path)
+{
+    sqlite3 *db = NULL;
+    long long page = -1;
+    if (sqlite3_open_v2(db_path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(db, "SELECT rootpage FROM sqlite_schema WHERE name = 'art'", -1, &st, NULL) ==
+                SQLITE_OK &&
+            sqlite3_step(st) == SQLITE_ROW)
+            page = sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    return page;
+}
+
+static void test_corruption_found_while_running_falls_back_for_the_run(void)
+{
+    dirs d = make_dirs();
+    bs_art_store *s = open_store(&d, BS_ART_STORE_SQLITE, false);
+    CHECK(put(s, "m-1", BS_ART_CARD, 1));
+    CHECK(put(s, "m-2", BS_ART_BACKDROP, 2));
+    bs_art_store_import_now(s); /* the (empty) bulk import, so the marker is set */
+    bs_art_store_close(s);      /* the last connection checkpoints the WAL */
+    char *db = file_in(d.root, "art.v1.db"), *bad = file_in(d.root, "art.v1.db.bad");
+    long long root = art_root_page(db);
+    CHECK(root > 1);
+    write_junk(db, (long)((root - 1) * 65536), 65536);
+
+    s = open_store(&d, BS_ART_STORE_SQLITE, false);
+    CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_SQLITE); /* the open didn't read that page */
+    bs_art_store_reader *r = bs_art_store_reader_open(s);
+    CHECK(holds(s, r, "m-1", BS_ART_CARD, 1)); /* found corrupt, then read from the file */
+    CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_FILES);
+    CHECK(exists(bad) && !exists(db));
+    CHECK(holds(s, r, "m-2", BS_ART_BACKDROP, 2));
+    CHECK(put(s, "m-3", BS_ART_LOGO, 3));
+    CHECK(holds(s, NULL, "m-3", BS_ART_LOGO, 3));
+    CHECK_INT(bs_art_store_remove(s, "m-3", BS_ART_LOGO), 0);
+    bool have = false;
+    const bs_art_variant v = BS_ART_CARD;
+    bs_art_store_have(s, "m-1", &v, 1, &have);
+    CHECK(have);
+    bs_art_store_stats st;
+    bs_art_store_read_stats(s, &st);
+    CHECK(st.fell_back && st.hits == 0);
+    bs_art_store_reader_close(r); /* after the quarantine closed its connection */
+    bs_art_store_close(s);
+    free(db);
+    free(bad);
+    drop_dirs(&d);
+}
+
+/* Phase 2's backend isn't built: the files serve. */
+static void test_a_backend_not_built_uses_the_files(void)
+{
+    dirs d = make_dirs();
+    bs_art_store *s = open_store(&d, BS_ART_STORE_PACK, true);
+    CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_FILES);
+    CHECK(put(s, "p-1", BS_ART_CARD, 1));
+    CHECK(holds(s, NULL, "p-1", BS_ART_CARD, 1));
+    bs_art_store_close(s);
+    drop_dirs(&d);
+}
+
+int main(void)
+{
+    RUN(test_keys_are_the_file_names_stems);
+    RUN(test_the_flag_names_the_backend);
+    RUN(test_encoding_to_memory_gives_the_bytes_the_file_had);
+    RUN(test_the_files_store_reads_what_the_loader_read);
+    RUN(test_sqlite_writes_both_and_reads_the_store);
+    RUN(test_a_miss_reads_the_file_and_imports_it);
+    RUN(test_the_first_launch_imports_the_art_folder);
+    RUN(test_readers_and_writers_run_at_once);
+    RUN(test_a_file_that_isnt_a_database_falls_back_to_the_files);
+    RUN(test_corruption_found_while_running_falls_back_for_the_run);
+    RUN(test_a_backend_not_built_uses_the_files);
+    return test_report();
+}

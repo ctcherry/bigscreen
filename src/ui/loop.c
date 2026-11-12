@@ -1041,7 +1041,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     double t_cache = bs_mono_ms();
     bs_gfx_set_program_cache(opt->cache_dir);
     double t_done = bs_mono_ms();
-    L.renderer = bs_renderer_create(opt->font_dir, opt->art_dir, error);
+    L.renderer = bs_renderer_create(opt->font_dir, opt->art_dir, opt->art_store, error);
     double stage = bs_cold_ms(BS_COLD_SHADERS) >= 0 ? bs_cold_ms(BS_COLD_SHADERS) - bs_cold_ms(BS_COLD_CONTEXT) : -1;
     BS_LOG_I("ui", "context to shaders, ms: pacer %.1f, window sync %.1f, GL strings %.1f, program cache %.1f, bench setup less its baseline %.1f, "
                    "then the batch drawer (above); %.0f in all",

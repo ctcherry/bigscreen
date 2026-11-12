@@ -255,6 +255,17 @@ test('test_artwork_queue',
   suite: 'platform',
 )
 
+# tests/platform/: the art store (ticket 37b): keys, the files backend, the
+# SQLite backend's dual writes, imports, concurrency and corruption.
+test('test_art_store',
+  executable('test_art_store', files('platform/test_art_store.c') + osfile_test_os,
+    include_directories: src_inc,
+    dependencies: [artwork_dep, osfile_dep, sqlite_dep, jpeg_dep, png_dep],
+  ),
+  suite: 'platform',
+  timeout: 120,
+)
+
 # tests/platform/: the Win32 Display backend's pure rules (exact rates, the
 # mode list, mirror and virtual devices, naming), on every OS.
 test('test_display_mode_rules',

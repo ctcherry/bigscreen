@@ -14,6 +14,7 @@
 #include "core/util.h"
 #include "osfile/osfile.h"
 #include "platform/art_io.h"
+#include "platform/art_store.h"
 #include "ui/bench_os.h"
 #include "ui/bench_player.h"
 #include "ui/bench_rules.h"
@@ -1145,6 +1146,24 @@ static void json_modules(FILE *f, const bs_bench_split *s)
     fprintf(f, "]");
 }
 
+/* The art store (ticket 37b): which one served, its first open (where
+ * Defender scans it), its first queries and the one-off import; null where
+ * there was none (the files). */
+static void json_art_store(FILE *f)
+{
+    bs_art_store_stats st;
+    if (!bs_art_store_read_current(&st))
+        st = (bs_art_store_stats){.open_ms = -1, .index_ms = -1, .import_ms = -1};
+    fprintf(f, "  \"art_store\": \"%s\", \"art_store_asked\": \"%s\", ", bs_art_store_names[st.kind],
+            bs_art_store_names[st.asked]);
+    json_num(f, "store_open_ms", st.open_ms < 0 ? NAN : st.open_ms, false);
+    json_num(f, "store_index_ms", st.index_ms < 0 ? NAN : st.index_ms, false);
+    json_num(f, "import_ms", st.import_ms < 0 ? NAN : st.import_ms, false);
+    fprintf(f, "\"import_done\": %s, \"store_imported\": %zu, \"store_hits\": %zu, \"store_misses\": %zu, "
+               "\"store_fell_back\": %s,\n",
+            st.import_done ? "true" : "false", st.imported, st.hits, st.misses, st.fell_back ? "true" : "false");
+}
+
 /* Art I/O timing (ticket 37): per kind and stage, count and ms. */
 static void json_art_io(FILE *f, const bs_art_io_summary *s)
 {
@@ -1337,6 +1356,7 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             first = false;
         }
         fprintf(jf, "},\n");
+        json_art_store(jf);
         fprintf(jf, "  \"driver_baseline\": {\"source\": ");
         if (b->base_from)
             json_str(jf, b->base_from);
@@ -1589,6 +1609,15 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         if (p->return_storage_ms >= 0)
             printf("  (the slowest of that: %.2f ms)\n", p->return_storage_ms);
     }
+    bs_art_store_stats store;
+    if (bs_art_store_read_current(&store) && store.asked != BS_ART_STORE_FILES)
+        printf("\nart store (ticket 37b): %s%s, first open %.1f ms, first queries %.1f ms, import %s; %zu reads from "
+               "the store, %zu from the files, %zu imported this run (open = the lookup, read = the blob read)\n",
+               bs_art_store_names[store.kind], store.fell_back ? " (corrupt: fell back to the files)" : "",
+               store.open_ms, store.index_ms,
+               store.import_ms >= 0 ? (store.import_done ? "done this run" : "partial this run")
+                                    : (store.import_done ? "done before" : "none"),
+               store.hits, store.misses, store.imported);
     printf("\nart I/O per phase (ticket 37; loads finished in the phase): files, ms in all, open+read share,\n"
            "p95 ms of open, read, decode and upload (the exit log's \"art io:\" lines have the rest):\n");
     printf("%-12s %6s %8s %6s | %7s %7s %7s %7s\n", "phase", "files", "ms", "o+r%", "open95", "read95", "dec95",

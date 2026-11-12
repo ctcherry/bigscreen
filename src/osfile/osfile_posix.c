@@ -100,6 +100,8 @@ void bs_osfile_replace_abort(bs_osfile_replace *r)
 
 int bs_osfile_remove(const char *path) { return unlink(path) == 0 ? 0 : errno; }
 
+int bs_osfile_rename(const char *from, const char *to) { return rename(from, to) == 0 ? 0 : errno; }
+
 int bs_osfile_size(const char *path, long long *size)
 {
     struct stat st;

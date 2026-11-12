@@ -35,10 +35,22 @@ typedef struct bs_image_want {
     uint64_t *ns; /* NULL, or BS_ART_IO_STAGES of them */
 } bs_image_want;
 bool bs_image_load_as(const char *path, const bs_image_want *want, bs_image *out, char **error);
+/* The same for bytes already read (the art store's, ticket 37b): only the
+ * decode is timed, into ns[BS_ART_IO_DECODE]. */
+bool bs_image_decode_as(const unsigned char *data, size_t len, const bs_image_want *want, bs_image *out, char **error);
+/* A JPEG's or PNG's size from its header, without decoding it. false if
+ * it isn't one or the header is cut short. */
+bool bs_image_peek_size(const unsigned char *data, size_t len, int *w, int *h);
 
-/* Writes `img` as a JPEG (RGB; any alpha is dropped) or a PNG (RGB or RGBA)
- * to `path`, through a temporary file renamed into place, so a reader never
- * sees half a file. false + *error on failure. */
+/* Encodes `img` as a JPEG (RGB; any alpha is dropped) or a PNG (RGB or
+ * RGBA) into one malloc'd buffer (free it). false + *error on failure,
+ * *data NULL. */
+bool bs_image_encode_jpeg(const bs_image *img, int quality, unsigned char **data, size_t *len, char **error);
+bool bs_image_encode_png(const bs_image *img, unsigned char **data, size_t *len, char **error);
+/* Writes bytes to `path` through a temporary file renamed into place, so a
+ * reader never sees half a file. Not synced. false + *error on failure. */
+bool bs_image_write_bytes(const char *path, const unsigned char *data, size_t len, char **error);
+/* Encodes and writes (the two above). The same bytes either way. */
 bool bs_image_write_jpeg(const char *path, const bs_image *img, int quality, char **error);
 bool bs_image_write_png(const char *path, const bs_image *img, char **error);
 

@@ -34,6 +34,7 @@ int bs_app_window_run(bs_core *core, const bs_app_window *win, struct bs_mpv_pla
         .screenshot_delay_ms = delay && delay[0] ? atof(delay) : -1,
         .artwork = win->artwork,
         .art_dir = win->art_dir,
+        .art_store = win->art_store,
         .player = player,
         .restart = win->restart,
         .restart_ctx = win->restart_ctx,

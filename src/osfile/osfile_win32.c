@@ -402,6 +402,8 @@ int bs_osfile_remove(const char *path)
     return err;
 }
 
+int bs_osfile_rename(const char *from, const char *to) { return move_over(from, to); }
+
 int bs_osfile_size(const char *path, long long *size)
 {
     wchar_t *w = bs_win32_wide_path(path);
