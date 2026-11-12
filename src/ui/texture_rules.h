@@ -49,6 +49,12 @@ void bs_fit_min_size(bs_fit_kind kind, int img_w, int img_h, int fb_w, int fb_h,
  * ceil(h*M/8) covers min_w x min_h; 8 if none smaller does. */
 int bs_fit_jpeg_scale(int w, int h, int min_w, int min_h);
 
+/* The size an img_w x img_h JPEG of this kind is decoded at on an
+ * fb_w x fb_h framebuffer: libjpeg's M/8 scale (bs_fit_jpeg_scale), each
+ * side rounded up as libjpeg does; the file's size unfitted (fit false).
+ * Ticket 57 pre-makes storage of this size for the first cards. */
+void bs_fit_decoded_size(bs_fit_kind kind, int img_w, int img_h, int fb_w, int fb_h, bool fit, int *w, int *h);
+
 /* Whether a texture made from a file of this kind and stored width needs
  * mip levels: everything is drawn smaller than its size somewhere but a
  * full-size backdrop (wider than the 960x540 fallback, which is also a

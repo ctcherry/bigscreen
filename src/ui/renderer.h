@@ -60,6 +60,10 @@ void bs_renderer_set_artwork(bs_renderer *r, struct bs_artwork *artwork);
  * idle after the first frame): the base-pass programs (bs_gfx_prewarm),
  * then common glyphs (bs_text_prewarm). True while there is more. */
 bool bs_renderer_prewarm(bs_renderer *r);
+/* The first frame is on screen (the loop calls it once, after its swap
+ * and the cold start's marks): storage for the first cards' art
+ * (bs_textures_first_frame_shown). */
+void bs_renderer_first_frame_shown(bs_renderer *r);
 /* The Artwork Pipeline finished this handle: look for its files again. */
 void bs_renderer_art_ready(bs_renderer *r, const char *handle);
 /* Its art texture cache (for --bench's counts). */

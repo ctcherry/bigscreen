@@ -94,6 +94,7 @@ typedef struct loop {
     double first_frame_ms;  /* when the first frame was swapped; 0 = not yet */
     bool cold_logged;       /* the cold start's stages are in the log */
     bool prewarm;           /* idle work ahead of need left (bs_renderer_prewarm) */
+    bool first_shown;       /* bs_renderer_first_frame_shown called */
     double last_swap_ms;    /* the last swap; 0 = none */
     bool slept;             /* the loop slept since it (the next frame isn't back to back) */
     bs_pace_lie lie;        /* the swap not waiting for vsync (pace_rules.h) */
@@ -857,6 +858,12 @@ static void run(loop *L)
             bs_bench_swapped(L->bench, bs_mono_ms(), model);
         if (video)
             bs_mpv_player_report_swap(L->opt->player);
+        if (!L->first_shown) {
+            /* After the first frame's marks, so neither it nor the cold
+             * start waits for this (ticket 57). */
+            L->first_shown = true;
+            bs_renderer_first_frame_shown(L->renderer);
+        }
     }
     stop_for_closing(L);
     running = NULL;

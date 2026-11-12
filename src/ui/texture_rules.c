@@ -46,6 +46,19 @@ int bs_fit_jpeg_scale(int w, int h, int min_w, int min_h)
     return 8;
 }
 
+void bs_fit_decoded_size(bs_fit_kind kind, int img_w, int img_h, int fb_w, int fb_h, bool fit, int *w, int *h)
+{
+    *w = img_w;
+    *h = img_h;
+    if (!fit || img_w <= 0 || img_h <= 0)
+        return;
+    int min_w, min_h;
+    bs_fit_min_size(kind, img_w, img_h, fb_w, fb_h, &min_w, &min_h);
+    long long m = bs_fit_jpeg_scale(img_w, img_h, min_w, min_h);
+    *w = (int)((img_w * m + 7) / 8);
+    *h = (int)((img_h * m + 7) / 8);
+}
+
 bool bs_fit_needs_mips(bs_fit_kind kind, int stored_w) { return kind != BS_FIT_BACKDROP || stored_w <= BS_FIT_FALLBACK_W; }
 
 size_t bs_fit_texture_bytes(int w, int h, bool mips)
