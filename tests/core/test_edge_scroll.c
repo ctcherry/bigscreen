@@ -211,6 +211,26 @@ static void test_a_zone_whose_row_is_gone_does_nothing(void)
     test_env_free(env);
 }
 
+/* Coverage pass (2026-11-12), ticket 47: a click in a zone clicks the card
+ * under it (the pointer's target), before the dwell and while stepping,
+ * and the scroll stops. */
+static void test_a_click_in_a_zone_clicks_the_card_under_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    move(core, 7, +1, 8);
+    advance(env, core, BS_EDGE_DWELL_MS / 2); /* not scrolling yet */
+    CHECK_INT(focus_item(core), 0);
+    bs_core_on_mouse(core, &(bs_raw_mouse){.kind = BS_MOUSE_CLICK, .target = {.section = row(core), .item = 7}});
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_BACK});
+    CHECK_INT(top_kind(core), BS_SCREEN_home);
+    CHECK_INT(focus_item(core), 7); /* back on the card clicked */
+    advance(env, core, 3000); /* the zone's scroll ended with the click */
+    CHECK_INT(focus_item(core), 7);
+    test_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_a_pointer_crossing_a_zone_faster_than_the_dwell_does_not_scroll);
@@ -222,5 +242,6 @@ int main(void)
     RUN(test_a_click_stops_it);
     RUN(test_hover_marks_focus_as_the_pointers_and_a_key_clears_it);
     RUN(test_a_zone_whose_row_is_gone_does_nothing);
+    RUN(test_a_click_in_a_zone_clicks_the_card_under_it);
     return test_report();
 }

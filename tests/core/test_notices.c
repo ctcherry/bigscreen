@@ -578,6 +578,32 @@ static void test_the_sample_probe_is_asynchronous(void)
     test_env_free(env);
 }
 
+/* Coverage pass (2026-11-12), Windows ticket 36: the keys overlay opens
+ * over the Notices page too, and Esc closes it without leaving the page. */
+static void test_the_keys_overlay_opens_over_the_notices_page(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    seed_catalog_then_restart(env);
+    fake_http_fail(&env->http, RADARR "/movie", BS_HTTP_CONNECT_FAILED);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    for (int i = 0; i < BS_POSTER_GRID_COLUMNS; i++)
+        press(core, BS_ACTION_LEFT);
+    for (int i = 0; i < 6; i++)
+        press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_notices_page);
+    bs_core_on_key(core, &(bs_raw_key){"F1", 59, true, NULL, false});
+    bs_core_on_key(core, &(bs_raw_key){"F1", 59, false, NULL, false});
+    CHECK(model(core)->help.active);
+    bs_core_on_key(core, &(bs_raw_key){"Escape", 1, true, NULL, false});
+    bs_core_on_key(core, &(bs_raw_key){"Escape", 1, false, NULL, false});
+    CHECK(!model(core)->help.active);
+    CHECK_INT(top_kind(core), BS_SCREEN_notices_page);
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
@@ -593,6 +619,7 @@ int main(void)
     RUN(test_a_good_sync_clears_the_notice);
     RUN(test_only_the_first_failure_raises_the_notice);
     RUN(test_the_rail_has_a_notices_entry_that_opens_the_notices_page);
+    RUN(test_the_keys_overlay_opens_over_the_notices_page);
     RUN(test_the_rail_has_no_notices_entry_without_notices);
     RUN(test_dismiss_from_the_menu_hides_the_notice_and_its_rail_entry);
     RUN(test_a_notice_raised_during_playback_toasts_after_it);

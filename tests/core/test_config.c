@@ -1079,6 +1079,63 @@ static void test_template_prose_follows_the_path_style(void)
     CHECK(strstr(win, "/var/mnt") == NULL);
 }
 
+/* ---- Coverage pass (2026-11-12) ------------------------------------------------ */
+
+/* `text` with the first `from` replaced by `to` (a copy; `from` must be there). */
+static char *replace_once(char *text, const char *from, const char *to)
+{
+    const char *at = strstr(text, from);
+    CHECK_AT(at != NULL, __FILE__, __LINE__, "the template has no \"%s\"", from);
+    if (!at)
+        return text;
+    char *out = bs_xasprintf("%.*s%s%s", (int)(at - text), text, to, at + strlen(from));
+    free(text);
+    return out;
+}
+
+/* Tickets 49/50: the template's [playback], [ui] and [keys] headers are
+ * real, so uncommenting one setting under each (with a value of one's
+ * own) lands it in its own table: no warning, and the value applies. The
+ * Keys prose names show_help (ticket 36). */
+static void template_tables_take_an_uncommented_setting(bs_path_style style)
+{
+    char *t = bs_xstrdup(bs_config_template(style));
+    CHECK_CONTAINS(t, " show_help\n");
+    t = replace_once(t, "#url = \"http://nas:8989\"", "url = \"http://nas:8989\"");
+    t = replace_once(t, "#api_key = \"paste-your-sonarr-api-key-here\"", "api_key = \"s\"");
+    t = replace_once(t, "#url = \"http://nas:7878\"", "url = \"http://nas:7878\"");
+    t = replace_once(t, "#api_key = \"paste-your-radarr-api-key-here\"", "api_key = \"r\"");
+    t = replace_once(t, "#audio_languages = []", "audio_languages = [\"ja\"]");
+    t = replace_once(t, "#accent = \"#FFBD5C\"", "accent = \"#3CC8C8\"");
+    t = replace_once(t, "#select = [\"Return\", \"KP_Enter\"]", "select = [\"Return\"]");
+    test_env *env = test_env_new();
+    const bs_config_result *r = load_template(env, style, t);
+    EXPECT_OK(r);
+    CHECK_INT(r->diags.count, 0);
+    if (r->diags.count)
+        dump(r);
+    if (r->config) {
+        const bs_config *c = r->config;
+        CHECK_INT(c->playback.audio_languages.count, 1);
+        if (c->playback.audio_languages.count)
+            CHECK_STR(c->playback.audio_languages.items[0], "ja");
+        CHECK(c->ui.accent.r == 60 / 255.0f && c->ui.accent.g == 200 / 255.0f && c->ui.accent.b == 200 / 255.0f);
+        CHECK_INT(c->key_count, 1);
+        if (c->key_count) {
+            CHECK_STR(c->keys[0].action, "select");
+            CHECK_INT(c->keys[0].key_count, 1);
+        }
+    }
+    free(t);
+    test_env_free(env);
+}
+
+static void test_template_tables_take_an_uncommented_setting(void)
+{
+    template_tables_take_an_uncommented_setting(BS_PATH_POSIX);
+    template_tables_take_an_uncommented_setting(BS_PATH_WINDOWS);
+}
+
 int main(void)
 {
     RUN(test_minimal_config_is_fully_defaulted);
@@ -1133,5 +1190,6 @@ int main(void)
     RUN(test_template_needs_only_the_required_keys);
     RUN(test_template_documents_real_keys_and_defaults);
     RUN(test_template_prose_follows_the_path_style);
+    RUN(test_template_tables_take_an_uncommented_setting);
     return test_report();
 }
