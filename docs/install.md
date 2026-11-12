@@ -125,7 +125,18 @@ wpctl status                              # the HDMI/AVR sink should be the defa
 speaker-test -D default -c 6 -t wav -l 1  # -c 8 for 7.1
 ```
 
-A voice names each speaker in turn ("Front Left", "Front Right", "Front Center", ...). Each name must come from that speaker. If "Front Center" comes from the subwoofer or "Front Left" from the right, the channels have shifted. Before rebooting, save these for the bug report (ticket 52): `cat /proc/asound/card*/eld#*`, `amixer -c 0 contents | grep -A2 'Channel Map'`, and the `audio out:` lines from the log, which give the layout bigscreen sent and the speakers the AVR reports at each film's start. On Windows, the same check is in Sound settings: the AVR's output, More sound settings, Configure, Test.
+A voice names each speaker in turn ("Front Left", "Front Right", "Front Center", ...). Each name must come from that speaker. If "Front Center" comes from the subwoofer or "Front Left" from the right, the channels have shifted. Before rebooting, save these for the bug report (ticket 52): `cat /proc/asound/card*/eld#*`, the HDMI card's channel map, and the `audio out:` lines from the log, which give the layout bigscreen sent and the speakers the AVR reports at each film's start. On Windows, the same check is in Sound settings: the AVR's output, More sound settings, Configure, Test.
+
+The HDMI card's number differs between PCs (on linuxbox it is card 1, after a USB sound device), so find it by name: the HDA codec named HDMI.
+
+```sh
+HD=$(grep -l '^Codec:.*HDMI' /proc/asound/card*/codec#* | head -1)
+N=${HD#/proc/asound/card}; N=${N%%/*}; D=${HD##*#}
+echo "HDMI: card $N, codec $D"     # hda-verb's device is /dev/snd/hwC${N}D${D}
+amixer -c $N contents | grep -A2 'Playback Channel Map'
+```
+
+If `grep -l '^Codec:.*HDMI' /proc/asound/card*/codec#*` lists two cards (an Intel and an NVIDIA HDMI, say), set `N` to the one whose `eld#*` files show `monitor_present 1`.
 
 There is an experimental setting, off by default, that waits for the audio device to close before every display mode change: about 6 s after the sound last played, since PipeWire keeps the HDMI audio running for 5 s after the last stream stops. With it on, after you stop a film the page stays at the film's rate for up to 6 s and then the TV blanks while the mode is put back. A film that needs a switch right after another one holds for the same wait. To turn it on: `flatpak override --user --env=BIGSCREEN_EXP_AUDIO_AFTER_HOLD=1 io.github.ctcherry.bigscreen`. To turn it off: `flatpak override --user --unset-env=BIGSCREEN_EXP_AUDIO_AFTER_HOLD io.github.ctcherry.bigscreen`.
 
