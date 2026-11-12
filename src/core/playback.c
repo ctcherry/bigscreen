@@ -187,6 +187,7 @@ void bs_pb_start(bs_core *core, bs_playback *p, const bs_subject *subject, bool 
     p->credits_ms = p->countdown_due_ms = -1; /* ticket 14 */
     p->phase = BS_PLAYBACK_STARTING;
     p->from_start = from_start;
+    p->started_ms = bs_pb_monotonic_now(core);
 
     char *source_path = NULL;
     bool episode = p->kind == BS_SUBJECT_EPISODE;
@@ -440,6 +441,41 @@ bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 /* ---- The playback screen ------------------------------------------------------ */
 
 bool bs_playback_active(const bs_playback *p) { return p->active; }
+
+void bs_playback_note(bs_playback *p, const char *what) { p->input_note = what; }
+
+static const char *phase_name(const bs_playback *p)
+{
+    switch (p->phase) {
+    case BS_PLAYBACK_STARTING:
+        return "starting";
+    case BS_PLAYBACK_HOLD:
+        return "in the hold";
+    case BS_PLAYBACK_PLAYING:
+        return "playing";
+    case BS_PLAYBACK_PAUSED:
+        return p->dimmed ? "paused, dimmed" : "paused";
+    case BS_PLAYBACK_MESSAGE:
+        return "a message";
+    case BS_PLAYBACK_END:
+        return "an end screen";
+    default:
+        return "off";
+    }
+}
+
+bool bs_playback_first_key(bs_core *core, bs_playback *p, char *state, size_t size)
+{
+    if (!p->active || p->first_key_seen)
+        return false;
+    p->first_key_seen = true;
+    p->input_note = NULL;
+    snprintf(state, size, "%s, overlay %s%s, %lld ms after Play", phase_name(p), p->ov_visible ? "shown" : "hidden",
+             p->prompt_up ? ", Next Episode prompt up" : "", (long long)(bs_pb_monotonic_now(core) - p->started_ms));
+    return true;
+}
+
+const char *bs_playback_input_note(const bs_playback *p) { return p->input_note; }
 
 void bs_playback_toggle_pause(bs_core *core, bs_playback *p)
 {

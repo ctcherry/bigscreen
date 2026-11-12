@@ -32,8 +32,12 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
     if (bs_playback_holding(p)) {
         /* The hold (ticket 10): Back or stop ends it and puts the display
          * back; nothing else applies until audio and video start. */
-        if (event->phase == BS_ACTION_PRESS && (event->action == BS_ACTION_BACK || event->action == BS_ACTION_STOP))
+        if (event->phase == BS_ACTION_PRESS && (event->action == BS_ACTION_BACK || event->action == BS_ACTION_STOP)) {
             bs_playback_stop(core, p);
+            bs_playback_note(p, "stopped (in the hold)");
+        } else {
+            bs_playback_note(p, "nothing: only Back and stop apply in the hold");
+        }
         return true;
     }
     bs_playback_on_input(core, p, event);

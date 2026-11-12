@@ -178,6 +178,11 @@ struct bs_playback {
         } *items;
         size_t count;
     } probes;
+
+    /* -- Windows ticket 56: the first key of each session, logged -- */
+    int64_t started_ms;      /* monotonic: Play (or the next Episode) */
+    bool first_key_seen;
+    const char *input_note;  /* what the playback screen did with the last press */
 };
 
 int64_t bs_pb_monotonic_now(const bs_core *core);

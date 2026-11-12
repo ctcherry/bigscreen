@@ -334,6 +334,10 @@ struct bs_input_mapper {
     keymap map;
     bs_key_name_known_fn known;
     slot slots[MAX_SLOTS];
+    /* What the last key down came to (bs_input_mapper_last_key). */
+    const char *last_what;
+    bool last_mapped;
+    bs_action last_action;
 };
 
 bs_input_mapper *bs_input_mapper_new(const bs_config *config, bs_key_name_known_fn known, bs_check_report *problems)
@@ -455,6 +459,21 @@ static slot *find_slot(bs_input_mapper *m, const char *id)
     return NULL;
 }
 
+/* A key's slot by its id ("Escape|1"), else by its name alone: the
+ * release SDL makes up when the window loses the keyboard
+ * (SDL_ResetKeyboard) has no kernel code, and the real one never comes,
+ * so matching the id alone kept the slot and swallowed the key's next
+ * press (Windows ticket 56). */
+static slot *find_key_slot(bs_input_mapper *m, const char *name, const char *id)
+{
+    slot *s = find_slot(m, id);
+    size_t n = strlen(name);
+    for (int i = 0; i < MAX_SLOTS && !s && n; i++)
+        if (m->slots[i].used && strncmp(m->slots[i].id, name, n) == 0 && m->slots[i].id[n] == '|')
+            s = &m->slots[i];
+    return s;
+}
+
 static void emit_one(bs_input_emit_fn emit, void *user, bs_action action, bs_action_phase phase)
 {
     emit(user, &(bs_action_event){.action = action, .phase = phase});
@@ -499,9 +518,8 @@ static void slot_down(bs_input_mapper *m, const char *id, bs_action action, bs_a
     emit_one(emit, user, action, BS_ACTION_PRESS);
 }
 
-static void slot_up(bs_input_mapper *m, const char *id, bs_input_emit_fn emit, void *user)
+static void slot_up(slot *s, bs_input_emit_fn emit, void *user)
 {
-    slot *s = find_slot(m, id);
     if (!s)
         return;
     slot done = *s;
@@ -523,18 +541,35 @@ void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t n
     char id[96];
     snprintf(id, sizeof id, "%s|%d", name, key->kernel_code);
     if (!key->down) {
-        slot_up(m, id, emit, user);
+        slot *s = find_key_slot(m, name, id);
+        if (s && strcmp(s->id, id) != 0)
+            BS_LOG_D("keys", "%s released without its key code (the window lost the keyboard)", name);
+        slot_up(s, emit, user);
         return;
     }
+    m->last_mapped = false;
     /* The mapper's own repeat drives held keys; a text edit is the
      * caller's to type (bs_input_text_edit). */
-    if (key->repeat || bs_input_text_edit(key, ctx))
+    if (key->repeat || bs_input_text_edit(key, ctx)) {
+        m->last_what = key->repeat ? "an OS repeat, ignored" : "a text edit";
         return;
+    }
+    /* Down again with no release between: the release was lost. It is
+     * let go of (without its long-press firing) and this is a new press,
+     * never swallowed (Windows ticket 56). */
+    slot *stale = find_key_slot(m, name, id);
+    if (stale) {
+        BS_LOG_D("keys", "%s pressed again without a release: taking it as a new press", name);
+        stale->consumed = true;
+        slot_up(stale, emit, user);
+    }
+    m->last_what = "not bound";
     bs_action action;
     bool mapped = false;
     if (ctx->error_page && error_page_key(name, &action)) {
         mapped = true;
     } else if (ctx->text_mode && types_text(name)) {
+        m->last_what = "typed";
         return;
     } else {
         /* A symbol bound by itself ("?") wins over its key's plain name
@@ -546,12 +581,17 @@ void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t n
             mapped = lookup_id(m, name, key->kernel_code, &action);
         /* show_help on a key that types (a remapped "h") types instead;
          * F1 still opens it (ticket 36, as F for fullscreen in ticket 34). */
-        if (mapped && ctx->text_mode && action == BS_ACTION_SHOW_HELP && one_char(name))
+        if (mapped && ctx->text_mode && action == BS_ACTION_SHOW_HELP && one_char(name)) {
+            m->last_what = "typed";
             return;
+        }
     }
     if (!mapped)
         return;
     bool long_press = !ctx->error_page && action == BS_ACTION_SELECT;
+    m->last_mapped = true;
+    m->last_action = action;
+    m->last_what = long_press ? "waits for its release (long-press)" : "pressed";
     slot_down(m, id, action, long_press ? BS_ACTION_MENU : BS_ACTION_COUNT, now_ms, emit, user);
     slot *s = long_press ? find_slot(m, id) : NULL;
     if (s)
@@ -564,7 +604,7 @@ void bs_input_mapper_on_held(bs_input_mapper *m, const char *source, bs_action a
     char id[96];
     snprintf(id, sizeof id, "held:%s", source);
     if (!down) {
-        slot_up(m, id, emit, user);
+        slot_up(find_slot(m, id), emit, user);
         return;
     }
     /* The pad's View: a tap searches (on the release), a hold shows the
@@ -596,6 +636,13 @@ void bs_input_mapper_tick(bs_input_mapper *m, int64_t now_ms, const bs_input_con
             emit_one(emit, user, s->action, BS_ACTION_REPEAT);
         }
     }
+}
+
+const char *bs_input_mapper_last_key(const bs_input_mapper *m, bs_action *action)
+{
+    if (m->last_mapped && action)
+        *action = m->last_action;
+    return m->last_what ? m->last_what : "nothing yet";
 }
 
 int64_t bs_input_mapper_next_deadline_ms(const bs_input_mapper *m)
