@@ -237,8 +237,10 @@ test_audio_sink = executable('test_audio_sink', files('ui/test_audio_sink.c') + 
   include_directories: src_inc,
   dependencies: [core_dep, threads_dep] + audio_sink_test_deps,
 )
+# PULSE_SERVER only where libpulse can be loaded: the Windows test zip
+# ships each test's env, and the stub needs none.
 test('test_audio_sink', test_audio_sink, suite: 'ui',
-  env: {'PULSE_SERVER': 'unix:/nonexistent/bigscreen-test/native'},
+  env: host_system == 'windows' ? {} : {'PULSE_SERVER': 'unix:/nonexistent/bigscreen-test/native'},
 )
 
 # tests/platform/: the Artwork Pipeline's pure pixel work (resize, crop,
