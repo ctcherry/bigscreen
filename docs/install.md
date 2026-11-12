@@ -164,10 +164,13 @@ packaging/flatpak/serve.sh         # serves them under /windows/ on port 8787 (n
 
 ### 2. Install or update (the PC, PowerShell)
 
+`/windows/` always holds the current Windows build, the one that goes with the Flatpak at the server's root; `serve.sh` serves `packaging/windows/out` there. A build staged for testing is served under its own folder (for example `/windows-next13/`). For one of those, set `$dev` to that folder instead, and check the `BUILD.txt` in that folder: its `commit:` line must match the build you were told to install.
+
 ```powershell
 $dev = 'http://192.0.2.10:8787/windows'
 cd $env:TEMP
-curl.exe -fO "$dev/bigscreen-windows-x86_64.zip" -fO "$dev/SHA256SUMS"
+curl.exe -fO "$dev/bigscreen-windows-x86_64.zip" -fO "$dev/SHA256SUMS" -fO "$dev/BUILD.txt"
+Select-String -Path BUILD.txt -Pattern '^commit:'   # the build you expect
 $want = ((Select-String -Path SHA256SUMS -Pattern ' bigscreen-windows-x86_64\.zip$').Line -split ' ')[0]
 $got = (Get-FileHash -Algorithm SHA256 bigscreen-windows-x86_64.zip).Hash
 if ($got -eq $want) { 'sha256 OK' } else { 'sha256 MISMATCH: do not install' }
