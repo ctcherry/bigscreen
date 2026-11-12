@@ -2,6 +2,7 @@
 #include <stdlib.h>
 
 #include "../test.h"
+#include "cli/bs_build_info.h"
 #include "cli_harness.h"
 #include "cli_harness_os.h"
 
@@ -130,6 +131,47 @@ static void test_log_lines_reach_the_file_while_running(void)
     cli_env_free(env);
 }
 
+/* The build (version, the commit BUILD.txt states, the day it was built)
+ * is the log file's first line on every launch and every --check, and
+ * --version prints the same (ticket 58), so a stale install shows. */
+static void test_first_log_line_names_the_build(void)
+{
+    const char *build = "bigscreen " BS_VERSION " (commit " BS_BUILD_COMMIT ", built " BS_BUILD_DATE ")";
+    /* A real commit (or the Flatpak's copy of one), never a fallback, in a
+     * build from a git checkout. */
+    CHECK(strcmp(BS_BUILD_COMMIT, "unknown") != 0);
+    CHECK(strlen(BS_BUILD_COMMIT) >= 7);
+
+    cli_env *env = cli_env_new();
+    cli_result v = cli_run(env, "--version", NULL);
+    CHECK_INT(v.exit_code, 0);
+    char *want = bs_xasprintf("%s\n", build);
+    CHECK_STR(v.out, want);
+    free(want);
+    cli_result_free(&v);
+
+    cli_env_write_config(env, SOURCES, 0600);
+    for (int i = 0; i < 2; i++) {
+        cli_result r = i == 0 ? cli_run(env, NULL) : cli_run(env, "--check", NULL);
+        char *log = cli_read_file(env->log_path);
+        CHECK(log != NULL);
+        /* The first run's line is the file's first; the second run's
+         * follows the first run's lines. */
+        const char *line = log ? strstr(log, "startup: bigscreen ") : NULL;
+        if (i == 0)
+            CHECK(line && !memchr(log, '\n', (size_t)(line - log)));
+        else
+            line = line ? strstr(line + 1, "startup: bigscreen ") : NULL;
+        char *head = bs_xasprintf("startup: %s, config ", build);
+        CHECK(line && strncmp(line, head, strlen(head)) == 0);
+        CHECK_CONTAINS(r.err, head);
+        free(head);
+        free(log);
+        cli_result_free(&r);
+    }
+    cli_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_launch_logs_to_stderr_and_the_log_file);
@@ -138,5 +180,6 @@ int main(void)
     RUN(test_startup_failures_are_logged);
     RUN(test_log_file_is_appended);
     RUN(test_log_lines_reach_the_file_while_running);
+    RUN(test_first_log_line_names_the_build);
     return test_report();
 }

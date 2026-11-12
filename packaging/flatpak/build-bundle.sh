@@ -31,6 +31,13 @@ done
 mkdir -p "$state" "$out"
 start=$(date +%s)
 
+# What the bundle is: the commit, for BUILD.txt and for the app's first log
+# line and --version. The build copies the tree without .git, so
+# meson/build-commit.sh finds it in .bigscreen-commit (git-ignored).
+rev="$("$repo_root/meson/build-commit.sh" "$repo_root")"
+printf '%s\n' "$rev" > "$repo_root/.bigscreen-commit"
+trap 'rm -f "$repo_root/.bigscreen-commit"' EXIT
+
 flatpak-builder \
     --user \
     --install-deps-from=flathub \
@@ -46,8 +53,6 @@ flatpak build-bundle \
     "$state/repo" "$out/bigscreen.flatpak" "$app_id" master
 
 # What the bundle is, for whoever downloads it.
-rev="$(git -C "$repo_root" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-if [ -n "$(git -C "$repo_root" status --porcelain 2>/dev/null)" ]; then rev="$rev+dirty"; fi
 {
     echo "app:     $app_id"
     echo "commit:  $rev"

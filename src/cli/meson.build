@@ -13,6 +13,14 @@ cli_args = [
   '-DBS_VERSION="' + meson.project_version() + '"',
   '-DBS_SOURCE_ASSETS_DIR="' + source_assets + '"',
 ]
+# The commit and date this build is from, for the first log line and
+# --version (ticket 58): the same commit BUILD.txt states, from the same
+# script. Run on every build; the header changes only when they do.
+build_info_h = custom_target('bs_build_info.h',
+  output: 'bs_build_info.h',
+  command: [files('../../meson/build-commit.sh'), meson.project_source_root(), '@OUTPUT@'],
+  build_always_stale: true,
+)
 
 if host_system == 'windows'
   # No Supervisor (ADR 0011); single instance is the mutex and window
@@ -35,7 +43,7 @@ if host_system == 'windows'
   )
 
   bigscreen_exe = executable('bigscreen',
-    files('main_win32.c', 'cli.c', 'app_os_win32.c', 'app_window.c') + cli_resources,
+    files('main_win32.c', 'cli.c', 'app_os_win32.c', 'app_window.c') + cli_resources + [build_info_h],
     include_directories: src_inc,
     dependencies: [instance_dep, platform_dep, http_curl_dep, artwork_dep, ui_dep, display_port_dep],
     c_args: cli_args,
@@ -83,7 +91,7 @@ watcher_dep = declare_dependency(
 )
 
 bigscreen_exe = executable('bigscreen',
-  files('main_linux.c', 'cli.c', 'app_os_linux.c', 'app_window.c'),
+  [files('main_linux.c', 'cli.c', 'app_os_linux.c', 'app_window.c'), build_info_h],
   include_directories: src_inc,
   dependencies: [watcher_dep, instance_dep, platform_dep, http_curl_dep, ui_dep, display_port_dep],
   c_args: cli_args,

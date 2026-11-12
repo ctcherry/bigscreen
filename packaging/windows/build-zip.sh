@@ -82,8 +82,8 @@ cp -r "$bindir/fonts" "$product/"
 llvm-strip --strip-all "$product/bigscreen.exe" "$product/bigscreen.com"
 cp "$here/README.txt" "$product/"
 
-rev="$(git -C "$repo_root" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-if [ -n "$(git -C "$repo_root" status --porcelain 2>/dev/null)" ]; then rev="$rev+dirty"; fi
+# The commit, as the exe logs it and prints it with --version (the same script).
+rev="$("$repo_root/meson/build-commit.sh" "$repo_root")"
 pc() { PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig" pkg-config "$@"; }
 version="$(meson introspect --projectinfo "$build" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
 mpv_build="$(sed -n 's/^Description: .*(\(.*\))$/\1/p' "$prefix/lib/pkgconfig/mpv.pc")"
@@ -105,6 +105,12 @@ for f in "$product/BUILD.txt" "$product/README.txt"; do
         exit 1
     fi
 done
+# The exe says the same commit as BUILD.txt (its first log line and
+# --version): a tree changed after the compile would make them differ.
+if ! LC_ALL=C grep -aqF "(commit $rev, built " "$product/bigscreen.exe"; then
+    echo "build-zip.sh: bigscreen.exe wasn't built from commit $rev; run it again" >&2
+    exit 1
+fi
 manifest="$(LC_ALL=C grep -aoE '<assemblyIdentity[^>]*>' "$product/bigscreen.exe" | head -n 1)"
 if ! printf '%s' "$manifest" | grep -qE 'version="[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}"'; then
     echo "build-zip.sh: bigscreen.exe's manifest has no four-part version: ${manifest:-none found}" >&2
