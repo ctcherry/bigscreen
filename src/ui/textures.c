@@ -45,6 +45,7 @@
 #define GPU_MS_PER_MIB_PRIOR 0.5 /* until GL timestamps have measured it */
 #define CPU_MS_PER_MIB_PRIOR 0.5 /* a chunk's staging and copy call, until measured */
 #define MAKE_MS_PRIOR 0.5        /* new storage, until measured */
+#define MAKE_RECENT 8            /* new storage times whose median decides a later step's */
 #define FIRST_MS_PRIOR 0.1       /* a first chunk's extra, until measured */
 /* BIGSCREEN_EXP_UPLOAD_CAP (on by default): every single step fits the
  * budget, not only the frame's sum. */
@@ -204,6 +205,7 @@ struct bs_textures {
     size_t over_make[F_KINDS];    /* of them, frames that made new storage */
     double over_max[F_KINDS];
     bool cap;                     /* BIGSCREEN_EXP_UPLOAD_CAP */
+    bool storage_later;           /* BIGSCREEN_EXP_STORAGE_LATER: new storage after a frame's first step, if it fits */
     bool directed;                /* direction-aware prefetch, now */
     int prefetch_env;             /* BIGSCREEN_EXP_PREFETCH: 1 on, 0 off, -1 unset (by framebuffer) */
     bool tiers;                   /* BIGSCREEN_EXP_PREFETCH_TIERS (directed only): near art ahead of deep */
@@ -221,6 +223,8 @@ struct bs_textures {
     unsigned shown_waiting;       /* drawn this frame without its art (a file to load): prefetches wait */
     double cpu_ms_per_mib;        /* a chunk's CPU time, measured */
     double make_ms;               /* new storage, measured */
+    double make_recent[MAKE_RECENT]; /* the last new storage times, for the later-step estimate */
+    size_t make_recent_n;
     double first_ms;              /* a texture's first chunk beyond the others, measured */
     uint64_t made_frame;          /* frame number + 1 new storage was last made */
     bs_ptr_list trash;            /* pixels for the loaders to free (under the lock) */
@@ -518,6 +522,7 @@ bs_textures *bs_textures_create(const char *art_dir, bs_art_store *store)
     tc->fit = env_on("BIGSCREEN_ART_FIT");
     tc->pump = env_on("BIGSCREEN_UPLOAD_PUMP");
     tc->cap = env_on("BIGSCREEN_EXP_UPLOAD_CAP");
+    tc->storage_later = env_on("BIGSCREEN_EXP_STORAGE_LATER");
     const char *pf = getenv("BIGSCREEN_EXP_PREFETCH");
     tc->prefetch_env = pf && *pf ? env_set("BIGSCREEN_EXP_PREFETCH") : -1;
     tc->pool_rotate = env_on("BIGSCREEN_EXP_POOL_ROTATE"); /* on by default */
@@ -530,6 +535,8 @@ bs_textures *bs_textures_create(const char *art_dir, bs_art_store *store)
                  atoi(keep));
     if (!tc->pool_rotate)
         BS_LOG_I("ui", "art texture pool keeps its oldest when full (BIGSCREEN_EXP_POOL_ROTATE=0)");
+    if (!tc->storage_later)
+        BS_LOG_I("ui", "loop uploads make new storage only as a frame's first step (BIGSCREEN_EXP_STORAGE_LATER=0)");
     tc->pin_covered = env_on("BIGSCREEN_EXP_PIN_COVERED");
     tc->return_storage = env_on("BIGSCREEN_EXP_RETURN_STORAGE");
     tc->first_storage = env_on("BIGSCREEN_EXP_FIRST_STORAGE");
@@ -1558,8 +1565,8 @@ static double chunk_ms(const bs_textures *tc, size_t bytes)
 
 /* This frame's uploads: chunks until CPU time plus estimated GPU time
  * reaches budget_ms, after at least one step (a chunk, or a texture's
- * storage). New storage is made only as a frame's first step, so at most
- * once a frame and never on top of chunks.
+ * storage). Without the cap, new storage is made only as a frame's first
+ * step, so at most once a frame and never on top of chunks.
  *
  * With BIGSCREEN_EXP_UPLOAD_CAP the budget holds for each step, not only
  * for their sum: the time since t0_frame (finished loads taken, frames
@@ -1569,7 +1576,10 @@ static double chunk_ms(const bs_textures *tc, size_t bytes)
  * spent a quarter of its budget, and its estimate to fit what is left;
  * storage that doesn't fit is made alone in its frame, at most once in as
  * many frames as it takes budgets (STARVE_FRAMES at most), so art still
- * comes while things move. */
+ * comes while things move. Later in a frame, new storage is made if its
+ * estimate fits what is left (bs_fit_may_make_storage): a poster's, about
+ * 0.1 ms, after a poster's chunks. First-step-only held a first pass down
+ * the Movies grid to one new texture a frame. */
 static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double budget_ms)
 {
     if (tc->frame_count)
@@ -1607,14 +1617,20 @@ static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
         }
         if (!tc->cur) {
             bool fresh = !stepped, alone = false;
-            if (tc->cap && fresh) {
+            if (tc->cap && !stepped) {
                 /* Storage costlier than the budget (iris at 4K: 2-3 ms) is
                  * spread out: at most one in so many frames that on average
                  * it fits, in a frame of its own. */
                 uint64_t every = (uint64_t)(tc->make_ms / budget_ms) + 1;
                 alone = tc->make_ms > budget_ms - cost;
-                fresh = cost < budget_ms / 4 &&
+                fresh = bs_fit_may_make_storage(true, tc->storage_later, cost, budget_ms, tc->make_ms) &&
                         (!alone || tc->made_frame + (every < STARVE_FRAMES ? every : STARVE_FRAMES) <= tc->frame + 1);
+            } else if (tc->cap) {
+                /* Later in the frame: the median of the last few, so the
+                 * odd slow one doesn't shut posters' 0.1 ms out for long. */
+                size_t known = tc->make_recent_n < MAKE_RECENT ? tc->make_recent_n : MAKE_RECENT;
+                double recent = known ? bs_fit_median(tc->make_recent, known) : tc->make_ms;
+                fresh = bs_fit_may_make_storage(false, tc->storage_later, cost, budget_ms, recent);
             }
             tc->cur = next_waiting(tc, fresh);
             if (!tc->cur)
@@ -1630,6 +1646,7 @@ static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
                 count_make(tc, took);
                 note_make(tc, tc->cur, took);
                 tc->make_ms = estimate(tc->make_ms, took, 0.2);
+                tc->make_recent[tc->make_recent_n++ % MAKE_RECENT] = took;
                 tc->made_frame = tc->frame + 1;
             }
             note_first_card(tc, tc->cur, made, took);

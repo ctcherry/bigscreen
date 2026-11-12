@@ -9,7 +9,8 @@
  *   - which art needs a mip chain (a full-size backdrop is never drawn
  *     smaller than about 1:1);
  *   - dropping decoded art that is no longer wanted before it is uploaded,
- *     and the byte caps on decoded and resident art.
+ *     and the byte caps on decoded and resident art;
+ *   - when the loop's uploads may make a texture's new storage.
  */
 #ifndef BS_UI_TEXTURE_RULES_H
 #define BS_UI_TEXTURE_RULES_H
@@ -77,5 +78,23 @@ size_t bs_fit_scale_cap(size_t cap_1080p, int fb_w, int fb_h, double max_factor)
 /* Of n textures ordered first to drop first, with their sizes, how many to
  * drop to bring `total` bytes to at most `cap`. */
 size_t bs_fit_over_cap(size_t total, size_t cap, const size_t *bytes, size_t n);
+
+/* Loop uploads with the per-step cap: whether a frame's step may make a
+ * texture's new storage, given the ms the frame has spent (CPU plus the
+ * GPU estimate) and the storage's measured estimate. As the frame's first
+ * step: if under a quarter of the budget is spent (storage costlier than
+ * the budget is spread out by the caller). As a later step (`later`, on by
+ * default; BIGSCREEN_EXP_STORAGE_LATER=0 off): if the estimate (the
+ * caller's median of recent ones) fits what is left. First-step-only
+ * allowed one texture a frame, about 50 a second, so a first pass down the
+ * Movies grid at the key repeat (16 rows of 7, 112 posters a second) left
+ * about 300 cards without art in --bench's movies-grid phase. */
+bool bs_fit_may_make_storage(bool first_step, bool later, double spent_ms, double budget_ms, double make_ms);
+
+/* The median of n values (n at most 16; 0 if none), without changing
+ * them: the later-step estimate of new storage, so the odd slow one (a
+ * driver allocation, 3-6 ms under Mesa) doesn't shut later steps out for
+ * the next dozen textures the way it lifts a running mean. */
+double bs_fit_median(const double *v, size_t n);
 
 #endif
