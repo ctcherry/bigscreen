@@ -59,6 +59,12 @@ struct bs_playback {
          * while the audio device may be open. */
         int64_t audio_open_until_ms; /* monotonic: INT64_MAX while audio plays; 0 = closed */
         int64_t restore_due_ms;      /* a restore put off until then; 0 = none */
+        /* Ticket 52c, with the Player's release_audio: before each mode
+         * change the Player closes the audio device, and the change waits
+         * for its answer (at most audio_release_ms). */
+        enum { BS_PB_RELEASE_NONE, BS_PB_RELEASE_ASKED, BS_PB_RELEASE_CLOSED, BS_PB_RELEASE_FAILED } release;
+        bool release_stale;          /* audio played since it was asked: the answer doesn't count */
+        int64_t release_asked_ms;    /* monotonic */
     } display;
     double content_fps;     /* from LOADED; 0 = unknown */
     /* An early switch, asked while the file loads from the catalog's frame
@@ -66,6 +72,7 @@ struct bs_playback {
      * it against mpv's, else 0. */
     double early_fps;
     bool early_failed;      /*   and it was answered failed() */
+    double early_wait_fps;  /* an early switch waiting for the audio device to close (ticket 52c); 0 = none */
     bool hold_waiting;      /* HOLD: waiting for the display's answer */
     int64_t hold_due_ms;    /* HOLD, not waiting: when audio and video start */
     bool quiet_wait;        /* HOLD until the audio device has closed, then decide (ticket 52) */
@@ -223,6 +230,10 @@ void bs_pb_switch_restore_now(bs_core *core, bs_playback *p);
 /* The Player's audio starts or stops (ticket 52): the start, a pause, the
  * end of the session. */
 void bs_pb_switch_audio_playing(bs_core *core, bs_playback *p, bool playing);
+/* BS_PLAYER_AUDIO_RELEASED (ticket 52c), also between sessions: a mode
+ * change waiting for the audio device goes ahead. True when the model
+ * changed. */
+bool bs_pb_switch_on_audio_released(bs_core *core, bs_playback *p, bool closed);
 /* A restore put off for the audio device, also between sessions; -1 = none. */
 int64_t bs_pb_switch_restore_deadline(const bs_playback *p);
 void bs_pb_switch_build_model(const bs_playback *p, bs_screen_model *model);

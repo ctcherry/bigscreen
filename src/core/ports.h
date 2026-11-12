@@ -181,6 +181,14 @@ typedef struct bs_player_port {
      * core asks no display mode change until that long after audio last
      * played. 0: it doesn't wait (as before). */
     int audio_release_ms;
+    /* Ticket 52c, optional (NULL: the core waits audio_release_ms): close
+     * the audio device now. Once the Player's audio output has closed (or
+     * it is paused), the adapter suspends the idle sinks (pipewire-pulse,
+     * ui/audio_sink.h) and answers with exactly one
+     * BS_PLAYER_AUDIO_RELEASED; the core asks it only with
+     * audio_release_ms > 0, before a mode change, and keeps
+     * audio_release_ms as the cap and the fallback. */
+    void (*release_audio)(void *self);
 } bs_player_port;
 
 typedef enum bs_player_event_kind {
@@ -197,6 +205,10 @@ typedef enum bs_player_event_kind {
     /* Appended by ticket 09: the loaded file's first frame is ready (still
      * paused). number = the video height in pixels, 0 if unknown. */
     BS_PLAYER_LOADED,
+    /* Appended by ticket 52c: the answer to release_audio. number = 1 when
+     * the audio device is closed, 0 when it couldn't be (not
+     * pipewire-pulse, no sound server, refused); also between sessions. */
+    BS_PLAYER_AUDIO_RELEASED,
 } bs_player_event_kind;
 
 /* Why a file ended (BS_PLAYER_END_FILE). */

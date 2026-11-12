@@ -139,7 +139,7 @@ typedef struct fake_player {
     /* char *, in call order:
      *   "load <path> start=<seconds>[ paused][ options=<n>]"
      *   "pause yes|no", "seek <s> exact|keyframe", "aid <id>", "sid <id>|no",
-     *   "stop", "display-fps-override <fps>" */
+     *   "stop", "display-fps-override <fps>", "release audio" */
     bs_ptr_list commands;
     int load_result; /* what load returns; 0 by default */
     int cache_mb;    /* the last load's cache_mb; -1 before any load */
@@ -153,6 +153,10 @@ size_t fake_player_count(const fake_player *player, const char *prefix);
 const char *fake_player_last(const fake_player *player, const char *prefix);
 /* Events go to the core with bs_core_on_player_event() (scripted by the
  * test, as mpv would send them). */
+/* A release_audio for tests to set on the port (ticket 52c; NULL by
+ * default): records "release audio"; the test answers with
+ * BS_PLAYER_AUDIO_RELEASED. */
+void fake_player_release_audio(void *self);
 
 /* ---- Display Mode Switcher: records requests, answers when told --------- */
 

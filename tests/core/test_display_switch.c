@@ -577,6 +577,233 @@ static void test_with_the_audio_wait_closing_puts_it_back_at_once(void)
     test_env_free(env);
 }
 
+/* ---- Closing the audio device before a mode change (ticket 52c) -------------- */
+
+/* As quiet_env, with the Player's release_audio: before each mode change
+ * the core asks the Player to close the audio device and goes ahead on its
+ * answer; the 6 s stays as the cap and the fallback. */
+static test_env *release_env(void)
+{
+    test_env *env = quiet_env();
+    env->player.port.release_audio = fake_player_release_audio;
+    return env;
+}
+
+static void released(bs_core *core, bool closed)
+{
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_AUDIO_RELEASED, .number = closed ? 1 : 0});
+}
+
+static size_t releases(test_env *env) { return fake_player_count(&env->player, "release audio"); }
+
+/* The first frame's switch, after the Player's answer, then past the hold. */
+static void play_film_past_the_hold_with_release(test_env *env)
+{
+    play(env->core, 0);
+    loaded(env->core, FILM);
+    released(env->core, true);
+    answer(env, true);
+    advance(env, 5500);
+}
+
+static void test_with_release_every_switch_waits_for_the_player_to_close_the_audio_device(void)
+{
+    test_env *env = release_env();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    CHECK_INT(releases(env), 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(fake_display_count(&env->display, ""), 0);
+    advance(env, 20);
+    released(core, true);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(releases(env), 1);
+    test_env_free(env);
+}
+
+static void test_with_release_stopping_puts_it_back_as_soon_as_the_audio_device_has_closed(void)
+{
+    test_env *env = release_env();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold_with_release(env);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    advance(env, 60000);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    /* The file is stopped, then the Player asked to close the device. */
+    size_t n = env->player.commands.count;
+    CHECK_STR(env->player.commands.items[n - 2], "stop");
+    CHECK_STR(env->player.commands.items[n - 1], "release audio");
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    advance(env, 30);
+    released(core, true);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    answer(env, true);
+    CHECK(env->display.current.refresh_hz == 60.0);
+    advance(env, 10000);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 1);
+    test_env_free(env);
+}
+
+/* Not pipewire-pulse, no sound server: the timer, as without release_audio. */
+static void test_with_release_a_player_that_cannot_close_it_falls_back_to_the_timer(void)
+{
+    test_env *env = release_env();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    released(core, false); /* nothing played yet: the timer has run out */
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    answer(env, true);
+    advance(env, 5500);
+    advance(env, 60000);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(releases(env), 2);
+    advance(env, 30);
+    released(core, false);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    advance(env, 5969);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    advance(env, 1);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
+/* No answer at all: the change goes ahead after audio_release_ms, and a
+ * late answer changes nothing. */
+static void test_with_release_no_answer_goes_ahead_after_the_cap(void)
+{
+    test_env *env = release_env();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold_with_release(env);
+    advance(env, 60000);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(releases(env), 2);
+    CHECK_INT(bs_core_next_deadline_ms(core), env->clock.monotonic_ms + 6000);
+    advance(env, 5999);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    advance(env, 1);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    released(core, true); /* late */
+    answer(env, true);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 1);
+    CHECK_INT(releases(env), 2);
+    test_env_free(env);
+}
+
+/* Play right after Stop: the early switch from the catalog's rate waits
+ * for the answer, then goes ahead before the first frame. */
+static void test_with_release_the_early_switch_waits_for_the_answer(void)
+{
+    test_env *env = release_env();
+    bs_core *core = start_fps(env, NULL, 23.976);
+    play(core, 0);
+    CHECK_INT(releases(env), 1);
+    CHECK_INT(fake_display_count(&env->display, ""), 0);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1); /* the file loads meanwhile */
+    CHECK_INT(phase(core), BS_PLAYBACK_STARTING);
+    advance(env, 10);
+    released(core, true);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    CHECK_INT(phase(core), BS_PLAYBACK_STARTING);
+    answer(env, true);
+    advance(env, 700);
+    loaded(core, 23.976023);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 4800);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 1);
+    test_env_free(env);
+}
+
+/* The first frame comes before the answer: it decides, holding for it. */
+static void test_with_release_a_first_frame_before_the_answer_holds_for_it(void)
+{
+    test_env *env = release_env();
+    bs_core *core = start_fps(env, NULL, 23.976);
+    play(core, 0);
+    loaded(core, 23.976023);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(fake_display_count(&env->display, ""), 0);
+    released(core, true);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    CHECK_INT(fake_display_count(&env->display, "switch"), 1);
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    test_env_free(env);
+}
+
+/* Auto-play's case, a film at another rate right after one: the switch
+ * waits for the answer, not the 6 s. */
+static void test_with_release_a_switch_right_after_a_film_waits_for_the_answer(void)
+{
+    test_env *env = release_env();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold_with_release(env);
+    press(core, BS_ACTION_BACK); /* release asked; not answered yet */
+    press(core, BS_ACTION_BACK);
+    play(core, 1);
+    loaded(core, 60.0); /* the display is still at 23.976: back to 60 */
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(fake_display_count(&env->display, ""), 1);
+    CHECK_INT(releases(env), 2); /* the one asked at Back serves */
+    advance(env, 25);
+    released(core, true);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@60");
+    answer(env, true);
+    advance(env, 4500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    test_env_free(env);
+}
+
+/* Audio plays again before the answer: it no longer counts, and the next
+ * change asks again. */
+static void test_with_release_an_answer_after_audio_played_again_is_ignored(void)
+{
+    test_env *env = release_env();
+    bs_core *core = start(env, NULL);
+    play_film_past_the_hold_with_release(env);
+    press(core, BS_ACTION_BACK);
+    press(core, BS_ACTION_SELECT); /* Play again at once */
+    loaded(core, FILM); /* already at 23.976: plays */
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    released(core, true);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    advance(env, 10000);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(releases(env), 3);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    released(core, true);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
+/* Back while the early switch waits: the answer switches nothing, and the
+ * next Play asks again rather than trusting it. */
+static void test_with_release_back_while_the_early_switch_waits_switches_nothing(void)
+{
+    test_env *env = release_env();
+    bs_core *core = start_fps(env, NULL, 23.976);
+    play(core, 0);
+    CHECK_INT(releases(env), 1);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    released(core, true);
+    CHECK_INT(fake_display_count(&env->display, ""), 0);
+    advance(env, 60000);
+    press(core, BS_ACTION_SELECT); /* Play again */
+    CHECK_INT(releases(env), 2);
+    CHECK_INT(fake_display_count(&env->display, ""), 0);
+    released(core, true);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    test_env_free(env);
+}
+
 /* ---- Switching early, from the catalog's frame rate ------------------------- */
 
 /* Radarr's mediaInfo says 23.976: the switch is asked before the file
@@ -982,6 +1209,15 @@ int main(void)
     RUN(test_with_the_audio_wait_playing_again_at_the_same_rate_keeps_the_mode);
     RUN(test_with_the_audio_wait_a_switch_right_after_a_film_holds_until_the_device_has_closed);
     RUN(test_with_the_audio_wait_closing_puts_it_back_at_once);
+    RUN(test_with_release_every_switch_waits_for_the_player_to_close_the_audio_device);
+    RUN(test_with_release_stopping_puts_it_back_as_soon_as_the_audio_device_has_closed);
+    RUN(test_with_release_a_player_that_cannot_close_it_falls_back_to_the_timer);
+    RUN(test_with_release_no_answer_goes_ahead_after_the_cap);
+    RUN(test_with_release_the_early_switch_waits_for_the_answer);
+    RUN(test_with_release_a_first_frame_before_the_answer_holds_for_it);
+    RUN(test_with_release_a_switch_right_after_a_film_waits_for_the_answer);
+    RUN(test_with_release_an_answer_after_audio_played_again_is_ignored);
+    RUN(test_with_release_back_while_the_early_switch_waits_switches_nothing);
     RUN(test_a_catalog_frame_rate_switches_before_the_first_frame);
     RUN(test_the_first_frame_before_the_early_answer_holds_for_it);
     RUN(test_a_first_frame_after_settle_starts_at_once);

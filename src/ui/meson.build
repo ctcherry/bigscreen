@@ -49,8 +49,13 @@ ui_keys_dep = declare_dependency(
 # and the window minimised or the display off counting as hidden
 # (window_os_win32.c; nothing on Linux), and ES_SYSTEM_REQUIRED beside
 # SDL's display-required during playback (keep_awake_win32.c).
+# Closing the audio device before a mode change (audio_sink.h, ticket 52c):
+# libpulse on Linux when its headers are there (the Flatpak's SDK has
+# them, for libmpv's ao_pulse), else audio_sink_none.c, as on Windows. Like
+# libmpv it is opened on first use (dynlib.h), not linked.
 if host_system == 'windows'
   ui_os_sources = files(
+    'audio_sink_none.c',
     'bench_os_win32.c',
     'display_target_win32.c',
     'dynlib_win32.c',
@@ -69,7 +74,9 @@ else
   ui_protocol_xml = meson.project_source_root() / 'protocols' / 'xdg-activation-v1.xml'
   # presentation-time (pacer_linux.c): whether each frame reached the screen, for the bench.
   ui_presentation_xml = meson.project_source_root() / 'protocols' / 'presentation-time.xml'
+  libpulse_dep = dependency('libpulse', required: false)
   ui_os_sources = files(
+    libpulse_dep.found() ? 'audio_sink_pulse.c' : 'audio_sink_none.c',
     'bench_os_linux.c',
     'display_target_linux.c',
     'dynlib_posix.c',
@@ -103,7 +110,8 @@ else
       command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'],
     ),
   ]
-  ui_os_deps = [wayland_client_dep, dependency('dl')]
+  ui_os_deps = [wayland_client_dep, dependency('dl'),
+                libpulse_dep.partial_dependency(compile_args: true, includes: true)]
 endif
 
 # libmpv's headers only: it is opened on the first Play (mpv_lazy.c, dynlib.h), not linked.

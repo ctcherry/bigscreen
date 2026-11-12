@@ -82,6 +82,8 @@ void bs_pb_switch_build_model(const bs_playback *p, bs_screen_model *model)
 }
 
 static void ask_restore(bs_core *core, bs_playback *p);
+static void decide(bs_core *core, bs_playback *p);
+static void early_switch(bs_core *core, bs_playback *p, double catalog_fps);
 
 /* ---- The audio device across mode changes (ticket 52) ---------------------- */
 
@@ -90,13 +92,26 @@ static void ask_restore(bs_core *core, bs_playback *p);
  * mode change retrains the HDMI link and renegotiates the ELD. linuxbox's
  * channel shift came after many changes made with it running. With the
  * Player's audio_release_ms > 0 (BIGSCREEN_EXP_AUDIO_AFTER_HOLD), no change
- * is asked until that long after audio last played. mpv loaded paused keeps
- * the device closed (measured: its stream stays inactive until `pause no`),
- * so the hold itself needs nothing. */
+ * is asked while the device may be open. mpv loaded paused keeps the device
+ * closed (measured: its stream stays inactive until `pause no`), so the
+ * hold itself needs nothing.
+ *
+ * Ticket 52c: with the Player's release_audio, every mode change first asks
+ * it to close the device (it suspends the idle sinks once mpv's audio
+ * output has closed, in about 15 to 35 ms on pipewire-pulse) and goes ahead
+ * on the answer. audio_release_ms stays as the cap on that wait, and as the
+ * rule when the answer is "couldn't" (not pipewire-pulse) or there is no
+ * release_audio: no change until that long after audio last played. */
 static int audio_release_ms(const bs_core *core)
 {
     const bs_player_port *player = bs_core_ports(core)->player;
     return player && player->audio_release_ms > 0 ? player->audio_release_ms : 0;
+}
+
+static bool can_release(const bs_core *core)
+{
+    const bs_player_port *player = bs_core_ports(core)->player;
+    return audio_release_ms(core) && player->release_audio;
 }
 
 void bs_pb_switch_audio_playing(bs_core *core, bs_playback *p, bool playing)
@@ -107,6 +122,11 @@ void bs_pb_switch_audio_playing(bs_core *core, bs_playback *p, bool playing)
         return;
     if (playing) {
         d->audio_open_until_ms = INT64_MAX;
+        /* The device opens again: a release asked or answered is moot. */
+        if (d->release == BS_PB_RELEASE_ASKED)
+            d->release_stale = true;
+        else
+            d->release = BS_PB_RELEASE_NONE;
         return;
     }
     int64_t until = bs_pb_monotonic_now(core) + release;
@@ -114,14 +134,60 @@ void bs_pb_switch_audio_playing(bs_core *core, bs_playback *p, bool playing)
         d->audio_open_until_ms = until; /* from playing, or a later guess */
 }
 
-/* Whether the audio device has closed; else when it will have. */
-static bool audio_quiet(const bs_core *core, const bs_playback *p, int64_t *until)
+/* The timer's rule: no change until audio_release_ms after audio last
+ * played. */
+static bool timer_quiet(const bs_core *core, const bs_playback *p, int64_t *until)
 {
     int64_t open_until = p->display.audio_open_until_ms;
-    if (!audio_release_ms(core) || open_until <= bs_pb_monotonic_now(core))
+    if (open_until <= bs_pb_monotonic_now(core))
         return true;
     *until = open_until;
     return false;
+}
+
+/* Whether a mode change may be asked now; else when to look again (the
+ * timer, or the cap on the Player's answer). With release_audio this asks
+ * the Player to close the device, unless audio is playing. */
+static bool audio_quiet(bs_core *core, bs_playback *p, int64_t *until)
+{
+    struct bs_pb_display *d = &p->display;
+    int release = audio_release_ms(core);
+    if (!release)
+        return true;
+    if (!can_release(core))
+        return timer_quiet(core, p, until);
+    int64_t now = bs_pb_monotonic_now(core);
+    switch (d->release) {
+    case BS_PB_RELEASE_CLOSED:
+        return true;
+    case BS_PB_RELEASE_FAILED:
+        return timer_quiet(core, p, until);
+    case BS_PB_RELEASE_ASKED:
+        if (now >= d->release_asked_ms + release)
+            return true; /* no answer: the cap */
+        *until = d->release_asked_ms + release;
+        return false;
+    default:
+        break;
+    }
+    if (d->audio_open_until_ms == INT64_MAX)
+        return timer_quiet(core, p, until); /* audio plays: nothing to close yet */
+    const bs_player_port *player = bs_core_ports(core)->player;
+    d->release = BS_PB_RELEASE_ASKED;
+    d->release_stale = false;
+    d->release_asked_ms = now;
+    BS_LOG_I("display", "asking the Player to close the audio device before the mode change");
+    player->release_audio(player->self);
+    *until = now + release;
+    return false;
+}
+
+/* A mode change is asked: the next one asks for a release of its own. A
+ * late answer to this one is then ignored. */
+static void release_used(bs_playback *p)
+{
+    p->display.release = BS_PB_RELEASE_NONE;
+    p->display.release_stale = false;
 }
 
 /* Puts the display back now, or once the audio device has closed. */
@@ -135,7 +201,7 @@ static void restore_when_quiet(bs_core *core, bs_playback *p)
         return;
     }
     d->restore_due_ms = until;
-    BS_LOG_I("display", "putting the display back in %lld ms, once the audio device has closed",
+    BS_LOG_I("display", "the display goes back once the audio device has closed (at most %lld ms)",
              (long long)(until - bs_pb_monotonic_now(core)));
 }
 
@@ -163,6 +229,56 @@ void bs_pb_switch_restore_now(bs_core *core, bs_playback *p)
     d->restore_due_ms = 0;
     if (d->switched && d->pending == BS_PB_DISPLAY_IDLE)
         ask_restore(core, p);
+}
+
+bool bs_pb_switch_on_audio_released(bs_core *core, bs_playback *p, bool closed)
+{
+    struct bs_pb_display *d = &p->display;
+    if (d->release != BS_PB_RELEASE_ASKED) {
+        BS_LOG_D("display", "the audio device's release came after the mode change went ahead: ignored");
+        return false;
+    }
+    long long took = (long long)(bs_pb_monotonic_now(core) - d->release_asked_ms);
+    if (d->release_stale) {
+        BS_LOG_D("display", "the audio device's release came after audio played again: ignored");
+        release_used(p);
+    } else if (closed) {
+        d->release = BS_PB_RELEASE_CLOSED;
+        BS_LOG_I("display", "the audio device has closed (%lld ms after asking)", took);
+    } else {
+        d->release = BS_PB_RELEASE_FAILED;
+        int64_t left = d->audio_open_until_ms - bs_pb_monotonic_now(core);
+        BS_LOG_W("display", "the Player couldn't close the audio device (answered in %lld ms): %s", took,
+                 left > 0 ? "waiting for the timer" : "the timer has run out, going ahead");
+    }
+    /* Whatever waits for the device goes on, or asks again. */
+    bool changed = false;
+    if (d->restore_due_ms > 0) {
+        int64_t until = 0;
+        if (audio_quiet(core, p, &until)) {
+            d->restore_due_ms = 0;
+            if (d->switched && d->pending == BS_PB_DISPLAY_IDLE)
+                ask_restore(core, p);
+        } else {
+            d->restore_due_ms = until;
+        }
+    }
+    if (p->active && p->phase == BS_PLAYBACK_HOLD && p->quiet_wait) {
+        p->quiet_wait = false;
+        decide(core, p);
+        changed = true;
+    }
+    if (p->active && p->early_wait_fps > 0) {
+        double fps = p->early_wait_fps;
+        p->early_wait_fps = 0;
+        early_switch(core, p, fps);
+    }
+    /* Closed, and nothing went ahead on it (the session ended meanwhile,
+     * say): a later change asks afresh. ("Couldn't" stays: the timer's rule
+     * holds until the next change is asked.) */
+    if (d->release == BS_PB_RELEASE_CLOSED)
+        release_used(p);
+    return changed;
 }
 
 /* ---- Starting ------------------------------------------------------------- */
@@ -241,6 +357,7 @@ static bool ask_switch(bs_core *core, bs_playback *p, const bs_display_mode *cur
     BS_LOG_I("display", "%.3f fps%s: switching %dx%d@%.3f Hz to %.3f Hz", fps, note, cur->width, cur->height,
              cur->refresh_hz, target);
     d->asked_ms = bs_pb_monotonic_now(core);
+    release_used(p);
     if (!port->request_mode(port->self, &want))
         return false;
     d->switched_before = d->switched;
@@ -288,8 +405,9 @@ static void decide(bs_core *core, bs_playback *p)
     int64_t quiet_at = 0;
     if (!audio_quiet(core, p, &quiet_at)) {
         /* Audio played moments ago: wait for the device to close. */
-        BS_LOG_I("display", "%.3f fps: holding %lld ms for the audio device to close before switching",
-                 p->content_fps, (long long)(quiet_at - bs_pb_monotonic_now(core)));
+        BS_LOG_I("display", "%.3f fps: holding %s%lld ms for the audio device to close before switching",
+                 p->content_fps, p->display.release == BS_PB_RELEASE_ASKED ? "at most " : "",
+                 (long long)(quiet_at - bs_pb_monotonic_now(core)));
         hold_until(core, p, quiet_at);
         p->quiet_wait = true;
         return;
@@ -313,15 +431,9 @@ void bs_pb_switch_decide(bs_core *core, bs_playback *p) { decide(core, p); }
  * stays STARTING (the hold screen shows, mpv is paused); the first frame
  * checks mpv's rate against the catalog's (early_check). Anything that
  * stops an early switch leaves it to the first frame, as before. */
-void bs_pb_switch_early(bs_core *core, bs_playback *p, double catalog_fps)
+static void early_switch(bs_core *core, bs_playback *p, double catalog_fps)
 {
     struct bs_pb_display *d = &p->display;
-    p->early_fps = 0;
-    p->early_failed = false;
-    d->restore_due_ms = 0; /* a new session decides the rate (ticket 52) */
-    int64_t quiet_at = 0;
-    if (!audio_quiet(core, p, &quiet_at))
-        return; /* the audio device is still open: the first frame decides */
     if (catalog_fps <= 0 || !p->active || p->phase != BS_PLAYBACK_STARTING || d->pending != BS_PB_DISPLAY_IDLE ||
         d->absent || d->lost || !bs_core_config(core)->playback.refresh_rate_switching)
         return;
@@ -331,11 +443,29 @@ void bs_pb_switch_early(bs_core *core, bs_playback *p, double catalog_fps)
     double target = bs_display_switch_target(cur.refresh_hz, catalog_fps);
     if (target <= 0)
         return; /* it matches (or nothing fits): the first frame decides */
+    int64_t quiet_at = 0;
+    if (!audio_quiet(core, p, &quiet_at)) {
+        /* The audio device may still be open. With release_audio the
+         * switch waits for the Player's answer (ticket 52c); else the
+         * first frame decides, holding until the timer. */
+        if (d->release == BS_PB_RELEASE_ASKED)
+            p->early_wait_fps = catalog_fps;
+        return;
+    }
     if (!ask_switch(core, p, &cur, target, catalog_fps, " (the catalog's, before the first frame)")) {
         BS_LOG_D("display", "couldn't ask early for %.3f Hz: the first frame decides", target);
         return;
     }
     p->early_fps = catalog_fps;
+}
+
+void bs_pb_switch_early(bs_core *core, bs_playback *p, double catalog_fps)
+{
+    p->early_fps = 0;
+    p->early_failed = false;
+    p->early_wait_fps = 0;
+    p->display.restore_due_ms = 0; /* a new session decides the rate (ticket 52) */
+    early_switch(core, p, catalog_fps);
 }
 
 /* The early switch is answered and the first frame is in: check mpv's
@@ -381,6 +511,7 @@ static void early_check(bs_core *core, bs_playback *p)
 
 void bs_pb_switch_on_loaded(bs_core *core, bs_playback *p, double fps)
 {
+    p->early_wait_fps = 0; /* still waiting for the audio device: the first frame decides */
     p->content_fps = fps > 0 ? fps : 0;
     if (p->early_fps > 0 && p->content_fps <= 0)
         p->content_fps = p->early_fps; /* mpv can't tell: the catalog's stands */
@@ -417,6 +548,7 @@ static void ask_restore(bs_core *core, bs_playback *p)
     }
     BS_LOG_I("display", "putting the display back: %.3f Hz to %.3f Hz", now.refresh_hz, d->original.refresh_hz);
     d->asked_ms = bs_pb_monotonic_now(core);
+    release_used(p);
     if (!port->restore_mode(port->self, &d->original)) {
         BS_LOG_W("display", "couldn't ask to put the display back to %.3f Hz; the marker stays for the next start",
                  d->original.refresh_hz);

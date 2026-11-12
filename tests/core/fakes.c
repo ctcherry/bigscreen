@@ -386,6 +386,7 @@ static void player_set_sub(void *self, int64_t id)
 }
 static void player_stop(void *self) { record(self, bs_xstrdup("stop")); }
 static void player_fps(void *self, double fps) { record(self, bs_xasprintf("display-fps-override %g", fps)); }
+void fake_player_release_audio(void *self) { record(self, bs_xstrdup("release audio")); }
 
 void fake_player_init(fake_player *player)
 {
