@@ -312,6 +312,11 @@ static void hold_awake(loop *L, bs_keep_awake want)
                                           "(the standby phase still turns the display off when asked)"
                                         : "the screensaver and sleep are allowed again");
     }
+    /* The bench's standby phase lets go of the display alone (the
+     * screensaver hold stays), and takes it again. */
+    if (L->bench && want.screensaver && L->held.screensaver && want.display != L->held.display)
+        BS_LOG_I("bench", "%s", want.display ? "display hold taken again"
+                                             : "display hold released for the standby display-off");
     bs_ui_keep_awake_os(want); /* after SDL's, which it replaces on Windows */
     L->held = want;            /* either way, don't retry every frame */
 }
