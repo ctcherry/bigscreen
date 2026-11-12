@@ -52,4 +52,11 @@ bs_color bs_accent_on_of(bs_rgb accent);
 #define BS_RAIL_ICON_DIM ((bs_color){1, 1, 1, 0.6f})
 bs_color bs_rail_icon_color_of(bs_rgb accent, bool notices, bool lit);
 
+/* The rail's labels (ticket 59b) follow the icons: the current or focused
+ * row's label is full white, the others the same white at 0.75, a touch
+ * brighter than the 0.6 icons since text is thin. Never the accent. */
+#define BS_RAIL_LABEL_LIT ((bs_color){1, 1, 1, 1})
+#define BS_RAIL_LABEL_DIM ((bs_color){1, 1, 1, 0.75f})
+bs_color bs_rail_label_color_of(bool lit);
+
 #endif

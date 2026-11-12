@@ -168,6 +168,6 @@ void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text 
         if (label)
             bs_text_draw(text, i == r->focus_entry ? BS_FONT_SEMIBOLD : BS_FONT_MEDIUM, LABEL_SIZE, LABEL_X,
                          cy + LABEL_SIZE * 0.36f, label,
-                         with_alpha(i == r->focus_entry ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.75f}, t));
+                         with_alpha(bs_rail_label_color_of(i == r->current || i == r->focus_entry), t));
     }
 }
