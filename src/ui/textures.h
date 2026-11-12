@@ -138,6 +138,14 @@ void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h);
  * (BIGSCREEN_EXP_RETURN_STORAGE=0: not). New storage in the next frames
  * is logged with what it was for. Returns the ms it took. */
 double bs_textures_cover(bs_textures *tc, bool covered);
+/* Ticket 57: the first frame is on screen (the loop calls it once, after
+ * its swap). With uploads on the loop, storage of the size Home's first
+ * poster and landscape cards are decoded at on this framebuffer, with
+ * their mip chains, is made now and pooled, so their uploads take it
+ * rather than make the driver's first storage of that size on a frame
+ * (BIGSCREEN_EXP_FIRST_STORAGE=0: not). Logged, and so is each kind's
+ * first upload: that storage taken, or new storage made. */
+void bs_textures_first_frame_shown(bs_textures *tc);
 /* The Artwork Pipeline (may be NULL): a texture bs_textures_get finds
  * missing (on screen, its file not made yet) asks it to hurry that handle
  * (bs_artwork_hurry), at most once a second each, so on a cold cache the

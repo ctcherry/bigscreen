@@ -239,6 +239,8 @@ bool bs_renderer_pump_uploads(bs_renderer *r, double now_ms)
     return bs_textures_pump(r->textures, now_ms, BS_UPLOAD_BUDGET_IDLE_MS);
 }
 
+void bs_renderer_first_frame_shown(bs_renderer *r) { bs_textures_first_frame_shown(r->textures); }
+
 void bs_renderer_art_ready(bs_renderer *r, const char *handle) { bs_textures_art_ready(r->textures, handle); }
 
 bs_textures *bs_renderer_textures(bs_renderer *r) { return r->textures; }

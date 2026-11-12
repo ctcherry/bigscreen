@@ -132,6 +132,57 @@ static void test_caps_grow_with_the_framebuffer_up_to_a_limit(void)
     CHECK(bs_fit_scale_cap(48 * mb, 0, 0, 4) == 48 * mb);
 }
 
+/* What art_codec.c decodes a w x h JPEG of this kind at: the scale its
+ * loop picks, each side rounded up as libjpeg's output_width is. */
+static void decoded(bs_fit_kind kind, int w, int h, int fb_w, int fb_h, int *out_w, int *out_h)
+{
+    int min_w, min_h;
+    bs_fit_min_size(kind, w, h, fb_w, fb_h, &min_w, &min_h);
+    int m = 8;
+    for (int s = 1; s <= 8; s++)
+        if ((long long)w * s / 8 >= min_w && (long long)h * s / 8 >= min_h) {
+            m = s;
+            break;
+        }
+    *out_w = (w * m + 7) / 8;
+    *out_h = (h * m + 7) / 8;
+}
+
+/* Ticket 57: the pool's pre-made entry for the first cards is the size
+ * their art decodes at (the pool takes only an exact size and levels). */
+static void test_the_first_cards_storage_is_the_size_their_art_decodes_at(void)
+{
+    int w, h;
+    bs_fit_decoded_size(BS_FIT_CARD, 480, 720, 1920, 1080, true, &w, &h);
+    CHECK_INT(w, 240); /* winbox's "240x360 with mips" */
+    CHECK_INT(h, 360);
+    bs_fit_decoded_size(BS_FIT_CARD, 800, 450, 1920, 1080, true, &w, &h);
+    CHECK_INT(w, 500);
+    CHECK_INT(h, 282); /* 281.25 rounded up, as libjpeg does */
+    bs_fit_decoded_size(BS_FIT_CARD, 480, 720, 3840, 2160, true, &w, &h);
+    CHECK_INT(w, 480);
+    CHECK_INT(h, 720);
+    bs_fit_decoded_size(BS_FIT_CARD, 800, 450, 3840, 2160, true, &w, &h);
+    CHECK_INT(w, 800);
+    CHECK_INT(h, 450);
+    /* Unfitted (BIGSCREEN_ART_FIT=0): the file's size. */
+    bs_fit_decoded_size(BS_FIT_CARD, 800, 450, 1920, 1080, false, &w, &h);
+    CHECK_INT(w, 800);
+    CHECK_INT(h, 450);
+    /* Every framebuffer: the same as the decoder's own choice. */
+    static const int fbs[][2] = {{1920, 1080}, {3840, 2160}, {3840, 2015}, {2560, 1440}, {1280, 720},
+                                 {1366, 768},  {960, 540},   {1920, 1200}, {800, 600},   {7680, 4320}};
+    static const int files[][2] = {{480, 720}, {800, 450}};
+    for (size_t i = 0; i < sizeof fbs / sizeof *fbs; i++)
+        for (size_t f = 0; f < 2; f++) {
+            int dw, dh;
+            decoded(BS_FIT_CARD, files[f][0], files[f][1], fbs[i][0], fbs[i][1], &dw, &dh);
+            bs_fit_decoded_size(BS_FIT_CARD, files[f][0], files[f][1], fbs[i][0], fbs[i][1], true, &w, &h);
+            CHECK_INT(w, dw);
+            CHECK_INT(h, dh);
+        }
+}
+
 int main(void)
 {
     RUN(test_a_poster_at_1080p_decodes_at_half);
@@ -145,5 +196,6 @@ int main(void)
     RUN(test_decoded_art_goes_stale_after_keep_frames);
     RUN(test_over_cap_drops_the_first_until_under);
     RUN(test_caps_grow_with_the_framebuffer_up_to_a_limit);
+    RUN(test_the_first_cards_storage_is_the_size_their_art_decodes_at);
     return test_report();
 }

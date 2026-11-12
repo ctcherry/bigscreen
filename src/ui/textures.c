@@ -310,6 +310,12 @@ struct bs_textures {
     size_t slow_lines;
     double return_make_max_ms, return_frame_max_ms, return_storage_max_ms; /* since the last read */
     double return_make_worst_ms, return_frame_worst_ms; /* the whole run, for the log */
+    /* Ticket 57: storage for the first poster and landscape card, made
+     * after the first frame (BIGSCREEN_EXP_FIRST_STORAGE), and whether
+     * each kind's first upload has been logged. */
+    bool first_storage, first_made;
+    GLuint first_ids[2]; /* pooled until an upload takes them */
+    bool first_logged[2];
 };
 
 static unsigned hash(const char *handle, bs_art_variant v)
@@ -515,6 +521,7 @@ bs_textures *bs_textures_create(const char *art_dir)
         BS_LOG_I("ui", "art texture pool keeps its oldest when full (BIGSCREEN_EXP_POOL_ROTATE=0)");
     tc->pin_covered = env_on("BIGSCREEN_EXP_PIN_COVERED");
     tc->return_storage = env_on("BIGSCREEN_EXP_RETURN_STORAGE");
+    tc->first_storage = env_on("BIGSCREEN_EXP_FIRST_STORAGE");
     if (!tc->pin_covered || !tc->return_storage)
         BS_LOG_I("ui", "across playback: the covered screen's art %s, storage for the return %s",
                  tc->pin_covered ? "kept" : "evictable (BIGSCREEN_EXP_PIN_COVERED=0)",
@@ -1321,6 +1328,93 @@ static void warm_up_storage(bs_textures *tc)
              t1 - t0, t2 - t1, WARM_SIDE, WARM_SIDE, levels, ring ? "staging ring" : "own buffer");
 }
 
+/* Ticket 57: on winbox (NVIDIA) the first card's new storage at
+ * launch took 21-40 ms (a 240x360 poster with mips), even after
+ * warm_up_storage: the driver's first storage of that size. Once the
+ * first frame is on screen, storage of the size Home's first poster and
+ * landscape cards decode at on this framebuffer (texture_rules.h), with
+ * their mip chains, is made and pooled, where those uploads take it. The
+ * first frame doesn't wait for it, and the art for it is still decoding
+ * on the loaders meanwhile (asked for at the first frame's end). Only
+ * when the loop uploads: the upload thread makes storage off the loop.
+ * BIGSCREEN_EXP_FIRST_STORAGE=0 turns it off. */
+static const struct {
+    bs_art_variant variant;
+    int w, h; /* the standard file (artwork.h) */
+    const char *name;
+} first_cards[2] = {
+    {BS_ART_CARD, BS_ART_POSTER_W, BS_ART_POSTER_H, "poster"},
+    {BS_ART_LANDSCAPE, BS_ART_LANDSCAPE_W, BS_ART_LANDSCAPE_H, "landscape"},
+};
+
+void bs_textures_first_frame_shown(bs_textures *tc)
+{
+    if (tc->first_made)
+        return;
+    tc->first_made = true;
+    if (!tc->first_storage || tc->gl_thread || !tc->storage || tc->fb_w <= 0 || tc->fb_h <= 0) {
+        BS_LOG_I("ui", "art: no storage made for the first cards (%s)",
+                 !tc->first_storage ? "BIGSCREEN_EXP_FIRST_STORAGE=0"
+                 : tc->gl_thread    ? "the upload thread makes it"
+                 : !tc->storage     ? "no texture storage"
+                                    : "no framebuffer yet");
+        return;
+    }
+    char line[256];
+    size_t len = 0;
+    double t0 = bs_mono_ms();
+    for (int k = 0; k < 2; k++) {
+        double m0 = bs_mono_ms();
+        int w, h;
+        bs_fit_decoded_size(BS_FIT_CARD, first_cards[k].w, first_cards[k].h, tc->fb_w, tc->fb_h, tc->fit, &w, &h);
+        int levels = bs_image_mip_levels(w, h);
+        GLuint id = 0;
+        glGenTextures(1, &id);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0); /* the pixel below is client memory */
+        glBindTexture(GL_TEXTURE_2D, id);
+        glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, w, h);
+        /* A pixel into each level, so a driver that allocates lazily does
+         * it now. The upload that takes it overwrites every row of every
+         * level, and it is drawn only once that upload's fence has
+         * signalled, as any pooled texture. */
+        static const uint8_t px[4] = {0, 0, 0, 255};
+        for (int l = 0; l < levels; l++)
+            glTexSubImage2D(GL_TEXTURE_2D, l, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        if (pool_put(tc, (bs_texture){.id = id, .w = w, .h = h}, levels)) {
+            tc->first_ids[k] = id;
+        } else {
+            glDeleteTextures(1, &id);
+        }
+        len += (size_t)snprintf(line + len, sizeof line - len, "%s%s %dx%d (%d levels) %.2f ms", len ? ", " : "",
+                                first_cards[k].name, w, h, levels, bs_mono_ms() - m0);
+    }
+    glFlush(); /* start it now, while the loop waits for the art */
+    BS_LOG_I("ui", "art: storage for the first cards made and pooled after the first frame, before any card upload, "
+                   "in %.2f ms: %s",
+             bs_mono_ms() - t0, line);
+}
+
+/* Ticket 57: each first-card kind's first upload on the loop, logged: the
+ * storage made after the first frame taken, or new storage made. */
+static void note_first_card(bs_textures *tc, const entry *e, bool made, double took)
+{
+    for (int k = 0; k < 2; k++) {
+        if (e->variant != first_cards[k].variant || tc->first_logged[k])
+            continue;
+        tc->first_logged[k] = true;
+        if (!made && tc->first_ids[k] && e->tex.id == tc->first_ids[k])
+            BS_LOG_I("ui", "art: the first %s card's upload took the storage made after the first frame (%dx%d), "
+                           "no new storage",
+                     first_cards[k].name, e->pixels.w, e->pixels.h);
+        else
+            BS_LOG_I("ui", "art: the first %s card's upload %s %.2f ms (%dx%d%s)", first_cards[k].name,
+                     made ? "made new storage" : "took other pooled storage", took, e->pixels.w, e->pixels.h,
+                     e->levels > 1 ? " with mips" : "");
+        tc->first_ids[k] = 0;
+    }
+}
+
 /* The next rows of tc->cur's current level, at most max_bytes (at least
  * a row), staged and copied into the texture; false if the ring is full. */
 static bool upload_chunk(bs_textures *tc, struct up_frame *f, size_t max_bytes)
@@ -1520,6 +1614,7 @@ static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
                 tc->make_ms = estimate(tc->make_ms, took, 0.2);
                 tc->made_frame = tc->frame + 1;
             }
+            note_first_card(tc, tc->cur, made, took);
             stepped = true;
             if (made && alone)
                 break;
