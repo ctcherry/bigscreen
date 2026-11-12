@@ -57,6 +57,13 @@ bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags);
  * The CLI uses this at launch and again for Try again. */
 bs_core *bs_core_open_for_startup(const bs_startup *startup, const bs_ports *ports, const bs_dirs *dirs,
                                   bool run_background_checks);
+/* The app is closing (ticket 55): ends a playback session, whatever
+ * overlay is open over it, while the Player, the Display adapter and the
+ * art workers can still take the commands. Every exit path calls it before
+ * tearing anything down (the window's loop as it ends, the CLI after the
+ * window); bs_core_close then has no session left to end. Again is
+ * harmless. */
+void bs_core_closing(bs_core *core);
 void bs_core_close(bs_core *core);
 
 /* An Action from the Input Mapper (see action.h). */

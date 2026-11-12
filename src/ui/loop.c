@@ -624,12 +624,15 @@ static bool showing_video(const loop *L, const bs_screen_model *model)
     return L->opt->player && model->playback.video;
 }
 
-/* Closing mid-film: stop it as Back would (the Resume Point is saved),
- * while the Player can still take the command. Again is harmless. */
+/* Closing mid-film: end the session (the Resume Point is saved) while
+ * the Player can still take the command, whichever way the loop ends
+ * (quit, the screenshot dev aid, the session's end, the bench). Not as a
+ * stop Action: an overlay on top, the track picker, would take it, and the
+ * session would end only in bs_core_close, after the art workers and the
+ * Player are gone (ticket 55). Again is harmless. */
 static void stop_for_closing(loop *L)
 {
-    if (L->core && bs_core_model(L->core)->playback.phase != BS_PLAYBACK_OFF)
-        bs_core_on_action(L->core, &(bs_action_event){.action = BS_ACTION_STOP});
+    bs_core_closing(L->core);
     if (L->core)
         follow_playback(L, bs_core_model(L->core));
     else if (L->screensaver_off) {
