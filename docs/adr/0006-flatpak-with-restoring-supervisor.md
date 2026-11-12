@@ -33,3 +33,7 @@ After a release the supervisor skips its exit-time marker restore and socket unl
 ## Amendment: the supervisor is Linux-only (Windows port)
 
 The forking supervisor is how Linux restores the display after a crash. Windows runs one process and relies on the OS reverting a `CDS_FULLSCREEN` mode, with the marker and next-start backstop kept; see ADR 0011. The single-instance logic and the marker rules become shared code over per-OS primitives, and the fork watcher becomes the Linux implementation of a platform-private watcher.
+
+## Note (2026-11-12): names that have moved
+
+Two names above are stale. The Supervisor's code is no longer `src/cli/supervisor.c`; it is the Linux watcher, `src/cli/watcher_linux.c` (`bs_watcher_start`, declared in `src/cli/watcher.h`), and its test is `tests/cli/test_cli_supervisor.c` with `fake_supervised_app.c`. `bs_supervisor_closing()` is now `bs_instance_closing()` in `src/platform/instance.c` (declared in `instance.h`; commit `323e517` moved it into the instance layer), which runs the watcher's hook (`send_closing` in `watcher_linux.c`, set with `bs_instance_set_release_hook`) once the lock is let go. The behaviour described is unchanged.
