@@ -48,6 +48,10 @@
  *   BIGSCREEN_BENCH_DPMS=1        turn the display off at the start of the standby phase
  *                                 and on at its end (bench_os.h: `kscreen-doctor --dpms`
  *                                 on Linux; SC_MONITORPOWER, then a SendInput move, on Windows)
+ *
+ * The screensaver and the display's and system's sleep are held off for the
+ * whole run (keep_awake.h, ticket 65), except that the display hold is let
+ * go while BIGSCREEN_BENCH_DPMS has the display off.
  *   BIGSCREEN_BENCH_SHORT=1       a quarter-length script, for mechanics checks
  *   BIGSCREEN_BENCH_LAYERS=1      GPU time per layer (gfx.h's timestamps) in the report and JSON
  *   BIGSCREEN_BENCH_DRIVER_BASELINE="threads=<n>,rate=<per s>"
@@ -91,6 +95,10 @@ void bs_bench_destroy(bs_bench *b);
 /* Top of each loop iteration. Runs the script; false once it is over (the
  * loop should quit). */
 bool bs_bench_poll(bs_bench *b, bs_core *core, double now_ms);
+/* The standby phase is turning the display off (BIGSCREEN_BENCH_DPMS):
+ * the loop lets go of its display hold meanwhile (keep_awake.h). False
+ * for NULL. */
+bool bs_bench_display_off(const bs_bench *b);
 /* When the script next needs the loop (monotonic ms), or -1. */
 double bs_bench_next_deadline_ms(const bs_bench *b);
 

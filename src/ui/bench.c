@@ -30,6 +30,7 @@
 #define QUIET_BEFORE_SCRIPT_MS 6500.0 /* the model must have held still this long (the rail collapses ~5 s in) */
 #define QUIET_GIVE_UP_AFTER_HOME_MS 25000.0
 #define HIDE_GRACE_MS 600.0 /* the window needs a moment to be hidden / the output to stall */
+#define DPMS_AFTER_HOLD_MS 100.0 /* the display hold let go (S_HOLD) to the display turned off (S_DPMS) */
 /* The idle phase starts once no frame has been drawn for this long, so the
  * art has finished loading and the last frame's work has settled. */
 #define IDLE_SETTLE_MS 3000.0
@@ -161,7 +162,7 @@ typedef struct phase {
     double return_make_max_ms, return_frame_max_ms, return_storage_ms;
 } phase;
 
-typedef enum step_kind { S_PHASE, S_KEY, S_ACT, S_MIN, S_RESTORE, S_DPMS, S_ANNOUNCE, S_END } step_kind;
+typedef enum step_kind { S_PHASE, S_KEY, S_ACT, S_MIN, S_RESTORE, S_HOLD, S_DPMS, S_ANNOUNCE, S_END } step_kind;
 typedef struct step {
     double at;
     step_kind kind;
@@ -198,6 +199,7 @@ struct bs_bench {
     bool short_run;
     int standby_s;
     bool dpms;
+    bool display_off; /* S_HOLD: the display may go off (keep_awake.h) */
     double standby_grace_s;
     char *json_path;
 
@@ -515,8 +517,12 @@ static void build_script(bs_bench *b)
 
     if (b->standby_s > 0) {
         add_step(b, t, S_PHASE, NULL, P_STANDBY);
-        if (b->dpms)
-            add_step(b, t, S_DPMS, NULL, 0);
+        if (b->dpms) {
+            /* The loop lets go of the display (keep_awake.h) before it is
+             * turned off: S_HOLD, a loop pass, then S_DPMS. */
+            add_step(b, t, S_HOLD, NULL, 1);
+            add_step(b, t + DPMS_AFTER_HOLD_MS, S_DPMS, NULL, 0);
+        }
         double len = b->standby_s * 1000.0;
         for (double u = 1000; u < len; u += 1000)
             key_tap(b, t + u, ((int)(u / 1000) & 1) ? "Right" : "Left");
@@ -524,6 +530,7 @@ static void build_script(bs_bench *b)
         add_step(b, t, S_PHASE, NULL, -1); /* the TV coming back is not measured */
         if (b->dpms) {
             add_step(b, t, S_DPMS, NULL, 1);
+            add_step(b, t, S_HOLD, NULL, 0);
             t += 3000;
         } else {
             add_step(b, t, S_ANNOUNCE, NULL, 0);
@@ -575,6 +582,9 @@ static void run_step(bs_bench *b, bs_core *core, const step *s, double now)
         break;
     case S_RESTORE:
         SDL_RestoreWindow(b->win);
+        break;
+    case S_HOLD:
+        b->display_off = s->arg != 0;
         break;
     case S_DPMS:
         if (s->arg)
@@ -633,6 +643,8 @@ bool bs_bench_poll(bs_bench *b, bs_core *core, double now)
     }
     return true;
 }
+
+bool bs_bench_display_off(const bs_bench *b) { return b && b->display_off; }
 
 double bs_bench_next_deadline_ms(const bs_bench *b)
 {

@@ -19,6 +19,7 @@
 #include "ui/bench.h"
 #include "ui/bench_os.h"
 #include "ui/cold_start.h"
+#include "ui/keep_awake.h"
 #include "ui/keep_awake_os.h"
 #include "ui/keys.h"
 #include "ui/mono.h"
@@ -87,7 +88,7 @@ typedef struct loop {
     char *dev_next;         /* where the next token starts in it */
     double dev_resume_ms;   /* DEV_SENDING: when the next token goes */
     double shot_ms;         /* DEV_FINISHING: when the shot was written */
-    bool screensaver_off;   /* inhibited for the playback session */
+    bs_keep_awake held;     /* what is kept awake now (keep_awake.h) */
     bs_devices *devices;    /* pads, mouse, the pointer's hiding (devices.c) */
     int sub_pos;            /* mpv sub-pos as last set; 0 = not yet */
     bs_bench *bench;        /* --bench's hooks (bench.c); NULL otherwise */
@@ -293,21 +294,37 @@ static void send_action(loop *L, bs_action a, bs_action_phase phase)
     after_input(L);
 }
 
-/* Playback: the screensaver and lock are inhibited for the whole session
- * (SDL_HINT_VIDEO_ALLOW_SCREENSAVER lets the TV sleep the rest of the
- * time); on Windows the system is held awake too (keep_awake_os.h). The
- * pointer follows devices.c's one rule (1 s still in playback). */
+/* Keeping awake (keep_awake.h): the screensaver, the display's and the
+ * system's sleep, as `want` says. --bench logs it once each way. */
+static void hold_awake(loop *L, bs_keep_awake want)
+{
+    if (bs_keep_awake_same(want, L->held))
+        return;
+    if (want.screensaver != L->held.screensaver) {
+        if (want.screensaver ? SDL_DisableScreenSaver() : SDL_EnableScreenSaver())
+            BS_LOG_D("ui", "screensaver %s", want.screensaver ? "inhibited" : "allowed again");
+        else
+            BS_LOG_W("ui", "couldn't %s the screensaver: %s", want.screensaver ? "inhibit" : "re-enable",
+                     SDL_GetError());
+        if (L->bench)
+            BS_LOG_I("bench", "%s", want.screensaver
+                                        ? "the screensaver and display and system sleep are held off for the whole run "
+                                          "(the standby phase still turns the display off when asked)"
+                                        : "the screensaver and sleep are allowed again");
+    }
+    bs_ui_keep_awake_os(want); /* after SDL's, which it replaces on Windows */
+    L->held = want;            /* either way, don't retry every frame */
+}
+
+/* Playback: the screensaver and lock are inhibited for the whole session,
+ * and --bench for its whole run (SDL_HINT_VIDEO_ALLOW_SCREENSAVER lets the
+ * TV sleep the rest of the time); on Windows the system is held awake too
+ * (keep_awake_os.h). The pointer follows devices.c's one rule (1 s still
+ * in playback). */
 static void follow_playback(loop *L, const bs_screen_model *model)
 {
-    bool session = model->playback.phase != BS_PLAYBACK_OFF;
-    if (session != L->screensaver_off) {
-        if (session ? SDL_DisableScreenSaver() : SDL_EnableScreenSaver())
-            BS_LOG_D("ui", "screensaver %s", session ? "inhibited" : "allowed again");
-        else
-            BS_LOG_W("ui", "couldn't %s the screensaver: %s", session ? "inhibit" : "re-enable", SDL_GetError());
-        bs_ui_keep_awake_os(session); /* after SDL's, which it replaces on Windows */
-        L->screensaver_off = session; /* either way, don't retry every frame */
-    }
+    hold_awake(L, bs_keep_awake_want(model->playback.phase != BS_PLAYBACK_OFF, L->bench != NULL,
+                                     bs_bench_display_off(L->bench)));
     /* Subtitles move up out of the overlay's way, and a little for the
      * mini bar. */
     int sub_pos = model->playback.overlay ? 68 : model->playback.mini_bar ? 80 : 100;
@@ -692,7 +709,8 @@ static bool showing_video(const loop *L, const bs_screen_model *model)
 
 /* Closing mid-film: end the session (the Resume Point is saved) while
  * the Player can still take the command, whichever way the loop ends
- * (quit, the screenshot dev aid, the session's end, the bench). Not as a
+ * (quit, the screenshot dev aid, the session's end, the bench), and let
+ * the screensaver and sleep back in. Not as a
  * stop Action: an overlay on top, the track picker, would take it, and the
  * session would end only in bs_core_close, after the art workers and the
  * Player are gone (ticket 55). Again is harmless. */
@@ -701,10 +719,7 @@ static void stop_for_closing(loop *L)
     bs_core_closing(L->core);
     if (L->core)
         follow_playback(L, bs_core_model(L->core));
-    else if (L->screensaver_off) {
-        SDL_EnableScreenSaver();
-        bs_ui_keep_awake_os(false);
-    }
+    hold_awake(L, bs_keep_awake_want(false, false, false)); /* the bench's too */
 }
 
 /* The cold start ends at the first Home frame with cards (as --bench
@@ -969,7 +984,8 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     bool awaited = false;
     setlocale(LC_TIME, ""); /* "Ends at" follows the Household's 12/24-hour clock */
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1"); /* let the TV sleep */
-    SDL_SetHint(SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME, "Playing a video"); /* the inhibit, while playing */
+    /* The inhibit's reason, while playing (or for the whole bench). */
+    SDL_SetHint(SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME, opt->bench ? "Running a benchmark" : "Playing a video");
     SDL_SetHint(SDL_HINT_APP_ID, "io.github.ctcherry.bigscreen");
     /* ADR 0004: SDL never polls the pads behind the loop's back; the pad
      * watcher wakes it and it calls SDL_UpdateJoysticks (devices.c). */
@@ -1106,6 +1122,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         /* The baseline sample is a pause in the cold start (bs_cold_pause):
          * this step is the rest of the bench's setup, not the program cache. */
         t_bench = bs_cold_span_ms(t_b, bs_mono_ms());
+        hold_awake(&L, bs_keep_awake_want(false, true, false)); /* from here, not the first pass */
     }
     double t_cache = bs_mono_ms();
     bs_gfx_set_program_cache(opt->cache_dir);
@@ -1152,6 +1169,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
 
 out:
     await_core(L.core, opt, &awaited); /* a failure before the first frame: nothing left running */
+    hold_awake(&L, bs_keep_awake_want(false, false, false)); /* the bench's, when the loop never ran */
     bs_window_os_detach(L.winos);
     bs_ui_raise_detach();
     bs_devices_stop(L.devices);
