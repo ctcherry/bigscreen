@@ -370,6 +370,19 @@ static void test_unknown_keys_warn_and_do_not_fail(void)
     test_env_free(env);
 }
 
+/* log_level is top-level; a [log] table gets a warning that says so. */
+static void test_log_section_points_at_log_level(void)
+{
+    test_env *env = test_env_new();
+    const bs_config_result *r = load(env, SOURCES "[log]\nlevel = \"debug\"\n");
+    EXPECT_OK(r);
+    CHECK_INT(r->config->log_level, BS_LOG_INFO);
+    EXPECT_DIAG(r, BS_WARNING, "log",
+                "Unknown section [log] is ignored. Write log_level = \"debug\" (or \"info\", \"warn\", \"error\") as a "
+                "top-level setting, above the first [section].");
+    test_env_free(env);
+}
+
 static void test_unknown_key_in_source_section_warns(void)
 {
     test_env *env = test_env_new();
@@ -1093,6 +1106,7 @@ int main(void)
     RUN(test_duration_ranges);
     RUN(test_duration_edges_are_allowed);
     RUN(test_log_level_values);
+    RUN(test_log_section_points_at_log_level);
     RUN(test_still_watching_range);
     RUN(test_cache_mb_range_and_type);
     RUN(test_ui_fullscreen);

@@ -24,7 +24,7 @@ sha256sum -c SHA256SUMS                       # both lines must say OK
 flatpak install --user -y --reinstall bigscreen.flatpak
 ```
 
-The same two commands install the first time and every update. Your config, cache and watch state stay where they are. To remove bigscreen: `flatpak uninstall --user io.github.ctcherry.bigscreen`.
+The same two commands install the first time and every update. Your config, cache and watch state stay where they are. `flatpak run io.github.ctcherry.bigscreen --version` names the commit, which should be the one in `BUILD.txt`. To remove bigscreen: `flatpak uninstall --user io.github.ctcherry.bigscreen`.
 
 After installing, **bigscreen** appears in the KDE application menu under Multimedia (log out and in, or wait a moment, if it doesn't show up at once).
 
@@ -112,7 +112,7 @@ bigscreen runs under a small supervisor. Only one copy runs at a time: starting 
 
 ## Logs
 
-`~/.local/state/bigscreen/bigscreen.log`. Check it first when something looks wrong.
+`~/.local/state/bigscreen/bigscreen.log`. Check it first when something looks wrong. Each launch (and `--check`) logs the build as its first line, for example `startup: bigscreen 0.1.0 (commit 9bbda32, built 2026-11-10), config ...`; `bigscreen --version` prints the same. The commit is the one in the bundle's `BUILD.txt` (`+dirty` means the build had uncommitted changes), so a stale install shows there.
 
 ## Voices muffled, or sound in the wrong speakers, after many refresh switches
 
@@ -162,13 +162,24 @@ $got = (Get-FileHash -Algorithm SHA256 bigscreen-windows-x86_64.zip).Hash
 if ($got -eq $want) { 'sha256 OK' } else { 'sha256 MISMATCH: do not install' }
 ```
 
-Only go on if it says `sha256 OK`. Then close bigscreen if it is running, and replace the folder:
+Only go on if it says `sha256 OK`. Then close bigscreen if it is running, and replace the folder. Paste this whole block in one go; it unpacks the zip into a new, empty folder, deletes the old folder, and only then moves the new one into its place, so nothing from the old build can be left behind:
 
 ```powershell
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\bigscreen" -ErrorAction SilentlyContinue
-Expand-Archive bigscreen-windows-x86_64.zip "$env:LOCALAPPDATA\Programs"
-Get-Content "$env:LOCALAPPDATA\Programs\bigscreen\BUILD.txt"
+& {
+    $ErrorActionPreference = 'Stop'
+    $programs = "$env:LOCALAPPDATA\Programs"
+    $new = "$programs\bigscreen-new"
+    if (Test-Path $new) { Remove-Item -Recurse -Force $new }
+    Expand-Archive bigscreen-windows-x86_64.zip $new
+    if (Test-Path "$programs\bigscreen") { Remove-Item -Recurse -Force "$programs\bigscreen" }
+    Move-Item "$new\bigscreen" "$programs\bigscreen"
+    Remove-Item $new
+    Get-Content "$programs\bigscreen\BUILD.txt"
+    & "$programs\bigscreen\bigscreen.com" --version
+}
 ```
+
+The last two lines must name the same commit. If the block stops with an error (usually "being used by another process": bigscreen, or an Explorer window, still has a file open), close that and paste the whole block again; it starts over from the zip. Don't unpack over the old folder (`Expand-Archive -Force` into `%LOCALAPPDATA%\Programs`): on the winbox PC that silently left the old build's files in place, `BUILD.txt` included.
 
 The zip holds one `bigscreen` folder, so this makes `%LOCALAPPDATA%\Programs\bigscreen\bigscreen.exe`. The same commands install the first time and every update: your config, watch state and cache live elsewhere and are kept. To remove bigscreen, delete that folder (and `%APPDATA%\bigscreen` and `%LOCALAPPDATA%\bigscreen` to remove your settings and data too).
 
@@ -215,4 +226,4 @@ bigscreen is a borderless fullscreen window with vsync, which Windows may presen
 
 ### Logs (Windows)
 
-`%LOCALAPPDATA%\bigscreen\bigscreen.log`. Check it first when something looks wrong: `Get-Content -Tail 50 "$env:LOCALAPPDATA\bigscreen\bigscreen.log"`.
+`%LOCALAPPDATA%\bigscreen\bigscreen.log`. Check it first when something looks wrong: `Get-Content -Tail 50 "$env:LOCALAPPDATA\bigscreen\bigscreen.log"`. Each launch (and `--check`) logs the build as its first line (`startup: bigscreen 0.1.0 (commit 9bbda32, built 2026-11-10), config ...`), the same commit as the installed `BUILD.txt` and `bigscreen --version`.

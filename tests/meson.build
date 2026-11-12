@@ -192,11 +192,14 @@ if host_system == 'linux'
   cli_env += {'FAKE_APP_BIN': fake_supervised_app.full_path()}
 endif
 
+# The CLI tests see what bigscreen was built with (test_cli_logging: the
+# version and commit it logs and prints with --version).
 foreach name : cli_tests
-  exe = executable(name, files('cli/' + name + '.c'),
+  exe = executable(name, [files('cli/' + name + '.c'), build_info_h],
     include_directories: src_inc,
     link_with: test_support_cli,
     dependencies: core_dep,
+    c_args: ['-DBS_VERSION="' + meson.project_version() + '"'],
   )
   test(name, exe,
     suite: 'cli',

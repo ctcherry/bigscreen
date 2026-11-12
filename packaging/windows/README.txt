@@ -20,8 +20,29 @@ Where to put it
 ---------------
 
 Keep this folder at %LOCALAPPDATA%\Programs\bigscreen. To update, close
-bigscreen and replace the whole folder with the new one. Your settings and
-watch state live elsewhere and are kept:
+bigscreen and replace the whole folder with the new one: unpack the new zip
+into a new, empty folder, delete the old bigscreen folder, then move the new
+one into its place. Don't unpack the zip over the old folder (for example
+Expand-Archive -Force into %LOCALAPPDATA%\Programs): that can leave the old
+build's files in place, BUILD.txt included. In PowerShell, in the folder
+that holds the zip, paste this whole block (if it stops with an error, close
+whatever has a file open and paste it again):
+
+  & {
+      $ErrorActionPreference = 'Stop'
+      $programs = "$env:LOCALAPPDATA\Programs"
+      $new = "$programs\bigscreen-new"
+      if (Test-Path $new) { Remove-Item -Recurse -Force $new }
+      Expand-Archive bigscreen-windows-x86_64.zip $new
+      if (Test-Path "$programs\bigscreen") { Remove-Item -Recurse -Force "$programs\bigscreen" }
+      Move-Item "$new\bigscreen" "$programs\bigscreen"
+      Remove-Item $new
+      Get-Content "$programs\bigscreen\BUILD.txt"
+      & "$programs\bigscreen\bigscreen.com" --version
+  }
+
+The last two lines name the same commit. Your settings and watch state
+live elsewhere and are kept:
 
   config     %APPDATA%\bigscreen\config.toml
   state      %LOCALAPPDATA%\bigscreen\ (state.db, bigscreen.log)
@@ -42,6 +63,7 @@ the folder to your PATH). That runs bigscreen.com, which shows the output:
   bigscreen --check     checks the config and the sources; changes nothing
   bigscreen paths       helps write the [[path_map]] rules
   bigscreen keys        shows what each key or remote button does
+  bigscreen --version   the version and commit, as in BUILD.txt
   bigscreen --help      everything else
 
 The first run writes a config template to %APPDATA%\bigscreen\config.toml.
@@ -49,7 +71,9 @@ Fill in the Sonarr and Radarr URLs and API keys, then run
 "bigscreen --check" until it says the startup checks passed.
 
 The log is %LOCALAPPDATA%\bigscreen\bigscreen.log. Check it first when
-something looks wrong.
+something looks wrong. Each launch logs the build first: its version, the
+commit BUILD.txt names and the day it was built ("bigscreen --version"
+prints the same).
 
 Films on a network share
 ------------------------

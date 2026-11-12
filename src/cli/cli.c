@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "cli/app_os.h"
+#include "cli/bs_build_info.h"
 #include "core/core.h"
 #include "core/file_check.h"
 #include "core/log.h"
@@ -33,6 +34,7 @@ typedef struct cli_options {
     bool check;
     bool files;             /* --check --files (ticket 21) */
     bool help;
+    bool version;           /* --version */
     bool paths;             /* the `paths` subcommand */
     const char *share_root; /* paths --share-root; NULL: share_roots_os.h finds them */
     bool sync_once;         /* dev: fetch the catalog headless, then exit */
@@ -43,12 +45,18 @@ typedef struct cli_options {
 
 /* The help, in two halves around the default config path, which differs
  * by OS (usage() puts it in). */
+/* What this build is: the version, the commit BUILD.txt states and the
+ * day it was built (meson/build-commit.sh). The first log line and
+ * --version both say it, so a stale install shows (ticket 58). */
+#define BS_BUILD BS_VERSION " (commit " BS_BUILD_COMMIT ", built " BS_BUILD_DATE ")"
+
 static const char usage_head[] =
     "Usage: bigscreen [--config <path>]\n"
     "       bigscreen --check [--files] [--config <path>]\n"
     "       bigscreen paths [--share-root <dir>] [--config <path>]\n"
     "       bigscreen display-modes\n"
     "       bigscreen keys [--config <path>]\n"
+    "       bigscreen --version\n"
     "\n"
     "  --config <path>  use this config file instead of\n";
 static const char usage_tail[] =
@@ -74,6 +82,7 @@ static const char usage_tail[] =
     "  --sync-once      sync the Sonarr and Radarr catalogs into the local catalog\n"
     "                   and fetch their art, then exit without opening the window\n"
     "                   (for development)\n"
+    "  --version        print the version, commit and build date\n"
     "  --help           show this help\n";
 
 static bs_path_style host_style(void);
@@ -98,6 +107,8 @@ static bool parse_args(int argc, char **argv, cli_options *opt)
             opt->files = true;
         } else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             opt->help = true;
+        } else if (strcmp(a, "--version") == 0) {
+            opt->version = true;
         } else if (strcmp(a, "--config") == 0) {
             if (i + 1 >= argc || !argv[i + 1][0]) {
                 fprintf(stderr, "bigscreen: --config needs a path.\n");
@@ -852,6 +863,10 @@ int bs_cli_main(int argc, char **argv)
         usage(stdout);
         return BS_EXIT_OK;
     }
+    if (opt.version) {
+        printf("bigscreen %s\n", BS_BUILD);
+        return BS_EXIT_OK;
+    }
     /* [keys] validation asks SDL's tables (no video needed), on this thread. */
     key_names.main_thread = pthread_self();
     bs_input_set_key_name_known(key_name_known);
@@ -905,7 +920,7 @@ int bs_cli_main(int argc, char **argv)
     open_log(&sink, &paths, startup);
     {
         char *shown = bs_paths_display(&paths, host_style(), config_path); /* host names in the Flatpak (ticket 25) */
-        BS_LOG_I("startup", "bigscreen %s, config %s", BS_VERSION, shown);
+        BS_LOG_I("startup", "bigscreen %s, config %s", BS_BUILD, shown);
         free(shown);
     }
 

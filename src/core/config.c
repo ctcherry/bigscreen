@@ -301,6 +301,10 @@ static void unknown_key(parser *p, const char *section, const char *name, toml_d
         /* TOML puts every key after [radarr] into [radarr]: an easy slip. */
         WARN(p, key, d, "%s is ignored: %s is a top-level setting, so move it above the first [section].", key,
              name);
+    else if (d.type == TOML_TABLE && !section && strcmp(name, "log") == 0)
+        /* There is no [log]: the level is the top-level log_level (ticket 58). */
+        WARN(p, key, d, "Unknown section [log] is ignored. Write log_level = \"debug\" (or \"info\", \"warn\", "
+                        "\"error\") as a top-level setting, above the first [section].");
     else if (d.type == TOML_TABLE && !section)
         WARN(p, key, d, "Unknown section [%s] is ignored. Check its spelling against the template.", key);
     else
