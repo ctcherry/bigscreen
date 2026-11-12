@@ -107,12 +107,10 @@ bs_mpv_stop_wait_result bs_mpv_stop_wait(bs_mpv_stop *s, const bs_mpv_stop_queue
     int64_t start = q->now_ns(q->self);
     /* Observed before the wait: the stop to the loop's last look. */
     int64_t seen = s->looked_ns > s->stop_ns ? s->looked_ns - s->stop_ns : 0;
-    int64_t quiet_limit = start + BS_MPV_STOP_STUCK_NS - seen;
-    int64_t slow_limit = start + BS_MPV_STOP_SLOW_NS - seen;
+    int64_t limit = start + BS_MPV_STOP_STUCK_NS - seen;
     size_t late_events = 0;
     int64_t now = start;
     while (s->stopping) {
-        int64_t limit = s->answering ? slow_limit : quiet_limit;
         bool late = now >= limit;
         double timeout = late ? 0 : (double)(limit - now) / 1e9;
         if (timeout > BS_MPV_STOP_POLL_S)
@@ -142,10 +140,18 @@ bs_mpv_stop_wait_result bs_mpv_stop_wait(bs_mpv_stop *s, const bs_mpv_stop_queue
     return r;
 }
 
-/* Why the stop hasn't ended, as far as the evidence goes. */
-static void verdict(bool answering, int64_t life_age_ns, bool short_form, char *out, size_t size)
+/* The core went silent: its last sign of life is over BS_MPV_STOP_SILENT_NS old at now_ns. */
+static bool went_silent(const bs_mpv_stop *s, int64_t now_ns)
 {
-    if (answering)
+    return s->answering && now_ns - s->life_ns > BS_MPV_STOP_SILENT_NS;
+}
+
+/* Why the stop hasn't ended, as far as the evidence goes. */
+static void verdict(bool answering, bool silent, int64_t life_age_ns, bool short_form, char *out, size_t size)
+{
+    if (answering && silent)
+        snprintf(out, size, "its core went silent %.1f s after the stop", (double)life_age_ns / 1e9);
+    else if (answering)
         snprintf(out, size, "its core %sstill answering %.1f s after the stop%s", short_form ? "" : "was ",
                  (double)life_age_ns / 1e9,
                  short_form ? " (a slow teardown?)" : ": a slow teardown, e.g. software 4K decode");
@@ -165,7 +171,7 @@ void bs_mpv_stop_abandon_line(const bs_mpv_stop *s, int64_t now_ns, const char *
                  (double)wait->listened_ns / 1e9, wait->events, what[0] ? ": " : "", what);
     }
     char because[128];
-    verdict(s->answering, s->life_ns - s->stop_ns, false, because, sizeof because);
+    verdict(s->answering, went_silent(s, now_ns), s->life_ns - s->stop_ns, false, because, sizeof because);
     snprintf(out, size, "mpv didn't finish stopping within %.1f s%s (%s): leaving that mpv behind %s",
              (double)(now_ns - s->stop_ns) / 1e9, read, because, why);
 }
@@ -179,7 +185,8 @@ void bs_mpv_stop_abandoned(bs_mpv_stop *s, int64_t now_ns, const char *why, cons
                                                         .listened_ns = wait ? wait->listened_ns : 0,
                                                         .events = wait ? wait->events : 0,
                                                         .answering = s->answering,
-                                                        .life_age_ns = s->life_ns - s->stop_ns};
+                                                        .life_age_ns = s->life_ns - s->stop_ns,
+                                                        .silent = went_silent(s, now_ns)};
         if (wait)
             s->records[s->abandoned].read = s->quit;
     }
@@ -219,7 +226,7 @@ bool bs_mpv_stop_summary(bs_mpv_stop *s, int64_t now_ns, char *out, size_t size)
         if (now_ns - r->at_ns >= 50000000)
             snprintf(ago, sizeof ago, " %.1f s ago", (double)(now_ns - r->at_ns) / 1e9);
         char because[96];
-        verdict(r->answering, r->life_age_ns, true, because, sizeof because);
+        verdict(r->answering, r->silent, r->life_age_ns, true, because, sizeof because);
         len += snprintf(out + len, size - (size_t)len, "%s #%zu left %s%s, %.1f s after its stop%s, %s",
                         i > s->reported ? ";" : "", i + 1, r->why, ago, (double)r->stop_age_ns / 1e9, listened,
                         because);

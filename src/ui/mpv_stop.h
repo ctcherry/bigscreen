@@ -17,26 +17,27 @@
  * thread never answers. (idle-active can't tell: it is true as soon as the
  * stop is handled, before the file has ended.)
  *
- * A stop that hasn't ended is either still stopping or unresponsive. mpv's
- * core showed life since the stop when the latest probe answered "a
- * file", or when an event was read after the queue had been found empty
- * since the stop (so it was made after the stop, not left over from
- * playback). Then the instance is still stopping: a slow teardown, such as
- * software 4K decode draining its threads (winbox, 2160p HEVC with no
- * d3d11 decode). Nothing at all back from the core since the stop fits a
- * read blocked on the Media Share. Each abandon records which.
+ * A stop that hasn't ended is described by what came back from mpv's core
+ * since the stop. It showed life when the latest probe answered "a file",
+ * or when an event was read after the queue had been found empty since
+ * the stop (so it was made after the stop, not left over from playback).
+ * At the abandon, a core whose last sign of life is under
+ * BS_MPV_STOP_SILENT_NS old is still answering (a slow teardown); one
+ * silent for longer went silent partway through its teardown (blocked: the
+ * render API deadlock of player_mpv.c's start_mpv was one); and one with
+ * no life at all since the stop fits a read blocked on the Media Share.
+ * Each abandon records which.
  *
  * At quit (bs_mpv_stop_wait) the queue is read until END_FILE, the probe's
- * "no file", or the limit. There an unresponsive stop gets
- * BS_MPV_STOP_STUCK_NS of observed time, and one whose core showed life
- * BS_MPV_STOP_SLOW_NS: from the stop to the loop's last look at the queue
+ * "no file", or BS_MPV_STOP_STUCK_NS of observed time, whatever the core
+ * is doing: from the stop to the loop's last look at the queue
  * (bs_mpv_stop_looked), plus the wait itself. Time nobody read the queue
  * doesn't count: on Windows the closing stop is followed by a synchronous
  * display mode change on the same thread (winbox: about a second),
  * then the teardown, before detach reads anything. Past the limit, what is
  * already queued is still read; only an empty queue (or a flood of
- * BS_MPV_STOP_LATE_EVENTS) counts as stuck. The check at a new load keeps
- * BS_MPV_STOP_STUCK_NS either way.
+ * BS_MPV_STOP_LATE_EVENTS) counts as stuck. The check at a new load uses
+ * the same limit, counted from the stop.
  *
  * Every abandon is recorded (why, how long after its stop, how long it was
  * listened to, how many events were read) and the summary is logged once,
@@ -59,7 +60,7 @@
 #include <stdint.h>
 
 #define BS_MPV_STOP_STUCK_NS 2000000000LL /* a stop's end-file normally comes in ~0.1 s */
-#define BS_MPV_STOP_SLOW_NS 5000000000LL  /* at quit, a stop whose core still answers */
+#define BS_MPV_STOP_SILENT_NS 1000000000LL /* no sign of life this long at an abandon: the core went silent */
 #define BS_MPV_STOP_POLL_S 0.1            /* the wait's step before the limit */
 #define BS_MPV_STOP_LATE_EVENTS 1000      /* past the limit: at most this many more events read */
 #define BS_MPV_STOP_RECORDS 4             /* abandons described in the summary; more are counted */
@@ -106,8 +107,9 @@ typedef struct bs_mpv_stop_record {
     int64_t stop_age_ns;  /* how long after its stop */
     int64_t listened_ns;  /* how long bs_mpv_stop_wait read the queue (0: not at quit) */
     size_t events;        /* events read meanwhile */
-    bool answering;       /* mpv's core showed life since the stop (a slow teardown), else none (unresponsive) */
+    bool answering;       /* mpv's core showed life since the stop, else none (unresponsive) */
     int64_t life_age_ns;  /* when answering: its last sign of life, after the stop */
+    bool silent;          /* when answering: that was over BS_MPV_STOP_SILENT_NS before the abandon */
     bs_mpv_stop_tally read; /* at quit: what was read */
 } bs_mpv_stop_record;
 
@@ -166,7 +168,8 @@ bool bs_mpv_stop_stuck(const bs_mpv_stop *s, int64_t now_ns);
 bs_mpv_stop_wait_result bs_mpv_stop_wait(bs_mpv_stop *s, const bs_mpv_stop_queue *q);
 /* The warning for leaving the handle behind at now_ns (before
  * bs_mpv_stop_abandoned): how long, what was read, and whether the core
- * was still answering. `wait`: NULL at a new load. */
+ * was still answering, went silent, or never answered. `wait`: NULL at a
+ * new load. */
 void bs_mpv_stop_abandon_line(const bs_mpv_stop *s, int64_t now_ns, const char *why,
                               const bs_mpv_stop_wait_result *wait, char *out, size_t size);
 /* The handle is left behind at now_ns. `why` must be a static string. */
