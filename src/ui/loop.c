@@ -57,6 +57,7 @@ typedef enum dev_phase {
     DEV_WAIT_SETTLE,  /* waiting for the first settled frame */
     DEV_SENDING,      /* sending the actions, paused at a "wait:<ms>" */
     DEV_WAIT_SHOT,    /* actions sent; waiting for the frame to shoot */
+    DEV_FINISHING,    /* shot written; ending on a settled frame (dev_aids.h) */
 } dev_phase;
 
 typedef struct loop {
@@ -85,6 +86,7 @@ typedef struct loop {
     char *dev_actions;      /* the BIGSCREEN_ACTIONS still to send (tokenised in place) */
     char *dev_next;         /* where the next token starts in it */
     double dev_resume_ms;   /* DEV_SENDING: when the next token goes */
+    double shot_ms;         /* DEV_FINISHING: when the shot was written */
     bool screensaver_off;   /* inhibited for the playback session */
     bs_devices *devices;    /* pads, mouse, the pointer's hiding (devices.c) */
     int sub_pos;            /* mpv sub-pos as last set; 0 = not yet */
@@ -478,9 +480,61 @@ static bool dev_key(loop *L, const char *name, bool down)
     return true;
 }
 
+/* A canvas point in the window's coordinates (what SDL's mouse events carry). */
+static void dev_window_point(const loop *L, float cx, float cy, float *wx, float *wy)
+{
+    bs_view v = bs_view_fit(L->fb_w, L->fb_h);
+    float density = SDL_GetWindowPixelDensity(L->window);
+    if (density <= 0)
+        density = 1;
+    *wx = (cx * v.scale + v.off_x) / density;
+    *wy = (cy * v.scale + v.off_y) / density;
+}
+
+/* The pointer's dev tokens (ticket 63): "move:<x>:<y>" moves it to a canvas
+ * point, "wheel:<notches>:<x>:<y>" turns the wheel there (positive is up,
+ * fractions allowed), as the mouse's own events would. */
+static bool dev_pointer(loop *L, const char *tok)
+{
+    float a = 0, x = 0, y = 0, wx, wy;
+    SDL_Event e;
+    SDL_zero(e);
+    if (sscanf(tok, "move:%f:%f", &x, &y) == 2) {
+        dev_window_point(L, x, y, &wx, &wy);
+        e.type = SDL_EVENT_MOUSE_MOTION;
+        e.motion.x = wx;
+        e.motion.y = wy;
+        e.motion.xrel = 1; /* the mouse itself moved */
+    } else if (sscanf(tok, "wheel:%f:%f:%f", &a, &x, &y) == 3) {
+        dev_window_point(L, x, y, &wx, &wy);
+        e.type = SDL_EVENT_MOUSE_WHEEL;
+        e.wheel.y = a;
+        e.wheel.mouse_x = wx;
+        e.wheel.mouse_y = wy;
+        e.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
+    } else {
+        return false;
+    }
+    handle_event(L, &e);
+    L->dirty = true;
+    return true;
+}
+
+/* "size:<w>x<h>": the window's size in its own units (a windowed run). */
+static bool dev_size(loop *L, const char *tok)
+{
+    int w = 0, h = 0;
+    if (sscanf(tok, "size:%dx%d", &w, &h) != 2 || w <= 0 || h <= 0)
+        return false;
+    SDL_SetWindowSize(L->window, w, h);
+    L->dirty = true;
+    return true;
+}
+
 /* BIGSCREEN_ACTIONS tokens: "right" (an Action: press and release),
  * "hold:right" / "release:right" (one edge), "key:Down" (a key tapped
- * through the key table), "keydown:Right" / "keyup:Right", and
+ * through the key table), "keydown:Right" / "keyup:Right", the pointer's
+ * "move:<x>:<y>" and "wheel:<notches>:<x>:<y>" (above), "size:<w>x<h>", and
  * "wait:<ms>", which sends the rest that much later. Returns once every
  * token is sent (true) or at a wait (false). */
 static bool send_dev_actions(loop *L, double now)
@@ -507,6 +561,10 @@ static bool send_dev_actions(loop *L, double now)
             ok = dev_key(L, tok + 8, true);
         } else if (strncmp(tok, "keyup:", 6) == 0) {
             ok = dev_key(L, tok + 6, false);
+        } else if (strncmp(tok, "move:", 5) == 0 || strncmp(tok, "wheel:", 6) == 0) {
+            ok = dev_pointer(L, tok);
+        } else if (strncmp(tok, "size:", 5) == 0) {
+            ok = dev_size(L, tok);
         } else if (strncmp(tok, "hold:", 5) == 0 && bs_action_from_name(tok + 5, &a)) {
             send_action(L, a, BS_ACTION_PRESS);
         } else if (strncmp(tok, "release:", 8) == 0 && bs_action_from_name(tok + 8, &a)) {
@@ -524,10 +582,13 @@ static bool send_dev_actions(loop *L, double now)
 }
 
 /* After drawing a frame (before the swap): the dev aids. Returns true when
- * the screenshot was written and the loop should end; with actions alone,
- * the app keeps running once they are sent. */
+ * the loop should end once this frame is on screen: the screenshot is
+ * written and the frame is settled (dev_aids.h: bs_dev_end_due); with
+ * actions alone, the app keeps running once they are sent. */
 static bool dev_after_draw(loop *L, double now, bool settled)
 {
+    if (L->dev == DEV_FINISHING)
+        return bs_dev_end_due(L->shot_ms, now, settled);
     if (L->dev == DEV_WAIT_SETTLE && settled) {
         if (!L->opt->actions || !L->opt->actions[0]) {
             L->dev = DEV_WAIT_SHOT;
@@ -554,7 +615,9 @@ static bool dev_after_draw(loop *L, double now, bool settled)
         BS_LOG_I("ui", "screenshot written to %s (%dx%d)", L->opt->screenshot_path, L->fb_w, L->fb_h);
     else
         BS_LOG_E("ui", "couldn't write the screenshot %s", L->opt->screenshot_path);
-    return true;
+    L->dev = DEV_FINISHING;
+    L->shot_ms = now;
+    return bs_dev_end_due(now, now, settled);
 }
 
 /* The screenshot dev aid's delayed shot: when it is due, or -1. */
@@ -562,6 +625,8 @@ static double dev_shot_due_ms(const loop *L)
 {
     if (L->dev == DEV_SENDING)
         return L->dev_resume_ms;
+    if (L->dev == DEV_FINISHING)
+        return L->shot_ms + BS_DEV_FINISH_MS;
     if (L->dev != DEV_WAIT_SHOT || L->opt->screenshot_delay_ms < 0 || L->actions_at_ms <= 0)
         return -1;
     return L->actions_at_ms + L->opt->screenshot_delay_ms;
@@ -717,6 +782,8 @@ static void run(loop *L)
         double now = bs_mono_ms();
         if (L->bench && !bs_bench_poll(L->bench, L->core, now))
             break;
+        if (L->dev == DEV_FINISHING && bs_dev_end_due(L->shot_ms, now, false))
+            break; /* not drawing (hidden, stalled): the shot is written all the same */
         int64_t dl = bs_core_next_deadline_ms(L->core);
         if (dl >= 0 && now >= (double)dl)
             bs_core_tick(L->core);
@@ -829,16 +896,18 @@ static void run(loop *L)
         bool mid_animation = bs_renderer_animations_end(L->renderer, now) >= 0;
         L->dirty = mid_animation;
         L->frames++;
+        bool last = false; /* the dev aids' last frame: on screen, then the loop ends */
         if (L->dev != DEV_OFF) {
             int64_t next = bs_core_next_deadline_ms(L->core);
             bool settled = !mid_animation && (next < 0 || next > now);
-            if (dev_after_draw(L, now, settled))
-                break;
+            last = dev_after_draw(L, now, settled);
         }
         double swap_t0 = bs_mono_ms();
         bs_pacer_before_swap(L->pacer, swap_t0);
         SDL_GL_SwapWindow(L->window);
         bs_pacer_after_swap(L->pacer); /* Windows: DwmFlush (pacer_win32.c) */
+        if (last)
+            break;
         if (bs_mono_ms() - swap_t0 >= BS_SWAP_STALL_LOG_MS)
             /* Nothing else runs meanwhile, window messages included: past
              * 5 s Windows shows its "Not Responding" ghost, with a title

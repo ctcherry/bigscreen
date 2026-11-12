@@ -69,6 +69,17 @@ foreach name : core_tests
   test(name, exe, suite: 'core')
 endforeach
 
+# Ticket 63: the core's focus moves through the Movies grid's motion
+# (src/ui/grid_motion.c, pure): at rest the ring sits exactly on a card.
+test('test_focus_settles',
+  executable('test_focus_settles', files('core/test_focus_settles.c'),
+    include_directories: src_inc,
+    link_with: test_support_core,
+    dependencies: [test_support_core_dep, sqlite_dep, ui_math_dep],
+  ),
+  suite: 'core',
+)
+
 # tests/platform/: platform file I/O (src/osfile/), on every OS: atomic
 # replace over an existing file, non-inheritable handles, create-new,
 # append. Its few OS calls are per OS, like the core harness's.

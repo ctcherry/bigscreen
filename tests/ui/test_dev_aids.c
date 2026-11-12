@@ -59,6 +59,16 @@ static void test_the_shot_delay_applies_with_or_without_actions(void)
     CHECK(bs_dev_shot_due(2000, 100, 2100, false));
 }
 
+/* Ticket 63: after a shot the run ends on a settled frame, or a second
+ * after the shot when nothing settles. */
+static void test_a_run_ends_on_a_settled_frame_after_its_shot(void)
+{
+    CHECK(bs_dev_end_due(500, 500, true));
+    CHECK(!bs_dev_end_due(500, 520, false));
+    CHECK(!bs_dev_end_due(500, 500 + BS_DEV_FINISH_MS - 1, false));
+    CHECK(bs_dev_end_due(500, 500 + BS_DEV_FINISH_MS, false));
+}
+
 int main(void)
 {
     RUN(test_actions_alone_turn_the_dev_aids_on);
@@ -66,5 +76,6 @@ int main(void)
     RUN(test_a_list_resumes_after_a_wait);
     RUN(test_an_empty_list_has_no_tokens);
     RUN(test_the_shot_delay_applies_with_or_without_actions);
+    RUN(test_a_run_ends_on_a_settled_frame_after_its_shot);
     return test_report();
 }

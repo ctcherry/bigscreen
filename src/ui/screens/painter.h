@@ -17,9 +17,7 @@
 #include "core/screen_model.h"
 #include "ui/text.h"
 #include "ui/textures.h"
-
-/* Focus outline slide and the grid scroll that goes with it. */
-#define BS_FOCUS_SLIDE_MS 120.0
+#include "ui/tween.h" /* BS_FOCUS_SLIDE_MS */
 
 typedef struct bs_paint_ctx {
     bs_text *text;
