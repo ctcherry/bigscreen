@@ -1,7 +1,7 @@
 /*
  * Inside the art store (art_store.h): the files, which are always there
  * (the source of truth during the trial), and the one-file backends
- * (sqlite now, pack in phase 2) behind one table of functions. art_store.c
+ * (sqlite and pack) behind one table of functions. art_store.c
  * holds the policy (dual writes, a miss's file and its import, the bulk
  * import, falling back to the files); a backend only keeps bytes.
  */
@@ -87,5 +87,9 @@ struct bs_art_backend {
 };
 
 extern const bs_art_backend_ops bs_art_sqlite_ops;
+extern const bs_art_backend_ops bs_art_pack_ops; /* art_store_pack.c */
+/* The pack compacts at idle once its dead bytes pass this (32 MB) and a
+ * quarter of the pack. Tests lower it. */
+extern long long bs_art_pack_compact_dead;
 
 #endif

@@ -16,6 +16,7 @@
 #define BS_OSFILE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -77,6 +78,32 @@ int bs_osfile_size(const char *path, long long *size);
 /* How many regular files sit directly in `dir` (none of its subfolders,
  * no dot files), and their total size in bytes. */
 int bs_osfile_dir_usage(const char *dir, size_t *files, long long *bytes);
+
+/* A file opened for positional reads and writes (the art store's pack):
+ * no shared file position, so threads may read one handle at once.
+ * Shared for reading, writing and deleting with every other handle, like
+ * bs_osfile_open_read; not inheritable.
+ *
+ * osfile_posix.c: open(), pread(), pwrite(), ftruncate(), fsync().
+ * osfile_win32.c: CreateFileW, ReadFile / WriteFile with the offset in an
+ * OVERLAPPED (on a synchronous handle), SetFileInformationByHandle,
+ * FlushFileBuffers. */
+typedef struct bs_osfile_fd bs_osfile_fd;
+
+/* Opens an existing file for reading, or with `write` for reading and
+ * writing, creating it (`mode` as for bs_osfile_create_new) if missing. */
+int bs_osfile_fd_open(const char *path, bool write, unsigned mode, bs_osfile_fd **out);
+void bs_osfile_fd_close(bs_osfile_fd *f);
+/* Reads up to `len` bytes at `offset`; *got is less only at the end of
+ * the file. */
+int bs_osfile_pread(bs_osfile_fd *f, void *buf, size_t len, long long offset, size_t *got);
+/* Writes all `len` bytes at `offset`. */
+int bs_osfile_pwrite(bs_osfile_fd *f, const void *buf, size_t len, long long offset);
+int bs_osfile_fd_size(bs_osfile_fd *f, long long *size);
+/* Cuts (or extends) the file to `size` bytes. */
+int bs_osfile_fd_truncate(bs_osfile_fd *f, long long size);
+/* Flushes the file's data to the disk (fsync / FlushFileBuffers). */
+int bs_osfile_fd_sync(bs_osfile_fd *f);
 
 /* The regular files directly in `dir` (no subfolders, no dot files), in no
  * particular order: each name (malloc'd) and its modification time, in

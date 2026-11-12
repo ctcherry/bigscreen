@@ -266,6 +266,60 @@ static void test_list_files(void)
     free(missing);
 }
 
+/* Positional I/O (the art store's pack): two handles on one file, reads
+ * and writes at offsets, a short read at the end, truncate, and a delete
+ * and a rename while a handle is open. */
+static void test_positional_reads_and_writes(void)
+{
+    char *p = path_in("pack.bin"), *moved = path_in("pack.moved"), *missing = path_in("missing.bin");
+    bs_osfile_fd *w = NULL, *r = NULL;
+    CHECK_INT(bs_osfile_fd_open(missing, false, 0, &r), ENOENT);
+    CHECK(r == NULL);
+    CHECK_INT(bs_osfile_fd_open(p, true, 0666, &w), 0);
+    if (!w)
+        goto out;
+    CHECK_INT(bs_osfile_pwrite(w, "hello", 5, 0), 0);
+    CHECK_INT(bs_osfile_pwrite(w, "world", 5, 10), 0); /* a gap of zeros */
+    CHECK_INT(bs_osfile_fd_sync(w), 0);
+    long long size = 0;
+    CHECK_INT(bs_osfile_fd_size(w, &size), 0);
+    CHECK_INT((int)size, 15);
+    CHECK_INT(bs_osfile_fd_open(p, false, 0, &r), 0);
+    char buf[32] = {0};
+    size_t got = 0;
+    CHECK_INT(bs_osfile_pread(r, buf, 5, 10, &got), 0);
+    CHECK(got == 5 && memcmp(buf, "world", 5) == 0);
+    CHECK_INT(bs_osfile_pread(r, buf, 32, 3, &got), 0); /* short at the end */
+    CHECK(got == 12 && memcmp(buf, "lo\0\0\0\0\0world", 12) == 0);
+    CHECK_INT(bs_osfile_pread(r, buf, 4, 40, &got), 0);
+    CHECK_INT((int)got, 0);
+    /* An append through the writer is seen by the reader. */
+    CHECK_INT(bs_osfile_pwrite(w, "!", 1, 15), 0);
+    CHECK_INT(bs_osfile_pread(r, buf, 1, 15, &got), 0);
+    CHECK(got == 1 && buf[0] == '!');
+    CHECK_INT(bs_osfile_fd_truncate(w, 4), 0);
+    CHECK_INT(bs_osfile_fd_size(r, &size), 0);
+    CHECK_INT((int)size, 4);
+    CHECK_INT(bs_osfile_pread(r, buf, 8, 0, &got), 0);
+    CHECK(got == 4 && memcmp(buf, "hell", 4) == 0);
+    /* Renamed and deleted while a reader still has it open (the handles
+     * share delete). */
+    bs_osfile_fd_close(w);
+    w = NULL;
+    CHECK_INT(bs_osfile_rename(p, moved), 0);
+    CHECK_INT(bs_osfile_pread(r, buf, 4, 0, &got), 0);
+    CHECK(got == 4 && memcmp(buf, "hell", 4) == 0);
+    CHECK_INT(bs_osfile_remove(moved), 0);
+    bs_osfile_fd_close(r);
+    r = NULL;
+out:
+    bs_osfile_fd_close(r);
+    bs_osfile_fd_close(w);
+    free(p);
+    free(moved);
+    free(missing);
+}
+
 int main(void)
 {
     dir = osfile_test_temp_dir();
@@ -280,6 +334,7 @@ int main(void)
     RUN(test_non_ascii_names_round_trip);
     RUN(test_sizes_and_dir_usage);
     RUN(test_list_files);
+    RUN(test_positional_reads_and_writes);
     osfile_test_remove_dir(dir);
     free(dir);
     return test_report();

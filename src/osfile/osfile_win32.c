@@ -500,3 +500,100 @@ void bs_osfile_list_free(bs_osfile_entry *entries, size_t count)
         free(entries[i].name);
     free(entries);
 }
+
+/* ---- Positional I/O ------------------------------------------------------------ */
+
+struct bs_osfile_fd {
+    HANDLE h;
+};
+
+int bs_osfile_fd_open(const char *path, bool write, unsigned mode, bs_osfile_fd **out)
+{
+    *out = NULL;
+    wchar_t *w = bs_win32_wide_path(path);
+    if (!w)
+        return errno;
+    void *sd = write && !(mode & 077) ? bs_win32_private_sd(false) : NULL;
+    SECURITY_ATTRIBUTES sa = {.nLength = sizeof sa, .lpSecurityDescriptor = sd, .bInheritHandle = FALSE};
+    HANDLE h = CreateFileW(w, GENERIC_READ | (write ? GENERIC_WRITE : 0), SHARE_ALL, sd ? &sa : NULL,
+                           write ? OPEN_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE)
+        return bs_win32_errno(GetLastError());
+    bs_osfile_fd *f = xmalloc(sizeof *f);
+    f->h = h;
+    *out = f;
+    return 0;
+}
+
+void bs_osfile_fd_close(bs_osfile_fd *f)
+{
+    if (!f)
+        return;
+    CloseHandle(f->h);
+    free(f);
+}
+
+static OVERLAPPED at(long long offset)
+{
+    OVERLAPPED ov = {0};
+    ov.Offset = (DWORD)((uint64_t)offset & 0xffffffffu);
+    ov.OffsetHigh = (DWORD)((uint64_t)offset >> 32);
+    return ov;
+}
+
+#define IO_CHUNK (1u << 30) /* ReadFile and WriteFile take a DWORD length */
+
+int bs_osfile_pread(bs_osfile_fd *f, void *buf, size_t len, long long offset, size_t *got)
+{
+    *got = 0;
+    while (*got < len) {
+        size_t want = len - *got;
+        DWORD n = 0;
+        OVERLAPPED ov = at(offset + (long long)*got);
+        if (!ReadFile(f->h, (char *)buf + *got, want > IO_CHUNK ? IO_CHUNK : (DWORD)want, &n, &ov)) {
+            DWORD code = GetLastError();
+            if (code == ERROR_HANDLE_EOF)
+                break;
+            return bs_win32_errno(code);
+        }
+        if (n == 0)
+            break;
+        *got += n;
+    }
+    return 0;
+}
+
+int bs_osfile_pwrite(bs_osfile_fd *f, const void *buf, size_t len, long long offset)
+{
+    size_t done = 0;
+    while (done < len) {
+        size_t want = len - done;
+        DWORD n = 0;
+        OVERLAPPED ov = at(offset + (long long)done);
+        if (!WriteFile(f->h, (const char *)buf + done, want > IO_CHUNK ? IO_CHUNK : (DWORD)want, &n, &ov))
+            return bs_win32_errno(GetLastError());
+        if (n == 0)
+            return EIO;
+        done += n;
+    }
+    return 0;
+}
+
+int bs_osfile_fd_size(bs_osfile_fd *f, long long *size)
+{
+    LARGE_INTEGER n;
+    if (!GetFileSizeEx(f->h, &n))
+        return bs_win32_errno(GetLastError());
+    *size = (long long)n.QuadPart;
+    return 0;
+}
+
+int bs_osfile_fd_truncate(bs_osfile_fd *f, long long size)
+{
+    FILE_END_OF_FILE_INFO eof = {.EndOfFile.QuadPart = size};
+    return SetFileInformationByHandle(f->h, FileEndOfFileInfo, &eof, sizeof eof) ? 0
+                                                                                 : bs_win32_errno(GetLastError());
+}
+
+int bs_osfile_fd_sync(bs_osfile_fd *f) { return FlushFileBuffers(f->h) ? 0 : bs_win32_errno(GetLastError()); }
