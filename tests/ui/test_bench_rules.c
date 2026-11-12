@@ -3,6 +3,8 @@
  * baseline's parsing and the guard against the driver baseline. What the
  * real threads are called on winbox is on the hardware checklist (W13). */
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "../test.h"
 #include "ui/bench_rules.h"
@@ -296,6 +298,151 @@ static void test_presentation_summary(void)
     CHECK(!bs_bench_present_same_refresh(&a, &b));
 }
 
+/* Ticket 60: a phase is fullscreen only when every frame it drew was. */
+static void test_a_phase_is_fullscreen_only_when_every_frame_was(void)
+{
+    CHECK_INT(bs_bench_phase_mode(100, 100), BS_BENCH_FULLSCREEN);
+    CHECK_INT(bs_bench_phase_mode(100, 99), BS_BENCH_WINDOWED);
+    CHECK_INT(bs_bench_phase_mode(100, 0), BS_BENCH_WINDOWED);
+    CHECK_INT(bs_bench_phase_mode(0, 0), BS_BENCH_WINDOWED);
+}
+
+/* 60 Hz; linuxbox's 4K home-scroll (ticket 42): c+g95 11.06 ms, missed
+ * 0.33%, every interval on the beat. */
+static bs_bench_frame_stats linuxbox_4k(void)
+{
+    return (bs_bench_frame_stats){.period_ms = 1000.0 / 60, .slots = 900, .missed = 3, .interval_p99_ms = 16.9,
+                                  .cpu_gpu_p95_ms = 11.06, .cpu_p95_ms = 1.40};
+}
+
+static void test_windowed_keeps_the_cost_bar(void)
+{
+    bs_bench_frame_stats s = linuxbox_4k();
+    bs_bench_frame_verdict v;
+    bs_bench_frame_bars(BS_BENCH_WINDOWED, &s, &v);
+    CHECK(v.cost_judged);
+    CHECK(v.cost_has_gpu);
+    CHECK(v.cost_ms == 11.06);
+    CHECK(!v.cost_ok); /* over 8.33 */
+    CHECK(v.missed_ok);
+    CHECK(!v.interval_judged);
+    s.cpu_gpu_p95_ms = 8.33;
+    bs_bench_frame_bars(BS_BENCH_WINDOWED, &s, &v);
+    CHECK(v.cost_ok); /* at the limit holds */
+    s.cpu_gpu_p95_ms = 8.34;
+    bs_bench_frame_bars(BS_BENCH_WINDOWED, &s, &v);
+    CHECK(!v.cost_ok);
+    /* No GPU timers: the CPU p95 is the cost. */
+    s.cpu_gpu_p95_ms = NAN;
+    bs_bench_frame_bars(BS_BENCH_WINDOWED, &s, &v);
+    CHECK(v.cost_judged);
+    CHECK(!v.cost_has_gpu);
+    CHECK(v.cost_ms == 1.40);
+    CHECK(v.cost_ok);
+}
+
+static void test_fullscreen_judges_misses_and_the_interval_not_the_cost(void)
+{
+    bs_bench_frame_stats s = linuxbox_4k();
+    bs_bench_frame_verdict v;
+    bs_bench_frame_bars(BS_BENCH_FULLSCREEN, &s, &v);
+    CHECK(!v.cost_judged); /* 11.06 ms is information */
+    CHECK(!v.cost_ok);     /* still said: over half the budget */
+    CHECK(v.missed_ok);
+    CHECK(v.interval_judged);
+    CHECK(v.interval_limit_ms == 1.5 * (1000.0 / 60));
+    CHECK(v.interval_ok);
+    /* The interval: at 1.5 refreshes holds, past it fails. */
+    s.interval_p99_ms = 25.0;
+    bs_bench_frame_bars(BS_BENCH_FULLSCREEN, &s, &v);
+    CHECK(v.interval_ok);
+    s.interval_p99_ms = 25.1;
+    bs_bench_frame_bars(BS_BENCH_FULLSCREEN, &s, &v);
+    CHECK(!v.interval_ok);
+    /* Misses: 1% holds, more fails, in either mode. */
+    s = linuxbox_4k();
+    s.missed = 9;
+    bs_bench_frame_bars(BS_BENCH_FULLSCREEN, &s, &v);
+    CHECK(v.missed_ok);
+    s.missed = 10;
+    bs_bench_frame_bars(BS_BENCH_FULLSCREEN, &s, &v);
+    CHECK(!v.missed_ok);
+    bs_bench_frame_bars(BS_BENCH_WINDOWED, &s, &v);
+    CHECK(!v.missed_ok);
+    /* No back-to-back frames: neither bar can hold. */
+    s = linuxbox_4k();
+    s.slots = 0;
+    s.missed = 0;
+    s.interval_p99_ms = NAN;
+    bs_bench_frame_bars(BS_BENCH_FULLSCREEN, &s, &v);
+    CHECK(!v.missed_ok);
+    CHECK(!v.interval_ok);
+}
+
+static bs_bench_gpu_clocks uhd630(double min, double max)
+{
+    bs_bench_gpu_clocks c = {.known = true, .driver = "i915", .min_mhz = min, .max_mhz = max, .floor_mhz = 350,
+                             .top_mhz = 1150};
+    snprintf(c.min_path, sizeof c.min_path, "/sys/class/drm/card1/gt_min_freq_mhz");
+    snprintf(c.max_path, sizeof c.max_path, "/sys/class/drm/card1/gt_max_freq_mhz");
+    return c;
+}
+
+static void test_the_clock_pin(void)
+{
+    bs_bench_gpu_clocks c = uhd630(350, 1150);
+    CHECK_INT(bs_bench_clock_pin(&c), BS_BENCH_PIN_NONE);
+    c = uhd630(1150, 1150);
+    CHECK_INT(bs_bench_clock_pin(&c), BS_BENCH_PIN_TOP);
+    c = uhd630(700, 700);
+    CHECK_INT(bs_bench_clock_pin(&c), BS_BENCH_PIN_BELOW);
+    c = uhd630(700, 1150);
+    CHECK_INT(bs_bench_clock_pin(&c), BS_BENCH_PIN_NONE);
+    c.known = false;
+    CHECK_INT(bs_bench_clock_pin(&c), BS_BENCH_PIN_UNKNOWN);
+    bs_bench_gpu_clocks none = {0}; /* Windows */
+    CHECK_INT(bs_bench_clock_pin(&none), BS_BENCH_PIN_UNKNOWN);
+    /* Held: the frames' p50 within 5% of the pin. */
+    CHECK(bs_bench_clock_held(1150, 1150));
+    CHECK(bs_bench_clock_held(1100, 1150));
+    CHECK(!bs_bench_clock_held(1050, 1150));
+    CHECK(!bs_bench_clock_held(1150, 0));
+}
+
+static void test_pin_commands_pin_max_first_and_undo_min_first(void)
+{
+    char out[1024];
+    bs_bench_gpu_clocks c = uhd630(350, 1150);
+    int n = bs_bench_pin_commands(&c, out, sizeof out);
+    CHECK_INT(n, (int)strlen(out));
+    CHECK_STR(out, "# pin at the top clock (max first: the driver refuses min > max)\n"
+                   "echo 1150 | sudo tee /sys/class/drm/card1/gt_max_freq_mhz\n"
+                   "echo 1150 | sudo tee /sys/class/drm/card1/gt_min_freq_mhz\n"
+                   "# undo: the limits as they are now (min first; a reboot also undoes it)\n"
+                   "echo 350 | sudo tee /sys/class/drm/card1/gt_min_freq_mhz\n"
+                   "echo 1150 | sudo tee /sys/class/drm/card1/gt_max_freq_mhz\n");
+    /* Someone's lower limits are what undo puts back. */
+    c = uhd630(500, 1000);
+    bs_bench_pin_commands(&c, out, sizeof out);
+    CHECK_CONTAINS(out, "the limits as they are now (min first; a reboot also undoes it)\n"
+                        "echo 500 | sudo tee /sys/class/drm/card1/gt_min_freq_mhz\n"
+                        "echo 1000 | sudo tee /sys/class/drm/card1/gt_max_freq_mhz\n");
+    /* Already pinned: undo goes back to the hardware's range. */
+    c = uhd630(1150, 1150);
+    bs_bench_pin_commands(&c, out, sizeof out);
+    CHECK_CONTAINS(out, "# undo: the hardware's range (min first; a reboot also undoes it)\n"
+                        "echo 350 | sudo tee /sys/class/drm/card1/gt_min_freq_mhz\n"
+                        "echo 1150 | sudo tee /sys/class/drm/card1/gt_max_freq_mhz\n");
+    /* Unknown: nothing. Too small a buffer: cut, but the length is whole. */
+    bs_bench_gpu_clocks none = {0};
+    CHECK_INT(bs_bench_pin_commands(&none, out, sizeof out), 0);
+    CHECK_STR(out, "");
+    c = uhd630(350, 1150);
+    char small[16];
+    CHECK_INT(bs_bench_pin_commands(&c, small, sizeof small), n);
+    CHECK_INT((int)strlen(small), 15);
+}
+
 int main(void)
 {
     RUN(test_our_windows_modules_are_ours_in_any_case_or_path);
@@ -314,5 +461,10 @@ int main(void)
     RUN(test_guard);
     RUN(test_presentation_summary);
     RUN(test_frame_rate_skips_a_runs_start_only_with_the_frame_callback);
+    RUN(test_a_phase_is_fullscreen_only_when_every_frame_was);
+    RUN(test_windowed_keeps_the_cost_bar);
+    RUN(test_fullscreen_judges_misses_and_the_interval_not_the_cost);
+    RUN(test_the_clock_pin);
+    RUN(test_pin_commands_pin_max_first_and_undo_min_first);
     return test_report();
 }

@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 #include <windows.h>
 #include <winternl.h>
@@ -38,6 +39,17 @@ double bs_bench_os_gpu_mhz(double *max_mhz)
     *max_mhz = -1;
     return -1;
 }
+
+void bs_bench_os_gpu_clocks(bs_bench_gpu_clocks *out) { memset(out, 0, sizeof *out); }
+
+const char bs_bench_os_gpu_clock_hint[] =
+    "On Windows the bench reads no GPU clock and pins none. By hand, NVIDIA: in a second window\n"
+    "  nvidia-smi --query-gpu=clocks.gr,clocks.max.gr,pstate --format=csv -lms 500\n"
+    "shows the clock while the bench runs. To pin it (as administrator), Volta (2017) and later:\n"
+    "  nvidia-smi -lgc <max MHz>,<max MHz>     undo: nvidia-smi -rgc\n"
+    "Older cards (the GTX 9xx) refuse -lgc: NVIDIA Control Panel, Manage 3D settings, Program Settings,\n"
+    "bigscreen.exe, Power management mode: Prefer maximum performance (undo: back to the global setting).\n"
+    "Other GPUs: none known.\n";
 
 double bs_bench_os_since_start_ms(void)
 {

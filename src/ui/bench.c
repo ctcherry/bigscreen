@@ -29,7 +29,6 @@
 #define QUIET_BEFORE_SCRIPT_MS 6500.0 /* the model must have held still this long (the rail collapses ~5 s in) */
 #define QUIET_GIVE_UP_AFTER_HOME_MS 25000.0
 #define HIDE_GRACE_MS 600.0 /* the window needs a moment to be hidden / the output to stall */
-#define MISSED_BAR_PCT 1.0
 /* The idle phase starts once no frame has been drawn for this long, so the
  * art has finished loading and the last frame's work has settled. */
 #define IDLE_SETTLE_MS 3000.0
@@ -145,6 +144,9 @@ typedef struct phase {
     double all_ms;  /* sum of every back-to-back swap interval */
     long all_n;
     char fps_note[96];
+    long fs_frames;      /* of `frames`, drawn while the window was fullscreen (ticket 60) */
+    char cost_note[160]; /* fullscreen: the c+g95's GPU clock (information) */
+    char cap_note[160];  /* BIGSCREEN_BENCH_CAPACITY: the pinned clock's verdict */
     double wake_max_ms;
     double grace_ms; /* frames this far into the phase are not yet counted as "late" */
     /* Art (textures.h's counts): at the start, then the phase's own. */
@@ -218,6 +220,8 @@ struct bs_bench {
     dv up_t0, up_t1; /* the upload thread's batches (CPU, ms since t_create), for the trace */
     unsigned long long up_k;
     double gpu_max_mhz; /* bs_bench_os_gpu_mhz's top clock, -1 unknown */
+    bool capacity;      /* BIGSCREEN_BENCH_CAPACITY: the capacity diagnostic (ticket 60) */
+    bs_bench_gpu_clocks clocks; /* the clock's limits at create, with it */
     int last_q;         /* the query slot of the frame being swapped, -1 none */
     char *trace_path; /* BIGSCREEN_BENCH_TRACE */
     bool pres_on;     /* presentation feedback (pacer.h) */
@@ -751,6 +755,16 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
     e = getenv("BIGSCREEN_BENCH_TRACE");
     if (e && e[0])
         b->trace_path = bs_xstrdup(e);
+    e = getenv("BIGSCREEN_BENCH_CAPACITY");
+    b->capacity = e && e[0] && strcmp(e, "0") != 0;
+    if (b->capacity) {
+        bs_bench_os_gpu_clocks(&b->clocks);
+        if (b->clocks.known)
+            BS_LOG_I("bench", "capacity diagnostic: GPU clock limits %.0f-%.0f MHz (hardware %.0f-%.0f, %s)",
+                     b->clocks.min_mhz, b->clocks.max_mhz, b->clocks.floor_mhz, b->clocks.top_mhz, b->clocks.driver);
+        else
+            BS_LOG_I("bench", "capacity diagnostic: the GPU clock isn't readable here");
+    }
 
     b->main_tid = bs_bench_os_main_thread_id();
     driver_baseline(b);
@@ -931,6 +945,8 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
     if (b->cur >= 0) {
         phase *p = &b->ph[b->cur];
         p->frames++;
+        if (SDL_GetWindowFlags(b->win) & SDL_WINDOW_FULLSCREEN)
+            p->fs_frames++;
         dv_push(&p->cpu, b->fr_cpu);
         if (now >= p->t0 + p->grace_ms) {
             p->late_frames++;
@@ -1201,6 +1217,70 @@ static void idle_wakeup_bars(bs_bench *b, const phase *p, const char *pname, bar
             g == BS_BENCH_GUARD_PASS ? V_PASS : V_FAIL, g == BS_BENCH_GUARD_PASS ? NULL : b->guard_note);
 }
 
+/* BIGSCREEN_BENCH_CAPACITY (ticket 60): with the GPU clock pinned, an
+ * animating phase's CPU+GPU p95 is its cost at that clock, reported (not
+ * judged) against half the budget, and whether the clock held. */
+static void capacity_bar(bs_bench *b, phase *p, const char *pname, bs_bench_frame_verdict fv, bar *bars, int *nb)
+{
+    bs_bench_pin pin = bs_bench_clock_pin(&b->clocks);
+    if (!b->capacity || !fv.cost_has_gpu || (pin != BS_BENCH_PIN_TOP && pin != BS_BENCH_PIN_BELOW))
+        return;
+    const char *below = pin == BS_BENCH_PIN_BELOW ? "; pinned below the top" : "";
+    if (p->mhz.n) {
+        double p50 = pct(&p->mhz, 50);
+        snprintf(p->cap_note, sizeof p->cap_note, "%s half the budget; the clock %s (p50 %.0f MHz)%s",
+                 fv.cost_ok ? "within" : "over",
+                 bs_bench_clock_held(p50, b->clocks.min_mhz) ? "held" : "did NOT hold", p50, below);
+    } else {
+        snprintf(p->cap_note, sizeof p->cap_note, "%s half the budget; the clock wasn't sampled%s",
+                 fv.cost_ok ? "within" : "over", below);
+    }
+    static char what[96]; /* the same for every phase */
+    snprintf(what, sizeof what, "capacity: frame CPU+GPU p95 at a pinned %.0f MHz", b->clocks.min_mhz);
+    add_bar(bars, nb, pname, what, fv.cost_ms, b->period_ms / 2, "ms", V_INFO, p->cap_note);
+}
+
+/* The capacity diagnostic's section of the report: the pin, or how to pin. */
+static void capacity_report(const bs_bench *b, FILE *jf)
+{
+    if (!b->capacity)
+        return;
+    const bs_bench_gpu_clocks *c = &b->clocks;
+    bs_bench_pin pin = bs_bench_clock_pin(c);
+    printf("\ncapacity diagnostic (BIGSCREEN_BENCH_CAPACITY; ticket 60): ");
+    if (pin == BS_BENCH_PIN_UNKNOWN) {
+        printf("the GPU's clock isn't readable here, so no capacity number.\n%s", bs_bench_os_gpu_clock_hint);
+    } else if (pin == BS_BENCH_PIN_NONE) {
+        char cmds[1024];
+        bs_bench_pin_commands(c, cmds, sizeof cmds);
+        printf("the clock is the governor's (%s, limits %.0f-%.0f MHz, hardware %.0f-%.0f), so the c+g95 above is\n"
+               "at the clocks the GPU clock lines show, not a capacity number. Only root can pin it: to measure at\n"
+               "full clock, run these, run the bench again with BIGSCREEN_BENCH_CAPACITY=1, then undo:\n%s",
+               c->driver, c->min_mhz, c->max_mhz, c->floor_mhz, c->top_mhz, cmds);
+    } else {
+        char cmds[1024];
+        bs_bench_pin_commands(c, cmds, sizeof cmds);
+        const char *undo = strstr(cmds, "# undo");
+        printf("the clock is pinned at %.0f MHz (%s; the top is %.0f): each animating phase's \"capacity\" line in\n"
+               "the bars is its CPU+GPU p95 at that clock. Undo the pin when done:\n%s",
+               c->min_mhz, c->driver, c->top_mhz, undo ? undo : "");
+    }
+    if (jf) {
+        static const char *const names[] = {"unknown", "none", "top", "below_top"};
+        fprintf(jf, "  \"capacity\": {\"pin\": \"%s\", \"driver\": ", names[pin]);
+        if (c->driver)
+            json_str(jf, c->driver);
+        else
+            fprintf(jf, "null");
+        fprintf(jf, ", ");
+        json_num(jf, "min_mhz", c->known ? c->min_mhz : NAN, false);
+        json_num(jf, "max_mhz", c->known ? c->max_mhz : NAN, false);
+        json_num(jf, "floor_mhz", c->known && c->floor_mhz > 0 ? c->floor_mhz : NAN, false);
+        json_num(jf, "top_mhz", c->known ? c->top_mhz : NAN, true);
+        fprintf(jf, "},\n");
+    }
+}
+
 bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, int fb_w, int fb_h)
 {
     set_phase(b, -1, bs_mono_ms());
@@ -1212,8 +1292,26 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
 
     printf("\nbigscreen --bench: %s, %dx%d at %.3f Hz (vsync budget %.2f ms, half %.2f ms)\n", backend, fb_w, fb_h,
            b->hz, budget, budget / 2);
-    printf("GL: %s; pacing: %s; timer queries: %s\n\n", gl_renderer, b->pacing,
+    printf("GL: %s; pacing: %s; timer queries: %s\n", gl_renderer, b->pacing,
            b->timer_queries ? "on" : "unavailable");
+    {
+        /* Ticket 60: which frame bar the animating phases get. */
+        int fs_n = 0, win_n = 0;
+        for (int i = 0; i < P_COUNT; i++)
+            if (b->ph[i].ran && defs[i].animating)
+                bs_bench_phase_mode(b->ph[i].frames, b->ph[i].fs_frames) == BS_BENCH_FULLSCREEN ? fs_n++ : win_n++;
+        const char *fs_rule = "fullscreen: frames are judged by missed vsyncs (<= 1%) and the frame interval (p99 <= 1.5\n"
+                              "refresh periods); the CPU+GPU p95 is information, beside the GPU clock it ran at (the\n"
+                              "governor clocks an iGPU down when the compositor scans us out; ticket 60)";
+        const char *win_rule = "windowed: today's bar, frame CPU+GPU p95 within half the vsync budget and missed vsyncs <= 1%";
+        if (fs_n && !win_n)
+            printf("window %s\n", fs_rule);
+        else if (win_n && !fs_n)
+            printf("window %s\n", win_rule);
+        else if (fs_n)
+            printf("window: mixed, by phase (the bars say which). %s; %s\n", fs_rule, win_rule);
+        printf("\n");
+    }
     printf("%-12s %6s %6s | %7s %7s %6s | %6s %6s %6s %6s | %6s %6s | %5s %5s %6s %4s\n", "phase", "secs", "frames",
            "int p50", "int p99", "miss%", "cpu50", "cpu95", "gpu95", "c+g95", "lat50", "lat99", "cpu%", "sw/s",
            "mainsw", "late");
@@ -1282,16 +1380,40 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
                d->name, s, p->frames, i50, i99, missed_pct, c50, c95, g95, t95, l50, l99, cpu_pct, sw_s, p->sw_main,
                p->late_frames);
 
+        bs_bench_window_mode mode = bs_bench_phase_mode(p->frames, p->fs_frames);
+        bool fs = mode == BS_BENCH_FULLSCREEN;
         if (d->animating) {
-            if (b->timer_queries && p->tot.n)
-                add_bar(bars, &nb, d->name, "frame CPU+GPU p95 within half the vsync budget", t95, budget / 2, "ms",
-                        t95 <= budget / 2 ? V_PASS : V_FAIL, NULL);
-            else
-                add_bar(bars, &nb, d->name, "frame CPU p95 within half the vsync budget (no GPU times)", c95,
-                        budget / 2, "ms", p->frames && c95 <= budget / 2 ? V_PASS : V_FAIL, NULL);
-            add_bar(bars, &nb, d->name, "missed vsyncs", missed_pct, MISSED_BAR_PCT, "%",
-                    p->slots && missed_pct <= MISSED_BAR_PCT ? V_PASS : V_FAIL,
-                    p->slots ? NULL : "no continuous frames were drawn");
+            /* Ticket 60: windowed, the cost is the bar; fullscreen, frames on
+             * time are, and the cost is shown beside its GPU clock. */
+            bs_bench_frame_stats fst = {.period_ms = budget, .slots = p->slots, .missed = p->missed,
+                                        .interval_p99_ms = i99,
+                                        .cpu_gpu_p95_ms = b->timer_queries && p->tot.n ? t95 : NAN,
+                                        .cpu_p95_ms = p->frames ? c95 : NAN};
+            bs_bench_frame_verdict fv;
+            bs_bench_frame_bars(mode, &fst, &fv);
+            const char *cost_what = fv.cost_has_gpu ? (fs ? "frame CPU+GPU p95 (fullscreen: information)"
+                                                          : "frame CPU+GPU p95 within half the vsync budget (windowed)")
+                                                    : (fs ? "frame CPU p95, no GPU times (fullscreen: information)"
+                                                          : "frame CPU p95 within half the vsync budget (windowed; no GPU times)");
+            if (fs) {
+                double mhz_mean = p->mhz.n ? mean(&p->mhz) : NAN, mhz_p50 = pct(&p->mhz, 50);
+                if (p->mhz.n)
+                    snprintf(p->cost_note, sizeof p->cost_note,
+                             "%s half the budget at a GPU clock of %.0f/%.0f MHz mean/p50, top %.0f",
+                             fv.cost_ok ? "within" : "over", mhz_mean, mhz_p50, b->gpu_max_mhz);
+                else
+                    snprintf(p->cost_note, sizeof p->cost_note, "%s half the budget; GPU clock unknown here",
+                             fv.cost_ok ? "within" : "over");
+            }
+            add_bar(bars, &nb, d->name, cost_what, fv.cost_ms, budget / 2, "ms",
+                    fs ? V_INFO : fv.cost_ok ? V_PASS : V_FAIL, fs ? p->cost_note : NULL);
+            add_bar(bars, &nb, d->name, "missed vsyncs", fv.missed_pct, BS_BENCH_MISSED_BAR_PCT, "%",
+                    fv.missed_ok ? V_PASS : V_FAIL, p->slots ? NULL : "no continuous frames were drawn");
+            if (fv.interval_judged)
+                add_bar(bars, &nb, d->name, "frame interval p99 within 1.5 refresh periods (fullscreen)", i99,
+                        fv.interval_limit_ms, "ms", fv.interval_ok ? V_PASS : V_FAIL,
+                        p->slots ? NULL : "no continuous frames were drawn");
+            capacity_bar(b, p, d->name, fv, bars, &nb);
             if (b->owns)
                 snprintf(p->fps_note, sizeof p->fps_note, "from each run's frame %d on; %.2f fps counting every interval",
                          BS_BENCH_FPS_RUN_START + 2, fps_all);
@@ -1315,6 +1437,10 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             first_json = false;
             json_num(jf, "seconds", s, false);
             fprintf(jf, "\"frames\": %ld, \"late_frames\": %ld, ", p->frames, p->late_frames);
+            fprintf(jf, "\"window_mode\": \"%s\", \"fullscreen_frames\": %ld, ", !p->frames ? "none" : fs ? "fullscreen" : "windowed",
+                    p->fs_frames);
+            if (d->animating)
+                fprintf(jf, "\"frame_bar\": \"%s\", ", fs ? "missed_and_interval" : "cpu_gpu_p95_and_missed");
             json_num(jf, "interval_p50_ms", i50, false);
             json_num(jf, "interval_p99_ms", i99, false);
             fprintf(jf, "\"interval_source\": \"%s\", \"swap_intervals\": %ld, \"vsync_slots\": %ld, \"missed_vsyncs\": %ld, ",
@@ -1551,6 +1677,7 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
                    ps.msc_slots, ps.latency_p50_ms, ps.latency_p95_ms);
         }
     }
+    capacity_report(b, jf);
     printf("\nwake events and the longest drain (workers into the core, on the loop thread):\n");
     for (int i = 0; i < P_COUNT; i++)
         if (b->ph[i].ran && b->ph[i].wakes)
@@ -1647,34 +1774,41 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
     if (jf)
         fprintf(jf, "  \"bars\": [\n");
     int json_bars = 0;
-    for (int i = 0; i < nb; i++)
-        json_bars += bars[i].v != V_INFO;
     for (int i = 0; i < nb; i++) {
         const bar *r = &bars[i];
-        if (r->v == V_INFO) {
+        if (r->v == V_INFO && isnan(r->value)) { /* a list, not a number */
             printf("  info  %-12s %s: %s\n", r->phase, r->what, r->note);
             continue;
         }
-        const char *vs = r->v == V_PASS ? "PASS" : r->v == V_FAIL ? "FAIL" : "skip";
+        /* Information with a number (ticket 60: fullscreen's CPU+GPU p95, the
+         * capacity diagnostic): shown against the limit, not judged. */
+        const char *vs = r->v == V_PASS ? "PASS" : r->v == V_FAIL ? "FAIL" : r->v == V_INFO ? "info" : "skip";
         if (r->v == V_FAIL)
             all = false;
         printf("  %s  %-12s %-52s ", vs, r->phase, r->what);
         if (isnan(r->value))
             printf("n/a");
         else
-            printf("%.2f%s (limit %.2f%s)", r->value, r->unit, r->limit, r->unit);
+            printf("%.2f%s (limit %.2f%s%s)", r->value, r->unit, r->limit, r->unit, r->v == V_INFO ? ", not judged" : "");
         if (r->note)
             printf("  [%s]", r->note);
         printf("\n");
         if (jf) {
-            fprintf(jf, "    {\"phase\": \"%s\", \"bar\": ", r->phase);
+            fprintf(jf, "%s    {\"phase\": \"%s\", \"bar\": ", json_bars++ ? ",\n" : "", r->phase);
             json_str(jf, r->what);
             fprintf(jf, ", ");
             json_num(jf, "value", r->value, false);
             json_num(jf, "limit", r->limit, false);
-            fprintf(jf, "\"result\": \"%s\"}%s\n", vs, --json_bars > 0 ? "," : "");
+            if (r->note) {
+                fprintf(jf, "\"note\": ");
+                json_str(jf, r->note);
+                fprintf(jf, ", ");
+            }
+            fprintf(jf, "\"result\": \"%s\"}", vs);
         }
     }
+    if (jf && json_bars)
+        fprintf(jf, "\n");
     printf("\n%s\n", all ? "bench: all bars held" : "bench: BARS FAILED");
     if (jf)
         fprintf(jf, "  ],\n  \"pass\": %s\n}\n", all ? "true" : "false");

@@ -181,4 +181,89 @@ void bs_bench_present_summarize(const bs_bench_present *recs, size_t n, int phas
 /* Whether two presented frames were shown in the same refresh. */
 bool bs_bench_present_same_refresh(const bs_bench_present *a, const bs_bench_present *b);
 
+/*
+ * The animating phases' frame bars (ticket 60; the lead's decision of
+ * 2026-11-11, after ticket 42 and 43b's evidence).
+ *
+ *   - Windowed, today's bar: frame CPU+GPU p95 within half the vsync
+ *     budget (CPU p95 alone without GPU timers), and missed vsyncs <= 1%.
+ *   - Fullscreen: missed vsyncs <= 1%, and the swap-to-swap interval of
+ *     back-to-back frames at p99 within 1.5 refresh periods (at most 1% of
+ *     frames come a refresh late). The CPU+GPU p95 is information, shown
+ *     beside the GPU clock it ran at. Why: fullscreen, the compositor
+ *     scans our buffer out instead of compositing it, the GPU is left with
+ *     our work alone, and an iGPU's governor then runs it at its floor
+ *     (the dev laptop's UHD 630: 350 MHz fullscreen against ~880 windowed,
+ *     for the same frames). The same work then takes 30-40% longer while
+ *     the frames still arrive on time, so at 4K the p95 measured the
+ *     governor rather than our cost. Whether frames arrive on time is what
+ *     the viewer sees, and that is what missed vsyncs and the interval
+ *     measure.
+ *
+ * The back-to-back frame rate bar (below) holds in both.
+ */
+#define BS_BENCH_MISSED_BAR_PCT 1.0
+#define BS_BENCH_INTERVAL_P99_PERIODS 1.5
+
+typedef enum bs_bench_window_mode { BS_BENCH_WINDOWED, BS_BENCH_FULLSCREEN } bs_bench_window_mode;
+
+/* A phase is fullscreen when every frame it drew was; with any windowed
+ * frame, or none drawn, it is judged as windowed (the stricter bar). */
+bs_bench_window_mode bs_bench_phase_mode(long frames, long fullscreen_frames);
+
+typedef struct bs_bench_frame_stats {
+    double period_ms;       /* one refresh */
+    long slots, missed;     /* vsync slots between back-to-back frames, and those missed */
+    double interval_p99_ms; /* swap to swap of back-to-back frames; NAN when none */
+    double cpu_gpu_p95_ms;  /* NAN without GPU timers */
+    double cpu_p95_ms;      /* NAN when no frames */
+} bs_bench_frame_stats;
+
+typedef struct bs_bench_frame_verdict {
+    bool cost_judged;     /* the cost bar (c+g95, or cpu95) is a bar: windowed */
+    bool cost_has_gpu;    /* the cost is c+g95 (else cpu95: no GPU timers) */
+    double cost_ms;
+    bool cost_ok;
+    bool missed_ok;
+    double missed_pct;
+    bool interval_judged; /* fullscreen */
+    bool interval_ok;
+    double interval_limit_ms;
+} bs_bench_frame_verdict;
+
+void bs_bench_frame_bars(bs_bench_window_mode mode, const bs_bench_frame_stats *s, bs_bench_frame_verdict *out);
+
+/*
+ * The GPU's clock limits (Intel's i915 or xe sysfs; bench_os.h) and the
+ * opt-in capacity diagnostic, BIGSCREEN_BENCH_CAPACITY=1 (ticket 60): a
+ * frame's cost at a known clock instead of the governor's choice. Only
+ * root can pin the clock (the limits' files are root's), so the bench
+ * doesn't: it reports whether the clock is pinned, and when it isn't,
+ * the commands that pin it for this machine and that put it back.
+ */
+typedef struct bs_bench_gpu_clocks {
+    bool known;
+    const char *driver;        /* "i915" or "xe" */
+    double min_mhz, max_mhz;   /* the governor's limits now */
+    double floor_mhz, top_mhz; /* the hardware's (RPn, RP0) */
+    char min_path[128], max_path[128]; /* the files that set the limits */
+} bs_bench_gpu_clocks;
+
+typedef enum bs_bench_pin {
+    BS_BENCH_PIN_UNKNOWN, /* the clock isn't readable here */
+    BS_BENCH_PIN_NONE,    /* the governor chooses, between min and max */
+    BS_BENCH_PIN_TOP,     /* min = max = the top clock */
+    BS_BENCH_PIN_BELOW,   /* min = max, below the top */
+} bs_bench_pin;
+
+bs_bench_pin bs_bench_clock_pin(const bs_bench_gpu_clocks *c);
+/* Whether a phase's frames ran at the pinned clock: their p50 within 5% of
+ * it (a power or thermal limit can still hold the GPU under its minimum). */
+bool bs_bench_clock_held(double p50_mhz, double pin_mhz);
+/* The shell lines that pin the clock at its top (max first), then those
+ * that undo it (min first; the driver refuses min > max): back to the
+ * limits as they are now, or, when already pinned, to the hardware's
+ * range. Returns the length, as snprintf; "" when the clock is unknown. */
+int bs_bench_pin_commands(const bs_bench_gpu_clocks *c, char *out, size_t n);
+
 #endif

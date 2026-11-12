@@ -19,6 +19,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "ui/bench_rules.h"
+
 /* One thread's context switch count so far. */
 typedef struct bs_bench_os_switches {
     unsigned long tid;
@@ -53,6 +55,13 @@ double bs_bench_os_gpu_busy_ms(void);
  * growing, which a light load (no composite: direct scanout) invites.
  * Ticket 42. */
 double bs_bench_os_gpu_mhz(double *max_mhz);
+/* The GPU clock's limits, from the card bs_bench_os_gpu_mhz reads (Linux:
+ * i915 or xe sysfs); `known` false elsewhere (Windows). Ticket 60's
+ * capacity diagnostic. */
+void bs_bench_os_gpu_clocks(bs_bench_gpu_clocks *out);
+/* Where the bench can't read the clock: how to watch and pin it by hand,
+ * one or more lines; "" where bs_bench_os_gpu_clocks does (Linux). */
+extern const char bs_bench_os_gpu_clock_hint[];
 /* How long ago the process started, ms (on Linux, a plain launch counts
  * from its watcher parent's start: the same exe, forked after loading). */
 double bs_bench_os_since_start_ms(void);

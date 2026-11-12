@@ -22,8 +22,12 @@
  * to the first Home frame with cards.
  *
  * Bars (a phase is only checked where it applies):
- *   frame CPU+GPU p95 <= half the vsync budget        (animating phases)
  *   missed vsyncs <= 1%, none ahead of the display    (animating phases)
+ *   windowed: frame CPU+GPU p95 <= half the vsync budget (animating phases)
+ *   fullscreen: frame interval p99 <= 1.5 refresh periods (animating phases);
+ *         the CPU+GPU p95 is information, beside the GPU clock it ran at
+ *         (bench_rules.h; ticket 60: fullscreen, an iGPU's governor runs
+ *         our frames at its floor clock, so the p95 measured the governor)
  *   0 frames while hidden or in standby
  *   idle: 0 frames, < 1 wakeup/s on bigscreen's own threads (the loop, our
  *         workers, SDL's and mpv's), with the driver's and the OS's threads
@@ -49,6 +53,9 @@
  *   BIGSCREEN_BENCH_DRIVER_BASELINE="threads=<n>,rate=<per s>"
  *                                 a stored baseline for this machine instead of the sample at
  *                                 create; "baseline unknown" (the guard skipped) with neither
+ *   BIGSCREEN_BENCH_CAPACITY=1    the capacity diagnostic (ticket 60): whether the GPU clock
+ *                                 is pinned; pinned, each animating phase's CPU+GPU p95 at that
+ *                                 clock; not, the root commands that pin it and undo it
  *   BIGSCREEN_BENCH_TRACE=<file>  one line per frame: phase, CPU/GPU ms, swap interval, the wait
  *                                 for the frame callback (and the layers, with the above; and
  *                                 the presentation feedback, below)
