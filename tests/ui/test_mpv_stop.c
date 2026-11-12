@@ -9,16 +9,18 @@
 #define MS 1000000LL
 
 /* A scripted queue: each event becomes readable at its time; `flood`
- * makes an OTHER event readable at every read once the script is used up.
- * Reading takes `cost` of clock time. */
+ * makes an OTHER event readable at every read once the script is used up,
+ * and `trickle` one every `trickle` ns (from 0). Reading takes `cost` of
+ * clock time. */
 typedef struct script {
     int64_t now;
     struct {
         int64_t at;
         bs_mpv_stop_event ev;
-    } items[8];
+    } items[16];
     int count, next;
     bool flood;
+    int64_t trickle, trickled; /* trickled: the last trickle event's time */
     int64_t cost;
     int reads;
 } script;
@@ -42,6 +44,15 @@ static bs_mpv_stop_event script_next(void *self, double timeout_s)
     }
     if (q->flood)
         return BS_MPV_STOP_EV_OTHER;
+    if (q->trickle) {
+        int64_t at = q->trickled + q->trickle;
+        if (at <= q->now + (int64_t)(timeout_s * 1e9)) {
+            if (at > q->now)
+                q->now = at;
+            q->trickled = at;
+            return BS_MPV_STOP_EV_OTHER;
+        }
+    }
     q->now += (int64_t)(timeout_s * 1e9);
     return BS_MPV_STOP_EV_NONE;
 }
@@ -96,10 +107,13 @@ static void test_a_flood_past_the_limit_is_capped(void)
     bs_mpv_stop s = {0};
     bs_mpv_stop_sent(&s, 0);
     bs_mpv_stop_looked(&s, 3 * S);
-    script q = {.now = 3 * S, .flood = true};
+    /* Events made after the last look show a live core: up to 5 s
+     * observed (2 s more), then at most BS_MPV_STOP_LATE_EVENTS more. */
+    script q = {.now = 3 * S, .flood = true, .cost = MS};
     bs_mpv_stop_wait_result r = wait_on(&s, &q);
     CHECK(r.stuck);
-    CHECK_INT(r.events, BS_MPV_STOP_LATE_EVENTS + 1);
+    CHECK(r.answering);
+    CHECK_INT(r.events, 1999 + BS_MPV_STOP_LATE_EVENTS + 1); /* 1 ms reads up to 5 s observed, then the cap */
 }
 
 static void test_end_file_within_the_limit_ends_the_wait(void)
@@ -168,9 +182,11 @@ static void test_the_probe_ends_a_stop_with_no_file(void)
     bs_mpv_stop s = {0};
     uint64_t probe = bs_mpv_stop_sent(&s, 0);
     CHECK(probe != 0);
-    CHECK(!bs_mpv_stop_probe_answer(&s, probe, false)); /* a path: a file is ending */
+    CHECK(!bs_mpv_stop_probe_answer(&s, probe, false, 5 * MS)); /* a path: a file is ending */
     CHECK(s.stopping);
-    CHECK(bs_mpv_stop_probe_answer(&s, probe, true));
+    CHECK(s.answering); /* and the core answered */
+    CHECK_INT(s.life_ns, 5 * MS);
+    CHECK(bs_mpv_stop_probe_answer(&s, probe, true, 6 * MS));
     CHECK(!s.stopping);
     CHECK(!bs_mpv_stop_stuck(&s, 10 * S)); /* the next load keeps this mpv */
 }
@@ -184,7 +200,9 @@ static void test_a_stale_probe_answer_changes_nothing(void)
     uint64_t second = bs_mpv_stop_sent(&s, 100 * MS);
     CHECK(second != first);
     CHECK_INT(s.stop_ns, 0); /* the limit counts from the first unanswered stop */
-    CHECK(!bs_mpv_stop_probe_answer(&s, first, true));
+    CHECK(!bs_mpv_stop_probe_answer(&s, first, true, 150 * MS));
+    CHECK(!bs_mpv_stop_probe_answer(&s, first, false, 150 * MS));
+    CHECK(!s.answering); /* a stale answer isn't news from this stop */
     CHECK(s.stopping);
     CHECK(bs_mpv_stop_stuck(&s, 2100 * MS));
 }
@@ -222,8 +240,9 @@ static void test_a_second_detach_is_a_no_op_and_the_summary_comes_once(void)
     CHECK(!s.stopping);
     char line[512];
     CHECK(bs_mpv_stop_summary(&s, q.now, line, sizeof line));
-    CHECK_STR(line, "1 mpv instance(s) stuck on the Media Share are left to the process exit: #1 left at quit, "
-                    "2.0 s after its stop, 2.0 s of it read at quit (0 events, no end of file)");
+    CHECK_STR(line, "1 mpv instance(s) that didn't finish stopping are left to the process exit: #1 left at quit, "
+                    "2.0 s after its stop, 2.0 s of it read at quit (0 events, no end of file), its core stopped "
+                    "answering (a read blocked on the Media Share?)");
     /* The Player's destroy detaches again 170 ms later: nothing. */
     CHECK(!bs_mpv_stop_detach(&s));
     CHECK(!bs_mpv_stop_summary(&s, q.now + 170 * MS, line, sizeof line));
@@ -238,13 +257,122 @@ static void test_the_summary_says_which_abandons(void)
     bs_mpv_stop_sent(&s, 10 * S);
     bs_mpv_stop_abandoned(&s, 13 * S, "at a new load", NULL);
     bs_mpv_stop_sent(&s, 40 * S);
-    bs_mpv_stop_abandoned(&s, 42500 * MS, "at quit",
-                          &(bs_mpv_stop_wait_result){.stuck = true, .listened_ns = 2 * S, .events = 7});
+    bs_mpv_stop_looked(&s, 40 * S + 10 * MS);
+    bs_mpv_stop_heard(&s, 44800 * MS); /* a log line from the teardown */
+    bs_mpv_stop_abandoned(&s, 45 * S, "at quit",
+                          &(bs_mpv_stop_wait_result){.stuck = true, .answering = true, .listened_ns = 5 * S,
+                                                     .events = 7});
     char line[512];
-    CHECK(bs_mpv_stop_summary(&s, 42500 * MS, line, sizeof line));
-    CHECK_STR(line, "2 mpv instance(s) stuck on the Media Share are left to the process exit: #1 left at a new load "
-                    "29.5 s ago, 3.0 s after its stop; #2 left at quit, 2.5 s after its stop, 2.0 s of it read at "
-                    "quit (7 events, no end of file)");
+    CHECK(bs_mpv_stop_summary(&s, 45 * S, line, sizeof line));
+    CHECK_STR(line, "2 mpv instance(s) that didn't finish stopping are left to the process exit: #1 left at a new "
+                    "load 32.0 s ago, 3.0 s after its stop, its core stopped answering (a read blocked on the Media "
+                    "Share?); #2 left at quit, 5.0 s after its stop, 5.0 s of it read at quit (7 events, no end of "
+                    "file), its core still answering 4.8 s after the stop (a slow teardown?)");
+}
+
+static void test_a_slow_teardown_that_answers_is_not_stuck(void)
+{
+    /* winbox: software 2160p HEVC; mpv's teardown logs as it goes and
+     * the file ends 3.5 s after the stop, past the 2 s limit. */
+    bs_mpv_stop s = {0};
+    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_looked(&s, -5 * MS);
+    script q = {.now = 10 * MS};
+    for (int i = 1; i <= 6; i++)
+        add(&q, i * 500 * MS, BS_MPV_STOP_EV_OTHER);
+    add(&q, 3500 * MS, BS_MPV_STOP_EV_END_FILE);
+    bs_mpv_stop_wait_result r = wait_on(&s, &q);
+    CHECK(!r.stuck);
+    CHECK(r.answering);
+    CHECK(!s.stopping);
+    CHECK_INT(r.events, 7);
+    CHECK_INT(r.listened_ns, 3490 * MS);
+    CHECK_INT(s.abandoned, 0);
+}
+
+static void test_an_answering_stop_that_never_ends_is_left_at_5_s(void)
+{
+    bs_mpv_stop s = {0};
+    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_looked(&s, -5 * MS);
+    script q = {.now = 10 * MS, .trickle = 300 * MS};
+    bs_mpv_stop_wait_result r = wait_on(&s, &q);
+    CHECK(r.stuck);
+    CHECK(r.answering);
+    CHECK_INT(r.listened_ns, BS_MPV_STOP_SLOW_NS);
+    CHECK_INT(r.events, 16); /* 0.3 s to 4.8 s */
+    char line[384];
+    bs_mpv_stop_abandon_line(&s, q.now, "at quit", &r, line, sizeof line);
+    CHECK_STR(line, "mpv didn't finish stopping within 5.0 s; 5.0 s of that read at quit, 16 events, none the end "
+                    "of file (its core was still answering 4.8 s after the stop: a slow teardown, e.g. software 4K "
+                    "decode): leaving that mpv behind at quit");
+    bs_mpv_stop_abandoned(&s, q.now, "at quit", &r);
+    CHECK(s.records[0].answering);
+    CHECK_INT(s.records[0].life_age_ns, 4800 * MS);
+}
+
+static void test_a_silent_stop_is_left_at_2_s_as_unresponsive(void)
+{
+    bs_mpv_stop s = {0};
+    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_looked(&s, -5 * MS);
+    script q = {.now = 10 * MS};
+    bs_mpv_stop_wait_result r = wait_on(&s, &q);
+    CHECK(r.stuck);
+    CHECK(!r.answering);
+    CHECK_INT(r.listened_ns, BS_MPV_STOP_STUCK_NS);
+    char line[384];
+    bs_mpv_stop_abandon_line(&s, q.now, "at quit", &r, line, sizeof line);
+    CHECK_STR(line, "mpv didn't finish stopping within 2.0 s; 2.0 s of that read at quit, 0 events, none the end "
+                    "of file (its core stopped answering: a read blocked on the Media Share?): leaving that mpv "
+                    "behind at quit");
+    bs_mpv_stop_abandoned(&s, q.now, "at quit", &r);
+    CHECK(!s.records[0].answering);
+}
+
+static void test_events_left_from_before_the_stop_are_not_life(void)
+{
+    /* Nobody read the queue since before the stop: what is queued may be
+     * from playback. Only events after an empty read count. */
+    bs_mpv_stop s = {0};
+    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_looked(&s, -5 * MS);
+    bs_mpv_stop_heard(&s, 1 * MS); /* the drain, before the queue was empty */
+    CHECK(!s.answering);
+    script q = {.now = 2500 * MS};
+    add(&q, -2 * MS, BS_MPV_STOP_EV_OTHER);
+    bs_mpv_stop_wait_result r = wait_on(&s, &q);
+    CHECK(r.stuck);
+    CHECK(!r.answering);
+    CHECK_INT(r.events, 1);
+    CHECK_INT(r.listened_ns, BS_MPV_STOP_STUCK_NS);
+}
+
+static void test_the_probes_a_file_counts_as_life(void)
+{
+    /* The probe's answer is a reply to the stop's own request: life even
+     * before the queue was found empty. Nothing else comes: left at 5 s. */
+    bs_mpv_stop s = {0};
+    uint64_t probe = bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_looked(&s, -5 * MS);
+    CHECK(!bs_mpv_stop_probe_answer(&s, probe, false, 3 * MS));
+    script q = {.now = 10 * MS};
+    bs_mpv_stop_wait_result r = wait_on(&s, &q);
+    CHECK(r.stuck);
+    CHECK(r.answering);
+    CHECK_INT(r.listened_ns, BS_MPV_STOP_SLOW_NS);
+}
+
+static void test_a_new_load_keeps_2_s_for_an_answering_stop(void)
+{
+    bs_mpv_stop s = {0};
+    uint64_t probe = bs_mpv_stop_sent(&s, 0);
+    CHECK(!bs_mpv_stop_probe_answer(&s, probe, false, 3 * MS));
+    CHECK(bs_mpv_stop_stuck(&s, 2001 * MS));
+    char line[384];
+    bs_mpv_stop_abandon_line(&s, 2500 * MS, "at a new load", NULL, line, sizeof line);
+    CHECK_STR(line, "mpv didn't finish stopping within 2.5 s (its core was still answering 0.0 s after the stop: a "
+                    "slow teardown, e.g. software 4K decode): leaving that mpv behind at a new load");
 }
 
 static void test_no_abandons_no_summary(void)
@@ -289,6 +417,12 @@ int main(void)
     RUN(test_stuck_at_a_new_load);
     RUN(test_a_second_detach_is_a_no_op_and_the_summary_comes_once);
     RUN(test_the_summary_says_which_abandons);
+    RUN(test_a_slow_teardown_that_answers_is_not_stuck);
+    RUN(test_an_answering_stop_that_never_ends_is_left_at_5_s);
+    RUN(test_a_silent_stop_is_left_at_2_s_as_unresponsive);
+    RUN(test_events_left_from_before_the_stop_are_not_life);
+    RUN(test_the_probes_a_file_counts_as_life);
+    RUN(test_a_new_load_keeps_2_s_for_an_answering_stop);
     RUN(test_no_abandons_no_summary);
     RUN(test_many_abandons_are_counted);
     return test_report();
