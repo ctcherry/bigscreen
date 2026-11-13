@@ -230,10 +230,14 @@ static void *net_main(void *arg)
         cancel(t);
     }
     curl_free(handles);
-    for (transfer *t = take_queue(), *next; t; t = next) {
-        next = t->next;
-        cancel(t);
-    }
+    /* A `done` may submit again (the Artwork Pipeline starts its next
+     * download); while stopping that only queues, so take the queue until
+     * it stays empty, one level deep however many follow. */
+    for (transfer *t; (t = take_queue());)
+        for (transfer *next; t; t = next) {
+            next = t->next;
+            cancel(t);
+        }
     return NULL;
 }
 
@@ -243,9 +247,16 @@ void bs_net_submit(const bs_http_request *request, const char *accept, bs_net_do
     t->done = done;
     t->ctx = ctx;
     pthread_mutex_lock(&N.lock);
-    if (N.running && atomic_load(&N.stop)) { /* shutting down */
+    if (N.running && atomic_load(&N.stop)) {
+        /* Shutting down: queue it for the thread's tail (or for
+         * bs_net_shutdown after the join) to cancel. Never cancel here: from
+         * inside a `done` that would nest one call deeper per submit. */
+        if (N.queue_tail)
+            N.queue_tail->next = t;
+        else
+            N.queue_head = t;
+        N.queue_tail = t;
         pthread_mutex_unlock(&N.lock);
-        cancel(t);
         return;
     }
     if (!N.running) {
@@ -284,9 +295,23 @@ void bs_net_shutdown(void)
     if (!running)
         return;
     pthread_join(N.thread, NULL);
-    pthread_mutex_lock(&N.lock);
-    curl_multi_cleanup(N.multi);
-    N.multi = NULL;
-    N.running = false;
-    pthread_mutex_unlock(&N.lock);
+    /* Submits from other threads that came after the thread's last look at
+     * the queue: cancel them here, until none is left. */
+    for (;;) {
+        pthread_mutex_lock(&N.lock);
+        transfer *t = N.queue_head;
+        N.queue_head = N.queue_tail = NULL;
+        if (!t) {
+            curl_multi_cleanup(N.multi);
+            N.multi = NULL;
+            N.running = false;
+            pthread_mutex_unlock(&N.lock);
+            break;
+        }
+        pthread_mutex_unlock(&N.lock);
+        for (transfer *next; t; t = next) {
+            next = t->next;
+            cancel(t);
+        }
+    }
 }

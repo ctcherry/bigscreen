@@ -298,6 +298,20 @@ test('test_artwork_queue',
   suite: 'platform',
 )
 
+# tests/platform/: stopping the network thread with thousands of art
+# downloads waiting (code-review ticket 04): the real network thread, alone
+# and under the real Artwork Pipeline, with downloads held open by a local
+# socket (the CLI harness's) that never answers.
+test('test_net_shutdown',
+  executable('test_net_shutdown', files('platform/test_net_shutdown.c') + osfile_test_os,
+    include_directories: src_inc,
+    dependencies: [artwork_dep, osfile_dep, http_curl_dep],
+    link_with: test_support_cli,
+  ),
+  suite: 'platform',
+  timeout: 60,
+)
+
 # tests/platform/: the art store (ticket 37b): keys, the files backend, the
 # SQLite backend's dual writes, imports, concurrency and corruption.
 test('test_art_store',

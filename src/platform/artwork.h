@@ -87,8 +87,8 @@ typedef struct bs_artwork_options {
 
 /* Starts the worker threads. NULL if the art folder can't be made. */
 bs_artwork *bs_artwork_create(const bs_artwork_options *options);
-/* Waits for the workers, after stopping the network thread (which cancels
- * downloads in flight). */
+/* Starts no more downloads, waits for the workers, then stops the network
+ * thread (which cancels downloads in flight). */
 void bs_artwork_destroy(bs_artwork *art);
 
 const bs_artwork_port *bs_artwork_port_of(bs_artwork *art);
