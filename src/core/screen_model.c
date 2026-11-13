@@ -309,6 +309,11 @@ void bs_model_section_set_empty_hint(bs_screen_model *model, int section, const 
     s->empty_hint = text ? bs_xstrdup(text) : NULL;
 }
 
+void bs_model_section_set_row_id(bs_screen_model *model, int section, int row_id)
+{
+    model->sections[section].row_id = row_id;
+}
+
 void bs_model_section_set_empty_text(bs_screen_model *model, int section, const char *text)
 {
     bs_model_section *s = &model->sections[section];

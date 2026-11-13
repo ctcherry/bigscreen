@@ -4,6 +4,8 @@
 #include <stdlib.h>
 
 #include "../test.h"
+#include "core/core_internal.h"
+#include "core/rail.h"
 #include "core/tunables.h"
 #include "harness.h"
 
@@ -425,6 +427,53 @@ static void test_an_empty_library_still_reaches_the_rail(void)
     test_env_free(env);
 }
 
+/* ---- Where the rail is (D-stalls section 7) -------------------------------- */
+
+/* The rail is present, and the mouse can reach it, exactly as the model says. */
+static void check_rail(bs_core *core, bool present)
+{
+    CHECK(model(core)->rail.present == present);
+    CHECK(bs_core_rail_present(core) == present);
+    if (present)
+        return;
+    bs_screen_kind kind = top_kind(core);
+    CHECK(!bs_rail_focus(core, bs_core_rail(core), BS_RAIL_HOME));
+    CHECK(!bs_rail_activate(core, bs_core_rail(core), BS_RAIL_MOVIES));
+    CHECK_INT(top_kind(core), kind); /* nothing switched away from it */
+    CHECK(!model(core)->rail.focused);
+}
+
+static void test_the_rail_is_present_beside_sections_and_pages_only(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 3);
+    check_rail(core, true); /* the Movies grid */
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    check_rail(core, true);
+    press(core, BS_ACTION_MENU);
+    CHECK(model(core)->overlay.active);
+    check_rail(core, true); /* the page under the Menu has it */
+    press(core, BS_ACTION_BACK);
+    press(core, BS_ACTION_SELECT); /* Play */
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    check_rail(core, false);
+    test_env_free(env);
+
+    env = test_env_new();
+    core = test_env_launch(env); /* no config: the Error page */
+    CHECK_INT(top_kind(core), BS_SCREEN_error_page);
+    check_rail(core, false);
+    test_env_free(env);
+
+    env = test_env_new();
+    env->http.hold = true; /* the first sync's answers wait: "Getting your library…" */
+    core = test_env_start(env);
+    CHECK_INT(top_kind(core), BS_SCREEN_library_wait);
+    check_rail(core, false);
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
@@ -448,5 +497,6 @@ int main(void)
     RUN(test_the_rail_ignores_actions_while_the_confirm_is_up);
     RUN(test_focus_never_wraps_from_the_grid_to_the_rail_except_with_left_and_back);
     RUN(test_an_empty_library_still_reaches_the_rail);
+    RUN(test_the_rail_is_present_beside_sections_and_pages_only);
     return test_report();
 }

@@ -44,6 +44,9 @@ void bs_core_rail_if_nothing_to_focus(bs_core *core);
 bs_screen_kind bs_core_top_kind(const bs_core *core);
 /* Whether the top screen is an overlay (Menu, Exit confirm). */
 bool bs_core_overlay_on_top(const bs_core *core);
+/* Whether the content screen has a rail beside it: there is one and its ops
+ * don't say no_rail (playback, the Error page, "Getting your library…"). */
+bool bs_core_rail_present(const bs_core *core);
 /* The keys overlay (Windows ticket 36): whether it is open, and input
  * from the pad or the mouse while it is (a click closes it, anything else
  * keeps it up). Does nothing while it is closed. */

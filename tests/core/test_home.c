@@ -563,6 +563,28 @@ static void test_each_row_is_capped_at_20(void)
     test_env_free(env);
 }
 
+/* US-13: a row says which it is by row_id, whichever other rows show. */
+static void test_home_rows_carry_a_stable_row_id(void)
+{
+    test_env *env = test_env_new();
+    fake_series series[] = {a_series(10, "Show", 6, OLD)};
+    start(env, NULL, 0, series, 1);
+    bs_core *core = seed_all(env, sql_of(watched_row(ep_key(10, 1), DAY), NULL));
+    CHECK_ROWS(core, "Next Up"); /* Continue Watching is empty */
+    CHECK_INT(home_row(core, "Next Up")->row_id, 1);
+    test_env_free(env);
+
+    env = test_env_new();
+    fake_movie movies[] = {a_movie(1, "Paused", OLD), a_movie(2, "New A", days_ago(1))};
+    fake_series both[] = {a_series(10, "Next", 3, OLD), a_series(20, "Fresh", 2, days_ago(1))};
+    start(env, movies, 2, both, 2);
+    core = seed_all(env, sql_of(resume_row("tmdb:1", 600000, DAY), watched_row(ep_key(10, 1), DAY), NULL));
+    CHECK_ROWS(core, "Continue Watching | Next Up | Recently Added Episodes | Recently Added Movies");
+    for (int i = 0; i < BS_MODEL_HOME_ROW_IDS; i++)
+        CHECK_INT(model(core)->sections[i].row_id, i);
+    test_env_free(env);
+}
+
 static void test_the_rows_come_in_order_and_up_down_move_between_them(void)
 {
     test_env *env = test_env_new();
@@ -972,5 +994,6 @@ int main(void)
     RUN(test_back_from_watching_a_next_up_card_the_row_is_in_its_real_order);
     RUN(test_back_from_resuming_a_continue_watching_card_the_row_is_in_its_real_order);
     RUN(test_mark_watched_on_a_next_up_card_puts_the_next_episode_in_its_place);
+    RUN(test_home_rows_carry_a_stable_row_id);
     return test_report();
 }

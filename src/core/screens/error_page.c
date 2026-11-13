@@ -106,4 +106,5 @@ const bs_screen_ops bs_screen_error_page = {
     .on_action = on_action,
     .build_model = build_model,
     .on_focus = on_focus,
+    .no_rail = true,
 };

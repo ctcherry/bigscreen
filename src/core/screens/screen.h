@@ -92,6 +92,10 @@ typedef struct bs_screen_ops {
     /* Appended by batch 12 (D-stalls): the bs_change bits (core_internal.h)
      * for which on_data_changed is worth calling. 0 = never. */
     unsigned reloads_on;
+    /* Appended by batch 12 (D-stalls): no rail beside or over this screen
+     * (playback, the Error page, "Getting your library…"). See
+     * bs_core_rail_present. */
+    bool no_rail;
 } bs_screen_ops;
 
 /* Indexed by bs_screen_kind; NULL-terminated. */

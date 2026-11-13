@@ -237,6 +237,12 @@ bool bs_core_overlay_on_top(const bs_core *core)
     return core->screen_count && ops_of(&core->screens[core->screen_count - 1])->overlay;
 }
 
+bool bs_core_rail_present(const bs_core *core)
+{
+    const bs_screen *content = bs_core_content_screen(core);
+    return content && !ops_of(content)->no_rail;
+}
+
 void bs_core_request_quit(bs_core *core)
 {
     core->quit_requested = true;
@@ -748,8 +754,9 @@ static bool dispatch_action(bs_core *core, const bs_action_event *event)
     }
     /* "/" from anywhere: no screen wanted it (playback and overlays do), so
      * open the Search section; Back there comes back to this section
-     * (Windows ticket 54). */
-    if (event->action == BS_ACTION_SEARCH && !bs_core_overlay_on_top(core)) {
+     * (Windows ticket 54). Only where there is a rail to open it from: never
+     * away from the Error page or "Getting your library…". */
+    if (event->action == BS_ACTION_SEARCH && !bs_core_overlay_on_top(core) && bs_core_rail_present(core)) {
         bs_rail_open_search(core, &core->rail);
         core->model_dirty = true;
         return true;

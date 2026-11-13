@@ -418,6 +418,7 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
         key_label(k, label);
         bs_model_item *item = bs_model_add_item(model, keyboard, BS_CARD_TEXT, BS_SUBJECT_NONE, NULL);
         bs_model_item_set_line(item, 0, "%s", label);
+        item->span = k >= KEY_SPACE ? 2 : 0; /* the wide last row (screen_model.h) */
     }
 
     int results = bs_model_add_section(model, BS_SECTION_GRID, "Results", RESULT_COLUMNS);
@@ -439,6 +440,9 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
                                            [BS_IMAGE_FANART] = h->fanart,
                                            [BS_IMAGE_CLEARLOGO] = h->clearlogo}};
         bs_model_item *item = bs_title_poster_item(model, results, &facts);
+        /* The result the information area describes and focus is on or
+         * returns to, from the keyboard too (screen_model.h, US-1). */
+        item->selected = (int)i == s->result;
         item->badge = bs_xstrdup(h->is_series ? "Series" : "Movie");
         if (!h->is_series) /* the can't-play mark (ticket 21) */
             item->unplayable = bs_library_unplayable(bs_core_library_db(core), BS_SUBJECT_MOVIE, h->key, NULL);
