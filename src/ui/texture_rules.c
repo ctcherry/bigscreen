@@ -109,9 +109,9 @@ double bs_fit_median(const double *v, size_t n)
     return n % 2 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
 }
 
-bool bs_fit_may_make_storage(bool first_step, bool later, double spent_ms, double budget_ms, double make_ms)
+bool bs_fit_may_make_storage(bool first_step, double spent_ms, double budget_ms, double make_ms)
 {
     if (first_step)
         return spent_ms < budget_ms / 4;
-    return later && spent_ms + make_ms < budget_ms;
+    return spent_ms + make_ms < budget_ms;
 }

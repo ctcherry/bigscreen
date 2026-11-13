@@ -42,7 +42,7 @@
 #define CARD_LAT_MAX 16384 /* card art-ready samples kept for --bench */
 #define HURRY_EVERY_MS 1000.0 /* a missing texture on screen asks the Artwork Pipeline again after this */
 /* Uploads on the loop thread (no upload thread): */
-#define CHUNK_BYTES (256 * 1024) /* rows of one mip level staged and uploaded at a time */
+#define CHUNK_BYTES (256 * 1024) /* rows of one mip level staged and uploaded at a time, at most */
 #define RING_BYTES (16u << 20)   /* the staging pixel buffer, reused as frames' fences signal */
 #define RING_ALIGN 256
 #define FRAMES 8                 /* frames whose uploads may be on the GPU at once */
@@ -52,8 +52,7 @@
 #define MAKE_MS_PRIOR 0.5        /* new storage, until measured */
 #define MAKE_RECENT 8            /* new storage times whose median decides a later step's */
 #define FIRST_MS_PRIOR 0.1       /* a first chunk's extra, until measured */
-/* BIGSCREEN_EXP_UPLOAD_CAP (on by default): every single step fits the
- * budget, not only the frame's sum. */
+/* Every single step fits the budget, not only the frame's sum: */
 #define CHUNK_MIN_BYTES (32 * 1024)
 #define CHUNK_TARGET_MS 0.5 /* a chunk's CPU plus GPU time, at most (or a quarter of the budget) */
 #define RETIRE_MAX 2        /* upload frames retired a call */
@@ -208,12 +207,8 @@ struct bs_textures {
     size_t over_by[F_KINDS];      /* frames over their budget by more than 0.5 ms */
     size_t over_make[F_KINDS];    /* of them, frames that made new storage */
     double over_max[F_KINDS];
-    bool cap;                     /* BIGSCREEN_EXP_UPLOAD_CAP */
-    bool storage_later;           /* BIGSCREEN_EXP_STORAGE_LATER: new storage after a frame's first step, if it fits */
     bool directed;                /* direction-aware prefetch, now */
     int prefetch_env;             /* BIGSCREEN_EXP_PREFETCH: 1 on, 0 off, -1 unset (by framebuffer) */
-    uint64_t recent_frames;       /* RECENT_FRAMES, or BIGSCREEN_EXP_PREFETCH_KEEP_MS at 60 Hz */
-    bool pool_rotate;             /* BIGSCREEN_EXP_POOL_ROTATE: a full pool drops its oldest, not the newcomer */
     unsigned asks;                /* asked for so far this frame (an entry's rank) */
     size_t cancelled, dropped_soon; /* for the log: prefetch loads cancelled, decoded prefetches dropped */
     size_t soon_held;             /* frames a prefetch waited for room in the caps */
@@ -317,9 +312,9 @@ struct bs_textures {
     double return_make_max_ms, return_frame_max_ms, return_storage_max_ms; /* since the last read */
     double return_make_worst_ms, return_frame_worst_ms; /* the whole run, for the log */
     /* Ticket 57: storage for the first poster and landscape card, made
-     * after the first frame (BIGSCREEN_EXP_FIRST_STORAGE), and whether
-     * each kind's first upload has been logged. */
-    bool first_storage, first_made;
+     * after the first frame, and whether each kind's first upload has been
+     * logged. */
+    bool first_made;
     GLuint first_ids[2]; /* pooled until an upload takes them */
     bool first_logged[2];
 };
@@ -513,23 +508,10 @@ bs_textures *bs_textures_create(const char *art_dir, bs_art_store *store)
     bs_textures *tc = bs_xcalloc(1, sizeof *tc);
     tc->fit = env_on("BIGSCREEN_ART_FIT");
     tc->pump = env_on("BIGSCREEN_UPLOAD_PUMP");
-    tc->cap = env_on("BIGSCREEN_EXP_UPLOAD_CAP");
-    tc->storage_later = env_on("BIGSCREEN_EXP_STORAGE_LATER");
     const char *pf = getenv("BIGSCREEN_EXP_PREFETCH");
     tc->prefetch_env = pf && *pf ? env_set("BIGSCREEN_EXP_PREFETCH") : -1;
-    tc->pool_rotate = env_on("BIGSCREEN_EXP_POOL_ROTATE"); /* on by default */
-    const char *keep = getenv("BIGSCREEN_EXP_PREFETCH_KEEP_MS");
-    tc->recent_frames = keep && atoi(keep) > 0 ? (uint64_t)atoi(keep) * 60 / 1000 : RECENT_FRAMES;
-    if (tc->recent_frames != RECENT_FRAMES)
-        BS_LOG_I("ui", "art prefetch evicts only art nobody wanted in the last %d ms (BIGSCREEN_EXP_PREFETCH_KEEP_MS)",
-                 atoi(keep));
-    if (!tc->pool_rotate)
-        BS_LOG_I("ui", "art texture pool keeps its oldest when full (BIGSCREEN_EXP_POOL_ROTATE=0)");
-    if (!tc->storage_later)
-        BS_LOG_I("ui", "loop uploads make new storage only as a frame's first step (BIGSCREEN_EXP_STORAGE_LATER=0)");
     tc->pin_covered = env_on("BIGSCREEN_EXP_PIN_COVERED");
     tc->return_storage = env_on("BIGSCREEN_EXP_RETURN_STORAGE");
-    tc->first_storage = env_on("BIGSCREEN_EXP_FIRST_STORAGE");
     if (!tc->pin_covered || !tc->return_storage)
         BS_LOG_I("ui", "across playback: the covered screen's art %s, storage for the return %s",
                  tc->pin_covered ? "kept" : "evictable (BIGSCREEN_EXP_PIN_COVERED=0)",
@@ -645,15 +627,17 @@ static bool pool_over_with(const bs_textures *tc, size_t add)
     return bytes > pool_cap(tc);
 }
 
-/* Into the pool for the next texture of its size and levels (rotating a
- * full one, by count or bytes, else false: the caller deletes it). */
+/* Into the pool for the next texture of its size and levels. A full pool
+ * (by count or bytes) drops its oldest, so it keeps the sizes in use
+ * (ticket 31); false only for a texture over the pool's whole cap: the
+ * caller deletes it. */
 static bool pool_put(bs_textures *tc, bs_texture tex, int levels)
 {
     size_t bytes = bs_fit_texture_bytes(tex.w, tex.h, levels > 1);
     if (tc->gl_thread)
         pthread_mutex_lock(&tc->lock);
     bool fits = bytes <= pool_cap(tc); /* in an empty pool: else the pool isn't emptied for it */
-    while (tc->pool_rotate && fits && tc->pool_count && (tc->pool_count == POOL || pool_over_with(tc, bytes))) {
+    while (fits && tc->pool_count && (tc->pool_count == POOL || pool_over_with(tc, bytes))) {
         /* Full: the oldest goes (it may be a size nothing asks for now),
          * so the pool keeps the sizes in use. */
         GLuint old = tc->pool[0].id;
@@ -734,8 +718,8 @@ void bs_textures_destroy(bs_textures *tc)
                 len += (size_t)snprintf(line + len, sizeof line - len, "%s%s %.3f/%.2f/%.2f (%zu)", len ? ", " : "",
                                         step_names[k], tc->steps[k].total / tc->steps[k].n,
                                         stat_p99(&tc->steps[k]), tc->steps[k].max, tc->steps[k].n);
-        BS_LOG_I("ui", "art upload steps on the loop, ms mean/p99/max (count): %s; chunks up to %s",
-                 line, tc->cap ? "fitted to the budget" : "256 KB (BIGSCREEN_EXP_UPLOAD_CAP=0)");
+        BS_LOG_I("ui", "art upload steps on the loop, ms mean/p99/max (count): %s; chunks up to fitted to the budget",
+                 line);
         len = 0;
         for (int k = 0; k < F_KINDS && len < sizeof line; k++)
             if (tc->frames_by[k].n)
@@ -1074,14 +1058,14 @@ static GLuint gl_upload(bs_textures *tc, entry *e)
 
 /* ---- Uploads on the loop thread ----------------------------------------------- */
 
-/* Decoded pixels done with: freed by a loader (BIGSCREEN_EXP_UPLOAD_CAP),
- * else here. */
+/* Decoded pixels done with: freed by a loader (a large free is up to
+ * several ms on the loop), or here when there are none. */
 static void free_pixels(bs_textures *tc, bs_image *img)
 {
     if (!img->px)
         return;
     double t0 = bs_mono_ms();
-    if (tc->cap && tc->thread_count) {
+    if (tc->thread_count) {
         pthread_mutex_lock(&tc->lock);
         bs_ptr_list_push(&tc->trash, img->px);
         pthread_cond_signal(&tc->work);
@@ -1320,8 +1304,7 @@ static void warm_up_storage(bs_textures *tc)
  * their mip chains, is made and pooled, where those uploads take it. The
  * first frame doesn't wait for it, and the art for it is still decoding
  * on the loaders meanwhile (asked for at the first frame's end). Only
- * when the loop uploads: the upload thread makes storage off the loop.
- * BIGSCREEN_EXP_FIRST_STORAGE=0 turns it off. */
+ * when the loop uploads: the upload thread makes storage off the loop. */
 static const struct {
     bs_art_variant variant;
     int w, h; /* the standard file (artwork.h) */
@@ -1336,12 +1319,11 @@ void bs_textures_first_frame_shown(bs_textures *tc)
     if (tc->first_made)
         return;
     tc->first_made = true;
-    if (!tc->first_storage || tc->gl_thread || !tc->storage || tc->fb_w <= 0 || tc->fb_h <= 0) {
+    if (tc->gl_thread || !tc->storage || tc->fb_w <= 0 || tc->fb_h <= 0) {
         BS_LOG_I("ui", "art: no storage made for the first cards (%s)",
-                 !tc->first_storage ? "BIGSCREEN_EXP_FIRST_STORAGE=0"
-                 : tc->gl_thread    ? "the upload thread makes it"
-                 : !tc->storage     ? "no texture storage"
-                                    : "no framebuffer yet");
+                 tc->gl_thread  ? "the upload thread makes it"
+                 : !tc->storage ? "no texture storage"
+                                : "no framebuffer yet");
         return;
     }
     char line[256];
@@ -1499,13 +1481,11 @@ static void retire_frames(bs_textures *tc, double now_ms, int max)
     stat_add(&tc->steps[S_RETIRE], bs_mono_ms() - began);
 }
 
-/* This frame's chunk size: with BIGSCREEN_EXP_UPLOAD_CAP, what its
- * measured CPU and GPU time a MB fit in CHUNK_TARGET_MS or a quarter of the
- * budget (32-256 KB), so a frame fills its budget in several small steps. */
+/* This frame's chunk size: what its measured CPU and GPU time a MB fit in
+ * CHUNK_TARGET_MS or a quarter of the budget (32-256 KB), so a frame fills
+ * its budget in several small steps. */
 static size_t chunk_bytes(const bs_textures *tc, double budget_ms)
 {
-    if (!tc->cap)
-        return CHUNK_BYTES;
     double target = budget_ms / 4 < CHUNK_TARGET_MS ? budget_ms / 4 : CHUNK_TARGET_MS;
     double n = target / (tc->cpu_ms_per_mib + tc->gpu_ms_per_mib) * MIB;
     return n >= CHUNK_BYTES ? CHUNK_BYTES : n <= CHUNK_MIN_BYTES ? CHUNK_MIN_BYTES : (size_t)n;
@@ -1524,11 +1504,10 @@ static double chunk_ms(const bs_textures *tc, size_t bytes)
 
 /* This frame's uploads: chunks until CPU time plus estimated GPU time
  * reaches budget_ms, after at least one step (a chunk, or a texture's
- * storage). Without the cap, new storage is made only as a frame's first
- * step, so at most once a frame and never on top of chunks.
+ * storage).
  *
- * With BIGSCREEN_EXP_UPLOAD_CAP the budget holds for each step, not only
- * for their sum: the time since t0_frame (finished loads taken, frames
+ * The budget holds for each step, not only for their sum (ticket 27):
+ * the time since t0_frame (finished loads taken, frames
  * retired) counts; a step is taken only if its estimate (measured: chunks
  * a MB, a first chunk, new storage) fits what is left; chunks are sized to
  * a fraction of the budget; and new storage needs a frame that hasn't
@@ -1542,7 +1521,7 @@ static double chunk_ms(const bs_textures *tc, size_t bytes)
 static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double budget_ms)
 {
     if (tc->frame_count)
-        retire_frames(tc, now_ms, tc->cap ? RETIRE_MAX : FRAMES);
+        retire_frames(tc, now_ms, RETIRE_MAX);
     if ((!tc->cur && !tc->waiting.count) || tc->frame_count == FRAMES)
         return;
     if (!ring_ready(tc)) { /* logged: the cards keep their placeholders */
@@ -1556,7 +1535,7 @@ static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
         return;
     }
     double t0 = bs_mono_ms();
-    double base = tc->cap ? t0_frame : t0;
+    double base = t0_frame;
     struct up_frame *f = &tc->frames[(tc->frame_first + tc->frame_count) % FRAMES];
     f->bytes = f->ring_bytes = 0;
     f->done = NULL;
@@ -1568,21 +1547,21 @@ static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
         if (stepped && cost >= budget_ms)
             break;
         if (!tc->cur) {
-            bool fresh = !stepped, alone = false;
-            if (tc->cap && !stepped) {
+            bool fresh, alone = false;
+            if (!stepped) {
                 /* Storage costlier than the budget (iris at 4K: 2-3 ms) is
                  * spread out: at most one in so many frames that on average
                  * it fits, in a frame of its own. */
                 uint64_t every = (uint64_t)(tc->make_ms / budget_ms) + 1;
                 alone = tc->make_ms > budget_ms - cost;
-                fresh = bs_fit_may_make_storage(true, tc->storage_later, cost, budget_ms, tc->make_ms) &&
+                fresh = bs_fit_may_make_storage(true, cost, budget_ms, tc->make_ms) &&
                         (!alone || tc->made_frame + (every < STARVE_FRAMES ? every : STARVE_FRAMES) <= tc->frame + 1);
-            } else if (tc->cap) {
+            } else {
                 /* Later in the frame: the median of the last few, so the
                  * odd slow one doesn't shut posters' 0.1 ms out for long. */
                 size_t known = tc->make_recent_n < MAKE_RECENT ? tc->make_recent_n : MAKE_RECENT;
                 double recent = known ? bs_fit_median(tc->make_recent, known) : tc->make_ms;
-                fresh = bs_fit_may_make_storage(false, tc->storage_later, cost, budget_ms, recent);
+                fresh = bs_fit_may_make_storage(false, cost, budget_ms, recent);
             }
             tc->cur = next_waiting(tc, fresh);
             if (!tc->cur)
@@ -1606,7 +1585,7 @@ static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
             continue;
         }
         size_t n = chunk;
-        if (tc->cap && stepped && cost + chunk_ms(tc, n) > budget_ms) {
+        if (stepped && cost + chunk_ms(tc, n) > budget_ms) {
             /* A smaller last chunk, to what is left of the budget. */
             double left = budget_ms - cost - chunk_ms(tc, 0); /* a first chunk's extra */
             n = left > 0 ? (size_t)(left / (tc->cpu_ms_per_mib + tc->gpu_ms_per_mib) * MIB) : 0;
@@ -1801,7 +1780,7 @@ static void evict(bs_textures *tc)
      * the window holding more than the cap. */
     for (size_t i = 0; i < BUCKETS; i++)
         for (entry *e = tc->buckets[i]; e; e = e->next)
-            if (e->state == E_READY && e->drawn + tc->recent_frames < tc->frame + 1 && !e->pinned)
+            if (e->state == E_READY && e->drawn + RECENT_FRAMES < tc->frame + 1 && !e->pinned)
                 bs_ptr_list_push(&old, e);
     if (old.count)
         qsort(old.items, old.count, sizeof *old.items, cmp_farthest);
@@ -1990,7 +1969,7 @@ static bool make_room(bs_textures *tc, size_t need)
     bs_ptr_list old = {0};
     for (size_t i = 0; i < BUCKETS; i++)
         for (entry *e = tc->buckets[i]; e; e = e->next)
-            if (e->state == E_READY && e->last_wanted + tc->recent_frames < tc->frame && !e->pinned)
+            if (e->state == E_READY && e->last_wanted + RECENT_FRAMES < tc->frame && !e->pinned)
                 bs_ptr_list_push(&old, e);
     if (old.count)
         qsort(old.items, old.count, sizeof *old.items, cmp_last_wanted);
