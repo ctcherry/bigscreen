@@ -95,7 +95,7 @@ typedef struct bs_textures_counts {
     size_t cards_ready;      /* card art ready while on screen: the latency samples so far */
     double upload_max_ms;    /* the most one animating frame's texture work took on the loop, since the last read */
     double upload_max_any_ms; /* the same for any frame (idle, between frames) */
-    /* Ticket 39, the frames after the playback screen goes (the first 60
+    /* Ticket 41, the frames after the playback screen goes (the first 60
      * of each return; uploads on the loop only): */
     size_t returns, return_frames; /* returns so far, and their frames */
     size_t return_makes;           /* new storage made in them so far */
@@ -130,7 +130,7 @@ bool bs_textures_pump(bs_textures *tc, double now_ms, double budget_ms);
  * begin_frame, every frame. Art fitted to a smaller one loads again. */
 void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h);
 
-/* Ticket 39: the playback screen came up over the screens beneath (true)
+/* Ticket 41: the playback screen came up over the screens beneath (true)
  * or went (false). Up: the art the last frame showed stays on the GPU
  * until it goes. Gone: with uploads on the loop, storage of the size of
  * that backdrop goes into the pool now, before the first frame back, so

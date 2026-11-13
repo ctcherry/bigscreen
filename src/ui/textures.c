@@ -57,7 +57,7 @@
 #define CHUNK_TARGET_MS 0.5 /* a chunk's CPU plus GPU time, at most (or a quarter of the budget) */
 #define RETIRE_MAX 2        /* upload frames retired a call */
 #define STARVE_FRAMES 8     /* costly new storage waits at most this many frames */
-/* Ticket 39: */
+/* Ticket 41: */
 #define RETURN_FRAMES 60    /* frames after the playback screen goes that are watched (and logged) */
 #define SLOW_MAKE_MS 4.0    /* new storage this slow is logged with what it was for */
 #define SLOW_MAKE_LINES 20  /* at most, outside the frames after playback */
@@ -298,7 +298,7 @@ struct bs_textures {
     } frames[FRAMES];
     int frame_first, frame_count;
     double gpu_ms_per_mib; /* the uploads' GPU time, measured */
-    /* Ticket 39, across playback: the art the covered screen showed stays,
+    /* Ticket 41, across playback: the art the covered screen showed stays,
      * storage for the return is made before the page's first frame, and
      * the first frames back are watched. */
     bool covered;
@@ -2134,7 +2134,7 @@ void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h)
         BS_LOG_I("ui", "framebuffer now %dx%d: %zu art textures load again at the bigger size", fb_w, fb_h, dropped);
 }
 
-/* Ticket 39: storage of a backdrop's size (one level), made now and put
+/* Ticket 41: storage of a backdrop's size (one level), made now and put
  * in the pool, where the next upload of that size takes it. Made even
  * with one of that size pooled already: it is also the driver's first
  * allocation since playback (a mode switch back, mpv's video freed),
