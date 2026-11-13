@@ -30,17 +30,22 @@ extern const size_t bs_catalog_migration_count;
 extern const bs_migration bs_state_migrations[];
 extern const size_t bs_state_migration_count;
 
-/* Opens (creating if needed) in WAL mode and applies pending migrations,
- * each in its own transaction, logging each with the path in `style`. On
- * failure returns NULL and sets *error (free it). */
+/* Opens (creating if needed) in WAL mode at synchronous=NORMAL and applies
+ * pending migrations, each in its own transaction, logging each with the
+ * path in `style`. A `rebuildable` store (catalog.db, a cache: ADR 9) that
+ * is damaged or was made by a newer build is deleted with its -wal and
+ * -shm, logged at warn, and opened again once; any other failure
+ * (permissions, a full disk, a lock) leaves the file alone. On failure
+ * returns NULL and sets *error (free it). */
 sqlite3 *bs_db_open(const char *path, bs_path_style style, const bs_migration *migrations, size_t count,
-                    char **error);
+                    bool rebuildable, char **error);
 
 /* ATTACHes another database file under `name`. The core attaches state.db
  * to its catalog.db connection as "state", so Library Rules can join the
  * two and a sync can write both in one transaction. Table names must
  * therefore be unique across the two stores (store_info aside), and code
- * refers to them unqualified. Returns false and sets *error on failure. */
+ * refers to them unqualified. The attached store runs at synchronous=NORMAL
+ * too. Returns false and sets *error on failure. */
 bool bs_db_attach(sqlite3 *db, const char *path, const char *name, char **error);
 
 /* BEGIN IMMEDIATE / COMMIT / ROLLBACK. begin and commit return false and

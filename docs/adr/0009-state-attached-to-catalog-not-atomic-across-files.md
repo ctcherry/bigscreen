@@ -9,3 +9,10 @@ We accept that rather than give up WAL (concurrent readers, cheap commits) or th
 - Table names must be unique across both stores, because of the attach.
 - Any future *sync* write to `state.db` that is derived from catalog rows has to keep this rule or carry its own repair. Reviews check for it.
 - The Household's own actions are different: a bulk mark (ticket 16) reads `catalog.db` to find the Episodes with a file, but it writes only `state.db`, in one transaction of its own, so there is no half-commit across files to heal. (The Unplayable reason lives in `catalog.db`, so it's outside this rule too.)
+
+## Amendment: durability, one connection, and a cache the core replaces itself (code review CD-2, CD-5)
+
+- **Durability.** Both stores run WAL at `synchronous=NORMAL`. That pragma is per schema, so `bs_db_attach` sets it on `state` too; before, the attached `state.db` ran at FULL and every Watch State write fsynced on the loop thread. With NORMAL a power cut can lose the last few commits (a Resume Point a few seconds old, a mark just made) but never corrupts either file.
+- **One connection.** `state.db`'s own connection only applies its migrations and is closed; from then on it is read and written only through the catalog connection's attach.
+- **A playback save is one transaction.** `bs_pb_save` writes every Episode a multi-episode file covers, and the Series' activity, in one `BEGIN IMMEDIATE … COMMIT`, so a periodic save is one commit and the Episodes of one file are saved together or not at all.
+- **The cache replaces itself.** A `catalog.db` made by a newer build (`user_version` above this build's migration count) or damaged (SQLite says it is not a database, or corrupt) is deleted with its `-wal` and `-shm`, logged at warn, and made again once; the next sync fills it. Any other failure (permissions, a full disk, a lock) leaves it alone and reaches the Error page as before. `state.db` is never deleted: one from a newer build stops the app with a sentence that says to install that newer build again.

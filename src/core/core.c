@@ -72,7 +72,6 @@ struct bs_core {
     const bs_config *config;
     const bs_ports *ports;
     sqlite3 *catalog; /* catalog.db, with state.db attached as "state" */
-    sqlite3 *state;   /* state.db on its own */
 
     bs_screen *screens; /* the stack, bottom first */
     size_t screen_count;
@@ -152,7 +151,7 @@ static uint64_t next_request_id;
 /* ---- Stores --------------------------------------------------------------- */
 
 static sqlite3 *open_store(const bs_core_init *init, const char *dir, const char *label, const char *path,
-                           const bs_migration *migrations, size_t count, bs_diags *diags)
+                           const bs_migration *migrations, size_t count, bool rebuildable, bs_diags *diags)
 {
     const bs_fs_port *fs = init->ports->fs;
     int err = fs->make_dirs(fs->self, dir, 0700);
@@ -164,7 +163,7 @@ static sqlite3 *open_store(const bs_core_init *init, const char *dir, const char
         return NULL;
     }
     char *error = NULL;
-    sqlite3 *db = bs_db_open(path, fs->path_style, migrations, count, &error);
+    sqlite3 *db = bs_db_open(path, fs->path_style, migrations, count, rebuildable, &error);
     if (!db) {
         char *shown = bs_path_display(fs->path_style, path);
         bs_diags_add(diags, BS_ERROR, "", 0, "bigscreen can't open %s: %s.", shown, error);
@@ -178,11 +177,15 @@ static bool open_stores(bs_core *core, const bs_core_init *init, bs_diags *diags
 {
     char *catalog_path = bs_dirs_catalog_db(init->dirs);
     char *state_path = bs_dirs_state_db(init->dirs);
-    core->state = open_store(init, init->dirs->data, "data", state_path, bs_state_migrations,
-                             bs_state_migration_count, diags);
+    /* state.db's own connection only brings it up to date; from then on it
+     * is read and written through the catalog connection's attach. */
+    sqlite3 *state = open_store(init, init->dirs->data, "data", state_path, bs_state_migrations,
+                                bs_state_migration_count, false, diags);
+    bool state_ok = state != NULL;
+    sqlite3_close(state);
     core->catalog = open_store(init, init->dirs->cache, "cache", catalog_path, bs_catalog_migrations,
-                               bs_catalog_migration_count, diags);
-    bool ok = core->catalog && core->state;
+                               bs_catalog_migration_count, true, diags);
+    bool ok = core->catalog && state_ok;
     if (ok) {
         char *error = NULL;
         ok = bs_db_attach(core->catalog, state_path, "state", &error);
@@ -511,7 +514,6 @@ void bs_core_close(bs_core *core)
         free(core->sources[k].first_error);
     bs_model_clear(&core->model);
     sqlite3_close(core->catalog);
-    sqlite3_close(core->state);
     free(core);
 }
 
