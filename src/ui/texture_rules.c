@@ -117,3 +117,12 @@ bool bs_fit_may_make_storage(bool first_step, double spent_ms, double budget_ms,
         return spent_ms < budget_ms / 4;
     return spent_ms + make_ms < budget_ms;
 }
+
+bool bs_fit_too_small(bs_fit_kind kind, int stored_w, int stored_h, bool reduced, int have_w, int fb_w, int fb_h)
+{
+    if (!reduced)
+        return false;
+    int min_w, min_h;
+    bs_fit_min_size(kind, stored_w, stored_h, fb_w, fb_h, &min_w, &min_h);
+    return min_w > have_w;
+}

@@ -459,6 +459,7 @@ ui_tests = [
   'test_rail_layout',
   'test_text_wrap',
   'test_texture_rules',
+  'test_texture_sched',
   'test_title_fit',
   'test_ui_math',
   'test_visibility',

@@ -21,19 +21,18 @@
 #include "ui/prefetch_rules.h"
 #include "ui/renderer.h"
 #include "ui/texture_rules.h"
+#include "ui/texture_sched.h"
 #include "ui/textures_stats.h"
 #include "ui/ui.h"
 #include "ui/upload_context_os.h"
 
 #define BUCKETS 8192
 #define LOADERS 2
-#define MAX_QUEUED 6 /* loads handed to the loaders at once */
 #define POOL 16      /* dropped textures kept for reuse by the next of the same size and levels */
 /* ... and their bytes, at most, at 1080p; 4x that at 4K. Outside the
  * resident cap (UR-16): 16 backdrops would be 133 MB over it at 1080p. */
 #define POOL_CAP_1080P (24u << 20)
 #define POOL_CAP_MAX_FACTOR 4.0
-#define STALE_FRAMES 30 /* decoded art nobody asked for in this many frames is dropped before its upload */
 /* Decoded art waiting for upload, at most (bytes) at 1080p; 4x that at 4K,
  * where the art isn't fitted smaller. */
 #define DECODED_CAP_1080P (48u << 20)
@@ -56,12 +55,8 @@
 #define CHUNK_MIN_BYTES (32 * 1024)
 #define CHUNK_TARGET_MS 0.5 /* a chunk's CPU plus GPU time, at most (or a quarter of the budget) */
 #define RETIRE_MAX 2        /* upload frames retired a call */
-#define STARVE_FRAMES 8     /* costly new storage waits at most this many frames */
 /* BIGSCREEN_EXP_PREFETCH (ticket 31): */
-#define RECENT_FRAMES 60    /* a prefetch never makes room by evicting art wanted this recently */
-#define SOON_SLOTS (MAX_QUEUED - 1) /* prefetches leave a loader slot for visible art */
 #define AVG_BYTES_PRIOR (512u << 10) /* a texture's bytes, until some are resident */
-#define ROOM_BATCH 8        /* textures' worth of old art evicted at a time to make room for prefetches */
 #define ROOM_RETRY_FRAMES 15 /* after finding nothing old to evict, frames before looking again */
 /* BIGSCREEN_EXP_PREFETCH unset: direction-aware up to about 1080p's
  * pixels, a fixed margin above (bs_prefetch_directed). Measured (ticket
@@ -79,6 +74,13 @@ typedef enum entry_state {
 } entry_state;
 
 typedef struct entry {
+    /* What the scheduling rules see (texture_sched.h): last_wanted, drawn,
+     * queued_at, rank, bytes (pixels held while decoded, the texture's
+     * bytes while resident), soon (queued as a prefetch), pinned (shown by
+     * the screen the playback screen covers, ticket 41). First, so the
+     * cache's lists of entries are lists of items. The loop thread's
+     * alone, in every state. */
+    bs_texsched_item item;
     char *handle;
     bs_art_variant variant;
     entry_state state;
@@ -86,10 +88,9 @@ typedef struct entry {
     bs_image pixels;        /* E_DECODED; for the loop thread with its mip levels after (levels) */
     int levels;             /* mip levels in pixels: 0 = level 0 only (the GPU makes the rest) */
     int up_level, up_row;   /* E_UPLOADING: the next chunk */
-    uint64_t last_wanted;   /* frame number */
-    uint64_t drawn;         /* frame number + 1 a painter last asked for it to draw; 0 = never */
-    uint64_t listed;        /* frame number + 1 it went on a want list; 0 = never */
     uint64_t listed_now;    /* frame number + 1 it went on want_now; 0 = never */
+    uint64_t listed_soon;   /* frame number + 1 it went on want_soon; 0 = never */
+    size_t loaded_bytes;    /* the loader's: its pixels' bytes, every level held (item.bytes is the loop's) */
     bool recheck;           /* art_ready came while queued: a miss isn't final */
     bool bad;               /* its last load found a file that won't read or decode: logged once, never hurried */
     double hurried_ms;      /* monotonic ms it last asked the pipeline to hurry; 0 = never */
@@ -98,17 +99,13 @@ typedef struct entry {
     int stored_w, stored_h; /* the file's size, before any fit */
     bool mips;              /* its texture has a mip chain */
     bool reduced;           /* decoded smaller than the file (fitted to the framebuffer) */
-    size_t bytes;           /* pixels held while decoded; the texture's bytes while resident */
     double asked_ms;        /* a painter first asked for it to draw and it wasn't ready; 0 = not waiting */
     bool card;              /* asked_ms is a card's (bs_textures_get_card) */
-    bool soon;              /* E_QUEUED as a prefetch (BIGSCREEN_EXP_PREFETCH) */
-    uint64_t queued_at;     /* frame number + 1 its load started */
-    unsigned rank;          /* the order it was asked for in its frame (last_wanted's) */
     int io_slot;            /* its last load's art_io record (ticket 37), -1 = none */
-    bool pinned;            /* shown by the screen the playback screen covers: kept (ticket 41) */
     unsigned char gone;     /* why it last left the GPU or its decoded pixels went (gone_kind) */
     uint64_t gone_frame;    /* the frame that happened in */
 } entry;
+_Static_assert(offsetof(entry, item) == 0, "an entry's list is a list of its items (texture_sched.h)");
 
 /* Why art isn't resident now that it was or nearly was (ticket 41's log). */
 typedef enum gone_kind { G_NEVER, G_CAP, G_ROOM, G_FB, G_STALE, G_KINDS } gone_kind;
@@ -147,6 +144,12 @@ struct bs_textures {
     bs_ptr_list trash;            /* pixels for the loaders to free (under the lock) */
     /* Asked for this frame and not loaded: visible first, then nearby. */
     bs_ptr_list want_now, want_soon;
+    /* The scheduling rules' scratch (texture_sched.h), grown when needed
+     * and kept: no allocation per frame. */
+    bs_ptr_list resident_list; /* E_READY entries, for evict and make_room */
+    size_t *order;             /* indices the rules write */
+    bs_texsched_prune *verdicts;
+    size_t scratch_n;          /* order and verdicts hold this many */
     int queued;     /* E_QUEUED count */
     bs_texture pool[POOL]; /* dropped, storage kept (allocating it is ~0.3-1 ms) */
     int pool_levels[POOL];
@@ -364,7 +367,7 @@ static void *loader_main(void *arg)
             uint64_t t0 = bs_art_io_now();
             e->levels = !e->mips ? 1 : !tc->gl_thread ? bs_image_add_mips(&e->pixels) : 0;
             ns[BS_ART_IO_OTHER] += bs_art_io_now() - t0;
-            e->bytes = bs_image_mip_offset(e->pixels.w, e->pixels.h, e->levels > 0 ? e->levels : 1);
+            e->loaded_bytes = bs_image_mip_offset(e->pixels.w, e->pixels.h, e->levels > 0 ? e->levels : 1);
             /* Loaded art only (a missing file is a placeholder, not art). */
             e->io_slot = bs_art_io_begin(io_kind(e->variant, e->stored_w, e->stored_h));
             for (int st = BS_ART_IO_OPEN; st <= BS_ART_IO_OTHER; st++)
@@ -429,7 +432,7 @@ static void became_ready(bs_textures *tc, entry *e, double now_ms)
 {
     e->state = E_READY;
     e->tex.ready_ms = now_ms;
-    if (e->drawn == tc->frame) { /* on screen in the last frame */
+    if (e->item.drawn == tc->frame) { /* on screen in the last frame */
         tc->ready_shown++;
         bs_textures_stats_ready(tc->stats, e->asked_ms > 0, now_ms - e->asked_ms, e->card);
     }
@@ -521,7 +524,7 @@ static void drop_texture(bs_textures *tc, entry *e, bool keep)
             glDeleteTextures(1, &id);
         }
         tc->resident--;
-        tc->resident_bytes -= e->bytes;
+        tc->resident_bytes -= e->item.bytes;
     }
     e->tex = (bs_texture){0};
 }
@@ -576,6 +579,9 @@ void bs_textures_destroy(bs_textures *tc)
     }
     bs_ptr_list_clear(&tc->want_now, NULL);
     bs_ptr_list_clear(&tc->want_soon, NULL);
+    bs_ptr_list_clear(&tc->resident_list, NULL);
+    free(tc->order);
+    free(tc->verdicts);
     pthread_mutex_destroy(&tc->lock);
     pthread_cond_destroy(&tc->work);
     pthread_cond_destroy(&tc->up_work);
@@ -593,19 +599,20 @@ static entry *want(bs_textures *tc, const char *handle, bs_art_variant v, bool v
     if (!tc->art_dir || !handle)
         return NULL;
     entry *e = find(tc, handle, v, true);
-    /* Once a frame, on the list of its first ask; a visible ask after a
-     * prefetch's also goes on want_now, or the prefetch would wait behind
-     * it as art on screen (UR-9; dispatch skips what isn't E_WANTED). */
-    bool listed = e->listed == tc->frame + 1;
-    if (e->state == E_WANTED && (!listed || (visible && e->listed_now != tc->frame + 1))) {
-        e->listed = tc->frame + 1;
-        if (visible)
-            e->listed_now = tc->frame + 1;
-        bs_ptr_list_push(visible ? &tc->want_now : &tc->want_soon, e);
+    /* Once a frame on each list at most; a visible ask after a prefetch's
+     * also goes on want_now (UR-9; dispatch skips what isn't E_WANTED). */
+    bs_texsched_list l = bs_texsched_list_for(visible, e->state == E_WANTED, e->listed_now == tc->frame + 1,
+                                              e->listed_soon == tc->frame + 1);
+    if (l == BS_TEXSCHED_LIST_NOW) {
+        e->listed_now = tc->frame + 1;
+        bs_ptr_list_push(&tc->want_now, e);
+    } else if (l == BS_TEXSCHED_LIST_SOON) {
+        e->listed_soon = tc->frame + 1;
+        bs_ptr_list_push(&tc->want_soon, e);
     }
-    if (e->last_wanted != tc->frame)
-        e->rank = tc->asks++; /* its first ask this frame */
-    e->last_wanted = tc->frame;
+    if (e->item.last_wanted != tc->frame)
+        e->item.rank = tc->asks++; /* its first ask this frame */
+    e->item.last_wanted = tc->frame;
     return e;
 }
 
@@ -615,9 +622,9 @@ const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_va
     if (e) {
         /* For the log: from a card coming on screen to its art being ready
          * while it still is. */
-        if (e->drawn != tc->frame && e->drawn != tc->frame + 1)
+        if (e->item.drawn != tc->frame && e->item.drawn != tc->frame + 1)
             e->asked_ms = 0;
-        e->drawn = tc->frame + 1;
+        e->item.drawn = tc->frame + 1;
         if (e->state != E_READY && e->state != E_MISSING && !e->asked_ms) {
             e->asked_ms = tc->now_ms;
             e->card = false;
@@ -643,7 +650,7 @@ const bs_texture *bs_textures_get_card(bs_textures *tc, const char *handle, bs_a
     bool waiting = false;
     if (tc->art_dir && handle) {
         entry *e = find(tc, handle, v, false);
-        bool on = e && e->drawn && (e->drawn == tc->frame || e->drawn == tc->frame + 1); /* last frame, or this one */
+        bool on = e && e->item.drawn && (e->item.drawn == tc->frame || e->item.drawn == tc->frame + 1); /* last frame, or this one */
         waiting = on && e->asked_ms > 0;
         bs_textures_stats_card(tc->stats, !on, false, false);
     }
@@ -700,7 +707,7 @@ bool bs_textures_art_ready(bs_textures *tc, const char *handle)
             changed = true;
         }
         /* Asked for by the last frame: tc->frame has moved on since. */
-        due |= changed && e->last_wanted + 1 == tc->frame;
+        due |= changed && e->item.last_wanted + 1 == tc->frame;
     }
     return due;
 }
@@ -920,41 +927,20 @@ static int pooled(const bs_textures *tc, int w, int h, int levels)
     return -1;
 }
 
-/* Whether x should upload before b, directed (BIGSCREEN_EXP_PREFETCH): on
- * screen in the last frame first, then wanted most lately, then in the
- * order asked (the painters ask nearest first). */
-static bool sooner(const bs_textures *tc, const entry *x, const entry *b)
-{
-    bool xv = x->drawn >= tc->frame, bv = b->drawn >= tc->frame;
-    if (xv != bv)
-        return xv;
-    if (x->last_wanted != b->last_wanted)
-        return x->last_wanted > b->last_wanted;
-    return x->rank < b->rank;
-}
-
-static bool over_cap_with(const bs_textures *tc, size_t bytes);
-
-/* The waiting texture to upload next: on screen most lately, then wanted
- * most lately (prefetched); NULL if none, or if it would need new storage
- * and `fresh` is false. */
+/* The waiting texture to upload next (bs_texsched_next_upload: on screen
+ * most lately first); NULL if none, or if it may not start now
+ * (bs_texsched_upload_gate: prefetched art that would take the resident
+ * cap's last room, or new storage when `fresh` is false). */
 static entry *next_waiting(bs_textures *tc, bool fresh)
 {
-    if (!tc->waiting.count)
+    int best = bs_texsched_next_upload((const bs_texsched_item *const *)tc->waiting.items, tc->waiting.count,
+                                       tc->frame, tc->directed);
+    if (best < 0)
         return NULL;
-    size_t best = 0;
-    for (size_t i = 1; i < tc->waiting.count; i++) {
-        const entry *x = tc->waiting.items[i], *b = tc->waiting.items[best];
-        if (tc->directed ? sooner(tc, x, b)
-                         : x->drawn > b->drawn || (x->drawn == b->drawn && x->last_wanted > b->last_wanted))
-            best = i;
-    }
     entry *e = tc->waiting.items[best];
-    /* Directed: prefetched art waits rather than take the resident cap's
-     * last room (eviction would then hit art wanted lately). */
-    if (tc->directed && e->drawn < tc->frame && over_cap_with(tc, e->bytes))
-        return NULL;
-    if (!fresh && pooled(tc, e->pixels.w, e->pixels.h, e->levels) < 0)
+    bool in_pool = pooled(tc, e->pixels.w, e->pixels.h, e->levels) >= 0;
+    if (bs_texsched_upload_gate(&e->item, tc->frame, tc->directed, tc->resident_bytes, cap_bytes(tc), in_pool, fresh) !=
+        BS_TEXSCHED_GO)
         return NULL;
     tc->waiting.items[best] = tc->waiting.items[--tc->waiting.count];
     return e;
@@ -995,7 +981,7 @@ static bool start_upload(bs_textures *tc, entry *e)
     e->state = E_UPLOADING;
     e->up_level = e->up_row = 0;
     tc->resident++;
-    tc->resident_bytes += e->bytes; /* the pixels' bytes: the texture's */
+    tc->resident_bytes += e->item.bytes; /* the pixels' bytes: the texture's */
     bs_textures_stats_bytes(tc->stats, tc->resident_bytes, tc->decoded_bytes);
     return !reused;
 }
@@ -1141,7 +1127,7 @@ static bool upload_chunk(bs_textures *tc, struct up_frame *f, size_t max_bytes)
     }
     if (e->up_level == e->levels) { /* all of it: drawn once this frame's fence signals */
         free_pixels(tc, &e->pixels);
-        tc->decoded_bytes -= e->bytes;
+        tc->decoded_bytes -= e->item.bytes;
         e->job_next = f->done;
         f->done = e;
         tc->cur = NULL;
@@ -1217,7 +1203,7 @@ static double chunk_ms(const bs_textures *tc, size_t bytes)
  * a fraction of the budget; and new storage needs a frame that hasn't
  * spent a quarter of its budget, and its estimate to fit what is left;
  * storage that doesn't fit is made alone in its frame, at most once in as
- * many frames as it takes budgets (STARVE_FRAMES at most), so art still
+ * many frames as it takes budgets (BS_TEXSCHED_STARVE_FRAMES at most), so art still
  * comes while things move. Later in a frame, new storage is made if its
  * estimate fits what is left (bs_fit_may_make_storage): a poster's, about
  * 0.1 ms, after a poster's chunks. First-step-only held a first pass down
@@ -1234,7 +1220,7 @@ static bool loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
         for (size_t i = 0; i < tc->waiting.count; i++) {
             entry *e = tc->waiting.items[i];
             free_pixels(tc, &e->pixels);
-            tc->decoded_bytes -= e->bytes;
+            tc->decoded_bytes -= e->item.bytes;
             e->state = E_MISSING;
         }
         tc->waiting.count = 0;
@@ -1253,23 +1239,16 @@ static bool loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
         if (stepped && cost >= budget_ms)
             break;
         if (!tc->cur) {
-            bool fresh, alone = false;
-            if (!stepped) {
-                /* Storage costlier than the budget (iris at 4K: 2-3 ms) is
-                 * spread out: at most one in so many frames that on average
-                 * it fits, in a frame of its own. */
-                uint64_t every = (uint64_t)(tc->make_ms / budget_ms) + 1;
-                alone = tc->make_ms > budget_ms - cost;
-                fresh = bs_fit_may_make_storage(true, cost, budget_ms, tc->make_ms) &&
-                        (!alone || tc->made_frame + (every < STARVE_FRAMES ? every : STARVE_FRAMES) <= tc->frame + 1);
-            } else {
-                /* Later in the frame: the median of the last few, so the
-                 * odd slow one doesn't shut posters' 0.1 ms out for long. */
-                size_t known = tc->make_recent_n < MAKE_RECENT ? tc->make_recent_n : MAKE_RECENT;
-                double recent = known ? bs_fit_median(tc->make_recent, known) : tc->make_ms;
-                fresh = bs_fit_may_make_storage(false, cost, budget_ms, recent);
-            }
-            tc->cur = next_waiting(tc, fresh);
+            /* Storage costlier than the budget (iris at 4K: 2-3 ms) is
+             * spread out, alone in its frame; later in a frame the median
+             * of the last few decides, so the odd slow one doesn't shut
+             * posters' 0.1 ms out for long (bs_texsched_storage_step). */
+            size_t known = tc->make_recent_n < MAKE_RECENT ? tc->make_recent_n : MAKE_RECENT;
+            double recent = known ? bs_fit_median(tc->make_recent, known) : tc->make_ms;
+            bs_texsched_storage st =
+                bs_texsched_storage_step(!stepped, cost, budget_ms, tc->make_ms, recent, tc->made_frame, tc->frame);
+            bool alone = st.alone;
+            tc->cur = next_waiting(tc, st.may_make);
             if (!tc->cur)
                 break;
             double m0 = bs_mono_ms();
@@ -1334,7 +1313,7 @@ static void *upload_main(void *arg)
             pthread_cond_wait(&tc->up_work, &tc->lock);
             continue;
         }
-        /* All that is queued (at most MAX_QUEUED), then one wait on the GPU
+        /* All that is queued (at most BS_TEXSCHED_MAX_QUEUED), then one wait on the GPU
          * for the lot, rather than a round trip each. */
         entry *batch = tc->upq;
         tc->upq = NULL;
@@ -1426,89 +1405,68 @@ static bool start_upload_thread(bs_textures *tc)
     return true;
 }
 
-static int cmp_last_wanted(const void *a, const void *b)
-{
-    const entry *x = *(entry *const *)a, *y = *(entry *const *)b;
-    return x->last_wanted < y->last_wanted ? -1 : x->last_wanted > y->last_wanted;
-}
-
 static bool over_cap(const bs_textures *tc) { return tc->resident_bytes > cap_bytes(tc); }
-
-static bool over_cap_with(const bs_textures *tc, size_t bytes) { return tc->resident_bytes + bytes > cap_bytes(tc); }
 
 static size_t decoded_cap(const bs_textures *tc)
 {
     return bs_fit_scale_cap(DECODED_CAP_1080P, tc->fb_w, tc->fb_h, DECODED_CAP_MAX_FACTOR);
 }
 
-/* Prefetched art to drop first: asked for longest ago, then farthest in
- * the window (asked for last). */
-static int cmp_farthest(const void *a, const void *b)
+/* The rules' scratch, for n items. */
+static void scratch_for(bs_textures *tc, size_t n)
 {
-    const entry *x = *(entry *const *)a, *y = *(entry *const *)b;
-    if (x->last_wanted != y->last_wanted)
-        return x->last_wanted < y->last_wanted ? -1 : 1;
-    return x->rank > y->rank ? -1 : x->rank < y->rank;
+    if (n <= tc->scratch_n)
+        return;
+    size_t want = tc->scratch_n ? tc->scratch_n : 64;
+    while (want < n)
+        want *= 2;
+    tc->order = bs_xrealloc(tc->order, want * sizeof *tc->order);
+    tc->verdicts = bs_xrealloc(tc->verdicts, want * sizeof *tc->verdicts);
+    tc->scratch_n = want;
 }
 
-/* Drops the least recently wanted textures (not wanted this frame) while
- * over the cap. */
+/* Every E_READY entry, in tc->resident_list (and scratch for as many). */
+static void list_resident(bs_textures *tc)
+{
+    tc->resident_list.count = 0;
+    for (size_t i = 0; i < BUCKETS; i++)
+        for (entry *e = tc->buckets[i]; e; e = e->next)
+            if (e->state == E_READY)
+                bs_ptr_list_push(&tc->resident_list, e);
+    scratch_for(tc, tc->resident_list.count);
+}
+
+static void evicted(bs_textures *tc, entry *e, gone_kind why)
+{
+    drop_texture(tc, e, true);
+    e->state = E_WANTED;
+    e->gone = why;
+    e->gone_frame = tc->frame;
+    bs_textures_stats_count(tc->stats, BS_TSTAT_EVICTED, 1);
+}
+
+/* At a frame's end, over the cap: the least lately wanted textures go
+ * (not wanted this frame or the last), then, direction-aware, the
+ * window's prefetched art not on screen lately, farthest first, rather
+ * than the window holding more than the cap (bs_texsched_evict). */
 static void evict(bs_textures *tc)
 {
     if (!over_cap(tc))
         return;
-    bs_ptr_list old = {0};
-    for (size_t i = 0; i < BUCKETS; i++)
-        for (entry *e = tc->buckets[i]; e; e = e->next)
-            if (e->state == E_READY && e->last_wanted + 1 < tc->frame && !e->pinned)
-                bs_ptr_list_push(&old, e);
-    if (old.count)
-        qsort(old.items, old.count, sizeof *old.items, cmp_last_wanted);
-    for (size_t i = 0; i < old.count && over_cap(tc); i++) {
-        entry *e = old.items[i];
-        drop_texture(tc, e, true);
-        e->state = E_WANTED;
-        e->gone = G_CAP;
-        e->gone_frame = tc->frame;
-        bs_textures_stats_count(tc->stats, BS_TSTAT_EVICTED, 1);
-    }
-    bs_ptr_list_clear(&old, NULL);
-    if (!tc->directed || !over_cap(tc))
-        return;
-    /* Still over (BIGSCREEN_EXP_PREFETCH): the window's prefetched art
-     * that hasn't been on screen lately goes, farthest first, rather than
-     * the window holding more than the cap. */
-    for (size_t i = 0; i < BUCKETS; i++)
-        for (entry *e = tc->buckets[i]; e; e = e->next)
-            if (e->state == E_READY && e->drawn + RECENT_FRAMES < tc->frame + 1 && !e->pinned)
-                bs_ptr_list_push(&old, e);
-    if (old.count)
-        qsort(old.items, old.count, sizeof *old.items, cmp_farthest);
-    for (size_t i = 0; i < old.count && over_cap(tc); i++) {
-        entry *e = old.items[i];
-        drop_texture(tc, e, true);
-        e->state = E_WANTED;
-        e->gone = G_CAP;
-        e->gone_frame = tc->frame;
-        bs_textures_stats_count(tc->stats, BS_TSTAT_EVICTED, 1);
-        bs_textures_stats_count(tc->stats, BS_TSTAT_EVICTED_SOON, 1);
-    }
-    bs_ptr_list_clear(&old, NULL);
-}
-
-/* Least wanted first: not on screen lately, then wanted longest ago. */
-static int cmp_least_wanted(const void *a, const void *b)
-{
-    const entry *x = *(entry *const *)a, *y = *(entry *const *)b;
-    if (x->drawn != y->drawn)
-        return x->drawn < y->drawn ? -1 : 1;
-    return x->last_wanted < y->last_wanted ? -1 : x->last_wanted > y->last_wanted;
+    list_resident(tc);
+    size_t from_window = 0;
+    size_t n = bs_texsched_evict((const bs_texsched_item *const *)tc->resident_list.items, tc->resident_list.count,
+                                 tc->frame, tc->directed, BS_TEXSCHED_RECENT_FRAMES, tc->resident_bytes, cap_bytes(tc),
+                                 tc->order, &from_window);
+    for (size_t i = 0; i < n; i++)
+        evicted(tc, tc->resident_list.items[tc->order[i]], G_CAP);
+    bs_textures_stats_count(tc->stats, BS_TSTAT_EVICTED_SOON, from_window);
 }
 
 static void forget_decoded(bs_textures *tc, entry *e)
 {
     free_pixels(tc, &e->pixels);
-    tc->decoded_bytes -= e->bytes;
+    tc->decoded_bytes -= e->item.bytes;
     e->state = E_WANTED;
     e->gone = G_STALE;
     e->gone_frame = tc->frame;
@@ -1516,50 +1474,50 @@ static void forget_decoded(bs_textures *tc, entry *e)
 }
 
 /* Decoded art nobody asked for lately goes back to "load when asked"
- * rather than spending the upload budget, and what waits is capped. */
+ * rather than spending the upload budget, and what waits is capped
+ * (bs_texsched_prune_waiting). */
 static void prune_waiting(bs_textures *tc)
 {
+    size_t n = tc->waiting.count;
+    scratch_for(tc, n);
+    if (!bs_texsched_prune_waiting((const bs_texsched_item *const *)tc->waiting.items, n, tc->frame, tc->directed,
+                                   tc->decoded_bytes, decoded_cap(tc), tc->verdicts))
+        return;
     size_t kept = 0;
-    for (size_t i = 0; i < tc->waiting.count; i++) {
+    for (size_t i = 0; i < n; i++) {
         entry *e = tc->waiting.items[i];
-        if (e->pinned) {
-            tc->waiting.items[kept++] = e; /* the covered screen's (ticket 41): only the cap below drops it */
-        } else if (bs_fit_stale(tc->frame, e->last_wanted, STALE_FRAMES)) {
-            forget_decoded(tc, e);
-        } else if (tc->directed && bs_prefetch_drop_decoded(tc->frame, e->last_wanted, e->drawn >= e->queued_at)) {
-            forget_decoded(tc, e); /* only prefetched, and out of the window */
-            bs_textures_stats_count(tc->stats, BS_TSTAT_DROPPED_SOON, 1);
-        } else {
+        if (tc->verdicts[i] == BS_TEXSCHED_KEEP) {
             tc->waiting.items[kept++] = e;
+            continue;
         }
+        forget_decoded(tc, e);
+        if (tc->verdicts[i] == BS_TEXSCHED_DROP_LEFT_WINDOW)
+            bs_textures_stats_count(tc->stats, BS_TSTAT_DROPPED_SOON, 1);
     }
     tc->waiting.count = kept;
-    size_t cap = decoded_cap(tc);
-    if (tc->decoded_bytes <= cap)
-        return;
-    qsort(tc->waiting.items, tc->waiting.count, sizeof *tc->waiting.items, cmp_least_wanted);
-    size_t *bytes = bs_xcalloc(tc->waiting.count, sizeof *bytes);
-    for (size_t i = 0; i < tc->waiting.count; i++)
-        bytes[i] = ((entry *)tc->waiting.items[i])->bytes;
-    size_t drop = bs_fit_over_cap(tc->decoded_bytes, cap, bytes, tc->waiting.count);
-    free(bytes);
-    for (size_t i = 0; i < drop; i++)
-        forget_decoded(tc, tc->waiting.items[i]);
-    memmove(tc->waiting.items, tc->waiting.items + drop, (tc->waiting.count - drop) * sizeof *tc->waiting.items);
-    tc->waiting.count -= drop;
 }
 
-static void dispatch(bs_textures *tc, bs_ptr_list *list)
+/* The visible list's loads in the order they go to the loaders: art drawn
+ * this frame without it first (UR-19), into tc->order. */
+static size_t visible_order(bs_textures *tc)
 {
-    for (size_t i = 0; i < list->count && tc->queued < MAX_QUEUED; i++) {
-        entry *e = list->items[i];
+    scratch_for(tc, tc->want_now.count);
+    return bs_texsched_visible_order((const bs_texsched_item *const *)tc->want_now.items, tc->want_now.count, tc->frame,
+                                     tc->order);
+}
+
+/* The fixed margin: a list's loads at the queue's end, in `order` (NULL:
+ * as listed), while there is room in the queue. */
+static void dispatch(bs_textures *tc, bs_ptr_list *list, const size_t *order)
+{
+    for (size_t i = 0; i < list->count && tc->queued < BS_TEXSCHED_MAX_QUEUED; i++) {
+        entry *e = list->items[order ? order[i] : i];
         if (e->state != E_WANTED)
             continue;
         e->state = E_QUEUED;
-        e->queued_at = tc->frame + 1;
+        e->item.queued_at = tc->frame + 1;
         tc->queued++;
         pthread_mutex_lock(&tc->lock);
-        /* In the order asked: visible first. */
         e->job_next = NULL;
         if (tc->jobs)
             tc->jobs_tail->job_next = e;
@@ -1579,155 +1537,122 @@ static size_t avg_bytes(const bs_textures *tc)
     return tc->resident ? tc->resident_bytes / tc->resident : AVG_BYTES_PRIOR;
 }
 
-/* A queued job goes before another: on screen first (in the order they
- * were), then prefetches as asked (nearest first). */
-static bool job_before(const entry *a, const entry *b)
-{
-    if (a->soon != b->soon)
-        return !a->soon;
-    return a->soon && a->rank < b->rank;
-}
-
 /* Loads not started yet that no painter asked for this frame (out of the
  * window, or scrolled past) are cancelled: they go back to "load when
- * asked". The rest are put in order: on screen first, then prefetches as
- * asked (nearest first). At most MAX_QUEUED jobs, under the lock. */
+ * asked". The rest are put in order (bs_texsched_order_jobs): on screen
+ * first, then prefetches as asked (nearest first). Under the lock. */
 static void sort_jobs(bs_textures *tc)
 {
-    entry *keep[MAX_QUEUED * 2];
-    int n = 0;
+    bs_texsched_item *jobs[BS_TEXSCHED_MAX_QUEUED];
+    size_t n = 0, order[BS_TEXSCHED_MAX_QUEUED];
+    bool kept[BS_TEXSCHED_MAX_QUEUED] = {false};
     pthread_mutex_lock(&tc->lock);
-    for (entry *e = tc->jobs, *next; e; e = next) {
-        next = e->job_next;
-        if (e->last_wanted != tc->frame) {
-            e->state = E_WANTED;
-            e->soon = false;
-            tc->queued--;
-            bs_textures_stats_count(tc->stats, BS_TSTAT_CANCELLED, 1);
-        } else if (n < (int)(sizeof keep / sizeof keep[0])) {
-            if (e->soon && e->drawn == tc->frame + 1)
-                e->soon = false; /* on screen now */
-            keep[n++] = e;
-        }
+    for (entry *e = tc->jobs; e && n < BS_TEXSCHED_MAX_QUEUED; e = e->job_next)
+        jobs[n++] = &e->item;
+    size_t k = bs_texsched_order_jobs(jobs, n, tc->frame, order);
+    for (size_t i = 0; i < k; i++)
+        kept[order[i]] = true;
+    for (size_t i = 0; i < n; i++) {
+        if (kept[i])
+            continue;
+        entry *e = (entry *)jobs[i];
+        e->state = E_WANTED;
+        e->item.soon = false;
+        tc->queued--;
+        bs_textures_stats_count(tc->stats, BS_TSTAT_CANCELLED, 1);
     }
-    /* Stable: on screen first, then prefetches by rank. */
-    for (int i = 1; i < n; i++) {
-        entry *e = keep[i];
-        int j = i;
-        while (j > 0 && job_before(e, keep[j - 1])) {
-            keep[j] = keep[j - 1];
-            j--;
-        }
-        keep[j] = e;
-    }
-    tc->jobs = n ? keep[0] : NULL;
-    tc->jobs_tail = n ? keep[n - 1] : NULL;
-    for (int i = 0; i < n; i++)
-        keep[i]->job_next = i + 1 < n ? keep[i + 1] : NULL;
+    tc->jobs = k ? (entry *)jobs[order[0]] : NULL;
+    tc->jobs_tail = k ? (entry *)jobs[order[k - 1]] : NULL;
+    for (size_t i = 0; i < k; i++)
+        ((entry *)jobs[order[i]])->job_next = i + 1 < k ? (entry *)jobs[order[i + 1]] : NULL;
     pthread_mutex_unlock(&tc->lock);
 }
 
-/* Queues one load: on screen ahead of every prefetch not started yet. */
+/* Queues one load where bs_texsched_job_slot puts it: on screen ahead of
+ * every prefetch not started yet, a prefetch last. */
 static void enqueue(bs_textures *tc, entry *e, bool soon)
 {
     e->state = E_QUEUED;
-    e->soon = soon;
-    e->queued_at = tc->frame + 1;
+    e->item.soon = soon;
+    e->item.queued_at = tc->frame + 1;
     e->job_next = NULL;
     tc->queued++;
     pthread_mutex_lock(&tc->lock);
-    if (!soon && tc->jobs && tc->jobs->soon) {
-        e->job_next = tc->jobs;
+    const bs_texsched_item *jobs[BS_TEXSCHED_MAX_QUEUED];
+    size_t n = 0;
+    for (entry *j = tc->jobs; j && n < BS_TEXSCHED_MAX_QUEUED; j = j->job_next)
+        jobs[n++] = &j->item;
+    size_t slot = bs_texsched_job_slot(jobs, n, soon);
+    entry *at = slot ? (entry *)jobs[slot - 1] : NULL; /* insert after it; NULL = at the head */
+    e->job_next = at ? at->job_next : tc->jobs;
+    if (at)
+        at->job_next = e;
+    else
         tc->jobs = e;
-    } else if (!soon) {
-        entry *at = tc->jobs;
-        while (at && at->job_next && !at->job_next->soon)
-            at = at->job_next;
-        if (!at) {
-            tc->jobs = tc->jobs_tail = e;
-        } else {
-            e->job_next = at->job_next;
-            at->job_next = e;
-            if (!e->job_next)
-                tc->jobs_tail = e;
-        }
-    } else {
-        if (tc->jobs)
-            tc->jobs_tail->job_next = e;
-        else
-            tc->jobs = e;
+    if (!e->job_next)
         tc->jobs_tail = e;
-    }
     pthread_cond_signal(&tc->work);
     pthread_mutex_unlock(&tc->lock);
 }
 
-/* Evicts textures nobody wanted in the last RECENT_FRAMES, least lately
- * wanted first, until `need` bytes are free or none are left. */
+/* Evicts textures nobody wanted in the last BS_TEXSCHED_RECENT_FRAMES,
+ * least lately wanted first, until `need` bytes are free or none are left
+ * (bs_texsched_make_room). */
 static bool make_room(bs_textures *tc, size_t need)
 {
-    bs_ptr_list old = {0};
-    for (size_t i = 0; i < BUCKETS; i++)
-        for (entry *e = tc->buckets[i]; e; e = e->next)
-            if (e->state == E_READY && e->last_wanted + RECENT_FRAMES < tc->frame && !e->pinned)
-                bs_ptr_list_push(&old, e);
-    if (old.count)
-        qsort(old.items, old.count, sizeof *old.items, cmp_last_wanted);
-    size_t freed = 0;
-    for (size_t i = 0; i < old.count && freed < need; i++) {
-        entry *e = old.items[i];
-        freed += e->bytes;
-        drop_texture(tc, e, true);
-        e->state = E_WANTED;
-        e->gone = G_ROOM;
-        e->gone_frame = tc->frame;
-        bs_textures_stats_count(tc->stats, BS_TSTAT_EVICTED, 1);
-    }
-    bs_ptr_list_clear(&old, NULL);
-    return freed > 0;
+    list_resident(tc);
+    size_t n = bs_texsched_make_room((const bs_texsched_item *const *)tc->resident_list.items, tc->resident_list.count,
+                                     tc->frame, BS_TEXSCHED_RECENT_FRAMES, need, tc->order);
+    for (size_t i = 0; i < n; i++)
+        evicted(tc, tc->resident_list.items[tc->order[i]], G_ROOM);
+    return n > 0;
+}
+
+static bs_texsched_load load_now(const bs_textures *tc)
+{
+    return (bs_texsched_load){.cap = cap_bytes(tc),
+                              .decoded_cap = decoded_cap(tc),
+                              .resident_bytes = tc->resident_bytes,
+                              .decoded_bytes = tc->decoded_bytes,
+                              .avg = avg_bytes(tc),
+                              .queued = tc->queued,
+                              .loop_uploads = !tc->gl_thread};
 }
 
 /* Bytes the prefetches may bring in this frame without pushing art out
- * of the caps: the resident cap less what is resident, decoded and
- * loading (first evicting, a batch at a time, what nobody wanted in the
- * last RECENT_FRAMES, so art wanted lately stays and the cap holds), and
- * half the decoded cap, the other half kept for visible art. */
+ * of the caps (bs_texsched_prefetch_room), first evicting, a batch at a
+ * time, what nobody wanted lately (bs_texsched_room_wanted), so art wanted
+ * lately stays and the cap holds. */
 static size_t prefetch_room(bs_textures *tc)
 {
-    size_t avg = avg_bytes(tc);
-    size_t cap = cap_bytes(tc);
-    size_t used = tc->resident_bytes + tc->decoded_bytes + (size_t)tc->queued * avg;
-    if (used + avg > cap && tc->frame >= tc->room_next) {
-        /* Eviction can't make room for decoded art piling up, only old textures. */
-        size_t res = tc->resident_bytes + (size_t)tc->queued * avg;
-        if (res + ROOM_BATCH * avg > cap && !make_room(tc, res + ROOM_BATCH * avg - cap))
+    bs_texsched_load s = load_now(tc);
+    size_t want = bs_texsched_room_wanted(&s);
+    if (want && tc->frame >= tc->room_next) {
+        if (!make_room(tc, want))
             tc->room_next = tc->frame + ROOM_RETRY_FRAMES; /* nothing old: don't look again for a while */
-        used = tc->resident_bytes + tc->decoded_bytes + (size_t)tc->queued * avg;
+        s = load_now(tc);
     }
-    size_t room = used < cap ? cap - used : 0;
-    size_t half = decoded_cap(tc) / 2;
-    size_t decoded = tc->decoded_bytes + (tc->gl_thread ? 0 : (size_t)tc->queued * avg);
-    size_t droom = decoded < half ? half - decoded : 0;
-    return room < droom ? room : droom;
+    return bs_texsched_prefetch_room(&s);
 }
 
-/* This frame's loads: on screen first, then prefetches (in the order the
- * painters asked, nearest first) while a loader slot stays free for
- * visible art and the caps have room. */
+/* This frame's loads: on screen first (visible_order), then prefetches
+ * (in the order the painters asked, nearest first) while a loader slot
+ * stays free for visible art and the caps have room. */
 static void dispatch_directed(bs_textures *tc)
 {
     sort_jobs(tc);
-    for (size_t i = 0; i < tc->want_now.count && tc->queued < MAX_QUEUED; i++) {
-        entry *e = tc->want_now.items[i];
+    size_t n = visible_order(tc);
+    for (size_t i = 0; i < n && tc->queued < BS_TEXSCHED_MAX_QUEUED; i++) {
+        entry *e = tc->want_now.items[tc->order[i]];
         if (e->state == E_WANTED)
             enqueue(tc, e, false);
     }
     /* Spare capacity only: none while art on screen still waits. */
-    if (!tc->want_soon.count || tc->queued >= SOON_SLOTS || tc->shown_waiting)
+    if (!tc->want_soon.count || !bs_texsched_prefetch_open(tc->queued, tc->shown_waiting))
         return;
     size_t room = prefetch_room(tc), avg = avg_bytes(tc);
     size_t i = 0;
-    for (; i < tc->want_soon.count && tc->queued < SOON_SLOTS && room >= avg; i++) {
+    for (; i < tc->want_soon.count && tc->queued < BS_TEXSCHED_SOON_SLOTS && room >= avg; i++) {
         entry *e = tc->want_soon.items[i];
         if (e->state != E_WANTED)
             continue;
@@ -1745,11 +1670,8 @@ static void dispatch_directed(bs_textures *tc)
  * before the framebuffer grew), so too small to keep (UR-5). */
 static bool fitted_too_small(const bs_textures *tc, const entry *e, int w)
 {
-    if (!tc->fit || !e->reduced || !tc->fb_w)
-        return false;
-    int min_w, min_h;
-    bs_fit_min_size(fit_kind(e->variant), e->stored_w, e->stored_h, tc->fb_w, tc->fb_h, &min_w, &min_h);
-    return min_w > w;
+    return tc->fit && tc->fb_w &&
+           bs_fit_too_small(fit_kind(e->variant), e->stored_w, e->stored_h, e->reduced, w, tc->fb_w, tc->fb_h);
 }
 
 /* Finished loads, and (without the upload thread) this frame's uploads.
@@ -1767,39 +1689,50 @@ static bool take_loads(bs_textures *tc, double now_ms, double budget_ms, bs_tfra
     for (entry *e = done, *next; e; e = next) {
         next = e->job_next;
         tc->queued--;
-        bool small = (e->tex.id || e->pixels.px) && fitted_too_small(tc, e, e->tex.id ? e->tex.w : e->pixels.w);
-        if (e->tex.id) { /* uploaded on the upload thread */
-            e->bytes = bs_fit_texture_bytes(e->tex.w, e->tex.h, e->mips);
+        bool uploaded = e->tex.id != 0, decoded = e->pixels.px != NULL;
+        bool small = (uploaded || decoded) && fitted_too_small(tc, e, uploaded ? e->tex.w : e->pixels.w);
+        if (uploaded) { /* on the upload thread: its texture counts from now */
+            e->item.bytes = bs_fit_texture_bytes(e->tex.w, e->tex.h, e->mips);
             tc->resident++;
-            tc->resident_bytes += e->bytes;
-            if (small) {
-                drop_texture(tc, e, true);
-            } else {
-                became_ready(tc, e, now_ms);
-                bs_textures_stats_bytes(tc->stats, tc->resident_bytes, tc->decoded_bytes);
-            }
-        } else if (e->pixels.px && small) {
-            free_pixels(tc, &e->pixels);
-        } else if (e->pixels.px) {
+            tc->resident_bytes += e->item.bytes;
+        } else if (decoded) {
+            e->item.bytes = e->loaded_bytes;
+        }
+        switch (bs_texsched_accept(uploaded, decoded, e->recheck, small)) {
+        case BS_TEXSCHED_READY:
+            became_ready(tc, e, now_ms);
+            bs_textures_stats_bytes(tc->stats, tc->resident_bytes, tc->decoded_bytes);
+            break;
+        case BS_TEXSCHED_DECODED:
             e->state = E_DECODED;
             bs_ptr_list_push(&tc->waiting, e);
-            tc->decoded_bytes += e->bytes;
+            tc->decoded_bytes += e->item.bytes;
             bs_textures_stats_bytes(tc->stats, tc->resident_bytes, tc->decoded_bytes);
-        } else {
-            /* No file, but the Artwork Pipeline said it wrote one meanwhile:
-             * a frame asks for it again. Today only a frame does, so one
-             * the last frame asked for counts as ready on screen (D-loop). */
-            if (e->recheck && e->last_wanted + 1 == tc->frame)
-                tc->ready_shown++;
-            e->state = e->recheck ? E_WANTED : E_MISSING;
-            bs_textures_stats_count(tc->stats, BS_TSTAT_MISSING, !e->recheck && !e->bad);
-            bs_textures_stats_count(tc->stats, BS_TSTAT_BAD_FILES, !e->recheck && e->bad);
+            break;
+        case BS_TEXSCHED_MISSING:
+            e->state = E_MISSING;
+            bs_textures_stats_count(tc->stats, e->bad ? BS_TSTAT_BAD_FILES : BS_TSTAT_MISSING, 1);
             e->asked_ms = 0;
-        }
-        if (small) { /* loads again at the current size, as set_framebuffer's */
+            break;
+        case BS_TEXSCHED_AGAIN:
             e->state = E_WANTED;
-            e->gone = G_FB;
-            e->gone_frame = tc->frame;
+            if (small) { /* loads again at the current size, as set_framebuffer's */
+                if (uploaded)
+                    drop_texture(tc, e, true);
+                else
+                    free_pixels(tc, &e->pixels);
+                e->gone = G_FB;
+                e->gone_frame = tc->frame;
+            } else {
+                /* No file, but the Artwork Pipeline said it wrote one
+                 * meanwhile: a frame asks for it again. Today only a frame
+                 * does, so one the last frame asked for counts as ready on
+                 * screen (D-loop). */
+                if (e->item.last_wanted + 1 == tc->frame)
+                    tc->ready_shown++;
+                e->asked_ms = 0;
+            }
+            break;
         }
         e->recheck = false;
     }
@@ -1871,9 +1804,8 @@ void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h)
             /* The state first: a loader writes `reduced` while E_QUEUED (UR-12). */
             if ((e->state != E_READY && e->state != E_DECODED) || !e->reduced)
                 continue;
-            int w = e->state == E_READY ? e->tex.w : e->pixels.w, min_w, min_h;
-            bs_fit_min_size(fit_kind(e->variant), e->stored_w, e->stored_h, fb_w, fb_h, &min_w, &min_h);
-            if (min_w <= w)
+            int w = e->state == E_READY ? e->tex.w : e->pixels.w;
+            if (!bs_fit_too_small(fit_kind(e->variant), e->stored_w, e->stored_h, e->reduced, w, fb_w, fb_h))
                 continue;
             if (e->state == E_READY) {
                 drop_texture(tc, e, true);
@@ -1934,11 +1866,11 @@ double bs_textures_cover(bs_textures *tc, bool covered)
         size_t ready = 0, bytes = 0;
         for (size_t i = 0; i < BUCKETS; i++)
             for (entry *e = tc->buckets[i]; e; e = e->next)
-                if (e->drawn && e->drawn == tc->frame) {
-                    e->pinned = true;
+                if (e->item.drawn && e->item.drawn == tc->frame) {
+                    e->item.pinned = true;
                     bs_ptr_list_push(&tc->pinned, e);
                     ready += e->state == E_READY;
-                    bytes += e->state == E_READY ? e->bytes : 0;
+                    bytes += e->state == E_READY ? e->item.bytes : 0;
                 }
         BS_LOG_I("ui", "playback screen up: the screen beneath showed %zu art textures (%zu on the GPU, %.1f MB), "
                        "kept across playback",
@@ -1951,7 +1883,7 @@ double bs_textures_cover(bs_textures *tc, bool covered)
     int bw = 0, bh = 0;
     for (size_t i = 0; i < tc->pinned.count; i++) {
         entry *e = tc->pinned.items[i];
-        e->pinned = false;
+        e->item.pinned = false;
         kept += e->state == E_READY;
         if (e->state == E_READY && e->variant == BS_ART_BACKDROP && !e->mips && e->tex.w * e->tex.h > bw * bh)
             bw = e->tex.w, bh = e->tex.h;
@@ -1981,9 +1913,10 @@ void bs_textures_end_frame(bs_textures *tc)
     if (tc->directed) {
         dispatch_directed(tc);
     } else {
-        dispatch(tc, &tc->want_now);
+        size_t n = visible_order(tc);
+        dispatch(tc, &tc->want_now, n ? tc->order : NULL);
         if (tc->decoded_bytes < decoded_cap(tc))
-            dispatch(tc, &tc->want_soon);
+            dispatch(tc, &tc->want_soon, NULL);
     }
     tc->asks = 0;
     tc->shown_waiting = 0;
