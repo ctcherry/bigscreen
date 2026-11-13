@@ -115,16 +115,6 @@ static int visible_rows(void) { return (int)((LIST_BOTTOM - LIST_TOP) / ROW_H); 
 
 #define LIST_Y (LIST_TOP + 12) /* the first row's resting top */
 
-/* The scroll (in canvas units) that keeps row `focus` in view, given the
- * current one (list_scroll.h): for keys, focus one row clear of the
- * window's edge; with focus moved by the pointer, no move while the row
- * shows whole above the canvas's bottom (US-2). */
-static float scroll_for(const bs_screen_model *m, float current, int focus, int count)
-{
-    if (m->focus_by_pointer)
-        return bs_list_scroll_for_pointer(current, focus, count, visible_rows(), ROW_H, BS_CANVAS_H - LIST_Y);
-    return bs_list_scroll_for_focus(current, focus, count, visible_rows(), ROW_H);
-}
 
 static void update(void *state, const bs_screen_model *m, double now, bool entered)
 {
@@ -135,10 +125,14 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
         bs_backdrop_set_images(&p->backdrop, m->info.images);
     sections s = find(m);
     int count = s.list ? (int)s.list->item_count : 0;
-    float current = (float)bs_tween_value(&p->scroll, now);
-    float target = s.focus_kind == BS_SECTION_EPISODE_LIST ? scroll_for(m, current, s.focus_item, count)
-                   : s.focus_kind == BS_SECTION_TABS || entered ? 0
-                                                                : current;
+    /* Rows: keys keep focus a row clear of the window's edge; the pointer
+     * moves nothing while the row shows whole (US-2). All from where the
+     * list is heading, not its mid-flight value (US-10). */
+    bs_list_focus where = s.focus_kind == BS_SECTION_EPISODE_LIST ? BS_LIST_FOCUS_ROW
+                          : s.focus_kind == BS_SECTION_TABS        ? BS_LIST_FOCUS_ABOVE
+                                                                   : BS_LIST_FOCUS_ELSEWHERE;
+    float target = bs_list_scroll_target(&p->scroll, where, s.focus_item, count, visible_rows(), ROW_H,
+                                         BS_CANVAS_H - LIST_Y, m->focus_by_pointer);
     if (entered) {
         /* Opening on a row (e.g. a missing main button): start with it in view. */
         target = s.focus_kind == BS_SECTION_EPISODE_LIST

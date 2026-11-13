@@ -117,6 +117,62 @@ static void test_the_notices_list_stays_on_its_row_while_focus_is_elsewhere(void
     CHECK_INT(bs_list_kept_focus(5, 20, 12), 5); /* out of range: not a focus in the list */
 }
 
+/* US-10: the Episode list from its tween's target. The list slides to the
+ * top for the tabs; before it gets there focus goes to the main button
+ * (or the Menu opens). The list must still arrive at the top, not stop
+ * where it was mid-slide, between rows. */
+static void test_the_episode_list_never_stops_mid_slide(void)
+{
+    bs_tween scroll;
+    bs_tween_snap(&scroll, 10 * ROW_H);
+    float to = bs_list_scroll_target(&scroll, BS_LIST_FOCUS_ABOVE, 0, 40, ROWS, ROW_H, SHOWN, false);
+    CHECK(NEAR(to, 0));
+    bs_tween_retarget(&scroll, to, 1000, 120);
+    float mid = (float)bs_tween_value(&scroll, 1060);
+    CHECK(mid > ROW_H); /* mid-slide, between rows */
+    CHECK(NEAR(bs_list_scroll_target(&scroll, BS_LIST_FOCUS_ELSEWHERE, -1, 40, ROWS, ROW_H, SHOWN, false), 0));
+    /* Two Downs within the slide: each from where the list is heading. */
+    bs_tween_snap(&scroll, 0);
+    to = bs_list_scroll_target(&scroll, BS_LIST_FOCUS_ROW, 5, 40, ROWS, ROW_H, SHOWN, false);
+    CHECK(NEAR(to, ROW_H));
+    bs_tween_retarget(&scroll, to, 2000, 120);
+    CHECK(NEAR(bs_list_scroll_target(&scroll, BS_LIST_FOCUS_ROW, 6, 40, ROWS, ROW_H, SHOWN, false), 2 * ROW_H));
+    /* The pointer keeps the target, not the mid-flight value. */
+    CHECK(NEAR(bs_list_scroll_target(&scroll, BS_LIST_FOCUS_ROW, 3, 40, ROWS, ROW_H, SHOWN, true), ROW_H));
+}
+
+/* US-10: the track picker. A section's first row brings its heading in;
+ * while the list slides up to show it, a rebuild with the same focus
+ * arrives once the row itself is in view. The slide must carry on to show
+ * the heading whole, not stop with it half shown. */
+static void test_the_track_picker_never_stops_mid_slide(void)
+{
+    static bs_model_item audio[12], subs[12];
+    bs_model_section sections[2] = {{.title = "Audio", .items = audio, .item_count = 12},
+                                    {.title = "Subtitles", .items = subs, .item_count = 12}};
+    bs_screen_model m = {0};
+    m.overlay.sections = sections;
+    m.overlay.section_count = 2;
+    bs_picker_layout L = {.row_h = 72, .row_gap = 10, .heading_h = 64, .section_gap = 22, .window_h = 820};
+    float total = bs_picker_list_height(&L, &m);
+    CHECK(NEAR(total, 2 * (64 + 12 * 82 + 22) - 22 - 10));
+    float top = bs_picker_row_top(&L, &m, 1, 0);
+    CHECK(NEAR(top, 64 + 12 * 82 + 22 + 64));
+    /* At the bottom of the list; Up to the Subtitles' first row. */
+    bs_tween scroll;
+    bs_tween_snap(&scroll, total - L.window_h);
+    m.overlay.focus = (bs_focus){1, 0};
+    double to = bs_picker_scroll_target(&L, &m, &scroll);
+    CHECK(NEAR(to, top - L.heading_h)); /* the heading whole */
+    bs_tween_retarget(&scroll, to, 1000, 120);
+    double mid = bs_tween_value(&scroll, 1060);
+    CHECK(top - mid >= 0 && top - mid < L.heading_h); /* the row in view, its heading not yet */
+    CHECK(NEAR(bs_picker_scroll_target(&L, &m, &scroll), top - L.heading_h));
+    /* A list that fits never scrolls. */
+    sections[0].item_count = sections[1].item_count = 3;
+    CHECK(NEAR(bs_picker_scroll_target(&L, &m, &scroll), 0));
+}
+
 int main(void)
 {
     RUN(test_keys_scroll_the_episode_list_as_before);
@@ -125,5 +181,7 @@ int main(void)
     RUN(test_keys_move_the_notices_window_as_before);
     RUN(test_hover_keeps_the_notices_window);
     RUN(test_the_notices_list_stays_on_its_row_while_focus_is_elsewhere);
+    RUN(test_the_episode_list_never_stops_mid_slide);
+    RUN(test_the_track_picker_never_stops_mid_slide);
     return test_report();
 }

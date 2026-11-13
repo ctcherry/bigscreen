@@ -11,6 +11,7 @@
 
 #include "ui/accent.h"
 #include "ui/hit.h"
+#include "ui/list_scroll.h"
 #include "ui/gfx.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
@@ -39,57 +40,28 @@ typedef struct picker_paint {
 static void *create(void) { return calloc(1, sizeof(picker_paint)); }
 static void destroy(void *state) { free(state); }
 
-/* The top of row `item` of section `section`, from the list's top. */
+static const bs_picker_layout LAYOUT = {
+    .row_h = ROW_H,
+    .row_gap = ROW_GAP,
+    .heading_h = HEADING_H,
+    .section_gap = SECTION_GAP,
+    .window_h = LIST_BOTTOM - LIST_TOP,
+};
+
 static float row_top(const bs_screen_model *m, int section, int item)
 {
-    float y = 0;
-    for (int k = 0; k <= section && k < (int)m->overlay.section_count; k++) {
-        const bs_model_section *s = &m->overlay.sections[k];
-        if (s->title)
-            y += HEADING_H;
-        if (k == section)
-            return y + (float)item * (ROW_H + ROW_GAP);
-        y += (float)s->item_count * (ROW_H + ROW_GAP) + SECTION_GAP;
-    }
-    return y;
+    return bs_picker_row_top(&LAYOUT, m, section, item);
 }
 
-static float list_height(const bs_screen_model *m)
-{
-    float y = 0;
-    for (size_t k = 0; k < m->overlay.section_count; k++) {
-        const bs_model_section *s = &m->overlay.sections[k];
-        y += (s->title ? HEADING_H : 0) + (float)s->item_count * (ROW_H + ROW_GAP) + SECTION_GAP;
-    }
-    return y - SECTION_GAP - ROW_GAP;
-}
-
-/* The scroll that keeps the focused row inside the window. */
-static double scroll_for(const bs_screen_model *m, double current)
-{
-    float window = LIST_BOTTOM - LIST_TOP;
-    float total = list_height(m);
-    if (total <= window || m->overlay.focus.section < 0)
-        return 0;
-    float top = row_top(m, m->overlay.focus.section, m->overlay.focus.item);
-    double s = current;
-    if (top - s < 0)
-        s = top - (m->overlay.focus.item == 0 ? HEADING_H : 0);
-    if (top + ROW_H - s > window)
-        s = top + ROW_H - window;
-    if (s < 0)
-        s = 0;
-    if (s > total - window)
-        s = total - window;
-    return s;
-}
+static float list_height(const bs_screen_model *m) { return bs_picker_list_height(&LAYOUT, m); }
 
 static void update(void *state, const bs_screen_model *m, double now, bool entered)
 {
     picker_paint *p = state;
     bs_focus f = m->overlay.focus;
     double y = f.section >= 0 ? row_top(m, f.section, f.item) : 0;
-    double scroll = scroll_for(m, entered ? 0 : bs_tween_value(&p->scroll, now));
+    /* From where the list is heading, not its mid-flight value (US-10). */
+    double scroll = entered ? bs_picker_scroll_for(&LAYOUT, m, 0) : bs_picker_scroll_target(&LAYOUT, m, &p->scroll);
     if (entered) {
         bs_tween_snap(&p->ring_y, y);
         bs_tween_snap(&p->scroll, scroll);
