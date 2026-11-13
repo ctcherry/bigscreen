@@ -5,6 +5,7 @@
 
 #include "ui/gfx.h"
 #include "ui/info_extent.h"
+#include "ui/title_fit.h"
 #include "ui/tween.h"
 
 /* At scale 1 (bs_info_layout.scale). */
@@ -61,8 +62,9 @@ void bs_info_details_line(const bs_model_info *info, char *buf, size_t size)
 
 /* The title as styled text, sitting on `bottom`: one line, or two when it
  * doesn't fit, its top never above the safe margin (ticket 31). A long
- * title takes whichever is larger: one line shrunk to the width, or two
- * lines at the size that fits under the margin. */
+ * title takes whichever is larger: one line shrunk to a fixed step that
+ * fits the width, or two lines at the size that fits under the margin
+ * (title_fit.h). */
 #define TITLE_ASCENT 0.8f /* of the size: the tallest glyphs above the baseline */
 static void draw_title(const char *title, const bs_info_layout *L, bs_paint_ctx *ctx, float alpha)
 {
@@ -77,19 +79,11 @@ static void draw_title(const char *title, const bs_info_layout *L, bs_paint_ctx 
     if (size * TITLE_ASCENT > room)
         size = room / TITLE_ASCENT;
     float tw = bs_text_width(ctx->text, BS_FONT_SEMIBOLD, size, title);
-    int lines = 1;
-    if (tw > w) {
-        float one = size * w / tw * 0.99f; /* a hair under, against rounding */
-        float two = room / (line + TITLE_ASCENT);
-        if (two > size)
-            two = size;
-        if (two > one) {
-            size = two;
-            lines = 2;
-        } else {
-            size = one;
-        }
-    }
+    /* One line at a fixed step, not a size per Title (US-6: each size is a
+     * font face). */
+    bs_title_fit fit = bs_title_fit_for(w, size, room / (line + TITLE_ASCENT), tw);
+    size = fit.size;
+    int lines = fit.lines;
     float baseline = bottom - (lines == 2 ? size * line : 0);
     bs_text_draw_wrapped(ctx->text, BS_FONT_SEMIBOLD, size, L->x, baseline, w, size * line, lines, BS_ALIGN_LEFT,
                          title, c);

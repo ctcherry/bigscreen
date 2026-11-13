@@ -5,7 +5,7 @@
 # SDL or GL, so tests/ui/ can link it on its own.
 bigscreen_ui_math = static_library('bigscreen_ui_math',
   files('accent.c', 'atlas_alloc.c', 'backdrop.c', 'bench_rules.c', 'cold_start.c', 'dev_aids.c', 'display_follow.c',
-        'grid_layout.c', 'grid_motion.c', 'hdmi_eld.c', 'hit.c', 'icon_shape.c', 'keep_awake.c', 'list_scroll.c', 'log_repeat.c', 'mpv_cache.c', 'model_find.c', 'mpv_stop.c', 'page_layout.c', 'pace_rules.c', 'prefetch_rules.c', 'program_cache_rules.c', 'rail_layout.c', 'text_wrap.c', 'texture_rules.c', 'tween.c', 'visibility.c',
+        'face_table.c', 'grid_layout.c', 'grid_motion.c', 'hdmi_eld.c', 'hit.c', 'home_rows.c', 'icon_shape.c', 'keep_awake.c', 'list_scroll.c', 'log_repeat.c', 'model_find.c', 'mpv_cache.c', 'mpv_stop.c', 'pace_rules.c', 'page_layout.c', 'prefetch_rules.c', 'program_cache_rules.c', 'rail_layout.c', 'text_wrap.c', 'texture_rules.c', 'title_fit.c', 'tween.c', 'visibility.c',
         'window_mode.c'),
   include_directories: src_inc,
   dependencies: m_dep,

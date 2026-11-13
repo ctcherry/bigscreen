@@ -22,7 +22,6 @@
 #define TITLE_GAP 64.0f /* title baseline to the first entry's top */
 
 typedef struct menu_paint {
-    bool snap;
     bs_tween ring_y;
 } menu_paint;
 
