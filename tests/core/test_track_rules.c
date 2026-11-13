@@ -436,6 +436,90 @@ static void test_look_alikes_of_different_codecs_stay_apart_and_are_told_apart(v
     bs_track_menu_free(&m);
 }
 
+/* PB-7: two English ASS tracks of an anime file. Different titles are not
+ * duplicates: both are entries, each named by its title. */
+static void test_tracks_with_different_titles_stay_apart(void)
+{
+    bs_player_track t[] = {audio(1, "jpn", "flac", 2), sub(1, "eng", "Signs & Songs"), sub(2, "eng", "Full Subtitles")};
+    t[0].is_default = true;
+    t[1].codec = t[2].codec = "ass";
+    t[1].is_default = true;
+    bs_track_menu m = menu(t, N(t), false, 1, false);
+    CHECK_INT(m.count, 3);
+    CHECK_STR(m.entries[1].label, "English · Signs & Songs");
+    CHECK_INT(m.entries[1].track_id, 1);
+    CHECK_STR(m.entries[2].label, "English · Full Subtitles");
+    CHECK_INT(m.entries[2].track_id, 2);
+    bs_track_menu_free(&m);
+    /* The same title, or a title on one entry only, adds nothing when the
+     * entries are already told apart. */
+    bs_player_track u[] = {sub(10, "eng", "English"), sub(11, "eng", "English"), sub(12, "spa", "Español")};
+    m = menu(u, N(u), false, 0, true);
+    CHECK_INT(m.count, 3); /* Off, English, Spanish */
+    CHECK_STR(m.entries[1].label, "English");
+    CHECK_STR(m.entries[2].label, "Spanish");
+    bs_track_menu_free(&m);
+}
+
+/* PB-7: the film's audio and an Audio Description track, alike but for the
+ * title; the description carries the default flag. */
+static void test_audio_description_is_its_own_entry(void)
+{
+    bs_player_track t[] = {audio(1, "eng", "eac3", 6), audio(2, "eng", "eac3", 6)};
+    t[0].title = "Surround 5.1";
+    t[1].title = "Audio Description";
+    t[1].is_default = true;
+    bs_track_menu m = menu(t, N(t), true, 2, false);
+    CHECK_INT(m.count, 2);
+    CHECK_STR(m.entries[0].label, "English · Dolby Digital Plus 5.1 · Surround 5.1");
+    CHECK_INT(m.entries[0].track_id, 1);
+    CHECK(!m.entries[0].selected);
+    CHECK_STR(m.entries[1].label, "English · Dolby Digital Plus 5.1 · Audio Description");
+    CHECK_INT(m.entries[1].track_id, 2);
+    CHECK(m.entries[1].selected);
+    bs_track_menu_free(&m);
+}
+
+/* PB-10: look-alikes the codec name doesn't separate are numbered 1, 2, 3. */
+static void test_look_alikes_the_codec_doesnt_separate_are_numbered(void)
+{
+    bs_player_track t[] = {audio(1, "eng", "pcm_s16le", 2), audio(2, "eng", "pcm_s24le", 2),
+                           audio(3, "eng", "pcm_bluray", 2)};
+    bs_track_menu m = menu(t, N(t), true, 1, false);
+    CHECK_INT(m.count, 3);
+    CHECK_STR(m.entries[0].label, "English · PCM Stereo (1)");
+    CHECK_STR(m.entries[1].label, "English · PCM Stereo (2)");
+    CHECK_STR(m.entries[2].label, "English · PCM Stereo (3)");
+    bs_track_menu_free(&m);
+    m = menu(t, 2, true, 1, false);
+    CHECK_STR(m.entries[0].label, "English · PCM Stereo (1)");
+    CHECK_STR(m.entries[1].label, "English · PCM Stereo (2)");
+    bs_track_menu_free(&m);
+}
+
+/* PB-14: "forced" counts as a word, and not after "non" or "not". */
+static void test_non_forced_in_a_title_is_not_forced(void)
+{
+    bs_player_track a[] = {audio(1, "eng", "eac3", 6), sub(1, "eng", "English (Non-Forced)")};
+    a[0].is_default = true;
+    CHECK_INT(bs_track_kind_of(&a[1]), BS_TRACK_FULL);
+    CHECK_INT(plain(a, N(a)).subtitle_id, 0); /* English audio: no subtitles by themselves */
+    bs_track_menu m = menu(a, N(a), false, 0, false);
+    CHECK_STR(m.entries[1].label, "English");
+    bs_track_menu_free(&m);
+    const char *full[] = {"Non Forced", "NonForced", "not forced", "Unforced", "Forcedly"};
+    for (size_t i = 0; i < N(full); i++) {
+        bs_player_track t = sub(1, "eng", full[i]);
+        CHECK_INT(bs_track_kind_of(&t), BS_TRACK_FULL);
+    }
+    const char *forced[] = {"Forced", "English [Forced]", "Forced (non-English parts)", "eng.forced",
+                            "Not SDH, Forced"};
+    for (size_t i = 0; i < N(forced); i++) {
+        bs_player_track t = sub(1, "eng", forced[i]);
+        CHECK_INT(bs_track_kind_of(&t), BS_TRACK_FORCED);
+    }
+}
+
 static void test_und_tracks_show_as_unknown_numbers_or_their_title(void)
 {
     bs_player_track t[] = {sub(10, "und", NULL), sub(11, NULL, NULL), sub(12, "und", "Signs & Songs"), sub(13, "eng", NULL)};
@@ -616,6 +700,10 @@ int main(void)
     RUN(test_commentary_label);
     RUN(test_identical_looking_tracks_are_one_entry);
     RUN(test_look_alikes_of_different_codecs_stay_apart_and_are_told_apart);
+    RUN(test_tracks_with_different_titles_stay_apart);
+    RUN(test_audio_description_is_its_own_entry);
+    RUN(test_look_alikes_the_codec_doesnt_separate_are_numbered);
+    RUN(test_non_forced_in_a_title_is_not_forced);
     RUN(test_und_tracks_show_as_unknown_numbers_or_their_title);
     RUN(test_other_languages_are_under_more_languages);
     RUN(test_preferred_languages_follow_the_config_order);

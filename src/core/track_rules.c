@@ -140,13 +140,38 @@ static bool has_word_ci(const char *haystack, const char *word)
     return false;
 }
 
+/* "Forced" as a word in a title, not negated: "English [Forced]" is,
+ * "English (Non-Forced)" and "not forced" are not (PB-14). */
+static bool says_forced(const char *title)
+{
+    static const char word[] = "forced";
+    const size_t n = sizeof word - 1;
+    for (const char *h = title ? title : ""; *h; h++) {
+        if (bs_strncasecmp(h, word, n) != 0 || (h > title && isalnum((unsigned char)h[-1])) ||
+            isalnum((unsigned char)h[n]))
+            continue;
+        /* The word before it, past the separators ("Non-", "not "). */
+        const char *end = h;
+        while (end > title && !isalnum((unsigned char)end[-1]))
+            end--;
+        const char *start = end;
+        while (start > title && isalnum((unsigned char)start[-1]))
+            start--;
+        size_t len = (size_t)(end - start);
+        if (len == 3 && (bs_strncasecmp(start, "non", 3) == 0 || bs_strncasecmp(start, "not", 3) == 0))
+            continue;
+        return true;
+    }
+    return false;
+}
+
 bs_track_kind bs_track_kind_of(const bs_player_track *t)
 {
     if (contains_ci(t->title, "commentary"))
         return BS_TRACK_COMMENTARY;
     if (t->audio)
         return BS_TRACK_FULL;
-    if (t->forced || contains_ci(t->title, "forced") || contains_ci(t->title, "foreign"))
+    if (t->forced || says_forced(t->title) || contains_ci(t->title, "foreign"))
         return BS_TRACK_FORCED;
     if (t->hearing_impaired || has_word_ci(t->title, "sdh") || has_word_ci(t->title, "cc") ||
         contains_ci(t->title, "hearing impaired") || contains_ci(t->title, "hard of hearing"))
@@ -361,6 +386,7 @@ typedef struct group {
     char lang[BS_LANG_MAX];
     bool selected;  /* a member plays now */
     bool merged_title; /* a und track carries its title into the label */
+    const char *title; /* the first title among the members, NULL = none */
     char *label;
 } group;
 
@@ -444,13 +470,19 @@ static const char *sub_codec_name(const bs_player_track *t)
     return c[0] ? c : NULL;
 }
 
+static bool has_title(const bs_player_track *t) { return t->title && t->title[0]; }
+
 /* Does `a` look the same as `b` in the picker? Same language, kind and
- * codec (and for audio the channels and profile). Tracks of undetermined
- * language only merge when they carry the same title. */
+ * codec (and for audio the channels and profile), and not two different
+ * titles ("Signs & Songs" and "Full Subtitles" are two entries, PB-7).
+ * Tracks of undetermined language only merge when they carry the same
+ * title. */
 static bool looks_alike(const group *a, const bs_player_track *bt, bs_track_kind bkind, const char *blang)
 {
     const bs_player_track *at = a->rep;
     if (a->kind != bkind || strcmp(a->lang, blang) != 0 || strcmp(safe(at->codec), safe(bt->codec)) != 0)
+        return false;
+    if (a->title && has_title(bt) && strcmp(a->title, bt->title) != 0)
         return false;
     if (strcmp(blang, "und") == 0 && (!at->title || !bt->title || strcmp(at->title, bt->title) != 0))
         return false;
@@ -565,6 +597,8 @@ void bs_track_menu_build(const bs_player_track *tracks, size_t count, bool audio
         } else if (t->is_default && !g->rep->is_default) {
             g->rep = t;
         }
+        if (!g->title && has_title(t))
+            g->title = t->title;
         if (t->id == current_id)
             g->selected = true;
         if (autos && autos->resolves_to && t->id == autos->resolves_to)
@@ -578,7 +612,22 @@ void bs_track_menu_build(const bs_player_track *tracks, size_t count, bool audio
                         !(groups[k].rep->title && groups[k].rep->title[0]);
         groups[k].label = label_for(&groups[k], nameless ? ++unknown_n : 0);
     }
+    /* Look-alikes with different titles show the title (PB-7). A und
+     * track's title is already its label. */
     bool *dup = bs_xcalloc(ng ? ng : 1, sizeof *dup);
+    for (size_t k = 0; k < ng; k++) {
+        const char *title = has_title(groups[k].rep) ? groups[k].rep->title : NULL;
+        bool title_is_label = strcmp(groups[k].lang, "und") == 0 && groups[k].kind != BS_TRACK_COMMENTARY;
+        for (size_t j = 0; title && !title_is_label && j < ng; j++) {
+            const bs_player_track *other = groups[j].rep;
+            dup[k] |= j != k && strcmp(groups[j].label, groups[k].label) == 0 &&
+                      !(has_title(other) && strcmp(other->title, title) == 0);
+        }
+    }
+    for (size_t k = 0; k < ng; k++)
+        if (dup[k])
+            groups[k].label = join(groups[k].label, " · ", groups[k].rep->title);
+    memset(dup, 0, ng * sizeof *dup);
     for (size_t k = 0; k < ng; k++)
         for (size_t j = 0; j < ng; j++)
             dup[k] |= j != k && strcmp(groups[j].label, groups[k].label) == 0;
@@ -589,22 +638,28 @@ void bs_track_menu_build(const bs_player_track *tracks, size_t count, bool audio
             groups[k].label = join(groups[k].label, " · ", codec);
     }
     free(dup);
-    /* A second pass for what the codec didn't separate. */
+    /* A last pass for what the codec didn't separate: count every label
+     * first, then rename (PB-10). */
+    size_t *nth = bs_xcalloc(ng ? ng : 1, sizeof *nth), *total = bs_xcalloc(ng ? ng : 1, sizeof *total);
     for (size_t k = 0; k < ng; k++) {
-        size_t nth = 1, total = 0;
+        nth[k] = 1;
         for (size_t j = 0; j < ng; j++) {
             if (strcmp(groups[j].label, groups[k].label) == 0) {
-                total++;
+                total[k]++;
                 if (j < k)
-                    nth++;
+                    nth[k]++;
             }
         }
-        if (total > 1) {
-            char *numbered = bs_xasprintf("%s (%zu)", groups[k].label, nth);
+    }
+    for (size_t k = 0; k < ng; k++) {
+        if (total[k] > 1) {
+            char *numbered = bs_xasprintf("%s (%zu)", groups[k].label, nth[k]);
             free(groups[k].label);
             groups[k].label = numbered;
         }
     }
+    free(nth);
+    free(total);
 
     const char *const *langs = NULL;
     size_t nlangs = 0;
