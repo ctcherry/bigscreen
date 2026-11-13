@@ -18,12 +18,12 @@
 #include "platform/platform.h"
 #include "ui/atlas_alloc.h"
 #include "ui/cold_start.h"
+#include "ui/face_table.h"
 #include "ui/mono.h"
 #include "ui/text_wrap.h"
 
 #define ATLAS_SIZE 2048
 #define GLYPH_SLOTS 8192 /* power of two */
-#define MAX_SIZES 32
 #define WAYS 4           /* the caches below are 4-way set associative, least recently used out */
 #define SHAPED_SETS 1024 /* power of two */
 #define WRAP_SETS 512    /* power of two */
@@ -38,10 +38,9 @@ static const char *const font_files[BS_FONT_WEIGHT_COUNT] = {
     "Inter-SemiBold.ttf",
 };
 
-/* One face per (weight, pixel size). */
+/* One face per (weight, pixel size): face_table.h keeps which, by slot;
+ * this is the slot's FreeType and HarfBuzz side (face NULL: none). */
 typedef struct sized_face {
-    int weight;
-    int px;
     FT_Face face;
     hb_font_t *hb;
     int warmed; /* bs_text_prewarm: code points below this are in the atlas */
@@ -81,8 +80,8 @@ struct bs_text {
     FT_Library ft;
     char *data[BS_FONT_WEIGHT_COUNT];
     long data_len[BS_FONT_WEIGHT_COUNT];
-    sized_face faces[MAX_SIZES];
-    int face_count;
+    bs_face_table table;
+    sized_face faces[BS_FACE_TABLE_MAX];
     hb_buffer_t *buf;
 
     GLuint atlas;
@@ -156,7 +155,7 @@ static void atlas_clear(bs_text *t)
     memset(t->glyphs, 0, sizeof(glyph) * GLYPH_SLOTS);
     t->glyph_count = 0;
     bs_atlas_alloc_init(&t->alloc, ATLAS_SIZE, 1);
-    for (int i = 0; i < t->face_count; i++)
+    for (int i = 0; i < BS_FACE_TABLE_MAX; i++)
         t->faces[i].warmed = 0;
 }
 
@@ -197,15 +196,23 @@ bs_text *bs_text_create(const char *font_dir, char **error)
     return t;
 }
 
+static void face_free(sized_face *f)
+{
+    if (f->face) {
+        hb_font_destroy(f->hb);
+        FT_Done_Face(f->face);
+    }
+    *f = (sized_face){0};
+}
+
 static void drop_faces(bs_text *t)
 {
     if (t->runs)
         caches_clear(t); /* they name faces by index */
-    for (int i = 0; i < t->face_count; i++) {
-        hb_font_destroy(t->faces[i].hb);
-        FT_Done_Face(t->faces[i].face);
+    for (int i = 0; i < BS_FACE_TABLE_MAX; i++) {
+        face_free(&t->faces[i]);
+        bs_face_table_drop(&t->table, i);
     }
-    t->face_count = 0;
 }
 
 void bs_text_destroy(bs_text *t)
@@ -214,9 +221,11 @@ void bs_text_destroy(bs_text *t)
         return;
     if (t->shaped_n)
         BS_LOG_I("ui", "text: %ld runs shaped in %.0f ms, %ld wraps, %ld glyphs rasterised in %.0f ms (%ld ahead of "
-                       "need); atlas shelves emptied %ld times, the atlas cleared %ld times",
+                       "need); atlas shelves emptied %ld times, the atlas cleared %ld times; %d font faces (%ld made, %ld "
+                       "least recently used dropped)",
                  t->shaped_n, t->shape_ms, t->wrapped_n, t->glyphs_n, t->raster_ms, t->warmed_n,
-                 t->shelves_emptied, t->atlas_clears);
+                 t->shelves_emptied, t->atlas_clears, bs_face_table_live(&t->table), t->table.made,
+                 t->table.evicted);
     drop_faces(t);
     if (t->buf)
         hb_buffer_destroy(t->buf);
@@ -233,26 +242,63 @@ void bs_text_destroy(bs_text *t)
     free(t);
 }
 
+static glyph *glyph_slot(bs_text *t, uint32_t key);
+
+/* Rebuilds the glyph table without the glyphs placed in atlas rows
+ * [y0, y1) or of face slot `face` (-1: none); open addressing has no
+ * deletes. */
+static void glyphs_drop(bs_text *t, int y0, int y1, int face)
+{
+    glyph *old = t->glyphs;
+    t->glyphs = bs_xcalloc(GLYPH_SLOTS, sizeof(glyph));
+    t->glyph_count = 0;
+    for (int i = 0; i < GLYPH_SLOTS; i++) {
+        if (!old[i].key || (old[i].w && old[i].h && old[i].y >= y0 && old[i].y < y1) ||
+            (int)(old[i].key >> 16) == face + 1)
+            continue;
+        *glyph_slot(t, old[i].key) = old[i];
+        t->glyph_count++;
+    }
+    free(old);
+}
+
+/* Face slot `face` is given up (the least recently used, US-6): its
+ * glyphs leave the table (their atlas rows age out by shelf, and draws
+ * already queued still find them there), its shaped runs and wraps go,
+ * since all of these name the face by slot and the slot is about to hold
+ * another face. Nothing else is touched. */
+static void face_evict(bs_text *t, int face)
+{
+    for (int i = 0; i < SHAPED_SETS * WAYS; i++)
+        if (t->runs[i].text && t->runs[i].face == face)
+            run_free(&t->runs[i]);
+    for (int i = 0; i < WRAP_SETS * WAYS; i++)
+        if (t->wraps[i].text && t->wraps[i].face == face) {
+            free(t->wraps[i].text);
+            t->wraps[i] = (wrapped){0};
+        }
+    glyphs_drop(t, 0, 0, face);
+    face_free(&t->faces[face]);
+}
+
 /* The face for this weight at this pixel size, or -1. */
 static int face_for(bs_text *t, bs_font_weight weight, int px)
 {
-    for (int i = 0; i < t->face_count; i++)
-        if (t->faces[i].weight == (int)weight && t->faces[i].px == px)
-            return i;
-    if (t->face_count == MAX_SIZES) {
-        /* Many sizes means the window scale keeps changing: start over. */
-        atlas_clear(t);
-        drop_faces(t);
-    }
-    sized_face *f = &t->faces[t->face_count];
-    if (FT_New_Memory_Face(t->ft, (const FT_Byte *)t->data[weight], t->data_len[weight], 0, &f->face))
+    bs_face_find found = bs_face_table_find(&t->table, (int)weight, px);
+    if (!found.made)
+        return found.index;
+    if (found.evicted >= 0)
+        face_evict(t, found.evicted);
+    sized_face *f = &t->faces[found.index];
+    if (FT_New_Memory_Face(t->ft, (const FT_Byte *)t->data[weight], t->data_len[weight], 0, &f->face)) {
+        *f = (sized_face){0};
+        bs_face_table_drop(&t->table, found.index);
         return -1;
+    }
     FT_Set_Pixel_Sizes(f->face, 0, (FT_UInt)px);
     f->hb = hb_ft_font_create_referenced(f->face);
-    f->weight = (int)weight;
-    f->px = px;
     f->warmed = 0;
-    return t->face_count++;
+    return found.index;
 }
 
 /* The glyph's slot in the table, or the empty slot it would go in. */
@@ -272,16 +318,7 @@ static glyph *glyph_slot(bs_text *t, uint32_t key)
  * glyph bleeds into a new one's filtering. */
 static void drop_rows(bs_text *t, int y0, int y1)
 {
-    glyph *old = t->glyphs;
-    t->glyphs = bs_xcalloc(GLYPH_SLOTS, sizeof(glyph));
-    t->glyph_count = 0;
-    for (int i = 0; i < GLYPH_SLOTS; i++) {
-        if (!old[i].key || (old[i].w && old[i].h && old[i].y >= y0 && old[i].y < y1))
-            continue;
-        *glyph_slot(t, old[i].key) = old[i];
-        t->glyph_count++;
-    }
-    free(old);
+    glyphs_drop(t, y0, y1, -1);
     atlas_zero(t, y0, y1 - y0);
     t->shelves_emptied++;
 }
@@ -355,6 +392,22 @@ static uint32_t hash_text(uint32_t h, const char *s, int len)
     return h;
 }
 
+/* Control characters and line separators in catalog text (Sonarr's
+ * overviews have line feeds, UR-1) are shaped as spaces: Inter has no glyph
+ * for them, so each would draw a box. Only the code points change; the
+ * clusters, and so the wrap's byte offsets, stay. text_wrap.c breaks at
+ * line feeds, carriage returns and tabs as at a space. */
+static void blank_controls(hb_buffer_t *buf)
+{
+    unsigned n = 0;
+    hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buf, &n);
+    for (unsigned i = 0; i < n; i++) {
+        uint32_t c = info[i].codepoint;
+        if (c < 0x20 || c == 0x7f || c == 0x85 || c == 0x2028 || c == 0x2029)
+            info[i].codepoint = ' ';
+    }
+}
+
 /* s (len bytes) shaped with this face, from the cache or HarfBuzz. The
  * run stays valid until another `WAYS` runs of its set are used. */
 static const shaped *shape_face(bs_text *t, int face, const char *s, int len)
@@ -375,6 +428,7 @@ static const shaped *shape_face(bs_text *t, int face, const char *s, int len)
     double t0 = bs_mono_ms();
     hb_buffer_reset(t->buf);
     hb_buffer_add_utf8(t->buf, s, len, 0, len);
+    blank_controls(t->buf);
     hb_buffer_guess_segment_properties(t->buf);
     hb_shape(t->faces[face].hb, t->buf, NULL, 0);
     unsigned n = 0;
@@ -554,9 +608,9 @@ int bs_text_draw_wrapped(bs_text *t, bs_font_weight weight, float size, float x,
 bool bs_text_prewarm(bs_text *t, double budget_ms)
 {
     double t0 = bs_mono_ms();
-    for (int f = 0; f < t->face_count; f++) {
+    for (int f = 0; f < BS_FACE_TABLE_MAX; f++) {
         sized_face *sf = &t->faces[f];
-        if (sf->px > PREWARM_MAX_PX)
+        if (!sf->face || t->table.slot[f].px > PREWARM_MAX_PX)
             continue;
         /* Printable ASCII and Latin-1: what titles mostly are. */
         while (sf->warmed <= 0xff) {

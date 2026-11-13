@@ -54,6 +54,10 @@ void bs_cold_format(char *buf, size_t size);
  * inside it: a step of a stage, so the steps add up to at most the stage's
  * own time. */
 double bs_cold_span_ms(double from_ms, double to_ms);
+/* When the stage was marked, on the loop's clock as marked (no pause left
+ * out, no origin taken off); -1 if it wasn't. The bench's cold start
+ * (ticket 86) needs the core's own finish against the pause. */
+double bs_cold_at_ms(bs_cold_stage stage);
 /* Forget everything (tests). */
 void bs_cold_reset(void);
 

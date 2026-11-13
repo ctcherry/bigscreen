@@ -97,8 +97,21 @@ static void test_names(void)
     CHECK_STR(bs_cold_name(BS_COLD_COUNT), "?");
 }
 
+/* Ticket 86: the raw mark, for the bench's cold start. */
+static void test_the_raw_mark_ignores_pauses_and_origin(void)
+{
+    bs_cold_reset();
+    CHECK(bs_cold_at_ms(BS_COLD_CORE) < 0);
+    bs_cold_set_origin(100);
+    bs_cold_pause(200, 700);
+    bs_cold_mark_at(BS_COLD_CORE, 500);
+    CHECK(bs_cold_at_ms(BS_COLD_CORE) == 500);
+    CHECK(bs_cold_ms(BS_COLD_CORE) == 100); /* the stage itself is cut at the pause's start */
+}
+
 int main(void)
 {
+    RUN(test_the_raw_mark_ignores_pauses_and_origin);
     RUN(test_stages_count_from_the_process_start);
     RUN(test_the_first_mark_wins);
     RUN(test_a_pause_is_left_out_of_later_stages_only);

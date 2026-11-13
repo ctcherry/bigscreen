@@ -28,11 +28,13 @@
 #include <string.h>
 
 #include "ui/accent.h"
+#include "ui/art_boxes.h"
 #include "ui/hit.h"
 #include "ui/backdrop.h"
 #include "ui/cards.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
+#include "ui/home_rows.h"
 #include "ui/info_area.h"
 #include "ui/prefetch_rules.h"
 #include "ui/screens/painter.h"
@@ -42,17 +44,17 @@
 #define EMPTY_LEFT 640.0f /* right of the rail drawer and its fade */
 #define INFO_SCALE 0.84f
 #define LOGO_BOTTOM 142.0f
-#define LOGO_MAX_W 620.0f
-#define LOGO_MAX_H 118.0f
+#define LOGO_MAX_W BS_ART_BOX_HOME_LOGO_W
+#define LOGO_MAX_H BS_ART_BOX_HOME_LOGO_H
 #define INFO_W 1150.0f
 #define ROW_TITLE_Y 390.0f /* the focused row's heading baseline */
 #define ROW_TITLE_SIZE 40.0f
 #define TITLE_TO_CARD BS_TITLE_TO_CARD
 #define CARD_TO_TITLE 72.0f /* a card's foot to the next heading's baseline */
-#define LAND_W 420.0f
-#define LAND_H 236.0f
-#define POSTER_W 200.0f
-#define POSTER_H 300.0f
+#define LAND_W BS_ART_BOX_HOME_LANDSCAPE_W
+#define LAND_H BS_ART_BOX_HOME_LANDSCAPE_H
+#define POSTER_W BS_ART_BOX_HOME_POSTER_W
+#define POSTER_H BS_ART_BOX_HOME_POSTER_H
 #define CARD_GAP 22.0f
 #define RING_GAP BS_RING_GAP
 #define RING_WIDTH BS_RING_WIDTH
@@ -252,20 +254,20 @@ static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m,
     bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, ROW_TITLE_SIZE, LEFT, title_y, s->title ? s->title : "", BS_COLOR_TEXT);
     float slide = (float)bs_tween_value(&p->scroll_x[slot_of(s)], ctx->now_ms);
     bs_row_layout row = row_layout(s, card_y);
+    bs_home_row_plan plan = bs_home_row_plan_for(&row, slide, (int)s->item_count);
+    int first = plan.first, last = plan.last;
+    if (!plan.draw_cards) {
+        /* The cards are wholly below the canvas: heading only, and their
+         * art loaded ahead of need so a move Down finds it (US-8). */
+        for (int i = first; first >= 0 && i <= last; i++)
+            want_card(ctx, &s->items[i], WANT_SOON);
+        bs_gfx_set_alpha(alpha);
+        return;
+    }
     bool directed = bs_textures_directed(ctx->textures);
-    int prefetched = 0, first = -1, last = -1;
+    int prefetched = 0;
     if (directed) {
         /* The cards in view, asked for from the leading edge. */
-        for (size_t i = 0; i < s->item_count; i++) {
-            bs_rect r = bs_row_card(&row, (int)i, slide);
-            if (r.x >= BS_CANVAS_W)
-                break;
-            if (bs_row_card_alpha(r) <= 0)
-                continue;
-            if (first < 0)
-                first = (int)i;
-            last = (int)i;
-        }
         for (int k = 0; first >= 0 && k <= last - first; k++)
             want_card(ctx, &s->items[bs_prefetch_in_view(&p->track[slot_of(s)], first, last, k)], WANT_VIEW);
     }

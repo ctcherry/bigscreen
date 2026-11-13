@@ -3,8 +3,9 @@
  * the full width of the atlas, each for glyphs of one height class, filled
  * left to right, top to bottom. When a glyph fits nowhere, the rows used
  * longest ago are emptied and reused (research #3) instead of the whole
- * atlas being cleared: one shelf of a fitting height, or else a run of
- * shelves next to each other, merged. Rows drawn in the current frame are
+ * atlas being cleared: one shelf of a fitting height (a taller one is cut
+ * to the glyph's class, the rows below it a shelf of their own), or else a
+ * run of shelves next to each other, merged. Rows drawn in the current frame are
  * never emptied, since quads already queued sample them. Only when every
  * way to fit the glyph is in use this frame does placing fail (text.c then
  * clears it all).

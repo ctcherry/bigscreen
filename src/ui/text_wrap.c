@@ -2,6 +2,11 @@
  * from before O8, measured instead of shaped. */
 #include "ui/text_wrap.h"
 
+/* Where words break. A line feed, carriage return or tab in catalog text
+ * (Sonarr's overviews have them) counts as a space (UR-1); text.c shapes
+ * each as a space too. */
+static bool is_space(char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; }
+
 /* Length of the UTF-8 prefix of s[0..len) minus its last code point. */
 static int back_one_codepoint(const char *s, int len)
 {
@@ -20,7 +25,7 @@ int bs_text_wrap(const char *s, int total, float width, int max_lines, bs_wrap_m
         max_lines = BS_WRAP_MAX_LINES;
     int start = 0, lines = 0;
     while (start < total && lines < max_lines) {
-        while (start < total && s[start] == ' ')
+        while (start < total && is_space(s[start]))
             start++;
         if (start >= total)
             break;
@@ -28,9 +33,9 @@ int bs_text_wrap(const char *s, int total, float width, int max_lines, bs_wrap_m
         int end = start, best = -1;
         while (end < total) {
             int next = end;
-            while (next < total && s[next] == ' ')
+            while (next < total && is_space(s[next]))
                 next++;
-            while (next < total && s[next] != ' ')
+            while (next < total && !is_space(s[next]))
                 next++;
             if (measure(ctx, start, next) > width)
                 break;
@@ -38,7 +43,7 @@ int bs_text_wrap(const char *s, int total, float width, int max_lines, bs_wrap_m
         }
         bool last_line = lines == max_lines - 1;
         int rest = best < 0 ? start : best;
-        while (rest < total && s[rest] == ' ')
+        while (rest < total && is_space(s[rest]))
             rest++;
         if (best >= 0 && !(last_line && rest < total)) {
             out[lines++] = (bs_wrap_line){start, best - start, false};
@@ -48,7 +53,7 @@ int bs_text_wrap(const char *s, int total, float width, int max_lines, bs_wrap_m
         /* Cut by code points until the line plus "…" fits. */
         int len = total - start;
         for (;;) {
-            while (len > 0 && s[start + len - 1] == ' ')
+            while (len > 0 && is_space(s[start + len - 1]))
                 len--;
             if (len == 0 || measure(ctx, start, start + len) + ellipsis_w <= width)
                 break;

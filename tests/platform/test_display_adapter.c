@@ -952,6 +952,33 @@ static void test_with_a_marker_the_backstop_runs_before_create_beside_returns(vo
     world_end(&w);
 }
 
+/* Ticket 86: when the helper finished, for the bench's cold start; -1
+ * when the open ran on the caller's thread. */
+static void test_the_helpers_finish_time_is_known_only_for_an_open_beside(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    double before = (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
+    w.a = bs_display_adapter_create_beside(w.dir, NULL);
+    w.port = bs_display_adapter_port(w.a);
+    double done = bs_display_adapter_opened_at_ms(w.a); /* joins it */
+    CHECK(atomic_load(&fake.open_done));
+    CHECK(done >= before);
+    world_end(&w);
+
+    fake_reset();
+    world_begin(&w);
+    write_text(w.marker, "garbage\n"); /* a marker: the open runs here */
+    w.a = bs_display_adapter_create_beside(w.dir, NULL);
+    w.port = bs_display_adapter_port(w.a);
+    CHECK(bs_display_adapter_opened_at_ms(w.a) < 0);
+    world_end(&w);
+    CHECK(bs_display_adapter_opened_at_ms(NULL) < 0);
+}
+
 int main(void)
 {
     RUN(test_a_switch_writes_the_display_and_old_mode_before_asking);
@@ -981,5 +1008,6 @@ int main(void)
     RUN(test_without_a_marker_the_open_runs_on_a_helper_and_the_first_use_joins_it);
     RUN(test_every_entry_point_joins_the_helper_first);
     RUN(test_with_a_marker_the_backstop_runs_before_create_beside_returns);
+    RUN(test_the_helpers_finish_time_is_known_only_for_an_open_beside);
     return test_report();
 }

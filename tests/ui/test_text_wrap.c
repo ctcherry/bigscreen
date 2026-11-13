@@ -104,6 +104,29 @@ static void test_measures_are_linear_in_the_words(void)
     CHECK_INT(measured, 7);
 }
 
+/* Catalog text has line feeds, carriage returns and tabs (UR-1): words
+ * break at them as at spaces, and none starts or ends a line. */
+static void test_line_feeds_returns_and_tabs_break_like_spaces(void)
+{
+    bs_wrap_line l[BS_WRAP_MAX_LINES];
+    const char *s = "The Lord\nof the\r\nRings";
+    CHECK_INT(wrap(s, 100, 4, l), 3);
+    check_line(s, &l[0], "The Lord", false);
+    check_line(s, &l[1], "of the", false);
+    check_line(s, &l[2], "Rings", false);
+    s = "Alien\tRomulus";
+    CHECK_INT(wrap(s, 100, 2, l), 2);
+    check_line(s, &l[0], "Alien", false);
+    check_line(s, &l[1], "Romulus", false);
+    /* Leading ones are skipped; trailing ones are not drawn before "…". */
+    s = "\n\r\tAlien";
+    CHECK_INT(wrap(s, 100, 1, l), 1);
+    check_line(s, &l[0], "Alien", false);
+    s = "Alien\n\nRomulus";
+    CHECK_INT(wrap(s, 70, 1, l), 1);
+    check_line(s, &l[0], "Alien", true);
+}
+
 int main(void)
 {
     RUN(test_short_text_is_one_line);
@@ -115,5 +138,6 @@ int main(void)
     RUN(test_trailing_spaces_are_not_drawn_before_the_ellipsis);
     RUN(test_line_count_is_capped);
     RUN(test_measures_are_linear_in_the_words);
+    RUN(test_line_feeds_returns_and_tabs_break_like_spaces);
     return test_report();
 }

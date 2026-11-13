@@ -12,6 +12,7 @@
 #include "ui/hit.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
+#include "ui/page_layout.h"
 #include "ui/screens/painter.h"
 
 #define TEXT_X BS_CONTENT_LEFT /* where every page's content starts (ticket 29) */
@@ -25,6 +26,18 @@
 #define BTN_H 100.0f
 #define BTN_GAP 40.0f
 #define BTN_Y 820.0f
+#define LEAD_LINES 5
+#define MORE_LINES 3
+
+/* The other problems' text budget (US-19): none reaches the buttons or
+ * their ring, so a longer lead leaves room for fewer of them. */
+static const bs_error_text_layout MORE = {
+    .line_h = MORE_LINE,
+    .gap = 14,
+    .descent = MORE_SIZE * 0.3f,
+    .bottom = BTN_Y - BS_FOCUS_REACH,
+    .max_lines = MORE_LINES,
+};
 
 static void *create(void) { return bs_xcalloc(1, 1); }
 static void destroy(void *state) { free(state); }
@@ -39,20 +52,20 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         for (size_t i = 0; i < text->item_count; i++) {
             const char *s = text->items[i].lines[0] ? text->items[i].lines[0] : "";
             if (i == 0) {
-                int lines = bs_text_draw_wrapped(ctx->text, BS_FONT_SEMIBOLD, LEAD_SIZE, TEXT_X, y, TEXT_W, LEAD_LINE, 5,
-                                                 BS_ALIGN_LEFT, s, BS_COLOR_TEXT);
+                int lines = bs_text_draw_wrapped(ctx->text, BS_FONT_SEMIBOLD, LEAD_SIZE, TEXT_X, y, TEXT_W, LEAD_LINE,
+                                                 LEAD_LINES, BS_ALIGN_LEFT, s, BS_COLOR_TEXT);
                 y += (float)lines * LEAD_LINE + 24;
                 continue;
             }
-            if (i > MORE_SHOWN) {
+            if (i > MORE_SHOWN || !bs_error_problem_fits(&MORE, y, i + 1 < text->item_count)) {
                 char more[48];
                 snprintf(more, sizeof more, "…and %zu more", text->item_count - i);
                 bs_text_draw(ctx->text, BS_FONT_REGULAR, MORE_SIZE, TEXT_X, y, more, BS_COLOR_TEXT_DIM);
                 break;
             }
-            int lines = bs_text_draw_wrapped(ctx->text, BS_FONT_REGULAR, MORE_SIZE, TEXT_X, y, TEXT_W, MORE_LINE, 3,
-                                             BS_ALIGN_LEFT, s, BS_COLOR_TEXT_DIM);
-            y += (float)lines * MORE_LINE + 14;
+            int lines = bs_text_draw_wrapped(ctx->text, BS_FONT_REGULAR, MORE_SIZE, TEXT_X, y, TEXT_W, MORE_LINE,
+                                             MORE_LINES, BS_ALIGN_LEFT, s, BS_COLOR_TEXT_DIM);
+            y = bs_error_after(&MORE, y, lines);
         }
     }
     const bs_model_section *buttons = bs_model_find_section(m, BS_SECTION_BUTTONS);

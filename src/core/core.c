@@ -31,6 +31,7 @@ struct bs_core {
     const bs_config *config;
     const bs_ports *ports;
     sqlite3 *catalog; /* catalog.db, with state.db attached as "state" */
+    uint64_t household_writes; /* rows of the Household's state written (bs_core_household_writes) */
 
     bs_screen *screens; /* the stack, bottom first */
     size_t screen_count;
@@ -122,6 +123,21 @@ static sqlite3 *open_store(const bs_core_init *init, const char *dir, const char
     return db;
 }
 
+/* SQLite's update hook on the catalog connection: a row of state.db
+ * (attached as "state") written, other than a Catalog Sync's sightings
+ * (movie_arrival, episode_arrival), which a sync writes on its own
+ * schedule. What is left is the Household's: Watch State and Resume
+ * Points, follows, grid sort and filter, track choices. */
+static void state_row_written(void *user, int op, const char *db, const char *table, sqlite3_int64 rowid)
+{
+    (void)op;
+    (void)rowid;
+    bs_core *core = user;
+    if (db && strcmp(db, "state") == 0 && table && strcmp(table, "movie_arrival") != 0 &&
+        strcmp(table, "episode_arrival") != 0)
+        core->household_writes++;
+}
+
 static bool open_stores(bs_core *core, const bs_core_init *init, bs_diags *diags)
 {
     char *catalog_path = bs_dirs_catalog_db(init->dirs);
@@ -147,6 +163,8 @@ static bool open_stores(bs_core *core, const bs_core_init *init, bs_diags *diags
     }
     if (ok) /* Unplayable marks are keyed on the Media Share path (ticket 21) */
         bs_library_use_path_map(core->catalog, init->config->path_map, init->config->path_map_count);
+    if (ok) /* every write to state.db goes through this connection */
+        sqlite3_update_hook(core->catalog, state_row_written, core);
     free(catalog_path);
     free(state_path);
     return ok;
@@ -1088,6 +1106,21 @@ const bs_screen_model *bs_core_model(bs_core *core)
 /* ---- For screens ---------------------------------------------------------------- */
 
 sqlite3 *bs_core_library_db(const bs_core *core) { return core->catalog; }
+
+/* ---- For --bench ------------------------------------------------------------------ */
+
+uint64_t bs_core_household_writes(const bs_core *core) { return core ? core->household_writes : 0; }
+
+bool bs_core_grid_saved(bs_core *core, const char *grid, bool *az, const char **sort_label, bool *unwatched_only)
+{
+    if (!core || !core->catalog)
+        return false;
+    bs_grid_prefs prefs = bs_library_grid_prefs(core->catalog, grid);
+    *az = prefs.sort == BS_SORT_AZ;
+    *sort_label = bs_grid_sort_label(prefs.sort);
+    *unwatched_only = prefs.unwatched_only;
+    return true;
+}
 const bs_config *bs_core_config(const bs_core *core) { return core->config; }
 const bs_ports *bs_core_ports(const bs_core *core) { return core->ports; }
 bs_path_style bs_core_path_style(const bs_core *core) { return core->ports->fs->path_style; }

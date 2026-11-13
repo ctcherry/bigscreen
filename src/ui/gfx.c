@@ -104,9 +104,14 @@ typedef struct base_prog {
     GLuint prog;
     GLint screen, opaque, bg, q, sh, c0, c1, uv, lod, exact, k, tint[6];
 } base_prog;
+/* Layer lists whose program didn't link (a driver rejecting the generated
+ * shader): not compiled or logged again; base_emit draws them as quads. */
+#define BASE_FAILED 16
 static struct {
     base_prog p[BASE_PROGS];
     int count;
+    char failed[BASE_FAILED][64];
+    int nfailed;
 } BP;
 
 /* bs_gfx_set_occluder: pixels [x0, x1) x [y0, y1) an opaque shape will
@@ -1090,6 +1095,9 @@ static const base_prog *base_program(const char *sig, const int *kinds, const in
     for (int i = 0; i < BP.count; i++)
         if (strcmp(BP.p[i].sig, sig) == 0)
             return &BP.p[i];
+    for (int i = 0; i < BP.nfailed; i++)
+        if (strcmp(BP.failed[i], sig) == 0)
+            return NULL;
     char src[8192];
     base_source(src, sizeof src, kinds, units, rects, lods, n, nrects);
     char *error = NULL;
@@ -1097,8 +1105,11 @@ static const base_prog *base_program(const char *sig, const int *kinds, const in
     GLuint prog = link(base_vs_src, src, &error);
     BS_LOG_D("ui", "base program \"%s\" linked in %.1f ms", sig, bs_mono_ms() - t0);
     if (!prog) {
-        BS_LOG_E("ui", "%s", error);
+        BS_LOG_E("ui", "base program \"%s\": %s; its layers are drawn as quads from now on", sig, error);
         free(error);
+        /* Remembered (UR-17); past BASE_FAILED the last slot is reused. */
+        int f = BP.nfailed < BASE_FAILED ? BP.nfailed++ : BASE_FAILED - 1;
+        snprintf(BP.failed[f], sizeof BP.failed[f], "%s", sig);
         return NULL;
     }
     base_prog *bp;
@@ -1431,6 +1442,83 @@ static void draw_cells(const base_prog *bp, float q[][4], float sh[][4], int nr,
     glDisable(GL_SCISSOR_TEST);
 }
 
+/* A quad's six vertices, its colours premultiplied: `second` (the right
+ * or lower edge's) runs across when horizontal, else down. */
+static void quad_verts(vtx out[6], const float q[4], const float sdf[4], const float uv[4], const float *first,
+                       const float *second, bool horizontal, int mode)
+{
+    vtx c[4];
+    for (int i = 0; i < 4; i++) {
+        bool right = i == 1 || i == 2, low = i >= 2;
+        const float *col = (horizontal ? right : low) ? second : first;
+        c[i] = (vtx){.x = right ? q[2] : q[0], .y = low ? q[3] : q[1], .u = right ? uv[2] : uv[0],
+                     .v = low ? uv[3] : uv[1], .r = col[0], .g = col[1], .b = col[2], .a = col[3],
+                     .hx = sdf[2], .hy = sdf[3], .mode = (float)mode};
+        c[i].lx = c[i].x - sdf[0];
+        c[i].ly = c[i].y - sdf[1];
+    }
+    out[0] = c[0], out[1] = c[1], out[2] = c[2], out[3] = c[0], out[4] = c[2], out[5] = c[3];
+}
+
+/* The base pass without its program (it didn't link, UR-17): glClear,
+ * then each layer as the quads it would otherwise have been, blended in
+ * order. A backdrop's blur (lod) is not applied, and over the video the
+ * tint darkens only the layers, not the video. Drawn from its own
+ * vertices: a deferred frame's batches are still in G.verts. */
+static void base_fallback(void)
+{
+    if (B.opaque) {
+        glClearColor(B.bg[0], B.bg[1], B.bg[2], 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        prof_mark(BS_GFX_LAYER_CLEAR);
+    }
+    glUseProgram(G.prog);
+    set_tint_uniforms(G.u_tint);
+    glActiveTexture(GL_TEXTURE0);
+    for (int i = 0; i < B.n; i++) {
+        const base_layer *l = &B.l[i];
+        vtx v[18];
+        int nv = 0;
+        if (l->kind == 2) { /* the image over its span, cut to the quad */
+            float sx = l->span[2] - l->span[0], sy = l->span[3] - l->span[1];
+            float uv[4] = {(l->quad[0] - l->span[0]) / sx, (l->quad[1] - l->span[1]) / sy,
+                           (l->quad[2] - l->span[0]) / sx, (l->quad[3] - l->span[1]) / sy};
+            quad_verts(v, l->quad, l->sdf, uv, l->c0, l->c0, false, MODE_IMAGE);
+            nv = 6;
+            glBindTexture(GL_TEXTURE_2D, l->tex);
+        } else { /* a gradient over its span, its end colours held either side (push_gradient) */
+            bool across = l->kind == 0;
+            int a = across ? 0 : 1;
+            float cuts[4] = {l->quad[a], l->span[a], l->span[a + 2], l->quad[a + 2]};
+            static const float none[4] = {0, 0, 0, 0};
+            for (int k = 0; k < 3; k++) {
+                float p0 = cuts[k] > l->quad[a] ? cuts[k] : l->quad[a];
+                float p1 = cuts[k + 1] < l->quad[a + 2] ? cuts[k + 1] : l->quad[a + 2];
+                if (p1 <= p0)
+                    continue;
+                float q[4] = {l->quad[0], l->quad[1], l->quad[2], l->quad[3]};
+                q[a] = p0, q[a + 2] = p1;
+                float e0[4], e1[4], span = cuts[2] - cuts[1];
+                for (int c = 0; c < 4; c++) { /* the colour at p0 and p1 */
+                    float t0 = span > 0 ? (p0 - cuts[1]) / span : 0, t1 = span > 0 ? (p1 - cuts[1]) / span : 1;
+                    t0 = t0 < 0 ? 0 : t0 > 1 ? 1 : t0, t1 = t1 < 0 ? 0 : t1 > 1 ? 1 : t1;
+                    e0[c] = l->c0[c] + (l->c1[c] - l->c0[c]) * t0;
+                    e1[c] = l->c0[c] + (l->c1[c] - l->c0[c]) * t1;
+                }
+                quad_verts(&v[nv], q, l->sdf, none, e0, e1, across, MODE_RRECT);
+                nv += 6;
+            }
+        }
+        if (!nv)
+            continue;
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(vtx) * (size_t)nv), v, GL_STREAM_DRAW);
+        glDrawArrays(GL_TRIANGLES, 0, nv);
+        G.frame_draws++;
+    }
+    glBindTexture(GL_TEXTURE_2D, G.bound);
+    prof_mark(BS_GFX_LAYER_BACKDROP);
+}
+
 /* Draws what bs_gfx_begin's base collected: glClear when that's only the
  * clear colour, else the one pass. */
 static void base_emit(void)
@@ -1476,8 +1564,10 @@ static void base_emit(void)
             append(sig, sizeof sig, "%cr%d", l->kind == 0 ? 'h' : 'v', r);
     }
     const base_prog *bp = base_program(sig, kinds, units, rects, lods, B.n, nr);
-    if (!bp)
+    if (!bp) {
+        base_fallback();
         return;
+    }
     glUseProgram(bp->prog);
     glUniform2f(bp->screen, (float)G.fb_w, (float)G.fb_h);
     glUniform1i(bp->opaque, B.opaque);
@@ -1560,7 +1650,12 @@ void bs_gfx_set_occluder(const bs_rect *r)
 void bs_gfx_set_tint(const bs_gfx_tint *t)
 {
     /* What's queued was drawn under the old tint. Nothing drawn yet: the
-     * base pass still collects, and takes the tint when it is drawn. */
+     * base pass still collects, and takes the tint when it is drawn; but
+     * if a tint is on, the base pass is drawn now, under it, so the screen
+     * beneath an overlay is dimmed even when its painter drew nothing or
+     * only base layers (UR-2). */
+    if (B.pending && T.on)
+        base_close();
     if (!B.pending)
         batch_end();
     T.on = t != NULL;
@@ -1595,6 +1690,18 @@ void bs_gfx_end(void)
         T.on = false;
         set_tint_uniforms(G.u_tint);
     }
+    /* libmpv renders the next frame's video with this context and asks for
+     * GL's defaults (render_gl.h, "OpenGL state"), GL_BLEND by name; begin()
+     * sets all of ours again (UR-10). */
+    glDisable(GL_BLEND);
+    glUseProgram(0);
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    for (int i = BASE_IMAGES; i >= 0; i--) { /* unit 0, and 1-4: the base pass's images, the icons' mask */
+        glActiveTexture(GL_TEXTURE0 + (GLenum)i);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4); /* text.c and icons.c upload with 1 */
 }
 
 bs_view bs_gfx_view(void) { return G.view; }

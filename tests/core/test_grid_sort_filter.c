@@ -319,6 +319,41 @@ static void test_sort_and_filter_survive_a_restart_separately_per_grid(void)
     test_env_free(env);
 }
 
+/* ---- What --bench reads (ticket 85) ------------------------------------------------------------ */
+
+static void test_the_bench_reads_each_grids_saved_sort_and_filter(void)
+{
+    test_env *env = test_env_new();
+    fake_radarr_serve_movies(&env->http, four_movies, 4);
+    bs_core *core = start_with_series(env, four_series, 4);
+    bool az = false, unwatched = true;
+    const char *label = NULL;
+    CHECK(bs_core_grid_saved(core, "movies", &az, &label, &unwatched));
+    CHECK(az && !unwatched);
+    CHECK_STR(label, "A–Z");
+    sort_cycle(core, 1);
+    toggle_unwatched(core);
+    CHECK(bs_core_grid_saved(core, "movies", &az, &label, &unwatched));
+    CHECK(!az && unwatched);
+    CHECK_STR(label, "Recently Added");
+    CHECK(bs_core_grid_saved(core, "series", &az, &label, &unwatched)); /* its own */
+    CHECK(az && !unwatched);
+    test_env_free(env);
+}
+
+static void test_household_writes_count_the_householders_state_not_a_syncs(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_movies(env, four_movies, 4); /* the sync wrote its sightings to state.db */
+    CHECK_INT(bs_core_household_writes(core), 0);
+    sort_cycle(core, 1);
+    uint64_t after_sort = bs_core_household_writes(core);
+    CHECK(after_sort > 0);
+    bs_core_mark_watched(core, "tmdb:1", true);
+    CHECK(bs_core_household_writes(core) > after_sort);
+    test_env_free(env);
+}
+
 /* ---- Focus across changes ------------------------------------------------------------------- */
 
 static void test_focus_stays_on_the_same_title_across_a_sort_change(void)
@@ -562,5 +597,7 @@ int main(void)
     RUN(test_left_and_back_leave_the_strip_without_jumping);
     RUN(test_the_letter_step_api_moves_between_letters_that_have_titles);
     RUN(test_letter_jump_index_is_pure_and_total);
+    RUN(test_the_bench_reads_each_grids_saved_sort_and_filter);
+    RUN(test_household_writes_count_the_householders_state_not_a_syncs);
     return test_report();
 }

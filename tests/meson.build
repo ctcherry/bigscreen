@@ -2,7 +2,9 @@
 #   tests/core/  in-process: the headless core over six faked ports, real
 #                catalog.db/state.db on temp dirs. One executable per area.
 #   tests/cli/   the real `bigscreen` binary as a subprocess.
-#   tests/ui/    pure renderer math (layout, tweens); no display needed.
+#   tests/ui/    pure renderer math (layout, tweens); no display needed. Where
+#                EGL is found, also test_render_gl: the rendering files on an
+#                offscreen GL context (see its block at the end).
 # To add a test file, add its name to the matching list below.
 
 # The harness's OS calls (temp tree, modes, the real fs the fake wraps) are
@@ -236,6 +238,22 @@ test('test_mpv_lazy', test_mpv_lazy, suite: 'ui',
   env: host_system == 'windows' ? {'WINEPATH': host_drive + (mpv_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
 )
 
+# The bench's report from a fixed, made-up run (src/ui/bench_testing.h,
+# ticket 93): the text and the JSON against the copies in fixtures/bench/,
+# kept from before the report was split out of bench.c. It links the
+# window's library but opens no window and makes no GL call. Under Wine it
+# finds SDL3.dll on the PATH Wine builds from WINEPATH.
+test('test_bench_report',
+  executable('test_bench_report', files('ui/test_bench_report.c'),
+    include_directories: src_inc,
+    dependencies: ui_dep,
+    c_args: ['-DBENCH_GOLDEN_DIR="' + host_drive + (meson.current_source_dir() / 'fixtures' / 'bench') + '"',
+             '-DBENCH_OUT_DIR="' + host_drive + meson.current_build_dir() + '"'],
+  ),
+  suite: 'ui',
+  env: host_system == 'windows' ? {'WINEPATH': host_drive + (sdl3_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
+)
+
 # The audio sink (src/ui/audio_sink.h, ticket 52c): libpulse opened on
 # first use, against no sound server so the machine's audio is untouched;
 # audio_sink_none.c on Windows and without libpulse.
@@ -372,29 +390,35 @@ test('test_display_presence',
 
 # tests/ui/: the renderer's pure layout and tween math, where the window
 # counts as hidden (the Display lost, minimised, the display off), fullscreen or a window (ticket 34), the
-# Windows pacer's vblank arithmetic, the art prefetch window, the mpv cache options, the HDMI ELD's log line, the mpv log's repeat counter, the end-file's detail (mpv_last_error.c), when a stopped mpv counts as stuck (mpv_stop.c), what is kept awake (playback, the bench), which saved GL programs to delete, the dev aids' parsing, the accent colour's shades, the rail's bar and focus ring, the vector icons' snapping and coverage, and the bench's
+# Windows pacer's vblank arithmetic, the art prefetch window, what Home does with a row below the screen, the title's fixed sizes and the font face table, the mpv cache options, the HDMI ELD's log line, the mpv log's repeat counter, the end-file's detail (mpv_last_error.c), when a stopped mpv counts as stuck (mpv_stop.c), what is kept awake (playback, the bench), which saved GL programs to delete, the dev aids' parsing, the accent colour's shades, the rail's bar and focus ring, the vector icons' snapping and coverage, and the bench's
 # idle wakeup rules (no SDL, GL or display), on every OS. The drawing itself is checked by screenshot
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
   'test_accent',
+  'test_art_boxes',
   'test_atlas_alloc',
   'test_bench_rules',
   'test_cold_start',
   'test_dev_aids',
+  'test_face_table',
   'test_display_follow',
   'test_hdmi_eld',
+  'test_home_rows',
   'test_icon_shape',
   'test_keep_awake',
+  'test_list_scroll',
   'test_log_repeat',
   'test_mpv_cache',
   'test_mpv_last_error',
   'test_mpv_stop',
+  'test_page_layout',
   'test_pace_rules',
   'test_prefetch_rules',
   'test_program_cache_rules',
   'test_rail_layout',
   'test_text_wrap',
   'test_texture_rules',
+  'test_title_fit',
   'test_ui_math',
   'test_visibility',
   'test_window_mode',
@@ -445,3 +469,42 @@ test('test_display',
   ),
   suite: 'platform',
 )
+
+# tests/ui/: the rendering files with a real GL context (UR-7): gfx.c,
+# text.c and textures.c on an offscreen EGL pbuffer (Mesa's surfaceless
+# platform or an EGL device: no window, nothing on the desktop session),
+# with an in-memory art store (render_gl_support.c). Only where EGL is
+# found, so never in the Windows cross build; each exits 77 (skipped) on a
+# machine with no EGL device. test_render_gl's cases that fail today
+# because a review finding is real print "KNOWN (UR-n)" and pass; see its
+# header for how to clear a mark or add a case. test_render_gl_stress
+# (the review's stress_t.c) is meant for the sanitizer builds and quick
+# enough (about 4 s) to run in every suite. Both close the display
+# (eglTerminate), and Mesa then leaves nothing for LeakSanitizer to report.
+egl_dep = dependency('egl', required: false)
+if egl_dep.found()
+  render_gl_sources = files('ui/render_gl_support.c', '../src/ui/gfx.c', '../src/ui/icons.c', '../src/ui/text.c',
+                            '../src/ui/textures.c', '../src/platform/art_codec.c')
+  render_gl_deps = [core_dep, ui_math_dep, platform_dep, osfile_dep, art_image_dep, art_io_dep, epoxy_dep, egl_dep,
+                    harfbuzz_dep, freetype_dep, png_dep, jpeg_dep, webp_dep, threads_dep, m_dep,
+                    sdl3_dep.partial_dependency(compile_args: true, includes: true)]
+  render_gl_args = ['-DRGL_FONT_DIR="' + (meson.project_source_root() / 'assets' / 'fonts') + '"']
+  test('test_render_gl',
+    executable('test_render_gl', files('ui/test_render_gl.c') + render_gl_sources,
+      include_directories: src_inc,
+      c_args: render_gl_args,
+      dependencies: render_gl_deps,
+    ),
+    suite: 'ui',
+    timeout: 120,
+  )
+  test('test_render_gl_stress',
+    executable('test_render_gl_stress', files('ui/test_render_gl_stress.c') + render_gl_sources,
+      include_directories: src_inc,
+      c_args: render_gl_args,
+      dependencies: render_gl_deps,
+    ),
+    suite: 'ui',
+    timeout: 300,
+  )
+endif

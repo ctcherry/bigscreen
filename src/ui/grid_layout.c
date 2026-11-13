@@ -91,19 +91,46 @@ bs_rect bs_grid_cell(const bs_grid_layout *g, int index)
     };
 }
 
+/* The furthest the grid scrolls: the last row's foot on the view's bottom. */
+static float grid_max_scroll(const bs_grid_layout *g, int count)
+{
+    int rows = (count + g->columns - 1) / g->columns;
+    float content_h = (float)rows * bs_grid_row_pitch(g) - g->gap_y;
+    float max_scroll = content_h - (g->view_bottom - g->top);
+    return max_scroll > 0 ? max_scroll : 0;
+}
+
 float bs_grid_scroll_for_focus(const bs_grid_layout *g, int focus, int count)
 {
     if (focus < 0 || count <= 0)
         return 0;
-    int rows = (count + g->columns - 1) / g->columns;
     int row = focus / g->columns;
-    float pitch = bs_grid_row_pitch(g);
-    float want = (float)(row > 0 ? row - 1 : 0) * pitch;
-    float content_h = (float)rows * pitch - g->gap_y;
-    float max_scroll = content_h - (g->view_bottom - g->top);
-    if (max_scroll < 0)
-        max_scroll = 0;
+    float want = (float)(row > 0 ? row - 1 : 0) * bs_grid_row_pitch(g);
+    float max_scroll = grid_max_scroll(g, count);
     return want < max_scroll ? want : max_scroll;
+}
+
+float bs_grid_scroll_for_pointer(const bs_grid_layout *g, int focus, int count, float current)
+{
+    if (count <= 0)
+        return 0;
+    float s = current;
+    if (focus >= 0) {
+        float row_top = (float)(focus / g->columns) * bs_grid_row_pitch(g); /* content space, from g->top */
+        /* Shown: from the clip line (the first row's resting top) to the
+         * canvas's bottom. Any point of a row the pointer can be over is
+         * still on that row after the least scroll that shows it whole, so
+         * a still pointer never walks the grid. */
+        float view = BS_CANVAS_H - g->top;
+        /* A thousandth of a unit of slack, so a scroll this computed
+         * keeps its own row in view exactly (no retarget by rounding). */
+        if (row_top < s - 1e-3f)
+            s = row_top;
+        else if (row_top + g->card_h > s + view + 1e-3f)
+            s = row_top + g->card_h - view;
+    }
+    float max_scroll = grid_max_scroll(g, count);
+    return s < 0 ? 0 : s > max_scroll ? max_scroll : s;
 }
 
 void bs_grid_visible_rows(const bs_grid_layout *g, float scroll, int count, float pad, int *first, int *last)

@@ -11,6 +11,7 @@
 
 #include "core/util.h"
 #include "ui/accent.h"
+#include "ui/art_boxes.h"
 #include "ui/hit.h"
 #include "ui/backdrop.h"
 #include "ui/cards.h"
@@ -22,8 +23,8 @@
 
 #define LEFT BS_CONTENT_LEFT /* content edge, beside the rail (ticket 29) */
 #define LOGO_BOTTOM 330.0f
-#define LOGO_MAX_W 760.0f
-#define LOGO_MAX_H 220.0f
+#define LOGO_MAX_W BS_ART_BOX_MOVIE_LOGO_W
+#define LOGO_MAX_H BS_ART_BOX_MOVIE_LOGO_H
 #define TEXT_W 1000.0f
 #define OVERVIEW_LINES 5
 #define BTN_GAP_ABOVE 84.0f /* the last overview baseline to the buttons' top */

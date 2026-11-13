@@ -58,7 +58,9 @@ void bs_gfx_shutdown(void);
 void bs_gfx_begin(int fb_w, int fb_h, bs_view view, bs_color clear);
 /* The same, drawing over what is in the framebuffer (the video). */
 void bs_gfx_begin_over(int fb_w, int fb_h, bs_view view);
-/* Flushes everything drawn since bs_gfx_begin. */
+/* Flushes everything drawn since bs_gfx_begin, then leaves GL's defaults
+ * for libmpv (render_gl.h): blending off, no program, vertex array, array
+ * buffer or 2D texture (units 0-4) bound, unpack alignment 4. */
 void bs_gfx_end(void);
 bs_view bs_gfx_view(void);
 

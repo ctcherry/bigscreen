@@ -22,10 +22,7 @@
 #include "ui/bench_rules.h"
 
 /* One thread's context switch count so far. */
-typedef struct bs_bench_os_switches {
-    unsigned long tid;
-    long long count;
-} bs_bench_os_switches;
+typedef bs_bench_switches bs_bench_os_switches; /* bench_rules.h */
 
 /* What bs_bench_os_thread_switches counts, for the report: "voluntary
  * context switches" on Linux, "context switches (all)" on Windows. */

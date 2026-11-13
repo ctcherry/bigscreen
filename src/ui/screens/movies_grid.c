@@ -72,7 +72,8 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     int focus;
     const bs_model_section *g = the_grid(m, &focus);
     int count = g ? (int)g->item_count : 0;
-    float scroll = bs_grid_motion_update(&p->motion, g ? g->columns : 0, focus, count, now, entered);
+    float scroll = bs_grid_motion_update(&p->motion, g ? g->columns : 0, focus, count, now, entered,
+                                         m->focus_by_pointer);
     if (entered)
         p->track = (bs_prefetch_track){0};
     const bs_grid_layout *L = &p->motion.layout;
@@ -202,6 +203,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     float scroll = bs_grid_motion_scroll(&p->motion, ctx->now_ms);
     bs_rect cards_clip = bs_scroll_clip(L->top, scroll, 0);
     bs_gfx_clip(&cards_clip);
+    bs_hit_clip(&cards_clip);
     int first, last;
     bs_grid_visible_rows(L, scroll, count, RING_GLOW, &first, &last);
     /* Rows just out of view load ahead, so scrolling finds them ready. */
@@ -255,6 +257,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
          * rest; the room scrolls away with that row. */
         bs_rect ring_clip = bs_scroll_clip(L->top, scroll, BS_FOCUS_REACH);
         bs_gfx_clip(&ring_clip);
+        bs_hit_clip(&ring_clip);
         bs_rect r = bs_grid_motion_ring(&p->motion, ctx->now_ms);
         r.x -= RING_GAP;
         r.y -= RING_GAP;
@@ -263,6 +266,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         bs_gfx_ring(r, BS_CARD_RADIUS + RING_GAP, RING_WIDTH, RING_GLOW, bs_accent());
     }
     bs_gfx_clip(NULL);
+    bs_hit_clip(NULL);
     draw_strip(ctx, m);
 }
 

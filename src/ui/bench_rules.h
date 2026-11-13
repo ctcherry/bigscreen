@@ -25,6 +25,9 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+
+#include "core/screen_model.h"
 
 #define BS_BENCH_IDLE_WAKE_BAR_PER_S 1.0
 /* A driver/OS thread waking this often counts as one of the "driver
@@ -52,6 +55,179 @@ bool bs_bench_comm_is_driver(const char *comm);
  * it "wl_cursor_surface" (src/video/wayland/SDL_waylandmouse.c); comm keeps
  * 15 characters, "wl_cursor_surfa". Matches that prefix and nothing else. */
 bool bs_bench_comm_is_wayland_cursor(const char *comm);
+
+/* One thread's context switch count so far (bench_os.h fills them). */
+typedef struct bs_bench_switches {
+    unsigned long tid;
+    long long count;
+} bs_bench_switches;
+
+/* A thread's wakeups between two snapshots (ticket 83, US-11): its count
+ * since `snap`; a thread missing there started in between (or took an
+ * ended thread's id), and its starting is a wakeup, so it counts all of
+ * its switches and at least 1 (a new thread that spins never blocks). */
+long bs_bench_thread_wakes(const bs_bench_switches *snap, int snap_n, const bs_bench_switches *now);
+/* Threads in `snap` missing from `now`: they ended in between, and each
+ * counts as one wakeup. Nothing tells whose they were, so they count as
+ * ours (the stricter side). */
+int bs_bench_threads_gone(const bs_bench_switches *snap, int snap_n, const bs_bench_switches *now, int now_n);
+
+/* The idle phase's process CPU bar (ticket 83): under 1% of one core over
+ * the phase (ADR 0004 quotes 1% in standby). It sees a thread that spins
+ * or polls with sched_yield, which never blocks and so barely shows in
+ * the voluntary switches the wakeup bar counts on Linux. */
+#define BS_BENCH_IDLE_CPU_BAR_PCT 1.0
+/* Process CPU over a window as a share of one core, %; 0 for an empty
+ * window. */
+double bs_bench_cpu_pct(double cpu_ms, double wall_ms);
+bool bs_bench_idle_cpu_ok(double cpu_pct);
+
+/*
+ * The frames back from playback, judged on their own (ticket 84, US-12):
+ * the return phase spends most of its vsync slots on the playback screen,
+ * which under --bench draws every vsync with nothing to render, so its
+ * missed-vsync share and CPU+GPU p95 are mostly those empty frames. The
+ * first 60 frames after the playback screen goes (textures.h's return
+ * window) get their own bar: none of them missed a vsync.
+ */
+/* Vsyncs missed by one swap-to-swap interval of back-to-back frames:
+ * over 1.5 periods, round(interval / period) - 1; else none (the frame
+ * accounting's rule, below). */
+long bs_bench_interval_missed(double interval_ms, double period_ms);
+
+/*
+ * The script is closed-loop where it matters (ticket 85, US-4): before each
+ * phase's first step and after each navigation it checks the Screen Model,
+ * and it never sends Select unless the focused item is the one it means.
+ * A check that fails stops the run, named by the step (ticket 80's bar).
+ */
+typedef enum bs_bench_expect {
+    BS_BENCH_EXPECT_HOME,        /* Home is the content screen, nothing over it, the rail without focus */
+    BS_BENCH_EXPECT_RAIL_MOVIES, /* the rail has focus, on Movies */
+    BS_BENCH_EXPECT_GRID,        /* the Movies grid, nothing over it, its letter strip shown, focus on a Movie */
+    BS_BENCH_EXPECT_STRIP_TOP,   /* the Movies grid, focus on the letter strip's first slot, '#' */
+    BS_BENCH_EXPECT_STRIP,       /* the Movies grid, focus on the letter strip */
+    BS_BENCH_EXPECT_MOVIE_PAGE,  /* a Movie page, nothing over it */
+    BS_BENCH_EXPECT_PLAY,        /* a Movie page, focus on its primary button (Play, Resume) */
+    BS_BENCH_EXPECT_MENU,        /* the Menu over the content */
+    BS_BENCH_EXPECT_PLAYING,     /* the playback screen, playing */
+    BS_BENCH_EXPECT_STOP_ASKED,  /* "Stop watching?" up, focus on "Stop" */
+    BS_BENCH_EXPECT_GRID_SCREEN, /* the Movies grid, nothing over it (focus anywhere on it) */
+    BS_BENCH_EXPECT_COUNT
+} bs_bench_expect;
+/* "the Movies grid with focus on a Movie", for the failing bar. */
+const char *bs_bench_expect_name(bs_bench_expect e);
+/* True when the model is as `e` says; otherwise `saw` (may be NULL) says
+ * what it is: "saw movie_page, the menu over it, focus 0/2". */
+bool bs_bench_expect_check(const bs_screen_model *m, bs_bench_expect e, char *saw, size_t n);
+
+/* The script needs both grids sorted A–Z with no filter (ticket 85: its
+ * letter-strip steps, and with another sort its Ups reach the header,
+ * where Select would change and save the sort). True, with the sentence
+ * the bench refuses to start with in `out`, when `grid` ("Movies",
+ * "Series") isn't. */
+bool bs_bench_grid_refuses(const char *grid, bool az, const char *sort_label, bool unwatched_only, char *out,
+                           size_t n);
+/* No row of the Household's state written during the run (ticket 85:
+ * bs_core_household_writes before the script and at its end). */
+bool bs_bench_state_untouched(uint64_t before, uint64_t after);
+/* The return phase never played (no Movie file reachable, so the playback
+ * screen showed a message): its bars are skipped, not judged on the
+ * message screen's frames (ticket 85, US-4 C). */
+bool bs_bench_return_skipped(size_t returns);
+
+/*
+ * The cold start counts the opening done beside the window (ticket 86,
+ * US-5; the reviewer's option a). In a plain launch the Display adapter
+ * and the core open on their own threads while the window starts, and the
+ * window waits for each where it needs it (its join: the adapter in
+ * bs_workers_start, the core in await_core). Under --bench the loop sleeps
+ * in the driver baseline's sample meanwhile, and the sample is taken off
+ * the cold start, so work that finished during it looked free. The run is
+ * replayed without the pause: the window reaches its first join `pause`
+ * earlier, waits there until that thread is done, does its own work up to
+ * the next join as measured, and so on; what that adds over the measured
+ * path, less the pause, is added back. All on the loop clock.
+ */
+typedef struct bs_bench_join {
+    double at;   /* the window reached it (before any wait); < 0 unknown */
+    double done; /* the thread finished; < 0: nothing to wait for (opened on the main thread, or unknown) */
+} bs_bench_join;
+/* The ms to add to the measured cold start, for joins in the order the
+ * window reached them; 0 with no pause, or with a join unknown or before
+ * the pause ended. */
+double bs_bench_cold_hidden_ms(double pause_from, double pause_to, const bs_bench_join *joins, size_t n);
+
+/* Whether `name` is in one of `path_list`'s folders (a POSIX PATH, ':'
+ * between; an empty entry is the current folder), as `is_exec(path, ctx)`
+ * says of each candidate. The bench checks for kscreen-doctor this way
+ * before BIGSCREEN_BENCH_DPMS needs it (ticket 79b, US-20: run in the
+ * background, its absence was never logged). */
+bool bs_bench_path_has(const char *path_list, const char *name, bool (*is_exec)(const char *path, void *ctx),
+                       void *ctx);
+
+/*
+ * The frame accounting behind every animating bar (ticket 93, US-15), one
+ * phase's worth. Fed each swap-to-swap interval between back-to-back
+ * frames (frames that followed straight on from each other, no sleep
+ * between), with the frame's place in its run:
+ *   - vsync slots: round(interval / period), at least 1;
+ *   - missed: an interval over 1.5 periods missed slots - 1 vsyncs (every
+ *     frame waits for the one before it to reach a vsync, so 1.5 periods
+ *     or more means one was missed);
+ *   - the frame rate bar counts an interval only where
+ *     bs_bench_fps_counts says (with the frame callback, from a run's
+ *     (BS_BENCH_FPS_RUN_START + 2)th frame);
+ *   - every interval is kept, for the percentiles.
+ */
+typedef struct bs_bench_frames {
+    long slots, missed;
+    long intervals;       /* back-to-back intervals */
+    double intervals_ms;  /* their sum */
+    long fps_intervals;   /* of them, those the frame rate bar counts */
+    double fps_ms;        /* their sum */
+    double *iv;           /* every interval, in order (sorted by bs_bench_pct) */
+    size_t iv_n, iv_cap;
+} bs_bench_frames;
+/* A frame's place in its run of back-to-back frames: 1 after a sleep (or
+ * the first frame), else one more than the frame before's. */
+long bs_bench_run_place(long before, bool back_to_back);
+/* Vsync slots one interval spans: round(interval / period), at least 1. */
+long bs_bench_interval_slots(double interval_ms, double period_ms);
+/* One back-to-back interval, ending at the run's `run_place`th frame. */
+void bs_bench_frames_add(bs_bench_frames *f, double period_ms, double interval_ms, long run_place,
+                         bool frame_callback);
+/* Frames per second over the counted intervals (fps_only) or all of them;
+ * 0 with none. */
+double bs_bench_frames_fps(const bs_bench_frames *f, bool fps_only);
+double bs_bench_frames_missed_pct(const bs_bench_frames *f);
+void bs_bench_frames_free(bs_bench_frames *f);
+
+/* The percentile every bench number uses: nearest rank, the smallest value
+ * with at least p% of them at or below it (v sorted in place). NAN when
+ * n is 0. */
+double bs_bench_pct(double *v, size_t n, double p);
+/* A percentile over `zeros` values of 0 followed by v[0..n) (card art's
+ * wait over the cards shown, those ready counting 0 ms); v is sorted in
+ * place. NAN when there are none. */
+double bs_bench_pct_with_zeros(double *v, size_t n, size_t zeros, double p);
+
+/* Ticket 84's frames back from playback (above), through the same
+ * accounting as every animating phase. */
+typedef struct bs_bench_back {
+    long frames;        /* frames in the return window */
+    bs_bench_frames fr; /* the intervals of those drawn straight on from the frame before, and their misses */
+    double longest_ms;  /* the longest of those intervals, 0 none */
+} bs_bench_back;
+/* One frame in the window; interval_ms < 0: not back to back (the loop
+ * slept before it), so no interval is judged. */
+void bs_bench_back_add(bs_bench_back *b, double interval_ms, double period_ms);
+typedef enum bs_bench_back_verdict {
+    BS_BENCH_BACK_PASS,
+    BS_BENCH_BACK_FAIL, /* a vsync missed */
+    BS_BENCH_BACK_SKIP, /* the playback screen never came up, or no interval to judge */
+} bs_bench_back_verdict;
+bs_bench_back_verdict bs_bench_back_judge(const bs_bench_back *b, size_t returns);
 
 /* Driver/OS threads that woke in a window, by module (Windows) or comm
  * (Linux), most wakeups first. */
@@ -265,5 +441,32 @@ bool bs_bench_clock_held(double p50_mhz, double pin_mhz);
  * limits as they are now, or, when already pinned, to the hardware's
  * range. Returns the length, as snprintf; "" when the clock is unknown. */
 int bs_bench_pin_commands(const bs_bench_gpu_clocks *c, char *out, size_t n);
+
+/*
+ * A run that did not reach the script's end fails (ticket 80, US-3): the
+ * loop can end early (the window closed, the session ended, SIGTERM at a
+ * wrapper's timeout, the core gone), and the phases entered so far would
+ * otherwise all hold.
+ */
+/* The failing bar's note: "stopped in home-scroll at step 12 of 340",
+ * "stopped after fanart, between phases, at step 80 of 340" (`phase` the
+ * phase it was in, or NULL between phases with `last` the one before, or
+ * NULL), "the script never started" when steps is 0. `why`, when not NULL
+ * or "", follows after ": ". */
+void bs_bench_stopped_note(char *out, size_t n, const char *phase, const char *last, size_t step, size_t steps,
+                           const char *why);
+/* A phase the run never entered: an animating one fails (every run's
+ * script has them all), the others (standby unless asked for) are absent. */
+bool bs_bench_absent_phase_fails(bool animating);
+/* The run passes: every bar held, the script reached its end, Home showed
+ * cards, and the JSON (always asked for: BIGSCREEN_BENCH_JSON or
+ * ./bigscreen-bench.json) was written (ticket 81: an older passing JSON
+ * would otherwise stay at that path for whatever reads it). */
+bool bs_bench_run_passes(bool bars_held, bool complete, bool gave_up, bool json_written);
+/* `s` as a JSON string, quotes included: quote and backslash escaped,
+ * control characters as \u00XX (ticket 81: GL_RENDERER and the video
+ * backend are the driver's strings). Writes at most n bytes, always
+ * terminated when n > 0; returns the length it needed, as snprintf. */
+size_t bs_bench_json_escape(const char *s, char *out, size_t n);
 
 #endif

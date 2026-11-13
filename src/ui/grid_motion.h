@@ -4,7 +4,8 @@
  * Both tween to where the focused card rests, over BS_FOCUS_SLIDE_MS from
  * the same moment, so mid-slide the ring can sit between two rows, but
  * once every tween has ended the ring is exactly on the focused card and
- * the scroll is bs_grid_scroll_for_focus (ticket 63).
+ * the scroll is bs_grid_scroll_for_focus (ticket 63), or, with focus
+ * moved by the pointer, bs_grid_scroll_for_pointer's (US-2).
  *
  * Pure (no SDL or GL), so tests can drive it with the core's focus and a
  * fake clock.
@@ -27,9 +28,13 @@ typedef struct bs_grid_motion {
 
 /* A new Screen Model: `focus` is the focused poster, or -1 when focus is
  * elsewhere (the header, the letter strip, the rail); `entered` when the
- * grid has just come up. Snaps when focus comes from elsewhere, else
- * slides. Returns the scroll it heads for. */
-float bs_grid_motion_update(bs_grid_motion *gm, int columns, int focus, int count, double now_ms, bool entered);
+ * grid has just come up; `by_pointer` the model's focus_by_pointer (the
+ * scroll then follows bs_grid_scroll_for_pointer from where it is heading,
+ * so hovering never scrolls the grid from under the pointer; US-2). Snaps
+ * when focus comes from elsewhere, else slides. Returns the scroll it
+ * heads for. */
+float bs_grid_motion_update(bs_grid_motion *gm, int columns, int focus, int count, double now_ms, bool entered,
+                            bool by_pointer);
 float bs_grid_motion_scroll(const bs_grid_motion *gm, double now_ms);
 /* The rect the ring goes round (before its gap) on the canvas at now_ms:
  * the focused card's once the slide is over. */

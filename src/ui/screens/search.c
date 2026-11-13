@@ -13,12 +13,14 @@
 
 #include "core/util.h"
 #include "ui/accent.h"
+#include "ui/art_boxes.h"
 #include "ui/backdrop.h"
 #include "ui/cards.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
 #include "ui/hit.h"
 #include "ui/info_area.h"
+#include "ui/model_find.h"
 #include "ui/prefetch_rules.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
@@ -27,22 +29,22 @@
 #define HEADING_BASELINE 120.0f
 #define FIELD_Y 156.0f
 #define FIELD_H 84.0f
-#define KEY_SIZE 76.0f
-#define KEY_GAP 10.0f
+#define KEY_SIZE BS_ART_BOX_SEARCH_KEY_SIZE
+#define KEY_GAP BS_ART_BOX_SEARCH_KEY_GAP
 #define KEY_TOP 268.0f
 #define KEY_RADIUS 14.0f
-#define KEY_COLUMNS 6
-#define KEYS_W (KEY_COLUMNS * KEY_SIZE + (KEY_COLUMNS - 1) * KEY_GAP)
+#define KEY_COLUMNS BS_ART_BOX_SEARCH_KEY_COLUMNS
+#define KEYS_W BS_ART_BOX_SEARCH_KEYS_W
 /* The results run from the keyboard's right to the content's right edge,
  * where the grids end (ticket 29); the cards take the width. */
-#define RESULTS_GAP 82.0f /* the keyboard to the results */
-#define RESULTS_LEFT (LEFT + KEYS_W + RESULTS_GAP)
-#define RESULTS_W (BS_CONTENT_RIGHT - RESULTS_LEFT)
+#define RESULTS_GAP BS_ART_BOX_SEARCH_RESULTS_GAP /* the keyboard to the results */
+#define RESULTS_LEFT BS_ART_BOX_SEARCH_RESULTS_LEFT
+#define RESULTS_W BS_ART_BOX_SEARCH_RESULTS_W
 #define RESULTS_TOP BS_SEARCH_RESULTS_TOP /* clear of the overview and the ring (ticket 38) */
-#define RESULT_COLUMNS 4
-#define RESULT_GAP_X 24.0f
+#define RESULT_COLUMNS BS_ART_BOX_SEARCH_RESULT_COLUMNS
+#define RESULT_GAP_X BS_ART_BOX_SEARCH_RESULT_GAP_X
 #define RESULT_GAP_Y 26.0f
-#define RESULT_W ((RESULTS_W - (RESULT_COLUMNS - 1) * RESULT_GAP_X) / RESULT_COLUMNS)
+#define RESULT_W BS_ART_BOX_SEARCH_POSTER_W
 #define RING_GAP BS_RING_GAP
 #define RING_WIDTH BS_RING_WIDTH
 #define RING_GLOW BS_RING_GLOW
@@ -52,7 +54,6 @@ static const bs_prefetch_reach REACH = {.screens = 1.0f, .run_screens = 2.0f, .m
 typedef struct search_paint {
     bs_backdrop backdrop;
     bs_grid_layout layout;
-    int result_focus;  /* the results' last focused index */
     bool had_focus;
     bs_tween ring_x, ring_y, ring_w, ring_h, scroll;
     double fade_end; /* a poster or logo fade still running; -1 = none */
@@ -69,7 +70,7 @@ static void *create(void)
             .left = RESULTS_LEFT,
             .top = RESULTS_TOP,
             .card_w = RESULT_W,
-            .card_h = RESULT_W * 1.5f,
+            .card_h = BS_ART_BOX_SEARCH_POSTER_H,
             .gap_x = RESULT_GAP_X,
             .gap_y = RESULT_GAP_Y,
             .view_bottom = BS_CANVAS_H - BS_SAFE_Y,
@@ -113,11 +114,16 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     const bs_model_section *g = section_of(m, BS_SECTION_GRID);
     const bs_model_section *kb = section_of(m, BS_SECTION_KEYBOARD);
     int count = g ? (int)g->item_count : 0;
-    if (focus_in(m, g))
-        p->result_focus = m->focus.item;
-    if (p->result_focus >= count)
-        p->result_focus = count ? count - 1 : 0;
-    float scroll_to = bs_grid_scroll_for_focus(&p->layout, count ? p->result_focus : -1, count);
+    /* The result the core focuses, or will on Right; not the painter's
+     * memory, which kept the last focused one after a query change moved
+     * the core's to 0 (US-1). Read from each model, so entering starts
+     * afresh. */
+    int result_focus = bs_search_result_focus(m, g);
+    /* Hovering a result keeps the results where they are while it shows
+     * whole (US-2). */
+    float scroll_to = m->focus_by_pointer && !entered
+                          ? bs_grid_scroll_for_pointer(&p->layout, count ? result_focus : -1, count, (float)p->scroll.to)
+                          : bs_grid_scroll_for_focus(&p->layout, count ? result_focus : -1, count);
     if (entered)
         p->track = (bs_prefetch_track){0};
     float pitch = bs_grid_row_pitch(&p->layout);
@@ -227,6 +233,7 @@ static void draw_results(search_paint *p, bs_paint_ctx *ctx, const bs_screen_mod
     float scroll = (float)bs_tween_value(&p->scroll, ctx->now_ms);
     bs_rect clip = bs_scroll_clip(L->top, scroll, 0);
     bs_gfx_clip(&clip);
+    bs_hit_clip(&clip);
     int first, last;
     bs_grid_visible_rows(L, scroll, count, RING_GLOW, &first, &last);
     int rows = (count + L->columns - 1) / L->columns;
@@ -272,6 +279,7 @@ static void draw_results(search_paint *p, bs_paint_ctx *ctx, const bs_screen_mod
     }
     bs_gfx_set_alpha(alpha);
     bs_gfx_clip(NULL);
+    bs_hit_clip(NULL);
 }
 
 static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
@@ -293,8 +301,8 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         bs_info_layout layout = {
             .x = RESULTS_LEFT,
             .logo_bottom = BS_SEARCH_LOGO_BOTTOM,
-            .logo_max_w = 560,
-            .logo_max_h = 110,
+            .logo_max_w = BS_ART_BOX_SEARCH_LOGO_W,
+            .logo_max_h = BS_ART_BOX_SEARCH_LOGO_H,
             .width = RESULTS_W,
             .overview_lines = BS_SEARCH_OVERVIEW_LINES,
         };
