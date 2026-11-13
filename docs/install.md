@@ -164,7 +164,7 @@ packaging/flatpak/serve.sh         # serves them under /windows/ on port 8787 (n
 
 ### 2. Install or update (the PC, PowerShell)
 
-`/windows/` always holds the current Windows build, the one that goes with the Flatpak at the server's root; `serve.sh` serves `packaging/windows/out` there. A build staged for testing is served under its own folder (for example `/windows-next13/`). For one of those, set `$dev` to that folder instead, and check the `BUILD.txt` in that folder: its `commit:` line must match the build you were told to install.
+`/windows/` always holds the current Windows build, the one that goes with the Flatpak at the server's root; `serve.sh` serves `packaging/windows/out` there. A build staged for testing is served under its own folder: on the dev box, `packaging/flatpak/serve.sh --stage windows-next13=<folder>` serves that folder's zips, `BUILD.txt` and `SHA256SUMS` under `/windows-next13/` (`--stage` can be given more than once). `serve.sh` serves only those files, checks each folder's `SHA256SUMS` first, and refuses to start if a folder holds a `.toml`, `.log`, `.db` or `.json` file or a dotfile. For a staged build, set `$dev` to its folder instead, and check the `BUILD.txt` in that folder: its `commit:` line must match the build you were told to install.
 
 ```powershell
 $dev = 'http://192.0.2.10:8787/windows'
