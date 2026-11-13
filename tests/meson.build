@@ -402,3 +402,15 @@ test('test_display_adapter',
   ),
   suite: 'platform',
 )
+
+# tests/tools/: packaging/flatpak/serve.sh publishes only the build's
+# allowlist (finding BT-2): refusals, sums, and curl on a loopback port.
+# A dev-box script, so not in the Windows cross build; skips (77) without
+# curl or python3.
+if host_system == 'linux'
+  test('test_serve_sh', find_program('bash'),
+    args: [files('tools/test_serve_sh.sh'), meson.project_source_root() / 'packaging' / 'flatpak' / 'serve.sh'],
+    suite: 'tools',
+    timeout: 60,
+  )
+endif
