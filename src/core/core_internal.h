@@ -36,6 +36,8 @@ size_t bs_core_screen_depth(const bs_core *core);
 /* Whether the section root (alone on the stack) has something to focus
  * (bs_screen_ops.has_focus_target); true when deeper. */
 bool bs_core_root_has_focus_target(const bs_core *core);
+/* An empty section root gives the rail focus (and back when it fills). */
+void bs_core_rail_if_nothing_to_focus(bs_core *core);
 /* The top screen's kind; the stack must not be empty. */
 bs_screen_kind bs_core_top_kind(const bs_core *core);
 /* Whether the top screen is an overlay (Menu, Exit confirm). */

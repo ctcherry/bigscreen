@@ -653,6 +653,34 @@ static void test_slash_selects_the_query_to_type_over(void)
     test_env_free(env);
 }
 
+/* CS-3. Shift+/ is "?" (the key is named "/", typed "?") and a capital is
+ * Shift, then the letter: neither may drop or re-select the query before
+ * the text event arrives. */
+static void test_a_shifted_key_types_over_the_selected_query(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "who");
+    tap(core, "/", 53);
+    CHECK(query_selected(core));
+    bs_core_on_key(core, &(bs_raw_key){"/", 53, true, "?", false}); /* Shift+/ */
+    type(core, "?");
+    bs_core_on_key(core, &(bs_raw_key){"/", 53, false, "?", false});
+    CHECK_STR(query(core), "?");
+    type(core, "\b");
+    CHECK(query(core) == NULL);
+
+    type(core, "star");
+    tap(core, "/", 53);
+    CHECK(query_selected(core));
+    key(core, "Left Shift", 42, true, false); /* a capital W: Shift first */
+    CHECK(query_selected(core));
+    type(core, "W");
+    key(core, "Left Shift", 42, false, false);
+    CHECK_STR(query(core), "W");
+    test_env_free(env);
+}
+
 static void test_typing_deletes_whole_characters_and_ignores_controls_and_the_search_key(void)
 {
     test_env *env = test_env_new();
@@ -824,6 +852,7 @@ int main(void)
     RUN(test_slash_selects_the_query_to_type_over);
     RUN(test_typing_deletes_whole_characters_and_ignores_controls_and_the_search_key);
     RUN(test_wants_text_while_search_has_the_screen_and_no_overlay);
+    RUN(test_a_shifted_key_types_over_the_selected_query);
     RUN(test_slash_opens_search_from_a_page_and_not_from_the_menu);
     RUN(test_the_query_results_and_focus_are_kept_after_visiting_a_title);
     RUN(test_the_query_survives_a_visit_to_another_section);

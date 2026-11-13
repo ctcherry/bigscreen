@@ -74,7 +74,7 @@ bool bs_help_key_is_remote(const char *name)
     for (size_t i = 0; i < sizeof labels / sizeof labels[0]; i++)
         if (same_key(labels[i].sdl, name))
             return strncmp(labels[i].label, "Remote ", 7) == 0 || strncmp(labels[i].label, "Channel", 7) == 0;
-    return strncmp(name, "scancode:", 9) == 0 || strncmp(name, "scancode:", 9) == 0 || strncmp(name, "Channel", 7) == 0 ||
+    return strncmp(name, "scancode:", 9) == 0 || strncmp(name, "Channel", 7) == 0 ||
            strcmp(name, "Menu") == 0 || strcmp(name, "Select") == 0 || strcmp(name, "Cancel") == 0;
 }
 
@@ -139,7 +139,10 @@ static void fill_row(const bs_input_mapper *mapper, const row_def *def, bs_model
         size_t seen_n = 0;
         for (int a = 0; a < MAX_ACTIONS && def->actions[a] != NONE; a++) {
             const char *names[MAX_BOUND];
-            size_t n = bs_input_mapper_keys_for(mapper, def->actions[a], names, MAX_BOUND);
+            size_t total = bs_input_mapper_keys_for(mapper, def->actions[a], names, MAX_BOUND);
+            size_t n = total < MAX_BOUND ? total : MAX_BOUND;
+            if (total > n)
+                row->more += total - n; /* bound beyond what is listed */
             for (size_t i = 0; i < n; i++) {
                 if (bs_help_key_is_remote(names[i]) != want_remote)
                     continue;
@@ -190,6 +193,7 @@ static char *non_typing_help_keys(const bs_input_mapper *mapper)
 {
     const char *names[MAX_BOUND];
     size_t n = bs_input_mapper_keys_for(mapper, BS_ACTION_SHOW_HELP, names, MAX_BOUND);
+    n = n < MAX_BOUND ? n : MAX_BOUND;
     char *shown[MAX_BOUND];
     size_t k = 0;
     for (size_t i = 0; i < n; i++) {
@@ -203,6 +207,16 @@ static char *non_typing_help_keys(const bs_input_mapper *mapper)
     for (size_t i = 0; i < k; i++)
         free(shown[i]);
     return s;
+}
+
+/* A row by its label, so adding a row to a table above can't change which
+ * one the footer names. */
+static const bs_model_help_row *find_row(const bs_model_help_section *group, const char *label)
+{
+    for (size_t i = 0; i < group->row_count; i++)
+        if (strcmp(group->rows[i].label, label) == 0)
+            return &group->rows[i];
+    return NULL;
 }
 
 void bs_help_build(const bs_input_mapper *mapper, bs_help_context context, bs_model_help *out)
@@ -229,11 +243,11 @@ void bs_help_build(const bs_input_mapper *mapper, bs_help_context context, bs_mo
     /* How it closes: the first Back key and the show_help keys. */
     char *closers[1 + BS_HELP_MAX_KEYS];
     size_t n = 0;
-    const bs_model_help_row *back = &out->groups[BS_HELP_NAVIGATION].rows[2];
-    if (back->key_count)
+    const bs_model_help_row *back = find_row(&out->groups[BS_HELP_NAVIGATION], "Back");
+    if (back && back->key_count)
         closers[n++] = back->keys[0];
-    const bs_model_help_row *help = &out->groups[BS_HELP_APP].rows[1];
-    for (size_t i = 0; i < help->key_count; i++)
+    const bs_model_help_row *help = find_row(&out->groups[BS_HELP_APP], "These shortcuts");
+    for (size_t i = 0; help && i < help->key_count; i++)
         closers[n++] = help->keys[i];
     char *list = n ? or_list(closers, n) : bs_xstrdup("Back");
     out->footer = bs_xasprintf("%s closes this. It also closes by itself after %d seconds.", list,

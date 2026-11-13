@@ -9,7 +9,8 @@
  *
  * Above the grid: the Sort and Unwatched-only header (Up from the top row);
  * beside it, for A–Z, the letter strip (Right from the last column). Both,
- * and their prefs, live in core/screens/poster_grid.c. First/last/page: later.
+ * and their prefs, live in core/screens/poster_grid.c. Page keys move by a screenful;
+ * first/last are not implemented yet (CS-4).
  */
 #include <stdlib.h>
 #include <string.h>

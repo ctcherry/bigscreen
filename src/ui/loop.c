@@ -244,6 +244,8 @@ static void on_window_mode_event(loop *L, const SDL_Event *e)
     switch (e->type) {
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
     case SDL_EVENT_WINDOW_FOCUS_LOST:
+        if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST)
+            bs_core_release_keys(L->core); /* keys held now won't get their release (CS-15) */
         apply_window(L, bs_window_mode_focus(&L->mode, e->type == SDL_EVENT_WINDOW_FOCUS_GAINED));
         BS_LOG_D("ui", "focus %s%s", e->type == SDL_EVENT_WINDOW_FOCUS_GAINED ? "gained" : "lost",
                  window_styles(L, buf, sizeof buf));

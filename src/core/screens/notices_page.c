@@ -39,6 +39,9 @@ static void on_data_changed(bs_core *core, bs_screen *screen)
 static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *event)
 {
     notices_state *n = screen->state;
+    /* Notices clear themselves without telling the screens: the stored
+     * focus may be past the last (CS-10). */
+    on_data_changed(core, screen);
     int count = (int)bs_notices_count(bs_core_notices(core));
     switch (event->action) {
     case BS_ACTION_UP:

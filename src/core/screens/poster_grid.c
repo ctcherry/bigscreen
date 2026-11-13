@@ -91,8 +91,12 @@ void bs_poster_grid_set_items(bs_poster_grid *pg, const char *letters, int count
     pg->count = count;
     pg->focus = count == 0 ? -1 : focus < 0 ? 0 : focus >= count ? count - 1 : focus;
     if (pg->count == 0 && bs_poster_grid_header_visible(pg)) {
-        pg->zone = BS_GRID_ZONE_HEADER;
-        pg->header_focus = BS_GRID_HEADER_UNWATCHED;
+        /* Focus goes to the header, and where it already was stays (Sort
+         * after a sort; CS-13). */
+        if (pg->zone != BS_GRID_ZONE_HEADER) {
+            pg->zone = BS_GRID_ZONE_HEADER;
+            pg->header_focus = BS_GRID_HEADER_UNWATCHED;
+        }
     } else if (pg->count == 0 || (pg->zone == BS_GRID_ZONE_STRIP && !bs_poster_grid_strip_visible(pg))) {
         pg->zone = BS_GRID_ZONE_GRID;
     }

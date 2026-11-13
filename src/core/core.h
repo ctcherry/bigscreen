@@ -73,6 +73,10 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event);
  * Mapper turns it into Actions, with repeat and long-press on the core's
  * deadlines. Time is the Clock port's. */
 void bs_core_on_key(bs_core *core, const bs_raw_key *key);
+/* The window lost the keyboard (SDL_EVENT_WINDOW_FOCUS_LOST): every held
+ * key is let go of, so a release that never comes can't leave one stuck or
+ * fire a long-press Menu. */
+void bs_core_release_keys(bs_core *core);
 /* A held button from a source that has no key name (the pad, ticket 23):
  * PRESS now, REPEAT while held, RELEASE on up. `source` identifies the
  * button ("pad0:dpad_up"). Not for pad A, which sends a PRESS Action. */

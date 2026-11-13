@@ -20,10 +20,8 @@
  *   overlay     an overlay screen on top (the Menu, Exit confirm): its own
  *               sections, focus and title, drawn over the content screen
  *               dimmed. While one is up the content focus is -1/-1.
- *   info        the information area: the Title a page (or, later, Home's
+ *   info        the information area: the Title a page (or Home's
  *               focused card) is about, with its details and image handles.
- *
- * Still to come, appended here by their tickets: nothing known.
  *
  * Screens fill the model in their build_model op with the builder
  * functions at the bottom; nothing else writes it.
@@ -41,7 +39,7 @@
 
 /* What an item is about, as the outside world identifies it. The key is
  * the same outside id the State Store uses: "tmdb:603" or "imdb:tt0133093"
- * for a Movie (later "tvdb:81189" for a Series, and so on). */
+ * for a Movie ("tvdb:81189" for a Series). */
 typedef enum bs_subject_kind {
     BS_SUBJECT_NONE,
     BS_SUBJECT_MOVIE,
@@ -168,7 +166,7 @@ typedef struct bs_model_overlay {
     bs_focus focus;
 } bs_model_overlay;
 
-/* The information area: what a page (Movie page, later Series page and
+/* The information area: what a page (Movie page, Series page and
  * Home's focused card) is about. Numbers use 0 / negative for unknown.
  * The backdrop is the fanart handle's backdrop variant, else the poster
  * handle's (the blurred fallback), with the poster card standing in,

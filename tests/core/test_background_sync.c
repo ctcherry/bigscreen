@@ -847,6 +847,55 @@ static void test_an_open_series_page_stays_with_no_longer_in_the_library(void)
     test_env_free(env);
 }
 
+/* CS-12. The focused Episode row goes in a sync: focus stays at its place
+ * (the neighbour that took it), not the Season's first row. */
+static void test_a_removed_focused_episode_row_moves_focus_to_its_neighbour(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_home(env);
+    fake_series four = series(1, 81, "Show", 4, 1);
+    four.stats = "four";
+    fake_sonarr_serve(&env->http, &four, 1);
+    history(env, "[]", IMPORTED);
+    advance(env, QUICK);
+    CHECK(open_series(core, "tvdb:81"));
+    CHECK(focus_row(core, "Season 1", "S1·E3"));
+    fake_episode kept[] = {four.episodes[0], four.episodes[1], four.episodes[3]};
+    fake_series without_e3 = four;
+    without_e3.episodes = kept;
+    without_e3.episode_count = 3;
+    without_e3.stats = "three";
+    fake_sonarr_serve(&env->http, &without_e3, 1);
+    history(env, "[]", IMPORTED);
+    advance(env, QUICK);
+    CHECK(row(core, "S1·E3") == NULL);
+    CHECK_STR(focused_line(core), "S1·E4");
+    test_env_free(env);
+}
+
+/* CS-12. A Series that left the Library with its page open: its rows are
+ * dimmed and OK on one plays nothing. */
+static void test_the_rows_of_a_series_that_left_the_library_play_nothing(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_home(env);
+    CHECK(open_series(core, "tvdb:81"));
+    CHECK(focus_row(core, "Season 1", "S1·E1"));
+    fake_sonarr_serve(&env->http, NULL, 0);
+    history(env, "[]", IMPORTED);
+    advance(env, QUICK);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_STR(main_label(core), "No longer in the Library");
+    const bs_model_item *first = row(core, "S1·E1");
+    CHECK(first && first->disabled);
+    size_t shots = env->player.commands.count;
+    press(core, BS_ACTION_DOWN); /* to the rows, wherever focus rested */
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_INT(env->player.commands.count, shots);
+    test_env_free(env);
+}
+
 static void test_a_removed_title_re_added_comes_back_with_its_watch_state(void)
 {
     test_env *env = test_env_new();
@@ -933,6 +982,8 @@ int main(void)
     RUN(test_an_open_movie_page_stays_with_no_longer_in_the_library);
     RUN(test_a_movie_whose_file_goes_leaves_the_library_with_its_page_open);
     RUN(test_an_open_series_page_stays_with_no_longer_in_the_library);
+    RUN(test_a_removed_focused_episode_row_moves_focus_to_its_neighbour);
+    RUN(test_the_rows_of_a_series_that_left_the_library_play_nothing);
     RUN(test_a_removed_title_re_added_comes_back_with_its_watch_state);
     RUN(test_sync_carries_on_during_playback_while_images_wait);
     return test_report();

@@ -73,7 +73,7 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
     picker_state *s = screen->state;
     if (event->phase != BS_ACTION_PRESS)
         return true;
-    int which[2];
+    int which[2] = {0, 0};
     int n = shown(s, which);
     bs_track_menu menu;
     switch (event->action) {
@@ -134,8 +134,8 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     const picker_state *s = screen->state;
     int which[2] = {0, 0};
     int n = shown(s, which);
-    /* n is 0 when the file has no tracks to pick from: the title is
-     * then just "Audio and subtitles" over an empty picker. */
+    /* n counts the sections asked for (1 or 2); a file with no tracks gives
+     * empty menus, not n == 0. */
     bs_model_set_overlay_title(model, "%s",
                                n != 1 ? "Audio and subtitles" : which[0] == 0 ? "Audio" : "Subtitles");
     bs_focus focus = {-1, -1};
