@@ -9,8 +9,8 @@
 #include "osfile/osfile.h"
 
 const char test_minimal_config[] =
-    "[sonarr]\nurl = \"http://sonarr.test:8989\"\napi_key = \"sonarr-key\"\n"
-    "[radarr]\nurl = \"http://radarr.test:7878\"\napi_key = \"radarr-key\"\n";
+    "[sonarr]\nurl = \"http://sonarr.test:8989\"\napi_key = \"a1b2c3d4e5f60718293a4b5c6d7e8f90\"\n"
+    "[radarr]\nurl = \"http://radarr.test:7878\"\napi_key = \"0f9e8d7c6b5a49382716f5e4d3c2b1a0\"\n";
 
 /* Paths handed out by test_env_write/mkdir, freed with the env. */
 static bs_ptr_list owned_paths;

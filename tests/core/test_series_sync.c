@@ -43,7 +43,7 @@ static void test_light_sync_fetches_the_series_list_then_episodes_per_series(voi
     free(u2);
     for (size_t i = 0; i < env->http.call_count; i++)
         if (strncmp(env->http.calls[i].url, FAKE_SONARR_URL, strlen(FAKE_SONARR_URL)) == 0)
-            CHECK_STR(env->http.calls[i].api_key, "sonarr-key");
+            CHECK_STR(env->http.calls[i].api_key, "a1b2c3d4e5f60718293a4b5c6d7e8f90");
     open_series_grid(core);
     CHECK_INT(top_kind(core), BS_SCREEN_series_grid);
     CHECK_LABELS(grid(core), "Alpha Station | North of Night");
@@ -302,11 +302,11 @@ static void test_series_art_is_asked_for_through_sonarr(void)
     };
     start_with_series(env, series, 3);
     CHECK(fake_artwork_has(&env->artwork, "request poster sonarr:7:poster:p1 "
-                                          "http://sonarr.test:8989/api/v3/mediacover/7/poster.jpg key=sonarr-key"));
+                                          "http://sonarr.test:8989/api/v3/mediacover/7/poster.jpg key=a1b2c3d4e5f60718293a4b5c6d7e8f90"));
     CHECK(fake_artwork_has(&env->artwork, "request fanart sonarr:7:fanart:f1 "
-                                          "http://sonarr.test:8989/api/v3/mediacover/7/fanart.jpg key=sonarr-key"));
+                                          "http://sonarr.test:8989/api/v3/mediacover/7/fanart.jpg key=a1b2c3d4e5f60718293a4b5c6d7e8f90"));
     CHECK(fake_artwork_has(&env->artwork, "request clearlogo sonarr:7:clearlogo:c1 "
-                                          "http://sonarr.test:8989/api/v3/mediacover/7/clearlogo.png key=sonarr-key"));
+                                          "http://sonarr.test:8989/api/v3/mediacover/7/clearlogo.png key=a1b2c3d4e5f60718293a4b5c6d7e8f90"));
     CHECK_INT(fake_artwork_count(&env->artwork, "request title title:tvdb:200:"), 1);
     CHECK_INT(fake_artwork_count(&env->artwork, "request poster sonarr:9:"), 0); /* not in the Library */
     test_env_free(env);

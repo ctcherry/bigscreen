@@ -2,6 +2,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,7 @@
 
 #include "core/duration.h"
 #include "core/fs_errors.h"
+#include "core/path_map.h"
 
 /* ---- Defaults --------------------------------------------------------------- */
 
@@ -219,7 +221,7 @@ static void apply_typed_key(parser *p, const key_spec *spec, const char *key, to
             ERR(p, key, d, "%s must be a number, such as %s.", key, spec->example);
             return;
         }
-        if (v < (double)spec->min || v > (double)spec->max) {
+        if (!(v >= (double)spec->min && v <= (double)spec->max)) { /* false for NaN too */
             ERR(p, key, d, "%s is %g but must be between %lld and %lld. %s", key, v,
                 (long long)spec->min, (long long)spec->max, spec->range_fix);
             return;
@@ -294,6 +296,14 @@ static void apply_typed_key(parser *p, const key_spec *spec, const char *key, to
     }
 }
 
+/* TOML puts every key after [mpv] or [keys] into that section: an easy slip. */
+static void top_level_in_section(parser *p, const char *section, const char *name, toml_datum_t d)
+{
+    char *key = bs_xasprintf("%s.%s", section, name);
+    WARN(p, key, d, "%s is ignored: %s is a top-level setting, so move it above the first [section].", key, name);
+    free(key);
+}
+
 static void unknown_key(parser *p, const char *section, const char *name, toml_datum_t d)
 {
     char *key = section ? bs_xasprintf("%s.%s", section, name) : bs_xstrdup(name);
@@ -351,6 +361,69 @@ static char *trim(const char *s)
     return bs_xstrndup(s, n);
 }
 
+/* A value that looks like a bare API key (a long token of letters and digits
+ * with no path or address punctuation), so a message can say so instead of
+ * echoing it. */
+static bool looks_like_key(const char *s)
+{
+    size_t n = strlen(s);
+    if (n < 20)
+        return false;
+    for (; *s; s++)
+        if (!isalnum((unsigned char)*s))
+            return false;
+    return true;
+}
+
+static bool is_hex_key(const char *s)
+{
+    if (strlen(s) != 32)
+        return false;
+    for (; *s; s++)
+        if (!isxdigit((unsigned char)*s))
+            return false;
+    return true;
+}
+
+/* Checks the text of an API key, in `data` of `len` bytes (a key file's
+ * content or an inline api_key). Returns the trimmed key, or NULL after an
+ * error at `key`. `where` names the value ("sonarr.api_key_file \"...\""). The
+ * key itself is never put in a message. */
+static char *checked_key(parser *p, const char *key, toml_datum_t d, const char *where, const char *display,
+                         const char *data, size_t len)
+{
+    if (len >= 3 && memcmp(data, "\xEF\xBB\xBF", 3) == 0) {
+        data += 3;
+        len -= 3;
+    } else if (len >= 2 && (memcmp(data, "\xFF\xFE", 2) == 0 || memcmp(data, "\xFE\xFF", 2) == 0)) {
+        ERR(p, key, d, "%s holds UTF-16 text, not a plain key. Save it as plain text (UTF-8) with only the %s API key in it.",
+            where, display);
+        return NULL;
+    }
+    if (memchr(data, '\0', len)) {
+        ERR(p, key, d, "%s has a NUL byte in it, so it isn't plain text (UTF-16?). Save it as plain text (UTF-8) with only the %s API key in it.",
+            where, display);
+        return NULL;
+    }
+    char *value = trim(data);
+    if (!*value) {
+        ERR(p, key, d, "%s is empty. Put the %s API key in it.", where, display);
+        free(value);
+        return NULL;
+    }
+    for (const char *q = value; *q; q++)
+        if (isspace((unsigned char)*q) || iscntrl((unsigned char)*q)) {
+            ERR(p, key, d, "%s holds spaces, line breaks or control characters, which an API key never has. Put only the %s API key in it, on one line.",
+                where, display);
+            free(value);
+            return NULL;
+        }
+    if (!is_hex_key(value))
+        WARN(p, key, d, "%s isn't 32 hexadecimal characters, which %s's API keys are. Check that you copied the whole key from Settings > General.",
+             where, display);
+    return value;
+}
+
 /* Under the windows style, a path with a root that isn't a full one: "\foo"
  * (no drive), "C:foo" (relative to that drive's current folder) or
  * "\\server" (no share). Says why, for "<key> \"<path>\" ...", or NULL when
@@ -389,7 +462,10 @@ static char *resolve_path(parser *p, const char *key, toml_datum_t d)
         free(why);
     } else if (bs_path_is_absolute(style, path)) {
         out = bs_xstrdup(path);
-    } else if (path[0] == '~' && path[1] == '/' && p->home && *p->home) {
+    } else if (path[0] == '~' && path[1] == '/' && !(p->home && *p->home)) {
+        ERR(p, key, d, "%s \"%s\" starts with ~ but bigscreen doesn't know your home folder. Write the full path.",
+            key, d.u.s);
+    } else if (path[0] == '~' && path[1] == '/') {
         out = bs_path_join(style, p->home, path + 2);
     } else {
         out = bs_path_join(style, p->config_dir, path);
@@ -413,6 +489,12 @@ static char *private_command(bs_path_style style, const char *shown, const char 
 static void read_key_file(parser *p, const source_info *src, bs_source_config *out, toml_datum_t d)
 {
     char *key = bs_xasprintf("%s.api_key_file", src->section);
+    if (looks_like_key(d.u.s)) {
+        ERR(p, key, d, "%s looks like an API key, not the path of a file holding it. Put the key in a file and give that file's path, or write api_key = \"<key>\" instead.",
+            key);
+        free(key);
+        return;
+    }
     char *path = resolve_path(p, key, d);
     if (!path) {
         free(key);
@@ -430,13 +512,9 @@ static void read_key_file(parser *p, const source_info *src, bs_source_config *o
         ERR(p, key, d, "%s \"%s\" can't be read (%s). Check the path and its permissions.", key, shown,
             bs_fs_strerror(err));
     } else {
-        char *value = trim(data);
-        if (!*value) {
-            ERR(p, key, d, "%s \"%s\" is empty. Put the %s API key in it.", key, shown, src->display);
-            free(value);
-        } else {
-            out->api_key = value;
-        }
+        char *where = bs_xasprintf("%s \"%s\"", key, shown);
+        out->api_key = checked_key(p, key, d, where, src->display, data, len);
+        free(where);
         if (st.others_can_read) {
             char *fix = private_command(p->fs->path_style, shown, p->account, true);
             WARN(p, key, d, "%s \"%s\" is readable by other users. Run %s.", key, shown, fix);
@@ -446,6 +524,27 @@ static void read_key_file(parser *p, const source_info *src, bs_source_config *o
     free(shown);
     free(data);
     free(key);
+}
+
+static bool url_has_bad_character(const char *s, size_t len)
+{
+    for (size_t i = 0; i < len; i++)
+        if (isspace((unsigned char)s[i]) || iscntrl((unsigned char)s[i]))
+            return true;
+    return false;
+}
+
+/* A non-empty host after the scheme and any userinfo. */
+static bool url_has_host(const char *url)
+{
+    const char *auth = strstr(url, "://") + 3;
+    const char *end = auth + strcspn(auth, "/");
+    const char *at = NULL;
+    for (const char *q = auth; q < end; q++)
+        if (*q == '@')
+            at = q;
+    const char *host = at ? at + 1 : auth;
+    return host < end && *host != ':';
 }
 
 static void parse_source(parser *p, const source_info *src, toml_datum_t table, bs_source_config *out)
@@ -471,9 +570,23 @@ static void parse_source(parser *p, const source_info *src, toml_datum_t table, 
                      "%s is missing. Add url = \"http://<host>:%d\" under [%s].", key, src->port, src->section);
     } else if (url.type != TOML_STRING) {
         ERR(p, key, url, "%s must be an address in quotes, such as \"http://nas:%d\".", key, src->port);
+    } else if (looks_like_key(url.u.s)) {
+        ERR(p, key, url, "%s looks like an API key, not an address. Set it to your %s address, such as \"http://nas:%d\"; the key goes in api_key or api_key_file.",
+            key, src->display, src->port);
     } else if (strncmp(url.u.s, "http://", 7) != 0 && strncmp(url.u.s, "https://", 8) != 0) {
+        char *shown = bs_url_display(url.u.s);
         ERR(p, key, url, "%s \"%s\" must start with http:// or https://. Set it to your %s address, such as \"http://nas:%d\".",
-            key, url.u.s, src->display, src->port);
+            key, shown, src->display, src->port);
+        free(shown);
+    } else if (url_has_bad_character(url.u.s, url.u.str.len)) {
+        ERR(p, key, url, "%s has spaces or control characters in it. Set it to your %s address, such as \"http://nas:%d\".",
+            key, src->display, src->port);
+    } else if (strpbrk(url.u.s, "?#")) {
+        ERR(p, key, url, "%s must be just the address, with no ? query or # fragment. Set it to your %s address, such as \"http://nas:%d\".",
+            key, src->display, src->port);
+    } else if (!url_has_host(url.u.s)) {
+        ERR(p, key, url, "%s has no host name after http://. Set it to your %s address, such as \"http://nas:%d\".",
+            key, src->display, src->port);
     } else {
         size_t n = (size_t)url.u.str.len;
         while (n > 0 && url.u.s[n - 1] == '/')
@@ -498,7 +611,8 @@ static void parse_source(parser *p, const source_info *src, toml_datum_t table, 
         if (api_key.type != TOML_STRING)
             ERR(p, key_key, api_key, "%s must be the %s API key in quotes.", key_key, src->display);
         else
-            out->api_key = trim(api_key.u.s);
+            out->api_key = checked_key(p, key_key, api_key, key_key, src->display, api_key.u.s,
+                                       (size_t)api_key.u.str.len);
     } else {
         bs_diags_add(p->diags, BS_ERROR, key_key, line,
                      "%s is missing. Add api_key = \"<key>\", or api_key_file = \"<file holding the key>\", "
@@ -511,6 +625,21 @@ static void parse_source(parser *p, const source_info *src, toml_datum_t table, 
 
 /* ---- [mpv] ------------------------------------------------------------------ */
 
+/* The shortest decimal text that reads back as exactly `v`; an integral value
+ * is written without an exponent ("1500000000", not "1.5e+09"). */
+static char *format_float(double v)
+{
+    if (isfinite(v) && v == floor(v) && fabs(v) < 1e15)
+        return bs_xasprintf("%.0f", v);
+    for (int digits = 15; digits < 17; digits++) {
+        char *text = bs_xasprintf("%.*g", digits, v);
+        if (strtod(text, NULL) == v)
+            return text;
+        free(text);
+    }
+    return bs_xasprintf("%.17g", v);
+}
+
 static void parse_mpv(parser *p, toml_datum_t table)
 {
     bs_config *c = p->config;
@@ -519,10 +648,14 @@ static void parse_mpv(parser *p, toml_datum_t table)
         const char *name = table.u.tab.key[i];
         toml_datum_t v = table.u.tab.value[i];
         char *value;
+        if (find_spec(top_keys, COUNT(top_keys), name)) {
+            top_level_in_section(p, "mpv", name, v);
+            continue;
+        }
         switch (v.type) {
         case TOML_STRING: value = bs_xstrdup(v.u.s); break;
         case TOML_INT64: value = bs_xasprintf("%lld", (long long)v.u.int64); break;
-        case TOML_FP64: value = bs_xasprintf("%g", v.u.fp64); break;
+        case TOML_FP64: value = format_float(v.u.fp64); break;
         case TOML_BOOLEAN: value = bs_xstrdup(v.u.boolean ? "yes" : "no"); break;
         default: {
             char *key = bs_xasprintf("mpv.%s", name);
@@ -536,6 +669,12 @@ static void parse_mpv(parser *p, toml_datum_t table)
 }
 
 /* ---- [[path_map]] ------------------------------------------------------------ */
+
+static bool from_is_rooted(const char *s)
+{
+    return s[0] == '/' || s[0] == '\\' ||
+           (isalpha((unsigned char)s[0]) && s[1] == ':' && (s[2] == '/' || s[2] == '\\'));
+}
 
 static char *normalised_from(const char *from)
 {
@@ -560,7 +699,7 @@ static void check_duplicate_rules(parser *p)
             char *af = normalised_from(a->from);
             bool sonarr = a->source != BS_SOURCE_RADARR && b->source != BS_SOURCE_RADARR;
             bool radarr = a->source != BS_SOURCE_SONARR && b->source != BS_SOURCE_SONARR;
-            if (strcmp(af, bf) == 0 && (sonarr || radarr)) {
+            if (bs_path_same_folder(a->from, b->from) && (sonarr || radarr)) {
                 char *key = bs_xasprintf("path_map[%zu].from", j + 1);
                 bs_diags_add(p->diags, BS_ERROR, key, b->line,
                              "[[path_map]] rules %zu and %zu both map \"%s\" for %s. Remove one of them.", i + 1,
@@ -606,6 +745,11 @@ static void parse_path_rule(parser *p, size_t n, toml_datum_t t)
         ok = false;
     } else if (from.type != TOML_STRING) {
         ERR(p, key, from, "[[path_map]] rule %zu from must be a path in quotes, such as \"/data/tv\".", n);
+        ok = false;
+    } else if (!from_is_rooted(from.u.s)) {
+        ERR(p, key, from,
+            "[[path_map]] rule %zu from \"%s\" must start at the root, as Sonarr or Radarr reports it: \"/data/tv\", \"D:\\TV\" or \"\\\\nas\\media\\tv\".",
+            n, from.u.s);
         ok = false;
     }
     free(key);
@@ -684,6 +828,10 @@ static void parse_keys(parser *p, toml_datum_t table)
     for (int i = 0; i < table.u.tab.size; i++) {
         const char *action = table.u.tab.key[i];
         toml_datum_t v = table.u.tab.value[i];
+        if (find_spec(top_keys, COUNT(top_keys), action)) {
+            top_level_in_section(p, "keys", action, v);
+            continue;
+        }
         bs_key_binding *b = &c->keys[c->key_count];
         if (!string_list(v, &b->keys, &b->key_count)) {
             char *key = bs_xasprintf("keys.%s", action);
@@ -805,6 +953,14 @@ static void config_free(bs_config *c)
     free(c);
 }
 
+/* A BOM for UTF-16, or a NUL in the first bytes: not something TOML reads. */
+static bool config_is_utf16(const char *text, size_t len)
+{
+    if (len >= 2 && (memcmp(text, "\xFF\xFE", 2) == 0 || memcmp(text, "\xFE\xFF", 2) == 0))
+        return true;
+    return memchr(text, '\0', len < 64 ? len : 64) != NULL;
+}
+
 bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const char *account, const char *path)
 {
     bs_config_result *result = bs_xcalloc(1, sizeof *result);
@@ -833,12 +989,21 @@ bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const c
     opt.check_utf8 = true;
     toml_set_option(opt);
     toml_result_t toml = toml_parse(text, (int)len);
+    bool utf16 = config_is_utf16(text, len);
     free(text);
     if (!toml.ok) {
         int line = 0;
-        sscanf(toml.errmsg, "(line %d)", &line);
-        bs_diags_add(&result->diags, BS_ERROR, "", line, "The config file %s isn't valid TOML: %s. Fix that line.",
-                     shown, toml.errmsg);
+        const char *reason = toml.errmsg;
+        int used = 0;
+        if (sscanf(reason, "(line %d) %n", &line, &used) >= 1 && used > 0)
+            reason += used; /* the line travels in the diagnostic, which the report appends once */
+        if (utf16)
+            bs_diags_add(&result->diags, BS_ERROR, "", 0,
+                         "The config file %s isn't plain text: it looks like UTF-16. Save it as UTF-8 and try again.",
+                         shown);
+        else
+            bs_diags_add(&result->diags, BS_ERROR, "", line, "The config file %s isn't valid TOML: %s. Fix that line.",
+                         shown, reason);
         toml_free(toml);
         free(shown);
         return result;

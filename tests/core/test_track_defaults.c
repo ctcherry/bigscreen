@@ -17,8 +17,8 @@
 #define N(a) (sizeof(a) / sizeof((a)[0]))
 
 #define SOURCES                                                                            \
-    "[sonarr]\nurl = \"http://nas:8989\"\napi_key = \"sonarrkey\"\n"                         \
-    "[radarr]\nurl = \"http://nas:7878\"\napi_key = \"radarrkey\"\n"
+    "[sonarr]\nurl = \"http://nas:8989\"\napi_key = \"a1b2c3d4e5f60718293a4b5c6d7e8f90\"\n"                         \
+    "[radarr]\nurl = \"http://nas:7878\"\napi_key = \"0f9e8d7c6b5a49382716f5e4d3c2b1a0\"\n"
 
 /* The [playback] part of the Household's real config (2026-11-11): the
  * header and every key commented out. */
@@ -59,10 +59,26 @@ static char *uncomment(const char *tpl, const char *const *keys, size_t nkeys)
     return out;
 }
 
+/* The template's two placeholder keys, replaced by made-up 32 hex keys. */
+static char *with_keys(char *t)
+{
+    static const char *const from[] = {"paste-your-sonarr-api-key-here", "paste-your-radarr-api-key-here"};
+    static const char *const to[] = {"a1b2c3d4e5f60718293a4b5c6d7e8f90", "0f9e8d7c6b5a49382716f5e4d3c2b1a0"};
+    for (size_t i = 0; i < 2; i++) {
+        char *at = strstr(t, from[i]);
+        if (!at)
+            continue;
+        char *out = bs_xasprintf("%.*s%s%s", (int)(at - t), t, to[i], at + strlen(from[i]));
+        free(t);
+        t = out;
+    }
+    return t;
+}
+
 static char *template_with_sources(bs_path_style style)
 {
     static const char *const keys[] = {"url = ", "api_key = "};
-    return uncomment(bs_config_template(style), keys, N(keys));
+    return with_keys(uncomment(bs_config_template(style), keys, N(keys)));
 }
 
 typedef struct shape {
@@ -87,7 +103,7 @@ static size_t shapes(shape out[8])
     /* Every setting uncommented: audio_languages = [] and subtitle_languages
      * = ["en"] written out. The [[path_map]] example needs its folder only
      * on the POSIX template here (the Windows one names Z:). */
-    out[n++] = (shape){"template (POSIX), every setting uncommented", uncomment(bs_config_template(BS_PATH_POSIX), NULL, 0),
+    out[n++] = (shape){"template (POSIX), every setting uncommented", with_keys(uncomment(bs_config_template(BS_PATH_POSIX), NULL, 0)),
                        0};
     return n;
 }

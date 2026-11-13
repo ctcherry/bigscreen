@@ -26,7 +26,7 @@ static void test_a_launch_without_a_display_fails_with_a_sentence(void)
 {
     sources_fixture f;
     sources_fixture_init(&f);
-    char *toml = sources_fixture_sections(&f, "sonarr-key", "radarr-key");
+    char *toml = sources_fixture_sections(&f, "a1b2c3d4e5f60718293a4b5c6d7e8f90", "0f9e8d7c6b5a49382716f5e4d3c2b1a0");
     cli_env_write_config(f.env, toml, 0600);
     cli_result r = cli_run(f.env, NULL);
     CHECK_INT(r.exit_code, 1);
@@ -63,8 +63,8 @@ static void test_a_missing_share_folder_still_prints_its_sentence(void)
 {
     cli_env *env = cli_env_new();
     char *missing = bs_path_join(cli_path_style(), env->root, "share/nope");
-    char *toml = bs_xasprintf("[sonarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"s\"\n"
-                              "[radarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"r\"\n"
+    char *toml = bs_xasprintf("[sonarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"a1b2c3d4e5f60718293a4b5c6d7e8f90\"\n"
+                              "[radarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"0f9e8d7c6b5a49382716f5e4d3c2b1a0\"\n"
                               "[[path_map]]\nfrom = \"/data\"\nto = \"%s\"\n",
                               missing);
     cli_env_write_config(env, toml, 0600);
@@ -85,8 +85,8 @@ static void test_the_dummy_video_driver_also_means_no_window(void)
 {
     cli_env *env = cli_env_new();
     env->no_display = true;
-    cli_env_write_config(env, "[sonarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"s\"\n"
-                              "[radarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"r\"\n",
+    cli_env_write_config(env, "[sonarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"a1b2c3d4e5f60718293a4b5c6d7e8f90\"\n"
+                              "[radarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"0f9e8d7c6b5a49382716f5e4d3c2b1a0\"\n",
                          0600);
     cli_result r = cli_run(env, NULL);
     CHECK_INT(r.exit_code, 1);
@@ -101,12 +101,12 @@ static void test_sync_once_fills_the_catalog_without_a_window(void)
 {
     sources_fixture f;
     sources_fixture_init(&f);
-    char *toml = sources_fixture_sections(&f, "sonarr-key", "radarr-key");
+    char *toml = sources_fixture_sections(&f, "a1b2c3d4e5f60718293a4b5c6d7e8f90", "0f9e8d7c6b5a49382716f5e4d3c2b1a0");
     cli_env_write_config(f.env, toml, 0600);
     cli_result r = cli_run(f.env, "--sync-once", NULL);
     CHECK_INT(r.exit_code, 0);
     char *requests = cli_source_requests(f.radarr);
-    CHECK_CONTAINS(requests ? requests : "", "GET /api/v3/movie key=radarr-key");
+    CHECK_CONTAINS(requests ? requests : "", "GET /api/v3/movie key=0f9e8d7c6b5a49382716f5e4d3c2b1a0");
     free(requests);
     char *db = bs_path_join(cli_path_style(), f.env->cache_dir, "catalog.db");
     CHECK(access(db, R_OK) == 0);
@@ -133,14 +133,14 @@ static void test_sync_once_fetches_art_into_the_cache(void)
     char *logo = bs_path_join(cli_path_style(), getenv("FIXTURE_ART_DIR"), "clearlogo-0.png");
     cli_source_route_file(f.radarr, "/api/v3/mediacover/2/poster.jpg", 200, poster);
     cli_source_route_file(f.radarr, "/api/v3/mediacover/2/clearlogo.png", 200, logo);
-    char *toml = sources_fixture_sections(&f, "sonarr-key", "radarr-key");
+    char *toml = sources_fixture_sections(&f, "a1b2c3d4e5f60718293a4b5c6d7e8f90", "0f9e8d7c6b5a49382716f5e4d3c2b1a0");
     cli_env_write_config(f.env, toml, 0600);
     cli_result r = cli_run(f.env, "--sync-once", NULL);
     CHECK_INT(r.exit_code, 0);
     char *requests = cli_source_requests(f.radarr);
-    CHECK_CONTAINS(requests ? requests : "", "GET /api/v3/mediacover/2/poster.jpg key=radarr-key");
-    CHECK_CONTAINS(requests ? requests : "", "GET /api/v3/mediacover/2/fanart.jpg key=radarr-key");
-    CHECK_CONTAINS(requests ? requests : "", "GET /api/v3/mediacover/2/clearlogo.png key=radarr-key");
+    CHECK_CONTAINS(requests ? requests : "", "GET /api/v3/mediacover/2/poster.jpg key=0f9e8d7c6b5a49382716f5e4d3c2b1a0");
+    CHECK_CONTAINS(requests ? requests : "", "GET /api/v3/mediacover/2/fanart.jpg key=0f9e8d7c6b5a49382716f5e4d3c2b1a0");
+    CHECK_CONTAINS(requests ? requests : "", "GET /api/v3/mediacover/2/clearlogo.png key=0f9e8d7c6b5a49382716f5e4d3c2b1a0");
     CHECK_NOT_CONTAINS(requests ? requests : "", "/MediaCover/");
     free(requests);
     char *art = bs_path_join(cli_path_style(), f.env->cache_dir, "art");

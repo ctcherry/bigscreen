@@ -48,9 +48,9 @@ static void test_a_sync_asks_for_each_movies_art_through_mediacover(void)
     fake_radarr_serve_movies(&env->http, movies, 1);
     bs_core *core = start_and_sync(env);
     CHECK_INT(env->artwork.calls.count, 3);
-    CHECK_CALL(env, "request poster radarr:7:poster:111 " MC "7/poster.jpg key=radarr-key");
-    CHECK_CALL(env, "request fanart radarr:7:fanart:222 " MC "7/fanart.jpg key=radarr-key");
-    CHECK_CALL(env, "request clearlogo radarr:7:clearlogo:333 " MC "7/clearlogo.png key=radarr-key");
+    CHECK_CALL(env, "request poster radarr:7:poster:111 " MC "7/poster.jpg key=0f9e8d7c6b5a49382716f5e4d3c2b1a0");
+    CHECK_CALL(env, "request fanart radarr:7:fanart:222 " MC "7/fanart.jpg key=0f9e8d7c6b5a49382716f5e4d3c2b1a0");
+    CHECK_CALL(env, "request clearlogo radarr:7:clearlogo:333 " MC "7/clearlogo.png key=0f9e8d7c6b5a49382716f5e4d3c2b1a0");
     /* The handles asked for are the Screen Model's. */
     const bs_model_item *item = grid_item(core, 0);
     CHECK(item != NULL);
@@ -91,7 +91,7 @@ static void test_no_fanart_asks_for_a_backdrop_from_the_poster(void)
     fake_radarr_serve_movies(&env->http, movies, 1);
     bs_core *core = start_and_sync(env);
     CHECK_INT(env->artwork.calls.count, 1);
-    CHECK_CALL(env, "request poster radarr:7:poster:111 " MC "7/poster.jpg key=radarr-key backdrop");
+    CHECK_CALL(env, "request poster radarr:7:poster:111 " MC "7/poster.jpg key=0f9e8d7c6b5a49382716f5e4d3c2b1a0 backdrop");
     const bs_model_item *item = grid_item(core, 0);
     CHECK(item && item->images[BS_IMAGE_FANART] == NULL && item->images[BS_IMAGE_CLEARLOGO] == NULL);
     test_env_free(env);
@@ -169,8 +169,8 @@ static void test_a_changed_token_refetches_and_forgets_the_old_image(void)
     fake_artwork_reset(&env->artwork);
     start_and_sync(env); /* a restart runs the startup sync again */
     CHECK_CALL(env, "forget radarr:7:poster:111");
-    CHECK_CALL(env, "request poster radarr:7:poster:999 " MC "7/poster.jpg key=radarr-key");
-    CHECK_CALL(env, "request fanart radarr:7:fanart:222 " MC "7/fanart.jpg key=radarr-key");
+    CHECK_CALL(env, "request poster radarr:7:poster:999 " MC "7/poster.jpg key=0f9e8d7c6b5a49382716f5e4d3c2b1a0");
+    CHECK_CALL(env, "request fanart radarr:7:fanart:222 " MC "7/fanart.jpg key=0f9e8d7c6b5a49382716f5e4d3c2b1a0");
     CHECK_INT(fake_artwork_count(&env->artwork, "forget"), 1);
     test_env_free(env);
 }

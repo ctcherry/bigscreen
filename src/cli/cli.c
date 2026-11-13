@@ -321,11 +321,33 @@ static int run_check_files(bs_startup *startup)
     return rc;
 }
 
+static bool is_control(unsigned char c) { return c < 0x20 || c == 0x7f; }
+
+static bool has_control(const char *s)
+{
+    for (; *s; s++)
+        if (is_control((unsigned char)*s))
+            return true;
+    return false;
+}
+
+/* `s` for a line of prose: control characters (a CR, an ESC sequence from a
+ * Catalog Source's folder name) show as '?'. Free it. */
+static char *plain(const char *s)
+{
+    char *out = bs_xstrdup(s);
+    for (char *q = out; *q; q++)
+        if (is_control((unsigned char)*q))
+            *q = '?';
+    return out;
+}
+
 /* A TOML string: literal ('...') when it holds backslashes, so Windows
- * paths stay readable; basic ("...") otherwise. */
+ * paths stay readable; basic ("...") otherwise, with every control
+ * character escaped. */
 static void print_toml_string(const char *s)
 {
-    if (strchr(s, '\\') && !strchr(s, '\'') && !strchr(s, '\n')) {
+    if (strchr(s, '\\') && !strchr(s, '\'') && !has_control(s)) {
         printf("'%s'", s);
         return;
     }
@@ -337,6 +359,8 @@ static void print_toml_string(const char *s)
             fputs("\\n", stdout);
         else if (*p == '\t')
             fputs("\\t", stdout);
+        else if (is_control((unsigned char)*p))
+            printf("\\u%04X", (unsigned)(unsigned char)*p);
         else
             putchar(*p);
     }
@@ -418,20 +442,23 @@ static int run_paths(const bs_paths *paths, const bs_startup *startup, const cha
         const bs_path_suggestion *it = &s->items[i];
         const char *name = source_name(it->source);
         char *to = it->to ? shown_path(it->to) : NULL;
-        rules += !it->as_is;
+        char *to_p = to ? plain(to) : NULL, *root_p = plain(it->root_folder), *looked_p = plain(it->looked_for);
+        rules++; /* an as-is folder gets an identity rule: Path Mapping never passes a path through */
         if (it->as_is)
-            printf("✓ %s root folder %s is the same path on this machine; no rule needed.\n", name, it->root_folder);
+            printf("✓ %s root folder %s is the same path on this machine.\n", name, root_p);
         else if (to && it->by_name)
             printf("✓ %s root folder %s looks like %s (matched by folder name; it has no files yet).\n", name,
-                   it->root_folder, to);
+                   root_p, to_p);
         else if (to)
-            printf("✓ %s root folder %s is %s on this machine.\n", name, it->root_folder, to);
+            printf("✓ %s root folder %s is %s on this machine.\n", name, root_p, to_p);
         else {
             missing++;
-            printf("✗ %s root folder %s wasn't found %s (looked for \"%s\").\n", name, it->root_folder, where,
-                   it->looked_for);
+            printf("✗ %s root folder %s wasn't found %s (looked for \"%s\").\n", name, root_p, where, looked_p);
         }
         free(to);
+        free(to_p);
+        free(root_p);
+        free(looked_p);
     }
     if (s->search_cut_short)
         printf("! The search stopped after %d folders. Pass a --share-root closer to the media.\n",
@@ -445,13 +472,14 @@ static int run_paths(const bs_paths *paths, const bs_startup *startup, const cha
         free(shown);
         for (size_t i = 0; i < s->count; i++) {
             const bs_path_suggestion *it = &s->items[i];
-            if (it->as_is)
-                continue;
             const char *c = it->to ? "" : "#";
             putchar('\n');
-            if (!it->to)
-                printf("# %s root folder %s wasn't found %s: set to by hand.\n", source_name(it->source),
-                       it->root_folder, where);
+            if (!it->to) {
+                char *root_p = plain(it->root_folder);
+                printf("# %s root folder %s wasn't found %s: set to by hand.\n", source_name(it->source), root_p,
+                       where);
+                free(root_p);
+            }
             printf("%s[[path_map]]\n%sfrom = ", c, c);
             print_toml_string(it->from);
             printf("\n%sto = ", c);
@@ -506,13 +534,13 @@ static char *find_font_dir(void)
 
 /* `keys`: a plain window that shows every press, so a remote can be mapped.
  * Needs no config, takes no lock and starts no supervisor. */
-static int run_keys(const char *config_path)
+static int run_keys(const char *config_path, const char *home)
 {
     const bs_config_result *cr = NULL;
     bs_config_result *loaded = NULL;
     bs_fs_stat st;
     if (bs_host_fs()->stat(bs_host_fs()->self, config_path, &st) == 0) {
-        loaded = bs_config_load(bs_host_fs(), NULL, NULL, config_path);
+        loaded = bs_config_load(bs_host_fs(), home, NULL, config_path);
         cr = loaded;
     }
     const bs_config *config = cr ? cr->config : NULL;
@@ -905,7 +933,7 @@ int bs_cli_main(int argc, char **argv)
     char *share_root = opt.share_root ? bs_path_internal(host_style(), opt.share_root) : NULL;
     if (opt.keys) {
         /* Needs no config, no lock, no supervisor. */
-        int rc = run_keys(config_path);
+        int rc = run_keys(config_path, paths.home);
         free(share_root);
         free(config_path);
         bs_paths_free(&paths);

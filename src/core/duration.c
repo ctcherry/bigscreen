@@ -51,7 +51,8 @@ bool bs_duration_parse(const char *text, int64_t *out_ms)
         if (u == sizeof units / sizeof units[0])
             return false;
         p += strlen(units[u].name);
-        total += whole * units[u].ms + frac * units[u].ms / frac_div;
+        int64_t part = whole * units[u].ms + frac * units[u].ms / frac_div;
+        total = total > INT64_MAX - part ? INT64_MAX : total + part; /* saturate */
         any = true;
     }
     if (!any)

@@ -12,12 +12,15 @@
  *   "/data/tv"          root "/",  components data, tv
  *   "\\nas\Movies\x"    root "//", components nas, Movies, x
  *   "D:\Media"          root "D:", components Media
- * Empty components (doubled or trailing slashes) are dropped.
+ * Empty components (doubled or trailing slashes) are dropped. Matching uses
+ * each component in NFC (`norm`); the output is built from the components'
+ * original bytes (`parts`), so a name stored decomposed still opens.
  */
 typedef struct split_path {
     char *buf;     /* owns the component strings */
     char root[3];
     char **parts;
+    char **norm; /* parts[i] in NFC, for matching only */
     size_t count;
 } split_path;
 
@@ -30,7 +33,7 @@ static char *nfc(const char *s)
 static void split(const char *path, split_path *out)
 {
     *out = (split_path){0};
-    out->buf = nfc(path);
+    out->buf = bs_xstrdup(path);
     for (char *q = out->buf; *q; q++)
         if (*q == '\\')
             *q = '/';
@@ -61,13 +64,18 @@ static void split(const char *path, split_path *out)
         if (out->count == cap) {
             cap = cap ? cap * 2 : 8;
             out->parts = bs_xrealloc(out->parts, cap * sizeof *out->parts);
+            out->norm = bs_xrealloc(out->norm, cap * sizeof *out->norm);
         }
+        out->norm[out->count] = nfc(start);
         out->parts[out->count++] = start;
     }
 }
 
 static void split_free(split_path *s)
 {
+    for (size_t i = 0; i < s->count; i++)
+        free(s->norm[i]);
+    free(s->norm);
     free(s->buf);
     free(s->parts);
 }
@@ -101,7 +109,7 @@ static bool is_below(const split_path *from, const split_path *path)
         return false;
     bool fold = windows_style(from);
     for (size_t i = 0; i < from->count; i++)
-        if (!same_part(from->parts[i], path->parts[i], fold))
+        if (!same_part(from->norm[i], path->norm[i], fold))
             return false;
     return true;
 }
@@ -133,6 +141,17 @@ char *bs_path_below(const char *from, const char *path)
     split_free(&f);
     split_free(&p);
     return rest;
+}
+
+bool bs_path_same_folder(const char *a, const char *b)
+{
+    split_path x, y;
+    split(a, &x);
+    split(b, &y);
+    bool same = x.count == y.count && is_below(&x, &y);
+    split_free(&x);
+    split_free(&y);
+    return same;
 }
 
 char *bs_path_map(const bs_path_rule *rules, size_t count, bs_source_scope source, const char *path,
@@ -167,7 +186,9 @@ char *bs_path_map(const bs_path_rule *rules, size_t count, bs_source_scope sourc
         while (n > 1 && to[n - 1] == '/')
             n--;
         char *rest = join_rest(&p, best_depth);
-        if (!*rest)
+        if (!*rest && n == 2 && to[1] == ':')
+            out = bs_xasprintf("%.*s/", (int)n, to); /* "C:" alone means the current folder on C: */
+        else if (!*rest)
             out = bs_xstrndup(to, n);
         else if (n == 1 && to[0] == '/')
             out = bs_xasprintf("/%s", rest);

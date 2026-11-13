@@ -2,7 +2,9 @@
  * `bigscreen paths`: suggests a [[path_map]] rule for every Sonarr and
  * Radarr root folder. It asks each Catalog Source for its root folders and
  * one sample file per root folder. A root folder that is already the same
- * path on this machine needs no rule (the as-is check). The rest are
+ * path on this machine is found first (the as-is check) and gets an
+ * identity rule (from = to), because Path Mapping never passes a path through.
+ * The rest are
  * searched for under the share roots: one breadth-first search with every
  * root at depth 0, so the shallowest match wins, for a folder holding the
  * same trailing path components as the sample. A root folder with no files
@@ -74,7 +76,7 @@ typedef struct bs_path_suggestion {
     char *looked_for;       /* sample's path below the root folder, or its folder name */
     char *to;               /* the matching folder, or NULL */
     bool by_name;           /* matched by folder name only (no files yet) */
-    bool as_is;             /* the same path on this machine: no rule needed */
+    bool as_is;             /* the same path on this machine: the rule maps it to itself */
     char *drive;            /* found under a mapped drive: its label ("Z:"), else NULL */
 } bs_path_suggestion;
 

@@ -3,7 +3,8 @@
  * the path of the same file on the Media Share.
  *
  * A pure function of the [[path_map]] rules, the source and the path:
- *   - backslashes become '/', and Unicode is normalised to NFC;
+ *   - backslashes become '/', and each component is matched in NFC (the
+ *     output keeps the remaining components' own bytes);
  *   - the longest matching `from` wins, whatever the rule order, and only
  *     at a path-component boundary (/data/tv never matches /data/tvshows);
  *   - a rule with a `source` applies only to that source, and beats a
@@ -17,6 +18,7 @@
 #ifndef BS_PATH_MAP_H
 #define BS_PATH_MAP_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 #include "core/config.h"
@@ -31,5 +33,10 @@ char *bs_path_map(const bs_path_rule *rules, size_t count, bs_source_scope sourc
  * (normalisation, component boundary, Windows case folding): "" when they
  * are the same folder, NULL when `path` isn't under `from`. Free it. */
 char *bs_path_below(const char *from, const char *path);
+
+/* True when `a` and `b` name the same folder by the matcher's own
+ * comparison (normalisation, doubled or trailing separators, Windows case
+ * folding). */
+bool bs_path_same_folder(const char *a, const char *b);
 
 #endif

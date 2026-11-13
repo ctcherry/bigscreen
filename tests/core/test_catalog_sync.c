@@ -124,7 +124,7 @@ static void test_light_sync_fetches_every_movie_in_one_call(void)
     for (size_t i = 0; i < env->http.call_count; i++)
         if (strncmp(env->http.calls[i].url, "http://radarr.test", 18) == 0) {
             CHECK_STR(env->http.calls[i].url, FAKE_RADARR_MOVIES_URL);
-            CHECK_STR(env->http.calls[i].api_key, "radarr-key");
+            CHECK_STR(env->http.calls[i].api_key, "0f9e8d7c6b5a49382716f5e4d3c2b1a0");
         }
     CHECK_STR(grid_title(core, "tmdb:603"), "The Matrix");
     CHECK_STR(grid_title(core, "tmdb:604"), "The Matrix Reloaded");

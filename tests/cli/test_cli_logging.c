@@ -7,8 +7,8 @@
 #include "cli_harness_os.h"
 
 #define SOURCES                                                                            \
-    "[sonarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"s\"\n"                                 \
-    "[radarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"r\"\n"
+    "[sonarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"a1b2c3d4e5f60718293a4b5c6d7e8f90\"\n"                                 \
+    "[radarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"0f9e8d7c6b5a49382716f5e4d3c2b1a0\"\n"
 
 static void test_launch_logs_to_stderr_and_the_log_file(void)
 {
@@ -78,7 +78,7 @@ static void test_log_level_filters_messages(void)
 static void test_startup_failures_are_logged(void)
 {
     cli_env *env = cli_env_new();
-    cli_env_write_config(env, "[sonarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"s\"\n", 0600);
+    cli_env_write_config(env, "[sonarr]\nurl = \"http://127.0.0.1:1\"\napi_key = \"a1b2c3d4e5f60718293a4b5c6d7e8f90\"\n", 0600);
     cli_result r = cli_run(env, NULL);
     CHECK_INT(r.exit_code, 1);
     CHECK_CONTAINS(r.out, "[radarr] is missing.");
@@ -115,8 +115,8 @@ static void test_log_lines_reach_the_file_while_running(void)
     cli_env *env = cli_env_new();
     int port = 0;
     cli_sock silent = cli_os_listen(&port);
-    char *toml = bs_xasprintf("[sonarr]\nurl = \"http://127.0.0.1:%d\"\napi_key = \"s\"\n"
-                              "[radarr]\nurl = \"http://127.0.0.1:%d\"\napi_key = \"r\"\n",
+    char *toml = bs_xasprintf("[sonarr]\nurl = \"http://127.0.0.1:%d\"\napi_key = \"a1b2c3d4e5f60718293a4b5c6d7e8f90\"\n"
+                              "[radarr]\nurl = \"http://127.0.0.1:%d\"\napi_key = \"0f9e8d7c6b5a49382716f5e4d3c2b1a0\"\n",
                               port, port);
     cli_env_write_config(env, toml, 0600);
     cli_proc *p = cli_spawn(env, NULL, NULL, "--check", NULL);
