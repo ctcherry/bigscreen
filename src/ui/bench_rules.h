@@ -282,8 +282,15 @@ void bs_bench_stopped_note(char *out, size_t n, const char *phase, const char *l
 /* A phase the run never entered: an animating one fails (every run's
  * script has them all), the others (standby unless asked for) are absent. */
 bool bs_bench_absent_phase_fails(bool animating);
-/* The run passes: every bar held, the script reached its end, and Home
- * showed cards. */
-bool bs_bench_run_passes(bool bars_held, bool complete, bool gave_up);
+/* The run passes: every bar held, the script reached its end, Home showed
+ * cards, and the JSON (always asked for: BIGSCREEN_BENCH_JSON or
+ * ./bigscreen-bench.json) was written (ticket 81: an older passing JSON
+ * would otherwise stay at that path for whatever reads it). */
+bool bs_bench_run_passes(bool bars_held, bool complete, bool gave_up, bool json_written);
+/* `s` as a JSON string, quotes included: quote and backslash escaped,
+ * control characters as \u00XX (ticket 81: GL_RENDERER and the video
+ * backend are the driver's strings). Writes at most n bytes, always
+ * terminated when n > 0; returns the length it needed, as snprintf. */
+size_t bs_bench_json_escape(const char *s, char *out, size_t n);
 
 #endif

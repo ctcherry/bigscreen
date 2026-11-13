@@ -379,4 +379,35 @@ void bs_bench_stopped_note(char *out, size_t n, const char *phase, const char *l
 
 bool bs_bench_absent_phase_fails(bool animating) { return animating; }
 
-bool bs_bench_run_passes(bool bars_held, bool complete, bool gave_up) { return bars_held && complete && !gave_up; }
+bool bs_bench_run_passes(bool bars_held, bool complete, bool gave_up, bool json_written)
+{
+    return bars_held && complete && !gave_up && json_written;
+}
+
+size_t bs_bench_json_escape(const char *s, char *out, size_t n)
+{
+    size_t len = 0;
+    char tmp[8];
+#define PUT(str)                                                                                                  \
+    do {                                                                                                          \
+        for (const char *q_ = (str); *q_; q_++, len++)                                                            \
+            if (len + 1 < n)                                                                                      \
+                out[len] = *q_;                                                                                   \
+    } while (0)
+    PUT("\"");
+    for (; s && *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\')
+            snprintf(tmp, sizeof tmp, "\\%c", c);
+        else if (c < 0x20)
+            snprintf(tmp, sizeof tmp, "\\u%04x", c);
+        else
+            snprintf(tmp, sizeof tmp, "%c", c);
+        PUT(tmp);
+    }
+    PUT("\"");
+#undef PUT
+    if (n)
+        out[len < n ? len : n - 1] = '\0';
+    return len;
+}

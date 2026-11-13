@@ -462,16 +462,41 @@ static void test_a_run_that_stops_early_says_where(void)
 
 static void test_a_run_passes_only_when_complete(void)
 {
-    CHECK(bs_bench_run_passes(true, true, false));
-    CHECK(!bs_bench_run_passes(true, false, false)); /* stopped early: the bars held, the run didn't */
-    CHECK(!bs_bench_run_passes(false, true, false));
-    CHECK(!bs_bench_run_passes(true, true, true));
+    CHECK(bs_bench_run_passes(true, true, false, true));
+    CHECK(!bs_bench_run_passes(true, false, false, true)); /* stopped early: the bars held, the run didn't */
+    CHECK(!bs_bench_run_passes(false, true, false, true));
+    CHECK(!bs_bench_run_passes(true, true, true, true));
     CHECK(bs_bench_absent_phase_fails(true));   /* an animating phase that never ran */
     CHECK(!bs_bench_absent_phase_fails(false)); /* standby, not asked for */
 }
 
+/* Ticket 81 (US-18): the driver's strings are escaped, and a JSON that
+ * couldn't be written fails the run. */
+static void test_json_strings_are_escaped(void)
+{
+    char out[64];
+    CHECK_INT((int)bs_bench_json_escape("Mesa \"Intel\" C:\\x", out, sizeof out), 22);
+    CHECK_STR(out, "\"Mesa \\\"Intel\\\" C:\\\\x\"");
+    bs_bench_json_escape("a\tb\n", out, sizeof out);
+    CHECK_STR(out, "\"a\\u0009b\\u000a\"");
+    bs_bench_json_escape("", out, sizeof out);
+    CHECK_STR(out, "\"\"");
+    bs_bench_json_escape(NULL, out, sizeof out);
+    CHECK_STR(out, "\"\"");
+    char tiny[5];
+    CHECK_INT((int)bs_bench_json_escape("abcdef", tiny, sizeof tiny), 8); /* what it needed */
+    CHECK_STR(tiny, "\"abc");
+}
+
+static void test_a_json_not_written_fails_the_run(void)
+{
+    CHECK(!bs_bench_run_passes(true, true, false, false));
+}
+
 int main(void)
 {
+    RUN(test_json_strings_are_escaped);
+    RUN(test_a_json_not_written_fails_the_run);
     RUN(test_a_run_that_stops_early_says_where);
     RUN(test_a_run_passes_only_when_complete);
     RUN(test_our_windows_modules_are_ours_in_any_case_or_path);

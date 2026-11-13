@@ -1111,20 +1111,20 @@ static void add_bar(bar *bars, int *n, const char *pname, const char *what, doub
         bars[(*n)++] = (bar){pname, what, value, limit, unit, v, note};
 }
 
-/* A JSON string: quotes, backslashes and control characters escaped. */
+/* A JSON string: quotes, backslashes and control characters escaped
+ * (bench_rules.h). */
 static void json_str(FILE *f, const char *s)
 {
-    fputc('"', f);
-    for (; *s; s++) {
-        unsigned char c = (unsigned char)*s;
-        if (c == '"' || c == '\\')
-            fprintf(f, "\\%c", c);
-        else if (c < 0x20)
-            fprintf(f, "\\u%04x", c);
-        else
-            fputc(c, f);
+    char small[256];
+    size_t need = bs_bench_json_escape(s, small, sizeof small);
+    if (need < sizeof small) {
+        fputs(small, f);
+        return;
     }
-    fputc('"', f);
+    char *big = bs_xmalloc(need + 1);
+    bs_bench_json_escape(s, big, need + 1);
+    fputs(big, f);
+    free(big);
 }
 
 static void json_num(FILE *f, const char *key, double v, bool last)
@@ -1366,8 +1366,11 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
     bs_osfile_replace json;
     FILE *jf = bs_osfile_replace_begin(&json, b->json_path, 0666) == 0 ? json.file : NULL;
     if (jf) {
-        fprintf(jf, "{\n  \"backend\": \"%s\", \"gl_renderer\": \"%s\", \"width\": %d, \"height\": %d,\n", backend,
-                gl_renderer, fb_w, fb_h);
+        fprintf(jf, "{\n  \"backend\": ");
+        json_str(jf, backend ? backend : "");
+        fprintf(jf, ", \"gl_renderer\": ");
+        json_str(jf, gl_renderer ? gl_renderer : "");
+        fprintf(jf, ", \"width\": %d, \"height\": %d,\n", fb_w, fb_h);
         fprintf(jf, "  \"refresh_hz\": %.3f, \"vsync_budget_ms\": %.3f, \"pacing\": \"%s\", \"timer_queries\": %s,\n",
                 b->hz, budget, b->pacing_json, b->timer_queries ? "true" : "false");
         if (b->cold_ms < 0)
@@ -1875,7 +1878,6 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
     if (jf && json_bars)
         fprintf(jf, "\n");
     printf("\n%s\n", all ? "bench: all bars held" : "bench: BARS FAILED");
-    bool pass = bs_bench_run_passes(all, b->complete, b->gave_up);
     if (jf) {
         fprintf(jf, "  ],\n  \"complete\": %s, ", b->complete ? "true" : "false");
         if (!b->complete) {
@@ -1883,12 +1885,14 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             json_str(jf, b->stop_note);
             fprintf(jf, ", ");
         }
-        fprintf(jf, "\"pass\": %s\n}\n", pass ? "true" : "false");
+        /* What the JSON can say: the write's own outcome is known after it. */
+        fprintf(jf, "\"pass\": %s\n}\n", bs_bench_run_passes(all, b->complete, b->gave_up, true) ? "true" : "false");
     }
-    if (jf && bs_osfile_replace_commit(&json, false) == 0) {
+    bool written = jf && bs_osfile_replace_commit(&json, false) == 0;
+    if (written)
         printf("JSON written to %s\n", b->json_path);
-    } else {
-        printf("couldn't write %s\n", b->json_path);
-    }
+    else /* ticket 81: an older JSON there may say "pass" */
+        printf("couldn't write %s: the run fails (BIGSCREEN_BENCH_JSON says where it goes)\n", b->json_path);
+    bool pass = bs_bench_run_passes(all, b->complete, b->gave_up, written);
     return pass;
 }
