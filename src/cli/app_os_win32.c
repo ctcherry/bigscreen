@@ -53,7 +53,9 @@ static void put_display_back(void *display);
  * as soon as this returns. Stop playback (the Resume Point is saved), then
  * the closing order: put the Display back, stop listening, let go of the
  * mutex. The loop then quits as if the window had closed, if it gets the
- * time. */
+ * time. If the message came inside a call into the core (a mode switch),
+ * stopping playback waits for that call to return (bs_ui_end_session);
+ * the Display is put back here all the same. */
 static void session_ending(void *ctx)
 {
     bs_app_os *os = ctx;

@@ -27,3 +27,10 @@ Decided in the wayfinder ticket "Test isolation on Windows" (2026-11-09). A fixe
 - Linux keeps its lock in `$XDG_RUNTIME_DIR` unchanged. That's one per session, which for a real user is the same thing. The divergence: two copies with different `XDG_DATA_HOME` in one session still exclude each other on Linux. Nobody needs that changed.
 
 We rejected a test-only variable (e.g. `BIGSCREEN_INSTANCE`): it exists only for tests and can disagree with the folders actually in use.
+
+## Amendment: assertions, and a session end inside a mode switch
+
+Decided in the code review (findings DC-3 and UL-15, 2026-11-13).
+
+- **Crashes** include a failed assertion and `abort()`. In a GUI-subsystem exe the UCRT shows an "Assertion failed!" message box by default, and `libmpv-2.dll` shares the exe's UCRT; SDL's own assertion handler shows one too. Either would hold the process, and the switched mode, alive. So at start the exe sets the CRT's error mode to stderr (`_set_error_mode(_OUT_TO_STDERR)`), drops the abort message (`_set_abort_behavior(0, _WRITE_ABORT_MSG)`), and sets `SDL_HINT_ASSERT` to `abort`. That an assertion ends the process at once with no dialog is a must-pass check on the Windows test PC (W9a).
+- **Logoff and shutdown:** `WM_ENDSESSION` can arrive while the loop thread is inside a call into the core: a mode switch (`ChangeDisplaySettingsExW`) takes sent messages while it waits. Closing the session there would re-enter the Playback Controller mid-switch. So the loop counts its calls into the core; inside one, `WM_ENDSESSION` puts the Display back before returning as before, but saving the Resume Point waits until the call returns. If Windows ends the process first, that Resume Point is lost; the Display is still back.

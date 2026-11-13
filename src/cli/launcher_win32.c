@@ -12,6 +12,12 @@
  * windows (the app then closes as it does for Alt+F4), or, with no window
  * (a CLI command), end it with TerminateProcess.
  *
+ * The app writes UTF-8. In a console, WriteFile shows bytes in the
+ * console's output code page, which on a stock Windows console is 437 or
+ * 850, not UTF-8: so while it runs, the launcher sets the console's output
+ * code page to UTF-8, and puts the old one back before it exits, Ctrl+C
+ * included (DC-4). Into a pipe or a file the bytes go through untouched.
+ *
  * Windows only, Win32 and the CRT only: no core, no SDL.
  */
 #include <stdbool.h>
@@ -24,6 +30,31 @@
 
 static HANDLE app_process;
 static DWORD app_pid;
+
+/* The console's output code page before ours; 0 when we didn't change it.
+ * Put back once, by whichever of main and the console's event thread
+ * gets there first. */
+static volatile LONG old_output_cp;
+
+/* In a console (stdout or stderr is one), its output code page becomes
+ * UTF-8 for as long as we run. */
+static void console_utf8(void)
+{
+    DWORD mode;
+    if (!GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode) &&
+        !GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &mode))
+        return;
+    UINT cp = GetConsoleOutputCP();
+    if (cp && cp != CP_UTF8 && SetConsoleOutputCP(CP_UTF8))
+        InterlockedExchange(&old_output_cp, (LONG)cp);
+}
+
+static void console_restore(void)
+{
+    UINT cp = (UINT)InterlockedExchange(&old_output_cp, 0);
+    if (cp)
+        SetConsoleOutputCP(cp);
+}
 
 /* Writes a message to our stderr (UTF-16 to UTF-8; there is no app yet
  * whose output it could mix with). */
@@ -103,11 +134,15 @@ static BOOL CALLBACK close_window(HWND hwnd, LPARAM arg)
 }
 
 /* Runs on a thread of its own that Windows starts for the event. TRUE:
- * handled, so this launcher stays and keeps waiting for the app's exit. */
+ * handled, so this launcher stays and keeps waiting for the app's exit
+ * (and puts the code page back as it ends). The console closing, a log off
+ * or a shut down end the launcher here: the code page goes back first. */
 static BOOL WINAPI on_console_event(DWORD event)
 {
-    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT)
+    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) {
+        console_restore();
         return FALSE;
+    }
     close_ctx c = {.pid = app_pid};
     EnumWindows(close_window, (LPARAM)&c);
     if (!c.posted)
@@ -117,7 +152,7 @@ static BOOL WINAPI on_console_event(DWORD event)
 
 /* ---- Main --------------------------------------------------------------- */
 
-int wmain(void)
+static int run(void)
 {
     wchar_t *exe = app_path();
     if (!exe) {
@@ -206,4 +241,12 @@ int wmain(void)
     GetExitCodeProcess(app_process, &code);
     CloseHandle(app_process);
     return (int)code;
+}
+
+int wmain(void)
+{
+    console_utf8();
+    int code = run();
+    console_restore();
+    return code;
 }

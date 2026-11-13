@@ -19,6 +19,7 @@
 #include "ui/bench.h"
 #include "ui/bench_os.h"
 #include "ui/cold_start.h"
+#include "ui/core_calls.h"
 #include "ui/keep_awake.h"
 #include "ui/keep_awake_os.h"
 #include "ui/keys.h"
@@ -102,6 +103,7 @@ typedef struct loop {
     bool slept;             /* the loop slept since it (the next frame isn't back to back) */
     double paced_ms;        /* the sleep after the last swap while the swap doesn't wait (check_vsync_lie) */
     bs_pace_lie lie;        /* the swap not waiting for vsync (pace_rules.h) */
+    bs_core_calls calls;    /* inside a call into the core, for the session's end (core_calls.h) */
 } loop;
 
 /* The loop while run() runs, for bs_ui_end_session (loop thread only). */
@@ -391,7 +393,33 @@ static void on_window_display_changed(loop *L)
     L->dirty = true;
 }
 
+static void stop_for_closing(loop *L);
+
+/* Around the loop's calls into the core (core_calls.h): a session's end
+ * that came meanwhile (WM_ENDSESSION, taken inside the call) closes the
+ * session once the outermost call has returned. */
+static void core_enter(loop *L) { bs_core_calls_enter(&L->calls); }
+
+static void core_leave(loop *L)
+{
+    if (!bs_core_calls_leave(&L->calls))
+        return;
+    BS_LOG_I("ui", "the session is ending: the core's call returned, stopping as the window closes");
+    stop_for_closing(L);
+    L->quit = true;
+}
+
+static void handle_event_in_core(loop *L, const SDL_Event *e);
+
+/* Every event may feed the core (input, the workers' drains on a wake). */
 static void handle_event(loop *L, const SDL_Event *e)
+{
+    core_enter(L);
+    handle_event_in_core(L, e);
+    core_leave(L);
+}
+
+static void handle_event_in_core(loop *L, const SDL_Event *e)
 {
     /* A press before the first frame could start a Play (and a switch). */
     if (!L->targeted && (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
@@ -740,10 +768,12 @@ static bool showing_video(const loop *L, const bs_screen_model *model)
  * Player are gone (ticket 55). Again is harmless. */
 static void stop_for_closing(loop *L)
 {
+    core_enter(L);
     bs_core_closing(L->core);
     if (L->core)
         follow_playback(L, bs_core_model(L->core));
     hold_awake(L, bs_keep_awake_want(false, false, false)); /* the bench's too */
+    core_leave(L);
 }
 
 /* The cold start ends at the first Home frame with cards (as --bench
@@ -820,7 +850,9 @@ static void run(loop *L)
     running = L;
     while (!L->quit) {
         if (L->opt->poll_core) {
+            core_enter(L);
             bs_core *core = L->opt->poll_core(L->opt->core_ctx, L->core);
+            core_leave(L);
             if (core != L->core) {
                 L->core = core;
                 L->dirty = true;
@@ -829,14 +861,21 @@ static void run(loop *L)
             }
         }
         double now = bs_mono_ms();
-        if (L->bench && !bs_bench_poll(L->bench, L->core, now))
-            break;
+        if (L->bench) {
+            core_enter(L); /* the bench's own Actions */
+            bool more = bs_bench_poll(L->bench, L->core, now);
+            core_leave(L);
+            if (!more)
+                break;
+        }
         if (L->dev == DEV_FINISHING && bs_dev_end_due(L->shot_ms, now, false))
             break; /* not drawing (hidden, stalled): the shot is written all the same */
         int64_t dl = bs_core_next_deadline_ms(L->core);
+        core_enter(L);
         if (dl >= 0 && now >= (double)dl)
             bs_core_tick(L->core);
         after_input(L);
+        core_leave(L);
         if (L->quit)
             break; /* a Try again that gave no core leaves L->core NULL (ui.h) */
         check_fullscreen(L, now);
@@ -951,7 +990,9 @@ static void run(loop *L)
         if (L->dev != DEV_OFF) {
             int64_t next = bs_core_next_deadline_ms(L->core);
             bool settled = !mid_animation && (next < 0 || next > now);
+            core_enter(L); /* the dev actions */
             last = dev_after_draw(L, now, settled);
+            core_leave(L);
         }
         double swap_t0 = bs_mono_ms();
         bs_pacer_before_swap(L->pacer, swap_t0);
@@ -999,9 +1040,17 @@ bool bs_ui_end_session(void)
     loop *L = running;
     if (!L)
         return false;
+    L->quit = true;
+    if (!bs_core_calls_end_session(&L->calls)) {
+        /* Taken inside a call into the core (a mode switch): closing the
+         * session now would re-enter it. The caller puts the Display
+         * back now; core_leave closes the session (UL-15). */
+        BS_LOG_I("ui", "the session is ending inside a call into the core: stopping once it returns");
+        bs_ui_wake();
+        return true;
+    }
     BS_LOG_I("ui", "the session is ending: stopping as the window closes");
     stop_for_closing(L);
-    L->quit = true;
     bs_ui_wake(); /* the loop may be asleep in SDL_WaitEvent, which this message didn't end */
     return true;
 }
