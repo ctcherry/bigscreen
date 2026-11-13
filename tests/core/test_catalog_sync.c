@@ -448,6 +448,43 @@ static void test_arrival_survives_losing_the_catalog(void)
     test_env_free(env);
 }
 
+/* A Movie with a file, seen again unchanged, is not written again: a read
+ * only connection sees state.db's data_version stay put. */
+static int64_t data_version(sqlite3 *db)
+{
+    sqlite3_stmt *st;
+    int64_t out = -1;
+    if (sqlite3_prepare_v2(db, "PRAGMA data_version", -1, &st, NULL) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW)
+            out = sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    return out;
+}
+
+static void test_an_unchanged_radarr_sync_does_not_write_state_db(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.tmdb = 1, .title = "Alien", .file = "/m/a.mkv", .date_added = "2026-01-01T00:00:00Z"},
+        {.tmdb = 2, .title = "Aliens", .file = "/m/b.mkv", .date_added = "2026-01-02T00:00:00Z"},
+    };
+    fake_radarr_serve_movies(&env->http, movies, 2);
+    start_and_sync(env);
+    test_env_stop(env);
+    char *path = bs_dirs_state_db(&env->dirs);
+    sqlite3 *watcher = NULL;
+    CHECK(sqlite3_open_v2(path, &watcher, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK);
+    free(path);
+    int64_t before = data_version(watcher);
+    fake_clock_advance(&env->clock, 3600000);
+    start_and_sync(env);
+    CHECK_INT(fake_http_calls_to(&env->http, "http://radarr.test"), 2);
+    CHECK_INT(data_version(watcher), before);
+    sqlite3_close(watcher);
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
@@ -467,5 +504,6 @@ int main(void)
     RUN(test_an_upgrade_never_changes_arrival);
     RUN(test_a_file_that_comes_back_arrives_again);
     RUN(test_arrival_survives_losing_the_catalog);
+    RUN(test_an_unchanged_radarr_sync_does_not_write_state_db);
     return test_report();
 }

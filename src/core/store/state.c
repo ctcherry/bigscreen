@@ -90,6 +90,10 @@ static bool arrival_record(arrival_table *t, const char *key, bool has_file, int
     if (rc != SQLITE_ROW && rc != SQLITE_DONE)
         return false;
     arrival_row next = after_sighting(prev, has_file, date_added_ms, now_ms);
+    /* A Title that has a file and has not changed is not written again. */
+    if (prev.known && next.has_file == prev.has_file && next.arrival_ms == prev.arrival_ms &&
+        next.last_seen_without_file_ms == prev.last_seen_without_file_ms)
+        return true;
     bs_db_bind_text(t->put, 1, key);
     sqlite3_bind_int(t->put, 2, next.has_file);
     bind_or_null(t->put, 3, next.arrival_ms);

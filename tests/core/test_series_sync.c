@@ -449,6 +449,66 @@ static void test_an_unchanged_sonarr_sync_does_not_write_state_db(void)
     test_env_free(env);
 }
 
+/* ---- The Episode files in a reply --------------------------------------------- */
+
+/* One integer from catalog.db, NO_ROW without a row. */
+static int64_t catalog_int(test_env *env, const char *sql, const char *key)
+{
+    sqlite3 *db = open_db(bs_dirs_catalog_db(&env->dirs), SQLITE_OPEN_READONLY);
+    int64_t out = NO_ROW;
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, key, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW)
+            out = sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    return out;
+}
+
+/* A multi-episode file is one file: stored once, and both Episodes point
+ * at it. */
+static void test_a_file_shared_by_two_episodes_is_stored_once(void)
+{
+    test_env *env = test_env_new();
+    fake_episode eps[] = {
+        {1, 1, 1001, "Part one", "2025-01-10T02:00:00Z", 11, "2026-02-01T00:00:00Z", 0},
+        {1, 2, 1002, "Part two", "2025-01-10T02:00:00Z", 11, "2026-02-01T00:00:00Z", 0},
+        {1, 3, 1003, "Next", "2025-01-17T02:00:00Z", 12, "2026-02-02T00:00:00Z", 0},
+    };
+    fake_series series[] = {{.tvdb = 100, .title = "North of Night", .episodes = eps, .episode_count = 3}};
+    start_with_series(env, series, 1);
+    CHECK_INT(catalog_int(env, "SELECT count(*) FROM episode_file WHERE series_key = ?1", "tvdb:100"), 2);
+    CHECK_INT(catalog_int(env, "SELECT count(*) FROM episode_file WHERE series_key = ?1 AND sonarr_id = 11", "tvdb:100"),
+              1);
+    CHECK_INT(catalog_int(env, "SELECT episode_file_id FROM episode WHERE key = ?1", "tvdb:100:ep:1001"), 11);
+    CHECK_INT(catalog_int(env, "SELECT episode_file_id FROM episode WHERE key = ?1", "tvdb:100:ep:1002"), 11);
+    CHECK_INT(catalog_int(env, "SELECT episode_file_id FROM episode WHERE key = ?1", "tvdb:100:ep:1003"), 12);
+    test_env_free(env);
+}
+
+/* Sonarr says an Episode has a file but does not send it: nothing to play,
+ * as before. */
+static void test_an_episode_whose_file_is_not_in_the_reply_has_nothing_to_play(void)
+{
+    test_env *env = test_env_new();
+    fake_series series[] = {{.tvdb = 100, .title = "North of Night", .episodes = two_files, .episode_count = 2}};
+    fake_sonarr_serve(&env->http, series, 1);
+    char *url = fake_sonarr_episodes_url(1);
+    fake_http_respond(&env->http, url,  200,
+                      "[{\"seriesId\":1,\"tvdbId\":1001,\"episodeFileId\":11,\"seasonNumber\":1,"
+                      "\"episodeNumber\":1,\"title\":\"Pilot\",\"runtime\":45,\"hasFile\":true,"
+                      "\"monitored\":true,\"id\":10001}]");
+    free(url);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(catalog_int(env, "SELECT count(*) FROM episode WHERE series_key = ?1", "tvdb:100"), 1);
+    CHECK_INT(catalog_int(env, "SELECT episode_file_id FROM episode WHERE key = ?1", "tvdb:100:ep:1001"), 0);
+    CHECK_INT(catalog_int(env, "SELECT count(*) FROM episode_file WHERE series_key = ?1", "tvdb:100"), 0);
+    test_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_light_sync_fetches_the_series_list_then_episodes_per_series);
@@ -468,5 +528,7 @@ int main(void)
     RUN(test_a_sync_whose_catalog_half_was_lost_heals_at_the_next_sync);
     RUN(test_a_deleted_state_db_gets_its_arrival_back_at_the_next_sync);
     RUN(test_an_unchanged_sonarr_sync_does_not_write_state_db);
+    RUN(test_a_file_shared_by_two_episodes_is_stored_once);
+    RUN(test_an_episode_whose_file_is_not_in_the_reply_has_nothing_to_play);
     return test_report();
 }
