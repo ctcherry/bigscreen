@@ -10,6 +10,7 @@
 #include "core/util.h"
 #include "osfile/osfile.h"
 #include "platform/platform.h"
+#include "platform/switches.h"
 #include "ui/program_cache_rules.h"
 #include "ui/program_file.h"
 
@@ -35,8 +36,7 @@ void bs_program_cache_open(const char *cache_dir, uint64_t (*sources)(uint64_t d
 {
     free(PC.dir);
     PC.dir = NULL;
-    const char *exp = getenv("BIGSCREEN_EXP_PROGRAM_CACHE");
-    if (!cache_dir || (exp && strcmp(exp, "0") == 0))
+    if (!cache_dir || !bs_switch_on("BIGSCREEN_EXP_PROGRAM_CACHE"))
         return;
     GLint formats = 0;
     if (epoxy_gl_version() >= 41 || epoxy_has_gl_extension("GL_ARB_get_program_binary"))

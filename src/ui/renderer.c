@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "core/util.h"
+#include "platform/switches.h"
 #include "ui/accent.h"
 #include "ui/gfx.h"
 #include "ui/help_overlay.h"
@@ -62,8 +63,7 @@ bool bs_renderer_prewarm(bs_renderer *r)
 {
     if (bs_gfx_prewarm())
         return true;
-    const char *exp = getenv("BIGSCREEN_EXP_GLYPH_PREWARM");
-    return !(exp && strcmp(exp, "0") == 0) && bs_text_prewarm(r->text, 2.0);
+    return bs_switch_on("BIGSCREEN_EXP_GLYPH_PREWARM") && bs_text_prewarm(r->text, 2.0);
 }
 
 void bs_renderer_destroy(bs_renderer *r)

@@ -23,6 +23,7 @@
 #include "platform/http_curl.h"
 #include "platform/platform.h"
 #include "platform/share_roots_os.h"
+#include "platform/switches.h"
 #include "ui/bench_player.h"
 #include "ui/cold_start.h"
 #include "ui/keys.h"
@@ -972,6 +973,7 @@ int bs_cli_main(int argc, char **argv)
         BS_LOG_I("startup", "bigscreen %s, config %s", BS_BUILD, shown);
         free(shown);
     }
+    bs_switches_log(); /* which BIGSCREEN_* switches were set, and any this build doesn't read (XC-16) */
 
     int rc = opt.paths   ? run_paths(&paths, startup, config_path, share_root)
              : opt.check && opt.files ? run_check_files(startup)

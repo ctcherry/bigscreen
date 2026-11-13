@@ -15,6 +15,7 @@
 #include "platform/art_codec.h"
 #include "platform/art_io.h"
 #include "platform/art_store.h"
+#include "platform/switches.h"
 #include "ui/gfx.h"
 #include "ui/mono.h"
 #include "ui/prefetch_rules.h"
@@ -391,26 +392,11 @@ static void *loader_main(void *arg)
 
 static bool start_upload_thread(bs_textures *tc);
 
-/* An on/off setting from the environment: "0" is off. */
-static bool env_on(const char *name)
-{
-    const char *v = getenv(name);
-    return !(v && strcmp(v, "0") == 0);
-}
-
-/* The same, off by default ("1" is on). */
-static bool env_set(const char *name)
-{
-    const char *v = getenv(name);
-    return v && *v && strcmp(v, "0") != 0;
-}
-
 bs_textures *bs_textures_create(const char *art_dir, bs_art_store *store)
 {
     bs_textures *tc = bs_xcalloc(1, sizeof *tc);
-    tc->fit = env_on("BIGSCREEN_ART_FIT");
-    const char *pf = getenv("BIGSCREEN_EXP_PREFETCH");
-    tc->prefetch_env = pf && *pf ? env_set("BIGSCREEN_EXP_PREFETCH") : -1;
+    tc->fit = bs_switch_on("BIGSCREEN_ART_FIT");
+    tc->prefetch_env = bs_switch_auto("BIGSCREEN_EXP_PREFETCH");
     tc->cpu_ms_per_mib = CPU_MS_PER_MIB_PRIOR;
     tc->make_ms = MAKE_MS_PRIOR;
     tc->first_ms = FIRST_MS_PRIOR;
@@ -1410,8 +1396,8 @@ static void *upload_main(void *arg)
  * it). */
 static bool start_upload_thread(bs_textures *tc)
 {
-    const char *env = getenv("BIGSCREEN_UPLOAD_THREAD");
-    if (env && *env ? strcmp(env, "0") == 0 : !bs_upload_thread_by_default())
+    int a = bs_switch_auto("BIGSCREEN_UPLOAD_THREAD");
+    if (a < 0 ? !bs_upload_thread_by_default() : a == 0)
         return false;
     tc->up_ctx = bs_upload_context_create();
     if (!tc->up_ctx)

@@ -103,6 +103,16 @@ test('test_program_file',
   suite: 'ui',
 )
 
+# The environment switches (src/platform/switches.c): the reading rule,
+# the table and the start-up line, on every OS.
+test('test_switches',
+  executable('test_switches', files('platform/test_switches.c'),
+    include_directories: src_inc,
+    dependencies: platform_dep,
+  ),
+  suite: 'platform',
+)
+
 test('test_osfile',
   executable('test_osfile', files('platform/test_osfile.c') + osfile_test_os,
     include_directories: src_inc,

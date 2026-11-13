@@ -12,6 +12,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "platform/switches.h"
 #include "ui/cold_start.h"
 #include "ui/icons.h"
 #include "ui/mono.h"
@@ -647,8 +648,8 @@ static float premix_min_area(void)
 {
     static float min = -1;
     if (min < 0) {
-        const char *e = getenv("BIGSCREEN_EXP_PREMIX_MIN");
-        min = e && e[0] ? (float)atof(e) : 1.5f;
+        const char *e = bs_switch_text("BIGSCREEN_EXP_PREMIX_MIN");
+        min = e ? (float)atof(e) : 1.5f;
     }
     return min;
 }
