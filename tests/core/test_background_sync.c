@@ -637,6 +637,33 @@ static void test_a_retry_light_sync_does_not_skip_history(void)
     test_env_free(env);
 }
 
+/* A rename made while bigscreen was closed is in no history it asks for
+ * unless the first quick check after the restart asks from before it. */
+static void test_history_is_asked_from_before_the_restart(void)
+{
+    test_env *env = test_env_new();
+    start_home(env);
+    /* 00:15: Radarr dates its record 00:07 (and the light sync it asks for
+     * runs); Sonarr has nothing, so this machine's 00:15 stands in. */
+    history(env, "[{\"eventType\":\"downloadFolderImported\",\"date\":\"2026-11-09T00:07:00Z\"}]", "[]");
+    advance(env, QUICK);
+    history(env, "[]", "[]");
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2);
+    /* Closed for two hours: the start-up check is a light sync, and the
+     * first quick check after it asks from before the restart. */
+    test_env_stop(env);
+    fake_clock_advance(&env->clock, 2 * HOUR_MS);
+    test_env_start(env);
+    bs_core_tick(env->core);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 3);
+    CHECK_INT(calls(env, RADARR_HISTORY), 1);
+    advance(env, QUICK);
+    CHECK_INT(calls(env, RADARR_HISTORY), 2);
+    CHECK_STR(last_call(env, RADARR_HISTORY), RADARR_HISTORY "?date=2026-11-09T00:06:00Z");
+    CHECK_STR(last_call(env, SONARR_HISTORY), SONARR_HISTORY "?date=2026-11-09T00:14:00Z");
+    test_env_free(env);
+}
+
 static void test_the_intervals_come_from_the_config(void)
 {
     test_env *env = test_env_new();
@@ -1563,6 +1590,7 @@ int main(void)
     RUN(test_a_record_without_a_series_id_escalates_and_names_nothing);
     RUN(test_a_named_series_is_still_fetched_after_a_restart);
     RUN(test_a_retry_light_sync_does_not_skip_history);
+    RUN(test_history_is_asked_from_before_the_restart);
     RUN(test_the_intervals_come_from_the_config);
     RUN(test_refresh_catalog_on_home_runs_a_full_sweep_now);
     RUN(test_refresh_catalog_is_offered_on_an_empty_home_too);

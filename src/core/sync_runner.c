@@ -19,7 +19,11 @@
  *     any kind ended; history/since from the newest record the source has
  *     dated (until it has dated one, from when the last good quick check
  *     or full sweep started), less BS_HISTORY_OVERLAP_MS. A light sync
- *     leaves `since` where it was, unless there is none yet. Anything that
+ *     leaves `since` where it was, unless there is none yet. Each good
+ *     quick check and full sweep stores `since` (history_since_<src> in
+ *     catalog.db), and a start-up light sync takes it back, so the first
+ *     quick check after a restart asks for the history from before it
+ *     (a rename made while bigscreen was closed). Anything that
  *     may have changed a file escalates to a light sync at once; on Sonarr
  *     the Series history names are marked to be fetched by it. After a
  *     failed light sync or full sweep (or one that left Episodes out, or
@@ -125,9 +129,38 @@ static void finish_sonarr_sync(bs_sync_runner *r);
 
 /* ---- Lifecycle -------------------------------------------------------------- */
 
+/* The quick check's `since` from the last run (history_since_<src>), or
+ * -1. */
+static int64_t stored_since(sqlite3 *db, bs_source_kind kind)
+{
+    char *key = bs_xasprintf("history_since_%s", bs_source_key(kind));
+    char *value = bs_catalog_info(db, key);
+    free(key);
+    int64_t since = -1;
+    if (value) {
+        char *end;
+        long long ms = strtoll(value, &end, 10);
+        if (end != value && !*end && ms >= 0)
+            since = ms;
+    }
+    free(value);
+    return since;
+}
+
+static void store_since(sqlite3 *db, bs_source_kind kind, int64_t since)
+{
+    char *key = bs_xasprintf("history_since_%s", bs_source_key(kind));
+    char *value = bs_xasprintf("%lld", (long long)since);
+    if (!bs_catalog_set_info(db, key, value))
+        BS_LOG_W("sync", "%s: couldn't store when history was last asked from", bs_source_name(kind));
+    free(key);
+    free(value);
+}
+
 /* Per source, a full sweep if the last good one is older than
- * full_sweep_interval (or there is none), else a light sync. They start on
- * the first tick. */
+ * full_sweep_interval (or there is none), else a light sync, which keeps
+ * the last run's `since` (the window is then shorter than
+ * full_sweep_interval). They start on the first tick. */
 bs_sync_runner *bs_sync_runner_new(sqlite3 *db, const bs_config *config, const bs_ports *ports,
                                    const bs_sync_runner_callbacks *callbacks)
 {
@@ -149,6 +182,7 @@ bs_sync_runner *bs_sync_runner_new(sqlite3 *db, const bs_config *config, const b
         } else {
             s->next = CHECK_LIGHT;
             s->sweep_due_ms = mono + (config->full_sweep_interval_ms - age);
+            s->since_wall_ms = stored_since(db, (bs_source_kind)k);
         }
     }
     return r;
@@ -241,6 +275,9 @@ static void check_ended(bs_sync_runner *r, bs_source_kind kind, bool ok, bool pa
             if (since > s->since_wall_ms)
                 s->since_wall_ms = since;
         }
+        /* A light sync never moves it, so only these store it. */
+        if (ran != CHECK_LIGHT && s->since_wall_ms >= 0)
+            store_since(r->db, kind, s->since_wall_ms);
         if (ran != CHECK_QUICK)
             s->retry_light = partial;
         if (ran == CHECK_FULL) {
