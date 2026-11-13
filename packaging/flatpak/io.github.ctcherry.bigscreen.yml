@@ -224,39 +224,23 @@ modules:
 
   # --- bigscreen ---------------------------------------------------------
 
-  # The working tree as it is now (uncommitted changes included). yyjson and
-  # tomlc17 come from the repo's wraps; their tarballs are fetched here into
-  # Meson's packagecache because builds have no network.
+  # The tracked files of the working tree as they are now (uncommitted
+  # changes included, untracked files never), plus .bigscreen-commit:
+  # build-bundle.sh copies them, from `git ls-files`, into a staging folder
+  # and runs flatpak-builder on this manifest's copy there, so ../.. is that
+  # folder and not the repo. yyjson and tomlc17 come from the repo's wraps;
+  # their tarballs are fetched here into Meson's packagecache because builds
+  # have no network.
   - name: bigscreen
     buildsystem: meson
     config-opts:
+      - --buildtype=debugoptimized
       - -Dwerror=false
       # Link the yyjson wrap in; a shared one wouldn't be installed.
       - -Dyyjson:default_library=static
     sources:
       - type: dir
         path: ../..
-        skip:
-          - .git
-          - .claude
-          - .scratch
-          - build
-          - build-win
-          - packaging/flatpak/out
-          - packaging/windows/out
-          - subprojects/packagecache
-          - subprojects/tomlc17-R261003
-          - subprojects/yyjson-0.12.0
-          # Unpacked by the Windows build (README.md); unused here.
-          - subprojects/curl-8.12.1
-          - subprojects/freetype-2.15.0
-          - subprojects/harfbuzz-13.0.1
-          - subprojects/libjpeg-turbo-3.2.0
-          - subprojects/libpng-1.6.59
-          - subprojects/libwebp-1.6.0
-          - subprojects/sqlite-amalgamation-3540100
-          - subprojects/utf8proc-2.10.0
-          - subprojects/zlib-1.3.2
       - type: file
         url: https://github.com/cktan/tomlc17/archive/refs/tags/R261003.tar.gz
         dest: subprojects/packagecache
@@ -277,3 +261,7 @@ modules:
       - install -Dm644 "${FLATPAK_BUILDER_BUILDDIR}/packaging/flatpak/io.github.ctcherry.bigscreen.desktop" /app/share/applications/io.github.ctcherry.bigscreen.desktop
       # Icons: PNGs, scalable and symbolic, made by packaging/icons/update-icons.sh.
       - for f in "${FLATPAK_BUILDER_BUILDDIR}"/packaging/icons/hicolor/*/apps/*; do d=${f#"${FLATPAK_BUILDER_BUILDDIR}"/packaging/icons/}; install -Dm644 "$f" "/app/share/icons/$d"; done
+      # The statically linked wraps' licences, beside the ones flatpak-builder
+      # installs for the other modules.
+      - install -Dm644 "${FLATPAK_BUILDER_BUILDDIR}"/subprojects/yyjson-*/LICENSE "/app/share/licenses/${FLATPAK_ID}/yyjson/LICENSE"
+      - install -Dm644 "${FLATPAK_BUILDER_BUILDDIR}"/subprojects/tomlc17-*/LICENSE "/app/share/licenses/${FLATPAK_ID}/tomlc17/LICENSE"

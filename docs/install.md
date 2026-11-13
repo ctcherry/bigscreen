@@ -11,7 +11,7 @@ packaging/flatpak/build-bundle.sh      # makes packaging/flatpak/out/bigscreen.f
 packaging/flatpak/serve.sh             # serves it on port 8787 until you press Ctrl-C
 ```
 
-The first build takes a while (it compiles FFmpeg and mpv). Later builds only rebuild bigscreen itself, about 30 seconds. The bundle is the working tree as it is, uncommitted changes included. `out/BUILD.txt` says which commit it is. See `packaging/flatpak/README.md` for firewall notes and `--install` (installs it on the dev box too).
+The first build takes a while (it compiles FFmpeg and mpv). Later builds only rebuild bigscreen itself, about 30 seconds. The bundle is the tracked files of the working tree as they are, uncommitted changes included (untracked files are left out). The script first runs `tools/check.sh --debug-only` and builds nothing if it fails. `out/BUILD.txt` says which commit it is and whether the check passed. See `packaging/flatpak/README.md` for firewall notes and `--install` (installs it on the dev box too).
 
 ## 2. Install or update (linuxbox)
 

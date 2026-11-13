@@ -9,17 +9,22 @@
 #                                           runs this on every build, and the
 #                                           file is only rewritten when it changes
 #
-# It is git's short hash, with "+dirty" when the working tree has changes
-# (untracked files included). Without .git (the Flatpak build copies the
-# tree without it) it is the first line of .bigscreen-commit, which
-# build-bundle.sh writes, else "unknown".
+# It is the first line of .bigscreen-commit when that file exists (the
+# Flatpak build's copy of the tree has no .git; build-bundle.sh writes it
+# there). Else git's short hash, with "+dirty" when the working tree has
+# changes (untracked files included), but only when <repo> is itself the top
+# of a git checkout: a tree unpacked inside some other repository must not
+# be stamped with that repository's commit. Else "unknown" (a tarball or a
+# "Download ZIP"; tests/meson.build then expects no stamp).
 set -eu
 
 root=$1
-if rev=$(git -C "$root" rev-parse --short HEAD 2>/dev/null); then
-    if [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then rev="$rev+dirty"; fi
-elif [ -s "$root/.bigscreen-commit" ]; then
+if [ -s "$root/.bigscreen-commit" ]; then
     rev=$(head -n 1 "$root/.bigscreen-commit")
+elif top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null) &&
+     [ "$(cd "$top" && pwd -P)" = "$(cd "$root" && pwd -P)" ] &&
+     rev=$(git -C "$root" rev-parse --short HEAD 2>/dev/null); then
+    if [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then rev="$rev+dirty"; fi
 else
     rev=unknown
 fi
