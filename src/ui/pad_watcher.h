@@ -38,7 +38,12 @@ void bs_pad_watcher_stop(bs_pad_watcher *w);
  * may be NULL). False when it can't be watched (no evdev node): the caller
  * polls while it is connected. */
 bool bs_pad_watcher_add(bs_pad_watcher *w, uint32_t id, const char *path);
+/* Stops watching: marks the pad and pokes the thread, which closes the fd
+ * itself (never the caller: a read in flight must not meet a reused fd). */
 void bs_pad_watcher_remove(bs_pad_watcher *w, uint32_t id);
+/* The same, for an open nonblocking fd (Linux only; takes ownership, closes
+ * it on failure). The seam the race test feeds pipes through. */
+bool bs_pad_watcher_add_fd(bs_pad_watcher *w, uint32_t id, int fd);
 /* Why a pad isn't watched, for the log line "pad <id> <why>: polling ...". */
 const char *bs_pad_watcher_unwatched_why(void);
 
