@@ -6,18 +6,16 @@
 # static subprojects (--wrap-mode=forcefallback). This prefix holds only
 # what WrapDB lacks: SDL3 (CMake), libepoxy (Meson) and libmpv.
 #
-# libmpv comes from one of two places, BIGSCREEN_WIN_LIBMPV says which:
-#   prebuilt (the default for now): shinchiro's archive, pinned below;
-#   source: built from pinned sources by build-libmpv.sh (`mise run
-#           libmpv`), cached under $ROOT/libmpv/<key>/ (BT-6).
-# When the prebuilt archive is neither in $ROOT/mirror nor downloadable,
-# this builds from source instead and says so here and in BUILD.txt.
+# libmpv is built from pinned sources by build-libmpv.sh (`mise run
+# libmpv`) and cached under $ROOT/libmpv/<key>/ (BT-6). The third-party
+# prebuilt archive used before is gone: winbox checked the source-built
+# DLL against it on 2026-11-13 and it matched on every check.
 set -euo pipefail
 ROOT=${BIGSCREEN_WIN_ROOT:-$HOME/.cache/bigscreen-win}
 HERE=$(cd "$(dirname "$0")" && pwd)
 CROSS=$HERE/../../meson/cross/windows-x86_64.ini
 PREFIX=$ROOT/x86_64
-SRC=$ROOT/src MIRROR=$ROOT/mirror WORK=$ROOT/work
+SRC=$ROOT/src WORK=$ROOT/work
 JOBS=${JOBS:-$(nproc)}
 
 SDL_VER=3.4.20
@@ -26,13 +24,6 @@ SDL_URL=https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VER/SDL
 EPOXY_VER=1.5.10
 EPOXY_SHA=a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15
 EPOXY_URL=https://github.com/anholt/libepoxy/archive/refs/tags/$EPOXY_VER.tar.gz
-# shinchiro mpv-winbuild-cmake 20261109 (GPL, mpv v0.42.0-11-g8bc468896, client API 2.6).
-# Upstream deletes releases after ~30 days; the copy in $MIRROR lasts as long
-# as this cache does, and without either the build falls back to source.
-MPV_FILE=mpv-dev-x86_64-20261109-git-8bc468896e.7z
-MPV_SHA=4e888424015f7146893d03c4d40e2aaf9474d8d47e761bcc6a97489008a7e425
-MPV_URL=https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261109/$MPV_FILE
-MPV_API=2.6.0
 
 # The file appears under its own name only once its sha256 matches: a
 # download goes to $f.part, and an interrupted or wrong one (left from an
@@ -48,25 +39,14 @@ fetch() { # dir file url sha
   echo "$4  $f" | sha256sum -c --quiet -
 }
 command -v x86_64-w64-mingw32-clang >/dev/null || { echo "llvm-mingw not on PATH: run under 'mise exec'"; exit 1; }
-mkdir -p "$SRC" "$MIRROR" "$WORK" "$PREFIX"
+mkdir -p "$SRC" "$WORK" "$PREFIX"
 fetch "$SRC" SDL3-$SDL_VER.tar.gz "$SDL_URL" $SDL_SHA
 fetch "$SRC" libepoxy-$EPOXY_VER.tar.gz "$EPOXY_URL" $EPOXY_SHA
-LIBMPV=${BIGSCREEN_WIN_LIBMPV:-prebuilt} fallback=
-case "$LIBMPV" in
-    prebuilt|source) ;;
-    *) echo "BIGSCREEN_WIN_LIBMPV must be prebuilt or source, not '$LIBMPV'"; exit 1 ;;
+case "${BIGSCREEN_WIN_LIBMPV:-source}" in
+    source) ;;
+    *) echo "BIGSCREEN_WIN_LIBMPV: only 'source' is left (the prebuilt archive is no longer used)"; exit 1 ;;
 esac
-if [ "$LIBMPV" = prebuilt ] && ! fetch "$MIRROR" $MPV_FILE "$MPV_URL" $MPV_SHA; then
-    fallback="; FALLBACK: the prebuilt $MPV_FILE could not be had"
-    echo
-    echo "!!! The prebuilt libmpv ($MPV_FILE) is not in $MIRROR and can't be downloaded."
-    echo "!!! Building libmpv from source instead (build-libmpv.sh); BUILD.txt will say so."
-    echo
-    LIBMPV=source
-fi
-if [ "$LIBMPV" = source ]; then
-    MPV_BUILT=$("$HERE/build-libmpv.sh")
-fi
+MPV_BUILT=$("$HERE/build-libmpv.sh")
 
 # SDL3: shared (SDL3.dll ships in the zip), UCRT via llvm-mingw.
 rm -rf "$WORK/SDL3-$SDL_VER" "$WORK/sdl-build"
@@ -90,25 +70,16 @@ meson install -C "$WORK/epoxy-build"
 # "Requires.private: gl", which no .pc satisfies; Libs already has -lopengl32.
 sed -i '/^Requires.private: gl$/d' "$PREFIX/lib/pkgconfig/epoxy.pc"
 
-# libmpv: install the DLL, import lib and headers (and, built from source,
-# the licences of what is in it), write mpv.pc.
+# libmpv: install the DLL, import lib, headers and the licences of what is
+# in it, write mpv.pc.
 mkdir -p "$PREFIX/bin" "$PREFIX/lib/pkgconfig" "$PREFIX/include" "$PREFIX/share/licenses"
 rm -rf "$PREFIX/include/mpv" "$PREFIX/share/licenses/libmpv"
-if [ "$LIBMPV" = source ]; then
-    cp "$MPV_BUILT/bin/libmpv-2.dll" "$PREFIX/bin/"
-    cp "$MPV_BUILT/lib/libmpv.dll.a" "$PREFIX/lib/"
-    cp -r "$MPV_BUILT/include/mpv" "$PREFIX/include/"
-    cp -r "$MPV_BUILT/share/licenses/libmpv" "$PREFIX/share/licenses/"
-    MPV_API=$(sed -n 's/^Version: //p' "$MPV_BUILT/lib/pkgconfig/mpv.pc")
-    MPV_DESC="$(sed -n 's/^Description: .*(\(.*\))$/\1/p' "$MPV_BUILT/lib/pkgconfig/mpv.pc")$fallback"
-else
-    rm -rf "$WORK/mpv" && mkdir -p "$WORK/mpv"
-    7z x -y -o"$WORK/mpv" "$MIRROR/$MPV_FILE" >/dev/null
-    cp "$WORK/mpv/libmpv-2.dll" "$PREFIX/bin/"
-    cp "$WORK/mpv/libmpv.dll.a" "$PREFIX/lib/"
-    cp -r "$WORK/mpv/include/mpv" "$PREFIX/include/"
-    MPV_DESC="shinchiro $MPV_FILE"
-fi
+cp "$MPV_BUILT/bin/libmpv-2.dll" "$PREFIX/bin/"
+cp "$MPV_BUILT/lib/libmpv.dll.a" "$PREFIX/lib/"
+cp -r "$MPV_BUILT/include/mpv" "$PREFIX/include/"
+cp -r "$MPV_BUILT/share/licenses/libmpv" "$PREFIX/share/licenses/"
+MPV_API=$(sed -n 's/^Version: //p' "$MPV_BUILT/lib/pkgconfig/mpv.pc")
+MPV_DESC="$(sed -n 's/^Description: .*(\(.*\))$/\1/p' "$MPV_BUILT/lib/pkgconfig/mpv.pc")"
 cat > "$PREFIX/lib/pkgconfig/mpv.pc" <<PC
 prefix=$PREFIX
 libdir=\${prefix}/lib

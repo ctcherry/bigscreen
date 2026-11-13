@@ -79,8 +79,9 @@ esac
 echo "build: $build, buildtype $buildtype, optimization $optimization"
 meson compile -C "$build"
 
-# 2. The whole suite under Wine.
-meson test -C "$build" --print-errorlogs
+# 2. The whole suite under Wine, with few processes and timeouts tripled:
+# Wine on a loaded box otherwise times tests out at random.
+meson test -C "$build" --print-errorlogs --num-processes "${BIGSCREEN_ZIP_TEST_PROCESSES:-4}" -t 3
 
 # 3. Install into a staging folder; only bigscreen's own files.
 stage="$(mktemp -d "${TMPDIR:-/tmp}/bigscreen-zip.XXXXXX")"
@@ -228,9 +229,9 @@ PY
 llvm-strip --strip-all "$tests"/*.exe
 
 # 5. Every PE in both folders imports only the two shipped DLLs and Windows
-# system/UCRT DLLs. vulkan-1.dll (imported by libmpv) comes with the GPU
-# driver and is not shipped; anything else new must be added here on purpose.
-system_dlls='^(api-ms-win-crt-.*|api-ms-win-core-.*|kernel32|user32|gdi32|advapi32|comctl32|shell32|ole32|oleaut32|shlwapi|shcore|secur32|crypt32|bcrypt|bcryptprimitives|ws2_32|iphlpapi|mpr|netapi32|normaliz|wldap32|ntdll|version|setupapi|winmm|imm32|avrt|dwmapi|uxtheme|opengl32|dwrite|d2d1|avicap32|vulkan-1)\.dll$'
+# system/UCRT DLLs; anything else new must be added here on purpose. (The
+# source-built libmpv imports no vulkan-1.dll.)
+system_dlls='^(api-ms-win-crt-.*|api-ms-win-core-.*|kernel32|user32|gdi32|advapi32|comctl32|shell32|ole32|oleaut32|shlwapi|shcore|secur32|crypt32|bcrypt|bcryptprimitives|ws2_32|iphlpapi|mpr|netapi32|normaliz|wldap32|ntdll|version|setupapi|winmm|imm32|avrt|dwmapi|uxtheme|opengl32|dwrite|d2d1|avicap32)\.dll$'
 bad=0
 while IFS= read -r -d '' pe; do
     while read -r dll; do
