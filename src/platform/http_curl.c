@@ -97,7 +97,7 @@ void bs_curl_http_wait(void)
 
 void bs_curl_http_cleanup(void)
 {
-    bs_net_shutdown();
+    bs_net_shutdown_final(); /* a later submit is cancelled, never starts it again */
     /* Answers nobody drained (the window closed first). */
     pthread_mutex_lock(&H.lock);
     answer *a = H.head;

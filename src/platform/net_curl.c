@@ -159,6 +159,7 @@ void bs_net_get(const bs_http_request *request, const char *accept, bs_http_resp
 static struct {
     pthread_mutex_t lock;
     bool running;
+    bool final; /* bs_net_shutdown_final: never start again */
     atomic_bool stop;
     pthread_t thread;
     CURLM *multi;
@@ -241,12 +242,58 @@ static void *net_main(void *arg)
     return NULL;
 }
 
+/* After the final shutdown: submitted, not yet cancelled. Taken by the
+ * outermost submit on each thread, so a `done` that submits again only adds
+ * to it and the calls never nest. */
+static transfer *late_head, *late_tail;
+static _Thread_local bool late_cancelling;
+
+/* After the final shutdown: cancels `t` (and whatever its `done` submits)
+ * on the caller's thread, without libcurl (it may be cleaned up). */
+static void cancel_late(transfer *t)
+{
+    pthread_mutex_lock(&N.lock);
+    if (late_tail)
+        late_tail->next = t;
+    else
+        late_head = t;
+    late_tail = t;
+    pthread_mutex_unlock(&N.lock);
+    if (late_cancelling)
+        return; /* inside a `done`: the loop below, further out, takes it */
+    late_cancelling = true;
+    for (;;) {
+        pthread_mutex_lock(&N.lock);
+        transfer *batch = late_head;
+        late_head = late_tail = NULL;
+        pthread_mutex_unlock(&N.lock);
+        if (!batch)
+            break;
+        for (transfer *next; batch; batch = next) {
+            next = batch->next;
+            cancel(batch);
+        }
+    }
+    late_cancelling = false;
+}
+
 void bs_net_submit(const bs_http_request *request, const char *accept, bs_net_done_fn done, void *ctx)
 {
-    transfer *t = transfer_new(request, accept);
+    /* After the final shutdown libcurl may be cleaned up: no handle. */
+    pthread_mutex_lock(&N.lock);
+    bool final = N.final;
+    pthread_mutex_unlock(&N.lock);
+    transfer *t = final ? bs_xcalloc(1, sizeof *t) : transfer_new(request, accept);
     t->done = done;
     t->ctx = ctx;
     pthread_mutex_lock(&N.lock);
+    if (N.final && !N.running) {
+        /* Nothing may start the network thread again after the final
+         * shutdown (finding PL-4): cancel it, as one in flight would be. */
+        pthread_mutex_unlock(&N.lock);
+        cancel_late(t);
+        return;
+    }
     if (N.running && atomic_load(&N.stop)) {
         /* Shutting down: queue it for the thread's tail (or for
          * bs_net_shutdown after the join) to cancel. Never cancel here: from
@@ -283,9 +330,12 @@ void bs_net_submit(const bs_http_request *request, const char *accept, bs_net_do
     pthread_mutex_unlock(&N.lock);
 }
 
-void bs_net_shutdown(void)
+/* `final` is set with `stop`, so a submit that sees it while the thread
+ * still runs is queued and cancelled with the rest. */
+static void shutdown_thread(bool final)
 {
     pthread_mutex_lock(&N.lock);
+    N.final = N.final || final;
     bool running = N.running;
     if (running) {
         atomic_store(&N.stop, true);
@@ -315,3 +365,7 @@ void bs_net_shutdown(void)
         }
     }
 }
+
+void bs_net_shutdown(void) { shutdown_thread(false); }
+
+void bs_net_shutdown_final(void) { shutdown_thread(true); }

@@ -31,7 +31,8 @@ size_t bs_curl_http_drain(void (*deliver)(void *ctx, uint64_t id, bs_http_respon
  * callers such as --sync-once). */
 void bs_curl_http_wait(void);
 
-/* Stops the network thread and frees undelivered answers; call at exit. */
+/* Stops the network thread for good (a later submit is cancelled) and
+ * frees undelivered answers; call once, at exit. */
 void bs_curl_http_cleanup(void);
 
 #endif

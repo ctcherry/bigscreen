@@ -336,7 +336,10 @@ static void on_fetched(void *ctx, bs_http_response *response)
     }
     pthread_mutex_lock(&a->lock);
     a->in_flight--;
-    if (ok) {
+    /* Stopping: the workers are gone or going, so nothing would decode it
+     * (finding PL-4). */
+    bool stopping = a->stop;
+    if (ok && !stopping) {
         o->kind = OP_DECODE;
         o->body = response->body;
         o->body_len = response->body_len;
@@ -353,7 +356,7 @@ static void on_fetched(void *ctx, bs_http_response *response)
     pthread_mutex_unlock(&a->lock);
     bs_http_response_clear(response);
     if (o) {
-        if (cancelled)
+        if (cancelled || stopping)
             finish(a, o->handle, false);
         else
             fail(a, o->handle);
@@ -560,6 +563,12 @@ static bool do_request(bs_artwork *a, op *o)
         return false;
     }
     pthread_mutex_lock(&a->lock);
+    if (a->stop) {
+        /* Stopped during the cache check: no download from here on
+         * (finding PL-4). */
+        pthread_mutex_unlock(&a->lock);
+        return false;
+    }
     if (o->urgent || take_early(a, o->handle))
         push_urgent(&a->fetch_wait, o);
     else
