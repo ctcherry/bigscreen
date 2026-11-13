@@ -132,13 +132,11 @@ void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h);
 
 /* Ticket 39: the playback screen came up over the screens beneath (true)
  * or went (false). Up: the art the last frame showed stays on the GPU
- * until it goes (BIGSCREEN_EXP_PIN_COVERED=0: it may be evicted as
- * usual). Gone: with uploads on the loop, storage of the size of that
- * backdrop goes into the pool now, before the first frame back, so
+ * until it goes. Gone: with uploads on the loop, storage of the size of
+ * that backdrop goes into the pool now, before the first frame back, so
  * nothing on those frames waits for the driver to allocate one, and the
- * driver's first allocation since playback happens there
- * (BIGSCREEN_EXP_RETURN_STORAGE=0: not). New storage in the next frames
- * is logged with what it was for. Returns the ms it took. */
+ * driver's first allocation since playback happens there. New storage in
+ * the next frames is logged with what it was for. Returns the ms it took. */
 double bs_textures_cover(bs_textures *tc, bool covered);
 /* Ticket 57: the first frame is on screen (the loop calls it once, after
  * its swap). With uploads on the loop, storage of the size Home's first

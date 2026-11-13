@@ -288,7 +288,7 @@ struct bs_textures {
     uint8_t *ring_map;    /* mapped for good (GL_ARB_buffer_storage), else NULL: mapped per chunk */
     size_t ring_head, ring_used;
     bool storage;         /* immutable texture storage */
-    bool warmed;          /* warm_up_storage has run */
+    bool ring_early;      /* the first begin_frame has made the staging ring (loop uploads) */
     struct up_frame {
         GLsync fence;     /* after the frame's chunks */
         GLuint q[2];      /* GL timestamps around them */
@@ -298,11 +298,9 @@ struct bs_textures {
     } frames[FRAMES];
     int frame_first, frame_count;
     double gpu_ms_per_mib; /* the uploads' GPU time, measured */
-    /* Ticket 39, across playback: the art the covered screen showed stays
-     * (BIGSCREEN_EXP_PIN_COVERED), storage for the return is made before
-     * the page's first frame (BIGSCREEN_EXP_RETURN_STORAGE), and the first
-     * frames back are watched. */
-    bool pin_covered, return_storage;
+    /* Ticket 39, across playback: the art the covered screen showed stays,
+     * storage for the return is made before the page's first frame, and
+     * the first frames back are watched. */
     bool covered;
     double covered_ms;           /* monotonic ms the playback screen came up */
     bs_ptr_list pinned;
@@ -510,12 +508,6 @@ bs_textures *bs_textures_create(const char *art_dir, bs_art_store *store)
     tc->pump = env_on("BIGSCREEN_UPLOAD_PUMP");
     const char *pf = getenv("BIGSCREEN_EXP_PREFETCH");
     tc->prefetch_env = pf && *pf ? env_set("BIGSCREEN_EXP_PREFETCH") : -1;
-    tc->pin_covered = env_on("BIGSCREEN_EXP_PIN_COVERED");
-    tc->return_storage = env_on("BIGSCREEN_EXP_RETURN_STORAGE");
-    if (!tc->pin_covered || !tc->return_storage)
-        BS_LOG_I("ui", "across playback: the covered screen's art %s, storage for the return %s",
-                 tc->pin_covered ? "kept" : "evictable (BIGSCREEN_EXP_PIN_COVERED=0)",
-                 tc->return_storage ? "made before the first frame" : "made on the frames (BIGSCREEN_EXP_RETURN_STORAGE=0)");
     tc->return_storage_max_ms = -1;
     tc->cpu_ms_per_mib = CPU_MS_PER_MIB_PRIOR;
     tc->make_ms = MAKE_MS_PRIOR;
@@ -1086,8 +1078,8 @@ static double estimate(double est, double sample, double weight)
     return (1 - weight) * est + weight * sample;
 }
 
-/* The staging ring, made the first time the loop has art to upload; false
- * if it can't be (then nothing uploads: logged). */
+/* The staging ring, made in the first begin_frame; false if it can't be
+ * (then nothing uploads: logged). */
 static bool ring_ready(bs_textures *tc)
 {
     if (tc->ring_tried)
@@ -1232,73 +1224,9 @@ static bool start_upload(bs_textures *tc, entry *e)
     return !reused;
 }
 
-/* Ticket 27: on winbox (NVIDIA) the first new storage of the first
- * session after install took 26-37 ms, a driver warm-up, and it fell on
- * the frame that made the first art. Before the first frame, this makes
- * one small texture the way art is made (RGBA8 storage with its mip
- * chain, then rows copied in from the staging buffer) and deletes it, so
- * the driver has warmed up before the first art. Not in the idle prewarm:
- * the first idle moment comes after the first screen's fade-in, about
- * 0.5 s after the first art's upload. Only when the loop uploads: the
- * upload thread makes storage in its own context, off the loop. Nothing
- * is on the GPU yet, so the staging ring is free; a buffer of its own
- * otherwise. BIGSCREEN_EXP_STORAGE_WARMUP=0 turns it off. */
-#define WARM_SIDE 256
-
-static void warm_up_storage(bs_textures *tc)
-{
-    tc->warmed = true;
-    if (tc->gl_thread || !env_on("BIGSCREEN_EXP_STORAGE_WARMUP") || !ring_ready(tc))
-        return;
-    int levels = bs_image_mip_levels(WARM_SIDE, WARM_SIDE);
-    size_t n = (size_t)WARM_SIDE * WARM_SIDE * 4;
-    double t0 = bs_mono_ms();
-    GLuint id = 0;
-    glGenTextures(1, &id);
-    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0); /* NULL below is "no pixels", not an offset */
-    glBindTexture(GL_TEXTURE_2D, id);
-    if (tc->storage)
-        glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, WARM_SIDE, WARM_SIDE);
-    for (int l = 0; !tc->storage && l < levels; l++) {
-        int side = WARM_SIDE >> l > 0 ? WARM_SIDE >> l : 1;
-        glTexImage2D(GL_TEXTURE_2D, l, GL_RGBA8, side, side, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    }
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels - 1);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    double t1 = bs_mono_ms();
-    uint8_t *zeros = bs_xcalloc(1, n);
-    GLuint pbo = 0;
-    size_t off = 0;
-    bool ring = tc->frame_count == 0 && tc->ring_used == 0 && tc->ring_head + n <= RING_BYTES;
-    if (ring) {
-        off = tc->ring_head;
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, tc->ring);
-        if (tc->ring_map)
-            memcpy(tc->ring_map + off, zeros, n);
-        else
-            glBufferSubData(GL_PIXEL_UNPACK_BUFFER, (GLintptr)off, (GLsizeiptr)n, zeros);
-    } else {
-        glGenBuffers(1, &pbo);
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
-        glBufferData(GL_PIXEL_UNPACK_BUFFER, (GLsizeiptr)n, zeros, GL_STREAM_DRAW);
-    }
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, WARM_SIDE, WARM_SIDE, GL_RGBA, GL_UNSIGNED_BYTE,
-                    (const void *)(uintptr_t)off);
-    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-    if (pbo)
-        glDeleteBuffers(1, &pbo);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glDeleteTextures(1, &id);
-    double t2 = bs_mono_ms();
-    free(zeros);
-    BS_LOG_I("ui", "art storage warmed up before the first frame: new storage %.2f ms, first copy %.2f ms "
-                   "(%dx%d, %d levels, %s)",
-             t1 - t0, t2 - t1, WARM_SIDE, WARM_SIDE, levels, ring ? "staging ring" : "own buffer");
-}
-
 /* Ticket 57: on winbox (NVIDIA) the first card's new storage at
- * launch took 21-40 ms (a 240x360 poster with mips), even after
- * warm_up_storage: the driver's first storage of that size. Once the
+ * launch took 21-40 ms (a 240x360 poster with mips): the driver's first
+ * storage of that size. Once the
  * first frame is on screen, storage of the size Home's first poster and
  * landscape cards decode at on this framebuffer (texture_rules.h), with
  * their mip chains, is made and pooled, where those uploads take it. The
@@ -2131,8 +2059,17 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kin
 
 void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms)
 {
-    if (!tc->warmed) /* the first frame: no art loaded yet */
-        warm_up_storage(tc);
+    if (!tc->ring_early) {
+        /* The first frame, no art loaded yet: the staging ring (16 MB) is
+         * made now, not on the frame that uploads the first art, and with
+         * it what the first cards' storage needs to know (tc->storage).
+         * A warm-up texture made here too (ticket 27) did not take the
+         * driver's first-storage cost off the first card on winbox
+         * (2026-11-13), so it is gone. */
+        tc->ring_early = true;
+        if (!tc->gl_thread)
+            ring_ready(tc);
+    }
     take_loads(tc, now_ms, budget_ms, budget_ms < BS_UPLOAD_BUDGET_IDLE_MS ? F_ANIM : F_IDLE);
     tc->ready_shown = 0;
     tc->return_frames += tc->frame < tc->return_until;
@@ -2201,8 +2138,8 @@ void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h)
  * in the pool, where the next upload of that size takes it. Made even
  * with one of that size pooled already: it is also the driver's first
  * allocation since playback (a mode switch back, mpv's video freed),
- * which may cost what the session's very first did (warm_up_storage),
- * and that cost belongs here rather than on a frame. ms, or -1 if it
+ * which may cost what the session's very first did, and that cost
+ * belongs here rather than on a frame. ms, or -1 if it
  * can't be (the upload thread makes its own storage). */
 static double make_return_storage(bs_textures *tc, int w, int h)
 {
@@ -2239,14 +2176,14 @@ double bs_textures_cover(bs_textures *tc, bool covered)
         for (size_t i = 0; i < BUCKETS; i++)
             for (entry *e = tc->buckets[i]; e; e = e->next)
                 if (e->drawn && e->drawn == tc->frame) {
-                    e->pinned = tc->pin_covered;
+                    e->pinned = true;
                     bs_ptr_list_push(&tc->pinned, e);
                     ready += e->state == E_READY;
                     bytes += e->state == E_READY ? e->bytes : 0;
                 }
-        BS_LOG_I("ui", "playback screen up: the screen beneath showed %zu art textures (%zu on the GPU, %.1f MB), %s",
-                 tc->pinned.count, ready, (double)bytes / MIB,
-                 tc->pin_covered ? "kept across playback" : "evictable (BIGSCREEN_EXP_PIN_COVERED=0)");
+        BS_LOG_I("ui", "playback screen up: the screen beneath showed %zu art textures (%zu on the GPU, %.1f MB), "
+                       "kept across playback",
+                 tc->pinned.count, ready, (double)bytes / MIB);
         return 0;
     }
     /* Back: unpinned (the page asks for them again in its first frame),
@@ -2266,16 +2203,15 @@ double bs_textures_cover(bs_textures *tc, bool covered)
     tc->return_until = tc->frame + RETURN_FRAMES;
     if (!bw)
         bw = tc->fb_w, bh = tc->fb_h;
-    double made = tc->return_storage ? make_return_storage(tc, bw, bh) : -1;
+    double made = make_return_storage(tc, bw, bh);
     if (made > tc->return_storage_max_ms)
         tc->return_storage_max_ms = made;
     char storage[96];
     if (made >= 0)
         snprintf(storage, sizeof storage, "storage for a %dx%d backdrop made and pooled in %.2f ms", bw, bh, made);
     else
-        snprintf(storage, sizeof storage, "%s", !tc->return_storage ? "no storage made (BIGSCREEN_EXP_RETURN_STORAGE=0)"
-                                              : tc->gl_thread         ? "storage made on the upload thread"
-                                                                      : "no storage made (no texture storage)");
+        snprintf(storage, sizeof storage, "%s",
+                 tc->gl_thread ? "storage made on the upload thread" : "no storage made (no texture storage)");
     BS_LOG_I("ui", "playback screen gone after %.1f s: %zu of the %zu art textures the screen beneath showed still on "
                    "the GPU; %s before the first frame back",
              (t0 - tc->covered_ms) / 1000.0, kept, shown, storage);
