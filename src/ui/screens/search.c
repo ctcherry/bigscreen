@@ -226,6 +226,7 @@ static void draw_results(search_paint *p, bs_paint_ctx *ctx, const bs_screen_mod
     float scroll = (float)bs_tween_value(&p->scroll, ctx->now_ms);
     bs_rect clip = bs_scroll_clip(L->top, scroll, 0);
     bs_gfx_clip(&clip);
+    bs_hit_clip(&clip);
     int first, last;
     bs_grid_visible_rows(L, scroll, count, RING_GLOW, &first, &last);
     int rows = (count + L->columns - 1) / L->columns;
@@ -271,6 +272,7 @@ static void draw_results(search_paint *p, bs_paint_ctx *ctx, const bs_screen_mod
     }
     bs_gfx_set_alpha(alpha);
     bs_gfx_clip(NULL);
+    bs_hit_clip(NULL);
 }
 
 static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)

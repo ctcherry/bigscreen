@@ -10,11 +10,36 @@ typedef struct hit {
 
 static hit *hits;
 static size_t hit_count, hit_cap;
+static bs_rect clip;
+static bool clipped;
 
-void bs_hits_begin(void) { hit_count = 0; }
+void bs_hits_begin(void)
+{
+    hit_count = 0;
+    clipped = false;
+}
+
+void bs_hit_clip(const bs_rect *r)
+{
+    clipped = r != NULL;
+    if (r)
+        clip = *r;
+}
+
+/* r cut to the clip in force (US-7). */
+static bs_rect cut(bs_rect r)
+{
+    if (!clipped)
+        return r;
+    float x0 = r.x > clip.x ? r.x : clip.x, y0 = r.y > clip.y ? r.y : clip.y;
+    float x1 = r.x + r.w < clip.x + clip.w ? r.x + r.w : clip.x + clip.w;
+    float y1 = r.y + r.h < clip.y + clip.h ? r.y + r.h : clip.y + clip.h;
+    return (bs_rect){x0, y0, x1 - x0, y1 - y0};
+}
 
 static void add_hit(bs_pointer_target t, bs_rect r, int edge)
 {
+    r = cut(r);
     if (r.w <= 0 || r.h <= 0)
         return;
     if (hit_count == hit_cap) {

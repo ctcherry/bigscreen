@@ -126,6 +126,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
                              m->overlay.title, BS_COLOR_TEXT);
     bs_rect window = {0, LIST_TOP - 6, BS_CANVAS_W, LIST_BOTTOM - LIST_TOP + 12};
     bs_gfx_clip(&window);
+    bs_hit_clip(&window);
     for (size_t k = 0; k < m->overlay.section_count; k++) {
         const bs_model_section *s = &m->overlay.sections[k];
         float base = row_top(m, (int)k, 0);
@@ -163,11 +164,13 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     if (m->overlay.focus.section >= 0 && m->overlay.focus.item >= 0) {
         bs_rect reach = bs_rect_outset(window, BS_FOCUS_REACH);
         bs_gfx_clip(&reach);
+        bs_hit_clip(&reach);
         float y = LIST_TOP + (float)bs_tween_value(&p->ring_y, ctx->now_ms) - (float)scroll;
         bs_rect r = {x - BS_RING_GAP, y - BS_RING_GAP, ROW_W + 2 * BS_RING_GAP, ROW_H + 2 * BS_RING_GAP};
         bs_gfx_ring(r, RADIUS + BS_RING_GAP, BS_RING_WIDTH, BS_RING_GLOW, bs_accent());
     }
     bs_gfx_clip(NULL);
+    bs_hit_clip(NULL);
 }
 
 const bs_painter bs_painter_track_picker = {

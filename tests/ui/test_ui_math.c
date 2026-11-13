@@ -531,6 +531,58 @@ static void test_the_pointer_finds_the_item_drawn_under_it(void)
     CHECK_INT(bs_hits_find(140, 140, false).section, BS_TARGET_NONE);
 }
 
+/* US-7: at the end of a grid the top visible row is half under the
+ * heading, cut by the cards' clip. Its hit rects are cut too, so the Sort
+ * and Unwatched buttons (registered first, as movies_grid.c does) are
+ * still found where they are drawn. */
+static void test_a_clipped_card_never_covers_the_grids_header(void)
+{
+    bs_model_section content[2] = {{0}};
+    bs_screen_model m = {.sections = content, .section_count = 2};
+    bs_grid_layout g = bs_grid_layout_posters(7);
+    int count = 21; /* three rows, focus in the last */
+    float scroll = bs_grid_scroll_for_focus(&g, 20, count);
+    float right = g.left + 7 * g.card_w + 6 * g.gap_x;
+    bs_hits_begin();
+    bs_rect sort = {right - 300, 128 - 42, 300, 60}; /* the header's Sort button */
+    bs_hit_item(&m, &content[0], 0, sort);
+    bs_rect clip = bs_scroll_clip(g.top, scroll, 0);
+    bs_hit_clip(&clip);
+    int first, last, hits = 0;
+    bs_grid_visible_rows(&g, scroll, count, BS_RING_GLOW, &first, &last);
+    for (int row = first; row <= last; row++) {
+        float fade = (bs_grid_cell(&g, row * 7).y + g.card_h - scroll - g.top) / (g.card_h * 0.6f);
+        if (fade < 0.5f)
+            continue;
+        for (int i = row * 7; i < row * 7 + 7 && i < count; i++) {
+            bs_rect r = bs_grid_cell(&g, i);
+            r.y -= scroll;
+            bs_hit_item(&m, &content[1], i, (bs_rect){r.x - g.gap_x / 2, r.y - g.gap_y / 2, r.w + g.gap_x, r.h + g.gap_y});
+            hits++;
+        }
+    }
+    bs_hit_clip(NULL);
+    CHECK(hits > 7); /* the half-hidden top row is registered */
+    bs_pointer_target t = bs_hits_find(sort.x + 150, sort.y + 30, false);
+    CHECK_INT(t.section, 0);
+    CHECK_INT(t.item, 0);
+    /* The top row is still found below the clip's edge... */
+    t = bs_hits_find(g.left + g.card_w / 2, g.top + 10, false);
+    CHECK_INT(t.section, 1);
+    CHECK_INT(t.item, first * 7);
+    /* ...and nothing of it above. */
+    CHECK_INT(bs_hits_find(g.left + g.card_w / 2, g.top - 10, false).section, BS_TARGET_NONE);
+    /* A rect wholly outside the clip is not registered at all; a new
+     * frame lifts the clip. */
+    bs_hits_begin();
+    bs_hit_clip(&clip);
+    bs_hit_item(&m, &content[1], 3, (bs_rect){500, 20, 100, 100});
+    CHECK_INT(bs_hits_find(550, 50, false).section, BS_TARGET_NONE);
+    bs_hits_begin();
+    bs_hit_item(&m, &content[1], 3, (bs_rect){500, 20, 100, 100});
+    CHECK_INT(bs_hits_find(550, 50, false).item, 3);
+}
+
 static void test_pixels_map_back_to_the_canvas(void)
 {
     float x, y;
@@ -704,6 +756,7 @@ int main(void)
     RUN(test_edge_zones_are_narrow_strips_at_the_rows_ends_where_there_is_more);
     RUN(test_the_pointer_finds_an_edge_zone_over_the_card_beneath);
     RUN(test_the_pointer_finds_the_item_drawn_under_it);
+    RUN(test_a_clipped_card_never_covers_the_grids_header);
     RUN(test_pixels_map_back_to_the_canvas);
     RUN(test_search_results_clear_the_overview_and_the_focus_ring);
     RUN(test_a_clip_grown_by_the_rings_reach_holds_its_glow);

@@ -17,8 +17,13 @@
 #include "core/screen_model.h"
 #include "ui/grid_layout.h"
 
-/* A new frame: forget the last one's rects. */
+/* A new frame: forget the last one's rects (and lift the clip). */
 void bs_hits_begin(void);
+/* The clip the items reported next are drawn under (US-7): each rect is
+ * cut to it, so a card half hidden by a clip cannot be found where it is
+ * not drawn (over the grid's Sort and Unwatched buttons, say). Set beside
+ * each bs_gfx_clip call, with the same rect; NULL lifts it. */
+void bs_hit_clip(const bs_rect *r);
 /* Item `item` of section `section` (an element of model->sections or of
  * model->overlay.sections: the layer follows from the pointer) was drawn
  * at `r`. Later rects win where they overlap. */

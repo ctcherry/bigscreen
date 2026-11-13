@@ -320,7 +320,9 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     else
         bs_tween_retarget(&p->tab_scroll, want, ctx->now_ms, BS_FOCUS_SLIDE_MS);
     float tab_shift = (float)bs_tween_value(&p->tab_scroll, ctx->now_ms);
-    bs_gfx_clip(&(bs_rect){TABS_LEFT - 30, TABS_BASELINE - 60, RIGHT - TABS_LEFT + 30, 90});
+    bs_rect tabs_clip = {TABS_LEFT - 30, TABS_BASELINE - 60, RIGHT - TABS_LEFT + 30, 90};
+    bs_gfx_clip(&tabs_clip);
+    bs_hit_clip(&tabs_clip);
     for (size_t i = 0; i < tab_count; i++) {
         const bs_model_item *tab = &s.tabs->items[i];
         float at = tx[i] - tab_shift;
@@ -337,6 +339,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         }
     }
     bs_gfx_clip(NULL);
+    bs_hit_clip(NULL);
     bs_color divider = {0.94f, 0.92f, 0.88f, 0.12f};
     bs_gfx_rrect((bs_rect){ROW_LEFT, LIST_TOP, RIGHT - ROW_LEFT, 2}, 0, divider, divider);
 
@@ -349,6 +352,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     float list_y = LIST_TOP + 12;
     bs_rect list_clip = bs_scroll_clip(list_y - 1, scroll, 0);
     bs_gfx_clip(&list_clip);
+    bs_hit_clip(&list_clip);
     int count = s.list ? (int)s.list->item_count : 0;
     for (int i = 0; i < count; i++) {
         float top = list_y + (float)i * ROW_H - scroll;
@@ -370,6 +374,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     /* Rows running off the bottom fade into the background, across the
      * whole window (full bleed, gfx.h), so out of the list's clip. */
     bs_gfx_clip(NULL);
+    bs_hit_clip(NULL);
     bs_gfx_rrect((bs_rect){0, BS_CANVAS_H - FADE_H, BS_CANVAS_W, FADE_H}, 0, (bs_color){0.035f, 0.035f, 0.043f, 0},
                  (bs_color){0.035f, 0.035f, 0.043f, 1});
     if (count == 0 && s.tabs && s.tabs->item_count == 0)
@@ -381,10 +386,12 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         bs_rect r = {(float)bs_tween_value(&p->ring_x, ctx->now_ms), (float)bs_tween_value(&p->ring_y, ctx->now_ms),
                      (float)bs_tween_value(&p->ring_w, ctx->now_ms), (float)bs_tween_value(&p->ring_h, ctx->now_ms)};
         bs_gfx_clip(NULL);
+        bs_hit_clip(NULL);
         bs_gfx_ring((bs_rect){r.x - RING_GAP, r.y - RING_GAP, r.w + 2 * RING_GAP, r.h + 2 * RING_GAP},
                     RING_RADIUS + RING_GAP, 4, 10, bs_accent());
     }
     bs_gfx_clip(NULL);
+    bs_hit_clip(NULL);
 }
 
 const bs_painter bs_painter_series_page = {
