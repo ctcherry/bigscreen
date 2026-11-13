@@ -222,17 +222,12 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
 
 double bs_renderer_animations_end(const bs_renderer *r, double now_ms)
 {
-    double end = tweens_end(r, now_ms);
-    /* Decoded art waiting for upload keeps frames coming, unless it is
-     * pumped between frames (bs_renderer_pump_uploads). */
-    if (!bs_textures_pumping(r->textures) && bs_textures_uploads_pending(r->textures) && end < now_ms + 1)
-        end = now_ms + 1;
-    return end;
+    return tweens_end(r, now_ms);
 }
 
 bool bs_renderer_uploads_pending(const bs_renderer *r)
 {
-    return bs_textures_pumping(r->textures) && bs_textures_uploads_pending(r->textures);
+    return bs_textures_uploads_pending(r->textures);
 }
 
 bool bs_renderer_pump_uploads(bs_renderer *r, double now_ms)

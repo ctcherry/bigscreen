@@ -187,7 +187,6 @@ struct bs_textures {
     uint64_t frame;
     size_t resident, resident_bytes;
     bool fit;   /* art decoded at the size it is drawn (BIGSCREEN_ART_FIT=0: full size) */
-    bool pump;  /* uploads between frames (BIGSCREEN_UPLOAD_PUMP=0: a frame each step) */
     int fb_w, fb_h;           /* the framebuffer art is fitted to (loop) */
     int load_fb_w, load_fb_h; /* the same, for the loaders (under the lock) */
     double now_ms;            /* this frame's */
@@ -506,16 +505,14 @@ bs_textures *bs_textures_create(const char *art_dir, bs_art_store *store)
 {
     bs_textures *tc = bs_xcalloc(1, sizeof *tc);
     tc->fit = env_on("BIGSCREEN_ART_FIT");
-    tc->pump = env_on("BIGSCREEN_UPLOAD_PUMP");
     const char *pf = getenv("BIGSCREEN_EXP_PREFETCH");
     tc->prefetch_env = pf && *pf ? env_set("BIGSCREEN_EXP_PREFETCH") : -1;
     tc->return_storage_max_ms = -1;
     tc->cpu_ms_per_mib = CPU_MS_PER_MIB_PRIOR;
     tc->make_ms = MAKE_MS_PRIOR;
     tc->first_ms = FIRST_MS_PRIOR;
-    if (!tc->fit || !tc->pump)
-        BS_LOG_I("ui", "art %s, %s", tc->fit ? "fitted to the framebuffer" : "at full size (BIGSCREEN_ART_FIT=0)",
-                 tc->pump ? "uploaded between frames" : "uploaded in frames only (BIGSCREEN_UPLOAD_PUMP=0)");
+    if (!tc->fit)
+        BS_LOG_I("ui", "art at full size (BIGSCREEN_ART_FIT=0)");
     tc->lat = bs_xcalloc(LAT_MAX, sizeof *tc->lat);
     tc->card_lat = bs_xcalloc(CARD_LAT_MAX, sizeof *tc->card_lat);
     pthread_mutex_init(&tc->lock, NULL);
@@ -2105,7 +2102,6 @@ bool bs_textures_pump(bs_textures *tc, double now_ms, double budget_ms)
     return shown;
 }
 
-bool bs_textures_pumping(const bs_textures *tc) { return tc->pump; }
 
 void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h)
 {
