@@ -27,7 +27,8 @@
  *   BS_SIDE_HALF_W half a column's width (the strip's pill, the rail's
  *                  collapsed hit strip)
  *   BS_SIDE_GAP    from a column's inner edge to the content beside it
- * The rail draws its bar, ring and labels from BS_SIDE_CX (rail.c). */
+ * The rail draws its bar, ring and labels from BS_SIDE_CX (rail.c,
+ * rail_layout.h). */
 #define BS_SIDE_CX 64.0f
 #define BS_SIDE_HALF_W 38.0f
 #define BS_SIDE_GAP 28.0f
