@@ -974,7 +974,7 @@ static void first_launch_retry(bs_core *core)
 
 void bs_core_on_http_response(bs_core *core, uint64_t id, bs_http_response *response)
 {
-    if (core->sync && bs_sync_runner_on_http(core->sync, id, response))
+    if (core->sync && bs_sync_runner_on_http(core->sync, id, response, bs_playback_holds_sync(core->playback)))
         return;
     if (bs_bg_checks_on_http(core, core->checks, id, response))
         return;

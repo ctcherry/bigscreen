@@ -59,8 +59,11 @@ void bs_sync_runner_tick(bs_sync_runner *runner, bool hold_syncs);
  * it already has), or -1. A sync that `hold_syncs` keeps back is not
  * counted, so a held sync never makes the loop spin. */
 int64_t bs_sync_runner_next_deadline_ms(const bs_sync_runner *runner, bool hold_syncs);
-/* An HTTP answer; true when it was one of the runner's requests. */
-bool bs_sync_runner_on_http(bs_sync_runner *runner, uint64_t id, bs_http_response *response);
+/* An HTTP answer; true when it was one of the runner's requests. With
+ * `hold_syncs` (as for tick) the sync it ends keeps its answers and
+ * commits at the first tick without the hold; a Radarr answer is taken
+ * whole (*response is left empty). */
+bool bs_sync_runner_on_http(bs_sync_runner *runner, uint64_t id, bs_http_response *response, bool hold_syncs);
 /* Refresh catalog: a full sweep of both sources now, or as soon as the
  * check each has in flight ends. */
 void bs_sync_runner_refresh(bs_sync_runner *runner);

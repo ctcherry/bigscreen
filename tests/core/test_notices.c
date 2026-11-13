@@ -398,6 +398,9 @@ static void test_a_notice_raised_during_playback_toasts_after_it(void)
 
     press(core, BS_ACTION_BACK); /* "Stop watching?" */
     ANSWER_STOP(core);           /* stop: back on the page */
+    /* The loop's next tick: Sonarr's sync, answered during the film,
+     * commits now (sync_runner.c). */
+    bs_core_tick(core);
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     CHECK(model(core)->notices.toast != NULL);
     CHECK_INT(model(core)->next_deadline_ms, env->clock.monotonic_ms + BS_NOTICE_TOAST_MS);
