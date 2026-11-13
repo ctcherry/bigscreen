@@ -944,6 +944,47 @@ static void test_pack_cut_while_running_falls_back_for_the_run(void)
     drop_dirs(&d);
 }
 
+/* Compaction lets go of the store's lock before the swap. A reader finding
+ * the pack cut short quarantines the store in that window; compaction must
+ * then drop the new generation without freeing its path twice (TOOLING A2). */
+static bs_art_store *hook_store;
+static bs_art_store_reader *hook_reader;
+static const char *hook_pack;
+
+static void quarantine_in_the_swap_window(void)
+{
+    bs_art_pack_compact_swap_hook = NULL;
+    cut(hook_pack, 16);
+    CHECK(holds(hook_store, hook_reader, "c-19", BS_ART_CARD, 19)); /* found short, then read from the file */
+}
+
+static void test_pack_closed_during_compaction_drops_the_new_generation(void)
+{
+    dirs d = make_dirs();
+    char *gen0 = file_in(d.root, "art.v1.pack"), *gen1 = file_in(d.root, "art.v1.1.pack");
+    bs_art_store *s = open_pack(&d);
+    put_cards(s, "c", 0, 20);
+    char key[32];
+    for (int i = 0; i < 15; i++) {
+        snprintf(key, sizeof key, "c-%d", i);
+        CHECK_INT(bs_art_store_remove(s, key, BS_ART_CARD), 0);
+    }
+    bs_art_store_reader *r = bs_art_store_reader_open(s);
+    hook_store = s;
+    hook_reader = r;
+    hook_pack = gen0;
+    bs_art_pack_compact_swap_hook = quarantine_in_the_swap_window;
+    bs_art_store_idle(s); /* compacts; the hook quarantines it in the window */
+    CHECK(bs_art_pack_compact_swap_hook == NULL);
+    CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_FILES);
+    CHECK(!exists(gen1)); /* the new generation was removed, not adopted */
+    bs_art_store_reader_close(r);
+    bs_art_store_close(s);
+    free(gen0);
+    free(gen1);
+    drop_dirs(&d);
+}
+
 #define BOTH(fn)                                                                           \
     do {                                                                                   \
         K = BS_ART_STORE_SQLITE;                                                           \
@@ -972,5 +1013,6 @@ int main(void)
     RUN(test_pack_cuts_a_record_with_a_bad_crc);
     RUN(test_pack_compacts_into_a_new_generation);
     RUN(test_pack_cut_while_running_falls_back_for_the_run);
+    RUN(test_pack_closed_during_compaction_drops_the_new_generation);
     return test_report();
 }

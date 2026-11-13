@@ -6,6 +6,7 @@
  */
 #include <stdlib.h>
 
+#include "core/util.h"
 #include "ui/accent.h"
 #include "ui/hit.h"
 #include "ui/gfx.h"
@@ -26,7 +27,7 @@ typedef struct menu_paint {
     bs_tween ring_y;
 } menu_paint;
 
-static void *create(void) { return calloc(1, sizeof(menu_paint)); }
+static void *create(void) { return bs_xcalloc(1, sizeof(menu_paint)); }
 static void destroy(void *state) { free(state); }
 
 static const bs_model_section *entries(const bs_screen_model *m)

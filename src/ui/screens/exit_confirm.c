@@ -7,6 +7,7 @@
  */
 #include <stdlib.h>
 
+#include "core/util.h"
 #include "ui/accent.h"
 #include "ui/hit.h"
 #include "ui/gfx.h"
@@ -25,7 +26,7 @@ typedef struct confirm_paint {
     bs_tween ring; /* the focused button's index, sliding */
 } confirm_paint;
 
-static void *create(void) { return calloc(1, sizeof(confirm_paint)); }
+static void *create(void) { return bs_xcalloc(1, sizeof(confirm_paint)); }
 static void destroy(void *state) { free(state); }
 
 /* Button `i` (fractional while the ring slides) of width `w`. */

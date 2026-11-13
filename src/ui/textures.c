@@ -1846,7 +1846,8 @@ static void evict(bs_textures *tc)
         for (entry *e = tc->buckets[i]; e; e = e->next)
             if (e->state == E_READY && e->last_wanted + 1 < tc->frame && !e->pinned)
                 bs_ptr_list_push(&old, e);
-    qsort(old.items, old.count, sizeof *old.items, cmp_last_wanted);
+    if (old.count)
+        qsort(old.items, old.count, sizeof *old.items, cmp_last_wanted);
     for (size_t i = 0; i < old.count && over_cap(tc); i++) {
         entry *e = old.items[i];
         drop_texture(tc, e, true);
@@ -2075,7 +2076,8 @@ static bool make_room(bs_textures *tc, size_t need)
         for (entry *e = tc->buckets[i]; e; e = e->next)
             if (e->state == E_READY && e->last_wanted + tc->recent_frames < tc->frame && !e->pinned)
                 bs_ptr_list_push(&old, e);
-    qsort(old.items, old.count, sizeof *old.items, cmp_last_wanted);
+    if (old.count)
+        qsort(old.items, old.count, sizeof *old.items, cmp_last_wanted);
     size_t freed = 0;
     for (size_t i = 0; i < old.count && freed < need; i++) {
         entry *e = old.items[i];

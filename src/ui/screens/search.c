@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/util.h"
 #include "ui/accent.h"
 #include "ui/backdrop.h"
 #include "ui/cards.h"
@@ -60,7 +61,7 @@ typedef struct search_paint {
 
 static void *create(void)
 {
-    search_paint *p = calloc(1, sizeof *p);
+    search_paint *p = bs_xcalloc(1, sizeof *p);
     if (p) {
         p->fade_end = -1;
         p->layout = (bs_grid_layout){

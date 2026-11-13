@@ -15,6 +15,7 @@
  */
 #include <stdlib.h>
 
+#include "core/util.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
 #include "ui/playback_hold.h"
@@ -32,7 +33,7 @@ typedef struct playback_paint {
 
 static void *create(void)
 {
-    playback_paint *p = calloc(1, sizeof *p);
+    playback_paint *p = bs_xcalloc(1, sizeof *p);
     if (p) {
         bs_playback_hold_init(&p->hold);
         bs_overlay_paint_reset(&p->overlay);

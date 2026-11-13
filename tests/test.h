@@ -11,18 +11,20 @@
 #ifndef BS_TEST_H
 #define BS_TEST_H
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
-static int test_failures;
-static int test_checks;
+/* Atomic: a threaded test's CHECKs must not lose a count (or a failure). */
+static atomic_int test_failures;
+static atomic_int test_checks;
 static const char *test_current = "";
 
 #define CHECK_AT(cond, file, line, ...)                                                    \
     do {                                                                                   \
-        test_checks++;                                                                     \
+        atomic_fetch_add(&test_checks, 1);                                                                     \
         if (!(cond)) {                                                                     \
-            test_failures++;                                                               \
+            atomic_fetch_add(&test_failures, 1);                                                               \
             fprintf(stderr, "%s:%d: %s: ", file, line, test_current);                      \
             fprintf(stderr, __VA_ARGS__);                                                  \
             fputc('\n', stderr);                                                           \
@@ -61,15 +63,15 @@ static const char *test_current = "";
 #define RUN(fn)                                                                            \
     do {                                                                                   \
         test_current = #fn;                                                                \
-        int before_ = test_failures;                                                       \
+        int before_ = atomic_load(&test_failures);                                                       \
         fn();                                                                              \
-        fprintf(stderr, "%s %s\n", test_failures == before_ ? "ok  " : "FAIL", #fn);       \
+        fprintf(stderr, "%s %s\n", atomic_load(&test_failures) == before_ ? "ok  " : "FAIL", #fn);       \
     } while (0)
 
 static inline int test_report(void)
 {
-    fprintf(stderr, "%d checks, %d failed\n", test_checks, test_failures);
-    return test_failures ? 1 : 0;
+    fprintf(stderr, "%d checks, %d failed\n", atomic_load(&test_checks), atomic_load(&test_failures));
+    return atomic_load(&test_failures) ? 1 : 0;
 }
 
 #endif

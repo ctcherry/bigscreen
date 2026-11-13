@@ -73,6 +73,7 @@
 enum { KIND_DATA, KIND_TOMB, KIND_MARK };
 
 long long bs_art_pack_compact_dead = 32ll << 20;
+void (*bs_art_pack_compact_swap_hook)(void) = NULL;
 
 /* ---- CRC-32 (IEEE, reflected), slicing by 8 ----------------------------------------- */
 
@@ -460,7 +461,8 @@ static long long scan(pk *s, bs_osfile_fd *fd, pk_index *ix, long long from, lon
             const unsigned char *p = buf + (off - buf_off);
             if (pass == 0) {
                 ok = parse_rec(p, &r);
-                need = (size_t)rec_len(&r);
+                if (ok)
+                    need = (size_t)rec_len(&r);
             } else {
                 ok = crc32_add(0, p + 8, need - 8) == r.crc;
             }
@@ -1130,6 +1132,8 @@ static void compact(pk *s)
     }
     /* The swap: every call waits; the loaders reopen on their next get. */
     pthread_rwlock_unlock(&s->life);
+    if (bs_art_pack_compact_swap_hook)
+        bs_art_pack_compact_swap_hook();
     pthread_rwlock_wrlock(&s->life);
     char *old = s->path;
     if (!s->closed) {
@@ -1150,7 +1154,8 @@ static void compact(pk *s)
     } else {
         bs_osfile_fd_close(nw);
         ix_free(&nix);
-        old = final;
+        old = final; /* `old` owns it now; `final` must not be freed again below */
+        final = NULL;
     }
     pthread_rwlock_unlock(&s->life);
     pthread_rwlock_rdlock(&s->life);
