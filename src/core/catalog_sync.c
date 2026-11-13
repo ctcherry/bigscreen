@@ -31,12 +31,53 @@ char *bs_sync_body_mark(const char *body, size_t len)
 
 #define RADARR_MARK "sync_mark_radarr"
 
+/* ---- An empty reply (catalog_sync.h) ---------------------------------------- */
+
+static char *empty_key(const char *source) { return bs_xasprintf("empty_reply_%s", source); }
+
+/* A reply with no Titles from a source whose catalog table has some: true
+ * (hold it) the first time, after noting it in catalog.db. */
+static bool hold_empty(sqlite3 *db, const char *source, size_t count, bool had_titles)
+{
+    if (count || !had_titles)
+        return false;
+    char *key = empty_key(source), *seen = bs_catalog_info(db, key);
+    bool hold = !seen;
+    if (hold && !bs_catalog_set_info(db, key, "1"))
+        BS_LOG_W("sync", "couldn't note the empty %s reply: %s", source, sqlite3_errmsg(db));
+    if (hold)
+        BS_LOG_W("sync", "%s reports no Titles; keeping the last good catalog until it says so again", source);
+    else
+        BS_LOG_I("sync", "%s reports no Titles again; believing it", source);
+    free(seen);
+    free(key);
+    return hold;
+}
+
+/* A good sync: the count starts again. Only a note that is there is
+ * deleted, so this writes nothing otherwise. False with *error (free it)
+ * on a write error. */
+static bool forget_empty(sqlite3 *db, const char *source, char **error)
+{
+    char *key = empty_key(source), *seen = bs_catalog_info(db, key);
+    bool ok = !seen || bs_catalog_set_info(db, key, NULL);
+    if (!ok)
+        *error = bs_xasprintf("forgetting the empty %s reply: %s", source, sqlite3_errmsg(db));
+    free(seen);
+    free(key);
+    return ok;
+}
+
 bool bs_sync_radarr_unchanged(sqlite3 *db, const char *mark)
 {
     char *in_catalog = bs_catalog_info(db, RADARR_MARK), *in_state = bs_state_info(db, RADARR_MARK);
     bool same = mark && in_catalog && in_state && strcmp(in_catalog, mark) == 0 && strcmp(in_state, mark) == 0;
     free(in_catalog);
     free(in_state);
+    char *error = NULL;
+    if (same && !forget_empty(db, "radarr", &error))
+        BS_LOG_W("sync", "%s", error);
+    free(error);
     return same;
 }
 
@@ -77,13 +118,18 @@ void bs_sync_radarr_commit(sqlite3 *db, const bs_movie_list *movies, int64_t now
                            bs_sync_result *out)
 {
     *out = (bs_sync_result){.title_count = movies->count};
+    if (hold_empty(db, "radarr", movies->count, bs_catalog_has_movies(db))) {
+        out->held_empty = true;
+        out->error = bs_xstrdup("Radarr reported no Movies.");
+        return;
+    }
     /* One transaction over catalog.db and the attached state.db. In WAL mode
      * the commit is atomic per file only; ADR 0009 says why that's safe. */
     if (!bs_db_begin(db, &out->error))
         goto done;
     if (!bs_catalog_replace_movies(db, movies, &out->changed, &out->error) ||
         !bs_state_record_movie_sightings(db, movies, now_ms, &out->error) || !write_radarr_mark(db, mark, &out->error) ||
-        !bs_db_commit(db, &out->error)) {
+        !forget_empty(db, "radarr", &out->error) || !bs_db_commit(db, &out->error)) {
         bs_db_rollback(db);
         bs_ptr_list_clear(&out->changed, free);
         goto done;
@@ -118,10 +164,12 @@ char *bs_sync_sonarr_series_url(const bs_source_config *sonarr)
 }
 
 bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config *sonarr, bs_http_response *response,
-                                            bool full, char **error)
+                                            bool full, bool *held_empty, char **error)
 {
     if (error)
         *error = NULL;
+    if (held_empty)
+        *held_empty = false;
     bs_sonarr_sync *sync = bs_xcalloc(1, sizeof *sync);
     sync->client = bs_sonarr_client(NULL, sonarr);
     bs_source_reply reply;
@@ -136,6 +184,14 @@ bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config 
         return NULL;
     }
     bs_source_reply_clear(&reply);
+    if (hold_empty(db, "sonarr", sync->series.count, bs_catalog_has_series(db))) {
+        if (held_empty)
+            *held_empty = true;
+        if (error)
+            *error = bs_xstrdup("Sonarr reported no Series.");
+        bs_sync_sonarr_free(sync);
+        return NULL;
+    }
     /* Only Series whose statistics moved since their Episodes were last
      * fetched, or that have none stored (every Series on the first sync or
      * after the cache was deleted; one whose last fetch failed), or every
@@ -253,6 +309,9 @@ void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs
     }
     if (ok)
         ok = write_mark(db, "sonarr", changes, &out->error);
+    /* After the mark: removing the note isn't a change of the catalog's. */
+    if (ok)
+        ok = forget_empty(db, "sonarr", &out->error);
     if (!ok || !bs_db_commit(db, &out->error)) {
         bs_db_rollback(db);
         bs_ptr_list_clear(&out->changed, free);

@@ -22,8 +22,9 @@
  *     leaves `since` where it was, unless there is none yet. Anything that
  *     may have changed a file escalates to a light sync at once; on Sonarr
  *     the Series history names are marked to be fetched by it. After a
- *     failed light sync or full sweep (or one that left Episodes out) the
- *     next scheduled check is a light sync instead: the schedule is the
+ *     failed light sync or full sweep (or one that left Episodes out, or
+ *     an empty reply held; catalog_sync.h) the next scheduled check is a
+ *     light sync instead: the schedule is the
  *     retry. A Series whose Episode fetch failed is stored with no
  *     statistics (catalog_sync.h), so that light sync, and every one after
  *     it until one succeeds, fetches it;
@@ -392,6 +393,8 @@ static void finish_radarr_sync(bs_sync_runner *r, bs_http_response *response)
                      (long long)(committed - started), (long long)(monotonic_now(r) - notified));
         r->cb.source_recovered(r->cb.ctx, BS_RADARR);
         r->cb.source_synced(r->cb.ctx, BS_RADARR);
+    } else if (result.held_empty) {
+        r->cb.source_empty(r->cb.ctx, BS_RADARR);
     } else {
         const char *reason = result.error ? result.error : "Its Movies couldn't be fetched.";
         r->cb.source_problem(r->cb.ctx, BS_RADARR, reason);
@@ -465,15 +468,20 @@ static void on_sonarr_series(bs_sync_runner *r, bs_http_response *response)
     source_checks *s = &r->sources[BS_SONARR];
     int64_t started = monotonic_now(r);
     char *error = NULL;
-    bs_sonarr_sync *sync =
-        bs_sync_sonarr_series_apply(r->db, &r->config->sonarr, response, s->running == CHECK_FULL, &error);
+    bool held_empty = false;
+    bs_sonarr_sync *sync = bs_sync_sonarr_series_apply(r->db, &r->config->sonarr, response, s->running == CHECK_FULL,
+                                                       &held_empty, &error);
     r->sonarr_parse_ms += monotonic_now(r) - started;
     if (!sync) {
-        const char *reason = error ? error : "Its Series couldn't be fetched.";
-        r->cb.source_problem(r->cb.ctx, BS_SONARR, reason);
-        s->first_failed = true;
-        free(s->first_error);
-        s->first_error = bs_xstrdup(reason);
+        if (held_empty) {
+            r->cb.source_empty(r->cb.ctx, BS_SONARR);
+        } else {
+            const char *reason = error ? error : "Its Series couldn't be fetched.";
+            r->cb.source_problem(r->cb.ctx, BS_SONARR, reason);
+            s->first_failed = true;
+            free(s->first_error);
+            s->first_error = bs_xstrdup(reason);
+        }
         free(error);
         check_ended(r, BS_SONARR, false, false);
         r->cb.first_step(r->cb.ctx);

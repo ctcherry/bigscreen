@@ -882,6 +882,7 @@ static void sync_source_problem(void *ctx, bs_source_kind kind, const char *reas
     bs_core_source_problem(ctx, kind, reason);
 }
 static void sync_source_recovered(void *ctx, bs_source_kind kind) { bs_core_source_recovered(ctx, kind); }
+static void sync_source_empty(void *ctx, bs_source_kind kind) { bs_core_source_empty(ctx, kind); }
 static void sync_source_synced(void *ctx, bs_source_kind kind)
 {
     bs_core *core = ctx;
@@ -900,6 +901,7 @@ static bs_sync_runner *new_sync_runner(bs_core *core)
                                                           .schedule_changed = sync_schedule_changed,
                                                           .source_problem = sync_source_problem,
                                                           .source_recovered = sync_source_recovered,
+                                                          .source_empty = sync_source_empty,
                                                           .source_synced = sync_source_synced,
                                                           .first_step = sync_first_step});
 }

@@ -39,7 +39,19 @@ typedef struct bs_sync_result {
     size_t episodes_fetched;
     size_t episodes_failed;
     size_t episode_count;
+    /* Radarr only: the reply was empty and is held (see "An empty reply"
+     * below); !ok, nothing written but the note. */
+    bool held_empty;
 } bs_sync_result;
+
+/* An empty reply (code review CD-11). A source whose catalog table has
+ * Titles and that reports none (a reply that parsed and gave no usable
+ * record) is not believed the first time: catalog.db's store_info gets
+ * empty_reply_<source>, nothing else is written, and the sync fails as
+ * held. The next reply that says the same is believed, as is one after a
+ * restart (the note is in catalog.db). Every good commit removes the note,
+ * so a good non-empty sync in between starts the count again. A source
+ * that never had Titles is believed at once. */
 
 void bs_sync_result_clear(bs_sync_result *result);
 
@@ -61,14 +73,18 @@ char *bs_sync_radarr_light_url(const bs_source_config *radarr);
  * build that adds a catalog column parses an unchanged reply again.
  * malloc'd. */
 char *bs_sync_body_mark(const char *body, size_t len);
-/* Whether both stores hold `mark` from Radarr's last commit. */
+/* Whether both stores hold `mark` from Radarr's last commit. When they do,
+ * the reply counts as a good sync that wrote nothing, so an empty reply
+ * held since is forgotten (the one write it makes). */
 bool bs_sync_radarr_unchanged(sqlite3 *db, const char *mark);
 /* The answer parsed. False with *error (free it) when the fetch or the
  * parse failed. Takes the response's body. Touches no store. */
 bool bs_sync_radarr_parse(const bs_source_config *radarr, bs_http_response *response, bs_movie_list *movies,
                           char **error);
 /* The Movies and their Arrival in one transaction, with `mark` written to
- * both stores' store_info in it (NULL removes Radarr's mark from both). */
+ * both stores' store_info in it (NULL removes Radarr's mark from both). An
+ * empty list from a source that had Movies may be held instead
+ * (out->held_empty). */
 void bs_sync_radarr_commit(sqlite3 *db, const bs_movie_list *movies, int64_t now_ms, const char *mark,
                            bs_sync_result *out);
 
@@ -103,9 +119,11 @@ typedef struct bs_sonarr_sync bs_sonarr_sync;
 char *bs_sync_sonarr_series_url(const bs_source_config *sonarr);
 /* `full` (a full sweep) wants every Series' Episodes, whatever their
  * statistics. On failure returns NULL and, when `error` isn't NULL, sets it
- * to the client's one-sentence reason (free it). */
+ * to the client's one-sentence reason (free it). An empty Series list from
+ * a source that had Series may be held (see "An empty reply"): NULL with
+ * *held_empty set. */
 bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config *sonarr, bs_http_response *response,
-                                            bool full, char **error);
+                                            bool full, bool *held_empty, char **error);
 size_t bs_sync_sonarr_wanted(const bs_sonarr_sync *sync);
 char *bs_sync_sonarr_episodes_url(const bs_sonarr_sync *sync, size_t i);
 void bs_sync_sonarr_episodes_apply(bs_sonarr_sync *sync, size_t i, bs_http_response *response);
