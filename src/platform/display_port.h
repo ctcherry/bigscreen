@@ -34,7 +34,7 @@
  * Display loss (ticket 17): the backend's gone/back events for that
  * Display are delivered by the drain, in order with the answers. The
  * port's `forget` drops the request in flight (a late answer is then
- * dropped here), and `backstop` runs the next-start backstop against the
+ * dropped here; the core also forgets one unanswered for 10 s), and `backstop` runs the next-start backstop against the
  * marker when the Display comes back.
  */
 #ifndef BS_PLATFORM_DISPLAY_PORT_H

@@ -306,9 +306,9 @@ typedef struct bs_display_port {
     /* Appended by ticket 10: puts back the mode the display had before the
      * first switch (`mode`); once applied the adapter deletes the marker. */
     bool (*restore_mode)(void *self, const bs_display_mode *mode);
-    /* Appended by ticket 17 (Display loss). The Display is gone: drop the
-     * request in flight, whose answer (if one ever comes) isn't delivered.
-     * The marker stays. */
+    /* Appended by ticket 17 (Display loss). The Display is gone, or the
+     * answer didn't come in time (PB-12): drop the request in flight,
+     * whose answer (if one ever comes) isn't delivered. The marker stays. */
     void (*forget)(void *self);
     /* The Display is back: the startup backstop against the marker (put
      * back the mode it names, or delete it if the Display already has

@@ -350,7 +350,7 @@ static void port_forget(void *self)
         return;
     /* The marker stays whatever the request was: the backstop settles it
      * when the Display is back. */
-    BS_LOG_I("display", "forgetting %s request %u: the Display is gone", a->pending_restore ? "restore" : "switch",
+    BS_LOG_I("display", "forgetting %s request %u: its answer won't be used", a->pending_restore ? "restore" : "switch",
              a->pending_id);
     a->pending_id = 0;
     a->pending_restore = a->pending_wrote_marker = false;

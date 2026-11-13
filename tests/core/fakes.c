@@ -1,6 +1,7 @@
 /* Fakes for the six ports; see fakes.h. */
 #include "fakes.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -439,6 +440,13 @@ static bool display_ask(fake_display *d, const char *verb, const bs_display_mode
 {
     if (!d->can_switch || d->refuse || d->gone)
         return false;
+    for (size_t i = 0; verb[0] == 's' && i < d->no_mode_count; i++) {
+        if (fabs(mode->refresh_hz - d->no_mode_hz[i]) <= d->no_mode_hz[i] * 0.0005) {
+            bs_ptr_list_push(&d->calls,
+                             bs_xasprintf("refused switch %dx%d@%.5g", mode->width, mode->height, mode->refresh_hz));
+            return false;
+        }
+    }
     bs_ptr_list_push(&d->calls, bs_xasprintf("%s %dx%d@%.5g", verb, mode->width, mode->height, mode->refresh_hz));
     d->last = *mode;
     d->unanswered++;
@@ -459,6 +467,7 @@ static void display_forget(void *self)
 {
     fake_display *d = self;
     bs_ptr_list_push(&d->calls, bs_xstrdup("forget"));
+    d->unanswered = 0; /* the request in flight is dropped, as the adapter drops it */
 }
 
 static bool display_backstop(void *self, bs_display_mode *from, bs_display_mode *to)

@@ -32,17 +32,30 @@ bool bs_display_rate_matches(double display_hz, double content_fps)
     return multiple_error(display_hz, content_fps, &n) <= STRICT;
 }
 
-double bs_display_switch_target(double display_hz, double content_fps)
+static bool refused_rate(double hz, const double *refused, size_t refused_count)
+{
+    for (size_t i = 0; i < refused_count; i++)
+        if (fabs(hz - refused[i]) / hz <= STRICT)
+            return true;
+    return false;
+}
+
+double bs_display_switch_target_except(double display_hz, double content_fps, const double *refused,
+                                       size_t refused_count)
 {
     if (content_fps <= 0 || bs_display_rate_matches(display_hz, content_fps))
         return 0;
     double best = 0;
     int best_n = 0;
     double best_err = 0;
+    bool any_exact = false;
     for (size_t i = 0; i < sizeof rates / sizeof rates[0]; i++) {
         int n;
         double err = multiple_error(rates[i], content_fps, &n);
         if (err > STRICT)
+            continue;
+        any_exact = true;
+        if (refused_rate(rates[i], refused, refused_count))
             continue;
         if (!best || n < best_n || (n == best_n && err < best_err)) {
             best = rates[i];
@@ -50,9 +63,11 @@ double bs_display_switch_target(double display_hz, double content_fps)
             best_err = err;
         }
     }
-    if (!best) {
+    if (!any_exact) {
         /* No exact fit: the nearest rate within 0.5% (one frame rate, not a
-         * multiple, so a noisy 23.95 lands on 23.976). */
+         * multiple, so a noisy 23.95 lands on 23.976). Refused, there is no
+         * next one: another rate near a noisy estimate isn't known to play
+         * it evenly. */
         for (size_t i = 0; i < sizeof rates / sizeof rates[0]; i++) {
             double err = fabs(rates[i] - content_fps) / rates[i];
             if (err <= LOOSE && (!best || err < best_err)) {
@@ -60,10 +75,17 @@ double bs_display_switch_target(double display_hz, double content_fps)
                 best_err = err;
             }
         }
+        if (best && refused_rate(best, refused, refused_count))
+            return 0;
     }
     if (!best || (display_hz > 0 && fabs(best - display_hz) / best <= STRICT))
         return 0; /* nothing fits, or that's where the display already is */
     return best;
+}
+
+double bs_display_switch_target(double display_hz, double content_fps)
+{
+    return bs_display_switch_target_except(display_hz, content_fps, NULL, 0);
 }
 
 static bool sixty_class(double hz) { return fabs(hz - 60.0) / 60.0 <= LOOSE * 2; }

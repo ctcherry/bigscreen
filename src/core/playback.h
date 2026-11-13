@@ -28,9 +28,13 @@
  * re-locked: the config's delay for that direction, timed from applied().
  * Then display-fps-override is set to the new rate and audio and video
  * start together. With no switch it is set to the current rate and playback
- * starts at once; failed() plays at the current rate. The end of the
- * session puts the original mode back; Back during the hold stops and
- * restores.
+ * starts at once; failed() plays at the current rate. A rate the Display
+ * port refuses (no such mode) is followed by the next that also plays the
+ * content evenly (50 Hz for 25 fps), else the current rate. No answer in
+ * BS_DISPLAY_ANSWER_TIMEOUT_MS: the request is forgotten and playback
+ * starts at the current rate. The end of the session puts the original
+ * mode back; Back during the hold stops and restores. Entering a hold from
+ * playing or paused lets go of a held seek key and Shift.
  *
  * Early switch: when the catalog has the file's frame rate (Radarr's or
  * Sonarr's mediaInfo.videoFps), the switch is asked as the file is loaded,
@@ -100,9 +104,11 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied);
 
 /* Display loss (playback_loss.c, ticket 17; spec module 14). The Display
  * port reports the Display gone and back, by name.
- *   - A removal during a switch in flight or its Settle hold is ignored
- *     (TVs and AVRs blip hotplug while re-locking); if the Display is still
- *     absent once they are over, the grace starts then. Elsewhere the
+ *   - A removal during a switch or restore in flight or its Settle hold is
+ *     ignored (TVs and AVRs blip hotplug while re-locking); if the Display
+ *     is still absent once they are over, the grace starts then, and a
+ *     grace already running when an answer starts Settle waits for it
+ *     again. Elsewhere the
  *     Display counts as gone only after BS_DISPLAY_LOSS_GRACE_MS absent. If
  *     it comes back sooner but no longer at the switched mode, the switch
  *     is asked again and playback holds for Settle, then carries on.

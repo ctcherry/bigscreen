@@ -509,6 +509,25 @@ static void test_shift_tap_seeks_60_s_and_letting_go_of_shift_goes_back_to_10(vo
     test_env_free(env);
 }
 
+/* PB-11: Shift let go while the track picker is open (the picker takes no
+ * releases) doesn't stay held: the picker clears it when it opens. */
+static void test_shift_let_go_under_the_track_picker_does_not_stick(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 400);
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_TRACK_LIST});
+    down(core, BS_ACTION_FAST_MODIFIER);
+    tap(core, BS_ACTION_MENU);
+    CHECK_INT(model(core)->overlay.kind, BS_SCREEN_track_picker);
+    up(core, BS_ACTION_FAST_MODIFIER);
+    tap(core, BS_ACTION_BACK);
+    CHECK(!model(core)->overlay.active);
+    tap(core, BS_ACTION_RIGHT);
+    CHECK_STR(last_seek(env), "seek 410 exact");
+    test_env_free(env);
+}
+
 static void test_shift_hold_scrubs_5_percent_a_step(void)
 {
     test_env *env = test_env_new();
@@ -1216,6 +1235,7 @@ int main(void)
     RUN(test_another_key_during_a_tap_seeks_the_tap_first);
     RUN(test_shift_tap_seeks_60_s_and_letting_go_of_shift_goes_back_to_10);
     RUN(test_shift_hold_scrubs_5_percent_a_step);
+    RUN(test_shift_let_go_under_the_track_picker_does_not_stick);
     RUN(test_lb_rb_and_ff_rw_take_60_s_taps_and_fast_scrubs);
     RUN(test_chapters_are_on_the_bar);
     RUN(test_next_and_prev_chapter_seek_to_chapter_starts);

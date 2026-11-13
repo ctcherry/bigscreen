@@ -263,6 +263,9 @@ bool bs_pb_loss_on_loaded(bs_core *core, bs_playback *p);
 /* Play pressed while paused: after a loss, the play-start switch runs
  * again (with its Settle hold). True when taken. */
 bool bs_pb_loss_resume(bs_core *core, bs_playback *p);
+/* An answer started a Settle window: a grace already running for a
+ * Display that is gone waits for it again (PB-13). */
+void bs_pb_loss_settle_started(bs_playback *p);
 /* A re-switch hold is over: back to how it was before, paused or playing.
  * True when taken (the start's own hold isn't). */
 bool bs_pb_loss_hold_over(bs_core *core, bs_playback *p);
@@ -282,6 +285,9 @@ void bs_pb_tracks_free(bs_playback *p);
 void bs_pb_overlay_begin(bs_core *core, bs_playback *p);
 /* The session's phase went PLAYING <-> PAUSED (from bs_pb_set_paused). */
 void bs_pb_overlay_paused_changed(bs_core *core, bs_playback *p);
+/* The session leaves playing or paused for a hold, which takes every key
+ * and release: a held seek key is cancelled and Shift let go (PB-11). */
+void bs_pb_overlay_drop_keys(bs_core *core, bs_playback *p);
 /* BS_PLAYER_CHAPTER_LIST; true when the model changed. */
 bool bs_pb_overlay_set_chapters(bs_playback *p, const bs_player_event *e);
 /* Frees what the overlay holds (from clear_session). */
