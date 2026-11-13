@@ -724,3 +724,16 @@ size_t bs_bench_json_escape(const char *s, char *out, size_t n)
         out[len < n ? len : n - 1] = '\0';
     return len;
 }
+
+bool bs_bench_hold_left_done(const bs_screen_model *m)
+{
+    if (m->rail.focused || m->overlay.active || m->help.active || m->focus.section < 0 ||
+        (size_t)m->focus.section >= m->section_count)
+        return true;
+    return m->focus.item <= 0;
+}
+
+const bs_action bs_bench_fanart_moves[] = {BS_ACTION_DOWN,  BS_ACTION_RIGHT, BS_ACTION_RIGHT, BS_ACTION_UP,
+                                           BS_ACTION_RIGHT, BS_ACTION_DOWN,  BS_ACTION_RIGHT, BS_ACTION_DOWN,
+                                           BS_ACTION_RIGHT, BS_ACTION_UP,    BS_ACTION_UP};
+const size_t bs_bench_fanart_move_count = sizeof bs_bench_fanart_moves / sizeof bs_bench_fanart_moves[0];
