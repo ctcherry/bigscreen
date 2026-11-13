@@ -4,7 +4,7 @@ The spec has the core "schedule time-based animations, each declaring when it en
 
 ## Consequences
 
-- The Platform Loop draws while the Screen Model's `revision` has moved or a painter is animating, plus one trailing frame so the last frame shows the exact end state. Otherwise it sleeps until the earliest of an event, the core's next deadline and, while the output is stalled, the 250 ms poll (ADR 0004).
+- The Platform Loop draws while the Screen Model's `revision` has moved or a painter is animating, plus one trailing frame so the last frame shows the exact end state. Otherwise it sleeps until the earliest of an event, the core's next deadline and, while the output is stalled, the 250 ms poll (ADR 0004), and the other deadlines listed in `src/ui/loop_rules.h`.
 - Tween clocks read the same monotonic clock as the Clock port and keep running through a stall, so the screen comes back at the end state.
 - Animations aren't covered by the core seam. Their timing maths is pure (`src/ui/tween.c`, `grid_layout.c`) and unit-tested without SDL or GL, and the look is checked by eye and by `--bench`.
 - A timer whose end changes what the Household can do (for example the Next Episode prompt's countdown) is behaviour and belongs in the core, even if the renderer also animates it.

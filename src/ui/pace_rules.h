@@ -9,6 +9,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* The Wayland pacer's stall rule (ADR 0004; pacer.h): a frame callback
+ * unanswered this long means the output isn't presenting, and drawing
+ * stops; while stalled the loop wakes this often to see whether it
+ * presents again (loop_rules.h). */
+#define BS_PACE_STALL_MS 100.0
+#define BS_PACE_STALLED_POLL_MS 250.0
+
 /* True when a vblank fell after `start` and at or before `end` (one clock,
  * e.g. QueryPerformanceCounter ticks). The vblanks are `vblank` (any one
  * of them, earlier or later) plus whole `period`s. False for an unknown

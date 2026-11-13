@@ -31,8 +31,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define BS_PACE_STALL_MS 100.0
-#define BS_PACE_STALLED_POLL_MS 250.0
+#include "ui/pace_rules.h" /* BS_PACE_STALL_MS, BS_PACE_STALLED_POLL_MS */
 
 typedef struct bs_pacer bs_pacer;
 

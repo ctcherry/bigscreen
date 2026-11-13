@@ -133,7 +133,7 @@ static void *run(void *arg)
             }
         }
         if (wake)
-            bs_ui_wake();
+            bs_ui_wake(BS_WAKE_PADS);
     }
     return NULL;
 }

@@ -124,7 +124,9 @@ void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms);
  * and drops far-off textures over the cap. */
 void bs_textures_end_frame(bs_textures *tc);
 /* Loads finished but not uploaded yet: the loop should draw again (or,
- * pumping, call bs_textures_pump). */
+ * pumping, call bs_textures_pump). After a pump that could do nothing
+ * (bs_fit_pump_blocked) only a new finished load counts, until the next
+ * frame: the loop then sleeps instead of pumping every 8 ms (UL-9). */
 bool bs_textures_uploads_pending(bs_textures *tc);
 /* Uploads go on between frames (unless BIGSCREEN_UPLOAD_PUMP=0):
  * bs_textures_pump takes finished loads and uploads under budget_ms
@@ -163,7 +165,10 @@ void bs_textures_first_frame_shown(bs_textures *tc);
  * there but won't read or decode (logged once instead: hurrying would not
  * make it again). */
 void bs_textures_set_artwork(bs_textures *tc, bs_artwork *artwork);
-/* The Artwork Pipeline wrote this handle's files. */
-void bs_textures_art_ready(bs_textures *tc, const char *handle);
+/* The Artwork Pipeline wrote this handle's files: it is looked for again.
+ * True when the last frame asked for it (drawn or prefetched) and that
+ * changed something: a frame is due, which asks for it again. Art nobody
+ * asked for in the last frame waits for the next frame that does (UR-8). */
+bool bs_textures_art_ready(bs_textures *tc, const char *handle);
 
 #endif

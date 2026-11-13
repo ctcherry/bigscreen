@@ -649,7 +649,7 @@ static void *shares_main(void *arg)
     bs_startup_check_shares(*a->startup, bs_host_fs(), &a->shares_report);
     a->shares_end_ms = bs_mono_ms();
     atomic_store(&a->shares_done, true);
-    bs_ui_wake(); /* the loop asks (app_poll_core) */
+    bs_ui_wake(BS_WAKE_STARTUP); /* the loop asks (app_poll_core) */
     return NULL;
 }
 

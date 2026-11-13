@@ -51,12 +51,12 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
  * ending next millisecond. */
 double bs_renderer_animations_end(const bs_renderer *r, double now_ms);
 /* Art uploads between frames (textures.h): while they are pending, the
- * loop calls bs_renderer_pump_uploads every BS_UPLOAD_PUMP_MS without
- * drawing, and draws when it returns true (art on screen is ready). Not
- * pending with BIGSCREEN_UPLOAD_PUMP=0: then uploads keep frames coming. */
+ * loop calls bs_renderer_pump_uploads every BS_UPLOAD_PUMP_MS
+ * (loop_rules.h) without drawing, and draws when it returns true (art on
+ * screen is ready). Not pending with BIGSCREEN_UPLOAD_PUMP=0: then uploads
+ * keep frames coming. */
 bool bs_renderer_uploads_pending(const bs_renderer *r);
 bool bs_renderer_pump_uploads(bs_renderer *r, double now_ms);
-#define BS_UPLOAD_PUMP_MS 8.0 /* between pumps */
 /* The Artwork Pipeline (may be NULL), which art on screen and not made yet
  * asks to hurry (textures.h). */
 void bs_renderer_set_artwork(bs_renderer *r, struct bs_artwork *artwork);
@@ -68,8 +68,9 @@ bool bs_renderer_prewarm(bs_renderer *r);
  * and the cold start's marks): storage for the first cards' art
  * (bs_textures_first_frame_shown). */
 void bs_renderer_first_frame_shown(bs_renderer *r);
-/* The Artwork Pipeline finished this handle: look for its files again. */
-void bs_renderer_art_ready(bs_renderer *r, const char *handle);
+/* The Artwork Pipeline finished this handle: look for its files again.
+ * True when a frame is due for it (bs_textures_art_ready). */
+bool bs_renderer_art_ready(bs_renderer *r, const char *handle);
 /* Its art texture cache (for --bench's counts). */
 struct bs_textures *bs_renderer_textures(bs_renderer *r);
 

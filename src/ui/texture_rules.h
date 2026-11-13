@@ -104,4 +104,12 @@ bool bs_fit_may_make_storage(bool first_step, bool later, double spent_ms, doubl
  * the next dozen textures the way it lifts a running mean. */
 double bs_fit_median(const double *v, size_t n);
 
+/* A pump between frames that took no finished load, retired no upload
+ * frame and took no upload step, with no upload fence out, can do nothing
+ * more until a frame (which moves the resident cap's room and storage's
+ * turn) or a loader's result: it is blocked, and uploads stop counting as
+ * pending (UL-9, UR-4). A fence still out signals by itself, so it is no
+ * block. */
+bool bs_fit_pump_blocked(bool progressed, int fences_out);
+
 #endif

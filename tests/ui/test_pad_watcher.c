@@ -15,7 +15,11 @@
 #include "ui/ui.h"
 
 static atomic_int wakes;
-void bs_ui_wake(void) { atomic_fetch_add(&wakes, 1); }
+void bs_ui_wake(unsigned reasons)
+{
+    (void)reasons;
+    atomic_fetch_add(&wakes, 1);
+}
 
 static void make_pipe(int p[2])
 {
