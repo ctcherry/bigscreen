@@ -90,7 +90,7 @@ bool bs_pb_overlay_set_chapters(bs_playback *p, const bs_player_event *e)
     p->chapter_titles = bs_xcalloc(e->chapter_count, sizeof *p->chapter_titles);
     for (size_t i = 0; i < e->chapter_count; i++) {
         double s = e->chapters[i].start_s;
-        p->chapter_ms[i] = s > 0 ? (int64_t)(s * 1000.0) : 0;
+        p->chapter_ms[i] = bs_pb_ms_of_s(s);
         p->chapter_titles[i] = e->chapters[i].title ? bs_xstrdup(e->chapters[i].title) : NULL;
     }
     p->chapter_count = e->chapter_count;
@@ -509,6 +509,8 @@ void bs_playback_on_input(bs_core *core, bs_playback *p, const bs_action_event *
         if (!press)
             return;
         bool message = p->phase == BS_PLAYBACK_MESSAGE;
+        if (message)
+            bs_pb_still_from_now(core, p); /* someone is there: the 30 min start again (PB-2) */
         if (a == BS_ACTION_SELECT || a == BS_ACTION_PLAY_PAUSE) {
             /* A message: dismissing it ends the session. */
             bs_playback_note(core, p, message ? "dismissed the message" : "nothing while starting");

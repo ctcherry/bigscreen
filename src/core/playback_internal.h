@@ -19,6 +19,10 @@
  * 10 s"). */
 #define SAVE_INTERVAL_MS 10000
 
+/* The most seconds taken from the Player (about 31 years): anything beyond
+ * is a broken report, clamped before the conversion to ms (PB-20). */
+#define BS_PB_MAX_PLAYER_S 1e9
+
 struct bs_playback {
     /* -- starting, Watch State, stopping (ticket 09) -- */
     bool active; /* a session: the playback screen is on the stack */
@@ -31,6 +35,8 @@ struct bs_playback {
     bool loaded;        /* BS_PLAYER_LOADED arrived */
     bool played;        /* time-pos moved while playing: there is something to save */
     bool watched;       /* marked Watched during this session */
+    bool finished;      /* played to its end, or Auto-play moved on from its credits: no Resume Point (PB-5) */
+    bool mark_failed;   /* the last mark failed: the threshold waits for the next periodic save (PB-19) */
     int64_t position_ms; /* -1 = unknown */
     int64_t duration_ms; /* -1 = unknown */
     double percent;      /* -1 = unknown */
@@ -194,11 +200,21 @@ struct bs_playback {
     /* -- ticket 68: "Stop watching?" (playback_overlay.c) -- */
     bool stop_asked;         /* the dialog is up over the playback screen */
     bool stop_resume;        /*   and it paused playback: Keep watching plays on */
+
+    /* -- PB-2: an end screen or a message with nobody there -- */
+    int64_t still_since_ms;  /* END, MESSAGE: monotonic, when it showed or the last press; the session
+                              * ends BS_BURN_IN_STOP_MS later */
 };
 
 int64_t bs_pb_monotonic_now(const bs_core *core);
+/* Seconds from the Player in ms: 0 for NaN and anything <= 0, at most
+ * BS_PB_MAX_PLAYER_S (PB-20). */
+int64_t bs_pb_ms_of_s(double s);
 /* Saves the Resume Point (or Watched) by core/watch_rules.h's rules. */
 void bs_pb_save(bs_core *core, bs_playback *p, const char *why);
+/* An end screen or a message shows, or someone pressed a key on one: the
+ * 30 minutes start again (PB-2). */
+void bs_pb_still_from_now(bs_core *core, bs_playback *p);
 /* Shows a one-sentence start failure (takes `message`). */
 void bs_pb_show_failure(bs_core *core, bs_playback *p, char *message);
 /* The first frame is ready and nothing holds the start: unpause and start
@@ -334,6 +350,9 @@ void bs_pb_fail_on_loaded(bs_core *core, bs_playback *p);
  * saved at the last good position, "Playback stopped: <reason>". True
  * when it handled the end (otherwise the file ended normally). */
 bool bs_pb_fail_on_end(bs_core *core, bs_playback *p, const bs_player_event *e);
+/* The last position is short of the end by the early-end rule: well before
+ * the duration (PB-3). False while either is unknown. */
+bool bs_pb_fail_ended_early(const bs_playback *p);
 /* time-pos moved, or PLAYING began again (resume, the first frame). */
 bool bs_pb_fail_on_progress(bs_core *core, bs_playback *p);
 void bs_pb_fail_on_cache(bs_playback *p, bool idle);

@@ -14,6 +14,8 @@
 #include "series_helpers.h"
 
 #include "core/core_internal.h"
+#include "core/log.h"
+#include "core/playback.h"
 
 #define FILM (24000.0 / 1001.0)
 #define DURATION 2700.0 /* 45 min */
@@ -291,6 +293,102 @@ static void test_a_multi_episode_save_is_all_or_nothing(void)
     ANSWER_STOP(core);
     CHECK_INT(resume_of(env, EP(5202)), 1200000);
     CHECK_INT(resume_of(env, EP(5203)), 1200000);
+    test_env_free(env);
+}
+
+/* Counts the log lines saying a mark failed (PB-19). */
+static int mark_errors;
+
+static void count_mark_errors(void *self, bs_log_level level, const char *module, const char *message)
+{
+    (void)self, (void)level, (void)module;
+    if (strstr(message, "marking") && strstr(message, "watched"))
+        mark_errors++;
+}
+
+/* PB-19: a multi-episode file's mark is one transaction; when one of its
+ * Episodes can't be marked, neither is, and the mark isn't tried again on
+ * every time-pos, only after the next periodic save. */
+static void test_a_multi_episode_mark_is_all_or_nothing_and_waits_for_the_next_save(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_row(core, PINES, "Season 2", "S2·E2–E3");
+    loaded(core, 0);
+    play_to(core, 900);
+    advance_s(env, 10); /* both rows exist */
+    CHECK(sqlite3_exec(bs_core_library_db(core),
+                       "CREATE TEMP TRIGGER refuse_e3_ins BEFORE INSERT ON state.watch_state"
+                       " WHEN NEW.key = '" EP(5203) "' AND NEW.watched = 1"
+                       " BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;"
+                       "CREATE TEMP TRIGGER refuse_e3_upd BEFORE UPDATE ON state.watch_state"
+                       " WHEN NEW.key = '" EP(5203) "' AND NEW.watched = 1"
+                       " BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    mark_errors = 0;
+    bs_log_set_sink(count_mark_errors, NULL);
+    for (int s = 2500; s < 2505; s++)
+        play_to(core, s); /* past 90% */
+    bs_log_set_sink(NULL, NULL);
+    CHECK_INT(mark_errors, 1);
+    CHECK_INT(watched_of(env, EP(5202)), 0);
+    CHECK_INT(watched_of(env, EP(5203)), 0);
+    CHECK(sqlite3_exec(bs_core_library_db(core), "DROP TRIGGER temp.refuse_e3_ins; DROP TRIGGER temp.refuse_e3_upd",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    play_to(core, 2506);
+    CHECK_INT(watched_of(env, EP(5202)), 0); /* not before the next save */
+    advance_s(env, 10);
+    play_to(core, 2516);
+    CHECK_INT(watched_of(env, EP(5202)), 1);
+    CHECK_INT(watched_of(env, EP(5203)), 1);
+    test_env_free(env);
+}
+
+/* PB-3: an end of file 10 min into 45 with nothing logged (a read mpv
+ * turned into an EOF, a truncated file) is not the end: nothing is marked,
+ * nothing Auto-plays, the Resume Point is saved and the page comes back
+ * with no message. */
+static void test_an_early_end_of_file_never_marks_watched_or_auto_plays(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, HAUL);
+    loaded(core, 0);
+    play_to(core, 600);
+    eof(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_OFF);
+    CHECK_INT(watched_of(env, HAUL_EP(6101)), 0);
+    CHECK_INT(resume_of(env, HAUL_EP(6101)), 600000);
+    CHECK_INT(fake_player_count(&env->player, "load "), 1);
+    CHECK_STR(main_label(core), "Play S1·E1");
+    test_env_free(env);
+}
+
+/* PB-5: the scrub overshoots to 95% (Watched, the Resume Point cleared)
+ * and comes straight back; watching on to 50% and stopping keeps that as
+ * the Resume Point. Watched stays. */
+static void test_a_seek_past_the_threshold_and_back_keeps_the_resume_point(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_main(core, HAUL);
+    loaded(core, 0);
+    play_to(core, 800);
+    advance(env, 10000);
+    CHECK_INT(resume_of(env, HAUL_EP(6101)), 800000);
+    play_to(core, DURATION * 0.95);
+    CHECK_INT(watched_of(env, HAUL_EP(6101)), 1);
+    CHECK_INT(resume_of(env, HAUL_EP(6101)), -1);
+    play_to(core, 810);
+    play_to(core, 1350);
+    advance(env, 10000);
+    CHECK_INT(resume_of(env, HAUL_EP(6101)), 1350000);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK_INT(resume_of(env, HAUL_EP(6101)), 1350000);
+    CHECK_INT(watched_of(env, HAUL_EP(6101)), 1);
+    CHECK_STR(main_label(core), "Play S1·E2"); /* the Series page's rule: a Watched Episode is done */
     test_env_free(env);
 }
 
@@ -831,6 +929,58 @@ static void test_any_input_resets_the_still_watching_count(void)
     test_env_free(env);
 }
 
+/* Plays HAUL's E1 at the film rate (the display switches) and E2 Auto-plays,
+ * both to their end: "Still watching?" with still_watching_after = 1. */
+static void reach_still_watching_at_the_film_rate(test_env *env, bs_core *core)
+{
+    play_main(core, HAUL);
+    loaded_full(core, 0, FILM);
+    fake_display_answer(&env->display, core, true);
+    advance(env, 5500);
+    play_to(core, DURATION - 1);
+    eof(core);
+    loaded_full(core, 0, FILM);
+    play_to(core, DURATION - 1);
+    eof(core);
+    CHECK_INT(pb(core)->end, BS_PLAYBACK_END_STILL_WATCHING);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+}
+
+/* PB-2: an hour on "Still watching?" with nobody there: after 30 min the
+ * session ends, the display goes back and the page returns. */
+static void test_still_watching_with_nobody_there_ends_the_session_after_30_min(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, "still_watching_after = 1");
+    reach_still_watching_at_the_film_rate(env, core);
+    advance(env, 29 * 60000);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_END);
+    advance(env, 31 * 60000);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_OFF);
+    CHECK(!bs_playback_active(bs_core_playback(core)));
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 1);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
+/* PB-2: a key at 29 minutes restarts the 30. */
+static void test_a_key_on_an_end_screen_restarts_its_30_min(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, "still_watching_after = 1");
+    reach_still_watching_at_the_film_rate(env, core);
+    advance(env, 29 * 60000);
+    press(core, BS_ACTION_UP);
+    advance(env, 29 * 60000);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_END);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    advance(env, 60000);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_OFF);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 1);
+    test_env_free(env);
+}
+
 static void test_still_watching_can_be_set_and_turned_off(void)
 {
     test_env *env = test_env_new();
@@ -1325,6 +1475,9 @@ int main(void)
     RUN(test_an_episode_resumes_and_marks_watched_at_the_threshold);
     RUN(test_a_multi_episode_file_plays_once_and_tracks_every_episode);
     RUN(test_a_multi_episode_save_is_all_or_nothing);
+    RUN(test_a_multi_episode_mark_is_all_or_nothing_and_waits_for_the_next_save);
+    RUN(test_an_early_end_of_file_never_marks_watched_or_auto_plays);
+    RUN(test_a_seek_past_the_threshold_and_back_keeps_the_resume_point);
     RUN(test_the_prompt_comes_at_the_credits_chapter_and_counts_down_to_auto_play);
     RUN(test_without_a_credits_chapter_the_prompt_takes_the_last_15_s_to_the_end);
     RUN(test_a_2642_s_episode_without_chapters_plays_to_its_end);
@@ -1349,6 +1502,8 @@ int main(void)
     RUN(test_still_watching_after_three_auto_plays_with_no_input);
     RUN(test_any_input_resets_the_still_watching_count);
     RUN(test_still_watching_can_be_set_and_turned_off);
+    RUN(test_still_watching_with_nobody_there_ends_the_session_after_30_min);
+    RUN(test_a_key_on_an_end_screen_restarts_its_30_min);
     RUN(test_the_next_episode_button_jumps_ahead_without_marking_watched);
     RUN(test_on_a_seasons_last_episode_the_button_reads_the_next_seasons_first);
     RUN(test_the_next_episode_button_is_hidden_when_the_next_one_cannot_play);

@@ -12,14 +12,19 @@
  * is ready (BS_PLAYER_LOADED) it unpauses. A start that fails (no path
  * mapping, the file doesn't open, the Player can't play it) leaves Watch
  * State untouched and shows a one-sentence message on the playback screen
- * until Back or OK returns to the page. (Ticket 21 classifies the reasons.)
+ * until Back or OK returns to the page, or 30 min pass with no input (the
+ * sentence then stays as a Notice). (Ticket 21 classifies the reasons.)
  *
  * Watch State, from the Player's time-pos / duration / percent-pos: the
  * Resume Point is saved about every 10 s (a Clock deadline) while playing,
  * and on pause and stop, by core/watch_rules.h's rules. Passing the
  * watched threshold marks the Movie Watched (clearing the Resume Point);
- * after that, saves keep it cleared. Nothing is saved before playback
- * actually ran.
+ * after that, saves keep it cleared while the position stays past the
+ * threshold, and save it again once a seek has brought it back below. The
+ * end of the file marks it Watched too, whatever the threshold saw; an end
+ * of file well short of the duration with nothing logged (the stream
+ * stopped) never does: it keeps the Resume Point and returns to the page.
+ * Nothing is saved before playback actually ran.
  *
  * Display mode switch and hold (playback_switch.c, ticket 10): when the
  * first frame is ready, a content frame rate the display doesn't match
@@ -54,7 +59,8 @@
  * counts down to Auto-play of the next regular Episode in the Season (at a
  * credits chapter, 10 s; without one, to the end of the file); at a
  * Season's end, a missing next Episode or after "Still watching?" many
- * Auto-plays it stops on an end screen (BS_PLAYBACK_END) instead. Between
+ * Auto-plays it stops on an end screen (BS_PLAYBACK_END) instead, which
+ * ends the session after 30 min with no input. Between
  * Auto-played Episodes the playback screen stays, and the display keeps
  * its rate; the original mode comes back when the session ends.
  *

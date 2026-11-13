@@ -293,6 +293,8 @@ static bool ended_early(const bs_playback *p)
            p->position_ms < p->duration_ms * 95 / 100;
 }
 
+bool bs_pb_fail_ended_early(const bs_playback *p) { return ended_early(p); }
+
 bool bs_pb_fail_on_end(bs_core *core, bs_playback *p, const bs_player_event *e)
 {
     bool mid_play = p->loaded;

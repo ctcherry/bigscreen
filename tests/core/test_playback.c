@@ -6,6 +6,7 @@
  * and Clock advances in; the Player's commands, the Screen Model and
  * state.db out. Resume Points are made by playing, never seeded. */
 #include <errno.h>
+#include <math.h>
 #include <sqlite3.h>
 #include <stdlib.h>
 
@@ -695,14 +696,17 @@ static void test_the_threshold_comes_from_the_config(void)
     test_env_free(env);
 }
 
+/* The end of the file marks it Watched by itself (PB-6): a 60 s clip ends
+ * 8 s after its last time-pos, short of 90% and not early. */
 static void test_the_end_of_the_file_returns_to_the_page_watched(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env, NULL);
     open_page(core, 1);
     press(core, BS_ACTION_SELECT);
-    loaded(core, 1000);
-    play_to(core, 999.9, 1000);
+    loaded(core, 60);
+    play_to(core, 52, 60);
+    CHECK_INT(watch_column(env, "watched", "tmdb:1002"), NO_ROW); /* 87%: not by the threshold */
     end_file(core, BS_PLAYER_END_EOF, NULL);
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     CHECK_INT(watch_column(env, "watched", "tmdb:1002"), 1);
@@ -712,6 +716,112 @@ static void test_the_end_of_the_file_returns_to_the_page_watched(void)
     CHECK_STR(focused_line(core), "Play");
     press(core, BS_ACTION_BACK);
     CHECK(bs_model_focused(model(core))->watched); /* the tick on the poster */
+    test_env_free(env);
+}
+
+/* PB-6: the last time-pos is a few ms short of the duration, so a 100%
+ * threshold is never passed; the end of the file marks it all the same. */
+static void test_the_end_of_the_file_marks_it_watched_at_a_100_percent_threshold(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, "watched_threshold = 100\n");
+    open_page(core, 0);
+    press(core, BS_ACTION_SELECT);
+    loaded(core, 2700);
+    play_to(core, 2699.96, 2700);
+    CHECK_INT(watch_column(env, "watched", "tmdb:1001"), NO_ROW);
+    end_file(core, BS_PLAYER_END_EOF, NULL);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_INT(watch_column(env, "watched", "tmdb:1001"), 1);
+    CHECK_INT(resume_of(env, "tmdb:1001"), -1);
+    test_env_free(env);
+}
+
+/* PB-6: mpv reported neither a duration nor percent-pos: the end of the
+ * file is still the end. */
+static void test_the_end_of_a_file_with_no_duration_marks_it_watched(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    open_page(core, 0);
+    press(core, BS_ACTION_SELECT);
+    loaded(core, 0);
+    play_to(core, 3000, 0);
+    end_file(core, BS_PLAYER_END_EOF, NULL);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_INT(watch_column(env, "watched", "tmdb:1001"), 1);
+    CHECK_INT(resume_of(env, "tmdb:1001"), -1);
+    test_env_free(env);
+}
+
+/* PB-3: an end of file 10 min into 90 with nothing logged (a read mpv
+ * turned into an EOF, a truncated file, a wrong duration header) is not
+ * the end: the Resume Point stays, nothing is marked, no message. */
+static void test_an_early_end_of_file_keeps_the_resume_point_and_is_not_watched(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    open_page(core, 0);
+    press(core, BS_ACTION_SELECT);
+    loaded(core, 5400);
+    play_to(core, 600, 5400);
+    end_file(core, BS_PLAYER_END_EOF, NULL);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_INT(model(core)->playback.phase, BS_PLAYBACK_OFF);
+    CHECK_INT(resume_of(env, "tmdb:1001"), 600000);
+    CHECK_INT(watch_column(env, "watched", "tmdb:1001"), 0);
+    CHECK_STR(focused_line(core), "Resume from 10:00");
+    test_env_free(env);
+}
+
+/* PB-5: a scrub overshoots to 95% (Watched, the Resume Point cleared) and
+ * comes straight back; watching on to 50% and stopping keeps 50% as the
+ * Resume Point. Watched stays. */
+static void test_a_seek_past_the_threshold_and_back_saves_the_resume_point_again(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    open_page(core, 0);
+    press(core, BS_ACTION_SELECT);
+    loaded(core, 5400);
+    play_to(core, 1620, 5400); /* 30% */
+    play_to(core, 5130, 5400); /* 95% */
+    CHECK_INT(watch_column(env, "watched", "tmdb:1001"), 1);
+    advance(env, 10000);
+    CHECK_INT(resume_of(env, "tmdb:1001"), -1); /* past the threshold: none */
+    play_to(core, 1630, 5400);
+    play_to(core, 2700, 5400); /* 50% */
+    advance(env, 10000);
+    CHECK_INT(resume_of(env, "tmdb:1001"), 2700000); /* the periodic save */
+    play_to(core, 2710, 5400);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK_INT(resume_of(env, "tmdb:1001"), 2710000);
+    CHECK_INT(watch_column(env, "watched", "tmdb:1001"), 1);
+    CHECK_STR(focused_line(core), "Resume from 45:10");
+    test_env_free(env);
+}
+
+/* PB-20: absurd or infinite seconds from the Player are clamped (10^9 s),
+ * never cast out of range. */
+static void test_absurd_times_from_the_player_are_clamped(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    open_page(core, 0);
+    press(core, BS_ACTION_SELECT);
+    bs_player_chapter list[] = {{0, "Start"}, {1e300, "Far"}};
+    bs_core_on_player_event(core,
+                            &(bs_player_event){.kind = BS_PLAYER_CHAPTER_LIST, .chapters = list, .chapter_count = 2});
+    loaded(core, INFINITY);
+    CHECK_INT(model(core)->playback.duration_ms, 1000000000000LL);
+    event(core, BS_PLAYER_TIME_POS, 1e300);
+    CHECK_INT(model(core)->playback.position_ms, 1000000000000LL);
+    CHECK_INT(model(core)->playback.chapter_count, 2);
+    if (model(core)->playback.chapter_count == 2)
+        CHECK_INT(model(core)->playback.chapter_ms[1], 1000000000000LL);
+    event(core, BS_PLAYER_TIME_POS, NAN);
+    CHECK_INT(model(core)->playback.position_ms, 0);
     test_env_free(env);
 }
 
@@ -827,6 +937,11 @@ int main(void)
     RUN(test_percent_pos_alone_reaches_the_threshold);
     RUN(test_the_threshold_comes_from_the_config);
     RUN(test_the_end_of_the_file_returns_to_the_page_watched);
+    RUN(test_the_end_of_the_file_marks_it_watched_at_a_100_percent_threshold);
+    RUN(test_the_end_of_a_file_with_no_duration_marks_it_watched);
+    RUN(test_an_early_end_of_file_keeps_the_resume_point_and_is_not_watched);
+    RUN(test_a_seek_past_the_threshold_and_back_saves_the_resume_point_again);
+    RUN(test_absurd_times_from_the_player_are_clamped);
     RUN(test_the_log_tells_a_stop_from_the_end_of_the_file);
     RUN(test_a_failure_mid_play_saves_the_last_good_position);
     RUN(test_playback_takes_every_action);
