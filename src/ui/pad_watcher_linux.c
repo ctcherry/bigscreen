@@ -32,7 +32,6 @@ struct bs_pad_watcher {
     watched pads[MAX_PADS];
     int count;
     atomic_bool input, hotplug, quit;
-    atomic_ulong wakeups;
 };
 
 static void forget_fd(bs_pad_watcher *w, int fd)
@@ -61,7 +60,6 @@ static void *run(void *arg)
                      strerror(errno));
             return NULL;
         }
-        atomic_fetch_add(&w->wakeups, 1);
         bool wake = false;
         for (int k = 0; k < n; k++) {
             int fd = evs[k].data.fd;
@@ -200,4 +198,3 @@ const char *bs_pad_watcher_unwatched_why(void) { return "has no evdev node to wa
 
 bool bs_pad_watcher_take_input(bs_pad_watcher *w) { return w && atomic_exchange(&w->input, false); }
 bool bs_pad_watcher_take_hotplug(bs_pad_watcher *w) { return w && atomic_exchange(&w->hotplug, false); }
-unsigned long bs_pad_watcher_wakeups(const bs_pad_watcher *w) { return w ? atomic_load(&w->wakeups) : 0; }

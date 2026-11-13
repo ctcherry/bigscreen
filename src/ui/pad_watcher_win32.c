@@ -14,4 +14,3 @@ void bs_pad_watcher_remove(bs_pad_watcher *w, uint32_t id) {}
 const char *bs_pad_watcher_unwatched_why(void) { return "can't be watched on Windows"; }
 bool bs_pad_watcher_take_input(bs_pad_watcher *w) { return false; }
 bool bs_pad_watcher_take_hotplug(bs_pad_watcher *w) { return false; }
-unsigned long bs_pad_watcher_wakeups(const bs_pad_watcher *w) { return 0; }

@@ -3,7 +3,8 @@
 #include <string.h>
 
 /* SDL3's event.key.raw is the platform's code: evdev on Wayland, evdev+8 on
- * X11. 0 when SDL has none. */
+ * X11, the Windows scan code on Windows (kept as it is: scancode:N there
+ * means that number). 0 when SDL has none. */
 static int kernel_code(const SDL_KeyboardEvent *e)
 {
     if (e->raw == 0)
@@ -39,3 +40,9 @@ bs_raw_key bs_keys_raw(const SDL_KeyboardEvent *e)
 }
 
 bool bs_keys_name_known(const char *name) { return SDL_GetKeyFromName(name) != SDLK_UNKNOWN; }
+
+const char *bs_keys_code_kind(void)
+{
+    const char *driver = SDL_GetCurrentVideoDriver();
+    return driver && strcmp(driver, "windows") == 0 ? "Windows scan code" : "kernel code";
+}

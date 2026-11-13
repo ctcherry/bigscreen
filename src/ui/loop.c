@@ -686,6 +686,10 @@ static void sleep_until_needed(loop *L, double now, double wake)
         bs_bench_slept(L->bench);
     }
     L->slept = true;
+    /* Not removable: while stalled, this poll is the only thing that sees
+     * the output presenting again. The pacer's frame callbacks arrive on its
+     * own Wayland queue, and SDL's wait doesn't return for that queue's
+     * events, so nothing else wakes the loop when they resume. */
     if (L->stalled && (wake < 0 || now + BS_PACE_STALLED_POLL_MS < wake))
         wake = now + BS_PACE_STALLED_POLL_MS;
     double dev = L->devices ? bs_devices_next_ms(L->devices, playback_on(L)) : -1;
@@ -822,6 +826,8 @@ static void run(loop *L)
         if (dl >= 0 && now >= (double)dl)
             bs_core_tick(L->core);
         after_input(L);
+        if (L->quit)
+            break; /* a Try again that gave no core leaves L->core NULL (ui.h) */
         check_fullscreen(L, now);
         const bs_screen_model *model = bs_core_model(L->core);
         if (model->display_gone != L->display_gone) {
@@ -1191,6 +1197,12 @@ out:
     hold_awake(&L, bs_keep_awake_want(false, false, false)); /* the bench's, when the loop never ran */
     bs_window_os_detach(L.winos);
     bs_ui_raise_detach();
+    /* Off the screen before the slow part: the Player's stop wait (up to
+     * 2 s, mpv_stop.h) and teardown below would otherwise leave the last
+     * film frame frozen there (UL-5). Hidden, not destroyed: the GL
+     * context stays current for mpv_render_context_free. */
+    if (L.window)
+        SDL_HideWindow(L.window);
     bs_devices_stop(L.devices);
     bs_workers_stop(opt);
     if (opt->player)

@@ -7,7 +7,8 @@
  * events and queues SDL's gamepad events.
  *
  * A pad SDL opens without an evdev node (HIDAPI, hidraw) can't be watched:
- * the loop polls instead while one is connected (bs_pad_watcher_polling).
+ * the loop polls it instead, every BS_PAD_POLL_MS while it is connected
+ * (devices.c).
  * An idle pad on evdev costs no wakeups.
  *
  * The watcher is Linux-only (pad_watcher_linux.c). Windows has no wake to
@@ -46,7 +47,5 @@ const char *bs_pad_watcher_unwatched_why(void);
  * (SDL_UpdateJoysticks is due), and whether /dev/input changed (hot-plug). */
 bool bs_pad_watcher_take_input(bs_pad_watcher *w);
 bool bs_pad_watcher_take_hotplug(bs_pad_watcher *w);
-/* The watcher's own wakeups so far (for the idle measurement). */
-unsigned long bs_pad_watcher_wakeups(const bs_pad_watcher *w);
 
 #endif
