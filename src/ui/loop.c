@@ -23,6 +23,7 @@
 #include "ui/keep_awake.h"
 #include "ui/keep_awake_os.h"
 #include "ui/keys.h"
+#include "ui/loop_rules.h"
 #include "ui/loop_slow.h"
 #include "ui/mono.h"
 #include "ui/pace_rules.h"
@@ -776,33 +777,13 @@ static void poll_events(loop *L)
         handle_timed(L, &e);
 }
 
-static void sleep_until_needed(loop *L, double now, double wake)
+/* Nothing to draw: wait for an event, until `wake` at the latest (-1: no
+ * limit; a time already past: don't block), and handle it. */
+static void sleep_until(loop *L, double now, double wake)
 {
-    int64_t dl = bs_core_next_deadline_ms(L->core);
-    if (dl >= 0 && (wake < 0 || (double)dl < wake))
-        wake = (double)dl;
-    double shot = dev_shot_due_ms(L);
-    if (shot >= 0 && (wake < 0 || shot < wake))
-        wake = shot;
-    if (L->bench) {
-        double bd = bs_bench_next_deadline_ms(L->bench);
-        if (bd >= 0 && (wake < 0 || bd < wake))
-            wake = bd;
+    if (L->bench)
         bs_bench_slept(L->bench);
-    }
     L->slept = true;
-    /* Not removable: while stalled, this poll is the only thing that sees
-     * the output presenting again. The pacer's frame callbacks arrive on its
-     * own Wayland queue, and SDL's wait doesn't return for that queue's
-     * events, so nothing else wakes the loop when they resume. */
-    if (L->stalled && (wake < 0 || now + BS_PACE_STALLED_POLL_MS < wake))
-        wake = now + BS_PACE_STALLED_POLL_MS;
-    double dev = L->devices ? bs_devices_next_ms(L->devices, playback_on(L)) : -1;
-    if (dev >= 0 && (wake < 0 || dev < wake))
-        wake = dev;
-    double check = bs_window_mode_next_check(&L->mode);
-    if (check >= 0 && (wake < 0 || check < wake))
-        wake = check;
     SDL_Event e;
     bool got;
     if (wake < 0) {
@@ -998,17 +979,36 @@ static void run(loop *L)
             L->dirty = true;
         }
 
-        bool animating = bs_renderer_animations_end(L->renderer, now) > now;
+        /* What this pass does (loop_rules.h). hidden first: a window seen
+         * again asks for a frame. */
         bool hidden = window_hidden(L);
-        bool drawing = (L->dirty || animating || every_vsync) && !hidden &&
-                       !bs_display_follow_hidden(&L->follow, L->display_gone) && !L->stalled;
+        bs_loop_inputs in = {
+            .now_ms = now,
+            .dirty = L->dirty,
+            .animations_end_ms = bs_renderer_animations_end(L->renderer, now),
+            .every_vsync = every_vsync,
+            .hidden = hidden,
+            .display_hidden = bs_display_follow_hidden(&L->follow, L->display_gone),
+            .stalled = L->stalled,
+            .prewarm = L->prewarm && L->first_frame_ms > 0,
+            .uploads_pending = bs_renderer_uploads_pending(L->renderer),
+            .core_ms = -1, .dev_ms = -1, .bench_ms = -1, .devices_ms = -1, .window_check_ms = -1,
+        };
+        bool drawing = bs_loop_draws(&in);
         /* Pads: updated every frame while drawing, else on the watcher's
          * wake or the HIDAPI poll; and the pointer's hiding. */
         if (L->pads_later && L->first_frame_ms > 0 && (!drawing || now >= L->first_frame_ms + 1000))
             start_pads(L);
         if (L->devices)
             bs_devices_pass(L->devices, drawing, model->playback.phase != BS_PLAYBACK_OFF, now);
-        if (!drawing && L->prewarm && L->first_frame_ms > 0) {
+        in.core_ms = (double)bs_core_next_deadline_ms(L->core); /* -1 stays -1 */
+        in.dev_ms = dev_shot_due_ms(L);
+        in.bench_ms = L->bench ? bs_bench_next_deadline_ms(L->bench) : -1;
+        in.devices_ms = L->devices ? bs_devices_next_ms(L->devices, playback_on(L)) : -1;
+        in.window_check_ms = bs_window_mode_next_check(&L->mode);
+        bs_loop_decision d = bs_loop_decide(&in);
+
+        if (d.step == BS_LOOP_PREWARM) {
             /* Idle after the first frame: a little of the renderer's work
              * ahead of need (base-pass programs, common glyphs), then look
              * at events and come back. */
@@ -1018,26 +1018,26 @@ static void run(loop *L)
             poll_events(L);
             continue;
         }
-        if (!drawing) {
+        if (d.step == BS_LOOP_PUMP) {
             /* Art uploading between frames: a frame only once art on
              * screen is ready (renderer.h). */
-            double pump = -1;
-            if (!hidden && !bs_display_follow_hidden(&L->follow, L->display_gone) && !L->stalled &&
-                bs_renderer_uploads_pending(L->renderer)) {
-                double tp = bs_mono_ms();
-                bool shown = bs_renderer_pump_uploads(L->renderer, now);
-                sec_end(L, BS_SEC_PUMP, tp);
-                if (shown) {
-                    L->dirty = true;
-                    continue;
-                }
-                pump = now + BS_UPLOAD_PUMP_MS;
+            double tp = bs_mono_ms();
+            bool shown = bs_renderer_pump_uploads(L->renderer, now);
+            sec_end(L, BS_SEC_PUMP, tp);
+            now = bs_mono_ms();
+            d = bs_loop_after_pump(d, now, shown, bs_renderer_uploads_pending(L->renderer));
+            if (d.step == BS_LOOP_DRAW) {
+                L->dirty = true;
+                continue;
             }
-            sleep_until_needed(L, now, pump);
+        }
+        if (d.step == BS_LOOP_SLEEP) {
+            sleep_until(L, now, d.wake_ms);
             poll_events(L);
             continue;
         }
 
+        /* BS_LOOP_DRAW */
         poll_events(L);
         if (L->quit)
             break;

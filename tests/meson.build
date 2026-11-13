@@ -407,7 +407,7 @@ test('test_display_presence',
 
 # tests/ui/: the renderer's pure layout and tween math, where the window
 # counts as hidden (the Display lost, minimised, the display off), fullscreen or a window (ticket 34), the
-# Windows pacer's vblank arithmetic, the art prefetch window, what Home does with a row below the screen, the title's fixed sizes and the font face table, the mpv cache options, the HDMI ELD's log line, the mpv log's repeat counter, which loop section held the loop (loop_slow.c), the end-file's detail (mpv_last_error.c), a fresh mpv's [mpv] names and log level (mpv_setup.c), when the loop updates the pads (pad_poll_rules.c), when a stopped mpv counts as stuck (mpv_stop.c), what is kept awake (playback, the bench), which saved GL programs to delete, the dev aids' parsing, the accent colour's shades, the rail's bar and focus ring, the vector icons' snapping and coverage, and the bench's
+# Windows pacer's vblank arithmetic, the art prefetch window, what Home does with a row below the screen, the title's fixed sizes and the font face table, the mpv cache options, the HDMI ELD's log line, the mpv log's repeat counter, the loop's draw, prewarm, pump or sleep (loop_rules.c), which loop section held the loop (loop_slow.c), the end-file's detail (mpv_last_error.c), a fresh mpv's [mpv] names and log level (mpv_setup.c), when the loop updates the pads (pad_poll_rules.c), when a stopped mpv counts as stuck (mpv_stop.c), what is kept awake (playback, the bench), which saved GL programs to delete, the dev aids' parsing, the accent colour's shades, the rail's bar and focus ring, the vector icons' snapping and coverage, and the bench's
 # idle wakeup rules, whether the session's end waits for a call into the core to return (no SDL, GL or display), on every OS. The drawing itself is checked by screenshot
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
@@ -426,6 +426,7 @@ ui_tests = [
   'test_keep_awake',
   'test_list_scroll',
   'test_log_repeat',
+  'test_loop_rules',
   'test_loop_slow',
   'test_mpv_cache',
   'test_mpv_last_error',

@@ -48,6 +48,7 @@
 #include "ui/face_table.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
+#include "ui/loop_rules.h"
 #include "ui/renderer.h"
 #include "ui/text.h"
 #include "ui/texture_rules.h"
