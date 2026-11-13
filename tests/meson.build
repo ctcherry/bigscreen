@@ -606,3 +606,13 @@ benchmark('bench_stalls',
   suite: 'bench',
   timeout: 900,
 )
+# Benchmarks (release build: `meson test --benchmark`). Each prints its
+# numbers; compare ratios against another commit in the same session.
+bench_scratch = meson.current_build_dir() / 'bench-scratch'
+bench_si = executable('bench_si', files('tools/bench_si.c'),
+  include_directories: [src_inc, include_directories('tools')],
+  c_args: ['-DBENCH_SI_BUILDER'],
+  link_with: test_support_core,
+  dependencies: [test_support_core_dep, sqlite_dep],
+)
+benchmark('bench_si', bench_si, args: [bench_scratch], suite: 'bench')

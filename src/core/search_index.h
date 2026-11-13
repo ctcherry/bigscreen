@@ -40,9 +40,19 @@ typedef struct bs_search_hits {
     size_t count;
 } bs_search_hits;
 
-/* Reads the Library through Library Rules (membership, posters) plus the
- * catalog's original and alternate titles. Never NULL; empty on failure. */
+typedef struct bs_search_builder bs_search_builder;
+bs_search_builder *bs_search_builder_new(void);
+/* Reads up to `max_titles` more Titles (Movies, then Series) through Library
+ * Rules' lean Title reads. True while there is more to read. */
+bool bs_search_builder_step(bs_search_builder *builder, sqlite3 *db, int max_titles);
+/* The finished index; frees the builder. Call when step returned false. */
+bs_search_index *bs_search_builder_finish(bs_search_builder *builder);
+void bs_search_builder_free(bs_search_builder *builder); /* abandon */
+
+/* New, step until done, finish. Never NULL; empty on failure. */
 bs_search_index *bs_search_index_build(sqlite3 *db);
+/* The index is counted: retain adds a reference, free drops one. */
+bs_search_index *bs_search_index_retain(bs_search_index *index);
 void bs_search_index_free(bs_search_index *index);
 size_t bs_search_index_title_count(const bs_search_index *index);
 
@@ -54,5 +64,7 @@ void bs_search_hits_clear(bs_search_hits *hits);
 /* The normal form of `text` for matching: lower-case words separated by one
  * space, punctuation inside a word removed. malloc'd. */
 char *bs_search_normalise(const char *text);
+/* Always the utf8proc path, so a test can compare the fast path with it. */
+char *bs_search_normalise_reference(const char *text);
 
 #endif

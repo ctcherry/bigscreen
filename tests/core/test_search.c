@@ -11,6 +11,7 @@
 #include <sqlite3.h>
 
 #include "core/core_internal.h"
+#include "core/library.h"
 #include "core/search_index.h"
 #include "core/tunables.h"
 #include "harness.h"
@@ -824,6 +825,163 @@ static void test_the_index_follows_the_catalog(void)
     test_env_free(env);
 }
 
+/* ---- Step 6: lean Title reads and the paged build ------------------------------- */
+
+static void test_the_ascii_fast_path_gives_what_the_reference_gives(void)
+{
+    unsigned long long state = 88172645463325252ULL;
+#define NEXT() (state ^= state << 13, state ^= state >> 7, state ^= state << 17, (unsigned)(state >> 11))
+    size_t differing = 0;
+    for (int i = 0; i < 20000; i++) {
+        char text[48];
+        int n = (int)(NEXT() % 47);
+        for (int k = 0; k < n; k++) {
+            unsigned r = NEXT() % 100;
+            text[k] = r < 50   ? (char)('a' + NEXT() % 26)
+                      : r < 62 ? (char)('A' + NEXT() % 26)
+                      : r < 70 ? (char)('0' + NEXT() % 10)
+                      : r < 82 ? ' '
+                      : r < 86 ? '&'
+                               : (char)(1 + NEXT() % 126);
+        }
+        text[n] = '\0';
+        char *fast = bs_search_normalise(text), *slow = bs_search_normalise_reference(text);
+        if (strcmp(fast, slow) != 0)
+            differing++;
+        free(fast);
+        free(slow);
+    }
+#undef NEXT
+    CHECK_INT((int)differing, 0);
+}
+
+static void test_letters_the_keyboard_cannot_type_fold_to_ones_it_can(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    rename_movie(env, "tmdb:1", "Følg pengene");               /* Følg pengene */
+    rename_movie(env, "tmdb:2", "Łódź");     /* Łódź */
+    rename_movie(env, "tmdb:3", "Æon Flux");                   /* Æon Flux */
+    rename_movie(env, "tmdb:4", "Þór");               /* Þór */
+    press(core, BS_ACTION_SEARCH);
+    CHECK_SEARCH(core, "folg", "Følg pengene");
+    CHECK_SEARCH(core, "lodz", "Łódź");
+    CHECK_SEARCH(core, "aeon", "Æon Flux");
+    CHECK_SEARCH(core, "thor", "Þór");
+    CHECK_SEARCH(core, "f\xc3\xb8lg", "Følg pengene");
+    test_env_free(env);
+}
+
+static bool same_hit(const bs_search_hit *x, const bs_search_hit *y)
+{
+    return strcmp(x->key, y->key) == 0 && strcmp(x->title, y->title) == 0 && x->year == y->year &&
+           x->is_series == y->is_series && strcmp(x->poster, y->poster) == 0 && (!x->fanart) == (!y->fanart) &&
+           (!x->fanart || strcmp(x->fanart, y->fanart) == 0) && (!x->clearlogo) == (!y->clearlogo);
+}
+
+static void test_an_index_built_in_pages_gives_the_same_hits(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    sqlite3 *db = bs_core_library_db(core);
+    bs_search_index *whole = bs_search_index_build(db);
+    bs_search_builder *builder = bs_search_builder_new();
+    int steps = 0;
+    while (bs_search_builder_step(builder, db, 2))
+        steps++;
+    bs_search_index *paged = bs_search_builder_finish(builder);
+    CHECK(steps >= 5);
+    CHECK_INT((int)bs_search_index_title_count(paged), (int)bs_search_index_title_count(whole));
+    CHECK_INT((int)bs_search_index_title_count(whole), 11); /* ten Movies and Star Blazers */
+    const char *queries[] = {"star", "s", "wars", "amelie", "kimi", "yamato", "tom and", "chihiro", "zzz", "o"};
+    for (size_t q = 0; q < sizeof queries / sizeof queries[0]; q++) {
+        bs_search_hits a, b;
+        bs_search_index_query(whole, queries[q], &a);
+        bs_search_index_query(paged, queries[q], &b);
+        CHECK_INT((int)a.count, (int)b.count);
+        for (size_t i = 0; i < a.count && i < b.count; i++)
+            CHECK(same_hit(&a.items[i], &b.items[i]));
+        bs_search_hits_clear(&a);
+        bs_search_hits_clear(&b);
+    }
+    /* An abandoned build and a retained index free cleanly. */
+    builder = bs_search_builder_new();
+    bs_search_builder_step(builder, db, 3);
+    bs_search_builder_free(builder);
+    bs_search_index_free(bs_search_index_retain(paged));
+    CHECK_INT((int)bs_search_index_title_count(paged), 11);
+    bs_search_index_free(paged);
+    bs_search_index_free(whole);
+    test_env_free(env);
+}
+
+static void test_a_titles_page_lists_library_titles_in_key_order_without_gaps(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    sqlite3 *db = bs_core_library_db(core);
+    bs_library_titles all;
+    CHECK(bs_library_titles_page(db, BS_SUBJECT_MOVIE, true, "", 1000, &all));
+    CHECK_INT((int)all.count, 10); /* tmdb:11 has no file */
+    for (size_t i = 1; i < all.count; i++)
+        CHECK(strcmp(all.items[i - 1].key, all.items[i].key) < 0);
+    for (int size = 1; size <= 3; size++) {
+        size_t seen = 0;
+        char *after = bs_xstrdup("");
+        for (;;) {
+            bs_library_titles page;
+            CHECK(bs_library_titles_page(db, BS_SUBJECT_MOVIE, true, after, size, &page));
+            CHECK(page.count <= (size_t)size);
+            for (size_t i = 0; i < page.count; i++, seen++)
+                CHECK(seen < all.count && strcmp(page.items[i].key, all.items[seen].key) == 0);
+            free(after);
+            after = page.count ? bs_xstrdup(page.items[page.count - 1].key) : NULL;
+            bool last = page.count < (size_t)size;
+            bs_library_titles_clear(&page);
+            if (last)
+                break;
+        }
+        free(after);
+        CHECK_INT((int)seen, 10);
+    }
+    CHECK_STR(all.items[0].title, "Star Wars");
+    CHECK(all.items[0].fanart != NULL);
+    bs_library_titles_clear(&all);
+    bs_library_titles shows;
+    CHECK(bs_library_titles_page(db, BS_SUBJECT_SERIES, true, "", 10, &shows));
+    CHECK_INT((int)shows.count, 1); /* Star Empty has no Episode file */
+    CHECK_STR(shows.items[0].title, "Star Blazers");
+    bs_library_titles_clear(&shows);
+    CHECK(bs_library_titles_page(db, BS_SUBJECT_SERIES, false, "", 10, &shows));
+    CHECK_INT((int)shows.count, 2);
+    bs_library_titles_clear(&shows);
+    CHECK(bs_library_titles_az(db, BS_SUBJECT_MOVIE, false, &all));
+    CHECK_INT((int)all.count, 11);
+    bs_library_titles_clear(&all);
+    test_env_free(env);
+}
+
+static void test_a_brief_series_is_the_series_without_its_counted_columns(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    sqlite3 *db = bs_core_library_db(core);
+    bs_library_series full, brief;
+    bs_library_series_details fd, bd;
+    CHECK(bs_library_series_get(db, "tvdb:500", &full, &fd));
+    CHECK(bs_library_series_brief(db, "tvdb:500", &brief, &bd));
+    CHECK_STR(brief.title, full.title);
+    CHECK_STR(brief.poster, full.poster);
+    CHECK_INT(bd.season_count, 0);
+    CHECK(!brief.watched);
+    bs_library_series_free(&full);
+    bs_library_series_free(&brief);
+    bs_library_series_details_clear(&fd);
+    bs_library_series_details_clear(&bd);
+    CHECK(!bs_library_series_brief(db, "tvdb:600", &brief, &bd)); /* not in the Library */
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on Movies */
@@ -857,5 +1015,10 @@ int main(void)
     RUN(test_the_query_results_and_focus_are_kept_after_visiting_a_title);
     RUN(test_the_query_survives_a_visit_to_another_section);
     RUN(test_the_index_follows_the_catalog);
+    RUN(test_the_ascii_fast_path_gives_what_the_reference_gives);
+    RUN(test_letters_the_keyboard_cannot_type_fold_to_ones_it_can);
+    RUN(test_an_index_built_in_pages_gives_the_same_hits);
+    RUN(test_a_titles_page_lists_library_titles_in_key_order_without_gaps);
+    RUN(test_a_brief_series_is_the_series_without_its_counted_columns);
     return test_report();
 }

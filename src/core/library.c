@@ -445,6 +445,119 @@ bool bs_library_series_brief(sqlite3 *db, const char *key, bs_library_series *se
                       key, series, details);
 }
 
+/* ---- Lean Title reads ---------------------------------------------------------- */
+
+void bs_library_titles_clear(bs_library_titles *titles)
+{
+    for (size_t i = 0; i < titles->count; i++) {
+        bs_library_title *t = &titles->items[i];
+        free(t->key);
+        free(t->title);
+        free(t->poster);
+        free(t->fanart);
+        free(t->clearlogo);
+        free(t->sort_title);
+        free(t->alternate_titles);
+        free(t->original_title);
+    }
+    free(titles->items);
+    *titles = (bs_library_titles){0};
+}
+
+/* Columns: key, title, year, source id, poster, fanart and clearlogo tokens,
+ * sort_title, alternate_titles, original_title (NULL for a Series). */
+static void read_title(sqlite3_stmt *st, bool series, bs_library_title *t)
+{
+    int64_t id = sqlite3_column_int64(st, 3);
+    char *(*handle)(int64_t, const char *, const char *) =
+        series ? bs_artwork_sonarr_handle : bs_artwork_radarr_handle;
+    const unsigned char *tok[3] = {sqlite3_column_text(st, 4), sqlite3_column_text(st, 5),
+                                   sqlite3_column_text(st, 6)};
+    *t = (bs_library_title){
+        .key = bs_db_column_dup(st, 0),
+        .title = bs_db_column_dup(st, 1),
+        .year = sqlite3_column_int(st, 2),
+        .source_id = id,
+        .poster = tok[0] ? handle(id, "poster", (const char *)tok[0]) : NULL,
+        .fanart = tok[1] ? handle(id, "fanart", (const char *)tok[1]) : NULL,
+        .clearlogo = tok[2] ? handle(id, "clearlogo", (const char *)tok[2]) : NULL,
+        .sort_title = bs_db_column_dup(st, 7),
+        .alternate_titles = bs_db_column_dup(st, 8),
+        .original_title = series ? NULL : bs_db_column_dup(st, 9),
+    };
+    if (!t->poster)
+        t->poster = bs_artwork_title_card_handle(t->key, t->title, t->year);
+}
+
+#define TITLE_COLUMNS_MOVIE                                                                \
+    "m.key, m.title, m.year, m.radarr_id, m.poster_token, m.fanart_token, m.clearlogo_token,"   \
+    " m.sort_title, m.alternate_titles, m.original_title"
+#define TITLE_COLUMNS_SERIES                                                               \
+    "s.key, s.title, s.year, s.sonarr_id, s.poster_token, s.fanart_token, s.clearlogo_token,"   \
+    " s.sort_title, s.alternate_titles, NULL"
+
+static bool read_titles(sqlite3 *db, const char *sql, bool series, const char *after_key, int max,
+                        bs_library_titles *out)
+{
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK) {
+        BS_LOG_E("library", "Title query failed: %s", sqlite3_errmsg(db));
+        return false;
+    }
+    if (after_key)
+        bs_db_bind_text(st, 1, after_key);
+    if (max > 0)
+        sqlite3_bind_int(st, 2, max);
+    size_t cap = 0;
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        if (out->count == cap) {
+            cap = cap ? cap * 2 : 64;
+            out->items = bs_xrealloc(out->items, cap * sizeof *out->items);
+        }
+        read_title(st, series, &out->items[out->count++]);
+    }
+    sqlite3_finalize(st);
+    return true;
+}
+
+bool bs_library_titles_page(sqlite3 *db, bs_subject_kind kind, bool library_only, const char *after_key,
+                            int max, bs_library_titles *out)
+{
+    *out = (bs_library_titles){0};
+    bool series = kind == BS_SUBJECT_SERIES;
+    /* The unary + on has_file keeps SQLite on the primary key's range scan;
+     * without it the movie_library index is chosen and every page sorts every
+     * Movie. */
+    const char *sql = series ? (library_only ? "SELECT " TITLE_COLUMNS_SERIES " FROM series s WHERE s.key > ?1 AND "
+                                               SERIES_IN_LIBRARY " ORDER BY s.key LIMIT ?2"
+                                             : "SELECT " TITLE_COLUMNS_SERIES
+                                               " FROM series s WHERE s.key > ?1 ORDER BY s.key LIMIT ?2")
+                             : (library_only ? "SELECT " TITLE_COLUMNS_MOVIE " FROM movie m WHERE m.key > ?1 AND +m."
+                                               MOVIE_IN_LIBRARY " ORDER BY m.key LIMIT ?2"
+                                             : "SELECT " TITLE_COLUMNS_MOVIE
+                                               " FROM movie m WHERE m.key > ?1 ORDER BY m.key LIMIT ?2");
+    bool ok = read_titles(db, sql, series, after_key ? after_key : "", max, out);
+    if (!ok)
+        bs_library_titles_clear(out);
+    return ok;
+}
+
+bool bs_library_titles_az(sqlite3 *db, bs_subject_kind kind, bool library_only, bs_library_titles *out)
+{
+    *out = (bs_library_titles){0};
+    bool series = kind == BS_SUBJECT_SERIES;
+    const char *sql = series ? (library_only ? "SELECT " TITLE_COLUMNS_SERIES " FROM series s WHERE "
+                                               SERIES_IN_LIBRARY " ORDER BY " SERIES_AZ
+                                             : "SELECT " TITLE_COLUMNS_SERIES " FROM series s ORDER BY " SERIES_AZ)
+                             : (library_only ? "SELECT " TITLE_COLUMNS_MOVIE " FROM movie m WHERE m." MOVIE_IN_LIBRARY
+                                               " ORDER BY " MOVIE_AZ
+                                             : "SELECT " TITLE_COLUMNS_MOVIE " FROM movie m ORDER BY " MOVIE_AZ);
+    bool ok = read_titles(db, sql, series, NULL, 0, out);
+    if (!ok)
+        bs_library_titles_clear(out);
+    return ok;
+}
+
 /* An Episode's status at wall time `now_ms`, from its file and air time. */
 static bs_episode_status episode_status(const bs_library_episode *e, int64_t now_ms)
 {

@@ -183,6 +183,34 @@ bool bs_library_series_get(sqlite3 *db, const char *key, bs_library_series *seri
 bool bs_library_series_brief(sqlite3 *db, const char *key, bs_library_series *series,
                              bs_library_series_details *details);
 
+/* A Title as the catalog has it, with nothing worked out. */
+typedef struct bs_library_title {
+    char *key;
+    char *title;
+    int year;               /* 0 = unknown */
+    int64_t source_id;      /* Radarr's or Sonarr's id */
+    char *poster;           /* image handles, as bs_library_movie's: never NULL */
+    char *fanart;           /* NULL = none */
+    char *clearlogo;
+    char *sort_title;
+    char *alternate_titles; /* a JSON array of strings, as stored */
+    char *original_title;   /* Movies; NULL = none */
+} bs_library_title;
+
+typedef struct bs_library_titles {
+    bs_library_title *items;
+    size_t count;
+} bs_library_titles;
+
+void bs_library_titles_clear(bs_library_titles *titles);
+/* Up to `max` Titles of `kind` (BS_SUBJECT_MOVIE or BS_SUBJECT_SERIES) whose
+ * key sorts after `after_key` ("" = from the start), in key order.
+ * `library_only` leaves out Titles with nothing to play. */
+bool bs_library_titles_page(sqlite3 *db, bs_subject_kind kind, bool library_only, const char *after_key,
+                            int max, bs_library_titles *out);
+/* All of them, A-Z as bs_library_movies_az / bs_library_series_az order them. */
+bool bs_library_titles_az(sqlite3 *db, bs_subject_kind kind, bool library_only, bs_library_titles *out);
+
 /* An Episode as the Series page sees it at a given time. */
 typedef enum bs_episode_status {
     BS_EPISODE_PLAYABLE, /* it has a file */

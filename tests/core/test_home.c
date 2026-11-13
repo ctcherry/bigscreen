@@ -821,7 +821,7 @@ static void test_a_failed_home_load_keeps_the_rows_it_had(void)
     sqlite3_close(db);
     log_buf[0] = 0;
     bs_log_set_sink(capture, NULL);
-    bs_core_data_changed(core);
+    bs_core_data_changed(core, BS_CHANGE_TITLES);
     bs_log_set_sink(NULL, NULL);
     CHECK_CONTAINS(log_buf, "Home Series query failed");
     CHECK_ROWS(core, "Recently Added Episodes | Recently Added Movies");
