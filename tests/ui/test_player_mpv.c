@@ -17,6 +17,7 @@ typedef struct got {
     double number, fps;
     bool flag;
     bs_player_end_reason end_reason;
+    uint64_t load_id;
     char text[128];
 } got;
 
@@ -29,7 +30,8 @@ static void deliver(void *ctx, const bs_player_event *e)
     if (event_count == sizeof events / sizeof events[0])
         return;
     got *g = &events[event_count++];
-    *g = (got){.kind = e->kind, .number = e->number, .fps = e->fps, .flag = e->flag, .end_reason = e->end_reason};
+    *g = (got){.kind = e->kind, .number = e->number, .fps = e->fps, .flag = e->flag, .end_reason = e->end_reason,
+              .load_id = e->load_id};
     snprintf(g->text, sizeof g->text, "%s", e->text ? e->text : "");
 }
 
@@ -74,11 +76,13 @@ static size_t log_lines_with(const char *needle)
 static bs_mpv_player *player;
 static const bs_player_port *port;
 static int window_stand_in;
+static uint64_t next_load_id;
 
 static void begin(bs_log_level level)
 {
     fake_mpv_reset();
     event_count = 0;
+    next_load_id = 0;
     log_text[0] = 0;
     bs_log_set_sink(log_sink, NULL);
     bs_log_set_level(level);
@@ -101,9 +105,10 @@ static void end(void)
     fake_mpv_reset();
 }
 
+/* Each load has the next id, from 1, as the core gives them. */
 static int load(const char *path)
 {
-    return port->load(port->self, &(bs_player_load){.path = path, .paused = true});
+    return port->load(port->self, &(bs_player_load){.path = path, .paused = true, .id = ++next_load_id});
 }
 
 static void drain(void) { bs_mpv_player_drain(player, deliver, NULL); }
@@ -154,8 +159,18 @@ static void test_a_file_loads_and_reports_its_first_frame(void)
     CHECK_INT(events[2].kind, BS_PLAYER_LOADED);
     CHECK_NUM(events[2].number, 1080, 0);
     CHECK_NUM(events[2].fps, 23.976, 0.0005);
+    for (size_t i = 0; i < event_count; i++)
+        CHECK_INT(events[i].load_id, 1); /* each says which load it is about */
     CHECK_CONTAINS(log_text, "first frame: 1080p");
     CHECK_CONTAINS(log_text, "started in");
+    fake_mpv_push_double("display-fps", 60.0);
+    fake_mpv_push_double("time-pos", 1.0);
+    drain();
+    CHECK_INT(event_count, 5);
+    CHECK_INT(events[3].kind, BS_PLAYER_DISPLAY_FPS);
+    CHECK_INT(events[3].load_id, 0); /* about no file */
+    CHECK_INT(events[4].kind, BS_PLAYER_TIME_POS);
+    CHECK_INT(events[4].load_id, 1);
     /* A second restart (a seek) reports nothing new. */
     fake_mpv_push_playback_restart();
     drain();
@@ -211,6 +226,7 @@ static void test_a_refused_loadfile_is_an_end_with_an_error(void)
     CHECK_INT(events[0].kind, BS_PLAYER_END_FILE);
     CHECK_INT(events[0].end_reason, BS_PLAYER_END_ERROR);
     CHECK_STR(events[0].text, "loading failed");
+    CHECK_INT(events[0].load_id, 1);
     end();
 }
 

@@ -373,6 +373,7 @@ static int player_load(void *self, const bs_player_load *load)
         snprintf(options, sizeof options, " options=%zu", load->option_count);
     record(p, bs_xasprintf("load %s start=%g%s%s", load->path, load->start_s, load->paused ? " paused" : "", options));
     p->cache_mb = load->cache_mb;
+    p->last_load_id = load->id;
     return p->load_result;
 }
 static void player_set_pause(void *self, bool paused) { record(self, bs_xasprintf("pause %s", paused ? "yes" : "no")); }

@@ -81,6 +81,7 @@ struct bs_mpv_player {
     bool awaiting_start;   /* loadfile sent, its start-file not seen yet */
     int64_t current_entry; /* its playlist entry; 0 = none (stopped) */
     bool restarted;        /* its first playback-restart was seen */
+    uint64_t load_id;      /* its bs_player_load.id: every event about it carries it */
     /* Ticket 21. The last error and the last warning mpv logged since the
      * load, kept apart with when each came: an end-file's detail is a
      * recent error only (mpv_last_error.h). */
@@ -354,6 +355,7 @@ static int port_load(void *self, const bs_player_load *load)
     p->awaiting_start = true;
     p->current_entry = 0;
     p->restarted = false;
+    p->load_id = load->id;
     p->audio_started = false;
     return 0;
 }
@@ -775,8 +777,8 @@ static void log_message(bs_mpv_player *p, const mpv_event_log_message *m)
 }
 
 /* chapter-list as a node: an array of maps with "time" and "title". */
-static void deliver_chapters(const mpv_node *list, void (*deliver)(void *ctx, const bs_player_event *event),
-                             void *ctx)
+static void deliver_chapters(const mpv_node *list, uint64_t load_id,
+                             void (*deliver)(void *ctx, const bs_player_event *event), void *ctx)
 {
     int n = list->format == MPV_FORMAT_NODE_ARRAY ? list->u.list->num : 0;
     bs_player_chapter *chapters = n > 0 ? bs_xcalloc((size_t)n, sizeof *chapters) : NULL;
@@ -804,14 +806,16 @@ static void deliver_chapters(const mpv_node *list, void (*deliver)(void *ctx, co
             chapters[count++] = c;
     }
     BS_LOG_D("mpv", "chapter-list: %zu chapters", count);
-    deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_CHAPTER_LIST, .chapters = chapters, .chapter_count = count});
+    deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_CHAPTER_LIST, .chapters = chapters, .chapter_count = count,
+                                    .load_id = load_id});
     free(chapters);
 }
 
 /* track-list as a node: an array of maps ("id", "type", "lang", "title",
  * "codec", "codec-profile", "demux-channel-count", "default", "forced",
  * "external", "hearing-impaired", "selected"). Video tracks are left out. */
-static void deliver_tracks(const mpv_node *list, void (*deliver)(void *ctx, const bs_player_event *event), void *ctx)
+static void deliver_tracks(const mpv_node *list, uint64_t load_id,
+                           void (*deliver)(void *ctx, const bs_player_event *event), void *ctx)
 {
     int n = list->format == MPV_FORMAT_NODE_ARRAY ? list->u.list->num : 0;
     bs_player_track *tracks = n > 0 ? bs_xcalloc((size_t)n, sizeof *tracks) : NULL;
@@ -858,7 +862,8 @@ static void deliver_tracks(const mpv_node *list, void (*deliver)(void *ctx, cons
             tracks[count++] = t;
     }
     BS_LOG_D("mpv", "track-list: %zu audio and subtitle tracks", count);
-    deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_TRACK_LIST, .tracks = tracks, .track_count = count});
+    deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_TRACK_LIST, .tracks = tracks, .track_count = count,
+                                    .load_id = load_id});
     free(tracks);
 }
 
@@ -982,7 +987,8 @@ static bool mpv_quit_by_itself(bs_mpv_player *p, void (*deliver)(void *ctx, cons
     if (tell)
         deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_ERROR,
                                         .text = "mpv quit",
-                                        .detail = bs_mpv_last_error_detail(&p->last_error, now_ns())});
+                                        .detail = bs_mpv_last_error_detail(&p->last_error, now_ns()),
+                                        .load_id = p->load_id});
     return tell;
 }
 
@@ -1026,7 +1032,8 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
                 p->awaiting_start = false;
                 out = (bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_ERROR,
                                         .text = mpv_error_string(ev->error),
-                                        .detail = bs_mpv_last_error_detail(&p->last_error, now_ns())};
+                                        .detail = bs_mpv_last_error_detail(&p->last_error, now_ns()),
+                                        .load_id = p->load_id};
                 send = true;
             }
             break;
@@ -1047,7 +1054,8 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             out = (bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = end_reason(ef->reason),
                                     .text = ef->reason == MPV_END_FILE_REASON_ERROR ? mpv_error_string(ef->error)
                                                                                      : NULL,
-                                    .detail = bs_mpv_last_error_detail(&p->last_error, now_ns())};
+                                    .detail = bs_mpv_last_error_detail(&p->last_error, now_ns()),
+                                    .load_id = p->load_id};
             const char *warning = bs_mpv_last_error_warning(&p->last_error);
             BS_LOG_I("mpv", "end of file: reason %d%s%s%s%s%s%s", (int)ef->reason, out.text ? ", " : "",
                      out.text ? out.text : "", out.detail ? "; last error: " : "", out.detail ? out.detail : "",
@@ -1067,18 +1075,18 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
                  * changes still come through the observer. */
                 mpv_node chapters;
                 if (mpv_get_property(p->mpv, "chapter-list", MPV_FORMAT_NODE, &chapters) >= 0) {
-                    deliver_chapters(&chapters, deliver, ctx);
+                    deliver_chapters(&chapters, p->load_id, deliver, ctx);
                     mpv_free_node_contents(&chapters);
                     delivered++;
                 }
                 mpv_node tracks;
                 if (mpv_get_property(p->mpv, "track-list", MPV_FORMAT_NODE, &tracks) >= 0) {
-                    deliver_tracks(&tracks, deliver, ctx); /* before LOADED: the choice is made at LOADED */
+                    deliver_tracks(&tracks, p->load_id, deliver, ctx); /* before LOADED: the choice is made at LOADED */
                     mpv_free_node_contents(&tracks);
                     delivered++;
                 }
                 out = (bs_player_event){.kind = BS_PLAYER_LOADED, .number = configure_for_video(p),
-                                        .fps = content_fps(p)};
+                                        .fps = content_fps(p), .load_id = p->load_id};
                 send = true;
             }
             break;
@@ -1108,31 +1116,35 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
                 break;
             switch (ev->reply_userdata) {
             case OBS_TIME_POS:
-                out = (bs_player_event){.kind = BS_PLAYER_TIME_POS, .number = *(double *)prop->data};
+                out = (bs_player_event){.kind = BS_PLAYER_TIME_POS, .number = *(double *)prop->data,
+                                        .load_id = p->load_id};
                 break;
             case OBS_DURATION:
-                out = (bs_player_event){.kind = BS_PLAYER_DURATION, .number = *(double *)prop->data};
+                out = (bs_player_event){.kind = BS_PLAYER_DURATION, .number = *(double *)prop->data,
+                                        .load_id = p->load_id};
                 break;
             case OBS_PERCENT_POS:
-                out = (bs_player_event){.kind = BS_PLAYER_PERCENT_POS, .number = *(double *)prop->data};
+                out = (bs_player_event){.kind = BS_PLAYER_PERCENT_POS, .number = *(double *)prop->data,
+                                        .load_id = p->load_id};
                 break;
             case OBS_DISPLAY_FPS:
                 out = (bs_player_event){.kind = BS_PLAYER_DISPLAY_FPS, .number = *(double *)prop->data};
                 break;
             case OBS_PAUSE:
-                out = (bs_player_event){.kind = BS_PLAYER_PAUSE, .flag = *(int *)prop->data != 0};
+                out = (bs_player_event){.kind = BS_PLAYER_PAUSE, .flag = *(int *)prop->data != 0, .load_id = p->load_id};
                 break;
             case OBS_CACHE_IDLE:
-                out = (bs_player_event){.kind = BS_PLAYER_CACHE_STATE, .flag = *(int *)prop->data != 0};
+                out = (bs_player_event){.kind = BS_PLAYER_CACHE_STATE, .flag = *(int *)prop->data != 0,
+                                        .load_id = p->load_id};
                 break;
             case OBS_CHAPTER_LIST:
                 if (prop->format == MPV_FORMAT_NODE)
-                    deliver_chapters(prop->data, deliver, ctx);
+                    deliver_chapters(prop->data, p->load_id, deliver, ctx);
                 delivered++;
                 continue;
             case OBS_TRACK_LIST:
                 if (prop->format == MPV_FORMAT_NODE)
-                    deliver_tracks(prop->data, deliver, ctx);
+                    deliver_tracks(prop->data, p->load_id, deliver, ctx);
                 delivered++;
                 continue;
             default:

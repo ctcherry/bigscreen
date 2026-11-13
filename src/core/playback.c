@@ -277,13 +277,15 @@ void bs_pb_load(bs_core *core, bs_playback *p)
      * later, the first frame or Settle (playback_switch.c). */
     bs_pb_switch_early(core, p,
                        bs_library_file_fps(bs_core_library_db(core), p->kind == BS_SUBJECT_EPISODE, p->key));
+    p->load_id = bs_core_next_request_id(core); /* events about this file carry it back */
     int rc = player && player->load
                  ? player->load(player->self, &(bs_player_load){.path = path,
                                                                 .start_s = (double)start_ms / 1000.0,
                                                                 .paused = true,
                                                                 .options = config->mpv,
                                                                 .option_count = config->mpv_count,
-                                                                .cache_mb = config->playback.cache_mb})
+                                                                .cache_mb = config->playback.cache_mb,
+                                                                .id = p->load_id})
                  : -1;
     if (rc != 0) {
         bs_pb_switch_restore(core, p); /* an early switch, if any */
@@ -477,6 +479,12 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
 {
     if (e->kind == BS_PLAYER_AUDIO_RELEASED) /* also between sessions (ticket 52c) */
         return bs_pb_switch_on_audio_released(core, p, e->number > 0);
+    if (e->load_id && e->load_id != p->load_id) {
+        /* An earlier file's: its end must not close this session. */
+        BS_LOG_D("playback", "Player event %d for load %llu dropped: the session is on %llu", (int)e->kind,
+                 (unsigned long long)e->load_id, (unsigned long long)p->load_id);
+        return false;
+    }
     if (!p->active || p->phase == BS_PLAYBACK_MESSAGE || !p->player_loaded)
         return false;
     switch (e->kind) {

@@ -153,6 +153,9 @@ typedef struct bs_player_load {
     const bs_player_option *options; /* applied in order, after defaults */
     size_t option_count;
     int cache_mb; /* the read-ahead cache ([playback] cache_mb), MiB; 0 = mpv's own */
+    /* The core's id for this load, never 0 (bs_core_next_request_id). Every
+     * event about this file carries it back as bs_player_event.load_id. */
+    uint64_t id;
 } bs_player_load;
 
 /*
@@ -164,7 +167,10 @@ typedef struct bs_player_load {
  * once the first frame is ready (or BS_PLAYER_END_FILE with
  * BS_PLAYER_END_ERROR when it can't be played); the core then unpauses.
  * `load` returns 0, or -1 when the command itself was refused (no window,
- * mpv failed to start). After `stop` no more events arrive for that file.
+ * mpv failed to start). After `stop`, or after a later `load`, the adapter
+ * sends no more events with the earlier id; the core also drops any event
+ * whose `load_id` is not 0 and not the current session's, so an old file's
+ * end can never close a new session.
  * `options` are the config's [mpv] overrides: the adapter applies them
  * after its own defaults, and never overrides them with its own per-file
  * settings (video-sync, the 2160p HDR clip settings, display-fps-override).
@@ -273,6 +279,11 @@ typedef struct bs_player_event {
      * failure (core/failure.h). Also set on an EOF, which a read error can
      * cause partway through. */
     const char *detail;
+    /* The load this event is about (bs_player_load.id). 0 = about no file
+     * (AUDIO_RELEASED, DISPLAY_FPS), or from a Player that doesn't say (the
+     * test fake, the bench's stand-in): then it is taken as the current
+     * session's. The libmpv adapter always says. */
+    uint64_t load_id;
 } bs_player_event;
 
 /* ---- Display Mode Switcher ------------------------------------------------- */
