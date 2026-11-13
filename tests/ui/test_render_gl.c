@@ -562,7 +562,7 @@ static const gl_case cases[] = {
     {"atlas_full", case_atlas_full, "UR-11"},
     {"fb_grows", case_fb_grows, "UR-5"},
     {"home_shown_first", case_home_shown_first, NULL},
-    {"home_prefetched_first", case_home_prefetched_first, "UR-9"},
+    {"home_prefetched_first", case_home_prefetched_first, NULL},
     {"pump_idle", case_pump_idle, "UR-4"},
 };
 

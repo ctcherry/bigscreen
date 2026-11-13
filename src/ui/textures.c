@@ -824,7 +824,11 @@ static entry *want(bs_textures *tc, const char *handle, bs_art_variant v, bs_ptr
     if (!tc->art_dir || !handle)
         return NULL;
     entry *e = find(tc, handle, v, true);
-    if (e->state == E_WANTED && e->listed != tc->frame + 1) {
+    /* Once a frame, on the list of its first ask; a visible ask after a
+     * prefetch's also goes on want_now, or the prefetch would wait behind
+     * it as art on screen (UR-9; dispatch skips what isn't E_WANTED). */
+    bool listed = e->listed == tc->frame + 1;
+    if (e->state == E_WANTED && (!listed || (tier == BS_TIER_VISIBLE && e->tier != BS_TIER_VISIBLE))) {
         e->listed = tc->frame + 1;
         bs_ptr_list_push(list, e);
     }
