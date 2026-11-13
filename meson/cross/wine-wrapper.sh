@@ -29,4 +29,14 @@ if [ ! -e "$ready" ]; then
     fi
     exec 9>&-
 fi
+# Start Wine's server and its background processes (services.exe,
+# winedevice.exe, explorer.exe, rpcss.exe, ...) with nothing on stdio, or
+# make sure they are running, before the test. Whichever process starts
+# them hands them its stdout and stderr, and they live until the server
+# exits: 3 s after the last process, or never while the other parallel
+# tests keep it busy. Meson waits for EOF on a test's output, so the test
+# that started the server would be held long after it exited, and marked
+# TIMEOUT (ticket 27). The MESA-EGL warnings in such a test's stderr were
+# explorer.exe's. This costs about 0.15 s per test with the server up.
+wine cmd /c exit </dev/null >/dev/null 2>&1 || true
 exec wine "$@"
