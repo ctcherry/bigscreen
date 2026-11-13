@@ -124,6 +124,7 @@ static void test_recording_and_marks(void)
     bs_art_io_add(b, BS_ART_IO_UPLOAD, 1);
     bs_art_io_set_kind(b, BS_ART_IO_FALLBACK);
     bs_art_io_add(-1, BS_ART_IO_OPEN, MS); /* no slot: nothing */
+    bs_art_io_add(a, BS_ART_IO_READ, 0); /* under a clock tick: still counted */
     size_t m1 = bs_art_io_mark();
     CHECK_INT((int)m1, 2);
     bs_art_io_summary s;
@@ -134,6 +135,8 @@ static void test_recording_and_marks(void)
     CHECK(near(s.cell[BS_ART_IO_CARD][BS_ART_IO_OPEN].total_ms, 3));
     CHECK(near(s.cell[BS_ART_IO_FALLBACK][BS_ART_IO_UPLOAD].max_ms, UINT32_MAX / 1e6));
     CHECK_INT((int)s.cell[BS_ART_IO_CARD][BS_ART_IO_UPLOAD].n, 0);
+    CHECK_INT((int)s.cell[BS_ART_IO_CARD][BS_ART_IO_READ].n, 1);
+    CHECK(s.cell[BS_ART_IO_CARD][BS_ART_IO_READ].total_ms == 0);
     /* A later phase sees only its own. */
     int c = bs_art_io_begin(BS_ART_IO_LOGO);
     bs_art_io_add(c, BS_ART_IO_DECODE, MS);
@@ -152,10 +155,17 @@ static void test_recording_and_marks(void)
     CHECK_INT((int)s.dropped, 0);
 }
 
+static uint64_t fixed_clock(void) { return 42; }
+
 static void test_the_clock_is_steady(void)
 {
     uint64_t a = bs_art_io_now(), b = bs_art_io_now();
     CHECK(a > 0 && b >= a);
+    /* A test's clock stands in, and the real one comes back. */
+    bs_art_io_clock = fixed_clock;
+    CHECK(bs_art_io_now() == 42);
+    bs_art_io_clock = NULL;
+    CHECK(bs_art_io_now() >= b);
 }
 
 int main(void)
