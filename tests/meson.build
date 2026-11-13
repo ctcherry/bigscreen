@@ -189,8 +189,12 @@ if host_system == 'windows'
   # also used by test_cli_lifecycle_win32. Not installed: build-zip.sh puts
   # it in the test zip only.
   crash_exe = executable('crash', files('tools/crash_win32.c'))
-  cli_depends += [fake_instance_app, bigscreen_com, crash_exe]
+  # split_writer.exe: bigscreen.exe's stand-in for a line whose "é" comes
+  # in two writes (test_cli_launcher_win32).
+  split_writer = executable('split_writer', files('cli/split_writer_win32.c'))
+  cli_depends += [fake_instance_app, bigscreen_com, crash_exe, split_writer]
   cli_env += {
+    'SPLIT_WRITER_BIN': host_drive + split_writer.full_path(),
     'FAKE_APP_BIN': host_drive + fake_instance_app.full_path(),
     'BIGSCREEN_COM': host_drive + bigscreen_com.full_path(),
     'CRASH_BIN': host_drive + crash_exe.full_path(),

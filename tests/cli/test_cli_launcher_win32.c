@@ -158,8 +158,8 @@ static void test_output_through_pipes_arrives_whole(void)
 /* The launcher with its stdout and stderr on `console`, our own console,
  * and the env's folders; its exit code once it ends, or -1 when it hasn't
  * within `wait_ms`. With `started`, called once it runs (then the wait). */
-static int run_com_in_console(cli_env *env, HANDLE console, const wchar_t *args, int wait_ms,
-                              void (*started)(void))
+static int run_in_console(cli_env *env, const char *com_utf8, HANDLE console, const wchar_t *args, int wait_ms,
+                          void (*started)(void))
 {
     char **vars = cli_os_base_env(env);
     size_t total = 1;
@@ -173,7 +173,7 @@ static int run_com_in_console(cli_env *env, HANDLE console, const wchar_t *args,
     }
     free(vars);
     wchar_t com[1024], cmd[2048];
-    MultiByteToWideChar(CP_UTF8, 0, com_path(), -1, com, 1024);
+    MultiByteToWideChar(CP_UTF8, 0, com_utf8, -1, com, 1024);
     swprintf(cmd, 2048, L"\"%ls\" %ls", com, args);
     STARTUPINFOW si = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES};
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
@@ -196,6 +196,9 @@ static int run_com_in_console(cli_env *env, HANDLE console, const wchar_t *args,
     CloseHandle(pi.hProcess);
     return (int)code;
 }
+
+#define run_com_in_console(env, console, args, wait_ms, started) \
+    run_in_console((env), com_path(), (console), (args), (wait_ms), (started))
 
 /* Whether the console's screen shows `text`. */
 static bool console_shows(HANDLE console, const wchar_t *text)
@@ -287,6 +290,49 @@ static void test_a_console_shows_utf8_and_gets_its_code_page_back(void)
     cli_env_free(env);
 }
 
+/* The app's line comes in pieces through its pipe, and a piece can end
+ * inside a character: the console still shows the character whole, not as
+ * two "?" (each half written on its own). Here a stand-in app always cuts
+ * the "é" of "--café-x" in two; with the real app it happened in some runs
+ * only (ticket 29). */
+static void test_a_character_cut_between_writes_shows_whole(void)
+{
+    const char *writer = getenv("SPLIT_WRITER_BIN");
+    if (!writer) {
+        fprintf(stderr, "SPLIT_WRITER_BIN is not set\n");
+        exit(99);
+    }
+    cli_env *env = cli_env_new();
+    /* bigscreen.com runs the bigscreen.exe beside it: here, the stand-in. */
+    char *dir = cli_env_mkdir(env, "split");
+    char *com = bs_xasprintf("%s/bigscreen.com", dir), *exe = bs_xasprintf("%s/bigscreen.exe", dir);
+    CHECK(CopyFileA(com_path(), com, FALSE));
+    CHECK(CopyFileA(writer, exe, FALSE));
+
+    FreeConsole();
+    if (!AllocConsole()) {
+        fprintf(stderr, "couldn't make a console (Windows error %lu)\n", GetLastError());
+        CHECK(false);
+        return;
+    }
+    SECURITY_ATTRIBUTES inherit = {.nLength = sizeof inherit, .bInheritHandle = TRUE};
+    HANDLE console = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 &inherit, OPEN_EXISTING, 0, NULL);
+    CHECK(console != INVALID_HANDLE_VALUE);
+    CHECK(SetConsoleOutputCP(437));
+
+    CHECK_INT(run_in_console(env, com, console, L"x", 30000, NULL), 2);
+    CHECK(console_shows(console, L"unknown option \"--café-x\"."));
+    CHECK_INT((int)GetConsoleOutputCP(), 437);
+
+    CloseHandle(console);
+    FreeConsole();
+    free(com);
+    free(exe);
+    free(dir);
+    cli_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_stdout_and_exit_0_pass_through);
@@ -294,5 +340,6 @@ int main(void)
     RUN(test_utf8_path_argument_opens_the_file);
     RUN(test_output_through_pipes_arrives_whole);
     RUN(test_a_console_shows_utf8_and_gets_its_code_page_back);
+    RUN(test_a_character_cut_between_writes_shows_whole);
     return test_report();
 }
