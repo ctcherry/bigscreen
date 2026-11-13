@@ -637,6 +637,33 @@ static void test_a_retry_light_sync_does_not_skip_history(void)
     test_env_free(env);
 }
 
+/* A rename made while bigscreen was closed is in no history it asks for
+ * unless the first quick check after the restart asks from before it. */
+static void test_history_is_asked_from_before_the_restart(void)
+{
+    test_env *env = test_env_new();
+    start_home(env);
+    /* 00:15: Radarr dates its record 00:07 (and the light sync it asks for
+     * runs); Sonarr has nothing, so this machine's 00:15 stands in. */
+    history(env, "[{\"eventType\":\"downloadFolderImported\",\"date\":\"2026-11-09T00:07:00Z\"}]", "[]");
+    advance(env, QUICK);
+    history(env, "[]", "[]");
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2);
+    /* Closed for two hours: the start-up check is a light sync, and the
+     * first quick check after it asks from before the restart. */
+    test_env_stop(env);
+    fake_clock_advance(&env->clock, 2 * HOUR_MS);
+    test_env_start(env);
+    bs_core_tick(env->core);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 3);
+    CHECK_INT(calls(env, RADARR_HISTORY), 1);
+    advance(env, QUICK);
+    CHECK_INT(calls(env, RADARR_HISTORY), 2);
+    CHECK_STR(last_call(env, RADARR_HISTORY), RADARR_HISTORY "?date=2026-11-09T00:06:00Z");
+    CHECK_STR(last_call(env, SONARR_HISTORY), SONARR_HISTORY "?date=2026-11-09T00:14:00Z");
+    test_env_free(env);
+}
+
 static void test_the_intervals_come_from_the_config(void)
 {
     test_env *env = test_env_new();
@@ -1323,22 +1350,85 @@ static void test_a_removed_title_re_added_comes_back_with_its_watch_state(void)
 /* ---- During playback ----------------------------------------------------------------- */
 
 /* start_home with `intervals` (config lines, "" for the defaults) and a
- * path map to the share, then Play A: the film is playing. */
-static bs_core *start_playing(test_env *env, const char *intervals)
+ * path map to the share, so Movie A can play. */
+static bs_core *start_home_with_film(test_env *env, const char *intervals)
 {
     char *toml = bs_xasprintf("%s%s[[path_map]]\nfrom = \"/movies\"\nto = \"%s\"\n", intervals, test_minimal_config,
                               env->share_dir);
     CHECK(test_env_load_config(env, toml)->config != NULL);
     free(toml);
     test_env_write(env, "share/x.mkv", "not really a video", 0644);
-    bs_core *core = start_home(env);
+    return start_home(env);
+}
+
+/* From Home as start_home left it: Play A; the film is playing. */
+static void play_a(bs_core *core)
+{
     press(core, BS_ACTION_DOWN);
     press(core, BS_ACTION_SELECT);
     press(core, BS_ACTION_SELECT); /* Play A */
     CHECK_INT(top_kind(core), BS_SCREEN_playback);
     bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_DURATION, .number = 5400});
     bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 1080});
+}
+
+/* start_home_with_film, then Play A. */
+static bs_core *start_playing(test_env *env, const char *intervals)
+{
+    bs_core *core = start_home_with_film(env, intervals);
+    play_a(core);
     return core;
+}
+
+/* A number from catalog.db (`sql` with ?1 = key), or NO_ROW. */
+static int64_t catalog_int(test_env *env, const char *sql, const char *key)
+{
+    sqlite3 *db = open_db(bs_dirs_catalog_db(&env->dirs), SQLITE_OPEN_READONLY);
+    int64_t out = NO_ROW;
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, key, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW)
+            out = sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    return out;
+}
+
+/* When `source`'s last sync was stored ("Showing your library as of"). */
+static int64_t last_sync_of(test_env *env, const char *source)
+{
+    char key[32];
+    snprintf(key, sizeof key, "last_sync_%s", source);
+    return catalog_int(env, "SELECT CAST(value AS INTEGER) FROM store_info WHERE key = ?1", key);
+}
+
+/* The light syncs of both sources start before Play (in a pause, say):
+ * their answers come in once the film is on. Radarr gains Movie D, Sonarr
+ * a third Episode of the Show. */
+static void syncs_answered_during_the_film(test_env *env, bs_core *core)
+{
+    static fake_movie more[4];
+    static fake_series grown[1];
+    more[0] = abc[0];
+    more[1] = abc[1];
+    more[2] = abc[2];
+    more[3] = movie(4, "D", 0);
+    grown[0] = series(1, 81, "Show", 3, 1); /* its statistics move */
+    fake_radarr_serve_movies(&env->http, more, 4);
+    fake_sonarr_serve(&env->http, grown, 1);
+    env->http.hold = true;
+    quick_check_with_news(env, true);
+    CHECK(fake_http_release_one(&env->http, RADARR_HISTORY));
+    CHECK(fake_http_release_one(&env->http, SONARR_HISTORY));
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2);
+    CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 2);
+    play_a(core);
+    env->http.hold = false;
+    fake_http_release(&env->http); /* /movie and /series; the Episodes answer inside start */
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 2);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
 }
 
 static void test_a_sync_due_during_playback_waits_for_pause_or_stop(void)
@@ -1435,6 +1525,51 @@ static void test_a_sweep_due_during_playback_runs_after_it(void)
     test_env_free(env);
 }
 
+static void test_a_sync_in_flight_when_a_film_starts_commits_at_the_next_pause(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_home_with_film(env, "");
+    int64_t radarr_synced = last_sync_of(env, "radarr"), sonarr_synced = last_sync_of(env, "sonarr");
+    CHECK(radarr_synced > 0 && sonarr_synced > 0);
+    fake_artwork_reset(&env->artwork);
+    syncs_answered_during_the_film(env, core);
+    /* Nothing is committed during the film, and the wait doesn't spin. */
+    CHECK(fake_artwork_count(&env->artwork, "request poster radarr:4:") == 0);
+    CHECK_INT(last_sync_of(env, "radarr"), radarr_synced);
+    CHECK_INT(last_sync_of(env, "sonarr"), sonarr_synced);
+    CHECK(bs_core_next_deadline_ms(core) > env->clock.monotonic_ms);
+    /* Paused: both commit at the next tick, without asking again. */
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK(bs_core_next_deadline_ms(core) <= env->clock.monotonic_ms);
+    bs_core_tick(core);
+    CHECK(fake_artwork_count(&env->artwork, "request poster radarr:4:") == 1);
+    CHECK_INT(last_sync_of(env, "radarr"), env->clock.wall_ms);
+    CHECK_INT(last_sync_of(env, "sonarr"), env->clock.wall_ms);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2);
+    CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 2);
+    test_env_free(env);
+}
+
+/* bigscreen is closed while the commits wait for the film: what they kept
+ * is freed (the sanitizer gate sees any leak), and the next start syncs. */
+static void test_a_waiting_commit_survives_closing_the_core(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_home_with_film(env, "");
+    syncs_answered_during_the_film(env, core);
+    const char *movie_d = "SELECT COUNT(*) FROM movie WHERE key = ?1";
+    const char *episode = "SELECT COUNT(*) FROM episode WHERE key = ?1";
+    CHECK_INT(catalog_int(env, movie_d, "tmdb:604"), 0);
+    CHECK_INT(catalog_int(env, episode, "tvdb:81:ep:8103"), 0);
+    test_env_stop(env);
+    test_env_start(env);
+    bs_core_tick(env->core);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 3);
+    CHECK_INT(catalog_int(env, movie_d, "tmdb:604"), 1);
+    CHECK_INT(catalog_int(env, episode, "tvdb:81:ep:8103"), 1);
+    test_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_a_quick_check_asks_both_sources_for_history_every_15_minutes);
@@ -1455,6 +1590,7 @@ int main(void)
     RUN(test_a_record_without_a_series_id_escalates_and_names_nothing);
     RUN(test_a_named_series_is_still_fetched_after_a_restart);
     RUN(test_a_retry_light_sync_does_not_skip_history);
+    RUN(test_history_is_asked_from_before_the_restart);
     RUN(test_the_intervals_come_from_the_config);
     RUN(test_refresh_catalog_on_home_runs_a_full_sweep_now);
     RUN(test_refresh_catalog_is_offered_on_an_empty_home_too);
@@ -1492,5 +1628,7 @@ int main(void)
     RUN(test_a_waiting_sync_does_not_keep_the_core_ticking);
     RUN(test_no_more_quick_checks_while_a_light_sync_waits);
     RUN(test_a_sweep_due_during_playback_runs_after_it);
+    RUN(test_a_sync_in_flight_when_a_film_starts_commits_at_the_next_pause);
+    RUN(test_a_waiting_commit_survives_closing_the_core);
     return test_report();
 }

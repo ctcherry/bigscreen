@@ -19,7 +19,11 @@
  *     any kind ended; history/since from the newest record the source has
  *     dated (until it has dated one, from when the last good quick check
  *     or full sweep started), less BS_HISTORY_OVERLAP_MS. A light sync
- *     leaves `since` where it was, unless there is none yet. Anything that
+ *     leaves `since` where it was, unless there is none yet. Each good
+ *     quick check and full sweep stores `since` (history_since_<src> in
+ *     catalog.db), and a start-up light sync takes it back, so the first
+ *     quick check after a restart asks for the history from before it
+ *     (a rename made while bigscreen was closed). Anything that
  *     may have changed a file escalates to a light sync at once; on Sonarr
  *     the Series history names are marked to be fetched by it. After a
  *     failed light sync or full sweep (or one that left Episodes out, or
@@ -41,7 +45,11 @@
  *     light sync or full sweep starts: what is due waits for the film to
  *     pause or stop. A quick check still runs; if it finds news, the light
  *     sync it asks for waits, and no further quick check of that source
- *     runs until it has.
+ *     runs until it has. A sync already running when the film comes on
+ *     takes its answers as they come (Sonarr's Episode answers are parsed;
+ *     Radarr's /movie reply is kept whole) and commits at the first tick
+ *     after the film pauses or stops; the source counts as running until
+ *     then. A failed fetch still ends the sync at once.
  * One check at a time per source. */
 typedef enum check_kind {
     CHECK_NONE,
@@ -62,6 +70,7 @@ typedef struct source_checks {
     int64_t sweep_due_ms;    /* monotonic; -1 = not until a full sweep has ended */
     bool retry_light;        /* the next scheduled check is a light sync */
     bool art_asked;          /* a good sync of this run has asked for the source's art */
+    bool commit_waiting;     /* the sync's answers are in; its commit waits for the hold to end */
     /* First launch: Radarr's Movies / Sonarr's Series list are in, or this
      * attempt failed (with its reason). */
     bool first_in;
@@ -74,9 +83,10 @@ struct bs_sync_runner {
     const bs_config *config;
     const bs_ports *ports;
     bs_sync_runner_callbacks cb;
-    /* The hold the last tick was given: a check that starts outside a tick
-     * (an escalation when the check before it ends, Refresh catalog) obeys
-     * it too. */
+    /* The hold the last tick or answer was given: a check that starts
+     * outside a tick (an escalation when the check before it ends, Refresh
+     * catalog) obeys it too, and a sync whose answers come in under it
+     * waits to commit. */
     bool hold_syncs;
 
     /* Each Catalog Source's checks, by bs_source_kind. Request ids come from
@@ -93,6 +103,10 @@ struct bs_sync_runner {
     size_t sonarr_episodes_count;
     size_t sonarr_episodes_answered;
     int64_t sonarr_parse_ms; /* core-thread time spent parsing this sync's answers */
+
+    /* Radarr's /movie answer, taken whole while its commit waits
+     * (sources[BS_RADARR].commit_waiting); parsed and committed then. */
+    bs_http_response radarr_answer;
 };
 
 static int64_t monotonic_now(const bs_sync_runner *r) { return r->ports->clock->monotonic_ms(r->ports->clock->self); }
@@ -110,12 +124,43 @@ static const char *check_name(check_kind kind)
 
 static void start_due_check(bs_sync_runner *r, bs_source_kind kind);
 static void check_ended(bs_sync_runner *r, bs_source_kind kind, bool ok, bool partial);
+static void finish_radarr_sync(bs_sync_runner *r, bs_http_response *response);
+static void finish_sonarr_sync(bs_sync_runner *r);
 
 /* ---- Lifecycle -------------------------------------------------------------- */
 
+/* The quick check's `since` from the last run (history_since_<src>), or
+ * -1. */
+static int64_t stored_since(sqlite3 *db, bs_source_kind kind)
+{
+    char *key = bs_xasprintf("history_since_%s", bs_source_key(kind));
+    char *value = bs_catalog_info(db, key);
+    free(key);
+    int64_t since = -1;
+    if (value) {
+        char *end;
+        long long ms = strtoll(value, &end, 10);
+        if (end != value && !*end && ms >= 0)
+            since = ms;
+    }
+    free(value);
+    return since;
+}
+
+static void store_since(sqlite3 *db, bs_source_kind kind, int64_t since)
+{
+    char *key = bs_xasprintf("history_since_%s", bs_source_key(kind));
+    char *value = bs_xasprintf("%lld", (long long)since);
+    if (!bs_catalog_set_info(db, key, value))
+        BS_LOG_W("sync", "%s: couldn't store when history was last asked from", bs_source_name(kind));
+    free(key);
+    free(value);
+}
+
 /* Per source, a full sweep if the last good one is older than
- * full_sweep_interval (or there is none), else a light sync. They start on
- * the first tick. */
+ * full_sweep_interval (or there is none), else a light sync, which keeps
+ * the last run's `since` (the window is then shorter than
+ * full_sweep_interval). They start on the first tick. */
 bs_sync_runner *bs_sync_runner_new(sqlite3 *db, const bs_config *config, const bs_ports *ports,
                                    const bs_sync_runner_callbacks *callbacks)
 {
@@ -137,6 +182,7 @@ bs_sync_runner *bs_sync_runner_new(sqlite3 *db, const bs_config *config, const b
         } else {
             s->next = CHECK_LIGHT;
             s->sweep_due_ms = mono + (config->full_sweep_interval_ms - age);
+            s->since_wall_ms = stored_since(db, (bs_source_kind)k);
         }
     }
     return r;
@@ -146,7 +192,8 @@ void bs_sync_runner_free(bs_sync_runner *r)
 {
     if (!r)
         return;
-    bs_sync_sonarr_free(r->sonarr_sync);
+    bs_sync_sonarr_free(r->sonarr_sync); /* a waiting commit's too */
+    bs_http_response_clear(&r->radarr_answer);
     for (int k = 0; k < 2; k++)
         free(r->sources[k].first_error);
     free(r);
@@ -228,6 +275,9 @@ static void check_ended(bs_sync_runner *r, bs_source_kind kind, bool ok, bool pa
             if (since > s->since_wall_ms)
                 s->since_wall_ms = since;
         }
+        /* A light sync never moves it, so only these store it. */
+        if (ran != CHECK_LIGHT && s->since_wall_ms >= 0)
+            store_since(r->db, kind, s->since_wall_ms);
         if (ran != CHECK_QUICK)
             s->retry_light = partial;
         if (ran == CHECK_FULL) {
@@ -283,23 +333,48 @@ static void start_due_check(bs_sync_runner *r, bs_source_kind kind)
     start_check(r, kind, check);
 }
 
+/* A sync whose answers came in while a film was on commits once the hold
+ * is off. */
+static void commit_if_waiting(bs_sync_runner *r, bs_source_kind kind)
+{
+    source_checks *s = &r->sources[kind];
+    if (!s->commit_waiting || r->hold_syncs)
+        return;
+    s->commit_waiting = false;
+    BS_LOG_D("sync", "%s %s: the film is paused or stopped; committing", bs_source_name(kind), check_name(s->running));
+    if (kind == BS_RADARR) {
+        bs_http_response answer = r->radarr_answer;
+        r->radarr_answer = (bs_http_response){0};
+        finish_radarr_sync(r, &answer);
+        bs_http_response_clear(&answer);
+    } else {
+        finish_sonarr_sync(r);
+    }
+}
+
 void bs_sync_runner_tick(bs_sync_runner *r, bool hold_syncs)
 {
     r->hold_syncs = hold_syncs;
-    for (int k = 0; k < 2; k++)
+    for (int k = 0; k < 2; k++) {
+        commit_if_waiting(r, (bs_source_kind)k);
         start_due_check(r, (bs_source_kind)k);
+    }
 }
 
 /* When a check is next due on either source (now, for one that may start
- * now). A source whose due check is held counts for nothing: it waits for
- * the hold to end, which the core's next deadline after that sees. */
+ * now, or a waiting commit once the hold is off). A source whose due check
+ * or commit is held counts for nothing: it waits for the hold to end, which
+ * the core's next deadline after that sees. */
 int64_t bs_sync_runner_next_deadline_ms(const bs_sync_runner *r, bool hold_syncs)
 {
     int64_t now = monotonic_now(r), next = -1;
     for (int k = 0; k < 2; k++) {
         const source_checks *s = &r->sources[k];
-        if (s->running)
+        if (s->running) {
+            if (s->commit_waiting && !hold_syncs)
+                return now;
             continue;
+        }
         check_kind check = due_check(r, s, now);
         if (check && held(check, hold_syncs))
             continue;
@@ -381,12 +456,18 @@ static void ask_for_art(bs_sync_runner *r, bs_source_kind kind, const bs_ptr_lis
 /* The sync's answer is parsed and committed here on the core's thread,
  * then the art is asked for. A light sync whose reply both stores already
  * hold (catalog_sync.h) skips the parse and the commit. */
+/* Radarr sent a reply to parse (not a failed fetch or an error status). */
+static bool radarr_answered(const bs_http_response *response)
+{
+    return response->outcome == BS_HTTP_OK && response->status >= 200 && response->status < 300;
+}
+
 static void finish_radarr_sync(bs_sync_runner *r, bs_http_response *response)
 {
     source_checks *s = &r->sources[BS_RADARR];
     int64_t started = monotonic_now(r);
     /* The mark comes before the parse, which takes the body. */
-    bool answered = response->outcome == BS_HTTP_OK && response->status >= 200 && response->status < 300;
+    bool answered = radarr_answered(response);
     char *mark = answered ? bs_sync_body_mark(response->body, response->body_len) : NULL;
     size_t body_len = response->body_len;
     bool unchanged = s->running == CHECK_LIGHT && mark && bs_sync_radarr_unchanged(r->db, mark);
@@ -440,6 +521,8 @@ static void finish_radarr_sync(bs_sync_runner *r, bs_http_response *response)
 }
 
 /* ---- Sonarr: the light sync and the full sweep -------------------------------- */
+
+static void sonarr_answers_in(bs_sync_runner *r);
 
 /* /series, then the Episode requests, and the last Episode answer commits
  * the lot (catalog_sync.h has the steps). */
@@ -531,7 +614,7 @@ static void on_sonarr_series(bs_sync_runner *r, bs_http_response *response)
      * Episodes fill in. */
     s->first_in = true;
     if (!wanted) {
-        finish_sonarr_sync(r);
+        sonarr_answers_in(r);
     } else {
         r->cb.first_step(r->cb.ctx);
         for (size_t i = 0; i < wanted; i++)
@@ -552,24 +635,48 @@ static void on_sonarr_episodes(bs_sync_runner *r, uint64_t id, bs_http_response 
     bs_sync_sonarr_episodes_apply(r->sonarr_sync, (size_t)(id - r->sonarr_episodes_base), response);
     r->sonarr_parse_ms += monotonic_now(r) - started;
     if (++r->sonarr_episodes_answered == r->sonarr_episodes_count)
-        finish_sonarr_sync(r);
+        sonarr_answers_in(r);
 }
 
-bool bs_sync_runner_on_http(bs_sync_runner *r, uint64_t id, bs_http_response *response)
+/* Every answer of the Sonarr sync is in: it commits now, or, while a film
+ * is on, at the first tick after it pauses or stops (commit_if_waiting). */
+static void sonarr_answers_in(bs_sync_runner *r)
+{
+    source_checks *s = &r->sources[BS_SONARR];
+    if (r->hold_syncs) {
+        s->commit_waiting = true;
+        BS_LOG_D("sync", "Sonarr %s: answers in; the commit waits for the film", check_name(s->running));
+        return;
+    }
+    finish_sonarr_sync(r);
+}
+
+bool bs_sync_runner_on_http(bs_sync_runner *r, uint64_t id, bs_http_response *response, bool hold_syncs)
 {
     if (!id)
         return false;
+    r->hold_syncs = hold_syncs;
     for (int k = 0; k < 2; k++) {
         source_checks *s = &r->sources[k];
         if (id != s->request)
             continue;
         s->request = 0;
-        if (s->running == CHECK_QUICK)
+        if (s->running == CHECK_QUICK) {
             finish_quick_check(r, (bs_source_kind)k, response);
-        else if (k == BS_RADARR)
+        } else if (k == BS_RADARR && hold_syncs && radarr_answered(response)) {
+            /* A film came on while it ran: the answer is kept whole, and
+             * parsed and committed when the film pauses or stops. A failed
+             * fetch has nothing to parse or commit: it ends now, as
+             * Sonarr's failed /series does. */
+            r->radarr_answer = *response;
+            *response = (bs_http_response){0};
+            s->commit_waiting = true;
+            BS_LOG_D("sync", "Radarr %s: answer in; the commit waits for the film", check_name(s->running));
+        } else if (k == BS_RADARR) {
             finish_radarr_sync(r, response);
-        else
+        } else {
             on_sonarr_series(r, response);
+        }
         return true;
     }
     if (is_sonarr_episodes(r, id)) {
