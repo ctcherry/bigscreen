@@ -1,10 +1,13 @@
 /* The Win32 Display backend's pure rules (src/display/mode_rules.c): exact
- * rates from whole Hz and from CCD fractions, the mode list, picking a mode
- * for a rate, which devices are skipped, and naming. Runs on every OS; the
+ * rates from whole Hz and from CCD fractions, the mode list, which devices
+ * are skipped, and naming; and the pick both backends share
+ * (src/display/mode_pick.c). Runs on every OS; the
  * Win32 calls themselves are on the hardware checklist (W8). */
+#include <stdio.h>
 #include <string.h>
 
 #include "../test.h"
+#include "display/mode_pick.h"
 #include "display/mode_rules.h"
 
 static void test_whole_hz_rates_read_as_exact_rates(void)
@@ -40,13 +43,13 @@ static void test_the_mode_list_has_no_duplicates_and_is_sorted(void)
 {
     bs_display_os_mode modes[4];
     size_t n = 0;
-    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1280, 720, 60000}));
-    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 60000}));
-    CHECK(!bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 60000})); /* 16 and 32 bpp */
-    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 23976}));
-    CHECK(!bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 0}));
-    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 59940}));
-    CHECK(!bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 24000})); /* full */
+    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1280, 720, 60000, false}));
+    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 60000, false}));
+    CHECK(!bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 60000, false})); /* 16 and 32 bpp */
+    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 23976, false}));
+    CHECK(!bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 0, false}));
+    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 59940, false}));
+    CHECK(!bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 24000, false})); /* full */
     CHECK_INT((int)n, 4);
     bs_display_modes_sort(modes, n);
     CHECK_INT(modes[0].width, 1920);
@@ -56,37 +59,85 @@ static void test_the_mode_list_has_no_duplicates_and_is_sorted(void)
     CHECK_INT(modes[3].width, 1280);
 }
 
-/* winbox's KYREL-AVR: 1080p at six rates, no 25/50. */
-static const bs_display_os_mode kyrel[] = {
-    {1920, 1080, 23976}, {1920, 1080, 24000}, {1920, 1080, 29970}, {1920, 1080, 30000},
-    {1920, 1080, 59940}, {1920, 1080, 60000}, {1280, 720, 60000},
+/* ---- Picking a mode (mode_pick.c, DC-13) --------------------------------------
+ *
+ * The one rule both backends and `display-modes` use: same size, the
+ * nearest rate within 0.5%, a tie going to the compositor's preferred mode,
+ * else the first. One table: each row is a Display's modes, the size and
+ * rate asked for, and the index that must come back. */
+
+/* linuxbox's 4K TV as KWin lists it (the first is preferred). */
+static const bs_display_os_mode linuxbox[] = {
+    {3840, 2160, 60000, true},  {3840, 2160, 59940, false}, {3840, 2160, 50000, false}, {3840, 2160, 30000, false},
+    {3840, 2160, 29970, false}, {3840, 2160, 25000, false}, {3840, 2160, 24000, false}, {3840, 2160, 23976, false},
+    {1920, 1080, 60000, false}, {1920, 1080, 23976, false},
 };
-#define KYREL_COUNT (sizeof kyrel / sizeof kyrel[0])
+/* winbox's KYREL-AVR: 1080p at six rates, no 25/50 (Windows marks no
+ * mode preferred). */
+static const bs_display_os_mode kyrel[] = {
+    {1920, 1080, 23976, false}, {1920, 1080, 24000, false}, {1920, 1080, 29970, false}, {1920, 1080, 30000, false},
+    {1920, 1080, 59940, false}, {1920, 1080, 60000, false}, {1280, 720, 60000, false},
+};
+/* A panel whose rates are a little off. */
+static const bs_display_os_mode panel[] = {{3840, 2160, 59997, true}, {1920, 1080, 59963, false}};
+/* No film mode but 24: 23.976 is 0.1% off it. */
+static const bs_display_os_mode no_film[] = {{3840, 2160, 60000, true}, {3840, 2160, 24000, false}};
+/* A variable-rate mode never matches. */
+static const bs_display_os_mode variable[] = {{3840, 2160, 0, false}};
+/* Two modes equally near 23.976: the preferred one wins wherever it is,
+ * and with none preferred the first does. */
+static const bs_display_os_mode tie_preferred_second[] = {{3840, 2160, 24024, false}, {3840, 2160, 23928, true}};
+static const bs_display_os_mode tie_none_preferred[] = {{3840, 2160, 24024, false}, {3840, 2160, 23928, false}};
 
-static int pick(int32_t w, int32_t h, int32_t mhz)
-{
-    return bs_display_modes_pick(kyrel, KYREL_COUNT, &(bs_display_os_mode){w, h, mhz});
-}
+#define MODES(a) a, sizeof a / sizeof a[0]
 
-static void test_each_rate_picks_its_exact_mode(void)
-{
-    CHECK_INT(pick(1920, 1080, 23976), 0);
-    CHECK_INT(pick(1920, 1080, 24000), 1);
-    CHECK_INT(pick(1920, 1080, 29970), 2);
-    CHECK_INT(pick(1920, 1080, 30000), 3);
-    CHECK_INT(pick(1920, 1080, 59940), 4);
-    CHECK_INT(pick(1920, 1080, 60000), 5);
-    CHECK_INT(pick(1280, 720, 60000), 6);
-}
+static const struct {
+    const bs_display_os_mode *modes;
+    size_t count;
+    int32_t w, h, mhz;
+    int want;
+} picks[] = {
+    {MODES(linuxbox), 3840, 2160, 23976, 7},
+    {MODES(linuxbox), 3840, 2160, 23976024 / 1000, 7},
+    {MODES(linuxbox), 3840, 2160, 24000, 6},
+    {MODES(linuxbox), 3840, 2160, 25000, 5},
+    {MODES(linuxbox), 3840, 2160, 29970, 4},
+    {MODES(linuxbox), 3840, 2160, 50000, 2},
+    {MODES(linuxbox), 3840, 2160, 59940, 1},
+    {MODES(linuxbox), 3840, 2160, 60000, 0},
+    {MODES(linuxbox), 1920, 1080, 23976, 9},
+    {MODES(kyrel), 1920, 1080, 23976, 0},
+    {MODES(kyrel), 1920, 1080, 24000, 1},
+    {MODES(kyrel), 1920, 1080, 29970, 2},
+    {MODES(kyrel), 1920, 1080, 30000, 3},
+    {MODES(kyrel), 1920, 1080, 59940, 4},
+    {MODES(kyrel), 1920, 1080, 60000, 5},
+    {MODES(kyrel), 1280, 720, 60000, 6},
+    {MODES(kyrel), 1920, 1080, 25000, -1},
+    {MODES(kyrel), 1920, 1080, 50000, -1},
+    {MODES(kyrel), 3840, 2160, 24000, -1},
+    {MODES(kyrel), 1920, 1080, 59950, 4}, /* a CCD rate a little off still finds its mode */
+    {MODES(kyrel), 1920, 1080, 23980, 0},
+    {MODES(panel), 3840, 2160, 60000, 0},
+    {MODES(panel), 3840, 2160, 23976, -1}, /* no film mode */
+    {MODES(panel), 2560, 1440, 60000, -1}, /* no such size */
+    {MODES(no_film), 3840, 2160, 23976, 1},
+    {MODES(no_film), 3840, 2160, 25000, -1},
+    {MODES(variable), 3840, 2160, 60000, -1},
+    {MODES(tie_preferred_second), 3840, 2160, 23976, 1},
+    {MODES(tie_none_preferred), 3840, 2160, 23976, 0},
+};
 
-static void test_a_rate_the_display_lacks_picks_nothing(void)
+static void test_the_one_pick_rule(void)
 {
-    CHECK_INT(pick(1920, 1080, 25000), -1);
-    CHECK_INT(pick(1920, 1080, 50000), -1);
-    CHECK_INT(pick(3840, 2160, 24000), -1);
-    /* Within 0.5%: a CCD rate a little off still finds its mode. */
-    CHECK_INT(pick(1920, 1080, 59950), 4);
-    CHECK_INT(pick(1920, 1080, 23980), 0);
+    for (size_t i = 0; i < sizeof picks / sizeof picks[0]; i++) {
+        const bs_display_os_mode want = {.width = picks[i].w, .height = picks[i].h, .refresh_mhz = picks[i].mhz};
+        int got = bs_display_modes_pick(picks[i].modes, picks[i].count, &want);
+        if (got != picks[i].want)
+            fprintf(stderr, "row %zu: %dx%d@%d picked %d, expected %d\n", i, (int)picks[i].w, (int)picks[i].h,
+                    (int)picks[i].mhz, got, picks[i].want);
+        CHECK_INT(got, picks[i].want);
+    }
 }
 
 static void test_mirror_and_virtual_devices_are_skipped(void)
@@ -157,8 +208,7 @@ int main(void)
     RUN(test_whole_hz_rates_read_as_exact_rates);
     RUN(test_ccd_fractions_read_in_mhz);
     RUN(test_the_mode_list_has_no_duplicates_and_is_sorted);
-    RUN(test_each_rate_picks_its_exact_mode);
-    RUN(test_a_rate_the_display_lacks_picks_nothing);
+    RUN(test_the_one_pick_rule);
     RUN(test_mirror_and_virtual_devices_are_skipped);
     RUN(test_a_display_is_named_by_its_friendly_name);
     RUN(test_a_display_matches_its_name_or_device);

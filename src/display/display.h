@@ -1,7 +1,7 @@
 /*
  * The Display Mode Switcher's Wayland side (spec module 14): a small,
  * standalone library over libwayland-client only. No SDL, no GL, no core
- * headers, no allocator wrappers: the supervisor (ticket 11) links it as is
+ * headers, no allocator wrappers: the Supervisor (cli/watcher.h) links it as is
  * before anything else is loaded, and the app links it behind the core's
  * display port (src/platform/display_port.c).
  *
@@ -33,20 +33,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define BS_DISPLAY_NAME_MAX 64
+#include "display/mode_pick.h" /* bs_display_os_mode, BS_DISPLAY_NAME_MAX, the pick */
 
 typedef enum bs_display_backend {
     BS_DISPLAY_BACKEND_NONE,
     BS_DISPLAY_BACKEND_KDE,
     BS_DISPLAY_BACKEND_WLR,
 } bs_display_backend;
-
-typedef struct bs_display_mode_info {
-    int32_t width;
-    int32_t height;
-    int32_t refresh_mhz; /* 0 = not a fixed rate */
-    bool preferred;
-} bs_display_mode_info;
 
 /* A snapshot of one output, valid until the next call on the connection. */
 typedef struct bs_display_output {
@@ -55,7 +48,7 @@ typedef struct bs_display_output {
     bool enabled;
     bool has_priority;       /* KDE v18+: lower is earlier (1 = primary) */
     uint32_t priority;
-    const bs_display_mode_info *modes;
+    const bs_display_os_mode *modes; /* with the compositor's `preferred` */
     size_t mode_count;
     int current; /* index into modes, -1 = none (disabled) */
 } bs_display_output;
@@ -79,13 +72,8 @@ bool bs_display_output_at(bs_display *d, size_t index, bs_display_output *out);
  * first enabled. false when there's no such output. */
 bool bs_display_output_find(bs_display *d, const char *name, bs_display_output *out);
 
-/* Pure: the index of the mode of that size whose refresh is nearest
- * refresh_mhz, within 0.5% of it; -1 when none is. */
-int bs_display_pick_mode(const bs_display_mode_info *modes, size_t count, int32_t width, int32_t height,
-                         int32_t refresh_mhz);
-
 /* Asks the compositor to set `output`'s mode (NULL/"": the default) to the
- * one bs_display_pick_mode finds. Returns the request's id (> 0), or 0 when
+ * one bs_display_modes_pick finds. Returns the request's id (> 0), or 0 when
  * it can't be asked: no backend that switches, no such output or mode, or
  * the connection is gone. */
 uint32_t bs_display_request_mode(bs_display *d, const char *output, int32_t width, int32_t height,

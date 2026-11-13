@@ -90,13 +90,13 @@ art_image_dep = declare_dependency(
 bigscreen_art_io = static_library('bigscreen_art_io',
   files('art_io.c'),
   include_directories: src_inc,
-  dependencies: [core_dep],
+  dependencies: [core_dep, osfile_dep],
 )
 
 art_io_dep = declare_dependency(
   link_with: bigscreen_art_io,
   include_directories: src_inc,
-  dependencies: [core_dep],
+  dependencies: [core_dep, osfile_dep],
 )
 
 # The real Artwork port: workers, codecs (libjpeg, libwebp, libpng), title

@@ -103,6 +103,16 @@ test('test_osfile',
   suite: 'platform',
 )
 
+# tests/platform/: the one monotonic clock (osfile/mono.h, XC-14) that the
+# Clock port and the loop both read, on every OS.
+test('test_mono_clock',
+  executable('test_mono_clock', files('platform/test_mono_clock.c'),
+    include_directories: src_inc,
+    dependencies: [platform_dep, osfile_dep],
+  ),
+  suite: 'platform',
+)
+
 if host_system != 'windows'
   # tests/platform/: the POSIX fs and clock ports (test_fs_win32's
   # counterpart); it defines readdir itself to give DT_UNKNOWN and a
@@ -164,7 +174,7 @@ endif
 test('test_shares_check',
   executable('test_shares_check', files('cli/test_shares_check.c', '../src/cli/shares_check.c'),
     include_directories: src_inc,
-    dependencies: [core_dep, threads_dep],
+    dependencies: [core_dep, osfile_dep, threads_dep],
   ),
   suite: 'cli',
 )
@@ -233,9 +243,10 @@ if host_system == 'windows'
 endif
 
 # The forking Supervisor is Linux only: the real Supervisor around a fake
-# app (fake_supervised_app.c), for test_cli_supervisor.
+# app (fake_supervised_app.c), for test_cli_supervisor. `display-modes`
+# with no compositor to reach (test_cli_display_modes_linux).
 if host_system == 'linux'
-  cli_tests += ['test_cli_flatpak_linux', 'test_cli_supervisor']
+  cli_tests += ['test_cli_flatpak_linux', 'test_cli_supervisor', 'test_cli_display_modes_linux']
   fake_supervised_app = executable('fake_supervised_app', files('cli/fake_supervised_app.c'),
     include_directories: src_inc,
     dependencies: [watcher_dep, instance_dep],
@@ -449,7 +460,8 @@ test('test_art_store',
 )
 
 # tests/platform/: the Win32 Display backend's pure rules (exact rates, the
-# mode list, mirror and virtual devices, naming), on every OS.
+# mode list, mirror and virtual devices, naming) and the one mode pick both
+# backends use, on every OS.
 test('test_display_mode_rules',
   executable('test_display_mode_rules', files('platform/test_display_mode_rules.c'),
     include_directories: src_inc,

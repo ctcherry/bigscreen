@@ -105,3 +105,21 @@ bool osfile_test_inheritable(FILE *f)
         return true; /* can't tell: count it as a failure */
     return flags & HANDLE_FLAG_INHERIT;
 }
+
+bool osfile_test_make_old(const char *path, int seconds)
+{
+    wchar_t *wide = bs_win32_wide_path(path);
+    HANDLE h = CreateFileW(wide, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, 0, NULL);
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    ULARGE_INTEGER t = {.LowPart = now.dwLowDateTime, .HighPart = now.dwHighDateTime};
+    t.QuadPart -= (ULONGLONG)seconds * 10000000ull;
+    FILETIME old = {.dwLowDateTime = t.LowPart, .dwHighDateTime = t.HighPart};
+    bool ok = SetFileTime(h, NULL, NULL, &old);
+    CloseHandle(h);
+    return ok;
+}

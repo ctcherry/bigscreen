@@ -31,9 +31,9 @@
 
 #include <stdbool.h>
 
+#include "display/timeouts.h" /* BS_INSTANCE_LOCK_WAIT_MS: outlasts a closing app's hold */
 #include "platform/instance_os.h"
 
-#define BS_INSTANCE_LOCK_WAIT_MS 12000   /* a closing app may take its 10 s restore */
 #define BS_INSTANCE_RAISE_TIMEOUT_MS 2000 /* for the running app's answer */
 
 /* True for a plain launch: no arguments but --config <path>. Everything

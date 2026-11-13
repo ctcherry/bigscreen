@@ -11,6 +11,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "osfile/mono.h"
 #include "ui/audio_sink.h"
 #include "ui/hdmi_eld.h"
 #include "ui/log_repeat.h"
@@ -129,7 +130,7 @@ static void flush_repeats(bs_mpv_player *p);
 static void log_message(bs_mpv_player *p, const mpv_event_log_message *m);
 static void on_sink_done(void *ctx, const bs_audio_sink_result *result);
 
-static int64_t now_ns(void) { return (int64_t)SDL_GetTicksNS(); }
+static int64_t now_ns(void) { return bs_mono_ns(); } /* osfile/mono.h, as the loop's clock */
 
 /* Leaves a handle that didn't finish stopping (and its render context) running, unreferenced.
  * `wait`: what the wait at quit read (NULL at a new load). */
@@ -229,7 +230,7 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
         return true;
     if (p->failed || !p->window)
         return false;
-    int64_t t0 = (int64_t)SDL_GetTicksNS();
+    int64_t t0 = bs_mono_ns();
     p->mpv = mpv_create();
     if (!p->mpv) {
         BS_LOG_E("mpv", "mpv_create failed");
@@ -307,7 +308,7 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
     char *version = mpv_get_property_string(p->mpv, "mpv-version");
     unsigned long api = mpv_client_api_version();
     BS_LOG_I("mpv", "libmpv %lu.%lu (%s) started in %.1f ms, render API on %s", api >> 16, api & 0xffff,
-             version ? version : "?", (double)((int64_t)SDL_GetTicksNS() - t0) / 1e6,
+             version ? version : "?", (double)(bs_mono_ns() - t0) / 1e6,
              wl ? "Wayland" : x11 ? "X11" : win32 ? "Windows (WGL)" : "an unknown display");
     mpv_free(version);
     p->hwdec_now[0] = 0;
@@ -464,7 +465,7 @@ static void release_if_quiet(bs_mpv_player *p)
     p->release_wanted = false;
     p->release_running = true;
     BS_LOG_D("mpv", "audio output %s after %.1f ms: suspending the idle sinks", p->ao_open ? "paused" : "closed",
-             (double)((int64_t)SDL_GetTicksNS() - p->release_wanted_ns) / 1e6);
+             (double)(bs_mono_ns() - p->release_wanted_ns) / 1e6);
     bs_audio_sink_release(p->sink);
 }
 
@@ -472,7 +473,7 @@ static void start_release(bs_mpv_player *p)
 {
     if (!p->sink)
         p->sink = bs_audio_sink_create(on_sink_done, p); /* no load since the start */
-    p->release_wanted_ns = (int64_t)SDL_GetTicksNS();
+    p->release_wanted_ns = bs_mono_ns();
     if (!p->sink) {
         /* Answered "couldn't" in the next drain. */
         p->release_running = true;
@@ -516,7 +517,7 @@ static bool deliver_release(bs_mpv_player *p, void (*deliver)(void *ctx, const b
     const bs_audio_sink_result *r = &p->release_result;
     if (r->closed)
         BS_LOG_I("mpv", "audio device closed %.1f ms after release was asked (sink %.1f ms): %s",
-                 (double)((int64_t)SDL_GetTicksNS() - p->release_wanted_ns) / 1e6, r->ms, r->note);
+                 (double)(bs_mono_ns() - p->release_wanted_ns) / 1e6, r->ms, r->note);
     else
         BS_LOG_W("mpv", "couldn't close the audio device: %s", r->note);
     deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_AUDIO_RELEASED, .number = r->closed ? 1 : 0});
@@ -802,7 +803,7 @@ static void log_message(bs_mpv_player *p, const mpv_event_log_message *m)
         return;
     }
     bs_log_repeat_report r;
-    bool show = bs_log_repeat_feed(&p->repeat, (int)level, line, (int64_t)SDL_GetTicksNS(), &r);
+    bool show = bs_log_repeat_feed(&p->repeat, (int)level, line, bs_mono_ns(), &r);
     log_repeats(&r);
     if (show)
         bs_log(level, "mpv", "%s", line);
@@ -955,7 +956,7 @@ static void log_cache_state(bs_mpv_player *p)
 {
     if (!bs_mpv_files_current(&p->files) || !bs_log_enabled(BS_LOG_DEBUG))
         return;
-    int64_t now = (int64_t)SDL_GetTicksNS();
+    int64_t now = bs_mono_ns();
     if (now - p->cache_log_ns < CACHE_LOG_NS)
         return;
     p->cache_log_ns = now;
@@ -1034,7 +1035,7 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
         if (ev->event_id == MPV_EVENT_NONE) {
             bs_mpv_stop_looked(&p->stop, now_ns());
             bs_log_repeat_report r;
-            if (bs_log_repeat_tick(&p->repeat, (int64_t)SDL_GetTicksNS(), &r))
+            if (bs_log_repeat_tick(&p->repeat, bs_mono_ns(), &r))
                 log_repeats(&r);
             log_cache_state(p);
             break;
@@ -1071,7 +1072,7 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             }
             break;
         case MPV_EVENT_START_FILE:
-            p->cache_log_ns = (int64_t)SDL_GetTicksNS(); /* the first line comes 10 s in */
+            p->cache_log_ns = bs_mono_ns(); /* the first line comes 10 s in */
             bs_mpv_files_start(&p->files, ((mpv_event_start_file *)ev->data)->playlist_entry_id);
             break;
         case MPV_EVENT_END_FILE: {

@@ -6,8 +6,8 @@
  *     and lists a TV's 1000/1001 rates as N-1 (23, 29, 59), as Kodi, SDL3
  *     and Jellyfin Media Player read them; QueryDisplayConfig gives the
  *     current mode's exact rate as a fraction;
- *   - a Display's mode list (sizes and rates, without duplicates) and
- *     picking a mode for a rate, with the same 0.5% rule as Wayland's;
+ *   - a Display's mode list (sizes and rates, without duplicates); a mode
+ *     is picked for a rate by the rule both backends share (mode_pick.h);
  *   - which devices are skipped (mirror and virtual ones) and how a
  *     Display is named and matched;
  *   - why a switch failed when the screensaver or a secure desktop was in
@@ -38,9 +38,6 @@ int32_t bs_display_rational_mhz(uint32_t numerator, uint32_t denominator);
 bool bs_display_modes_add(bs_display_os_mode *modes, size_t *count, size_t cap, const bs_display_os_mode *m);
 /* Largest size first, then the lowest rate first. */
 void bs_display_modes_sort(bs_display_os_mode *modes, size_t count);
-/* The index of the mode of `want`'s size whose rate is nearest, within
- * 0.5% of it (the first one on a tie); -1 when none is. */
-int bs_display_modes_pick(const bs_display_os_mode *modes, size_t count, const bs_display_os_mode *want);
 
 /* Whether a device is a mirror or virtual one, never a Display bigscreen
  * lists or switches: a mirroring driver, a `DISPLAYV` device (the

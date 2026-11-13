@@ -3,14 +3,10 @@
 
 #include <windows.h>
 
-static int64_t monotonic_ms(void *self)
-{
-    LARGE_INTEGER freq, now; /* the frequency is fixed at boot and cheap to read */
-    QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&now);
-    /* Split so the multiply can't overflow however long the PC has been up. */
-    return now.QuadPart / freq.QuadPart * 1000 + now.QuadPart % freq.QuadPart * 1000 / freq.QuadPart;
-}
+#include "osfile/mono.h"
+
+/* The one monotonic clock (osfile/mono.h), which the loop reads too. */
+static int64_t monotonic_ms(void *self) { return bs_mono_ns() / 1000000; }
 
 /* FILETIME counts 100 ns ticks since 1601-01-01; the port wants ms since 1970. */
 #define FILETIME_UNIX_EPOCH_MS INT64_C(11644473600000)

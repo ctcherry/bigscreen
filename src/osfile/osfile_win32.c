@@ -1,5 +1,6 @@
 /* Platform file I/O on Windows; see osfile.h and osfile_win32.h. */
 #include "osfile/osfile.h"
+#include "osfile/osfile_os.h"
 #include "osfile/osfile_win32.h"
 
 #include <errno.h>
@@ -462,6 +463,11 @@ int bs_osfile_dir_usage(const char *dir, size_t *files, long long *bytes)
     do {
         if (e.cFileName[0] == L'.' || (e.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
             continue;
+        char *name = bs_win32_utf8(e.cFileName);
+        bool temp = name && bs_osfile_is_temp(name);
+        free(name);
+        if (temp)
+            continue;
         (*files)++;
         *bytes += (long long)(((uint64_t)e.nFileSizeHigh << 32) | e.nFileSizeLow);
     } while (FindNextFileW(h, &e));
@@ -619,3 +625,12 @@ int bs_osfile_fd_truncate(bs_osfile_fd *f, long long size)
 }
 
 int bs_osfile_fd_sync(bs_osfile_fd *f) { return FlushFileBuffers(f->h) ? 0 : bs_win32_errno(GetLastError()); }
+
+int64_t bs_osfile_os_mtime_now(void)
+{
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    return (int64_t)(((uint64_t)now.dwHighDateTime << 32) | now.dwLowDateTime);
+}
+
+int64_t bs_osfile_os_mtime_per_s(void) { return 10000000; }

@@ -11,6 +11,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../test.h"
@@ -557,6 +558,42 @@ static void test_the_childs_status_survives_sigchld_ignored_at_exec(void)
     fixture_free(&f);
 }
 
+static double now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
+}
+
+/* DC-11: a process forked from the app without exec keeps the "closing"
+ * pipe's write end, so its EOF doesn't come when the app dies. The
+ * Supervisor waits on the app itself as well, so a crash is put right (here,
+ * an unreadable marker deleted) and the status passed on at once, not when
+ * that process ends 20 s later. */
+static void test_a_process_holding_the_pipe_does_not_delay_the_restore(void)
+{
+    fixture f;
+    fixture_init(&f);
+    const char *extra[] = {f.log_var, "FAKE_APP_HOLDER_MS=20000", "FAKE_APP_MARKER=junk", "FAKE_APP_EXIT=kill",
+                           NULL};
+    double t0 = now_ms();
+    cli_result r = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    double took = now_ms() - t0;
+    CHECK_INT(r.exit_code, 128 + SIGKILL);
+    CHECK(took < 10000);
+    CHECK(access(f.marker, F_OK) != 0);
+    CHECK_CONTAINS(r.err, "the app was killed by signal 9");
+    char *log = app_log(&f);
+    const char *s = strstr(log, "holder pid=");
+    long holder = s ? strtol(s + 11, NULL, 10) : 0;
+    CHECK(holder > 1);
+    if (holder > 1)
+        kill((pid_t)holder, SIGKILL);
+    free(log);
+    cli_result_free(&r);
+    fixture_free(&f);
+}
+
 static void test_without_a_runtime_dir_it_runs_unlocked(void)
 {
     fixture f;
@@ -717,6 +754,7 @@ int main(void)
     RUN(test_sighup_to_the_process_group_ends_the_app_through_closing);
     RUN(test_the_supervisor_restores_before_it_writes_to_a_dead_stderr);
     RUN(test_the_childs_status_survives_sigchld_ignored_at_exec);
+    RUN(test_a_process_holding_the_pipe_does_not_delay_the_restore);
     RUN(test_without_a_runtime_dir_it_runs_unlocked);
     RUN(test_cli_commands_ignore_a_running_instance);
     RUN(test_bigscreen_launched_twice_raises_the_running_one);

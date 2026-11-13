@@ -948,7 +948,7 @@ int bs_cli_main(int argc, char **argv)
     }
     if (opt.display_modes) {
         /* Needs no config. */
-        int rc = bs_app_os_display_modes(&paths);
+        int rc = bs_cli_display_modes(&paths);
         free(share_root);
         free(config_path);
         bs_paths_free(&paths);
