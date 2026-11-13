@@ -16,6 +16,9 @@
  *
  *     and is answered "ok\n". The listener is a thread that accepts on the
  *     socket and hands each request to its callback.
+ *   - Both ends write with send(MSG_NOSIGNAL): a peer that has gone (a
+ *     second launch that gave up waiting, an app that closed its socket)
+ *     is an EPIPE, never a SIGPIPE, whatever the process's SIGPIPE is.
  */
 #include "platform/instance_os.h"
 
@@ -162,7 +165,7 @@ bs_instance_raise bs_instance_os_raise_send(int timeout_ms)
     char msg[300], reply[8];
     int n = snprintf(msg, sizeof msg, "raise\n%s%s%s", send_token ? "token=" : "", send_token ? token : "",
                      send_token ? "\n" : "");
-    bool sent = write(fd, msg, (size_t)n) == n;
+    bool sent = send(fd, msg, (size_t)n, MSG_NOSIGNAL) == n;
     shutdown(fd, SHUT_WR);
     struct timeval tv = {.tv_sec = timeout_ms / 1000, .tv_usec = (timeout_ms % 1000) * 1000};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
@@ -225,7 +228,7 @@ static void *listen_main(void *arg)
         char token[BS_INSTANCE_TOKEN_MAX];
         if (read_request(c, token)) {
             listener.cb(token);
-            if (write(c, "ok\n", 3) < 0) {
+            if (send(c, "ok\n", 3, MSG_NOSIGNAL) < 0) {
                 /* the second launch has gone; nothing to do */
             }
         }

@@ -8,6 +8,8 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include "../test.h"
@@ -328,6 +330,73 @@ static void test_sighup_is_forwarded_as_sigterm(void)
     fixture_free(&f);
 }
 
+/* PL-2: a second launch that gave up (it waits 2 s) before a slow start's
+ * listener ran. Its request waits on the socket; the listener answers a
+ * closed connection, which must fail with EPIPE, not end the app with
+ * SIGPIPE. The fake app leaves SIGPIPE at its default (bigscreen's main
+ * ignores it), so this sees the listener's own send. */
+static void test_a_raise_whose_sender_has_gone_does_not_kill_the_app(void)
+{
+    fixture f;
+    fixture_init(&f);
+    char *sock = bs_path_join(BS_PATH_POSIX, f.env->root, "run/bigscreen.sock");
+    const char *extra[] = {f.log_var, "FAKE_APP_LISTEN_DELAY_MS=1000", NULL};
+    cli_proc *p = cli_spawn(f.env, fake_bin(), extra, NULL);
+    CHECK(cli_wait_for(f.app_log, "started", 5000));
+    char *log = app_log(&f);
+    CHECK_NOT_CONTAINS(log, "listening"); /* still starting */
+    free(log);
+
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    snprintf(addr.sun_path, sizeof addr.sun_path, "%s", sock);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    CHECK(fd >= 0 && connect(fd, (struct sockaddr *)&addr, sizeof addr) == 0);
+    CHECK(write(fd, "raise\n", 6) == 6);
+    close(fd); /* gone before the answer */
+
+    CHECK(cli_wait_for(f.app_log, "raise token=", 5000));
+    usleep(200 * 1000); /* past the answer */
+    cli_proc_signal(p, SIGTERM);
+    cli_result r = cli_proc_wait(p);
+    CHECK_INT(r.exit_code, 3); /* still alive to take SIGTERM */
+    CHECK_NOT_CONTAINS(r.err, "killed by signal");
+    log = app_log(&f);
+    CHECK_CONTAINS(log, "term 15");
+    free(log);
+    cli_result_free(&r);
+    free(sock);
+    fixture_free(&f);
+}
+
+static void own_process_group(void) { setpgid(0, 0); }
+
+/* UL-10: closing a terminal sends SIGHUP to its whole process group, so
+ * the app gets it straight from the kernel as well as from the Supervisor
+ * (as SIGTERM). The app ignores SIGHUP and goes out through SIGTERM: its
+ * closing order runs, and the Supervisor exits with the app's status. */
+static void test_sighup_to_the_process_group_ends_the_app_through_closing(void)
+{
+    fixture f;
+    fixture_init(&f);
+    const char *extra[] = {f.log_var, "FAKE_APP_CLOSE_ON_TERM=1", NULL};
+    cli_set_child_setup(own_process_group);
+    cli_proc *p = cli_spawn(f.env, fake_bin(), extra, NULL);
+    cli_set_child_setup(NULL);
+    CHECK(cli_wait_for(f.app_log, "listening yes", 5000));
+    CHECK(kill(-cli_proc_pid(p), SIGHUP) == 0);
+    cli_result r = cli_proc_wait(p);
+    CHECK_INT(r.exit_code, 3);
+    CHECK_NOT_CONTAINS(r.err, "killed by signal");
+    char *log = app_log(&f);
+    char *want = bs_xasprintf("term %d", SIGTERM);
+    CHECK_CONTAINS(log, want);
+    CHECK_CONTAINS(log, "closing on term");
+    free(want);
+    free(log);
+    cli_result_free(&r);
+    fixture_free(&f);
+}
+
 /* For cli_set_child_setup: what a launcher can leave behind. */
 static void stderr_to_a_dead_pipe(void)
 {
@@ -505,6 +574,8 @@ int main(void)
     RUN(test_with_the_parent_killed_the_app_still_answers);
     RUN(test_a_closing_app_lets_a_new_launch_start_while_it_hangs);
     RUN(test_sighup_is_forwarded_as_sigterm);
+    RUN(test_a_raise_whose_sender_has_gone_does_not_kill_the_app);
+    RUN(test_sighup_to_the_process_group_ends_the_app_through_closing);
     RUN(test_the_supervisor_restores_before_it_writes_to_a_dead_stderr);
     RUN(test_the_childs_status_survives_sigchld_ignored_at_exec);
     RUN(test_without_a_runtime_dir_it_runs_unlocked);

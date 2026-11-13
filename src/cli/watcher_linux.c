@@ -92,6 +92,14 @@ int bs_watcher_start(void)
     if (pid <= 0) { /* the child, or no fork: carry on into the app unsupervised */
         if (pid < 0)
             bs_instance_say("warn", "can't start the supervisor (%s); running without it", strerror(errno));
+        /* A closing terminal sends SIGHUP to the whole process group, the
+         * app too. Only a supervised app ignores it: the Supervisor sends it
+         * on as SIGTERM, which takes the app through its closing save. With
+         * no Supervisor, SIGHUP keeps its default (nothing would end the
+         * app otherwise). Set before the unblock, so one already pending is
+         * dropped. */
+        if (pid == 0)
+            signal(SIGHUP, SIG_IGN);
         sigprocmask(SIG_SETMASK, &old, NULL);
         if (closing_r >= 0)
             close(closing_r);

@@ -12,7 +12,9 @@
  *     and the listening socket (the instance layer's), so both outlive a
  *     killed parent.
  *   - The parent forwards SIGTERM and SIGINT to the child, and SIGHUP as
- *     SIGTERM (the app has no SIGHUP handler), and waits. When the child has
+ *     SIGTERM (the app has no SIGHUP handler), and waits. The child ignores
+ *     SIGHUP, so a closing terminal (SIGHUP to the whole process group)
+ *     ends it through that SIGTERM and its closing save. When the child has
  *     exited, a leftover display-mode marker is put back
  *     (bs_display_restore_marker) before anything is written, and the parent
  *     exits with the child's status (128 + the signal if it was killed; 1 if
