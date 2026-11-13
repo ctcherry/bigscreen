@@ -3,6 +3,7 @@
 
 #include <SDL3/SDL.h>
 #include <epoxy/gl.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -26,6 +27,10 @@
 #define LOADERS 2
 #define MAX_QUEUED 6 /* loads handed to the loaders at once */
 #define POOL 16      /* dropped textures kept for reuse by the next of the same size and levels */
+/* ... and their bytes, at most, at 1080p; 4x that at 4K. Outside the
+ * resident cap (UR-16): 16 backdrops would be 133 MB over it at 1080p. */
+#define POOL_CAP_1080P (24u << 20)
+#define POOL_CAP_MAX_FACTOR 4.0
 #define STALE_FRAMES 30 /* decoded art nobody asked for in this many frames is dropped before its upload */
 /* Decoded art waiting for upload, at most (bytes) at 1080p; 4x that at 4K,
  * where the art isn't fitted smaller. */
@@ -132,7 +137,7 @@ typedef enum entry_state {
     E_DECODED, /* pixels waiting for upload */
     E_UPLOADING, /* loop thread: its storage made, chunks going up; drawn once its fence signals */
     E_READY,   /* on the GPU */
-    E_MISSING, /* no file (yet) or unreadable; waits for art_ready */
+    E_MISSING, /* no file (yet), or a bad one (`bad`); waits for art_ready */
 } entry_state;
 
 typedef struct entry {
@@ -147,6 +152,7 @@ typedef struct entry {
     uint64_t drawn;         /* frame number + 1 a painter last asked for it to draw; 0 = never */
     uint64_t listed;        /* frame number + 1 it went on a want list; 0 = never */
     bool recheck;           /* art_ready came while queued: a miss isn't final */
+    bool bad;               /* its last load found a file that won't read or decode: logged once, never hurried */
     double hurried_ms;      /* monotonic ms it last asked the pipeline to hurry; 0 = never */
     struct entry *next;     /* bucket chain */
     struct entry *job_next; /* loader queue / results */
@@ -244,7 +250,7 @@ struct bs_textures {
     /* For the log. Evicted textures were off screen and go back to
      * E_WANTED, so they load again if asked for; missing = loads that
      * found no file (the card keeps its placeholder until art_ready). */
-    size_t evictions, missing;
+    size_t evictions, missing, bad_files; /* bad_files: loads that found a file that won't read or decode */
     /* Uploads on the upload thread (timed a batch at a time) and on the
      * loop thread (timed each), counted apart. */
     size_t thread_uploads, batches;
@@ -447,9 +453,17 @@ static void *loader_main(void *arg)
         unsigned char *bytes = NULL;
         size_t len = 0;
         /* The store's lookup and read are timed as open and read (ticket 37b). */
-        bool loaded = bs_art_store_get(tc->store, reader, key, e->variant, &bytes, &len, ns) == 0 &&
-                      bs_image_decode_as(bytes, len, &want, &e->pixels, &error);
+        int got = bs_art_store_get(tc->store, reader, key, e->variant, &bytes, &len, ns);
+        bool loaded = got == 0 && bs_image_decode_as(bytes, len, &want, &e->pixels, &error);
         free(bytes);
+        /* No file is art not made yet (the pipeline is hurried for it); a
+         * file that won't read or decode is logged, once an entry (UR-13). */
+        bool bad = !loaded && got != ENOENT;
+        if (bad && !e->bad)
+            BS_LOG_W("ui", "art: the %s of %s is on file but won't %s (%s); its placeholder stays",
+                     variant_names[e->variant], e->handle, got ? "read" : "decode",
+                     got ? strerror(got) : error ? error : "failed");
+        e->bad = bad;
         if (!loaded) {
             e->pixels = (bs_image){0};
         } else if (e->pixels.channels == 3) {
@@ -637,13 +651,30 @@ static void note_make(bs_textures *tc, const entry *e, double took)
              e->pixels.w, e->pixels.h, e->levels > 1 ? " with mips" : "", when, gone_names[e->gone], ago);
 }
 
+static size_t pool_cap(const bs_textures *tc)
+{
+    return bs_fit_scale_cap(POOL_CAP_1080P, tc->fb_w, tc->fb_h, POOL_CAP_MAX_FACTOR);
+}
+
+/* The pool's bytes over its cap with `add` more (under the lock with the
+ * upload thread). */
+static bool pool_over_with(const bs_textures *tc, size_t add)
+{
+    size_t bytes = add;
+    for (int i = 0; i < tc->pool_count; i++)
+        bytes += bs_fit_texture_bytes(tc->pool[i].w, tc->pool[i].h, tc->pool_levels[i] > 1);
+    return bytes > pool_cap(tc);
+}
+
 /* Into the pool for the next texture of its size and levels (rotating a
- * full one, else false: the caller deletes it). */
+ * full one, by count or bytes, else false: the caller deletes it). */
 static bool pool_put(bs_textures *tc, bs_texture tex, int levels)
 {
+    size_t bytes = bs_fit_texture_bytes(tex.w, tex.h, levels > 1);
     if (tc->gl_thread)
         pthread_mutex_lock(&tc->lock);
-    if (tc->pool_rotate && tc->pool_count == POOL) {
+    bool fits = bytes <= pool_cap(tc); /* in an empty pool: else the pool isn't emptied for it */
+    while (tc->pool_rotate && fits && tc->pool_count && (tc->pool_count == POOL || pool_over_with(tc, bytes))) {
         /* Full: the oldest goes (it may be a size nothing asks for now),
          * so the pool keeps the sizes in use. */
         GLuint old = tc->pool[0].id;
@@ -655,7 +686,7 @@ static bool pool_put(bs_textures *tc, bs_texture tex, int levels)
         memmove(tc->pool_fence, tc->pool_fence + 1, (size_t)tc->pool_count * sizeof tc->pool_fence[0]);
         memmove(tc->pool_levels, tc->pool_levels + 1, (size_t)tc->pool_count * sizeof tc->pool_levels[0]);
     }
-    bool pooled = tc->pool_count < POOL;
+    bool pooled = tc->pool_count < POOL && !pool_over_with(tc, bytes);
     if (pooled) {
         tc->pool_levels[tc->pool_count] = levels;
         GLsync fence = NULL;
@@ -768,13 +799,14 @@ void bs_textures_destroy(bs_textures *tc)
         free(tc->steps[k].v);
     for (int k = 0; k < F_KINDS; k++)
         free(tc->frames_by[k].v);
-    if (tc->thread_uploads || tc->loop_uploads || tc->missing)
+    if (tc->thread_uploads || tc->loop_uploads || tc->missing || tc->bad_files)
         BS_LOG_I("ui",
                  "art textures: %zu evicted off screen over the %d MB cap (loaded again when wanted), "
-                 "%zu loads found no file yet (placeholder until the art is made); no upload is skipped or lost",
+                 "%zu loads found no file yet (placeholder until the art is made), %zu a file that won't read or "
+                 "decode; no upload is skipped or lost",
                  tc->evictions, (int)(bs_fit_scale_cap((size_t)BS_TEXTURES_MAX_MB << 20, tc->fb_w, tc->fb_h,
                                                        RESIDENT_CAP_MAX_FACTOR) >> 20),
-                 tc->missing);
+                 tc->missing, tc->bad_files);
     if (tc->returns)
         BS_LOG_I("ui", "art after playback: %zu returns; in their first %d frames %zu new storage (worst %.2f ms), the "
                        "worst frame's texture work %.2f ms",
@@ -824,7 +856,11 @@ static entry *want(bs_textures *tc, const char *handle, bs_art_variant v, bs_ptr
     if (!tc->art_dir || !handle)
         return NULL;
     entry *e = find(tc, handle, v, true);
-    if (e->state == E_WANTED && e->listed != tc->frame + 1) {
+    /* Once a frame, on the list of its first ask; a visible ask after a
+     * prefetch's also goes on want_now, or the prefetch would wait behind
+     * it as art on screen (UR-9; dispatch skips what isn't E_WANTED). */
+    bool listed = e->listed == tc->frame + 1;
+    if (e->state == E_WANTED && (!listed || (tier == BS_TIER_VISIBLE && e->tier != BS_TIER_VISIBLE))) {
         e->listed = tc->frame + 1;
         bs_ptr_list_push(list, e);
     }
@@ -854,7 +890,7 @@ const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_va
         if (e->state != E_READY && e->state != E_MISSING)
             tc->shown_waiting++;
     }
-    if (e && e->state == E_MISSING && tc->artwork) {
+    if (e && e->state == E_MISSING && !e->bad && tc->artwork) {
         /* On screen and not made yet: ahead of the off-screen art. Again
          * now and then, in case the pipeline wasn't asked for it yet or
          * its download failed and a later sync asks again. */
@@ -1846,7 +1882,8 @@ static void evict(bs_textures *tc)
         for (entry *e = tc->buckets[i]; e; e = e->next)
             if (e->state == E_READY && e->last_wanted + 1 < tc->frame && !e->pinned)
                 bs_ptr_list_push(&old, e);
-    qsort(old.items, old.count, sizeof *old.items, cmp_last_wanted);
+    if (old.count)
+        qsort(old.items, old.count, sizeof *old.items, cmp_last_wanted);
     for (size_t i = 0; i < old.count && over_cap(tc); i++) {
         entry *e = old.items[i];
         drop_texture(tc, e, true);
@@ -1865,7 +1902,8 @@ static void evict(bs_textures *tc)
         for (entry *e = tc->buckets[i]; e; e = e->next)
             if (e->state == E_READY && e->drawn + tc->recent_frames < tc->frame + 1 && !e->pinned)
                 bs_ptr_list_push(&old, e);
-    qsort(old.items, old.count, sizeof *old.items, cmp_farthest);
+    if (old.count)
+        qsort(old.items, old.count, sizeof *old.items, cmp_farthest);
     for (size_t i = 0; i < old.count && over_cap(tc); i++) {
         entry *e = old.items[i];
         drop_texture(tc, e, true);
@@ -2075,7 +2113,8 @@ static bool make_room(bs_textures *tc, size_t need)
         for (entry *e = tc->buckets[i]; e; e = e->next)
             if (e->state == E_READY && e->last_wanted + tc->recent_frames < tc->frame && !e->pinned)
                 bs_ptr_list_push(&old, e);
-    qsort(old.items, old.count, sizeof *old.items, cmp_last_wanted);
+    if (old.count)
+        qsort(old.items, old.count, sizeof *old.items, cmp_last_wanted);
     size_t freed = 0;
     for (size_t i = 0; i < old.count && freed < need; i++) {
         entry *e = old.items[i];
@@ -2191,6 +2230,17 @@ static void dispatch_directed(bs_textures *tc)
         }
 }
 
+/* Fitted to a framebuffer smaller than the current one (its load started
+ * before the framebuffer grew), so too small to keep (UR-5). */
+static bool fitted_too_small(const bs_textures *tc, const entry *e, int w)
+{
+    if (!tc->fit || !e->reduced || !tc->fb_w)
+        return false;
+    int min_w, min_h;
+    bs_fit_min_size(fit_kind(e->variant), e->stored_w, e->stored_h, tc->fb_w, tc->fb_h, &min_w, &min_h);
+    return min_w > w;
+}
+
 /* Finished loads, and (without the upload thread) this frame's uploads. */
 static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kind)
 {
@@ -2204,13 +2254,20 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kin
     for (entry *e = done, *next; e; e = next) {
         next = e->job_next;
         tc->queued--;
+        bool small = (e->tex.id || e->pixels.px) && fitted_too_small(tc, e, e->tex.id ? e->tex.w : e->pixels.w);
         if (e->tex.id) { /* uploaded on the upload thread */
             e->bytes = bs_fit_texture_bytes(e->tex.w, e->tex.h, e->mips);
-            became_ready(tc, e, now_ms);
             tc->resident++;
             tc->resident_bytes += e->bytes;
-            if (tc->resident_bytes > tc->resident_peak)
-                tc->resident_peak = tc->resident_bytes;
+            if (small) {
+                drop_texture(tc, e, true);
+            } else {
+                became_ready(tc, e, now_ms);
+                if (tc->resident_bytes > tc->resident_peak)
+                    tc->resident_peak = tc->resident_bytes;
+            }
+        } else if (e->pixels.px && small) {
+            free_pixels(tc, &e->pixels);
         } else if (e->pixels.px) {
             e->state = E_DECODED;
             bs_ptr_list_push(&tc->waiting, e);
@@ -2219,8 +2276,14 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kin
                 tc->decoded_peak = tc->decoded_bytes;
         } else {
             e->state = e->recheck ? E_WANTED : E_MISSING;
-            tc->missing += !e->recheck;
+            tc->missing += !e->recheck && !e->bad;
+            tc->bad_files += !e->recheck && e->bad;
             e->asked_ms = 0;
+        }
+        if (small) { /* loads again at the current size, as set_framebuffer's */
+            e->state = E_WANTED;
+            e->gone = G_FB;
+            e->gone_frame = tc->frame;
         }
         e->recheck = false;
     }
@@ -2298,7 +2361,8 @@ void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h)
     size_t dropped = 0;
     for (size_t i = 0; i < BUCKETS; i++) {
         for (entry *e = tc->buckets[i]; e; e = e->next) {
-            if (!e->reduced || (e->state != E_READY && e->state != E_DECODED))
+            /* The state first: a loader writes `reduced` while E_QUEUED (UR-12). */
+            if ((e->state != E_READY && e->state != E_DECODED) || !e->reduced)
                 continue;
             int w = e->state == E_READY ? e->tex.w : e->pixels.w, min_w, min_h;
             bs_fit_min_size(fit_kind(e->variant), e->stored_w, e->stored_h, fb_w, fb_h, &min_w, &min_h);

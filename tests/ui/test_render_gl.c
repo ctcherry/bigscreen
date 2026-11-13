@@ -73,11 +73,15 @@ static unsigned char *read_rgba(int w, int h)
 
 static bs_textures *new_textures(void) { return bs_textures_create("/nonexistent-art", NULL); }
 
-/* The last "text: ..." line text.c logs (at bs_text_destroy: its counts). */
+/* The last "text: ..." line text.c logs (at bs_text_destroy: its counts),
+ * and the "won't decode" lines textures.c's loaders log. */
 static char text_line[1024];
+static atomic_int bad_lines;
 static void log_sink(void *self, bs_log_level level, const char *module, const char *message)
 {
     (void)self;
+    if (strstr(message, "won't decode"))
+        atomic_fetch_add(&bad_lines, 1);
     if (!strncmp(message, "text: ", 6))
         snprintf(text_line, sizeof text_line, "%s", message);
     if (level <= BS_LOG_WARN)
@@ -504,6 +508,107 @@ static void case_fb_grows(void)
     bs_textures_destroy(tc);
 }
 
+/* The same with the upload thread (Linux's default): its finished uploads
+ * come back as textures. */
+static void case_fb_grows_thread(void)
+{
+    rgl_upload_contexts = true;
+    case_fb_grows();
+    rgl_upload_contexts = false;
+}
+
+/* ---- textures.c: a file that won't decode vs no file (UR-13) ---------------- */
+
+static void case_bad_file(void)
+{
+    bs_textures *tc = new_textures();
+    bs_textures_set_artwork(tc, (bs_artwork *)tc); /* any non-NULL: the stub counts */
+    int hurried[2] = {atomic_load(&rgl_hurries[0]), atomic_load(&rgl_hurries[1])};
+    int lines = atomic_load(&bad_lines);
+    bool bad_drawn = false, missing_drawn = false;
+    double t0 = now_ms();
+    for (int f = 0; now_ms() - t0 < 1300; f++) {
+        if (f == 20) { /* the pipeline says it wrote both: they load again */
+            bs_textures_art_ready(tc, "bad-poster");
+            bs_textures_art_ready(tc, "missing-poster");
+        }
+        tex_begin(tc, BS_UPLOAD_BUDGET_IDLE_MS);
+        bad_drawn |= bs_textures_get(tc, "bad-poster", BS_ART_CARD) != NULL;
+        missing_drawn |= bs_textures_get(tc, "missing-poster", BS_ART_CARD) != NULL;
+        tex_end(tc);
+        usleep(16000);
+    }
+    bs_textures_destroy(tc);
+    int missing_n = atomic_load(&rgl_hurries[0]) - hurried[0], bad_n = atomic_load(&rgl_hurries[1]) - hurried[1];
+    lines = atomic_load(&bad_lines) - lines;
+    fprintf(stderr, "  1.3 s on screen, loaded twice: no file hurried %d times, the bad file %d times; the bad file "
+                    "logged %d times\n",
+            missing_n, bad_n, lines);
+    CHECK(!bad_drawn && !missing_drawn);
+    CHECK(missing_n >= 2); /* at once, and again a second later */
+    CHECK_INT(bad_n, 0);
+    CHECK_INT(lines, 1);
+}
+
+/* ---- textures.c: the pool and the resident cap (UR-16) ---------------------- */
+
+/* Bytes of the GL textures alive now that are w x h (any level count). */
+static size_t live_bytes_of(int w, int h, int *count)
+{
+    size_t bytes = 0;
+    *count = 0;
+    for (GLuint id = 1; id < 4096; id++) {
+        if (!glIsTexture(id))
+            continue;
+        GLint tw = 0, th = 0;
+        glBindTexture(GL_TEXTURE_2D, id);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &tw);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &th);
+        if (tw == w && th == h) {
+            bytes += (size_t)w * (size_t)h * 4;
+            (*count)++;
+        }
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return bytes;
+}
+
+/* 40 backdrops resident at 4K (a cap of 384 MB), then the framebuffer
+ * shrinks to 1080p (192 MB): the evicted go to the pool, whose storage
+ * stays on the GPU. */
+static void case_pool_bytes(void)
+{
+    bs_textures *tc = new_textures();
+    char h[32];
+    int loaded = 0;
+    for (int f = 0; f < 2000 && loaded < 40; f++) {
+        bs_textures_set_framebuffer(tc, 3840, 2160);
+        bs_textures_begin_frame(tc, now_ms(), 50.0);
+        loaded = 0;
+        for (int i = 0; i < 40; i++) {
+            snprintf(h, sizeof h, "backdrop%d", i);
+            loaded += bs_textures_get(tc, h, BS_ART_BACKDROP) != NULL;
+        }
+        tex_end(tc);
+        usleep(2000);
+    }
+    for (int f = 0; f < 3; f++) { /* nothing asked for at 1080p: evicted down to its cap */
+        tex_begin(tc, 50.0);
+        tex_end(tc);
+    }
+    int n = 0;
+    size_t bytes = live_bytes_of(BS_ART_BACKDROP_W, BS_ART_BACKDROP_H, &n);
+    size_t cap = bs_fit_scale_cap((size_t)BS_TEXTURES_MAX_MB << 20, 1920, 1080, 2.0);
+    fprintf(stderr, "  %d backdrops loaded; %d backdrop textures on the GPU, %.0f MB, against a resident cap of %.0f "
+                    "MB\n",
+            loaded, n, (double)bytes / 1048576.0, (double)cap / 1048576.0);
+    CHECK_INT(loaded, 40);
+    /* The pool may hold at most 24 MB at 1080p over the cap (textures.c's POOL_CAP_1080P). */
+    CHECK_AT(bytes <= cap + (24u << 20), __FILE__, __LINE__, "%.0f MB of backdrops on the GPU, over the cap by %.0f MB",
+             (double)bytes / 1048576.0, ((double)bytes - (double)cap) / 1048576.0);
+    bs_textures_destroy(tc);
+}
+
 /* ---- The glyph atlas when full (UR-11; atlas_t.c) --------------------------- */
 
 static void case_atlas_full(void)
@@ -560,9 +665,12 @@ static const gl_case cases[] = {
     {"text_one_more_face", case_text_one_more_face, NULL},
     {"text_full_table", case_text_full_table, NULL},
     {"atlas_full", case_atlas_full, NULL},
-    {"fb_grows", case_fb_grows, "UR-5"},
+    {"fb_grows", case_fb_grows, NULL},
+    {"fb_grows_thread", case_fb_grows_thread, NULL},
+    {"bad_file", case_bad_file, NULL},
+    {"pool_bytes", case_pool_bytes, NULL},
     {"home_shown_first", case_home_shown_first, NULL},
-    {"home_prefetched_first", case_home_prefetched_first, "UR-9"},
+    {"home_prefetched_first", case_home_prefetched_first, NULL},
     {"pump_idle", case_pump_idle, "UR-4"},
 };
 

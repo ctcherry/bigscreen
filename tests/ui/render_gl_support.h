@@ -35,6 +35,8 @@ extern bool rgl_upload_contexts;
 
 /* bs_ui_wake calls so far. */
 extern atomic_int rgl_wakes;
+/* bs_artwork_hurry calls so far: [1] for keys starting "bad-", [0] the rest. */
+extern atomic_int rgl_hurries[2];
 
 /* Unsets every BIGSCREEN_* variable, so a developer's experiment switches
  * don't change what the tests see. */

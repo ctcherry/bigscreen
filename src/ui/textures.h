@@ -39,7 +39,12 @@
 
 /* Resident textures, at most, at 1080p: about 400 posters (240x360 with
  * mipmaps, 0.45 MB); a backdrop is 8 MB. Scaled with the framebuffer's
- * area up to twice this at 4K (about 200 full-size posters, 1.8 MB). */
+ * area up to twice this at 4K (about 200 full-size posters, 1.8 MB).
+ * Outside this cap (UR-16): dropped textures pooled for reuse, at most 16
+ * and 24 MB at 1080p (4x at 4K; textures.c's POOL_CAP_1080P); the decoded
+ * art waiting for upload (CPU memory, its own cap); the staging buffers
+ * (16 MB for loop uploads, 32 MB for the upload thread); and, outside
+ * this file, the glyph atlas (4 MB) and gfx.c's premix target (8 MB). */
 #define BS_TEXTURES_MAX_MB 192
 #define BS_ART_FADE_MS 300.0
 
@@ -154,7 +159,9 @@ void bs_textures_first_frame_shown(bs_textures *tc);
  * missing (on screen, its file not made yet) asks it to hurry that handle
  * (bs_artwork_hurry), at most once a second each, so on a cold cache the
  * art on screen comes before the hundreds of off-screen jobs a sync queues
- * (ticket 29). Prefetched textures don't hurry. */
+ * (ticket 29). Prefetched textures don't hurry, nor does one whose file is
+ * there but won't read or decode (logged once instead: hurrying would not
+ * make it again). */
 void bs_textures_set_artwork(bs_textures *tc, bs_artwork *artwork);
 /* The Artwork Pipeline wrote this handle's files. */
 void bs_textures_art_ready(bs_textures *tc, const char *handle);
