@@ -53,7 +53,7 @@ if host_system == 'windows'
   )
 
   bigscreen_exe = executable('bigscreen',
-    files('main_win32.c', 'cli.c', 'app_os_win32.c', 'app_window.c') + cli_resources + [build_info_h],
+    files('main_win32.c', 'cli.c', 'shares_check.c', 'app_os_win32.c', 'app_window.c') + cli_resources + [build_info_h],
     include_directories: src_inc,
     dependencies: [instance_dep, platform_dep, http_curl_dep, artwork_dep, ui_dep, display_port_dep],
     c_args: cli_args,
@@ -101,7 +101,7 @@ watcher_dep = declare_dependency(
 )
 
 bigscreen_exe = executable('bigscreen',
-  [files('main_linux.c', 'cli.c', 'app_os_linux.c', 'app_window.c'), build_info_h],
+  [files('main_linux.c', 'cli.c', 'shares_check.c', 'app_os_linux.c', 'app_window.c'), build_info_h],
   include_directories: src_inc,
   dependencies: [watcher_dep, instance_dep, platform_dep, http_curl_dep, ui_dep, display_port_dep],
   c_args: cli_args,
