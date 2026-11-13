@@ -62,7 +62,8 @@ bool bs_atlas_alloc_place(bs_atlas_alloc *a, int w, int h, long frame, bool may_
         if (s->h == c && s->x + w + a->gap <= a->size) {
             *out = (bs_atlas_place){s->x, s->y, 0, 0};
             s->x += w + a->gap;
-            s->used = frame;
+            if (frame > s->used) /* a placement ahead of need (frame 0) leaves a drawn shelf's age alone */
+                s->used = frame;
             return true;
         }
     }
@@ -93,9 +94,22 @@ bool bs_atlas_alloc_place(bs_atlas_alloc *a, int w, int h, long frame, bool may_
     }
     if (pick >= 0) {
         bs_atlas_shelf *s = &a->shelves[pick];
+        *out = (bs_atlas_place){0, s->y, s->y, s->y + s->h + a->gap};
+        /* A taller shelf becomes one of this class, as a merge does, so the
+         * next glyphs of the class fill it instead of each emptying another
+         * shelf (UR-11); what is left below is a shelf of its own when it
+         * is more than the gap. */
+        int rest = s->h - c;
+        if (rest > 0 && (rest <= a->gap || a->count < BS_ATLAS_MAX_SHELVES)) {
+            bs_atlas_shelf add[2] = {{.y = s->y, .h = c, .x = w + a->gap, .used = frame}};
+            int n = 1;
+            if (rest > a->gap)
+                add[n++] = (bs_atlas_shelf){.y = s->y + c + a->gap, .h = rest - a->gap, .x = 0, .used = 0};
+            splice(a, pick, pick + 1, add, n);
+            return true;
+        }
         s->x = w + a->gap;
         s->used = frame;
-        *out = (bs_atlas_place){0, s->y, s->y, s->y + s->h + a->gap};
         return true;
     }
     /* No one shelf is tall enough: merge the run of neighbours used
