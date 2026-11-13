@@ -45,7 +45,8 @@ typedef struct bs_screen_ops {
      * rebuilds the Screen Model). */
     bool (*on_action)(bs_core *core, bs_screen *screen, const bs_action_event *action);
     /* Called when the catalog or state changed underneath the screen, for
-     * every screen on the stack. */
+     * every screen on the stack (and parked) whose reloads_on meets the
+     * change. */
     void (*on_data_changed)(bs_core *core, bs_screen *screen);
     /* Adds this screen's stack entry with bs_model_push_screen. Called for
      * every screen on the stack, bottom first. NULL = kind only. */
@@ -84,6 +85,9 @@ typedef struct bs_screen_ops {
      * root (from the rail or with "/"), even when it was showing already;
      * after enter or on_shown. Search selects its query. NULL = nothing. */
     void (*on_opened)(bs_core *core, bs_screen *screen);
+    /* Appended by batch 12 (D-stalls): the bs_change bits (core_internal.h)
+     * for which on_data_changed is worth calling. 0 = never. */
+    unsigned reloads_on;
 } bs_screen_ops;
 
 /* Indexed by bs_screen_kind; NULL-terminated. */

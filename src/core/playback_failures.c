@@ -127,7 +127,7 @@ static void set_mark(bs_core *core, const bs_playback *p, bs_failure reason, con
     char *shown = bs_core_shown_path(core, p->path);
     BS_LOG_I("playback", "%s is Unplayable: %s", shown, bs_failure_id(reason));
     free(shown);
-    bs_core_data_changed(core); /* the mark and reason line, everywhere */
+    bs_core_data_changed(core, BS_CHANGE_UNPLAYABLE); /* the mark and reason line, everywhere */
 }
 
 /* Shows the reason (and marks, raises the Notice, stops mid-play). `raw`
@@ -281,7 +281,7 @@ void bs_pb_fail_on_loaded(bs_core *core, bs_playback *p)
         char *shown = bs_core_shown_path(core, p->path);
         BS_LOG_I("playback", "%s plays now: no longer Unplayable", shown);
         free(shown);
-        bs_core_data_changed(core);
+        bs_core_data_changed(core, BS_CHANGE_UNPLAYABLE);
     }
 }
 

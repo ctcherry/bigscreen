@@ -385,7 +385,7 @@ void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, con
      * 45), as a change made while the screens beneath were hidden (CS-1). */
     if (changed) {
         bs_core_set_change_while_hidden(core, popped);
-        bs_core_data_changed(core);
+        bs_core_data_changed(core, BS_CHANGE_WATCH);
         bs_core_set_change_while_hidden(core, false);
     }
 }

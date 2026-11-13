@@ -273,7 +273,7 @@ static void test_an_empty_filtered_grid_keeps_focus_on_sort_through_a_reload(voi
     CHECK_INT(model(core)->focus.item, BS_GRID_HEADER_SORT);
     press(core, BS_ACTION_SELECT); /* the sort changes */
     CHECK_INT(model(core)->focus.item, BS_GRID_HEADER_SORT);
-    bs_core_data_changed(core); /* a background sync */
+    bs_core_data_changed(core, BS_CHANGE_TITLES); /* a background sync */
     CHECK(focus_in_header(core));
     CHECK_INT(model(core)->focus.item, BS_GRID_HEADER_SORT);
     test_env_free(env);

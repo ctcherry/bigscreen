@@ -432,6 +432,7 @@ const bs_screen_ops bs_screen_home = {
     .leave = leave,
     .on_action = on_action,
     .on_data_changed = on_data_changed,
+    .reloads_on = BS_CHANGE_WATCH | BS_CHANGE_TITLES | BS_CHANGE_UNPLAYABLE,
     .build_model = build_model,
     .has_focus_target = has_focus_target,
     .on_shown = on_shown,

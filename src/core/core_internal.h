@@ -9,6 +9,7 @@
 #include <sqlite3.h>
 
 #include "core/core.h"
+#include "core/library.h"
 #include "core/notices.h"
 #include "core/screen_model.h"
 #include "core/util.h"
@@ -57,14 +58,24 @@ void bs_core_request_quit(bs_core *core);
 void bs_core_first_key_now(bs_core *core);
 
 /* A manual mark on a Movie (later an Episode) by outside id: writes
- * state.db at once (store/state.c) and refreshes every screen, so ticks and
- * bars change everywhere. */
+ * state.db at once (store/state.c) and notifies BS_CHANGE_WATCH, so ticks
+ * and bars change everywhere. */
 void bs_core_mark_watched(bs_core *core, const char *key, bool watched);
 /* A manual mark on an Episode (an Episode row, or the Menu on one): marks
  * every Episode on the same file (a multi-episode file is marked as one),
  * counts as the Series' watch activity when marking watched, writes in one
- * transaction and refreshes every screen. */
+ * transaction and notifies BS_CHANGE_WATCH. */
 void bs_core_mark_episode_watched(bs_core *core, const char *key, bool watched);
+/* A bulk mark (the Menu's Season and Series rows): every Episode with a file in
+ * `season` of the Series (-1 = the whole Series), in one transaction of its own
+ * (ADR 0009). Watching is the Series' watch activity; marking the whole Series
+ * unwatched clears it. */
+void bs_core_mark_episodes(bs_core *core, const char *series_key, int season, bool watched);
+/* The Household chose a Follow State. */
+void bs_core_set_follow(bs_core *core, const char *series_key, bs_follow_state follow);
+/* A grid's sort and Unwatched filter. No screen reloads: the grid that changed
+ * them does that itself. */
+void bs_core_save_grid_prefs(bs_core *core, const char *grid, bs_grid_prefs prefs);
 /* Wall-clock ms from the Clock port, for screens that show times relative
  * to now ("Airs 14 Nov", Missing vs not yet aired). */
 int64_t bs_core_wall_ms(const bs_core *core);
@@ -74,9 +85,20 @@ const struct bs_screen *bs_core_content_screen(const bs_core *core);
 /* Play / Resume (from_start = false) or Play from start: hands over to the
  * Playback Controller (core/playback.h). */
 void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start);
-/* The catalog or state.db changed: every screen reloads (ticks, bars,
- * buttons). */
-void bs_core_data_changed(bs_core *core);
+/* What a data change touched, as a set of bits. A caller passes every bit that
+ * may apply. A screen is reloaded only for the bits its ops list in reloads_on. */
+typedef enum bs_change {
+    BS_CHANGE_WATCH = 1 << 0,      /* state.db, by the Household or playback: Watch State, Resume
+                                    * Points, Follow State, a Series' watch activity */
+    BS_CHANGE_TITLES = 1 << 1,     /* a sync commit changed catalog.db: Titles, Episodes, files,
+                                    * art, and the Arrivals recorded with them */
+    BS_CHANGE_UNPLAYABLE = 1 << 2, /* an Unplayable mark was set or cleared */
+    BS_CHANGE_NOTICES = 1 << 3,    /* the list of Notices */
+} bs_change;
+
+/* The catalog, state.db or the Notices changed (`changes`, bs_change bits):
+ * every screen whose reloads_on meets them reloads (ticks, bars, buttons). */
+void bs_core_data_changed(bs_core *core, unsigned changes);
 /* How many on_data_changed calls the core has made: the test knob for
  * which screens a data change reloads. */
 uint64_t bs_core_reload_count(const bs_core *core);

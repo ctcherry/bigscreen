@@ -26,7 +26,8 @@ typedef struct bs_sync_runner_callbacks {
     void *ctx;
     /* The first of `count` fresh, consecutive request ids. */
     uint64_t (*request_ids)(void *ctx, size_t count);
-    /* A sync changed Titles in the stores: the screens reload. */
+    /* A sync changed Titles in the stores: the core notifies
+     * BS_CHANGE_TITLES and the screens that read them reload. */
     void (*data_changed)(void *ctx);
     /* A check started or ended, so bs_sync_runner_next_deadline_ms moved. */
     void (*schedule_changed)(void *ctx);

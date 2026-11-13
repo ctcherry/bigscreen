@@ -6,7 +6,6 @@
 #include "core/core_internal.h"
 #include "core/log.h"
 #include "core/screens/screen.h"
-#include "core/store/state.h"
 #include "core/tunables.h"
 #include "core/util.h"
 
@@ -106,11 +105,7 @@ void bs_poster_grid_set_items(bs_poster_grid *pg, const char *letters, int count
 
 static void save_prefs(bs_core *core, const bs_poster_grid *pg)
 {
-    char *error = NULL;
-    if (!bs_state_save_grid_prefs(bs_core_library_db(core), pg->pref_name, pg->prefs, &error)) {
-        BS_LOG_E("core", "%s", error);
-        free(error);
-    }
+    bs_core_save_grid_prefs(core, pg->pref_name, pg->prefs);
 }
 
 int bs_poster_grid_page(int focus, int count, int cols, bs_action action)

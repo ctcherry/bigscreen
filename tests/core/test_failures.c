@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "../test.h"
+#include "core/core_internal.h"
 #include "core/failure.h"
 #include "core/log.h"
 #include "harness.h"
@@ -385,6 +386,25 @@ static void test_a_mark_shows_on_the_poster_and_page_and_play_clears_it(void)
     CHECK(model(core)->info.unplayable == NULL);
     press(core, BS_ACTION_BACK);
     CHECK(!grid_item(core, 0)->unplayable);
+    test_env_free(env);
+}
+
+/* Batch 12 step 3: a mark is BS_CHANGE_UNPLAYABLE. Home's rules read the
+ * marks; the grid and the Movie page read them in build_model, so they are
+ * not reloaded for it. */
+static void test_setting_a_mark_reloads_home_and_not_the_grids(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 2); /* the Movies grid, Home parked */
+    play(core, 0);
+    uint64_t reloads = bs_core_reload_count(core);
+    end_file(core, BS_PLAYER_END_ERROR, "loading failed", "Invalid data found when processing input");
+    CHECK_INT(bs_core_reload_count(core) - reloads, 1); /* parked Home */
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_STR(model(core)->info.unplayable, DAMAGED);
+    press(core, BS_ACTION_BACK);
+    CHECK(grid_item(core, 0)->unplayable);
     test_env_free(env);
 }
 
@@ -913,6 +933,7 @@ int main(void)
     RUN(test_on_windows_the_message_and_notice_show_backslashes);
     RUN(test_on_windows_the_play_log_line_shows_backslashes);
     RUN(test_each_player_reason_at_the_start);
+    RUN(test_setting_a_mark_reloads_home_and_not_the_grids);
     RUN(test_a_mark_shows_on_the_poster_and_page_and_play_clears_it);
     RUN(test_an_upgraded_file_starts_clean);
     RUN(test_unplayable_movies_leave_continue_watching_and_recently_added);

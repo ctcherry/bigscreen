@@ -296,18 +296,22 @@ void bs_core_switch_section(bs_core *core, bs_screen_kind kind)
     bs_core_rail_if_nothing_to_focus(core);
 }
 
-static void notify_data_changed(bs_core *core)
+static void reload(bs_core *core, bs_screen *screen)
+{
+    core->reloads++;
+    ops_of(screen)->on_data_changed(core, screen);
+}
+
+/* `changes`: bs_change bits. A screen reloads only for those it lists. */
+static void notify_data_changed(bs_core *core, unsigned changes)
 {
     for (size_t i = 0; i < core->screen_count; i++)
-        if (ops_of(&core->screens[i])->on_data_changed) {
-            core->reloads++;
-            ops_of(&core->screens[i])->on_data_changed(core, &core->screens[i]);
-        }
+        if ((changes & ops_of(&core->screens[i])->reloads_on) && ops_of(&core->screens[i])->on_data_changed)
+            reload(core, &core->screens[i]);
     for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
-        if (core->is_parked[k] && ops_of(&core->parked[k])->on_data_changed) {
-            core->reloads++;
-            ops_of(&core->parked[k])->on_data_changed(core, &core->parked[k]);
-        }
+        if (core->is_parked[k] && (changes & ops_of(&core->parked[k])->reloads_on) &&
+            ops_of(&core->parked[k])->on_data_changed)
+            reload(core, &core->parked[k]);
     core->model_dirty = true;
     bs_core_rail_if_nothing_to_focus(core);
 }
@@ -325,7 +329,7 @@ void bs_core_mark_watched(bs_core *core, const char *key, bool watched)
         return;
     }
     BS_LOG_I("core", "marked %s %s", key, watched ? "watched" : "unwatched");
-    notify_data_changed(core);
+    notify_data_changed(core, BS_CHANGE_WATCH);
 }
 
 void bs_core_mark_episode_watched(bs_core *core, const char *key, bool watched)
@@ -349,11 +353,66 @@ void bs_core_mark_episode_watched(bs_core *core, const char *key, bool watched)
     } else {
         BS_LOG_I("core", "marked %s %s (%zu Episode%s)", key, watched ? "watched" : "unwatched", keys.count,
                  keys.count == 1 ? "" : "s");
-        notify_data_changed(core);
+        notify_data_changed(core, BS_CHANGE_WATCH);
     }
     free(error);
     free(series);
     bs_ptr_list_clear(&keys, free);
+}
+
+void bs_core_mark_episodes(bs_core *core, const char *series_key, int season, bool watched)
+{
+    sqlite3 *db = core->catalog;
+    int64_t now = wall_now(core);
+    bs_library_episodes eps = {0};
+    char *error = NULL;
+    bool ok = series_key && bs_library_series_episodes(db, series_key, now, &eps) && bs_db_begin(db, &error);
+    size_t marked = 0;
+    for (size_t i = 0; ok && i < eps.count; i++) {
+        const bs_library_episode *e = &eps.items[i];
+        if (!e->file_id || (season >= 0 && e->season != season))
+            continue;
+        ok = bs_state_mark_watched(db, e->key, watched, now, &error);
+        marked++;
+    }
+    if (ok && watched)
+        ok = bs_state_touch_series_activity(db, series_key, now, &error);
+    else if (ok && season < 0)
+        ok = bs_state_clear_series_activity(db, series_key, &error);
+    if (ok)
+        ok = bs_db_commit(db, &error);
+    if (!ok) {
+        bs_db_rollback(db);
+        BS_LOG_E("core", "%s", error ? error : "bulk mark failed");
+    } else {
+        BS_LOG_I("core", "marked %zu Episode%s of %s %s", marked, marked == 1 ? "" : "s", series_key,
+                 watched ? "watched" : "unwatched");
+        notify_data_changed(core, BS_CHANGE_WATCH);
+    }
+    free(error);
+    bs_library_episodes_clear(&eps);
+}
+
+void bs_core_set_follow(bs_core *core, const char *series_key, bs_follow_state follow)
+{
+    char *error = NULL;
+    if (series_key && bs_state_set_follow(core->catalog, series_key, follow, &error)) {
+        BS_LOG_I("core", "%s is now %s", series_key,
+                 follow == BS_FOLLOW_FOLLOWING ? "Following" : follow == BS_FOLLOW_IGNORED ? "Ignored" : "Automatic");
+        notify_data_changed(core, BS_CHANGE_WATCH);
+    } else if (error) {
+        BS_LOG_E("core", "%s", error);
+    }
+    free(error);
+}
+
+void bs_core_save_grid_prefs(bs_core *core, const char *grid, bs_grid_prefs prefs)
+{
+    char *error = NULL;
+    if (!bs_state_save_grid_prefs(core->catalog, grid, prefs, &error)) {
+        BS_LOG_E("core", "%s", error);
+        free(error);
+    }
 }
 
 void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start)
@@ -361,7 +420,7 @@ void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start)
     bs_playback_play(core, core->playback, subject, from_start);
 }
 
-void bs_core_data_changed(bs_core *core) { notify_data_changed(core); }
+void bs_core_data_changed(bs_core *core, unsigned changes) { notify_data_changed(core, changes); }
 uint64_t bs_core_reload_count(const bs_core *core) { return core->reloads; }
 void bs_core_set_change_while_hidden(bs_core *core, bool hidden) { core->change_while_hidden = hidden; }
 bool bs_core_change_while_hidden(const bs_core *core) { return core->change_while_hidden; }
@@ -856,6 +915,7 @@ void bs_core_notice_raise(bs_core *core, const char *key, const char *fmt, ...)
     if (bs_notices_raise(core->notices, key, sentence)) {
         BS_LOG_I("notice", "raised %s: %s", key, sentence);
         core->model_dirty = true;
+        notify_data_changed(core, BS_CHANGE_NOTICES); /* the Notices page reloads (CS-10) */
     }
     free(sentence);
     notices_sync(core);
@@ -866,6 +926,7 @@ void bs_core_notice_clear(bs_core *core, const char *key)
     if (bs_notices_clear(core->notices, key)) {
         BS_LOG_I("notice", "cleared %s", key);
         core->model_dirty = true;
+        notify_data_changed(core, BS_CHANGE_NOTICES); /* the Notices page reloads (CS-10) */
     }
     notices_sync(core);
 }
@@ -874,7 +935,7 @@ void bs_core_notice_dismiss(bs_core *core, const char *key)
 {
     if (bs_notices_dismiss(core->notices, key)) {
         core->model_dirty = true;
-        notify_data_changed(core); /* the Notices page reloads */
+        notify_data_changed(core, BS_CHANGE_NOTICES); /* the Notices page reloads */
     }
     notices_sync(core);
 }
@@ -905,7 +966,7 @@ static uint64_t sync_request_ids(void *ctx, size_t count)
     next_request_id += count;
     return first;
 }
-static void sync_data_changed(void *ctx) { notify_data_changed(ctx); }
+static void sync_data_changed(void *ctx) { notify_data_changed(ctx, BS_CHANGE_TITLES); }
 static void sync_schedule_changed(void *ctx) { ((bs_core *)ctx)->model_dirty = true; }
 static void sync_source_problem(void *ctx, bs_source_kind kind, const char *reason)
 {
