@@ -906,6 +906,107 @@ static void test_the_model_carries_the_position_in_whole_seconds(void)
     test_env_free(env);
 }
 
+/* ---- Load ids (D-loop decision 5): an earlier file's events are dropped ---- */
+
+static void event_for(bs_core *core, uint64_t load_id, bs_player_event_kind kind, double number)
+{
+    bs_core_on_player_event(core, &(bs_player_event){.kind = kind, .number = number, .load_id = load_id});
+}
+
+static void end_file_for(bs_core *core, uint64_t load_id, bs_player_end_reason reason)
+{
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = reason,
+                                                      .load_id = load_id});
+}
+
+/* Plays Movie A (index 0) to 10 min, stops it, and starts Movie B (index 1)
+ * to its first frame: A's id in *a, B's in *b. */
+static void a_then_b(test_env *env, uint64_t *a, uint64_t *b)
+{
+    bs_core *core = env->core;
+    open_page(core, 0);
+    press(core, BS_ACTION_SELECT);
+    *a = env->player.last_load_id;
+    event_for(core, *a, BS_PLAYER_DURATION, 5400);
+    event_for(core, *a, BS_PLAYER_LOADED, 1080);
+    event_for(core, *a, BS_PLAYER_TIME_POS, 600);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    press(core, BS_ACTION_BACK); /* the grid */
+    open_page(core, 1);
+    press(core, BS_ACTION_SELECT);
+    *b = env->player.last_load_id;
+    event_for(core, *b, BS_PLAYER_DURATION, 5400);
+    event_for(core, *b, BS_PLAYER_LOADED, 1080);
+}
+
+static void test_each_load_gets_a_new_id_that_is_never_0(void)
+{
+    test_env *env = test_env_new();
+    start(env, NULL);
+    uint64_t a = 0, b = 0;
+    a_then_b(env, &a, &b);
+    CHECK(a != 0);
+    CHECK(b != 0);
+    CHECK(a != b);
+    test_env_free(env);
+}
+
+static void test_an_end_file_for_an_earlier_load_does_not_close_the_new_session(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    uint64_t a = 0, b = 0;
+    a_then_b(env, &a, &b);
+    event_for(core, b, BS_PLAYER_TIME_POS, 300);
+    size_t stops = fake_player_count(&env->player, "stop");
+    end_file_for(core, a, BS_PLAYER_END_STOP);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_INT(model(core)->playback.phase, BS_PLAYBACK_PLAYING);
+    CHECK_INT(resume_of(env, "tmdb:1002"), NO_ROW); /* nothing saved */
+    CHECK_INT(fake_player_count(&env->player, "stop"), stops);
+    end_file_for(core, a, BS_PLAYER_END_EOF);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_INT(watch_column(env, "watched", "tmdb:1002"), NO_ROW);
+    /* B's own end ends it (early: its Resume Point is kept). */
+    end_file_for(core, b, BS_PLAYER_END_EOF);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_INT(resume_of(env, "tmdb:1002"), 300000);
+    test_env_free(env);
+}
+
+static void test_a_time_pos_for_an_earlier_load_is_dropped(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    uint64_t a = 0, b = 0;
+    a_then_b(env, &a, &b);
+    event_for(core, b, BS_PLAYER_TIME_POS, 600);
+    event_for(core, a, BS_PLAYER_TIME_POS, 3000);
+    CHECK_INT(model(core)->playback.position_ms, 600000);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK_INT(resume_of(env, "tmdb:1002"), 600000);
+    test_env_free(env);
+}
+
+/* The test fakes and the bench's stand-in send 0: the current session's. */
+static void test_an_event_with_no_load_id_is_the_current_sessions(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    open_page(core, 0);
+    press(core, BS_ACTION_SELECT);
+    CHECK(env->player.last_load_id != 0);
+    loaded(core, 60); /* load_id 0 */
+    CHECK_INT(model(core)->playback.phase, BS_PLAYBACK_PLAYING);
+    play_to(core, 30, 60);
+    CHECK_INT(model(core)->playback.position_ms, 30000);
+    end_file(core, BS_PLAYER_END_EOF, NULL);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
@@ -946,5 +1047,9 @@ int main(void)
     RUN(test_a_failure_mid_play_saves_the_last_good_position);
     RUN(test_playback_takes_every_action);
     RUN(test_the_model_carries_the_position_in_whole_seconds);
+    RUN(test_each_load_gets_a_new_id_that_is_never_0);
+    RUN(test_an_end_file_for_an_earlier_load_does_not_close_the_new_session);
+    RUN(test_a_time_pos_for_an_earlier_load_is_dropped);
+    RUN(test_an_event_with_no_load_id_is_the_current_sessions);
     return test_report();
 }

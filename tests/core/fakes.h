@@ -160,6 +160,7 @@ typedef struct fake_player {
     bs_ptr_list commands;
     int load_result; /* what load returns; 0 by default */
     int cache_mb;    /* the last load's cache_mb; -1 before any load */
+    uint64_t last_load_id; /* the last load's id; 0 before any load */
 } fake_player;
 
 void fake_player_init(fake_player *player);

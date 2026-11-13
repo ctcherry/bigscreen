@@ -30,6 +30,7 @@ struct bs_playback {
     char *title;
     char *message;
     bool player_loaded; /* the Player holds our file: stop it at the end */
+    uint64_t load_id;   /* the id of our latest load (bs_player_load.id); 0 = none */
     bool art_paused;    /* we asked the Artwork port to hold downloads */
     bool loaded;        /* BS_PLAYER_LOADED arrived */
     bool played;        /* time-pos moved while playing: there is something to save */
