@@ -129,6 +129,16 @@ float bs_grid_row_pitch(const bs_grid_layout *g);
  * visible row once past the first (one row of context above), clamped so
  * the last row never scrolls further up than the bottom of the view. */
 float bs_grid_scroll_for_focus(const bs_grid_layout *g, int focus, int count);
+/* The same with focus moved by the pointer (US-2; the model's
+ * focus_by_pointer): hovering a card must not scroll the grid from under
+ * the pointer. The grid keeps `current` (the scroll it is heading for)
+ * while the focused row is wholly shown there, between the first row's
+ * resting top (the clip line) and the canvas's bottom; else it scrolls the
+ * least that shows the row whole (so it may rest between rows), within the
+ * same clamps. Whatever part of the row the pointer was over is then still
+ * on that row. `focus` -1 keeps `current`. bs_row_slide_for_pointer's
+ * rule, turned vertical. */
+float bs_grid_scroll_for_pointer(const bs_grid_layout *g, int focus, int count, float current);
 /* Rows [first, last] that touch the canvas at this scroll; last < first
  * when there are none. `pad` widens the window (for the focus glow). */
 void bs_grid_visible_rows(const bs_grid_layout *g, float scroll, int count, float pad, int *first, int *last);

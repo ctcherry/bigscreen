@@ -65,7 +65,8 @@ static void sync_model(sim *s)
         return;
     int focus;
     const bs_model_section *g = the_grid(m, &focus);
-    bs_grid_motion_update(&s->gm, g ? g->columns : 0, focus, g ? (int)g->item_count : 0, now_ms(s), entered);
+    bs_grid_motion_update(&s->gm, g ? g->columns : 0, focus, g ? (int)g->item_count : 0, now_ms(s), entered,
+                          m->focus_by_pointer);
 }
 
 /* Time passes a millisecond at a time: the core's deadlines (the key
@@ -179,6 +180,17 @@ static void check_settled(sim *s, const char *what, const char *file, int line)
              "%s: the ring rests at (%.3f, %.3f %.3fx%.3f), card %d is at (%.3f, %.3f %.3fx%.3f)", what,
              (double)ring.x, (double)ring.y, (double)ring.w, (double)ring.h, focus, (double)card.x, (double)card.y,
              (double)card.w, (double)card.h);
+    if (m->focus_by_pointer) {
+        /* US-2: focus last moved by the pointer. The grid rests where the
+         * pointer rule leaves it (it would not move again), which may be
+         * between rows, with the focused row wholly in view. */
+        float want = bs_grid_scroll_for_pointer(L, focus, count, scroll);
+        CHECK_AT(scroll == want, file, line, "%s: pointer scroll %.3f, want %.3f", what, (double)scroll, (double)want);
+        float row_top = (float)(focus / L->columns) * bs_grid_row_pitch(L) - scroll;
+        CHECK_AT(row_top >= -1e-3f && row_top + L->card_h <= L->view_bottom - L->top + 1e-3f, file, line,
+                 "%s: the hovered row is not wholly in view (%.3f)", what, (double)row_top);
+        return;
+    }
     float want = bs_grid_scroll_for_focus(L, focus, count);
     CHECK_AT(scroll == want, file, line, "%s: scroll %.3f, want %.3f", what, (double)scroll, (double)want);
     /* On the row grid: a whole number of rows, or the clamp that puts the

@@ -10,11 +10,38 @@ typedef struct hit {
 
 static hit *hits;
 static size_t hit_count, hit_cap;
+static uint64_t hits_revision; /* the model they were drawn from */
+static bs_rect clip;
+static bool clipped;
 
-void bs_hits_begin(void) { hit_count = 0; }
+void bs_hits_begin(uint64_t revision)
+{
+    hit_count = 0;
+    hits_revision = revision;
+    clipped = false;
+}
+
+void bs_hit_clip(const bs_rect *r)
+{
+    clipped = r != NULL;
+    if (r)
+        clip = *r;
+}
+
+/* r cut to the clip in force (US-7). */
+static bs_rect cut(bs_rect r)
+{
+    if (!clipped)
+        return r;
+    float x0 = r.x > clip.x ? r.x : clip.x, y0 = r.y > clip.y ? r.y : clip.y;
+    float x1 = r.x + r.w < clip.x + clip.w ? r.x + r.w : clip.x + clip.w;
+    float y1 = r.y + r.h < clip.y + clip.h ? r.y + r.h : clip.y + clip.h;
+    return (bs_rect){x0, y0, x1 - x0, y1 - y0};
+}
 
 static void add_hit(bs_pointer_target t, bs_rect r, int edge)
 {
+    r = cut(r);
     if (r.w <= 0 || r.h <= 0)
         return;
     if (hit_count == hit_cap) {
@@ -43,9 +70,9 @@ void bs_hit_item(const bs_screen_model *model, const bs_model_section *section, 
 
 void bs_hit_rail(int entry, bs_rect r) { add((bs_pointer_target){.section = BS_TARGET_RAIL, .item = entry}, r); }
 
-bs_pointer_target bs_hits_find(float x, float y, bool overlay_active)
+bs_pointer_target bs_hits_find(float x, float y, bool overlay_active, uint64_t revision)
 {
-    for (size_t i = hit_count; i-- > 0;) {
+    for (size_t i = revision == hits_revision ? hit_count : 0; i-- > 0;) {
         const hit *h = &hits[i];
         if (h->target.overlay != overlay_active || h->edge)
             continue;
@@ -70,9 +97,9 @@ void bs_hit_edge(const bs_screen_model *model, const bs_model_section *section, 
     add_hit((bs_pointer_target){.overlay = false, .section = (int)(section - c), .item = item}, r, dir < 0 ? -1 : 1);
 }
 
-bs_pointer_edge bs_hits_find_edge(float x, float y, bool overlay_active)
+bs_pointer_edge bs_hits_find_edge(float x, float y, bool overlay_active, uint64_t revision)
 {
-    for (size_t i = hit_count; !overlay_active && i-- > 0;) {
+    for (size_t i = revision == hits_revision ? hit_count : 0; !overlay_active && i-- > 0;) {
         const hit *h = &hits[i];
         if (h->target.overlay || !(x >= h->r.x && x < h->r.x + h->r.w && y >= h->r.y && y < h->r.y + h->r.h))
             continue;
