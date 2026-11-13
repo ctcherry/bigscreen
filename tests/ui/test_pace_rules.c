@@ -91,8 +91,44 @@ static void test_pauses_restart_the_window(void)
     CHECK(!bs_pace_lie_feed(&l, 2.0, 0)); /* refresh unknown */
 }
 
+static void test_no_sleep_until_the_lie_is_reported(void)
+{
+    bs_pace_lie l = {0};
+    CHECK(bs_pace_lie_sleep_ms(&l, 2.0, 1000.0 / 60) == 0);
+    feed(&l, BS_PACE_LIE_FRAMES, 2.0); /* one fast window: not yet */
+    CHECK(bs_pace_lie_sleep_ms(&l, 2.0, 1000.0 / 60) == 0);
+}
+
+static void test_sleep_tops_up_to_the_period_while_the_lie_is_on(void)
+{
+    double p = 1000.0 / 60;
+    bs_pace_lie l = {0};
+    CHECK(feed(&l, 2 * BS_PACE_LIE_FRAMES, 2.0));
+    CHECK(bs_pace_lie_sleep_ms(&l, 2.0, p) > p - 2.0 - 1e-9 && bs_pace_lie_sleep_ms(&l, 2.0, p) < p - 2.0 + 1e-9);
+    CHECK(bs_pace_lie_sleep_ms(&l, p + 1, p) == 0); /* already slow */
+    CHECK(bs_pace_lie_sleep_ms(&l, -1, p) == 0);    /* not back to back */
+    CHECK(bs_pace_lie_sleep_ms(&l, 2.0, 0) == 0);   /* refresh unknown */
+    /* still fast while sleeping is on (the loop feeds the unpaced interval) */
+    feed(&l, 5 * BS_PACE_LIE_FRAMES, 2.0);
+    CHECK(bs_pace_lie_sleep_ms(&l, 2.0, p) > 0);
+}
+
+static void test_sleep_stops_after_a_window_of_normal_intervals(void)
+{
+    double p = 1000.0 / 60;
+    bs_pace_lie l = {0};
+    feed(&l, 2 * BS_PACE_LIE_FRAMES, 2.0);
+    feed(&l, BS_PACE_LIE_FRAMES - 1, p);
+    CHECK(bs_pace_lie_sleep_ms(&l, 2.0, p) > 0); /* not a whole window yet */
+    feed(&l, 1, p);
+    CHECK(bs_pace_lie_sleep_ms(&l, 2.0, p) == 0);
+}
+
 int main(void)
 {
+    RUN(test_no_sleep_until_the_lie_is_reported);
+    RUN(test_sleep_tops_up_to_the_period_while_the_lie_is_on);
+    RUN(test_sleep_stops_after_a_window_of_normal_intervals);
     RUN(test_paced_frames_are_no_lie);
     RUN(test_two_fast_windows_in_a_row_are_reported_once);
     RUN(test_pauses_restart_the_window);

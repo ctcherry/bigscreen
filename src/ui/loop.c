@@ -100,6 +100,7 @@ typedef struct loop {
     bool first_shown;       /* bs_renderer_first_frame_shown called */
     double last_swap_ms;    /* the last swap; 0 = none */
     bool slept;             /* the loop slept since it (the next frame isn't back to back) */
+    double paced_ms;        /* the sleep after the last swap while the swap doesn't wait (check_vsync_lie) */
     bs_pace_lie lie;        /* the swap not waiting for vsync (pace_rules.h) */
 } loop;
 
@@ -786,9 +787,12 @@ static void start_pads(loop *L)
  * else would show it. */
 static void check_vsync_lie(loop *L, double now)
 {
-    double interval = L->last_swap_ms > 0 && !L->slept ? now - L->last_swap_ms : -1;
+    /* Our own pacing sleep (below) is taken out, so the lie ends only when
+     * the swap really waits again. */
+    double interval = L->last_swap_ms > 0 && !L->slept ? now - L->last_swap_ms - L->paced_ms : -1;
     L->last_swap_ms = now;
     L->slept = false;
+    L->paced_ms = 0;
     double period = -1;
     if (interval >= 0) {
         const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(L->window));
@@ -798,6 +802,13 @@ static void check_vsync_lie(loop *L, double now)
         BS_LOG_W("ui", "frames are going out faster than the display's %.0f Hz (%d in a row at under %.1f ms): the "
                        "swap isn't waiting for vsync (a driver setting forcing it off, or the display asleep)",
                  1000.0 / period, 2 * BS_PACE_LIE_FRAMES, period / BS_PACE_LIE_RATIO);
+    /* Windows and X11 have nothing else bounding the loop (Wayland's pacer
+     * has the stall rule): sleep to the refresh period (UL-13). */
+    double nap = bs_pace_lie_sleep_ms(&L->lie, interval, period);
+    if (nap > 0 && !bs_pacer_owns_frames(L->pacer)) {
+        SDL_Delay((Uint32)(nap + 0.5));
+        L->paced_ms = bs_mono_ms() - now;
+    }
 }
 
 static void run(loop *L)

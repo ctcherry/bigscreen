@@ -40,4 +40,14 @@ typedef struct bs_pace_lie {
 /* True once when the lie is seen; `period_ms` is the refresh period. */
 bool bs_pace_lie_feed(bs_pace_lie *l, double interval_ms, double period_ms);
 
+/* While the lie is on (reported, and no window of normal intervals since),
+ * how long to sleep after a swap so frames go out one refresh period apart:
+ * `period_ms` minus `since_ms`, the time from the previous swap's return
+ * to this one's (the loop's own earlier sleep not counted; -1 when the
+ * frames weren't back to back). 0 when the lie is off, the period unknown
+ * or the frame already took that long. The loop feeds bs_pace_lie_feed the
+ * same unpaced interval, so the lie stays on while the swap really doesn't
+ * wait and ends after one window of intervals at the refresh rate. */
+double bs_pace_lie_sleep_ms(const bs_pace_lie *l, double since_ms, double period_ms);
+
 #endif
