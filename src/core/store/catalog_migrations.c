@@ -117,6 +117,23 @@ const bs_migration bs_catalog_migrations[] = {
      "CREATE INDEX episode_list ON episode"
      "  (series_key, season, number, key, title, air_date, air_ms, runtime_min, episode_file_id);"
      "DROP INDEX episode_series"},
+    /* Unplayable marks name their Movie or Episode and the file as the Catalog
+     * Source reports it, so the lookup starts from the marks (never maps every
+     * file's path) and a sync can prune marks that match no current file.
+     * Marks from before are dropped: each returns the next time its file fails. */
+    {6, "unplayable marks name their file",
+     "DROP TABLE unplayable;"
+     "CREATE TABLE unplayable ("
+     "  path TEXT NOT NULL,"            /* the Media Share path (after Path Mapping) */
+     "  size INTEGER NOT NULL,"         /* -1 = the source gave none */
+     "  date_added_ms INTEGER NOT NULL,"
+     "  reason TEXT NOT NULL,"          /* a bs_failure id */
+     "  detail TEXT,"
+     "  kind TEXT NOT NULL CHECK (kind IN ('movie', 'episode')),"
+     "  key TEXT NOT NULL,"             /* the Movie's outside id, or the played Episode's */
+     "  source_path TEXT NOT NULL,"     /* as Radarr or Sonarr reports it */
+     "  PRIMARY KEY (path, size, date_added_ms)"
+     ")"},
 };
 
 const size_t bs_catalog_migration_count = sizeof bs_catalog_migrations / sizeof bs_catalog_migrations[0];

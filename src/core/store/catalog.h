@@ -10,6 +10,7 @@
 
 #include <sqlite3.h>
 
+#include "core/config.h"
 #include "core/sources/radarr_movie.h"
 #include "core/sources/sonarr_series.h"
 #include "core/util.h"
@@ -66,14 +67,37 @@ void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths);
 
 /* ---- Unplayable (ticket 21) ------------------------------------------------- */
 /* The one write to catalog.db outside Catalog Sync: Play's result for one
- * file. `path` is the Media Share path; size and date_added_ms as the
- * catalog has them (-1 when unknown). Set records why the file failed
- * (a bs_failure id, core/failure.h, and an optional detail); clear forgets
- * every mark on that path, whatever size or date it was for. Each returns
- * false and sets *error (free it) on failure; clear sets *cleared when a
- * mark went away. Reads go through Library Rules (bs_library_unplayable). */
-bool bs_catalog_set_unplayable(sqlite3 *db, const char *path, int64_t size, int64_t date_added_ms, const char *reason,
-                               const char *detail, char **error);
+ * file. A mark names the file that failed: its Movie or Episode, the path
+ * as the Catalog Source reports it, the Media Share path (after Path
+ * Mapping), and the size and dateAdded the catalog has (-1 when unknown).
+ * Set records why the file failed (a bs_failure id, core/failure.h, and an
+ * optional detail); clear forgets every mark on that Media Share path,
+ * whatever size or date it was for. Each returns false and sets *error
+ * (free it) on failure; clear sets *cleared when a mark went away. Reads go
+ * through Library Rules (bs_library_unplayable). */
+typedef struct bs_unplayable_file {
+    bool episode;            /* false = a Movie */
+    const char *key;         /* the Movie's outside id, or the played Episode's */
+    const char *source_path; /* as the Catalog Source reports it */
+    const char *path;        /* the Media Share path */
+    int64_t size;            /* as the catalog has them; -1 = unknown */
+    int64_t date_added_ms;
+} bs_unplayable_file;
+
+bool bs_catalog_set_unplayable(sqlite3 *db, const bs_unplayable_file *file, const char *reason, const char *detail,
+                               char **error);
 bool bs_catalog_clear_unplayable(sqlite3 *db, const char *path, bool *cleared, char **error);
+/* Inside a sync's transaction, after the catalog rows are written: deletes the
+ * marks of one kind (Episodes, else Movies) that match no current file. */
+bool bs_catalog_prune_unplayable(sqlite3 *db, bool episodes, char **error);
+/* Once, after the stores open: deletes the marks whose Media Share path is no
+ * longer what the [[path_map]] rules give for their source path (the rules
+ * changed), so a corrected [[path_map]] starts clean. */
+bool bs_catalog_revalidate_unplayable(sqlite3 *db, const bs_path_rule *rules, size_t count, char **error);
+/* How many writes on this connection may have changed which files are
+ * Unplayable: every set, every clear or prune that deleted a row, and a
+ * revalidate that deleted one. bs_library_unplayable re-reads its marks
+ * only when this moves. */
+int64_t bs_catalog_unplayable_writes(sqlite3 *db);
 
 #endif

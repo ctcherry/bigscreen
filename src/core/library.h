@@ -253,19 +253,16 @@ typedef struct bs_library_file {
 bool bs_library_file_of(sqlite3 *db, bs_subject_kind kind, const char *key, bs_library_file *out);
 void bs_library_file_clear(bs_library_file *file);
 
-/* Gives the connection the SQL function bs_mapped_path(path, source) over
- * these [[path_map]] rules (copied), so Unplayable marks, which are keyed
- * on the Media Share path, can be joined to the catalog. The core calls it
- * once after opening the stores. */
-void bs_library_use_path_map(sqlite3 *db, const bs_path_rule *rules, size_t count);
-
 /* Whether a Movie or Episode is known to be Unplayable: there is a mark
- * for its file's Media Share path with the size and dateAdded the catalog
- * has now (so an upgraded file starts clean). When `reason` is not NULL
- * it gets the reason's sentence (core/failure.h; malloc'd) or NULL. The
- * marks are read once per change to the connection (a per-connection
- * cache), so asking for every card is cheap. Without
- * bs_library_use_path_map nothing is Unplayable. */
+ * naming it (or, for an Episode, another Episode of the Series on the same
+ * file) with the source path, size and dateAdded the catalog has now (so
+ * an upgraded file starts clean). When `reason` is not NULL it gets the
+ * reason's sentence (core/failure.h; malloc'd) or NULL. The marks are read
+ * into a per-connection cache, again only after a mark was set or cleared
+ * or a sync pruned some (bs_catalog_unplayable_writes), so asking for
+ * every card is cheap. */
 bool bs_library_unplayable(sqlite3 *db, bs_subject_kind kind, const char *key, char **reason);
+/* For tests: how many times the marks were read on this connection. */
+size_t bs_library_unplayable_refreshes(sqlite3 *db);
 
 #endif

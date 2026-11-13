@@ -128,7 +128,8 @@ void bs_sync_radarr_commit(sqlite3 *db, const bs_movie_list *movies, int64_t now
     if (!bs_db_begin(db, &out->error))
         goto done;
     if (!bs_catalog_replace_movies(db, movies, &out->changed, &out->error) ||
-        !bs_state_record_movie_sightings(db, movies, now_ms, &out->error) || !write_radarr_mark(db, mark, &out->error) ||
+        !bs_state_record_movie_sightings(db, movies, now_ms, &out->error) ||
+        !bs_catalog_prune_unplayable(db, false, &out->error) || !write_radarr_mark(db, mark, &out->error) ||
         !forget_empty(db, "radarr", &out->error) || !bs_db_commit(db, &out->error)) {
         bs_db_rollback(db);
         bs_ptr_list_clear(&out->changed, free);
@@ -307,6 +308,10 @@ void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs
         if (ok && changed)
             bs_ptr_list_push(&out->changed, bs_xstrdup(w->episodes.series_key));
     }
+    /* Marks on files Sonarr no longer has. A Series whose fetch failed kept
+     * its Episodes above, so its marks still match and stay. */
+    if (ok)
+        ok = bs_catalog_prune_unplayable(db, true, &out->error);
     if (ok)
         ok = write_mark(db, "sonarr", changes, &out->error);
     /* After the mark: removing the note isn't a change of the catalog's. */

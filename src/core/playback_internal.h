@@ -169,6 +169,7 @@ struct bs_playback {
     /* -- failures, Unplayable, hung-share watchdog (ticket 21) -- */
     char *path;              /* the Media Share path being played */
     char *share_root;        /* its [[path_map]] rule's `to` */
+    char *source_path;       /* the path as the Catalog Source reports it; NULL = unknown (no mark) */
     int64_t file_size;       /* as the catalog has them, -1 = unknown: */
     int64_t file_date_ms;    /*   what an Unplayable mark is tied to */
     bool from_start;
