@@ -96,20 +96,22 @@ typedef enum bs_change {
     BS_CHANGE_NOTICES = 1 << 3,    /* the list of Notices */
 } bs_change;
 
-/* The catalog, state.db or the Notices changed (`changes`, bs_change bits):
- * every screen whose reloads_on meets them reloads (ticks, bars, buttons). */
+/* The catalog, state.db or the Notices changed (`changes`, bs_change bits).
+ * Of the screens whose reloads_on meets them, the content screen and an
+ * overlay over it reload at once (ticks, bars, buttons); every other one
+ * reloads when it is next shown (ADR 0013). */
 void bs_core_data_changed(bs_core *core, unsigned changes);
 /* How many on_data_changed calls the core has made: the test knob for
  * which screens a data change reloads. */
 uint64_t bs_core_reload_count(const bs_core *core);
-/* Whether the data change being notified happened while the screens under
- * the playback screen were hidden: the Playback Controller pops its screen
- * (the screen under it is shown again, on_shown) and only then notifies
- * its own Watch State change, with this set for that one call. Home takes
- * such a change as one that came while it was hidden (ticket 17); the
- * Series page relies on seeing it after the pop (tickets 14 and 45). */
+/* Whether the on_data_changed being made is the deferred reload of a screen
+ * that went stale while hidden (under another screen, or parked), made as it
+ * is shown again (ADR 0013). Playback notifies its own Watch State change
+ * before it pops its screen, so the page beneath gets exactly this reload,
+ * after the pop. Home takes such a change as one that came while it was
+ * hidden (ticket 17, CS-1); the Series page relies on seeing it with itself
+ * on top (tickets 14 and 45). */
 bool bs_core_change_while_hidden(const bs_core *core);
-void bs_core_set_change_while_hidden(bs_core *core, bool hidden);
 /* Refresh catalog (the Menu on Home, ticket 17): a full sweep of both
  * sources now, or as soon as the check each has in flight ends. */
 void bs_core_refresh_catalog(bs_core *core);

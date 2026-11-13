@@ -46,8 +46,8 @@ struct bs_core {
     bs_rail rail;
     bool rail_auto; /* the rail holds focus only because the root had nothing to focus */
     bool quit_requested;
-    /* The data change being notified happened while the screens under the
-     * playback screen were hidden (bs_core_change_while_hidden, CS-1). */
+    /* The reload being made is of a screen that went stale while hidden
+     * (shown_again; bs_core_change_while_hidden, CS-1). */
     bool change_while_hidden;
     /* Section roots set aside by bs_core_switch_section, so a section keeps
      * its state (grid position, Search query) while bigscreen runs. */
@@ -185,10 +185,10 @@ static bs_screen *top_screen(bs_core *core)
 }
 
 static void push_screen(bs_core *core, bs_screen_kind kind, const void *params);
-static void pop_screen(bs_core *core);
+static void pop_screen(bs_core *core, bool show);
 
 void bs_core_push_screen(bs_core *core, bs_screen_kind kind, const void *params) { push_screen(core, kind, params); }
-void bs_core_pop_screen(bs_core *core) { pop_screen(core); }
+void bs_core_pop_screen(bs_core *core) { pop_screen(core, true); }
 size_t bs_core_screen_depth(const bs_core *core) { return core->screen_count; }
 
 bool bs_core_root_has_focus_target(const bs_core *core)
@@ -245,14 +245,31 @@ static void push_screen(bs_core *core, bs_screen_kind kind, const void *params)
     core->model_dirty = true;
 }
 
-/* The content screen is on screen again (ticket 17's on_shown). */
+static void reload(bs_core *core, bs_screen *screen)
+{
+    screen->stale = 0;
+    core->reloads++;
+    ops_of(screen)->on_data_changed(core, screen);
+}
+
+/* The content screen is on screen again (ticket 17's on_shown): a change
+ * that came while it was hidden is applied first (ADR 0013). */
 static void shown_again(bs_core *core, bs_screen *screen)
 {
-    if (screen && ops_of(screen)->on_shown)
+    if (!screen)
+        return;
+    if (screen->stale && ops_of(screen)->on_data_changed) {
+        core->change_while_hidden = true;
+        reload(core, screen);
+        core->change_while_hidden = false;
+    }
+    if (ops_of(screen)->on_shown)
         ops_of(screen)->on_shown(core, screen);
 }
 
-static void pop_screen(bs_core *core)
+/* `show` false: the screen beneath is about to be popped or parked too
+ * (a section switch), so it isn't shown again. */
+static void pop_screen(bs_core *core, bool show)
 {
     if (!core->screen_count)
         return;
@@ -262,8 +279,11 @@ static void pop_screen(bs_core *core)
         ops_of(screen)->leave(core, screen);
     core->model_dirty = true;
     /* An overlay closing doesn't count: the screen under it stayed shown. */
-    if (!overlay && core->screen_count && !bs_core_overlay_on_top(core))
+    if (show && !overlay && core->screen_count && !bs_core_overlay_on_top(core)) {
         shown_again(core, top_screen(core));
+        if (core->screen_count == 1) /* a stale root may have emptied or filled */
+            bs_core_rail_if_nothing_to_focus(core);
+    }
 }
 
 static void pop_all_screens(bs_core *core)
@@ -278,7 +298,7 @@ static void pop_all_screens(bs_core *core)
 void bs_core_switch_section(bs_core *core, bs_screen_kind kind)
 {
     while (core->screen_count > 1)
-        pop_screen(core);
+        pop_screen(core, false);
     if (core->screen_count) {
         /* Park the old root as it is, without leave(). */
         bs_screen *root = &core->screens[--core->screen_count];
@@ -296,22 +316,28 @@ void bs_core_switch_section(bs_core *core, bs_screen_kind kind)
     bs_core_rail_if_nothing_to_focus(core);
 }
 
-static void reload(bs_core *core, bs_screen *screen)
-{
-    core->reloads++;
-    ops_of(screen)->on_data_changed(core, screen);
-}
-
-/* `changes`: bs_change bits. A screen reloads only for those it lists. */
+/* `changes`: bs_change bits. A screen reloads only for those it lists, and
+ * only when it is on screen; a hidden one goes stale (ADR 0013). */
 static void notify_data_changed(bs_core *core, unsigned changes)
 {
-    for (size_t i = 0; i < core->screen_count; i++)
-        if ((changes & ops_of(&core->screens[i])->reloads_on) && ops_of(&core->screens[i])->on_data_changed)
-            reload(core, &core->screens[i]);
+    /* The content screen is the topmost one that isn't an overlay (as in
+     * bs_core_model). It and an overlay above it are on screen: exact now. */
+    size_t content = core->screen_count;
+    while (content > 0 && ops_of(&core->screens[content - 1])->overlay)
+        content--;
+    for (size_t i = 0; i < core->screen_count; i++) {
+        bs_screen *s = &core->screens[i];
+        unsigned wanted = changes & ops_of(s)->reloads_on;
+        if (!wanted || !ops_of(s)->on_data_changed)
+            continue;
+        if (content > 0 && i >= content - 1)
+            reload(core, s);
+        else
+            s->stale |= wanted;
+    }
     for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
-        if (core->is_parked[k] && (changes & ops_of(&core->parked[k])->reloads_on) &&
-            ops_of(&core->parked[k])->on_data_changed)
-            reload(core, &core->parked[k]);
+        if (core->is_parked[k])
+            core->parked[k].stale |= changes & ops_of(&core->parked[k])->reloads_on;
     core->model_dirty = true;
     bs_core_rail_if_nothing_to_focus(core);
 }
@@ -422,7 +448,6 @@ void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start)
 
 void bs_core_data_changed(bs_core *core, unsigned changes) { notify_data_changed(core, changes); }
 uint64_t bs_core_reload_count(const bs_core *core) { return core->reloads; }
-void bs_core_set_change_while_hidden(bs_core *core, bool hidden) { core->change_while_hidden = hidden; }
 bool bs_core_change_while_hidden(const bs_core *core) { return core->change_while_hidden; }
 bs_playback *bs_core_playback(const bs_core *core) { return core->playback; }
 
@@ -695,7 +720,7 @@ static bool dispatch_action(bs_core *core, const bs_action_event *event)
      * is back where it was. Only a section's root has the rail beside it. */
     if (event->action == BS_ACTION_BACK && core->screen_count > 1) {
         core->taken_by = "Back: up a screen";
-        pop_screen(core);
+        pop_screen(core, true);
         return true;
     }
     if (event->action == BS_ACTION_MENU && open_menu(core))

@@ -54,6 +54,7 @@ core_tests = [
   'test_rail',
   'test_screen_focus',
   'test_search',
+  'test_stale_screens',
   'test_series_page',
   'test_series_sync',
   'test_source_checks',
