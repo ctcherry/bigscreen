@@ -10,7 +10,7 @@
  *   - Two loader threads read and decode the variant files, visible ones
  *     first (loads start at bs_textures_end_frame), at the size the art
  *     is drawn on this framebuffer (texture_rules.h: at 1080p a 480x720
- *     poster decodes at 240x360; at 4K at full size). Full-size backdrops
+ *     poster decodes at 300x450; at 4K at full size). Full-size backdrops
  *     get no mip chain (never drawn smaller). Then either an upload thread
  *     with a second GL context puts them on the GPU through one staging
  *     buffer (Linux's default), or bs_textures_begin_frame (start of each
@@ -37,8 +37,8 @@
 
 #include "platform/artwork.h"
 
-/* Resident textures, at most, at 1080p: about 400 posters (240x360 with
- * mipmaps, 0.45 MB); a backdrop is 8 MB. Scaled with the framebuffer's
+/* Resident textures, at most, at 1080p: about 280 posters (300x450 with
+ * mipmaps, 0.69 MB; 240x360 and 0.45 MB before UR-15); a backdrop is 8 MB. Scaled with the framebuffer's
  * area up to twice this at 4K (about 200 full-size posters, 1.8 MB).
  * Outside this cap (UR-16): dropped textures pooled for reuse, at most 16
  * and 24 MB at 1080p (4x at 4K; textures.c's POOL_CAP_1080P); the decoded
