@@ -324,8 +324,8 @@ static void ask_stop(bs_core *core, bs_playback *p, int64_t now)
     bool was_playing = p->phase == BS_PLAYBACK_PLAYING;
     BS_LOG_I("playback", "Stop watching? asked (%s)", was_playing ? "paused" : "already paused");
     if (p->key_held)
-        cancel_hold(p, now); /* its release would reach the dialog */
-    p->shift = false;        /* likewise */
+        cancel_hold(p, now); /* the release would reach nobody (the core drops it for the dialog), so the hold must end here */
+    p->shift = false;        /* likewise: no release will clear it */
     p->stop_resume = was_playing;
     if (p->stop_resume) {
         const bs_player_port *player = bs_core_ports(core)->player;

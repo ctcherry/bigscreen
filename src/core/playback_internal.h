@@ -1,10 +1,12 @@
 /*
  * The Playback Controller's insides, shared by its files:
- *   playback.c     starting, Watch State saves, stopping (ticket 09)
- * and, as they land, one file per concern, e.g.
+ *   playback.c          starting, Watch State saves, stopping (ticket 09)
  *   playback_switch.c   display mode switch and hold (ticket 10)
  *   playback_overlay.c  Playback Overlay, seeking, burn-in (ticket 12)
+ *   playback_tracks.c   track selection and pickers (ticket 13)
  *   playback_autoplay.c Episodes, Auto-play, Next Episode prompt (ticket 14)
+ *   playback_failures.c failures, Unplayable, the watchdog (ticket 21)
+ *   playback_loss.c     Display loss (Windows ticket 17)
  * Each ticket keeps its fields in its own block of struct bs_playback and
  * its logic in its own file, calling the shared helpers below.
  */
@@ -14,10 +16,6 @@
 #include "core/action.h"
 #include "core/playback.h"
 #include "core/util.h"
-
-/* Resume Points are saved this often while playing (spec: "about every
- * 10 s"). */
-#define SAVE_INTERVAL_MS 10000
 
 /* The most seconds taken from the Player (about 31 years): anything beyond
  * is a broken report, clamped before the conversion to ms (PB-20). */

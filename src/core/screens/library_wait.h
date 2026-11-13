@@ -22,12 +22,14 @@
 
 #include <stddef.h>
 
+#include "core/tunables.h"
+
 struct bs_screen;
 
 #define BS_LIBRARY_WAIT_SENTENCE "Getting your library…"
 #define BS_LIBRARY_WAIT_DETAIL "Fetching Movies from Radarr and Series from Sonarr. Home opens as soon as they're in."
 #define BS_LIBRARY_FAILED_SENTENCE "bigscreen can't get your library: neither Sonarr nor Radarr answered."
-#define BS_LIBRARY_RETRY_SENTENCE "bigscreen tries again every 30 seconds."
+#define BS_LIBRARY_RETRY_SENTENCE "bigscreen tries again every " BS_STR(BS_FIRST_LAUNCH_RETRY_S) " seconds."
 
 /* Switches `screen` (a library_wait screen) to the failed variant listing
  * `reasons` (copied; one per source), or back to waiting when count is 0. */

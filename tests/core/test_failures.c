@@ -819,6 +819,22 @@ static void test_a_load_that_never_reaches_its_first_frame_gives_up_at_60_s(void
     test_env_free(env);
 }
 
+/* PB-15: the give-up's log line is built from the constant; the text a
+ * person greps for stays "no answer for 60 s". */
+static void test_the_give_up_log_line_reads_no_answer_for_60_s(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 1);
+    log_buf[0] = 0;
+    bs_log_set_sink(capture, NULL);
+    play(core, 0);
+    advance(env, 60000);
+    bs_log_set_sink(NULL, NULL);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+    CHECK_CONTAINS(log_buf, "(no answer for 60 s)");
+    test_env_free(env);
+}
+
 static void test_the_watchdog_spins_at_5_s_and_stops_at_60_s(void)
 {
     test_env *env = test_env_new();
@@ -910,6 +926,7 @@ int main(void)
     RUN(test_a_hung_check_waits_then_gives_up_and_back_always_works);
     RUN(test_a_play_waiting_on_the_share_checks_its_file_once_it_answers);
     RUN(test_a_load_that_never_reaches_its_first_frame_gives_up_at_60_s);
+    RUN(test_the_give_up_log_line_reads_no_answer_for_60_s);
     RUN(test_the_watchdog_spins_at_5_s_and_stops_at_60_s);
     RUN(test_the_watchdog_ignores_pauses_and_a_full_cache);
     RUN(test_back_works_while_waiting_mid_play);
