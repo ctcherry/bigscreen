@@ -938,7 +938,8 @@ static bool mpv_quit_by_itself(bs_mpv_player *p, void (*deliver)(void *ctx, cons
     atomic_store(&p->frame_flag, false);
     if (tell)
         deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_ERROR,
-                                        .text = "mpv quit", .detail = p->last_error[0] ? p->last_error : NULL});
+                                        .text = "mpv quit",
+                                        .detail = bs_mpv_last_error_detail(&p->last_error, now_ns())});
     return tell;
 }
 

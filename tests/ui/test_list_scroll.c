@@ -148,8 +148,8 @@ static void test_the_episode_list_never_stops_mid_slide(void)
 static void test_the_track_picker_never_stops_mid_slide(void)
 {
     static bs_model_item audio[12], subs[12];
-    bs_model_section sections[2] = {{.title = "Audio", .items = audio, .item_count = 12},
-                                    {.title = "Subtitles", .items = subs, .item_count = 12}};
+    bs_model_section sections[2] = {{.title = (char *)"Audio", .items = audio, .item_count = 12},
+                                    {.title = (char *)"Subtitles", .items = subs, .item_count = 12}};
     bs_screen_model m = {0};
     m.overlay.sections = sections;
     m.overlay.section_count = 2;

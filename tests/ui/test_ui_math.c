@@ -684,7 +684,7 @@ static void test_hits_from_an_older_model_find_nothing(void)
  * area describes it), not the one last focused under the old query. */
 static void test_search_scrolls_to_the_result_the_core_will_focus(void)
 {
-    static char *keys[12] = {"m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "s10", "m11"};
+    static char *keys[12] = {(char *)"m0", (char *)"m1", (char *)"m2", (char *)"m3", (char *)"m4", (char *)"m5", (char *)"m6", (char *)"m7", (char *)"m8", (char *)"m9", (char *)"s10", (char *)"m11"};
     static bs_model_item items[12];
     for (int i = 0; i < 12; i++)
         items[i].subject = (bs_subject){i == 10 ? BS_SUBJECT_SERIES : BS_SUBJECT_MOVIE, keys[i]};
@@ -704,15 +704,15 @@ static void test_search_scrolls_to_the_result_the_core_will_focus(void)
     bs_grid_layout g = {.columns = 4, .top = 400, .card_w = 200, .card_h = 300, .gap_y = 26, .view_bottom = 1026};
     CHECK(NEAR(bs_grid_scroll_for_focus(&g, bs_search_result_focus(&m, &sections[1]), 12), 0));
     /* Kind and key both match (a Series and a Movie may share a key). */
-    m.info.subject = (bs_subject){BS_SUBJECT_SERIES, "s10"};
+    m.info.subject = (bs_subject){BS_SUBJECT_SERIES, (char *)"s10"};
     CHECK_INT(bs_search_result_focus(&m, &sections[1]), 10);
-    m.info.subject = (bs_subject){BS_SUBJECT_SERIES, "m4"};
+    m.info.subject = (bs_subject){BS_SUBJECT_SERIES, (char *)"m4"};
     CHECK_INT(bs_search_result_focus(&m, &sections[1]), 0);
     /* No information area, no results: 0. */
     m.info.present = false;
     CHECK_INT(bs_search_result_focus(&m, &sections[1]), 0);
     CHECK_INT(bs_search_result_focus(&m, NULL), 0);
-    CHECK_INT(bs_model_item_about(&sections[1], &(bs_subject){BS_SUBJECT_MOVIE, "m11"}), 11);
+    CHECK_INT(bs_model_item_about(&sections[1], &(bs_subject){BS_SUBJECT_MOVIE, (char *)"m11"}), 11);
     CHECK_INT(bs_model_item_about(&sections[1], &(bs_subject){BS_SUBJECT_NONE, NULL}), -1);
 }
 

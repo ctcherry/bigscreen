@@ -176,7 +176,7 @@ static void test_path_below_keeps_the_remainders_bytes(void)
 static void test_a_drive_root_target_keeps_its_slash(void)
 {
     /* CF-11: "C:" alone is the current folder on C:, not its root. */
-    const bs_path_rule rules[] = {{.from = "/data/tv", .to = "C:/"}, {.from = "/data/m", .to = "/"}};
+    const bs_path_rule rules[] = {{.from = (char *)"/data/tv", .to = (char *)"C:/"}, {.from = (char *)"/data/m", .to = (char *)"/"}};
     const map_case cases[] = {
         {"the folder itself", S, "/data/tv", "C:/"},
         {"a file below", S, "/data/tv/Show/x.mkv", "C:/Show/x.mkv"},

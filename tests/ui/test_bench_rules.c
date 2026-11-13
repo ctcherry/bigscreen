@@ -748,11 +748,11 @@ static bool fake_exec(const char *path, void *ctx)
 
 static void test_a_command_is_found_on_path_or_not(void)
 {
-    CHECK(bs_bench_path_has("/usr/local/bin:/usr/bin", "kscreen-doctor", fake_exec, "/usr/bin/kscreen-doctor"));
-    CHECK(!bs_bench_path_has("/app/bin:/usr/bin", "kscreen-doctor", fake_exec, "/usr/local/bin/kscreen-doctor"));
-    CHECK(bs_bench_path_has("/a::/b", "x", fake_exec, "x")); /* an empty entry: the current folder */
-    CHECK(!bs_bench_path_has(NULL, "x", fake_exec, "x"));
-    CHECK(!bs_bench_path_has("", "x", fake_exec, "/x"));
+    CHECK(bs_bench_path_has("/usr/local/bin:/usr/bin", "kscreen-doctor", fake_exec, (void *)"/usr/bin/kscreen-doctor"));
+    CHECK(!bs_bench_path_has("/app/bin:/usr/bin", "kscreen-doctor", fake_exec, (void *)"/usr/local/bin/kscreen-doctor"));
+    CHECK(bs_bench_path_has("/a::/b", "x", fake_exec, (void *)"x")); /* an empty entry: the current folder */
+    CHECK(!bs_bench_path_has(NULL, "x", fake_exec, (void *)"x"));
+    CHECK(!bs_bench_path_has("", "x", fake_exec, (void *)"/x"));
 }
 
 /* The Display adapter's opener, joined first (bs_workers_start, at 4600),
