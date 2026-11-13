@@ -3,14 +3,17 @@
 
 #include <stddef.h>
 
-float bs_grid_motion_update(bs_grid_motion *gm, int columns, int focus, int count, double now_ms, bool entered)
+float bs_grid_motion_update(bs_grid_motion *gm, int columns, int focus, int count, double now_ms, bool entered,
+                            bool by_pointer)
 {
     gm->layout = bs_grid_layout_posters(columns > 0 ? columns : 7);
     if (focus >= 0)
         gm->last_focus = focus;
     else if (entered || gm->last_focus >= count)
         gm->last_focus = count > 0 ? (entered ? 0 : count - 1) : 0;
-    float scroll = bs_grid_scroll_for_focus(&gm->layout, focus >= 0 ? focus : gm->last_focus, count);
+    int keep = focus >= 0 ? focus : gm->last_focus;
+    float scroll = by_pointer && !entered ? bs_grid_scroll_for_pointer(&gm->layout, keep, count, (float)gm->scroll.to)
+                                          : bs_grid_scroll_for_focus(&gm->layout, keep, count);
     bs_rect cell = bs_grid_cell(&gm->layout, focus < 0 ? 0 : focus);
     bool snap = entered || gm->focus < 0 || focus < 0;
     gm->focus = focus;

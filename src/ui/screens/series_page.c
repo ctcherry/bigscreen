@@ -23,6 +23,7 @@
 #include "ui/grid_layout.h"
 #include "ui/icons.h"
 #include "ui/info_area.h"
+#include "ui/list_scroll.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
 
@@ -112,20 +113,17 @@ static sections find(const bs_screen_model *m)
 
 static int visible_rows(void) { return (int)((LIST_BOTTOM - LIST_TOP) / ROW_H); }
 
+#define LIST_Y (LIST_TOP + 12) /* the first row's resting top */
+
 /* The scroll (in canvas units) that keeps row `focus` in view, given the
- * current one: rows move only when focus would leave the visible window,
- * and focus stays one row clear of the edge when there is more. */
-static float scroll_for(float current, int focus, int count)
+ * current one (list_scroll.h): for keys, focus one row clear of the
+ * window's edge; with focus moved by the pointer, no move while the row
+ * shows whole above the canvas's bottom (US-2). */
+static float scroll_for(const bs_screen_model *m, float current, int focus, int count)
 {
-    int rows = visible_rows();
-    float max = count > rows ? (float)(count - rows) * ROW_H : 0;
-    int first = (int)(current / ROW_H + 0.5f);
-    if (focus < first + 1)
-        first = focus - 1;
-    if (focus > first + rows - 2)
-        first = focus - rows + 2;
-    float s = (float)first * ROW_H;
-    return s < 0 ? 0 : s > max ? max : s;
+    if (m->focus_by_pointer)
+        return bs_list_scroll_for_pointer(current, focus, count, visible_rows(), ROW_H, BS_CANVAS_H - LIST_Y);
+    return bs_list_scroll_for_focus(current, focus, count, visible_rows(), ROW_H);
 }
 
 static void update(void *state, const bs_screen_model *m, double now, bool entered)
@@ -138,12 +136,14 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     sections s = find(m);
     int count = s.list ? (int)s.list->item_count : 0;
     float current = (float)bs_tween_value(&p->scroll, now);
-    float target = s.focus_kind == BS_SECTION_EPISODE_LIST ? scroll_for(current, s.focus_item, count)
+    float target = s.focus_kind == BS_SECTION_EPISODE_LIST ? scroll_for(m, current, s.focus_item, count)
                    : s.focus_kind == BS_SECTION_TABS || entered ? 0
                                                                 : current;
     if (entered) {
         /* Opening on a row (e.g. a missing main button): start with it in view. */
-        target = s.focus_kind == BS_SECTION_EPISODE_LIST ? scroll_for(0, s.focus_item, count) : 0;
+        target = s.focus_kind == BS_SECTION_EPISODE_LIST
+                     ? bs_list_scroll_for_focus(0, s.focus_item, count, visible_rows(), ROW_H)
+                     : 0;
         bs_tween_snap(&p->scroll, target);
         p->snap = true;
     } else if (target != (float)p->scroll.to) {
@@ -349,7 +349,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
      * divider stays clear while it scrolls (ticket 62). The ring is drawn
      * after, unclipped, where the row will settle. */
     float scroll = (float)bs_tween_value(&p->scroll, ctx->now_ms);
-    float list_y = LIST_TOP + 12;
+    float list_y = LIST_Y;
     bs_rect list_clip = bs_scroll_clip(list_y - 1, scroll, 0);
     bs_gfx_clip(&list_clip);
     bs_hit_clip(&list_clip);

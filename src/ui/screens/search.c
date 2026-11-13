@@ -116,7 +116,11 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
         p->result_focus = m->focus.item;
     if (p->result_focus >= count)
         p->result_focus = count ? count - 1 : 0;
-    float scroll_to = bs_grid_scroll_for_focus(&p->layout, count ? p->result_focus : -1, count);
+    /* Hovering a result keeps the results where they are while it shows
+     * whole (US-2). */
+    float scroll_to = m->focus_by_pointer && !entered
+                          ? bs_grid_scroll_for_pointer(&p->layout, count ? p->result_focus : -1, count, (float)p->scroll.to)
+                          : bs_grid_scroll_for_focus(&p->layout, count ? p->result_focus : -1, count);
     if (entered)
         p->track = (bs_prefetch_track){0};
     float pitch = bs_grid_row_pitch(&p->layout);

@@ -9,6 +9,7 @@
 #include "ui/hit.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
+#include "ui/list_scroll.h"
 #include "ui/screens/painter.h"
 
 #define ROW_X BS_CONTENT_LEFT /* under the heading, which is where the grids have theirs */
@@ -19,13 +20,28 @@
 #define VISIBLE_ROWS 6
 #define TEXT_SIZE 34.0f
 
-static void *create(void) { return calloc(1, 1); }
+typedef struct notices_paint {
+    int first; /* the first row shown (kept, so hovering a row never moves the list; US-2) */
+} notices_paint;
+
+static void *create(void) { return calloc(1, sizeof(notices_paint)); }
 static void destroy(void *state) { free(state); }
-static void update(void *state, const bs_screen_model *m, double now, bool entered) {}
+
+static void update(void *state, const bs_screen_model *m, double now, bool entered)
+{
+    notices_paint *p = state;
+    const bs_model_section *s = m->section_count ? &m->sections[0] : NULL;
+    int count = s ? (int)s->item_count : 0;
+    int focus = m->focus.section == 0 ? m->focus.item : 0;
+    p->first = m->focus_by_pointer && !entered ? bs_list_first_for_pointer(p->first, focus, count, VISIBLE_ROWS)
+                                               : bs_list_first_for_focus(focus, VISIBLE_ROWS);
+}
+
 static double animations_end(const void *state, double now) { return -1; }
 
 static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
 {
+    const notices_paint *p = state;
     bs_grid_layout L = bs_grid_layout_posters(7);
     bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, 64, L.title_x, L.title_baseline, "Notices", BS_COLOR_TEXT);
     const bs_model_section *s = m->section_count ? &m->sections[0] : NULL;
@@ -37,7 +53,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         return;
     }
     int focus = m->focus.section == 0 ? m->focus.item : 0;
-    int first = focus >= VISIBLE_ROWS ? focus - VISIBLE_ROWS + 1 : 0;
+    int first = p->first < (int)s->item_count ? p->first : 0;
     bs_rect ring = {0};
     for (size_t i = (size_t)first; i < s->item_count && i < (size_t)first + VISIBLE_ROWS; i++) {
         bs_rect r = {ROW_X, ROWS_TOP + (float)((int)i - first) * (ROW_H + ROW_GAP), ROW_W, ROW_H};

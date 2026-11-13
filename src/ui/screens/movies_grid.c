@@ -71,7 +71,8 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     int focus;
     const bs_model_section *g = the_grid(m, &focus);
     int count = g ? (int)g->item_count : 0;
-    float scroll = bs_grid_motion_update(&p->motion, g ? g->columns : 0, focus, count, now, entered);
+    float scroll = bs_grid_motion_update(&p->motion, g ? g->columns : 0, focus, count, now, entered,
+                                         m->focus_by_pointer);
     if (entered)
         p->track = (bs_prefetch_track){0};
     const bs_grid_layout *L = &p->motion.layout;

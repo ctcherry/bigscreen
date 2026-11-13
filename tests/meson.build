@@ -344,6 +344,7 @@ ui_tests = [
   'test_hdmi_eld',
   'test_icon_shape',
   'test_keep_awake',
+  'test_list_scroll',
   'test_log_repeat',
   'test_mpv_cache',
   'test_mpv_stop',

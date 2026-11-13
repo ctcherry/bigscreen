@@ -7,6 +7,7 @@
 #include "core/tunables.h"
 #include "ui/backdrop.h"
 #include "ui/grid_layout.h"
+#include "ui/grid_motion.h"
 #include "ui/hit.h"
 #include "ui/tween.h"
 
@@ -278,6 +279,80 @@ static void test_hover_never_slides_a_row_while_the_card_is_wholly_in_view(void)
     /* A card gone under the left area comes back to the text margin. */
     s = bs_row_slide_for_pointer(&land_row, 4, k);
     CHECK(NEAR(bs_row_card(&land_row, 4, s).x, BS_CONTENT_LEFT));
+}
+
+/* US-2: the grids' scroll with focus moved by the pointer. */
+static void test_hover_never_scrolls_a_grid_while_the_row_is_wholly_in_view(void)
+{
+    bs_grid_layout g = bs_grid_layout_posters(7);
+    float pitch = bs_grid_row_pitch(&g), shown = BS_CANVAS_H - g.top;
+    int count = 7 * 40;
+    /* Keys left focus in row 10: rows 9 and 10 wholly in view, 11 cut. */
+    float k = bs_grid_scroll_for_focus(&g, 7 * 10, count);
+    CHECK(NEAR(k, 9 * pitch));
+    CHECK(NEAR(bs_grid_scroll_for_pointer(&g, 7 * 9 + 2, count, k), k));
+    CHECK(NEAR(bs_grid_scroll_for_pointer(&g, 7 * 10 + 6, count, k), k));
+    /* The cut row comes up the least that shows it whole: its foot on the
+     * canvas's bottom, between rows. */
+    float s = bs_grid_scroll_for_pointer(&g, 7 * 11, count, k);
+    CHECK(NEAR(s, 11 * pitch + g.card_h - shown));
+    CHECK(s > k && s < k + pitch);
+    CHECK(NEAR(bs_grid_scroll_for_pointer(&g, 7 * 11, count, s), s)); /* and stays */
+    /* A row above comes down to the first row's resting top. */
+    CHECK(NEAR(bs_grid_scroll_for_pointer(&g, 7 * 8, count, k), 8 * pitch));
+    /* The clamps: never above 0, never past the last row's foot. */
+    CHECK(NEAR(bs_grid_scroll_for_pointer(&g, 0, count, 30), 0));
+    float max = bs_grid_scroll_for_focus(&g, count - 1, count);
+    CHECK(NEAR(bs_grid_scroll_for_pointer(&g, count - 1, count, max + 500), max));
+    float last = bs_grid_scroll_for_pointer(&g, count - 1, count, k); /* shown whole short of the clamp */
+    CHECK(NEAR(last, 39 * pitch + g.card_h - shown) && last <= max);
+    /* No focus in the grid keeps where it is; an empty grid is at 0. */
+    CHECK(NEAR(bs_grid_scroll_for_pointer(&g, -1, count, k), k));
+    CHECK(NEAR(bs_grid_scroll_for_pointer(&g, 3, 0, k), 0));
+}
+
+/* The reviewer's case (US-2): the pointer held at one canvas point over
+ * the third visible row; each motion event focuses the card under it.
+ * Before the fix every event scrolled a row and the next card slid under
+ * the pointer (focus rows 11, 12, 13, 14, 15). Now the grid moves once, to
+ * show that row whole, and the card stays under the pointer. */
+static void test_a_still_pointer_never_walks_the_grid(void)
+{
+    int count = 7 * 40;
+    bs_grid_motion gm = {0};
+    double now = 0;
+    int focus = 7 * 10 + 3;
+    bs_grid_motion_update(&gm, 7, focus, count, now, true, false);
+    float px = gm.layout.left + 3 * (gm.layout.card_w + gm.layout.gap_x) + 100, py = 950;
+    int first_under = -1;
+    for (int ev = 0; ev < 5; ev++) {
+        now += 500; /* well after the slide settled */
+        float s = bs_grid_motion_scroll(&gm, now);
+        int under = -1;
+        for (int i = 0; i < count; i++) {
+            bs_rect r = bs_grid_cell(&gm.layout, i);
+            r.y -= s;
+            if (px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h)
+                under = i;
+        }
+        if (ev == 0)
+            first_under = under;
+        CHECK_INT(under, first_under);
+        focus = under;
+        bs_grid_motion_update(&gm, 7, focus, count, now, false, true);
+    }
+    CHECK_INT(first_under, 7 * 11 + 3);
+    /* Wherever the pointer is on the cut row's visible part (down to the
+     * canvas's bottom), that card is still under it after the scroll. */
+    bs_grid_layout L = gm.layout;
+    float k = bs_grid_scroll_for_focus(&L, 7 * 10, count);
+    float s2 = bs_grid_scroll_for_pointer(&L, 7 * 11, count, k);
+    for (float y = bs_grid_cell(&L, 7 * 11).y - k; y < BS_CANVAS_H; y += 7) {
+        CHECK(y >= bs_grid_cell(&L, 7 * 11).y - s2 && y < bs_grid_cell(&L, 7 * 11).y - s2 + L.card_h);
+    }
+    /* The keys still put the focused row second. */
+    float s = bs_grid_motion_update(&gm, 7, focus + 7, count, now, false, false);
+    CHECK(NEAR(s, bs_grid_scroll_for_focus(&gm.layout, focus + 7, count)));
 }
 
 static void test_edge_zones_are_narrow_strips_at_the_rows_ends_where_there_is_more(void)
@@ -773,6 +848,8 @@ int main(void)
     RUN(test_a_rows_window_is_the_rails_edge_to_the_screens_edge);
     RUN(test_the_pointer_finds_a_row_card_only_where_it_shows);
     RUN(test_hover_never_slides_a_row_while_the_card_is_wholly_in_view);
+    RUN(test_hover_never_scrolls_a_grid_while_the_row_is_wholly_in_view);
+    RUN(test_a_still_pointer_never_walks_the_grid);
     RUN(test_edge_zones_are_narrow_strips_at_the_rows_ends_where_there_is_more);
     RUN(test_the_pointer_finds_an_edge_zone_over_the_card_beneath);
     RUN(test_the_pointer_finds_the_item_drawn_under_it);
