@@ -113,6 +113,16 @@ if host_system != 'windows'
     ),
     suite: 'platform',
   )
+
+  # tests/platform/: the POSIX fs port's asynchronous start check
+  # (fs_probe.c): answered from a thread with the share's state.
+  test('test_fs_probe',
+    executable('test_fs_probe', files('platform/test_fs_probe.c', 'platform/osfile_test_os_posix.c'),
+      include_directories: src_inc,
+      dependencies: platform_dep,
+    ),
+    suite: 'platform',
+  )
 endif
 
 if host_system == 'windows'
@@ -146,6 +156,17 @@ if host_system == 'windows'
     suite: 'platform',
   )
 endif
+
+# The Media Share's folders off the loop thread (src/cli/shares_check.c,
+# XC-2): a stand-in check that hangs until the test lets it go. Under
+# -Db_sanitize=thread it is the race check.
+test('test_shares_check',
+  executable('test_shares_check', files('cli/test_shares_check.c', '../src/cli/shares_check.c'),
+    include_directories: src_inc,
+    dependencies: [core_dep, threads_dep],
+  ),
+  suite: 'cli',
+)
 
 # The CLI harness: shared cli_harness.c and fake_source.c (the fake
 # Sonarr/Radarr, a thread in the test) over a per-OS cli_harness_os_*.c.

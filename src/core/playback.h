@@ -108,7 +108,7 @@ bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms);
 /* An answer to an fs probe_start (bs_core_on_fs_result): true when it was
  * Play's start check (ticket 21, playback_failures.c), which may change
  * the Screen Model. */
-bool bs_playback_on_fs_result(bs_core *core, bs_playback *p, uint64_t id, int err);
+bool bs_playback_on_fs_result(bs_core *core, bs_playback *p, uint64_t id, const bs_fs_probe_result *result);
 
 /* The Display Mode Switcher's answer (bs_core_on_display_result); true
  * when the Screen Model changed. (playback_switch.c, ticket 10) */

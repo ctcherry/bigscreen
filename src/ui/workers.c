@@ -40,7 +40,10 @@ static void deliver_http(void *ctx, uint64_t id, bs_http_response *response)
     bs_core_on_http_response(ctx, id, response);
 }
 
-static void deliver_fs(void *ctx, uint64_t id, int err) { bs_core_on_fs_result(ctx, id, err); }
+static void deliver_fs(void *ctx, uint64_t id, const bs_fs_probe_result *result)
+{
+    bs_core_on_fs_result(ctx, id, result);
+}
 
 static void art_ready(void *ctx, const char *handle) { bs_renderer_art_ready(ctx, handle); }
 

@@ -61,7 +61,8 @@ typedef struct bs_ui_options {
     struct bs_mpv_player *player;
     /* Try again on the Error page (ticket 20): when the Screen Model says
      * retry_requested the loop calls this to start over (re-read the
-     * config, re-run the blocking checks, open a new core) and carries on
+     * config and check the dirs at once, the Media Share's folders as at
+     * first launch, off the loop thread; open a new core) and carries on
      * with the core it returns, in the same window. The callback closes
      * `old` itself, since the new core may need what it was built from
      * replaced first. NULL return = give up: the loop ends. */

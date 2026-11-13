@@ -40,7 +40,7 @@ const char *bs_data_root_installed(void);
  * an answer is queued, and the loop calls bs_fs_probe_drain on the core's
  * thread to deliver each one (bs_core_on_fs_result). Returns how many. */
 void bs_fs_probe_set_wake(void (*wake)(void));
-size_t bs_fs_probe_drain(void (*deliver)(void *ctx, uint64_t id, int err), void *ctx);
+size_t bs_fs_probe_drain(void (*deliver)(void *ctx, uint64_t id, const bs_fs_probe_result *result), void *ctx);
 
 /* Log sink writing every message to stderr and, once opened, to a file. */
 typedef struct bs_log_file_sink {
