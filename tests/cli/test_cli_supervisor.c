@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/file.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "../test.h"
@@ -413,6 +414,35 @@ static void test_bigscreen_keeps_its_status_and_the_marker_with_no_compositor(vo
     fixture_free(&f);
 }
 
+/* The fake app ends itself when the test that started it is gone (a test
+ * that timed out or crashed must not leave it running for ever). Here its
+ * owner is a stand-in process that the test kills. */
+static void test_the_waiting_app_ends_when_its_test_is_gone(void)
+{
+    fixture f;
+    fixture_init(&f);
+    pid_t stand_in = fork();
+    if (stand_in == 0) {
+        pause();
+        _exit(0);
+    }
+    CHECK(stand_in > 1);
+    char *owner = bs_xasprintf("FAKE_APP_OWNER=%d", (int)stand_in);
+    const char *extra[] = {f.log_var, owner, NULL};
+    cli_proc *p = cli_spawn(f.env, fake_bin(), extra, NULL);
+    CHECK(cli_wait_for(f.app_log, "listening yes", 5000));
+    if (stand_in > 1) {
+        kill(stand_in, SIGKILL);
+        waitpid(stand_in, NULL, 0);
+    }
+    CHECK(cli_wait_for(f.app_log, "owner gone", 5000));
+    cli_result r = cli_proc_wait(p);
+    CHECK_INT(r.exit_code, 3);
+    cli_result_free(&r);
+    free(owner);
+    fixture_free(&f);
+}
+
 int main(void)
 {
     RUN(test_a_second_launch_raises_the_first_and_exits_0);
@@ -428,5 +458,6 @@ int main(void)
     RUN(test_cli_commands_ignore_a_running_instance);
     RUN(test_bigscreen_launched_twice_raises_the_running_one);
     RUN(test_bigscreen_keeps_its_status_and_the_marker_with_no_compositor);
+    RUN(test_the_waiting_app_ends_when_its_test_is_gone);
     return test_report();
 }

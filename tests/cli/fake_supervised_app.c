@@ -13,7 +13,11 @@
  *     exit) and exits 7;
  *   - otherwise runs the raise listener on the Supervisor's socket, appends
  *     "raise token=<token>" for each request, and on SIGTERM or SIGINT
- *     appends "term <signal>" and exits 3.
+ *     appends "term <signal>" and exits 3. It also exits 3, appending
+ *     "owner gone", once its owner has gone: the process in FAKE_APP_OWNER,
+ *     by default the one that started the Supervisor (the test). A test that
+ *     times out, crashes or fails before signalling it then leaves nothing
+ *     running.
  */
 #include <errno.h>
 #include <poll.h>
@@ -78,8 +82,26 @@ static void write_marker(const char *rate)
     free(path);
 }
 
+/* The test that owns this run, or 0. Set before the Supervisor starts the
+ * child, which inherits it. */
+static pid_t owner_pid(void)
+{
+    if (!getenv("FAKE_APP_OWNER")) {
+        char pid[32];
+        snprintf(pid, sizeof pid, "%d", (int)getppid());
+        setenv("FAKE_APP_OWNER", pid, 1);
+    }
+    return (pid_t)atoi(getenv("FAKE_APP_OWNER"));
+}
+
+static bool owner_gone(pid_t owner)
+{
+    return owner > 1 && kill(owner, 0) != 0 && errno == ESRCH;
+}
+
 int main(void)
 {
+    pid_t owner = owner_pid();
     note("acquiring");
     int rc = bs_instance_acquire();
     if (rc < 0)
@@ -112,8 +134,13 @@ int main(void)
         return 7;
     }
     while (!term_signal) {
+        if (owner_gone(owner)) {
+            note("owner gone");
+            break;
+        }
         struct pollfd p = {.fd = wake_pipe[0], .events = POLLIN};
-        if (poll(&p, 1, -1) < 0 && errno == EINTR)
+        int n = poll(&p, 1, 250);
+        if (n <= 0)
             continue;
         char buf[16];
         if (read(wake_pipe[0], buf, sizeof buf) < 0)

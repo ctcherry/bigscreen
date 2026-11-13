@@ -8,18 +8,23 @@
 #   3. e2e       the headless smoke test (suite e2e, setup e2e) against the
 #                asan build; "skip" when the tree has none or its
 #                prerequisites are missing (it exits 77)
-#   4. windows   with --windows: the cross build and its suite under Wine
+#   4. windows   with --windows: the cross build and its suite under Wine,
+#                with at most 4 test processes and timeouts tripled (Wine on
+#                a loaded box otherwise times out at random)
 #
-#   tools/check.sh [--windows] [--debug-only] [--root DIR] [-j N]
+#   tools/check.sh [--windows] [--debug-only] [--keep] [--root DIR] [-j N]
 #
 #   --root DIR    scratch root for the build folders (default
 #                 ~/.cache/bigscreen-check/<this tree's path>; never the
 #                 repo's build/). $BIGSCREEN_CHECK_ROOT does the same.
 #   -j N          compile jobs and test processes (default half the cores)
 #   --debug-only  step 1 only (build-bundle.sh uses this)
+#   --keep        keep the build folders (default: deleted at the end, as
+#                 they take gigabytes; the logs stay)
 #
-# Prints one summary line per configuration (ok/fail/skip counts) and exits
-# non-zero if any configuration failed. The tests run with HOME and the XDG
+# Prints one summary line per configuration (ok/fail/timeout/skip counts,
+# a timeout counted apart from a failed check) and exits non-zero if any
+# configuration failed or timed out. The tests run with HOME and the XDG
 # folders pointed at an empty folder under the root, so nothing reads or
 # writes the owner's config. Runs itself under `mise exec` (meson, and
 # llvm-mingw for --windows); also `mise run check`.
@@ -30,6 +35,7 @@ repo_root="$(cd "$here/.." && pwd)"
 
 windows=false
 debug_only=false
+keep=false
 root="${BIGSCREEN_CHECK_ROOT:-}"
 jobs=$(( $(nproc 2>/dev/null || echo 2) / 2 ))
 [ "$jobs" -ge 1 ] || jobs=1
@@ -38,11 +44,12 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --windows) windows=true ;;
         --debug-only) debug_only=true ;;
+        --keep) keep=true ;;
         --root) root="$2"; shift ;;
         --root=*) root="${1#--root=}" ;;
         -j) jobs="$2"; shift ;;
         -j*) jobs="${1#-j}" ;;
-        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
         *) echo "check.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
@@ -83,15 +90,15 @@ note() { summary+=("$(printf '%-8s %s' "$1" "$2")"); }
 counts() {
     awk '/^Ok:/{ok=$2} /^Expected Fail:/{xf=$3} /^Fail:/{f=$2} /^Unexpected Pass:/{up=$3}
          /^Skipped:/{s=$2} /^Timeout:/{t=$2}
-         END{printf "%d ok, %d fail, %d skip", ok+xf, f+up+t, s}' "$1"
+         END{printf "%d ok, %d fail, %d timeout, %d skip", ok+xf, f+up, t, s}' "$1"
 }
 
-# run_suite <name> <builddir> <log> [meson test args...]
+# run_suite <name> <builddir> <log> <processes> [meson test args...]
 run_suite() {
-    local name=$1 dir=$2 log=$3
-    shift 3
+    local name=$1 dir=$2 log=$3 procs=$4
+    shift 4
     echo "== $name: meson test $*"
-    if sandboxed meson test -C "$dir" --num-processes "$jobs" --print-errorlogs "$@" 2>&1 | tee "$log"; then
+    if sandboxed meson test -C "$dir" --num-processes "$procs" --print-errorlogs "$@" 2>&1 | tee "$log"; then
         note "$name" "pass  $(counts "$log")"
     else
         note "$name" "FAIL  $(counts "$log")  (log: $log)"
@@ -113,7 +120,7 @@ build() {
 
 # 1. The default debug build.
 if build debug "$root/debug"; then
-    run_suite debug "$root/debug" "$root/debug-test.log"
+    run_suite debug "$root/debug" "$root/debug-test.log" "$jobs"
 else
     note debug "FAIL  (build; see above)"
     failed=true
@@ -124,7 +131,7 @@ if ! $debug_only; then
     asan_built=false
     if build asan "$root/asan" -Db_sanitize=address,undefined -Dc_args=-fno-sanitize-recover=all; then
         asan_built=true
-        run_suite asan "$root/asan" "$root/asan-test.log"
+        run_suite asan "$root/asan" "$root/asan-test.log" "$jobs"
     else
         note asan "FAIL  (build; see above)"
         failed=true
@@ -161,15 +168,20 @@ if ! $debug_only; then
         failed=true
     elif build windows "$root/windows" --cross-file "$repo_root/meson/cross/windows-x86_64.ini" \
             --cross-file "$win_root/x86_64/prefix.ini"; then
-        run_suite windows "$root/windows" "$root/windows-test.log" --suite bigscreen
+        win_procs=$(( jobs < 4 ? jobs : 4 ))
+        run_suite windows "$root/windows" "$root/windows-test.log" "$win_procs" --suite bigscreen -t 3
     else
         note windows "FAIL  (build; see above)"
         failed=true
     fi
 fi
 
+if ! $keep; then
+    rm -rf "$root/debug" "$root/asan" "$root/windows" "$home"
+fi
+
 echo
-echo "check.sh: $repo_root (build folders in $root)"
+echo "check.sh: $repo_root (logs in $root$($keep && echo '; build folders kept'))"
 printf '  %s\n' "${summary[@]}"
 if $failed; then
     echo "check.sh: FAILED"
