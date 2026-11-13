@@ -21,6 +21,7 @@
 #include "ui/prefetch_rules.h"
 #include "ui/renderer.h"
 #include "ui/texture_rules.h"
+#include "ui/texture_load.h"
 #include "ui/texture_sched.h"
 #include "ui/textures_stats.h"
 #include "ui/ui.h"
@@ -81,27 +82,25 @@ typedef struct entry {
      * cache's lists of entries are lists of items. The loop thread's
      * alone, in every state. */
     bs_texsched_item item;
+    /* Written once by the loop in find(), before any other thread can
+     * reach the entry; read-only after (a loader reads them while it holds
+     * the entry). */
     char *handle;
     bs_art_variant variant;
-    entry_state state;
-    bs_texture tex;
-    bs_image pixels;        /* E_DECODED; for the loop thread with its mip levels after (levels) */
-    int levels;             /* mip levels in pixels: 0 = level 0 only (the GPU makes the rest) */
-    int up_level, up_row;   /* E_UPLOADING: the next chunk */
+    entry_state state; /* the loop thread's only */
+    /* The image on its way to the GPU (texture_load.h): its holder's alone.
+     * While E_QUEUED a loader, then the upload thread if there is one, hold
+     * it and the loop does not touch it; in every other state the loop. */
+    bs_texture_load load;
     uint64_t listed_now;    /* frame number + 1 it went on want_now; 0 = never */
     uint64_t listed_soon;   /* frame number + 1 it went on want_soon; 0 = never */
-    size_t loaded_bytes;    /* the loader's: its pixels' bytes, every level held (item.bytes is the loop's) */
     bool recheck;           /* art_ready came while queued: a miss isn't final */
     bool bad;               /* its last load found a file that won't read or decode: logged once, never hurried */
     double hurried_ms;      /* monotonic ms it last asked the pipeline to hurry; 0 = never */
     struct entry *next;     /* bucket chain */
-    struct entry *job_next; /* loader queue / results */
-    int stored_w, stored_h; /* the file's size, before any fit */
-    bool mips;              /* its texture has a mip chain */
-    bool reduced;           /* decoded smaller than the file (fitted to the framebuffer) */
+    struct entry *job_next; /* the jobs and results lists: under tc->lock while on one, else the loop's */
     double asked_ms;        /* a painter first asked for it to draw and it wasn't ready; 0 = not waiting */
     bool card;              /* asked_ms is a card's (bs_textures_get_card) */
-    int io_slot;            /* its last load's art_io record (ticket 37), -1 = none */
     unsigned char gone;     /* why it last left the GPU or its decoded pixels went (gone_kind) */
     uint64_t gone_frame;    /* the frame that happened in */
 } entry;
@@ -122,9 +121,10 @@ struct bs_textures {
     entry *buckets[BUCKETS];
     uint64_t frame;
     size_t resident, resident_bytes;
-    bool fit;   /* art decoded at the size it is drawn (BIGSCREEN_ART_FIT=0: full size) */
+    bool fit;   /* art decoded at the size it is drawn (BIGSCREEN_ART_FIT=0: full size); set before the
+                 * loaders start, never changed while they run */
     int fb_w, fb_h;           /* the framebuffer art is fitted to (loop) */
-    int load_fb_w, load_fb_h; /* the same, for the loaders (under the lock) */
+    int load_fb_w, load_fb_h; /* the same, for the loaders (under tc->lock) */
     double now_ms;            /* this frame's */
     size_t decoded_bytes;     /* pixels waiting for their upload (E_DECODED, and cur) */
     size_t ready_shown;       /* became ready while on screen, since the last frame or pump */
@@ -171,7 +171,8 @@ struct bs_textures {
      * the GPU, so the loop thread never pays for an upload (ticket 27:
      * iris spends 1.5-5 ms creating a texture's storage and 3-10 ms
      * allocating a 1080p pixel buffer). Without the shared context, the
-     * loop uploads under the frame budget as before. */
+     * loop uploads under the frame budget as before. gl_thread is set
+     * before the loaders start and never changed while they run. */
     bool gl_thread;
     pthread_t up_thread;
     pthread_cond_t up_work;
@@ -245,7 +246,7 @@ static entry *find(bs_textures *tc, const char *handle, bs_art_variant v, bool c
     e->handle = bs_xstrdup(handle);
     e->variant = v;
     e->state = E_WANTED;
-    e->io_slot = -1;
+    e->load.io_slot = -1;
     e->next = *b;
     *b = e;
     return e;
@@ -328,7 +329,7 @@ static void *loader_main(void *arg)
         bs_art_key(e->handle, key);
         fit_ctx fit = {.kind = fit_kind(e->variant), .on = tc->fit, .fb_w = tc->load_fb_w, .fb_h = tc->load_fb_h};
         pthread_mutex_unlock(&tc->lock);
-        /* Only the loader touches e->pixels while E_QUEUED. JPEGs come
+        /* Only the loader touches e->load.pixels while E_QUEUED. JPEGs come
          * straight out as RGBA, at the size they are drawn. */
         char *error = NULL;
         uint64_t ns[BS_ART_IO_STAGES] = {0}; /* ticket 37: each step timed */
@@ -337,7 +338,7 @@ static void *loader_main(void *arg)
         size_t len = 0;
         /* The store's lookup and read are timed as open and read (ticket 37b). */
         int got = bs_art_store_get(tc->store, reader, key, e->variant, &bytes, &len, ns);
-        bool loaded = got == 0 && bs_image_decode_as(bytes, len, &want, &e->pixels, &error);
+        bool loaded = got == 0 && bs_image_decode_as(bytes, len, &want, &e->load.pixels, &error);
         free(bytes);
         /* No file is art not made yet (the pipeline is hurried for it); a
          * file that won't read or decode is logged, once an entry (UR-13). */
@@ -348,34 +349,34 @@ static void *loader_main(void *arg)
                      got ? strerror(got) : error ? error : "failed");
         e->bad = bad;
         if (!loaded) {
-            e->pixels = (bs_image){0};
-        } else if (e->pixels.channels == 3) {
+            e->load.pixels = (bs_image){0};
+        } else if (e->load.pixels.channels == 3) {
             uint64_t t0 = bs_art_io_now();
-            expand_rgba(&e->pixels);
+            expand_rgba(&e->load.pixels);
             ns[BS_ART_IO_OTHER] += bs_art_io_now() - t0;
         }
-        e->levels = 0;
-        e->io_slot = -1;
-        if (e->pixels.px) {
-            e->stored_w = fit.w ? fit.w : e->pixels.w; /* PNG and WebP: never fitted */
-            e->stored_h = fit.h ? fit.h : e->pixels.h;
-            e->reduced = e->pixels.w < e->stored_w;
-            e->mips = bs_fit_needs_mips(fit.kind, e->stored_w);
+        e->load.levels = 0;
+        e->load.io_slot = -1;
+        if (e->load.pixels.px) {
+            e->load.stored_w = fit.w ? fit.w : e->load.pixels.w; /* PNG and WebP: never fitted */
+            e->load.stored_h = fit.h ? fit.h : e->load.pixels.h;
+            e->load.reduced = e->load.pixels.w < e->load.stored_w;
+            e->load.mips = bs_fit_needs_mips(fit.kind, e->load.stored_w);
             /* The loop uploads the mip levels too, rather than
              * glGenerateMipmap in its frame (gl_thread never changes while
              * loaders run); the upload thread has the GPU make them. */
             uint64_t t0 = bs_art_io_now();
-            e->levels = !e->mips ? 1 : !tc->gl_thread ? bs_image_add_mips(&e->pixels) : 0;
+            e->load.levels = !e->load.mips ? 1 : !tc->gl_thread ? bs_image_add_mips(&e->load.pixels) : 0;
             ns[BS_ART_IO_OTHER] += bs_art_io_now() - t0;
-            e->loaded_bytes = bs_image_mip_offset(e->pixels.w, e->pixels.h, e->levels > 0 ? e->levels : 1);
+            e->load.bytes = bs_image_mip_offset(e->load.pixels.w, e->load.pixels.h, e->load.levels > 0 ? e->load.levels : 1);
             /* Loaded art only (a missing file is a placeholder, not art). */
-            e->io_slot = bs_art_io_begin(io_kind(e->variant, e->stored_w, e->stored_h));
+            e->load.io_slot = bs_art_io_begin(io_kind(e->variant, e->load.stored_w, e->load.stored_h));
             for (int st = BS_ART_IO_OPEN; st <= BS_ART_IO_OTHER; st++)
-                bs_art_io_add(e->io_slot, (bs_art_io_stage)st, ns[st]);
+                bs_art_io_add(e->load.io_slot, (bs_art_io_stage)st, ns[st]);
         }
         free(error);
         pthread_mutex_lock(&tc->lock);
-        if (tc->gl_thread && e->pixels.px) {
+        if (tc->gl_thread && e->load.pixels.px) {
             e->job_next = tc->upq;
             tc->upq = e;
             pthread_cond_signal(&tc->up_work);
@@ -431,7 +432,7 @@ bs_textures *bs_textures_create(const char *art_dir, bs_art_store *store)
 static void became_ready(bs_textures *tc, entry *e, double now_ms)
 {
     e->state = E_READY;
-    e->tex.ready_ms = now_ms;
+    e->load.tex.ready_ms = now_ms;
     if (e->item.drawn == tc->frame) { /* on screen in the last frame */
         tc->ready_shown++;
         bs_textures_stats_ready(tc->stats, e->asked_ms > 0, now_ms - e->asked_ms, e->card);
@@ -447,9 +448,9 @@ static void note_make(bs_textures *tc, const entry *e, double took)
 {
     bs_textures_stats_made_for(tc->stats, &(bs_textures_made){.ms = took,
                                                               .what = variant_names[e->variant],
-                                                              .w = e->pixels.w,
-                                                              .h = e->pixels.h,
-                                                              .mips = e->levels > 1,
+                                                              .w = e->load.pixels.w,
+                                                              .h = e->load.pixels.h,
+                                                              .mips = e->load.levels > 1,
                                                               .why_gone = gone_names[e->gone],
                                                               .was_resident = e->gone != G_NEVER,
                                                               .gone_frames = tc->frame - e->gone_frame,
@@ -517,16 +518,16 @@ static bool pool_put(bs_textures *tc, bs_texture tex, int levels)
 
 static void drop_texture(bs_textures *tc, entry *e, bool keep)
 {
-    if (e->tex.id) {
-        bool pooled = keep && pool_put(tc, e->tex, e->mips ? bs_image_mip_levels(e->tex.w, e->tex.h) : 1);
+    if (e->load.tex.id) {
+        bool pooled = keep && pool_put(tc, e->load.tex, e->load.mips ? bs_image_mip_levels(e->load.tex.w, e->load.tex.h) : 1);
         if (!pooled) {
-            GLuint id = e->tex.id;
+            GLuint id = e->load.tex.id;
             glDeleteTextures(1, &id);
         }
         tc->resident--;
         tc->resident_bytes -= e->item.bytes;
     }
-    e->tex = (bs_texture){0};
+    e->load.tex = (bs_texture){0};
 }
 
 void bs_textures_destroy(bs_textures *tc)
@@ -557,7 +558,7 @@ void bs_textures_destroy(bs_textures *tc)
         for (entry *e = tc->buckets[i], *next; e; e = next) {
             next = e->next;
             drop_texture(tc, e, false);
-            bs_image_free(&e->pixels);
+            bs_image_free(&e->load.pixels);
             free(e->handle);
             free(e);
         }
@@ -642,7 +643,7 @@ const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_va
             bs_artwork_hurry(tc->artwork, handle);
         }
     }
-    return e && e->state == E_READY ? &e->tex : NULL;
+    return e && e->state == E_READY ? &e->load.tex : NULL;
 }
 
 const bs_texture *bs_textures_get_card(bs_textures *tc, const char *handle, bs_art_variant v)
@@ -756,9 +757,9 @@ static void up_wait_gpu(void)
  * (level 0) and its mipmaps, if it has any (pool under the lock). */
 static GLuint gl_upload(bs_textures *tc, entry *e)
 {
-    const bs_image *img = &e->pixels;
+    const bs_image *img = &e->load.pixels;
     bool storage = tc->up_storage;
-    int levels = e->mips ? bs_image_mip_levels(img->w, img->h) : 1;
+    int levels = e->load.mips ? bs_image_mip_levels(img->w, img->h) : 1;
     GLuint id = 0;
     GLsync fence = NULL;
     if (tc->gl_thread)
@@ -938,7 +939,7 @@ static entry *next_waiting(bs_textures *tc, bool fresh)
     if (best < 0)
         return NULL;
     entry *e = tc->waiting.items[best];
-    bool in_pool = pooled(tc, e->pixels.w, e->pixels.h, e->levels) >= 0;
+    bool in_pool = pooled(tc, e->load.pixels.w, e->load.pixels.h, e->load.levels) >= 0;
     if (bs_texsched_upload_gate(&e->item, tc->frame, tc->directed, tc->resident_bytes, cap_bytes(tc), in_pool, fresh) !=
         BS_TEXSCHED_GO)
         return NULL;
@@ -951,9 +952,9 @@ static entry *next_waiting(bs_textures *tc, bool fresh)
  * Mesa). True if it made new storage. */
 static bool start_upload(bs_textures *tc, entry *e)
 {
-    const bs_image *img = &e->pixels;
+    const bs_image *img = &e->load.pixels;
     GLuint id = 0;
-    int i = pooled(tc, img->w, img->h, e->levels);
+    int i = pooled(tc, img->w, img->h, e->load.levels);
     if (i >= 0) {
         id = tc->pool[i].id; /* one context: no fence to wait on */
         tc->pool_count--;
@@ -967,19 +968,19 @@ static bool start_upload(bs_textures *tc, entry *e)
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0); /* NULL below is "no pixels", not an offset */
     glBindTexture(GL_TEXTURE_2D, id);
     if (!reused && tc->storage)
-        glTexStorage2D(GL_TEXTURE_2D, e->levels, GL_RGBA8, img->w, img->h);
-    for (int l = 0; !tc->storage && l < e->levels; l++) {
+        glTexStorage2D(GL_TEXTURE_2D, e->load.levels, GL_RGBA8, img->w, img->h);
+    for (int l = 0; !tc->storage && l < e->load.levels; l++) {
         int w = img->w >> l > 0 ? img->w >> l : 1, h = img->h >> l > 0 ? img->h >> l : 1;
         glTexImage2D(GL_TEXTURE_2D, l, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     }
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, e->levels - 1);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, e->levels > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, e->load.levels - 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, e->load.levels > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    e->tex = (bs_texture){.id = id, .w = img->w, .h = img->h};
+    e->load.tex = (bs_texture){.id = id, .w = img->w, .h = img->h};
     e->state = E_UPLOADING;
-    e->up_level = e->up_row = 0;
+    e->load.up_level = e->load.up_row = 0;
     tc->resident++;
     tc->resident_bytes += e->item.bytes; /* the pixels' bytes: the texture's */
     bs_textures_stats_bytes(tc->stats, tc->resident_bytes, tc->decoded_bytes);
@@ -1059,14 +1060,14 @@ static void note_first_card(bs_textures *tc, const entry *e, bool made, double t
         if (e->variant != first_cards[k].variant || tc->first_logged[k])
             continue;
         tc->first_logged[k] = true;
-        if (!made && tc->first_ids[k] && e->tex.id == tc->first_ids[k])
+        if (!made && tc->first_ids[k] && e->load.tex.id == tc->first_ids[k])
             BS_LOG_I("ui", "art: the first %s card's upload took the storage made after the first frame (%dx%d), "
                            "no new storage",
-                     first_cards[k].name, e->pixels.w, e->pixels.h);
+                     first_cards[k].name, e->load.pixels.w, e->load.pixels.h);
         else
             BS_LOG_I("ui", "art: the first %s card's upload %s %.2f ms (%dx%d%s)", first_cards[k].name,
-                     made ? "made new storage" : "took other pooled storage", took, e->pixels.w, e->pixels.h,
-                     e->levels > 1 ? " with mips" : "");
+                     made ? "made new storage" : "took other pooled storage", took, e->load.pixels.w, e->load.pixels.h,
+                     e->load.levels > 1 ? " with mips" : "");
         tc->first_ids[k] = 0;
     }
 }
@@ -1077,20 +1078,20 @@ static bool upload_chunk(bs_textures *tc, struct up_frame *f, size_t max_bytes)
 {
     double t0 = bs_mono_ms();
     entry *e = tc->cur;
-    bool first = e->up_level == 0 && e->up_row == 0;
-    int l = e->up_level;
-    int w = e->pixels.w >> l > 0 ? e->pixels.w >> l : 1, h = e->pixels.h >> l > 0 ? e->pixels.h >> l : 1;
+    bool first = e->load.up_level == 0 && e->load.up_row == 0;
+    int l = e->load.up_level;
+    int w = e->load.pixels.w >> l > 0 ? e->load.pixels.w >> l : 1, h = e->load.pixels.h >> l > 0 ? e->load.pixels.h >> l : 1;
     size_t row = (size_t)w * 4;
     int rows = (int)(max_bytes / row);
     if (rows < 1)
         rows = 1;
-    if (rows > h - e->up_row)
-        rows = h - e->up_row;
+    if (rows > h - e->load.up_row)
+        rows = h - e->load.up_row;
     size_t n = row * (size_t)rows, off;
     if (!ring_take(tc, f, n, &off))
         return false;
     const uint8_t *src =
-        e->pixels.px + bs_image_mip_offset(e->pixels.w, e->pixels.h, l) + row * (size_t)e->up_row;
+        e->load.pixels.px + bs_image_mip_offset(e->load.pixels.w, e->load.pixels.h, l) + row * (size_t)e->load.up_row;
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, tc->ring);
     void *dst = tc->ring_map ? tc->ring_map + off
                              : glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, (GLintptr)off, (GLsizeiptr)n,
@@ -1104,13 +1105,13 @@ static bool upload_chunk(bs_textures *tc, struct up_frame *f, size_t max_bytes)
         glBufferSubData(GL_PIXEL_UNPACK_BUFFER, (GLintptr)off, (GLsizeiptr)n, src);
     }
     double t1 = bs_mono_ms();
-    glBindTexture(GL_TEXTURE_2D, e->tex.id);
-    glTexSubImage2D(GL_TEXTURE_2D, l, 0, e->up_row, w, rows, GL_RGBA, GL_UNSIGNED_BYTE,
+    glBindTexture(GL_TEXTURE_2D, e->load.tex.id);
+    glTexSubImage2D(GL_TEXTURE_2D, l, 0, e->load.up_row, w, rows, GL_RGBA, GL_UNSIGNED_BYTE,
                     (const void *)(uintptr_t)off);
     double t2 = bs_mono_ms();
     bs_textures_stats_step(tc->stats, BS_TSTEP_COPY, t1 - t0);
     bs_textures_stats_step(tc->stats, BS_TSTEP_SUB, t2 - t1);
-    bs_art_io_add(e->io_slot, BS_ART_IO_UPLOAD, (uint64_t)((t2 - t0) * 1e6));
+    bs_art_io_add(e->load.io_slot, BS_ART_IO_UPLOAD, (uint64_t)((t2 - t0) * 1e6));
     bs_textures_stats_step(tc->stats, first ? BS_TSTEP_FIRST : BS_TSTEP_CHUNK, t2 - t0);
     /* The chunks' CPU rate, and what a first chunk costs beyond it (a
      * driver may allocate the storage there). */
@@ -1120,13 +1121,13 @@ static bool upload_chunk(bs_textures *tc, struct up_frame *f, size_t max_bytes)
     else
         tc->cpu_ms_per_mib = estimate(tc->cpu_ms_per_mib, (t2 - t0) / ((double)n / MIB), 0.1);
     f->bytes += n;
-    e->up_row += rows;
-    if (e->up_row == h) {
-        e->up_level++;
-        e->up_row = 0;
+    e->load.up_row += rows;
+    if (e->load.up_row == h) {
+        e->load.up_level++;
+        e->load.up_row = 0;
     }
-    if (e->up_level == e->levels) { /* all of it: drawn once this frame's fence signals */
-        free_pixels(tc, &e->pixels);
+    if (e->load.up_level == e->load.levels) { /* all of it: drawn once this frame's fence signals */
+        free_pixels(tc, &e->load.pixels);
         tc->decoded_bytes -= e->item.bytes;
         e->job_next = f->done;
         f->done = e;
@@ -1187,7 +1188,7 @@ static double chunk_ms(const bs_textures *tc, size_t bytes)
 {
     double ms = (double)bytes / MIB * (tc->cpu_ms_per_mib + tc->gpu_ms_per_mib);
     const entry *e = tc->cur;
-    if (e && e->up_level == 0 && e->up_row == 0)
+    if (e && e->load.up_level == 0 && e->load.up_row == 0)
         ms += tc->first_ms;
     return ms;
 }
@@ -1219,7 +1220,7 @@ static bool loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
     if (!ring_ready(tc)) { /* logged: the cards keep their placeholders */
         for (size_t i = 0; i < tc->waiting.count; i++) {
             entry *e = tc->waiting.items[i];
-            free_pixels(tc, &e->pixels);
+            free_pixels(tc, &e->load.pixels);
             tc->decoded_bytes -= e->item.bytes;
             e->state = E_MISSING;
         }
@@ -1255,7 +1256,7 @@ static bool loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
             bool made = start_upload(tc, tc->cur);
             double took = bs_mono_ms() - m0;
             bs_textures_stats_step(tc->stats, made ? BS_TSTEP_MAKE : BS_TSTEP_REUSE, took);
-            bs_art_io_add(tc->cur->io_slot, BS_ART_IO_UPLOAD, (uint64_t)(took * 1e6));
+            bs_art_io_add(tc->cur->load.io_slot, BS_ART_IO_UPLOAD, (uint64_t)(took * 1e6));
             if (made) {
                 bs_textures_stats_made(tc->stats, took);
                 note_make(tc, tc->cur, took);
@@ -1328,8 +1329,8 @@ static void *upload_main(void *arg)
         size_t n = 0;
         for (entry *e = batch; e; e = e->job_next, n++) {
             uint64_t u0 = bs_art_io_now();
-            e->tex = (bs_texture){.id = gl_upload(tc, e), .w = e->pixels.w, .h = e->pixels.h};
-            bs_art_io_add(e->io_slot, BS_ART_IO_UPLOAD, bs_art_io_now() - u0);
+            e->load.tex = (bs_texture){.id = gl_upload(tc, e), .w = e->load.pixels.w, .h = e->load.pixels.h};
+            bs_art_io_add(e->load.io_slot, BS_ART_IO_UPLOAD, bs_art_io_now() - u0);
         }
         /* On the GPU before the loop may draw them. */
         uint64_t w0 = bs_art_io_now();
@@ -1345,11 +1346,11 @@ static void *upload_main(void *arg)
         }
         uint64_t waited = (bs_art_io_now() - w0) / n; /* ticket 37: the batch's wait, shared out */
         for (entry *e = batch; e; e = e->job_next)
-            bs_art_io_add(e->io_slot, BS_ART_IO_UPLOAD, waited);
+            bs_art_io_add(e->load.io_slot, BS_ART_IO_UPLOAD, waited);
         tc->up_head = 0;
         entry *last = batch;
         for (entry *e = batch; e; e = e->job_next) {
-            bs_image_free(&e->pixels);
+            bs_image_free(&e->load.pixels);
             last = e;
         }
         double took = bs_mono_ms() - t0;
@@ -1465,7 +1466,7 @@ static void evict(bs_textures *tc)
 
 static void forget_decoded(bs_textures *tc, entry *e)
 {
-    free_pixels(tc, &e->pixels);
+    free_pixels(tc, &e->load.pixels);
     tc->decoded_bytes -= e->item.bytes;
     e->state = E_WANTED;
     e->gone = G_STALE;
@@ -1671,7 +1672,7 @@ static void dispatch_directed(bs_textures *tc)
 static bool fitted_too_small(const bs_textures *tc, const entry *e, int w)
 {
     return tc->fit && tc->fb_w &&
-           bs_fit_too_small(fit_kind(e->variant), e->stored_w, e->stored_h, e->reduced, w, tc->fb_w, tc->fb_h);
+           bs_fit_too_small(fit_kind(e->variant), e->load.stored_w, e->load.stored_h, e->load.reduced, w, tc->fb_w, tc->fb_h);
 }
 
 /* Finished loads, and (without the upload thread) this frame's uploads.
@@ -1689,14 +1690,14 @@ static bool take_loads(bs_textures *tc, double now_ms, double budget_ms, bs_tfra
     for (entry *e = done, *next; e; e = next) {
         next = e->job_next;
         tc->queued--;
-        bool uploaded = e->tex.id != 0, decoded = e->pixels.px != NULL;
-        bool small = (uploaded || decoded) && fitted_too_small(tc, e, uploaded ? e->tex.w : e->pixels.w);
+        bool uploaded = e->load.tex.id != 0, decoded = e->load.pixels.px != NULL;
+        bool small = (uploaded || decoded) && fitted_too_small(tc, e, uploaded ? e->load.tex.w : e->load.pixels.w);
         if (uploaded) { /* on the upload thread: its texture counts from now */
-            e->item.bytes = bs_fit_texture_bytes(e->tex.w, e->tex.h, e->mips);
+            e->item.bytes = bs_fit_texture_bytes(e->load.tex.w, e->load.tex.h, e->load.mips);
             tc->resident++;
             tc->resident_bytes += e->item.bytes;
         } else if (decoded) {
-            e->item.bytes = e->loaded_bytes;
+            e->item.bytes = e->load.bytes;
         }
         switch (bs_texsched_accept(uploaded, decoded, e->recheck, small)) {
         case BS_TEXSCHED_READY:
@@ -1720,7 +1721,7 @@ static bool take_loads(bs_textures *tc, double now_ms, double budget_ms, bs_tfra
                 if (uploaded)
                     drop_texture(tc, e, true);
                 else
-                    free_pixels(tc, &e->pixels);
+                    free_pixels(tc, &e->load.pixels);
                 e->gone = G_FB;
                 e->gone_frame = tc->frame;
             } else {
@@ -1802,10 +1803,10 @@ void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h)
     for (size_t i = 0; i < BUCKETS; i++) {
         for (entry *e = tc->buckets[i]; e; e = e->next) {
             /* The state first: a loader writes `reduced` while E_QUEUED (UR-12). */
-            if ((e->state != E_READY && e->state != E_DECODED) || !e->reduced)
+            if ((e->state != E_READY && e->state != E_DECODED) || !e->load.reduced)
                 continue;
-            int w = e->state == E_READY ? e->tex.w : e->pixels.w;
-            if (!bs_fit_too_small(fit_kind(e->variant), e->stored_w, e->stored_h, e->reduced, w, fb_w, fb_h))
+            int w = e->state == E_READY ? e->load.tex.w : e->load.pixels.w;
+            if (!bs_fit_too_small(fit_kind(e->variant), e->load.stored_w, e->load.stored_h, e->load.reduced, w, fb_w, fb_h))
                 continue;
             if (e->state == E_READY) {
                 drop_texture(tc, e, true);
@@ -1885,8 +1886,8 @@ double bs_textures_cover(bs_textures *tc, bool covered)
         entry *e = tc->pinned.items[i];
         e->item.pinned = false;
         kept += e->state == E_READY;
-        if (e->state == E_READY && e->variant == BS_ART_BACKDROP && !e->mips && e->tex.w * e->tex.h > bw * bh)
-            bw = e->tex.w, bh = e->tex.h;
+        if (e->state == E_READY && e->variant == BS_ART_BACKDROP && !e->load.mips && e->load.tex.w * e->load.tex.h > bw * bh)
+            bw = e->load.tex.w, bh = e->load.tex.h;
     }
     size_t shown = tc->pinned.count;
     bs_ptr_list_clear(&tc->pinned, NULL);
