@@ -314,11 +314,12 @@ static void chapter_seek(bs_core *core, bs_playback *p, int dir, int64_t now)
 static void ask_stop(bs_core *core, bs_playback *p, int64_t now)
 {
     bs_playback_note(core, p, "asked \"Stop watching?\"");
-    BS_LOG_I("playback", "Stop watching? asked");
+    bool was_playing = p->phase == BS_PLAYBACK_PLAYING;
+    BS_LOG_I("playback", "Stop watching? asked (%s)", was_playing ? "paused" : "already paused");
     if (p->key_held)
         cancel_hold(p, now); /* its release would reach the dialog */
     p->shift = false;        /* likewise */
-    p->stop_resume = p->phase == BS_PLAYBACK_PLAYING;
+    p->stop_resume = was_playing;
     if (p->stop_resume) {
         const bs_player_port *player = bs_core_ports(core)->player;
         player->set_pause(player->self, true);
