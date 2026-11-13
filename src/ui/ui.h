@@ -14,13 +14,16 @@
  *   - while the playback screen shows video, renders the Player's frame
  *     (player_mpv.h) every vsync under the UI, and reports each swap.
  *
- * Waking the loop from another thread: call bs_ui_wake(). It pushes one SDL
- * user event (registered at start-up; coalesced, so a burst of calls costs
- * one wakeup). A worker never calls the core: it puts its result on its own
- * locked queue and wakes the loop, and the loop drains that queue into the
- * core on its thread (the "on wake" step in loop.c, which calls workers.c:
- * HTTP answers into the core, finished art into the renderer), then
- * re-reads the Screen Model.
+ * Waking the loop from another thread: call bs_ui_wake(BS_WAKE_...) with
+ * what arrived. It pushes one SDL user event (registered at start-up;
+ * coalesced, so a burst of calls costs one wakeup; the bits of the burst
+ * are ORed). A worker never calls the core: it puts its result on its own
+ * locked queue and wakes the loop, and the loop drains the queues the wake
+ * names into the core on its thread (the "on wake" step in loop.c, which
+ * calls workers.c: HTTP answers into the core, finished art into the
+ * renderer), then re-reads the Screen Model. A wake draws a frame only
+ * when what it brought changes the screen (the revision moved, or art the
+ * last frame asked for).
  */
 #ifndef BS_UI_H
 #define BS_UI_H
@@ -88,11 +91,13 @@ typedef struct bs_ui_options {
  * `core` may be NULL when options->await_core gives it. */
 int bs_ui_run(bs_core *core, const bs_ui_options *options, char **error);
 
-/* Thread-safe; does nothing before bs_ui_run has started. */
-void bs_ui_wake(void);
+/* Thread-safe; does nothing before bs_ui_run has started. `reasons` is
+ * one or more BS_WAKE_* bits: what arrived. */
+void bs_ui_wake(unsigned reasons);
 
 /* The sources of a wake. Each names what the loop runs for it (loop.c's
- * wake branch); the drains are bs_workers_drain's. */
+ * wake branch: only the drains named; the drains are bs_workers_drain's).
+ * A wake never draws by itself. */
 enum {
     BS_WAKE_HTTP = 1u << 0,    /* the network thread: answers for the core */
     BS_WAKE_FS = 1u << 1,      /* a file probe answered, for the core */

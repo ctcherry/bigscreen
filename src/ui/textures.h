@@ -163,7 +163,10 @@ void bs_textures_first_frame_shown(bs_textures *tc);
  * there but won't read or decode (logged once instead: hurrying would not
  * make it again). */
 void bs_textures_set_artwork(bs_textures *tc, bs_artwork *artwork);
-/* The Artwork Pipeline wrote this handle's files. */
-void bs_textures_art_ready(bs_textures *tc, const char *handle);
+/* The Artwork Pipeline wrote this handle's files: it is looked for again.
+ * True when the last frame asked for it (drawn or prefetched) and that
+ * changed something: a frame is due, which asks for it again. Art nobody
+ * asked for in the last frame waits for the next frame that does (UR-8). */
+bool bs_textures_art_ready(bs_textures *tc, const char *handle);
 
 #endif

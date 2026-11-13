@@ -15,7 +15,10 @@
  *   - the single instance's raise listener (platform/instance.h): a second
  *     launch's request, which the loop takes itself (raise.h);
  *   - the texture loaders (textures.h) wake the loop themselves; their
- *     results are taken at the start of the next frame.
+ *     results are taken by the next pump or frame.
+ *
+ * Each wake says which worker it is (BS_WAKE_*, ui.h), and the loop runs
+ * only the drains named.
  */
 #ifndef BS_UI_WORKERS_H
 #define BS_UI_WORKERS_H
@@ -26,7 +29,7 @@
 #include "ui/renderer.h"
 #include "ui/ui.h"
 
-/* Points the workers' wake functions at bs_ui_wake. */
+/* Points the workers' wake functions at bs_ui_wake, each with its bit. */
 void bs_workers_start(const bs_ui_options *options);
 /* Unhooks them (the workers themselves are stopped by their owners). */
 void bs_workers_stop(const bs_ui_options *options);
@@ -36,8 +39,10 @@ void bs_workers_stop(const bs_ui_options *options);
 void bs_workers_turn(void);
 /* Runs the one drain `source` names (BS_WAKE_HTTP, _FS, _ART, _PLAYER or
  * _DISPLAY, ui.h; anything else does nothing and returns false). True when
- * a frame is due because of it (for now, always: a wake means something
- * arrived). The loop times each drain apart (loop_slow.h). */
+ * a frame is due because of it: only art that the last frame asked for
+ * (bs_renderer_art_ready). What the core took shows as the Screen Model's
+ * revision, which the loop reads every pass. The loop times each drain
+ * apart (loop_slow.h). */
 bool bs_workers_drain(bs_core *core, bs_renderer *renderer, const bs_ui_options *options, unsigned source);
 
 #endif

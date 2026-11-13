@@ -78,7 +78,7 @@ static LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                 w->display_off = off;
                 BS_LOG_I("ui", "the display is %s at %.0f ms", off ? "off: not drawing" : "on again: drawing",
                          bs_mono_ms());
-                bs_ui_wake(); /* the loop re-reads it */
+                bs_ui_wake(BS_WAKE_WINDOW); /* the loop re-reads it */
             }
         }
     }

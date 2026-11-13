@@ -717,6 +717,79 @@ static void case_bad_file(void)
     CHECK_INT(lines, 1);
 }
 
+/* ---- textures.c: art that becomes ready asks for a frame (D-loop step 3) ---- */
+
+/* `n` frames that ask for `h` (drawn, or prefetched), long enough for its
+ * load to come back and find no file. */
+static void frames_asking(bs_textures *tc, const char *h, bool drawn, int n)
+{
+    for (int f = 0; f < n; f++) {
+        tex_begin(tc, BS_UPLOAD_BUDGET_IDLE_MS);
+        if (drawn)
+            bs_textures_get(tc, h, BS_ART_CARD);
+        else
+            bs_textures_prefetch(tc, h, BS_ART_CARD);
+        tex_end(tc);
+        usleep(10000);
+    }
+}
+
+static void case_art_ready_drawn_or_prefetched_asks_for_a_frame(void)
+{
+    bs_textures *tc = new_textures();
+    frames_asking(tc, "missing-drawn", true, 20);
+    CHECK(bs_textures_art_ready(tc, "missing-drawn"));
+    CHECK(!bs_textures_art_ready(tc, "missing-drawn")); /* already looked for again: nothing changed */
+    frames_asking(tc, "missing-prefetched", false, 20);
+    CHECK(bs_textures_art_ready(tc, "missing-prefetched"));
+    bs_textures_destroy(tc);
+}
+
+static void case_art_ready_unknown_or_stale_asks_for_none(void)
+{
+    bs_textures *tc = new_textures();
+    CHECK(!bs_textures_art_ready(tc, "never-asked"));
+    frames_asking(tc, "missing-stale", true, 20);
+    tex_begin(tc, BS_UPLOAD_BUDGET_IDLE_MS); /* a frame that doesn't ask for it */
+    tex_end(tc);
+    CHECK(!bs_textures_art_ready(tc, "missing-stale"));
+    CHECK(!bs_textures_art_ready(tc, "missing-stale")); /* and it changed: it is wanted again, not missing */
+    bs_textures_destroy(tc);
+}
+
+/* The load in flight when its art is made finds no file: only a frame asks
+ * for it again, so the pump says one is due. */
+static bool no_file_while_made(bool asked_last)
+{
+    bs_textures *tc = new_textures();
+    rgl_hold(true);
+    tex_begin(tc, BS_UPLOAD_BUDGET_IDLE_MS);
+    bs_textures_get(tc, "held-missing-card", BS_ART_CARD);
+    tex_end(tc); /* dispatched: its read waits */
+    double t0 = now_ms();
+    while (rgl_held_reads() < 1 && now_ms() - t0 < 2000)
+        usleep(1000);
+    CHECK_INT(rgl_held_reads(), 1);
+    CHECK(bs_textures_art_ready(tc, "held-missing-card")); /* queued, and drawn in the last frame */
+    if (!asked_last) { /* a frame that doesn't ask for it */
+        tex_begin(tc, BS_UPLOAD_BUDGET_IDLE_MS);
+        tex_end(tc);
+    }
+    rgl_hold(false);
+    t0 = now_ms();
+    while (!bs_textures_uploads_pending(tc) && now_ms() - t0 < 2000)
+        usleep(1000);
+    bool shown = bs_textures_pump(tc, now_ms(), BS_UPLOAD_BUDGET_IDLE_MS);
+    bs_textures_destroy(tc);
+    return shown;
+}
+
+static void case_no_file_while_made_asks_for_a_frame_when_asked(void)
+{
+    CHECK(no_file_while_made(true));
+    CHECK(!no_file_while_made(false));
+}
+
 /* ---- textures.c: the pool and the resident cap (UR-16) ---------------------- */
 
 /* Bytes of the GL textures alive now that are w x h (any level count). */
@@ -842,6 +915,9 @@ static const gl_case cases[] = {
     {"home_shown_first", case_home_shown_first, NULL},
     {"home_prefetched_first", case_home_prefetched_first, NULL},
     {"pump_idle", case_pump_idle, "UR-4"},
+    {"art_ready_drawn_or_prefetched_asks_for_a_frame", case_art_ready_drawn_or_prefetched_asks_for_a_frame, NULL},
+    {"art_ready_unknown_or_stale_asks_for_none", case_art_ready_unknown_or_stale_asks_for_none, NULL},
+    {"no_file_while_made_asks_for_a_frame_when_asked", case_no_file_while_made_asks_for_a_frame_when_asked, NULL},
 };
 
 static bool chosen(int argc, char **argv, const char *name)

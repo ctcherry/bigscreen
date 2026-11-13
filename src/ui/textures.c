@@ -506,7 +506,7 @@ static void *loader_main(void *arg)
         tc->results = e;
         __atomic_store_n(&tc->results_waiting, true, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&tc->lock);
-        bs_ui_wake();
+        bs_ui_wake(BS_WAKE_LOADER);
         pthread_mutex_lock(&tc->lock);
     }
     pthread_mutex_unlock(&tc->lock);
@@ -981,15 +981,23 @@ void bs_textures_prefetch_near(bs_textures *tc, const char *handle, bs_art_varia
         e->near_at = tc->frame + 1;
 }
 
-void bs_textures_art_ready(bs_textures *tc, const char *handle)
+bool bs_textures_art_ready(bs_textures *tc, const char *handle)
 {
+    bool due = false;
     for (int v = 0; v < BS_ART_VARIANT_COUNT; v++) {
         entry *e = find(tc, handle, (bs_art_variant)v, false);
-        if (e && e->state == E_MISSING)
+        bool changed = false;
+        if (e && e->state == E_MISSING) {
             e->state = E_WANTED;
-        else if (e && e->state == E_QUEUED)
+            changed = true;
+        } else if (e && e->state == E_QUEUED && !e->recheck) {
             e->recheck = true;
+            changed = true;
+        }
+        /* Asked for by the last frame: tc->frame has moved on since. */
+        due |= changed && e->last_wanted + 1 == tc->frame;
     }
+    return due;
 }
 
 /* ---- Each frame ----------------------------------------------------------------- */
@@ -1787,7 +1795,7 @@ static void *upload_main(void *arg)
         tc->results = batch;
         __atomic_store_n(&tc->results_waiting, true, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&tc->lock);
-        bs_ui_wake();
+        bs_ui_wake(BS_WAKE_LOADER);
         pthread_mutex_lock(&tc->lock);
     }
     pthread_mutex_unlock(&tc->lock);
@@ -2275,6 +2283,11 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kin
             if (tc->decoded_bytes > tc->decoded_peak)
                 tc->decoded_peak = tc->decoded_bytes;
         } else {
+            /* No file, but the Artwork Pipeline said it wrote one meanwhile:
+             * a frame asks for it again. Today only a frame does, so one
+             * the last frame asked for counts as ready on screen (D-loop). */
+            if (e->recheck && e->last_wanted + 1 == tc->frame)
+                tc->ready_shown++;
             e->state = e->recheck ? E_WANTED : E_MISSING;
             tc->missing += !e->recheck && !e->bad;
             tc->bad_files += !e->recheck && e->bad;

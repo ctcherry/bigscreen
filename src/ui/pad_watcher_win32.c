@@ -42,5 +42,5 @@ void bs_pad_watcher_device_listener(bool on) { atomic_store(&listening, on); }
 void bs_pad_watcher_device_changed(void)
 {
     atomic_store(&changed, true);
-    bs_ui_wake();
+    bs_ui_wake(BS_WAKE_PADS);
 }

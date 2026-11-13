@@ -5,6 +5,7 @@
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,7 +129,11 @@ void rgl_close(void)
 
 /* ---- The loop and the Artwork Pipeline -------------------------------------- */
 
-void bs_ui_wake(void) { atomic_fetch_add(&rgl_wakes, 1); }
+void bs_ui_wake(unsigned reasons)
+{
+    (void)reasons;
+    atomic_fetch_add(&rgl_wakes, 1);
+}
 void bs_artwork_hurry(bs_artwork *a, const char *h)
 {
     (void)a;
@@ -185,6 +190,27 @@ void bs_upload_context_destroy(bs_upload_context *u)
  * file that will not decode. Every other key gets the variant's JPEG at
  * the size the Artwork Pipeline makes it. */
 
+static pthread_mutex_t hold_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t hold_cond = PTHREAD_COND_INITIALIZER;
+static bool holding;
+static int held_reads;
+
+void rgl_hold(bool on)
+{
+    pthread_mutex_lock(&hold_lock);
+    holding = on;
+    pthread_cond_broadcast(&hold_cond);
+    pthread_mutex_unlock(&hold_lock);
+}
+
+int rgl_held_reads(void)
+{
+    pthread_mutex_lock(&hold_lock);
+    int n = held_reads;
+    pthread_mutex_unlock(&hold_lock);
+    return n;
+}
+
 static unsigned char *jpg[BS_ART_VARIANT_COUNT];
 static size_t jpg_len[BS_ART_VARIANT_COUNT];
 struct bs_art_store {
@@ -226,6 +252,15 @@ int bs_art_store_get(bs_art_store *s, bs_art_store_reader *r, const char *key, b
                      size_t *len, uint64_t *ns)
 {
     (void)s, (void)r, (void)ns;
+    if (!strncmp(key, "held-", 5)) {
+        pthread_mutex_lock(&hold_lock);
+        held_reads++;
+        while (holding)
+            pthread_cond_wait(&hold_cond, &hold_lock);
+        held_reads--;
+        pthread_mutex_unlock(&hold_lock);
+        key += 5;
+    }
     if (!strncmp(key, "missing-", 8) || !jpg[v])
         return ENOENT;
     if (!strncmp(key, "bad-", 4)) {

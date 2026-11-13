@@ -40,9 +40,12 @@
 
 static atomic_uint wake_type;    /* 0 until registered */
 static atomic_bool wake_pending; /* coalesces bs_ui_wake bursts */
+static atomic_uint wake_reasons; /* BS_WAKE_* since the loop last took them */
 
-void bs_ui_wake(void)
+void bs_ui_wake(unsigned reasons)
 {
+    /* Before the flag: a wake already in flight takes it. */
+    atomic_fetch_or(&wake_reasons, reasons);
     Uint32 type = atomic_load(&wake_type);
     if (!type || atomic_exchange(&wake_pending, true))
         return;
@@ -104,6 +107,8 @@ typedef struct loop {
     bs_pace_lie lie;        /* the swap not waiting for vsync (pace_rules.h) */
     bs_core_calls calls;    /* inside a call into the core, for the session's end (core_calls.h) */
     bs_loop_slow slow;      /* which section held the loop (loop_slow.h) */
+    unsigned long wakes[11]; /* wakes per BS_WAKE_* bit, for the exit line */
+    unsigned long art_frames; /* art wakes that asked for a frame */
     double inner_ms;        /* time taken by sections inside the current EVENTS or TICK */
 } loop;
 
@@ -535,9 +540,17 @@ static void handle_event_in_core(loop *L, const SDL_Event *e)
             break;
         }
         if (e->type == atomic_load(&wake_type)) {
+            /* The flag first: a bit set after the exchange pushes a new
+             * event. At worst a wake comes with no bits and does nothing. */
             atomic_store(&wake_pending, false);
+            unsigned reasons = atomic_exchange(&wake_reasons, 0);
+            for (int b = 0; b < 11; b++)
+                L->wakes[b] += (reasons >> b) & 1u;
+            /* A wake never draws by itself (ADR 0004): only a drain that
+             * says so does; the revision, the video frame, the window's
+             * state, poll_core and quit are read every pass. */
             /* The pad watcher: SDL_UpdateJoysticks queues the pads' events. */
-            if (L->devices) {
+            if (L->devices && (reasons & BS_WAKE_PADS)) {
                 double tp = bs_mono_ms();
                 bs_devices_on_wake(L->devices, tp);
                 sec_end(L, BS_SEC_PADS, tp);
@@ -554,17 +567,25 @@ static void handle_event_in_core(loop *L, const SDL_Event *e)
                 {BS_WAKE_DISPLAY, BS_SEC_DRAIN_DISPLAY},
             };
             for (size_t i = 0; L->core && i < sizeof drains / sizeof drains[0]; i++) {
+                if (!(reasons & drains[i].source))
+                    continue;
                 double td = bs_mono_ms();
-                if (bs_workers_drain(L->core, L->renderer, L->opt, drains[i].source))
-                    L->dirty = true;
+                bool frame = bs_workers_drain(L->core, L->renderer, L->opt, drains[i].source);
                 sec_end(L, drains[i].sec, td);
+                if (frame)
+                    L->dirty = true;
+                if (frame && drains[i].source == BS_WAKE_ART)
+                    L->art_frames++;
             }
-            double tr = bs_mono_ms();
-            bs_ui_raise_take(L->window); /* a second launch */
-            sec_end(L, BS_SEC_RAISE, tr);
+            if (reasons & BS_WAKE_RAISE) {
+                double tr = bs_mono_ms();
+                bs_ui_raise_take(L->window); /* a second launch */
+                sec_end(L, BS_SEC_RAISE, tr);
+            }
             /* A switch or put-back applied: is the window still
              * fullscreen, now and after the re-lock? (ticket 34) */
-            unsigned switches = bs_display_adapter_applied(L->opt->display);
+            unsigned switches = (reasons & BS_WAKE_DISPLAY) ? bs_display_adapter_applied(L->opt->display)
+                                                            : L->switches_seen;
             if (switches != L->switches_seen) {
                 L->switches_seen = switches;
                 bs_window_mode_display_changed(&L->mode, bs_mono_ms());
@@ -1083,6 +1104,12 @@ static void run(loop *L)
             core_enter(L); /* the dev actions */
             last = dev_after_draw(L, now, settled);
             core_leave(L);
+            /* Waiting for a settled frame has no deadline of its own: one
+             * that wasn't settled (a core deadline was due) is followed by
+             * another, since a wake no longer draws one. */
+            if (!settled && (L->dev == DEV_WAIT_SETTLE ||
+                             (L->dev == DEV_WAIT_SHOT && L->opt->screenshot_delay_ms < 0)))
+                L->dirty = true;
         }
         double swap_t0 = bs_mono_ms();
         bs_pacer_before_swap(L->pacer, swap_t0);
@@ -1137,12 +1164,12 @@ bool bs_ui_end_session(void)
          * session now would re-enter it. The caller puts the Display
          * back now; core_leave closes the session (UL-15). */
         BS_LOG_I("ui", "the session is ending inside a call into the core: stopping once it returns");
-        bs_ui_wake();
+        bs_ui_wake(BS_WAKE_QUIT);
         return true;
     }
     BS_LOG_I("ui", "the session is ending: stopping as the window closes");
     stop_for_closing(L);
-    bs_ui_wake(); /* the loop may be asleep in SDL_WaitEvent, which this message didn't end */
+    bs_ui_wake(BS_WAKE_QUIT); /* the loop may be asleep in SDL_WaitEvent, which this message didn't end */
     return true;
 }
 
@@ -1339,6 +1366,10 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
 
     run(&L);
     BS_LOG_I("ui", "window closed after %ld frames", L.frames);
+    BS_LOG_I("ui", "wakes: http %lu, fs %lu, art %lu (%lu asked for a frame), player %lu, display %lu, raise %lu, "
+                   "pads %lu, loader %lu, startup %lu, window %lu, quit %lu",
+             L.wakes[0], L.wakes[1], L.wakes[2], L.art_frames, L.wakes[3], L.wakes[4], L.wakes[5], L.wakes[6],
+             L.wakes[7], L.wakes[8], L.wakes[9], L.wakes[10]);
     rc = 0;
     if (L.bench)
         bs_pacer_drain(L.pacer, 100); /* the last frames' presentation feedback */

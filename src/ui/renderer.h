@@ -68,8 +68,9 @@ bool bs_renderer_prewarm(bs_renderer *r);
  * and the cold start's marks): storage for the first cards' art
  * (bs_textures_first_frame_shown). */
 void bs_renderer_first_frame_shown(bs_renderer *r);
-/* The Artwork Pipeline finished this handle: look for its files again. */
-void bs_renderer_art_ready(bs_renderer *r, const char *handle);
+/* The Artwork Pipeline finished this handle: look for its files again.
+ * True when a frame is due for it (bs_textures_art_ready). */
+bool bs_renderer_art_ready(bs_renderer *r, const char *handle);
 /* Its art texture cache (for --bench's counts). */
 struct bs_textures *bs_renderer_textures(bs_renderer *r);
 
