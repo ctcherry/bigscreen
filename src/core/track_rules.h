@@ -51,8 +51,9 @@ void bs_lang_normalize(const char *tag, char out[BS_LANG_MAX]);
 /* "English" for "en" (or "eng"); NULL when the language isn't known. */
 const char *bs_lang_name(const char *tag);
 
-/* The track's kind: commentary (title), forced (flag, or "forced"/"foreign"
- * in the title), SDH (flag, or SDH/CC in the title), else full. */
+/* The track's kind: commentary (title), forced (flag, "forced" as a word
+ * not after "non"/"not", or "foreign" in the title), SDH (flag, or SDH/CC
+ * in the title), else full. */
 bs_track_kind bs_track_kind_of(const bs_player_track *track);
 
 typedef struct bs_track_prefs {
@@ -140,8 +141,10 @@ typedef struct bs_track_auto {
  * (subtitles), then the preferred languages (the config's, else the
  * Household's; "und"; and whatever is playing), then "More languages…", or,
  * once `expanded`, the rest. Identical-looking tracks (same language, kind
- * and codec) are one entry. `current_id` is the track playing (0 =
- * none/off). */
+ * and codec, and not two different titles) are one entry; where only the
+ * title tells two entries apart it is in the label ("English · Full
+ * Subtitles"), else the subtitle codec, else a number ("(1)", "(2)").
+ * `current_id` is the track playing (0 = none/off). */
 void bs_track_menu_build(const bs_player_track *tracks, size_t count, bool audio, const bs_track_prefs *prefs,
                          int64_t current_id, bool expanded, const bs_track_auto *autos, bs_track_menu *out);
 void bs_track_menu_free(bs_track_menu *menu);
