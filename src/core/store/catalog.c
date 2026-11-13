@@ -358,6 +358,25 @@ bool bs_catalog_replace_episodes(sqlite3 *db, const bs_episode_list *list, bool 
     return ok;
 }
 
+bool bs_catalog_want_series(sqlite3 *db, const int64_t *sonarr_ids, size_t count, char **error)
+{
+    *error = NULL;
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "UPDATE main.series SET stats = NULL WHERE sonarr_id = ?1 AND stats IS NOT NULL", -1,
+                           &st, NULL) != SQLITE_OK)
+        return fail(db, error, "marking series to fetch");
+    bool ok = true;
+    for (size_t i = 0; ok && i < count; i++) {
+        sqlite3_bind_int64(st, 1, sonarr_ids[i]);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+        sqlite3_reset(st);
+    }
+    if (!ok)
+        fail(db, error, "marking series to fetch");
+    sqlite3_finalize(st);
+    return ok;
+}
+
 char *bs_catalog_series_stats(sqlite3 *db, const char *key)
 {
     sqlite3_stmt *st;

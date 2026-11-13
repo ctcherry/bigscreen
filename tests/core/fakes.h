@@ -292,6 +292,11 @@ typedef struct fake_series {
     /* A NULL-terminated list of alternateTitles. */
     const char *const *alternates;
     double fps; /* every file's mediaInfo.videoFps; 0 = no mediaInfo */
+    const char *path; /* the Series folder ("path" in /series); NULL = "/tv/<title>" */
+    /* Each Episode's file path, by index into `episodes`; NULL (or a NULL
+     * entry) = "/tv/<title>/SxxEyy.mkv". Kept here, not on fake_episode,
+     * because tests initialise fake_episode by position. */
+    const char *const *file_paths;
 } fake_series;
 
 char *fake_sonarr_series_json(const fake_series *series, size_t count);

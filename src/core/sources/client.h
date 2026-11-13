@@ -13,6 +13,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "core/config.h"
 #include "core/ports.h"
@@ -110,11 +111,21 @@ bool bs_source_root_folders_parse(const bs_source_client *client, bs_root_folder
  * which leave the files as they were), not counting a record dated at or
  * before `seen_ms` (the newest date an earlier answer had; -1 for none).
  * *newest_ms is the newest `date` in the answer, on the source's clock, -1
- * when no record has one. False with the sentence in `reply`
- * when the fetch failed or the answer isn't a JSON array. */
+ * when no record has one. When `series_ids` isn't NULL, the `seriesId`
+ * (above 0) of each record counted is added to it, once each (Sonarr's
+ * history names the Series a record is about; a record without one names
+ * nothing). False with the sentence in `reply` when the fetch failed or the
+ * answer isn't a JSON array. */
+typedef struct bs_id_list {
+    int64_t *items;
+    size_t count;
+} bs_id_list;
+void bs_id_list_clear(bs_id_list *list);
+
 char *bs_source_history_url(const bs_source_client *client, int64_t since_ms);
 bool bs_source_history_from_response(const bs_source_client *client, bs_http_response *response, int64_t seen_ms,
-                                     size_t *found, int64_t *newest_ms, bs_source_reply *reply);
+                                     size_t *found, int64_t *newest_ms, bs_id_list *series_ids,
+                                     bs_source_reply *reply);
 
 void bs_system_status_clear(bs_system_status *status);
 void bs_root_folders_clear(bs_root_folders *folders);

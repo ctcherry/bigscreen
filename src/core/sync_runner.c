@@ -16,9 +16,12 @@
  *     in catalog.db) is older than full_sweep_interval or unknown, else a
  *     light sync;
  *   - quick check: quick_check_interval after the source's last check of
- *     any kind ended; history/since from when the last good one started
- *     (less BS_HISTORY_OVERLAP_MS). Anything that may have changed a file
- *     escalates to a light sync at once. After a failed light sync or full
+ *     any kind ended; history/since from the newest record the source has
+ *     dated (until it has dated one, from when the last good quick check
+ *     or full sweep started), less BS_HISTORY_OVERLAP_MS. A light sync
+ *     leaves `since` where it was, unless there is none yet. Anything that
+ *     may have changed a file escalates to a light sync at once; on Sonarr
+ *     the Series history names are marked to be fetched by it. After a failed light sync or full
  *     sweep (or one that left Episodes out) the next scheduled check is a
  *     light sync instead: the schedule is the retry. A Series whose Episode
  *     fetch failed is stored with no statistics (catalog_sync.h), so that
@@ -194,8 +197,11 @@ static void check_ended(bs_sync_runner *r, bs_source_kind kind, bool ok, bool pa
             s->since_wall_ms = newest - BS_HISTORY_OVERLAP_MS;
             if (newest > s->history_seen_ms)
                 s->history_seen_ms = newest;
-        } else if (s->history_seen_ms < 0) {
-            /* Until the source has dated something, this machine's clock. */
+        } else if (s->history_seen_ms < 0 && (ran != CHECK_LIGHT || s->since_wall_ms < 0)) {
+            /* Until the source has dated something, this machine's clock.
+             * Not after a light sync, unless there is no `since` yet: one
+             * that replaced a quick check (the retry after a failure) would
+             * skip the history between the last good check and itself. */
             int64_t since = s->started_wall_ms - BS_HISTORY_OVERLAP_MS;
             if (since > s->since_wall_ms)
                 s->since_wall_ms = since;
@@ -281,10 +287,19 @@ static void finish_quick_check(bs_sync_runner *r, bs_source_kind kind, bs_http_r
     size_t found = 0;
     char *error = NULL;
     int64_t newest = -1;
+    bs_id_list named = {0};
     if (bs_sync_history_apply(kind, source_config(r, kind), response, r->sources[kind].history_seen_ms, &found,
-                              &newest, &error)) {
+                              &newest, kind == BS_SONARR ? &named : NULL, &error)) {
         r->sources[kind].quick_newest_ms = newest;
         BS_LOG_D("sync", "%s quick check: %zu change%s", bs_source_name(kind), found, found == 1 ? "" : "s");
+        /* The Series history names are fetched by the light sync whatever
+         * their statistics (a renamed file moves none of them). Marked in
+         * catalog.db, so a light sync that fails, or waits past a restart,
+         * still fetches them. */
+        char *mark_error = NULL;
+        if (named.count && !bs_catalog_want_series(r->db, named.items, named.count, &mark_error))
+            BS_LOG_W("sync", "Sonarr: couldn't mark the Series history named: %s", mark_error);
+        free(mark_error);
         if (found && !r->sources[kind].next)
             r->sources[kind].next = CHECK_LIGHT; /* escalates at once */
         r->cb.source_recovered(r->cb.ctx, kind);
@@ -293,6 +308,7 @@ static void finish_quick_check(bs_sync_runner *r, bs_source_kind kind, bs_http_r
         r->cb.source_problem(r->cb.ctx, kind, error);
         check_ended(r, kind, false, false);
     }
+    bs_id_list_clear(&named);
     free(error);
 }
 

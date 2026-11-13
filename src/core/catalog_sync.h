@@ -4,13 +4,14 @@
  * both in one transaction. Sources sync independently; a failed sync
  * leaves the last good copy untouched.
  *
- * Three kinds of check (the core schedules them, core.c):
+ * Three kinds of check (sync_runner.c schedules them):
  *   - quick check: history/since on a source; anything that may have
  *     changed a file escalates to a light sync of that source;
  *   - light sync: Radarr's /movie in one call; Sonarr's /series, then one
- *     /episode call per Series whose statistics changed (all of them on
- *     the first sync), parsed as each answer arrives and committed
- *     together;
+ *     /episode call per Series whose statistics or folder changed or that
+ *     has none stored (all of them on the first sync; a Series history
+ *     named or whose last fetch failed), parsed as each answer arrives and
+ *     committed together;
  *   - full sweep: the same with every Series' Episodes fetched.
  */
 #ifndef BS_CATALOG_SYNC_H
@@ -85,11 +86,13 @@ void bs_sync_sonarr_free(bs_sonarr_sync *sync);
  * history/since request for everything since `since_ms` (wall clock; fetch
  * it with the source's API key and BS_HTTP_TIMEOUT_MS), then its answer.
  * True with *found = how many records may have changed a file (those dated
- * after `seen_ms` only, -1 for all) and *newest_ms = the newest record date,
- * on the source's clock (-1 for none); false with
- * the one-sentence reason in *error (free it). Writes nothing. */
+ * after `seen_ms` only, -1 for all), *newest_ms = the newest record date,
+ * on the source's clock (-1 for none), and, when `series_ids` isn't NULL,
+ * the Sonarr ids of the Series those records name added to it (clear it
+ * with bs_id_list_clear); false with the one-sentence reason in *error
+ * (free it). Writes nothing. */
 char *bs_sync_history_url(bs_source_kind kind, const bs_source_config *config, int64_t since_ms);
 bool bs_sync_history_apply(bs_source_kind kind, const bs_source_config *config, bs_http_response *response,
-                           int64_t seen_ms, size_t *found, int64_t *newest_ms, char **error);
+                           int64_t seen_ms, size_t *found, int64_t *newest_ms, bs_id_list *series_ids, char **error);
 
 #endif

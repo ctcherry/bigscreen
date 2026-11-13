@@ -31,6 +31,10 @@ bool bs_catalog_replace_series(sqlite3 *db, const bs_series_list *series, bs_ptr
  * *changed says whether anything differed (an identical list is left as it
  * is). Must run inside a transaction. */
 bool bs_catalog_replace_episodes(sqlite3 *db, const bs_episode_list *episodes, bool *changed, char **error);
+/* Marks the Series with these Sonarr ids so the next sync fetches their
+ * Episodes whatever their statistics (stats = NULL). Ids the catalog
+ * doesn't have are skipped. False with *error (free it) on a write error. */
+bool bs_catalog_want_series(sqlite3 *db, const int64_t *sonarr_ids, size_t count, char **error);
 /* The stats the catalog recorded for a Series when its Episodes were last
  * fetched (malloc'd), or NULL when it has none: never fetched, or marked to
  * be fetched again. */
