@@ -123,6 +123,9 @@ const char *cli_source_url(const cli_source *source);
 void cli_source_route(cli_source *source, const char *path, int status, const char *body);
 /* The same, with the body copied from a file (binary is fine: images). */
 void cli_source_route_file(cli_source *source, const char *path, int status, const char *body_file);
+/* Sleeps `ms` before answering each request from now on (0: none). The
+ * source serves one connection at a time, so N requests take N * ms. */
+void cli_source_set_delay_ms(cli_source *source, int ms);
 /* Every request so far, one "METHOD PATH key=<X-Api-Key or ->" per line. */
 char *cli_source_requests(const cli_source *source);
 /* A URL where nothing listens, for "can't reach" tests. */
