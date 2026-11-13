@@ -125,7 +125,8 @@ static sqlite3 *open_store(const bs_core_init *init, const char *dir, const char
 
 /* SQLite's update hook on the catalog connection: a row of state.db
  * (attached as "state") written, other than a Catalog Sync's sightings
- * (movie_arrival, episode_arrival), which a sync writes on its own
+ * (movie_arrival, episode_arrival) and its commit marks in store_info
+ * (sync_mark_<source>, D-sync step 6), which a sync writes on its own
  * schedule. What is left is the Household's: Watch State and Resume
  * Points, follows, grid sort and filter, track choices. */
 static void state_row_written(void *user, int op, const char *db, const char *table, sqlite3_int64 rowid)
@@ -134,7 +135,7 @@ static void state_row_written(void *user, int op, const char *db, const char *ta
     (void)rowid;
     bs_core *core = user;
     if (db && strcmp(db, "state") == 0 && table && strcmp(table, "movie_arrival") != 0 &&
-        strcmp(table, "episode_arrival") != 0)
+        strcmp(table, "episode_arrival") != 0 && strcmp(table, "store_info") != 0)
         core->household_writes++;
 }
 
