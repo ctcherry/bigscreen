@@ -515,7 +515,8 @@ static void dev_window_point(const loop *L, float cx, float cy, float *wx, float
 
 /* The pointer's dev tokens (ticket 63): "move:<x>:<y>" moves it to a canvas
  * point, "wheel:<notches>:<x>:<y>" turns the wheel there (positive is up,
- * fractions allowed), as the mouse's own events would. */
+ * fractions allowed), and "click:<x>:<y>" presses and releases the left
+ * button there (BT-5's smoke run), as the mouse's own events would. */
 static bool dev_pointer(loop *L, const char *tok)
 {
     float a = 0, x = 0, y = 0, wx, wy;
@@ -534,6 +535,17 @@ static bool dev_pointer(loop *L, const char *tok)
         e.wheel.mouse_x = wx;
         e.wheel.mouse_y = wy;
         e.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
+    } else if (sscanf(tok, "click:%f:%f", &x, &y) == 2) {
+        dev_window_point(L, x, y, &wx, &wy);
+        e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+        e.button.button = SDL_BUTTON_LEFT;
+        e.button.down = true;
+        e.button.clicks = 1;
+        e.button.x = wx;
+        e.button.y = wy;
+        handle_event(L, &e);
+        e.type = SDL_EVENT_MOUSE_BUTTON_UP;
+        e.button.down = false;
     } else {
         return false;
     }
@@ -556,7 +568,8 @@ static bool dev_size(loop *L, const char *tok)
 /* BIGSCREEN_ACTIONS tokens: "right" (an Action: press and release),
  * "hold:right" / "release:right" (one edge), "key:Down" (a key tapped
  * through the key table), "keydown:Right" / "keyup:Right", the pointer's
- * "move:<x>:<y>" and "wheel:<notches>:<x>:<y>" (above), "size:<w>x<h>", and
+ * "move:<x>:<y>", "wheel:<notches>:<x>:<y>" and "click:<x>:<y>" (above),
+ * "size:<w>x<h>", and
  * "wait:<ms>", which sends the rest that much later. Returns once every
  * token is sent (true) or at a wait (false). */
 static bool send_dev_actions(loop *L, double now)
@@ -583,7 +596,8 @@ static bool send_dev_actions(loop *L, double now)
             ok = dev_key(L, tok + 8, true);
         } else if (strncmp(tok, "keyup:", 6) == 0) {
             ok = dev_key(L, tok + 6, false);
-        } else if (strncmp(tok, "move:", 5) == 0 || strncmp(tok, "wheel:", 6) == 0) {
+        } else if (strncmp(tok, "move:", 5) == 0 || strncmp(tok, "wheel:", 6) == 0 ||
+                   strncmp(tok, "click:", 6) == 0) {
             ok = dev_pointer(L, tok);
         } else if (strncmp(tok, "size:", 5) == 0) {
             ok = dev_size(L, tok);

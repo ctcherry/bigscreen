@@ -402,3 +402,22 @@ test('test_display_adapter',
   ),
   suite: 'platform',
 )
+
+# tests/e2e/ (BT-5): the headless end-to-end smoke run, the real binary in
+# a headless nested KWin on its own D-Bus session, against the fixture
+# Sonarr/Radarr, with the fake Player; one test per BIGSCREEN_ACTIONS
+# script. Linux only, and in suite `e2e`, which the default setup leaves
+# out, so a plain `meson test` starts no compositor. Run it with
+#   meson test -C <builddir> --setup e2e --suite e2e
+# It skips (77) when kwin_wayland or another program it needs is missing.
+smoke_sh = find_program('e2e/smoke.sh')
+foreach scenario : ['browse', 'play-stop', 'pointer-window']
+  test('e2e_' + scenario.underscorify(), smoke_sh,
+    args: [bigscreen_exe, meson.project_source_root(), scenario],
+    suite: 'e2e',
+    is_parallel: false,
+    timeout: 300,
+  )
+endforeach
+add_test_setup('default', exclude_suites: ['e2e'], is_default: true)
+add_test_setup('e2e')

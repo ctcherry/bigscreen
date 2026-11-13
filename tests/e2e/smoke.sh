@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# The headless end-to-end smoke run (BT-5): the real bigscreen binary in a
+# headless nested KWin, against the fixture Sonarr/Radarr, with the fake
+# Player, driven by a BIGSCREEN_ACTIONS script that ends with a screenshot.
+#
+#   tests/e2e/smoke.sh <bigscreen binary> <source root> <scenario>
+#
+# Scenarios: browse, play-stop, pointer-window (below). Asserts that the app
+# exits 0, writes a PNG of the expected size, logs no `error` line and no
+# unknown action, and that no sanitizer printed anything. No picture is
+# compared. Exits 77 (skipped) when a program it needs is missing.
+#
+# It never touches the desktop session it was started from: DISPLAY,
+# WAYLAND_DISPLAY and DBUS_SESSION_BUS_ADDRESS are unset first; KWin runs
+# --virtual on its own D-Bus session (dbus-run-session); HOME, the XDG
+# folders and XDG_RUNTIME_DIR are in a fresh temp folder. Everything it
+# starts runs in process groups of its own (setsid) that a trap kills on
+# exit, error or interrupt, and a last check fails the run if any process
+# carrying this run's marker survives.
+#
+# Meson runs it as suite `e2e`, which plain `meson test` leaves out:
+#   meson test -C <builddir> --setup e2e --suite e2e
+# BS_E2E_KEEP=<dir> keeps the run's folder (logs, shot) there for a look.
+set -uo pipefail
+
+BIN=${1:?usage: smoke.sh <bigscreen> <source root> <scenario>}
+SRC=${2:?usage: smoke.sh <bigscreen> <source root> <scenario>}
+SCENARIO=${3:?usage: smoke.sh <bigscreen> <source root> <scenario>}
+
+# The pointer's tokens are canvas units (1920x1080 whatever the window).
+# Each scenario: the actions, then the window size the shot must have.
+case $SCENARIO in
+browse)
+    # Home; the rail to the Movies grid, a Movie page and back; the rail to
+    # the Series grid and a Series page; Search with typed text; the keys
+    # overlay; the Menu (on the Series grid, where Back from Search lands).
+    ACTIONS="wait:300,left,down,select,wait:800,right,down,select,wait:800,back,wait:600"
+    ACTIONS+=",left,left,left,left,left,left,left,down,select,wait:800,right,select,wait:800,back,wait:600"
+    ACTIONS+=",search,wait:600,text:the,wait:800,back,wait:400,show_help,wait:800,back,wait:400,menu,wait:800"
+    SIZE=1280x720
+    ;;
+play-stop)
+    # A Movie plays (the fake Player sends its track list); the overlay, the
+    # track picker (Audio and subtitles: a track picked); Back asks "Stop
+    # watching?", Back answers "keep watching"; Back asks again and Right,
+    # Select stops. (Back, not Play/Pause, answers the first time: Play/Pause
+    # there is the use-after-free CS-2.)
+    ACTIONS="wait:300,left,down,select,wait:800,select,wait:800,select,wait:1500,down,wait:800"
+    ACTIONS+=",menu,wait:800,down,down,select,wait:800,back,wait:600,back,wait:600,back,wait:800"
+    ACTIONS+=",back,wait:600,right,select,wait:1200"
+    SIZE=1280x720
+    ;;
+pointer-window)
+    # The pointer hovers Home's cards, clicks the rail's Movies, hovers and
+    # wheels the grid, clicks a card (its Movie page); Back; the window is
+    # resized, fullscreen goes on and off again. Canvas units (1920x1080
+    # whatever the window's size).
+    ACTIONS="wait:300,move:780:540,wait:300,move:300:540,wait:300,click:64:222,wait:800"
+    ACTIONS+=",move:720:350,wait:300,wheel:-2:720:600,wait:600,move:960:600,wait:300,click:960:600,wait:800"
+    ACTIONS+=",back,wait:600,size:1600x900,wait:800,toggle_fullscreen,wait:1000,toggle_fullscreen,wait:1000"
+    ACTIONS+=",move:300:300"
+    SIZE=1600x900
+    ;;
+custom)
+    # For trying a script by hand: BS_E2E_ACTIONS and BS_E2E_SIZE.
+    ACTIONS=${BS_E2E_ACTIONS:?}
+    SIZE=${BS_E2E_SIZE:-1280x720}
+    ;;
+*)
+    echo "smoke: unknown scenario $SCENARIO" >&2
+    exit 2
+    ;;
+esac
+
+skip() { echo "smoke: SKIP: $*"; exit 77; }
+for p in kwin_wayland dbus-run-session setsid timeout python3 pgrep; do
+    command -v "$p" >/dev/null 2>&1 || skip "$p not found"
+done
+[ -x "$BIN" ] || skip "no binary at $BIN"
+[ -f "$SRC/tests/fixtures/serve_sources.py" ] || skip "no fixture under $SRC"
+
+# Nothing of the session we were started from reaches anything we start.
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET DBUS_SESSION_BUS_ADDRESS XAUTHORITY \
+    SESSION_MANAGER XDG_SESSION_ID XDG_SEAT XDG_VTNR
+
+E=$(mktemp -d "${TMPDIR:-/tmp}/bs-e2e.XXXXXX") || exit 1
+mkdir -p "$E/home" "$E/config" "$E/data" "$E/cache" "$E/state" "$E/run" "$E/share" || exit 1
+chmod 700 "$E/run"
+export HOME=$E/home XDG_CONFIG_HOME=$E/config XDG_DATA_HOME=$E/data XDG_CACHE_HOME=$E/cache \
+    XDG_STATE_HOME=$E/state XDG_RUNTIME_DIR=$E/run
+SOCK=bs-e2e-$$
+
+GROUPS_STARTED=()
+FAILS=()
+fail() { FAILS+=("$*"); echo "smoke: FAIL: $*"; }
+
+# Each child is a session and process group leader of its own: from a
+# script, `setsid cmd &` execs cmd in place, so $! is the group's id.
+# Each carries BS_E2E_RUN (only they do, not this script's own subshells),
+# which the last check looks for.
+start_group() {
+    setsid env BS_E2E_RUN="$E" "$@" &
+    GROUPS_STARTED+=($!)
+    LAST_PID=$!
+}
+
+# Ends every group: TERM, up to 5 s to go, then KILL. With "now" (a signal:
+# Meson's timeout sends TERM and KILLs the script 0.5 s later) KILL at once.
+kill_groups() {
+    local g i alive
+    [ ${#GROUPS_STARTED[@]} -eq 0 ] && return
+    if [ "${1:-}" != now ]; then
+        for g in "${GROUPS_STARTED[@]}"; do kill -TERM -- "-$g" 2>/dev/null; done
+        for i in $(seq 50); do
+            alive=0
+            for g in "${GROUPS_STARTED[@]}"; do pgrep -g "$g" >/dev/null 2>&1 && alive=1; done
+            [ $alive = 0 ] && break
+            sleep 0.1
+        done
+    fi
+    for g in "${GROUPS_STARTED[@]}"; do kill -KILL -- "-$g" 2>/dev/null; done
+    for g in "${GROUPS_STARTED[@]}"; do wait "$g" 2>/dev/null; done
+}
+
+# Any process (ours: /proc/<pid>/environ is readable only for our own)
+# still carrying this run's marker, or still in one of its groups.
+survivors() {
+    local p g
+    for p in /proc/[0-9]*; do
+        [ -O "$p" ] || continue
+        { tr '\0' '\n' <"$p/environ"; } 2>/dev/null | grep -qxF "BS_E2E_RUN=$E" && echo "${p#/proc/}"
+    done
+    for g in "${GROUPS_STARTED[@]}"; do pgrep -g "$g" 2>/dev/null; done
+}
+
+finish() {
+    local rc=$1 left
+    trap - EXIT INT TERM HUP
+    kill_groups "${2:-}"
+    if [ -n "${BS_E2E_KEEP:-}" ] && [ "${2:-}" != now ]; then
+        rm -rf "$BS_E2E_KEEP" && cp -a "$E" "$BS_E2E_KEEP" && echo "smoke: kept the run in $BS_E2E_KEEP"
+    fi
+    rm -rf "$E"
+    left=$(survivors | sort -u)
+    if [ -n "$left" ]; then
+        echo "smoke: FAIL: processes of this run survived the cleanup:"
+        ps -o pid,pgid,args -p "$(echo $left | tr ' ' ',')" 2>/dev/null
+        kill -KILL $left 2>/dev/null
+        rc=1
+    fi
+    exit "$rc"
+}
+trap 'finish $?' EXIT
+trap 'echo "smoke: interrupted"; finish 130 now' INT
+trap 'echo "smoke: terminated"; finish 143 now' TERM HUP
+
+show_log() { echo "--- $1 (last 40 lines)"; tail -n 40 "$1"; echo "---"; }
+
+# Sanitizer output: ASan, LSan, UBSan (runtime error), TSan, MSan.
+SAN_RE='(Address|Leak|Thread|Memory|UndefinedBehavior)Sanitizer|runtime error:'
+# An `error` line in bigscreen's log, and BIGSCREEN_ACTIONS tokens it didn't know.
+ERR_RE='^[0-9T:.-]+ +error '
+check_log() {
+    local log=$1 what=$2
+    if grep -Eq "$SAN_RE" "$log"; then fail "$what: sanitizer output"; grep -En "$SAN_RE" "$log" | head -5; fi
+    if grep -Eq "$ERR_RE" "$log"; then fail "$what: error lines in the log"; grep -En "$ERR_RE" "$log" | head -5; fi
+    if grep -q 'BIGSCREEN_ACTIONS: unknown action' "$log"; then
+        fail "$what: unknown action in the script"; grep -n 'BIGSCREEN_ACTIONS: unknown' "$log" | head -5
+    fi
+}
+
+# Sanitizers (a sanitizer build) print and exit with their own codes; the
+# app's own leaks are reported too.
+SAN_ENV=(ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}abort_on_error=0:halt_on_error=1:exitcode=66"
+    UBSAN_OPTIONS="${UBSAN_OPTIONS:+$UBSAN_OPTIONS:}print_stacktrace=1:halt_on_error=1:exitcode=67")
+
+# The fixture Sonarr/Radarr on a free loopback port, a stand-in file at
+# every path it lists, and a config pointing at both.
+MC_NAME=smoke
+. "$SRC/tools/mpv-check-common.sh"
+PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+PYTHONDONTWRITEBYTECODE=1 start_group python3 "$SRC/tests/fixtures/serve_sources.py" --port "$PORT" >"$E/fixture.log" 2>&1
+up=0
+for i in $(seq 100); do
+    python3 -I -c "import urllib.request as u; u.urlopen('http://127.0.0.1:$PORT/api/v3/system/status')" \
+        2>/dev/null && { up=1; break; }
+    sleep 0.1
+done
+[ $up = 1 ] || { show_log "$E/fixture.log"; fail "the fixture didn't answer on port $PORT"; exit 1; }
+echo "not a video" >"$E/standin.mkv"
+mc_link_share "$PORT" "$E/share" "$E/standin.mkv" || { fail "couldn't make the share"; exit 1; }
+mc_config "$E/config.toml" "$PORT" "$E/share/movies" "$E/share/tv"
+
+# The catalog and art, headless.
+env "${SAN_ENV[@]}" timeout -k 5 120 "$BIN" --config "$E/config.toml" --sync-once >"$E/sync.log" 2>&1
+rc=$?
+[ $rc = 0 ] || { show_log "$E/sync.log"; fail "--sync-once exited $rc"; }
+check_log "$E/sync.log" "--sync-once"
+
+# A headless KWin on its own D-Bus session, at the TV's size.
+start_group dbus-run-session -- kwin_wayland --virtual --width 1920 --height 1080 \
+    --socket "$SOCK" --no-lockscreen >"$E/kwin.log" 2>&1
+for i in $(seq 150); do
+    [ -S "$XDG_RUNTIME_DIR/$SOCK" ] && break
+    sleep 0.1
+done
+[ -S "$XDG_RUNTIME_DIR/$SOCK" ] || { show_log "$E/kwin.log"; fail "KWin didn't make its socket"; exit 1; }
+
+# The app in it, with the fake Player, the script and the shot.
+start_group env "${SAN_ENV[@]}" WAYLAND_DISPLAY="$SOCK" SDL_VIDEO_DRIVER=wayland \
+    BIGSCREEN_DEV_FAKE_PLAYER=1 BIGSCREEN_WINDOW_SIZE=1280x720 BIGSCREEN_ACTIONS="$ACTIONS" \
+    BIGSCREEN_SCREENSHOT="$E/shot.png" BIGSCREEN_SCREENSHOT_DELAY_MS=1200 \
+    timeout -k 5 150 "$BIN" --config "$E/config.toml" >"$E/run.log" 2>&1
+APP=$LAST_PID
+wait "$APP"
+rc=$?
+echo "smoke: $SCENARIO: the app exited $rc after $SECONDS s"
+[ $rc = 0 ] || { show_log "$E/run.log"; fail "the app exited $rc"; }
+check_log "$E/run.log" "the app"
+grep -q 'error' "$E/kwin.log" && echo "smoke: (KWin logged errors; not judged)"
+
+# The shot: a PNG of the window's size.
+if [ ! -s "$E/shot.png" ]; then
+    fail "no screenshot"
+else
+    got=$(python3 -I - "$E/shot.png" <<'EOF'
+import struct, sys
+d = open(sys.argv[1], "rb").read(24)
+if d[:8] != b"\x89PNG\r\n\x1a\n" or d[12:16] != b"IHDR":
+    print("not-a-png")
+else:
+    print("%dx%d" % struct.unpack(">II", d[16:24]))
+EOF
+)
+    [ "$got" = "$SIZE" ] || fail "the shot is $got, expected $SIZE"
+fi
+
+if [ ${#FAILS[@]} -gt 0 ]; then
+    exit 1
+fi
+echo "smoke: $SCENARIO: PASS (shot $SIZE)"
+exit 0
