@@ -94,6 +94,16 @@ typedef struct bs_model_item {
      * `runtime_min`: an Episode row's runtime (0 = unknown). */
     bool selected;
     int runtime_min;
+    /* Appended by batch 12 (D-stalls, US-1): how many cells the item takes in
+     * a KEYBOARD section (0 or 1 = one). A KEYBOARD's items flow left to right
+     * and top to bottom in a grid of the section's `columns` cells; a row ends
+     * when its cells are used, so a painter needs no key index or count.
+     * Search's Space, Delete and Clear take 2. 0 elsewhere.
+     * Also by batch 12, a new use of `selected`: in Search's results GRID
+     * exactly one item is selected while there are results, the one the
+     * information area describes and that focus is on or returns to, whether
+     * focus is on the keyboard or in the results. None with no results. */
+    int span;
 } bs_model_item;
 
 typedef enum bs_section_kind {
@@ -121,7 +131,17 @@ typedef struct bs_model_section {
     size_t item_count;
     size_t item_cap;
     char *empty_hint; /* appended by ticket 19: a second, smaller line under empty_text; may be NULL */
+    /* Appended by batch 12 (D-stalls, US-13): which row this is, stable
+     * whichever other rows show and whatever the heading says. Home: the
+     * row's bs_home_row_kind, 0 .. BS_MODEL_HOME_ROW_IDS - 1 (Continue
+     * Watching, Next Up, Recently Added Episodes, Recently Added Movies).
+     * 0 elsewhere. */
+    int row_id;
 } bs_model_section;
+
+/* How many row_id values Home uses, so a painter can size its arrays
+ * without home_rules.h (home.c asserts it equals BS_HOME_ROW_COUNT). */
+#define BS_MODEL_HOME_ROW_IDS 4
 
 typedef struct bs_model_screen {
     bs_screen_kind kind;
@@ -151,6 +171,10 @@ typedef struct bs_model_rail {
     bool focused;
     int focus_entry;
     bool expanded;
+    /* Appended by batch 12 (D-stalls): the content screen has a rail, true on
+     * every screen but playback, the Error page and "Getting your library…"
+     * (bs_core_rail_present). The rail is drawn and takes clicks only then. */
+    bool present;
 } bs_model_rail;
 
 /* An overlay screen's part of the model. The overlay's own builder calls
@@ -411,6 +435,8 @@ int bs_model_add_section(bs_screen_model *model, bs_section_kind kind, const cha
 /* Sets the sentence shown when the section has no items. */
 void bs_model_section_set_empty_text(bs_screen_model *model, int section, const char *text);
 void bs_model_section_set_empty_hint(bs_screen_model *model, int section, const char *text);
+/* Sets the section's stable row id (Home's rows; appended by batch 12). */
+void bs_model_section_set_row_id(bs_screen_model *model, int section, int row_id);
 /* Adds a blank item to a section; the pointer is valid until the next add. */
 bs_model_item *bs_model_add_item(bs_screen_model *model, int section, bs_card_kind card,
                                  bs_subject_kind subject_kind, const char *subject_key);

@@ -362,6 +362,76 @@ static void test_results_update_as_the_keyboard_types_and_the_top_hit_drives_the
     test_env_free(env);
 }
 
+/* The keyboard's layout is in the model (screen_model.h): six columns, the
+ * last three keys two cells wide, and every row ends on a full row of cells. */
+static void test_the_keyboard_section_carries_its_shape(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    const bs_model_section *kb = bs_model_find_section(model(core), BS_SECTION_KEYBOARD);
+    CHECK(kb != NULL);
+    CHECK_INT(kb->columns, 6);
+    CHECK_INT(kb->item_count, 39);
+    for (size_t i = 0; i < kb->item_count; i++)
+        CHECK_INT(kb->items[i].span, i >= 36 ? 2 : 0);
+    CHECK_STR(kb->items[36].lines[0], "Space");
+    /* Laid out by the contract: no row overflows or ends short. */
+    int used = 0, rows = 0;
+    for (size_t i = 0; i < kb->item_count; i++) {
+        int span = kb->items[i].span > 1 ? kb->items[i].span : 1;
+        CHECK(used + span <= kb->columns);
+        used += span;
+        if (used == kb->columns) {
+            used = 0;
+            rows++;
+        }
+    }
+    CHECK_INT(used, 0);
+    CHECK_INT(rows, 7);
+    test_env_free(env);
+}
+
+/* The selected result, or -1; fails when more than one is selected. */
+static int selected_result(bs_core *core)
+{
+    const bs_model_section *g = results(core);
+    int found = -1;
+    for (size_t i = 0; g && i < g->item_count; i++) {
+        if (!g->items[i].selected)
+            continue;
+        CHECK(found < 0);
+        found = (int)i;
+    }
+    return found;
+}
+
+/* US-1: the result the information area describes is `selected`, from the
+ * keyboard as from the results, so a painter can scroll to it. */
+static void test_the_result_the_information_area_describes_is_selected(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    CHECK_INT(selected_result(core), -1); /* no results, none selected */
+    type(core, "s");
+    CHECK_INT(results(core)->item_count, 7);
+    CHECK_INT(selected_result(core), 0);
+    press_n(core, BS_ACTION_RIGHT, 6); /* across the keyboard into the results */
+    press(core, BS_ACTION_DOWN);       /* the second row */
+    CHECK_INT(model(core)->focus.item, 4);
+    CHECK_INT(selected_result(core), 4);
+    CHECK_STR(results(core)->items[4].subject.key, model(core)->info.subject.key);
+    press(core, BS_ACTION_LEFT); /* back to the keyboard: the result stays selected */
+    CHECK_INT(model(core)->focus.section, 1);
+    CHECK_INT(selected_result(core), 4);
+    CHECK_STR(results(core)->items[4].subject.key, model(core)->info.subject.key);
+    type(core, "t");
+    CHECK_INT(selected_result(core), 0);
+    CHECK_STR(results(core)->items[0].subject.key, model(core)->info.subject.key);
+    type(core, "qqq"); /* no results */
+    CHECK_INT(selected_result(core), -1);
+    test_env_free(env);
+}
+
 static void test_the_information_area_shows_the_follow_state_tag(void)
 {
     test_env *env = test_env_new();
@@ -1260,6 +1330,8 @@ int main(void)
     RUN(test_the_query_results_and_focus_are_kept_after_visiting_a_title);
     RUN(test_the_query_survives_a_visit_to_another_section);
     RUN(test_the_information_area_shows_the_follow_state_tag);
+    RUN(test_the_keyboard_section_carries_its_shape);
+    RUN(test_the_result_the_information_area_describes_is_selected);
     RUN(test_the_index_follows_the_catalog);
     RUN(test_the_ascii_fast_path_gives_what_the_reference_gives);
     RUN(test_letters_the_keyboard_cannot_type_fold_to_ones_it_can);

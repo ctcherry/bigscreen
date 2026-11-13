@@ -59,6 +59,9 @@
 #define EMPTY_LIBRARY "Nothing to watch yet. Movies and Series appear here once Radarr and Sonarr have files."
 #define EMPTY_ROWS "Pick something from Movies or Series to get started."
 
+/* A row's section carries its bs_home_row_kind as row_id (screen_model.h). */
+_Static_assert(BS_HOME_ROW_COUNT == BS_MODEL_HOME_ROW_IDS, "Home's row ids are its bs_home_row_kind values");
+
 typedef struct home_state {
     bs_home_rows rows;
     int row;                    /* the focused row (bs_home_row_kind); -1 = nothing to focus */
@@ -378,6 +381,7 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
         if (!row->count)
             continue;
         int s = bs_model_add_section(model, BS_SECTION_ROW, bs_home_row_title((bs_home_row_kind)r), 0);
+        bs_model_section_set_row_id(model, s, r); /* stable whichever rows show (US-13) */
         bool posters = r == BS_HOME_RECENT_MOVIES;
         for (size_t i = 0; i < row->count; i++) {
             const bs_home_card *c = &row->cards[i];

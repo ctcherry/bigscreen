@@ -65,5 +65,6 @@ const bs_screen_ops bs_screen_playback = {
     .on_action = on_action,
     .build_model = build_model,
     .wants_releases = true,
+    .no_rail = true,
     .on_focus = on_focus,
 };
