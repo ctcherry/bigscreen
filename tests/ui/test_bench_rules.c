@@ -550,8 +550,166 @@ static void test_one_late_frame_back_fails_however_many_frames_were_fine(void)
     CHECK(bs_bench_back_judge(&none, 3) == BS_BENCH_BACK_SKIP);
 }
 
+/* Ticket 85 (US-4): the script checks the Screen Model where it matters. */
+static bs_model_screen t_screens[2];
+static bs_model_section t_sections[3];
+static bs_model_item t_items[3][28];
+static bs_model_section t_over[1];
+static bs_model_item t_over_items[2];
+
+static bs_screen_model a_model(bs_screen_kind content)
+{
+    memset(t_screens, 0, sizeof t_screens);
+    memset(t_sections, 0, sizeof t_sections);
+    memset(t_items, 0, sizeof t_items);
+    t_screens[0].kind = content;
+    for (int i = 0; i < 3; i++)
+        t_sections[i].items = t_items[i];
+    bs_screen_model m = {.screens = t_screens, .screen_count = 1, .content_screen = 0, .sections = t_sections,
+                         .focus = {-1, -1}};
+    m.rail.focus_entry = -1;
+    return m;
+}
+
+/* The Movies grid: its sort and filter header, the grid, the letter strip. */
+static bs_screen_model a_grid(bool strip)
+{
+    bs_screen_model m = a_model(BS_SCREEN_movies_grid);
+    t_sections[0].kind = BS_SECTION_BUTTONS;
+    t_sections[0].item_count = 2;
+    t_items[0][0].lines[0] = (char *)"Sort";
+    t_sections[1].kind = BS_SECTION_GRID;
+    t_sections[1].columns = 7;
+    t_sections[1].item_count = 20;
+    for (int i = 0; i < 20; i++)
+        t_items[1][i].subject.kind = BS_SUBJECT_MOVIE;
+    t_sections[2].kind = BS_SECTION_LETTER_STRIP;
+    t_sections[2].item_count = 27;
+    m.section_count = strip ? 3 : 2;
+    m.focus = (bs_focus){1, 9};
+    return m;
+}
+
+static void test_the_grid_check_wants_a_movie_focused_with_the_strip_there(void)
+{
+    char saw[160];
+    bs_screen_model m = a_grid(true);
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_GRID, saw, sizeof saw));
+    m.focus = (bs_focus){0, 0}; /* the reviewer's case: Up past the top row reaches Sort */
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_GRID, saw, sizeof saw));
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_GRID_SCREEN, saw, sizeof saw)); /* before standby, hidden */
+    CHECK_STR(saw, "saw movies_grid, focus 0/0 \"Sort\"");
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_STRIP_TOP, NULL, 0)); /* so no Select there */
+    m = a_grid(false); /* sorted otherwise: no strip */
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_GRID, saw, sizeof saw));
+    m = a_grid(true);
+    m.rail.focused = true;
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_GRID, saw, sizeof saw));
+    m = a_grid(true);
+    m.overlay.active = true;
+    m.overlay.kind = BS_SCREEN_menu;
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_GRID, saw, sizeof saw));
+    CHECK_STR(saw, "saw movies_grid, menu over it, focus 0/0");
+}
+
+static void test_the_strip_checks_want_focus_on_it(void)
+{
+    bs_screen_model m = a_grid(true);
+    m.focus = (bs_focus){2, 0};
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_STRIP_TOP, NULL, 0));
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_STRIP, NULL, 0));
+    m.focus = (bs_focus){2, 5};
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_STRIP_TOP, NULL, 0));
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_STRIP, NULL, 0));
+    m.focus = (bs_focus){1, 6};
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_STRIP, NULL, 0));
+}
+
+static void test_select_on_a_movie_page_only_on_play(void)
+{
+    char saw[160];
+    bs_screen_model m = a_model(BS_SCREEN_movie_page);
+    t_sections[0].kind = BS_SECTION_BUTTONS;
+    t_sections[0].item_count = 3;
+    t_items[0][0].lines[0] = (char *)"Play";
+    t_items[0][0].primary = true;
+    t_items[0][1].lines[0] = (char *)"Play from start";
+    t_items[0][2].lines[0] = (char *)"Mark watched";
+    m.section_count = 1;
+    m.focus = (bs_focus){0, 0};
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_PLAY, saw, sizeof saw));
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_MOVIE_PAGE, saw, sizeof saw));
+    m.focus = (bs_focus){0, 2}; /* the open-loop script's second round landed here and marked the Movie */
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_PLAY, saw, sizeof saw));
+    CHECK_STR(saw, "saw movie_page, focus 0/2 \"Mark watched\"");
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_GRID, saw, sizeof saw));
+}
+
+static void test_overlays_playback_home_and_the_rail(void)
+{
+    char saw[160];
+    bs_screen_model m = a_model(BS_SCREEN_playback);
+    m.playback.phase = BS_PLAYBACK_PLAYING;
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_PLAYING, saw, sizeof saw));
+    m.playback.phase = BS_PLAYBACK_MESSAGE;
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_PLAYING, saw, sizeof saw));
+
+    m.playback.phase = BS_PLAYBACK_PAUSED;
+    t_over[0] = (bs_model_section){.kind = BS_SECTION_BUTTONS, .items = t_over_items, .item_count = 2};
+    t_over_items[0] = (bs_model_item){.lines = {(char *)"Keep watching"}};
+    t_over_items[1] = (bs_model_item){.lines = {(char *)"Stop"}};
+    m.overlay = (bs_model_overlay){.active = true, .kind = BS_SCREEN_exit_confirm, .sections = t_over,
+                                   .section_count = 1, .focus = {0, 0}};
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_STOP_ASKED, saw, sizeof saw)); /* Right not taken yet */
+    CHECK_STR(saw, "saw playback, exit_confirm over it, focus 0/0 \"Keep watching\"");
+    m.overlay.focus.item = 1;
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_STOP_ASKED, saw, sizeof saw));
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_MENU, saw, sizeof saw));
+    m.overlay.kind = BS_SCREEN_menu;
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_MENU, saw, sizeof saw));
+    m.help.active = true; /* the keys overlay over it */
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_MENU, saw, sizeof saw));
+
+    m = a_model(BS_SCREEN_home);
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_HOME, saw, sizeof saw));
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_RAIL_MOVIES, saw, sizeof saw));
+    m.rail.focused = true;
+    m.rail.focus_entry = BS_RAIL_HOME;
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_HOME, saw, sizeof saw));
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_RAIL_MOVIES, saw, sizeof saw));
+    m.rail.focus_entry = BS_RAIL_MOVIES;
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_RAIL_MOVIES, saw, sizeof saw));
+    CHECK_STR(bs_bench_expect_name(BS_BENCH_EXPECT_RAIL_MOVIES), "the rail with focus on Movies");
+}
+
+static void test_the_bench_refuses_a_grid_not_sorted_a_to_z_or_filtered(void)
+{
+    char out[320];
+    CHECK(!bs_bench_grid_refuses("Movies", true, "A–Z", false, out, sizeof out));
+    CHECK(bs_bench_grid_refuses("Movies", false, "Recently Added", false, out, sizeof out));
+    CHECK_CONTAINS(out, "the Movies grid is sorted Recently Added; the bench's script needs both grids sorted A-Z");
+    CHECK(bs_bench_grid_refuses("Series", true, "A–Z", true, out, sizeof out));
+    CHECK_CONTAINS(out, "the Series grid is filtered to Unwatched only;");
+    CHECK(bs_bench_grid_refuses("Series", false, "Year", true, out, sizeof out));
+    CHECK_CONTAINS(out, "the Series grid is sorted Year and filtered to Unwatched only;");
+}
+
+static void test_state_writes_fail_and_a_return_that_never_played_is_skipped(void)
+{
+    CHECK(bs_bench_state_untouched(7, 7));
+    CHECK(!bs_bench_state_untouched(7, 8));
+    CHECK(bs_bench_return_skipped(0));
+    CHECK(!bs_bench_return_skipped(3));
+}
+
 int main(void)
 {
+    RUN(test_the_grid_check_wants_a_movie_focused_with_the_strip_there);
+    RUN(test_the_strip_checks_want_focus_on_it);
+    RUN(test_select_on_a_movie_page_only_on_play);
+    RUN(test_overlays_playback_home_and_the_rail);
+    RUN(test_the_bench_refuses_a_grid_not_sorted_a_to_z_or_filtered);
+    RUN(test_state_writes_fail_and_a_return_that_never_played_is_skipped);
     RUN(test_an_interval_misses_vsyncs_past_one_and_a_half_periods);
     RUN(test_one_late_frame_back_fails_however_many_frames_were_fine);
     RUN(test_threads_that_start_or_end_count_as_wakeups);

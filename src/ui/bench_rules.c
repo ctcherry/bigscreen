@@ -421,6 +421,171 @@ void bs_bench_back_add(bs_bench_back *b, double interval_ms, double period_ms)
         b->longest_ms = interval_ms;
 }
 
+static const char *const expect_names[BS_BENCH_EXPECT_COUNT] = {
+    [BS_BENCH_EXPECT_HOME] = "Home, nothing over it, the rail without focus",
+    [BS_BENCH_EXPECT_RAIL_MOVIES] = "the rail with focus on Movies",
+    [BS_BENCH_EXPECT_GRID] = "the Movies grid sorted A-Z, focus on a Movie",
+    [BS_BENCH_EXPECT_STRIP_TOP] = "the Movies grid's letter strip, focus on '#'",
+    [BS_BENCH_EXPECT_STRIP] = "the Movies grid's letter strip with focus",
+    [BS_BENCH_EXPECT_MOVIE_PAGE] = "a Movie page, nothing over it",
+    [BS_BENCH_EXPECT_PLAY] = "a Movie page, focus on Play",
+    [BS_BENCH_EXPECT_MENU] = "the Menu",
+    [BS_BENCH_EXPECT_PLAYING] = "the playback screen, playing",
+    [BS_BENCH_EXPECT_STOP_ASKED] = "\"Stop watching?\", focus on Stop",
+    [BS_BENCH_EXPECT_GRID_SCREEN] = "the Movies grid, nothing over it",
+};
+
+const char *bs_bench_expect_name(bs_bench_expect e)
+{
+    return (int)e >= 0 && e < BS_BENCH_EXPECT_COUNT ? expect_names[e] : "?";
+}
+
+static const char *const screen_names[] = {
+#define BS_SCREEN(name) #name,
+#include "core/screens/screen_list.h"
+#undef BS_SCREEN
+};
+
+static const char *screen_name(bs_screen_kind k)
+{
+    return (int)k >= 0 && k < BS_SCREEN_KIND_COUNT ? screen_names[k] : "?";
+}
+
+static const bs_model_screen *content_of(const bs_screen_model *m)
+{
+    if (m->content_screen < 0 || (size_t)m->content_screen >= m->screen_count)
+        return NULL;
+    return &m->screens[m->content_screen];
+}
+
+static bool content_is(const bs_screen_model *m, bs_screen_kind k)
+{
+    const bs_model_screen *c = content_of(m);
+    return c && c->kind == k;
+}
+
+static bool nothing_over(const bs_screen_model *m) { return !m->overlay.active && !m->help.active; }
+
+static const bs_model_section *focused_section(const bs_screen_model *m)
+{
+    if (m->focus.section < 0 || (size_t)m->focus.section >= m->section_count)
+        return NULL;
+    return &m->sections[m->focus.section];
+}
+
+static const bs_model_item *focused_item(const bs_screen_model *m)
+{
+    const bs_model_section *s = focused_section(m);
+    if (!s || m->focus.item < 0 || (size_t)m->focus.item >= s->item_count)
+        return NULL;
+    return &s->items[m->focus.item];
+}
+
+static const bs_model_item *overlay_focused(const bs_screen_model *m)
+{
+    const bs_model_overlay *o = &m->overlay;
+    if (!o->active || o->focus.section < 0 || (size_t)o->focus.section >= o->section_count)
+        return NULL;
+    const bs_model_section *s = &o->sections[o->focus.section];
+    if (o->focus.item < 0 || (size_t)o->focus.item >= s->item_count)
+        return NULL;
+    return &s->items[o->focus.item];
+}
+
+static bool has_section(const bs_screen_model *m, bs_section_kind kind)
+{
+    for (size_t i = 0; i < m->section_count; i++)
+        if (m->sections[i].kind == kind)
+            return true;
+    return false;
+}
+
+static bool on_strip(const bs_screen_model *m)
+{
+    const bs_model_section *s = focused_section(m);
+    return content_is(m, BS_SCREEN_movies_grid) && nothing_over(m) && s && s->kind == BS_SECTION_LETTER_STRIP &&
+           focused_item(m);
+}
+
+bool bs_bench_expect_check(const bs_screen_model *m, bs_bench_expect e, char *saw, size_t n)
+{
+    const bs_model_item *item = focused_item(m);
+    const bs_model_section *sec = focused_section(m);
+    bool ok = false;
+    switch (e) {
+    case BS_BENCH_EXPECT_HOME:
+        ok = content_is(m, BS_SCREEN_home) && nothing_over(m) && !m->rail.focused;
+        break;
+    case BS_BENCH_EXPECT_RAIL_MOVIES:
+        ok = nothing_over(m) && m->rail.focused && m->rail.focus_entry == BS_RAIL_MOVIES;
+        break;
+    case BS_BENCH_EXPECT_GRID:
+        ok = content_is(m, BS_SCREEN_movies_grid) && nothing_over(m) && !m->rail.focused &&
+             has_section(m, BS_SECTION_LETTER_STRIP) && sec && sec->kind == BS_SECTION_GRID && item &&
+             item->subject.kind == BS_SUBJECT_MOVIE;
+        break;
+    case BS_BENCH_EXPECT_STRIP_TOP:
+        ok = on_strip(m) && m->focus.item == 0;
+        break;
+    case BS_BENCH_EXPECT_STRIP:
+        ok = on_strip(m);
+        break;
+    case BS_BENCH_EXPECT_MOVIE_PAGE:
+        ok = content_is(m, BS_SCREEN_movie_page) && nothing_over(m);
+        break;
+    case BS_BENCH_EXPECT_PLAY:
+        ok = content_is(m, BS_SCREEN_movie_page) && nothing_over(m) && !m->rail.focused && item && item->primary &&
+             !item->disabled;
+        break;
+    case BS_BENCH_EXPECT_MENU:
+        ok = m->overlay.active && m->overlay.kind == BS_SCREEN_menu && !m->help.active;
+        break;
+    case BS_BENCH_EXPECT_PLAYING:
+        ok = content_is(m, BS_SCREEN_playback) && m->playback.phase == BS_PLAYBACK_PLAYING;
+        break;
+    case BS_BENCH_EXPECT_GRID_SCREEN:
+        ok = content_is(m, BS_SCREEN_movies_grid) && nothing_over(m);
+        break;
+    case BS_BENCH_EXPECT_STOP_ASKED: {
+        const bs_model_item *o = overlay_focused(m);
+        ok = m->overlay.kind == BS_SCREEN_exit_confirm && !m->help.active && o && o->lines[0] &&
+             strcmp(o->lines[0], "Stop") == 0;
+        break;
+    }
+    default:
+        break;
+    }
+    if (!ok && saw && n) {
+        const bs_model_screen *c = content_of(m);
+        const bs_model_item *o = overlay_focused(m);
+        const bs_model_item *f = m->overlay.active ? o : item;
+        snprintf(saw, n, "saw %s%s%s%s%s, focus %s%d/%d%s%s%s", c ? screen_name(c->kind) : "no screen",
+                 m->overlay.active ? ", " : "", m->overlay.active ? screen_name(m->overlay.kind) : "",
+                 m->overlay.active ? " over it" : "", m->help.active ? ", the keys overlay up" : "",
+                 m->rail.focused ? "on the rail " : "", m->overlay.active ? m->overlay.focus.section : m->focus.section,
+                 m->overlay.active ? m->overlay.focus.item : m->focus.item, f && f->lines[0] ? " \"" : "",
+                 f && f->lines[0] ? f->lines[0] : "", f && f->lines[0] ? "\"" : "");
+    }
+    return ok;
+}
+
+bool bs_bench_grid_refuses(const char *grid, bool az, const char *sort_label, bool unwatched_only, char *out,
+                           size_t n)
+{
+    if (az && !unwatched_only)
+        return false;
+    snprintf(out, n,
+             "the %s grid is %s%s%s; the bench's script needs both grids sorted A-Z with no filter. Set its Sort "
+             "to A-Z and Unwatched only to Off (above the grid) and run the bench again",
+             grid, az ? "" : "sorted ", az ? "" : (sort_label ? sort_label : "otherwise"),
+             unwatched_only ? (az ? "filtered to Unwatched only" : " and filtered to Unwatched only") : "");
+    return true;
+}
+
+bool bs_bench_state_untouched(uint64_t before, uint64_t after) { return after == before; }
+
+bool bs_bench_return_skipped(size_t returns) { return returns == 0; }
+
 bs_bench_back_verdict bs_bench_back_judge(const bs_bench_back *b, size_t returns)
 {
     if (!returns || !b->intervals)

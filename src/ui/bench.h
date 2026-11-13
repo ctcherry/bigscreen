@@ -4,7 +4,16 @@
  * it against the agreed bars (spec, "Outside the automated seams").
  *
  * The loop calls these hooks and nothing else; the script drives the core
- * only through bs_core_on_key / bs_core_on_action, like a Household would.
+ * only through Actions (bs_core_on_action, and bs_core_on_held_action for
+ * holds), so the Household's [keys] can't change what it does (ticket 85).
+ * It is closed-loop where it matters: each phase starts with a check of the
+ * Screen Model, each navigation is followed by one, and Select is sent only
+ * when the focused item is the one the script means; a check that fails
+ * stops the run, named by its step. It refuses to start unless both grids
+ * are sorted A-Z with no filter, and a run that wrote any of the
+ * Household's state to state.db fails (bs_core_household_writes). When Play
+ * shows a message (no Movie file reachable), the rest of the return phase
+ * and its bars are skipped, and the report says so.
  * Phases: load (start to Home with cards, plus a settle), idle, home-scroll,
  * home-fanart (cross-fades), movies-grid, fast-scroll (Down held through
  * the Movies grid at the key repeat, then letter-strip jumps; the grid

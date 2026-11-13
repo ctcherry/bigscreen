@@ -25,6 +25,9 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+
+#include "core/screen_model.h"
 
 #define BS_BENCH_IDLE_WAKE_BAR_PER_S 1.0
 /* A driver/OS thread waking this often counts as one of the "driver
@@ -105,6 +108,47 @@ typedef enum bs_bench_back_verdict {
     BS_BENCH_BACK_SKIP, /* the playback screen never came up, or no interval to judge */
 } bs_bench_back_verdict;
 bs_bench_back_verdict bs_bench_back_judge(const bs_bench_back *b, size_t returns);
+
+/*
+ * The script is closed-loop where it matters (ticket 85, US-4): before each
+ * phase's first step and after each navigation it checks the Screen Model,
+ * and it never sends Select unless the focused item is the one it means.
+ * A check that fails stops the run, named by the step (ticket 80's bar).
+ */
+typedef enum bs_bench_expect {
+    BS_BENCH_EXPECT_HOME,        /* Home is the content screen, nothing over it, the rail without focus */
+    BS_BENCH_EXPECT_RAIL_MOVIES, /* the rail has focus, on Movies */
+    BS_BENCH_EXPECT_GRID,        /* the Movies grid, nothing over it, its letter strip shown, focus on a Movie */
+    BS_BENCH_EXPECT_STRIP_TOP,   /* the Movies grid, focus on the letter strip's first slot, '#' */
+    BS_BENCH_EXPECT_STRIP,       /* the Movies grid, focus on the letter strip */
+    BS_BENCH_EXPECT_MOVIE_PAGE,  /* a Movie page, nothing over it */
+    BS_BENCH_EXPECT_PLAY,        /* a Movie page, focus on its primary button (Play, Resume) */
+    BS_BENCH_EXPECT_MENU,        /* the Menu over the content */
+    BS_BENCH_EXPECT_PLAYING,     /* the playback screen, playing */
+    BS_BENCH_EXPECT_STOP_ASKED,  /* "Stop watching?" up, focus on "Stop" */
+    BS_BENCH_EXPECT_GRID_SCREEN, /* the Movies grid, nothing over it (focus anywhere on it) */
+    BS_BENCH_EXPECT_COUNT
+} bs_bench_expect;
+/* "the Movies grid with focus on a Movie", for the failing bar. */
+const char *bs_bench_expect_name(bs_bench_expect e);
+/* True when the model is as `e` says; otherwise `saw` (may be NULL) says
+ * what it is: "saw movie_page, the menu over it, focus 0/2". */
+bool bs_bench_expect_check(const bs_screen_model *m, bs_bench_expect e, char *saw, size_t n);
+
+/* The script needs both grids sorted A–Z with no filter (ticket 85: its
+ * letter-strip steps, and with another sort its Ups reach the header,
+ * where Select would change and save the sort). True, with the sentence
+ * the bench refuses to start with in `out`, when `grid` ("Movies",
+ * "Series") isn't. */
+bool bs_bench_grid_refuses(const char *grid, bool az, const char *sort_label, bool unwatched_only, char *out,
+                           size_t n);
+/* No row of the Household's state written during the run (ticket 85:
+ * bs_core_household_writes before the script and at its end). */
+bool bs_bench_state_untouched(uint64_t before, uint64_t after);
+/* The return phase never played (no Movie file reachable, so the playback
+ * screen showed a message): its bars are skipped, not judged on the
+ * message screen's frames (ticket 85, US-4 C). */
+bool bs_bench_return_skipped(size_t returns);
 
 /* Driver/OS threads that woke in a window, by module (Windows) or comm
  * (Linux), most wakeups first. */

@@ -9,7 +9,6 @@
 #include <string.h>
 
 #include "core/action.h"
-#include "core/input_mapper.h"
 #include "core/log.h"
 #include "core/util.h"
 #include "osfile/osfile.h"
@@ -164,7 +163,25 @@ typedef struct phase {
     char back_note[96];
 } phase;
 
-typedef enum step_kind { S_PHASE, S_KEY, S_ACT, S_MIN, S_RESTORE, S_HOLD, S_DPMS, S_ANNOUNCE, S_END } step_kind;
+/* S_ACT: an Action tapped; S_HELD_*: one held (ticket 85: never keys).
+ * S_CHECK: the model as `arg` (a bs_bench_expect) says, or the run stops.
+ * S_TO_COLUMN0: Lefts to the grid row's first column. S_RETURN_END: the
+ * return phase's steps end (where a skipped return phase resumes). */
+typedef enum step_kind {
+    S_PHASE,
+    S_ACT,
+    S_HELD_DOWN,
+    S_HELD_UP,
+    S_CHECK,
+    S_TO_COLUMN0,
+    S_RETURN_END,
+    S_MIN,
+    S_RESTORE,
+    S_HOLD,
+    S_DPMS,
+    S_ANNOUNCE,
+    S_END
+} step_kind;
 typedef struct step {
     double at;
     step_kind kind;
@@ -244,8 +261,13 @@ struct bs_bench {
     int cur;
     int last_phase;     /* the last phase entered, -1 none (for "stopped after ...") */
     bool complete;      /* the script reached S_END (ticket 80) */
-    char stop_why[200]; /* why the script stopped itself, "" none */
-    char stop_note[320];
+    char stop_why[320]; /* why the script stopped itself, "" none */
+    char stop_note[480];
+    bool refused;        /* the grids weren't A-Z and unfiltered: the script never started (ticket 85) */
+    bool skipping;       /* Play showed a message: the return phase's steps are skipped */
+    bool return_skipped; /* ... and so are its bars */
+    bool writes_known;   /* the Household's state writes were read when the script started */
+    uint64_t writes0, writes1; /* bs_core_household_writes then, and at the last poll */
     bs_textures *tex; /* the art cache, for the per-phase art counts; NULL until the renderer exists */
     phase ph[P_COUNT];
 
@@ -414,109 +436,139 @@ static void add_step(bs_bench *b, double at, step_kind kind, const char *name, i
     b->steps[b->nsteps++] = (step){at, kind, name, arg};
 }
 
-static void key_tap(bs_bench *b, double t, const char *name)
+/* A tap: the Action's press and release (ticket 85: Actions, not keys, so
+ * the Household's [keys] can't change what the script does). */
+static void tap(bs_bench *b, double t, bs_action a) { add_step(b, t, S_ACT, NULL, (int)a); }
+/* A hold, through the core's held-action entry: the Input Mapper's repeat
+ * runs as for a held key. */
+static void hold(bs_bench *b, double t, bs_action a, double ms)
 {
-    add_step(b, t, S_KEY, name, 1);
-    add_step(b, t + 40, S_KEY, name, 0);
+    add_step(b, t, S_HELD_DOWN, NULL, (int)a);
+    add_step(b, t + ms, S_HELD_UP, NULL, (int)a);
 }
-static void key_hold(bs_bench *b, double t, const char *name, double ms)
-{
-    add_step(b, t, S_KEY, name, 1);
-    add_step(b, t + ms, S_KEY, name, 0);
-}
+/* The model must be as `e` says at t, or the run stops there (ticket 85).
+ * `name` names the step in the failing bar. */
+static void expect(bs_bench *b, double t, bs_bench_expect e, const char *name) { add_step(b, t, S_CHECK, name, (int)e); }
 
 /* The Household's tour, in the order that keeps focus predictable. `k` scales
- * the holds and the idle for a short mechanics run. */
+ * the holds and the idle for a short mechanics run. Closed-loop where it
+ * matters (ticket 85): each phase starts with a check of the model, each
+ * navigation is followed by one, and every Select is preceded by one on the
+ * item it means. */
 static void build_script(bs_bench *b)
 {
     double k = b->short_run ? 0.25 : 1.0;
     double t = 0;
+    expect(b, t, BS_BENCH_EXPECT_HOME, "before idle");
     add_step(b, t, S_PHASE, NULL, P_IDLE);
     t += 10000 * k;
 
     /* Home: along the first row (taps, then a long hold so the repeat runs). */
+    expect(b, t, BS_BENCH_EXPECT_HOME, "before home-scroll");
     add_step(b, t, S_PHASE, NULL, P_HOME_SCROLL);
     for (int i = 0; i < 6; i++, t += 300)
-        key_tap(b, t, "Right");
+        tap(b, t, BS_ACTION_RIGHT);
     t += 400;
-    key_hold(b, t, "Right", 2600 * k);
+    hold(b, t, BS_ACTION_RIGHT, 2600 * k);
     t += 2600 * k + 600;
-    key_hold(b, t, "Left", 1600 * k);
+    hold(b, t, BS_ACTION_LEFT, 1600 * k);
     t += 1600 * k + 600;
 
     /* Home: focus moves that change the backdrop (a fanart cross-fade each). */
+    expect(b, t, BS_BENCH_EXPECT_HOME, "before home-fanart");
     add_step(b, t, S_PHASE, NULL, P_HOME_FANART);
-    static const char *fan[] = {"Down", "Right", "Right", "Up", "Right", "Down", "Left", "Down", "Left", "Up", "Up"};
+    static const bs_action fan[] = {BS_ACTION_DOWN, BS_ACTION_RIGHT, BS_ACTION_RIGHT, BS_ACTION_UP,
+                                    BS_ACTION_RIGHT, BS_ACTION_DOWN,  BS_ACTION_LEFT,  BS_ACTION_DOWN,
+                                    BS_ACTION_LEFT,  BS_ACTION_UP,    BS_ACTION_UP};
     for (size_t i = 0; i < sizeof fan / sizeof fan[0]; i++, t += 900)
-        key_tap(b, t, fan[i]);
+        tap(b, t, fan[i]);
     t += 700;
 
     /* To Movies through the rail (unmeasured). */
     add_step(b, t, S_PHASE, NULL, -1);
     for (int i = 0; i < 40; i++)
-        add_step(b, t, S_ACT, NULL, BS_ACTION_LEFT);
-    add_step(b, t + 100, S_ACT, NULL, BS_ACTION_DOWN);
-    add_step(b, t + 200, S_ACT, NULL, BS_ACTION_SELECT);
+        tap(b, t, BS_ACTION_LEFT);
+    tap(b, t + 100, BS_ACTION_DOWN);
+    expect(b, t + 200, BS_BENCH_EXPECT_RAIL_MOVIES, "Select on the rail's Movies");
+    tap(b, t + 200, BS_ACTION_SELECT);
     t += 2500;
 
+    expect(b, t, BS_BENCH_EXPECT_GRID, "before movies-grid");
     add_step(b, t, S_PHASE, NULL, P_MOVIES_GRID);
-    key_hold(b, t, "Down", 5000 * k);
+    hold(b, t, BS_ACTION_DOWN, 5000 * k);
     t += 5000 * k + 700;
-    key_hold(b, t, "Up", 3000 * k);
+    hold(b, t, BS_ACTION_UP, 3000 * k);
     t += 3000 * k + 700;
     for (int i = 0; i < 5; i++, t += 300)
-        key_tap(b, t, "PageDown");
+        tap(b, t, BS_ACTION_PAGE_DOWN);
     t += 500;
-    key_hold(b, t, "Right", 2500 * k);
+    hold(b, t, BS_ACTION_RIGHT, 2500 * k);
     t += 2500 * k + 700;
-    key_tap(b, t, "End");
+    tap(b, t, BS_ACTION_LAST);
     t += 1500;
-    key_tap(b, t, "Home");
+    tap(b, t, BS_ACTION_FIRST);
     t += 1500;
 
-    /* Fast scroll (ticket 31). The grid must be sorted A-Z (the default).
-     * Unmeasured: Right onto the letter strip (where the hold Right above
-     * ends), up to '#' and Select, back to the top. Then Down held through
-     * the whole grid at the key repeat (16 rows a second after 2 s; 12 s
-     * reaches about 170 rows), then twice: Right to the strip, 8 letters
-     * up, Select to jump. */
+    /* Fast scroll (ticket 31). The grid must be sorted A-Z (the default;
+     * the bench refuses to start otherwise, ticket 85). Unmeasured: Right
+     * onto the letter strip (where the hold Right above ends), up to '#'
+     * and Select, back to the top. Then Down held through the whole grid at
+     * the key repeat (16 rows a second after 2 s; 12 s reaches about 170
+     * rows), then twice: Right to the strip, 8 letters up, Select to jump. */
     add_step(b, t, S_PHASE, NULL, -1);
     for (int i = 0; i < 8; i++, t += 80)
-        key_tap(b, t, "Right");
+        tap(b, t, BS_ACTION_RIGHT);
     for (int i = 0; i < 27; i++, t += 80)
-        key_tap(b, t, "Up");
-    key_tap(b, t, "Return");
+        tap(b, t, BS_ACTION_UP);
+    expect(b, t, BS_BENCH_EXPECT_STRIP_TOP, "Select on the letter strip's '#'");
+    tap(b, t, BS_ACTION_SELECT);
     t += 2000;
+    expect(b, t, BS_BENCH_EXPECT_GRID, "before fast-scroll");
     add_step(b, t, S_PHASE, NULL, P_FAST_SCROLL);
-    key_hold(b, t, "Down", 12000 * k);
+    hold(b, t, BS_ACTION_DOWN, 12000 * k);
     t += 12000 * k + 1500;
     for (int j = 0; j < 2; j++) {
         for (int i = 0; i < 7; i++, t += 150)
-            key_tap(b, t, "Right");
+            tap(b, t, BS_ACTION_RIGHT);
         t += 300;
         for (int i = 0; i < 8; i++, t += 150)
-            key_tap(b, t, "Up");
+            tap(b, t, BS_ACTION_UP);
         t += 300;
-        key_tap(b, t, "Return");
+        expect(b, t, BS_BENCH_EXPECT_STRIP, j ? "the second letter jump's Select" : "the first letter jump's Select");
+        tap(b, t, BS_ACTION_SELECT);
         t += 2000;
     }
 
+    /* Unmeasured: back to the row's first column, so the six Rights below
+     * stay in the row (a Right from its last column would enter the strip,
+     * and the next Select would jump instead of opening a Movie). */
+    add_step(b, t, S_PHASE, NULL, -1);
+    expect(b, t, BS_BENCH_EXPECT_GRID, "after the letter jumps");
+    add_step(b, t, S_TO_COLUMN0, "to the row's first column", 0);
+    t += 1000;
+
     /* Pages: open a Movie page, move, open the Menu, close both; three Movies. */
+    expect(b, t, BS_BENCH_EXPECT_GRID, "before pages");
     add_step(b, t, S_PHASE, NULL, P_PAGES);
     for (int m = 0; m < 3; m++) {
-        key_tap(b, t, "Return");
+        expect(b, t, BS_BENCH_EXPECT_GRID, "Select to open a Movie page (pages)");
+        tap(b, t, BS_ACTION_SELECT);
         t += 1800;
-        key_tap(b, t, "Down");
+        expect(b, t, BS_BENCH_EXPECT_MOVIE_PAGE, "the Movie page opened (pages)");
+        tap(b, t, BS_ACTION_DOWN);
         t += 500;
-        key_tap(b, t, "Up");
+        tap(b, t, BS_ACTION_UP);
         t += 500;
-        key_tap(b, t, "Menu");
+        tap(b, t, BS_ACTION_MENU);
         t += 900;
-        key_tap(b, t, "Escape");
+        expect(b, t, BS_BENCH_EXPECT_MENU, "the Menu opened (pages)");
+        tap(b, t, BS_ACTION_BACK);
         t += 700;
-        key_tap(b, t, "Escape");
+        expect(b, t, BS_BENCH_EXPECT_MOVIE_PAGE, "the Menu closed (pages)");
+        tap(b, t, BS_ACTION_BACK);
         t += 900;
-        key_tap(b, t, "Right");
+        expect(b, t, BS_BENCH_EXPECT_GRID, "the Movie page closed (pages)");
+        tap(b, t, BS_ACTION_RIGHT);
         t += 700;
     }
 
@@ -525,24 +577,35 @@ static void build_script(bs_bench *b)
      * (bench_player.h: no file, no display switch), let the playback
      * screen draw every vsync for a few seconds, Stop (stop, then Right
      * and OK in "Stop watching?", ticket 68), and watch the page's first
-     * frames back; then close it. */
+     * frames back; then close it. When Play shows a message instead (no
+     * Movie file reachable), the rest of the phase is skipped and so are
+     * its bars (ticket 85). */
+    expect(b, t, BS_BENCH_EXPECT_GRID, "before return");
     add_step(b, t, S_PHASE, NULL, P_RETURN);
     for (int m = 0; m < 3; m++) {
-        key_tap(b, t, "Return");
+        expect(b, t, BS_BENCH_EXPECT_GRID, "Select to open a Movie page (return)");
+        tap(b, t, BS_ACTION_SELECT);
         t += 2500;
-        key_tap(b, t, "Return");
+        expect(b, t, BS_BENCH_EXPECT_PLAY, "Select on the Movie page's Play");
+        tap(b, t, BS_ACTION_SELECT);
         t += 5000;
-        add_step(b, t, S_ACT, NULL, BS_ACTION_STOP);
-        add_step(b, t + 300, S_ACT, NULL, BS_ACTION_RIGHT);
-        add_step(b, t + 600, S_ACT, NULL, BS_ACTION_SELECT);
+        expect(b, t, BS_BENCH_EXPECT_PLAYING, "playing (return)");
+        tap(b, t, BS_ACTION_STOP);
+        tap(b, t + 300, BS_ACTION_RIGHT);
+        expect(b, t + 600, BS_BENCH_EXPECT_STOP_ASKED, "Select on \"Stop watching?\"'s Stop");
+        tap(b, t + 600, BS_ACTION_SELECT);
         t += 600 + 2500;
-        key_tap(b, t, "Escape");
+        expect(b, t, BS_BENCH_EXPECT_MOVIE_PAGE, "back on the Movie page (return)");
+        tap(b, t, BS_ACTION_BACK);
         t += 900;
-        key_tap(b, t, "Right");
+        expect(b, t, BS_BENCH_EXPECT_GRID, "the Movie page closed (return)");
+        tap(b, t, BS_ACTION_RIGHT);
         t += 700;
     }
+    add_step(b, t, S_RETURN_END, NULL, 0);
 
     if (b->standby_s > 0) {
+        expect(b, t, BS_BENCH_EXPECT_GRID_SCREEN, "before standby");
         add_step(b, t, S_PHASE, NULL, P_STANDBY);
         if (b->dpms) {
             /* The loop lets go of the display (keep_awake.h) before it is
@@ -552,7 +615,7 @@ static void build_script(bs_bench *b)
         }
         double len = b->standby_s * 1000.0;
         for (double u = 1000; u < len; u += 1000)
-            key_tap(b, t + u, ((int)(u / 1000) & 1) ? "Right" : "Left");
+            tap(b, t + u, ((int)(u / 1000) & 1) ? BS_ACTION_RIGHT : BS_ACTION_LEFT);
         t += len;
         add_step(b, t, S_PHASE, NULL, -1); /* the TV coming back is not measured */
         if (b->dpms) {
@@ -565,10 +628,11 @@ static void build_script(bs_bench *b)
         }
     }
 
+    expect(b, t, BS_BENCH_EXPECT_GRID_SCREEN, "before hidden");
     add_step(b, t, S_PHASE, NULL, P_HIDDEN);
     add_step(b, t, S_MIN, NULL, 0);
     for (double u = 500; u < 5000 * k + 500; u += 500)
-        key_tap(b, t + u, ((int)(u / 500) & 1) ? "Right" : "Left");
+        tap(b, t + u, ((int)(u / 500) & 1) ? BS_ACTION_RIGHT : BS_ACTION_LEFT);
     t += 5000 * k + 800;
     /* The hidden phase ends before the window is restored (ticket 82): a
      * frame drawn once it is visible again is not one drawn while hidden. */
@@ -577,7 +641,49 @@ static void build_script(bs_bench *b)
     add_step(b, t + 100, S_END, NULL, 0);
 }
 
-static void run_step(bs_bench *b, bs_core *core, const step *s, double now)
+/* An input step: only one that changed the model owes a frame (the
+ * input-to-swap latency). */
+static void input_sent(bs_bench *b, bs_core *core, uint64_t rev, double now)
+{
+    if (b->pending_input < 0 && bs_core_model(core)->revision != rev)
+        b->pending_input = now;
+}
+
+/* Stops the run at step `s` (ticket 85): ticket 80's bar names it. */
+static bool stop_at(bs_bench *b, const step *s, const char *what, const char *saw)
+{
+    snprintf(b->stop_why, sizeof b->stop_why, "%s: expected %s; %s", s->name ? s->name : "a check", what, saw);
+    BS_LOG_E("bench", "the script stopped at \"%s\": expected %s; %s", s->name ? s->name : "a check", what, saw);
+    return false;
+}
+
+/* A check of the model. False stops the run. The playing check is where a
+ * Movie without a reachable file shows: Play brings a message instead, and
+ * the rest of the return phase is skipped (ticket 85, US-4 C). */
+static bool run_check(bs_bench *b, bs_core *core, const step *s)
+{
+    const bs_screen_model *m = bs_core_model(core);
+    char saw[160];
+    bs_bench_expect e = (bs_bench_expect)s->arg;
+    if (bs_bench_expect_check(m, e, saw, sizeof saw))
+        return true;
+    if (e == BS_BENCH_EXPECT_PLAYING && m->playback.phase == BS_PLAYBACK_MESSAGE) {
+        BS_LOG_W("bench", "Play showed a message (%s): no Movie file is reachable, so the rest of the return phase "
+                 "is skipped, and its bars", m->playback.message ? m->playback.message : "no message");
+        /* The message, then the page. */
+        bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_BACK, .phase = BS_ACTION_PRESS});
+        bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_BACK, .phase = BS_ACTION_RELEASE});
+        bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_BACK, .phase = BS_ACTION_PRESS});
+        bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_BACK, .phase = BS_ACTION_RELEASE});
+        b->return_skipped = true;
+        b->skipping = true;
+        return true;
+    }
+    return stop_at(b, s, bs_bench_expect_name(e), saw);
+}
+
+/* False stops the run. */
+static bool run_step(bs_bench *b, bs_core *core, const step *s, double now)
 {
     switch (s->kind) {
     case S_PHASE:
@@ -594,17 +700,40 @@ static void run_step(bs_bench *b, bs_core *core, const step *s, double now)
             fflush(stdout);
         }
         break;
-    case S_KEY: {
-        bs_raw_key key = {.name = s->name, .kernel_code = 0, .down = s->arg != 0};
+    case S_ACT: {
         uint64_t rev = bs_core_model(core)->revision;
-        bs_core_on_key(core, &key);
-        if (s->arg && b->pending_input < 0 && bs_core_model(core)->revision != rev)
-            b->pending_input = now; /* only an input that changed the model owes a frame */
-        break;
-    }
-    case S_ACT:
         bs_core_on_action(core, &(bs_action_event){.action = (bs_action)s->arg, .phase = BS_ACTION_PRESS});
         bs_core_on_action(core, &(bs_action_event){.action = (bs_action)s->arg, .phase = BS_ACTION_RELEASE});
+        input_sent(b, core, rev, now);
+        break;
+    }
+    case S_HELD_DOWN: {
+        uint64_t rev = bs_core_model(core)->revision;
+        bs_core_on_held_action(core, "bench", (bs_action)s->arg, true);
+        input_sent(b, core, rev, now);
+        break;
+    }
+    case S_HELD_UP:
+        bs_core_on_held_action(core, "bench", (bs_action)s->arg, false);
+        break;
+    case S_CHECK:
+        return run_check(b, core, s);
+    case S_TO_COLUMN0: {
+        const bs_screen_model *m = bs_core_model(core);
+        const bs_model_section *g = m->focus.section >= 0 && (size_t)m->focus.section < m->section_count
+                                        ? &m->sections[m->focus.section]
+                                        : NULL;
+        int lefts = g && g->kind == BS_SECTION_GRID && g->columns > 0 && m->focus.item > 0
+                        ? m->focus.item % g->columns
+                        : 0;
+        for (int i = 0; i < lefts; i++) {
+            bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_LEFT, .phase = BS_ACTION_PRESS});
+            bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_LEFT, .phase = BS_ACTION_RELEASE});
+        }
+        break;
+    }
+    case S_RETURN_END:
+        b->skipping = false;
         break;
     case S_MIN:
         BS_LOG_I("bench", "minimising the window");
@@ -631,6 +760,7 @@ static void run_step(bs_bench *b, bs_core *core, const step *s, double now)
         b->complete = true;
         break;
     }
+    return true;
 }
 
 static const bs_model_screen *top_screen(const bs_screen_model *m)
@@ -638,9 +768,29 @@ static const bs_model_screen *top_screen(const bs_screen_model *m)
     return m->screen_count ? &m->screens[m->screen_count - 1] : NULL;
 }
 
+/* Before the script (ticket 85): both grids sorted A-Z with no filter, or
+ * the bench refuses to start. False refuses. */
+static bool grids_ready(bs_bench *b, bs_core *core)
+{
+    static const char *const grids[][2] = {{"movies", "Movies"}, {"series", "Series"}};
+    for (size_t i = 0; i < sizeof grids / sizeof grids[0]; i++) {
+        bool az = false, unwatched = false;
+        const char *label = NULL;
+        if (!bs_core_grid_saved(core, grids[i][0], &az, &label, &unwatched))
+            continue; /* no stores: no Home with cards either, and the cold start says so */
+        if (bs_bench_grid_refuses(grids[i][1], az, label, unwatched, b->stop_why, sizeof b->stop_why)) {
+            BS_LOG_E("bench", "refusing to start: %s", b->stop_why);
+            printf("bench: refusing to start: %s.\n", b->stop_why);
+            fflush(stdout);
+            return false;
+        }
+    }
+    return true;
+}
+
 bool bs_bench_poll(bs_bench *b, bs_core *core, double now)
 {
-    if (b->gave_up)
+    if (b->gave_up || b->refused)
         return false;
     bs_bench_player_poll(core); /* the stand-in Player's first frame (ticket 41) */
     if (b->base < 0) {
@@ -654,7 +804,13 @@ bool bs_bench_poll(bs_bench *b, bs_core *core, double now)
         bool settled = now >= b->cold_abs + SETTLE_AFTER_HOME_MS &&
                        (quiet || now >= b->cold_abs + QUIET_GIVE_UP_AFTER_HOME_MS);
         if (b->cold_ms >= 0 && settled) {
+            if (!grids_ready(b, core)) {
+                b->refused = true;
+                return false;
+            }
             b->base = now;
+            b->writes0 = b->writes1 = bs_core_household_writes(core);
+            b->writes_known = true;
             build_script(b);
             BS_LOG_I("bench", "script starts: %zu steps%s", b->nsteps,
                      quiet ? "" : " (gave up waiting for the model and the frames to hold still)");
@@ -666,13 +822,16 @@ bool bs_bench_poll(bs_bench *b, bs_core *core, double now)
         }
         return true;
     }
-    while (b->next < b->nsteps && now >= b->base + b->steps[b->next].at) {
+    bool go = true;
+    while (go && b->next < b->nsteps && now >= b->base + b->steps[b->next].at) {
         const step *s = &b->steps[b->next++];
-        run_step(b, core, s, now);
-        if (s->kind == S_END)
-            return false;
+        /* Play showed a message: the rest of the return phase isn't run. */
+        if (b->skipping && s->kind != S_RETURN_END)
+            continue;
+        go = run_step(b, core, s, now) && s->kind != S_END;
     }
-    return true;
+    b->writes1 = bs_core_household_writes(core);
+    return go;
 }
 
 bool bs_bench_display_off(const bs_bench *b) { return b && b->display_off; }
@@ -1468,6 +1627,7 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
 
         bs_bench_window_mode mode = bs_bench_phase_mode(p->frames, p->fs_frames);
         bool fs = mode == BS_BENCH_FULLSCREEN;
+        int first_bar = nb;
         if (d->animating) {
             /* Ticket 60: windowed, the cost is the bar; fullscreen, frames on
              * time are, and the cost is shown beside its GPU clock. */
@@ -1534,6 +1694,13 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             add_bar(bars, &nb, d->name, "missed vsyncs on the first frames back from playback",
                     bv == BS_BENCH_BACK_SKIP ? NAN : (double)p->back.missed, 0, "",
                     bv == BS_BENCH_BACK_PASS ? V_PASS : bv == BS_BENCH_BACK_FAIL ? V_FAIL : V_SKIP, p->back_note);
+            /* Ticket 85 (US-4 C): never played, the phase drew a message
+             * screen; none of its bars is judged on that. */
+            if (bs_bench_return_skipped(p->returns))
+                for (int k = first_bar; k < nb; k++) {
+                    bars[k].v = V_SKIP;
+                    bars[k].note = "skipped: the playback screen never came up (no Movie file reachable)";
+                }
         }
         if (jf) {
             fprintf(jf, "%s    {\"name\": \"%s\", \"description\": \"%s\", ", first_json ? "" : ",\n", d->name, d->what);
@@ -1695,6 +1862,9 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         if (p->return_storage_ms >= 0)
             printf("  (the slowest of that: %.2f ms)\n", p->return_storage_ms);
     }
+    if (b->return_skipped)
+        printf("\nthe way back from playback (ticket 41) was not measured: Play showed a message (no Movie file\n"
+               "reachable through [[path_map]]), so the rest of the return phase and all of its bars are skipped\n");
     bs_art_store_stats store;
     if (bs_art_store_read_current(&store) && store.asked != BS_ART_STORE_FILES)
         printf("\nart store (ticket 37b): %s%s, first open %.1f ms, first queries %.1f ms, import %s; %zu reads from "
@@ -1850,6 +2020,12 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
     if (b->standby_s <= 0)
         add_bar(bars, &nb, "standby", "frames drawn in standby", NAN, 0, "", V_SKIP,
                 "not run: set BIGSCREEN_BENCH_STANDBY_S on the machine with the TV");
+    if (b->writes_known) /* ticket 85: the script must not change the Household's state */
+        add_bar(bars, &nb, "run", "rows of the Household's state written to state.db", (double)(b->writes1 - b->writes0),
+                0, "", bs_bench_state_untouched(b->writes0, b->writes1) ? V_PASS : V_FAIL,
+                bs_bench_state_untouched(b->writes0, b->writes1)
+                    ? NULL
+                    : "a sort, filter, Watch State, follow or track choice was saved during the run");
     if (!b->complete) /* ticket 80: the phases so far may all hold; the run doesn't */
         add_bar(bars, &nb, "run", "the script ran to its end", NAN, NAN, "", V_FAIL, b->stop_note);
 
