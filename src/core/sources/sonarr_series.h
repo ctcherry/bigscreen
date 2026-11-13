@@ -90,6 +90,7 @@ typedef struct bs_episode_list {
     size_t count;
     bs_episode_file *files;
     size_t file_count;
+    bool files_sorted;  /* files are ordered by sonarr_id, no id twice */
 } bs_episode_list;
 
 void bs_episode_list_clear(bs_episode_list *list);

@@ -65,7 +65,22 @@ void bs_episode_list_clear(bs_episode_list *list)
 
 const bs_episode_file *bs_episode_list_file(const bs_episode_list *list, int64_t file_id)
 {
-    for (size_t i = 0; file_id > 0 && i < list->file_count; i++)
+    if (file_id <= 0)
+        return NULL;
+    if (list->files_sorted) {
+        size_t lo = 0, hi = list->file_count;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (list->files[mid].sonarr_id == file_id)
+                return &list->files[mid];
+            if (list->files[mid].sonarr_id < file_id)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        return NULL;
+    }
+    for (size_t i = 0; i < list->file_count; i++)
         if (list->files[i].sonarr_id == file_id)
             return &list->files[i];
     return NULL;
@@ -196,7 +211,7 @@ static char *episode_raw_json(yyjson_val *obj)
 static void add_file(bs_episode_list *list, yyjson_val *file, size_t *cap)
 {
     int64_t id = bs_json_int(file, "id", 0, BS_JSON_ID_MAX);
-    if (id <= 0 || bs_episode_list_file(list, id))
+    if (id <= 0)
         return;
     if (list->file_count == *cap) {
         *cap = *cap ? *cap * 2 : 16;
@@ -213,6 +228,32 @@ static void add_file(bs_episode_list *list, yyjson_val *file, size_t *cap)
     int64_t ms;
     if (bs_parse_iso8601_ms(bs_json_str(file, "dateAdded"), &ms))
         f->date_added_ms = ms;
+}
+
+static int file_id_cmp(const void *a, const void *b)
+{
+    int64_t x = ((const bs_episode_file *)a)->sonarr_id, y = ((const bs_episode_file *)b)->sonarr_id;
+    return x < y ? -1 : x > y;
+}
+
+/* Orders the files by id and drops the repeats (a file shared by several
+ * Episodes comes once per Episode; the records are the same), so a lookup
+ * is a binary search. */
+static void sort_files(bs_episode_list *list)
+{
+    if (list->file_count > 1)
+        qsort(list->files, list->file_count, sizeof *list->files, file_id_cmp);
+    size_t kept = 0;
+    for (size_t i = 0; i < list->file_count; i++) {
+        if (kept && list->files[kept - 1].sonarr_id == list->files[i].sonarr_id) {
+            free(list->files[i].path);
+            free(list->files[i].raw_json);
+            continue;
+        }
+        list->files[kept++] = list->files[i];
+    }
+    list->file_count = kept;
+    list->files_sorted = true;
 }
 
 static bool read_episode(yyjson_val *obj, const char *series_key, bs_episode *e)
@@ -312,6 +353,7 @@ bool bs_sonarr_parse_episodes(const char *json, size_t len, const char *series_k
     if (dropped)
         BS_LOG_W("sonarr", "%s: %zu Episode record%s repeated an earlier one's key and %s ignored", series_key, dropped,
                  dropped == 1 ? "" : "s", dropped == 1 ? "was" : "were");
+    sort_files(out);
     /* An Episode whose file wasn't included has nothing to play. */
     for (size_t k = 0; k < out->count; k++)
         if (out->items[k].file_id && !bs_episode_list_file(out, out->items[k].file_id))
