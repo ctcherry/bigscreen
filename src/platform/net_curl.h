@@ -26,10 +26,14 @@ typedef void (*bs_net_done_fn)(void *ctx, bs_http_response *response);
 
 /* Queues a GET. `accept` is the Accept header ("application/json",
  * "image/jpeg"). `done` is called exactly once, also when the thread shuts down
- * first (outcome BS_HTTP_FAILED, "cancelled"). */
+ * first (outcome BS_HTTP_FAILED, "cancelled"). A submit while it shuts down,
+ * also one from inside a `done`, is only queued and cancelled after the
+ * submitter returns, never inside the call, so the calls never nest. */
 void bs_net_submit(const bs_http_request *request, const char *accept, bs_net_done_fn done, void *ctx);
 
-/* Stops the thread, cancelling what is in flight (each `done` is called).
+/* Stops the thread, cancelling what is in flight (each `done` is called,
+ * on the network thread; one submitted from another thread after the
+ * thread's last look is cancelled on the caller's thread after the join).
  * Safe to call when it never started. A later submit starts it again. */
 void bs_net_shutdown(void);
 

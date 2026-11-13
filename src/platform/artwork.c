@@ -253,11 +253,13 @@ static bool is_idle(const bs_artwork *a)
 }
 
 /* Takes the downloads that may start now (under the lock); the caller
- * submits them after unlocking, since a submit may call back at once. */
+ * submits them after unlocking, since a submit may call back at once.
+ * None once stopping: each download cancelled at shutdown would otherwise
+ * start the next one waiting (finding XC-3). */
 static op *take_fetches(bs_artwork *a)
 {
     opq out = {0};
-    while (!a->paused && a->in_flight < MAX_FETCHES && a->fetch_wait.head) {
+    while (!a->stop && !a->paused && a->in_flight < MAX_FETCHES && a->fetch_wait.head) {
         push(&out, pop(&a->fetch_wait));
         a->in_flight++;
     }
@@ -783,14 +785,19 @@ void bs_artwork_destroy(bs_artwork *a)
 {
     if (!a)
         return;
-    /* Downloads in flight call back into us; stop them first. */
-    bs_net_shutdown();
+    /* Stopping first, so no download starts from here on (take_fetches),
+     * and the workers end; then the network thread, whose cancelled
+     * downloads call back into us. The workers go before it, so none can
+     * submit a download it took before the stop after the network thread
+     * has gone (which would start it again, calling back into a freed
+     * pipeline). */
     pthread_mutex_lock(&a->lock);
     a->stop = true;
     pthread_cond_broadcast(&a->work);
     pthread_mutex_unlock(&a->lock);
     for (int i = 0; i < a->thread_count; i++)
         pthread_join(a->threads[i], NULL);
+    bs_net_shutdown();
     free(a->threads);
     free_queue(&a->decode);
     free_queue(&a->requests);
