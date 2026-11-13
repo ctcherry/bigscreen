@@ -165,6 +165,19 @@ static bool says_forced(const char *title)
     return false;
 }
 
+bool bs_track_title_has_purpose(const char *title)
+{
+    static const char *const words[] = {
+        "commentary", "description", "described", "audio description", "ad",       "signs",
+        "songs",      "sdh",         "hearing impaired", "karaoke",   "isolated", "score",
+        "director's", "director’s", "directors",
+    };
+    for (size_t i = 0; i < sizeof words / sizeof words[0]; i++)
+        if (has_word_ci(title, words[i]))
+            return true;
+    return false;
+}
+
 bs_track_kind bs_track_kind_of(const bs_player_track *t)
 {
     if (contains_ci(t->title, "commentary"))
@@ -474,15 +487,19 @@ static bool has_title(const bs_player_track *t) { return t->title && t->title[0]
 
 /* Does `a` look the same as `b` in the picker? Same language, kind and
  * codec (and for audio the channels and profile), and not two different
- * titles ("Signs & Songs" and "Full Subtitles" are two entries, PB-7).
- * Tracks of undetermined language only merge when they carry the same
- * title. */
+ * titles ("Signs & Songs" and "Full Subtitles" are two entries, PB-7),
+ * and not a title naming a purpose beside a different or no title (an
+ * untitled film track and "Audio Description", ticket 28). Tracks of
+ * undetermined language only merge when they carry the same title. */
 static bool looks_alike(const group *a, const bs_player_track *bt, bs_track_kind bkind, const char *blang)
 {
     const bs_player_track *at = a->rep;
     if (a->kind != bkind || strcmp(a->lang, blang) != 0 || strcmp(safe(at->codec), safe(bt->codec)) != 0)
         return false;
-    if (a->title && has_title(bt) && strcmp(a->title, bt->title) != 0)
+    bool same_title = a->title && has_title(bt) && strcmp(a->title, bt->title) == 0;
+    if (a->title && has_title(bt) && !same_title)
+        return false;
+    if (!same_title && (bs_track_title_has_purpose(a->title) || bs_track_title_has_purpose(bt->title)))
         return false;
     if (strcmp(blang, "und") == 0 && (!at->title || !bt->title || strcmp(at->title, bt->title) != 0))
         return false;
