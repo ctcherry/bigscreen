@@ -59,7 +59,6 @@ done:
 /* One Series whose Episodes are being fetched. */
 typedef struct wanted_series {
     size_t series; /* index into bs_sonarr_sync.series */
-    char *old_stats; /* what the catalog had; NULL = none */
     bool answered;
     bool ok;
     bs_episode_list episodes;
@@ -98,19 +97,18 @@ bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config 
     }
     bs_source_reply_clear(&reply);
     /* Only Series whose statistics moved since their Episodes were last
-     * fetched (every Series on the first sync, or after the cache was
-     * deleted), or every Series on a full sweep. This reads catalog.db,
-     * which only decides what to fetch; nothing written to state.db
-     * depends on it (ADR 0009). */
+     * fetched, or that have none stored (every Series on the first sync or
+     * after the cache was deleted; one whose last fetch failed), or every
+     * Series on a full sweep. This reads catalog.db, which only decides what
+     * to fetch; nothing written to state.db depends on it (ADR 0009). */
     sync->wanted = bs_xcalloc(sync->series.count + 1, sizeof *sync->wanted);
     for (size_t i = 0; i < sync->series.count; i++) {
         const bs_series *s = &sync->series.items[i];
         char *old = bs_catalog_series_stats(db, s->key);
-        if (!full && old && strcmp(old, s->stats) == 0) {
-            free(old);
-            continue;
-        }
-        sync->wanted[sync->wanted_count++] = (wanted_series){.series = i, .old_stats = old};
+        bool same = !full && old && strcmp(old, s->stats) == 0;
+        free(old);
+        if (!same)
+            sync->wanted[sync->wanted_count++] = (wanted_series){.series = i};
     }
     return sync;
 }
@@ -140,8 +138,9 @@ void bs_sync_sonarr_episodes_apply(bs_sonarr_sync *sync, size_t i, bs_http_respo
 void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs_sync_result *out)
 {
     *out = (bs_sync_result){.title_count = sync->series.count};
-    /* A Series whose Episodes couldn't be fetched keeps its old statistics,
-     * so the next light sync asks again. */
+    /* A Series whose Episodes couldn't be fetched is stored with no
+     * statistics, so every later sync, light or full, asks again until one
+     * gets them (and after a restart too: the mark is in catalog.db). */
     for (size_t i = 0; i < sync->wanted_count; i++) {
         wanted_series *w = &sync->wanted[i];
         if (w->ok) {
@@ -152,8 +151,7 @@ void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs
         out->episodes_failed++;
         bs_series *s = &sync->series.items[w->series];
         free(s->stats);
-        s->stats = w->old_stats;
-        w->old_stats = NULL;
+        s->stats = NULL;
     }
     /* One transaction over catalog.db and the attached state.db (ADR 0009:
      * the state.db half is worked out from state.db and the fetched data). */
@@ -188,10 +186,8 @@ void bs_sync_sonarr_free(bs_sonarr_sync *sync)
 {
     if (!sync)
         return;
-    for (size_t i = 0; i < sync->wanted_count; i++) {
-        free(sync->wanted[i].old_stats);
+    for (size_t i = 0; i < sync->wanted_count; i++)
         bs_episode_list_clear(&sync->wanted[i].episodes);
-    }
     free(sync->wanted);
     bs_series_list_clear(&sync->series);
     free(sync);

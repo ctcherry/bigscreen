@@ -60,8 +60,9 @@ void bs_sync_radarr_light_apply(sqlite3 *db, const bs_source_config *radarr, bs_
  *      bs_sync_sonarr_episodes_url(sync, i) for i < wanted.
  *   3. bs_sync_sonarr_episodes_apply(sync, i, answer) for each answer, in
  *      any order: parsed into memory at once. A failed fetch is logged and
- *      that Series keeps its old Episodes (and its old statistics, so the
- *      next sync tries again); it doesn't fail the sync.
+ *      that Series keeps its old Episodes and is stored with no statistics,
+ *      so every later sync (light or full, after a restart too) fetches it
+ *      until one succeeds; it doesn't fail the sync.
  *   4. bs_sync_sonarr_commit once every answer is in: the Series list and
  *      the fetched Episodes, with Arrival, in one transaction.
  *

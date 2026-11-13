@@ -156,9 +156,15 @@ static const char series_upsert_sql[] =
     " year = excluded.year, overview = excluded.overview, runtime_min = excluded.runtime_min,"
     " rating = excluded.rating, genres = excluded.genres, certification = excluded.certification,"
     " network = excluded.network, status = excluded.status, monitored = excluded.monitored,"
-    " stats = excluded.stats, poster_token = excluded.poster_token, fanart_token = excluded.fanart_token,"
+    " poster_token = excluded.poster_token, fanart_token = excluded.fanart_token,"
     " clearlogo_token = excluded.clearlogo_token, raw_json = excluded.raw_json"
-    " WHERE series.raw_json IS NOT excluded.raw_json OR series.stats IS NOT excluded.stats";
+    " WHERE series.raw_json IS NOT excluded.raw_json";
+
+/* The statistics alone, kept apart from the upsert: they move when a Series
+ * is marked to be fetched (NULL) and when its Episodes are stored, and that
+ * is not a change the screens or the art can show. A real change in
+ * Sonarr's statistics is part of raw_json, so the upsert sees it. */
+static const char series_stats_sql[] = "UPDATE series SET stats = ?2 WHERE key = ?1 AND stats IS NOT ?2";
 
 static void bind_series(sqlite3_stmt *st, const bs_series *s)
 {
@@ -203,21 +209,36 @@ bool bs_catalog_replace_series(sqlite3 *db, const bs_series_list *series, bs_ptr
     free(keys);
     if (!ok)
         return false;
-    sqlite3_stmt *st;
-    if (sqlite3_prepare_v2(db, series_upsert_sql, -1, &st, NULL) != SQLITE_OK)
+    sqlite3_stmt *st = NULL, *stats = NULL;
+    if (sqlite3_prepare_v2(db, series_upsert_sql, -1, &st, NULL) != SQLITE_OK ||
+        sqlite3_prepare_v2(db, series_stats_sql, -1, &stats, NULL) != SQLITE_OK) {
+        sqlite3_finalize(st);
         return fail(db, error, "preparing the series upsert");
+    }
     for (size_t i = 0; i < series->count; i++) {
-        bind_series(st, &series->items[i]);
+        const bs_series *s = &series->items[i];
+        bind_series(st, s);
         if (sqlite3_step(st) != SQLITE_DONE) {
             sqlite3_finalize(st);
+            sqlite3_finalize(stats);
             return fail(db, error, "writing a series");
         }
         if (sqlite3_changes(db) > 0)
-            bs_ptr_list_push(changed, bs_xstrdup(series->items[i].key));
+            bs_ptr_list_push(changed, bs_xstrdup(s->key));
         sqlite3_reset(st);
         sqlite3_clear_bindings(st);
+        bs_db_bind_text(stats, 1, s->key);
+        bs_db_bind_text(stats, 2, s->stats);
+        if (sqlite3_step(stats) != SQLITE_DONE) {
+            sqlite3_finalize(st);
+            sqlite3_finalize(stats);
+            return fail(db, error, "writing a series' statistics");
+        }
+        sqlite3_reset(stats);
+        sqlite3_clear_bindings(stats);
     }
     sqlite3_finalize(st);
+    sqlite3_finalize(stats);
     return true;
 }
 

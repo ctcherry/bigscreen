@@ -368,6 +368,66 @@ static void test_startup_sweeps_only_when_the_last_sweep_is_older_than_the_inter
     test_env_free(env);
 }
 
+/* Two Series swept at start-up; at the daily sweep Series 1's Episode
+ * fetch fails, then Sonarr serves it again. Returns Series 1's URL. */
+static fake_series swept[2];
+static char *sweep_losing_series_1(test_env *env)
+{
+    swept[0] = series(1, 81, "One", 1, 50);
+    swept[1] = series(2, 82, "Two", 1, 50);
+    fake_sonarr_serve(&env->http, swept, 2);
+    fake_radarr_serve_movies(&env->http, NULL, 0);
+    history(env, "[]", "[]");
+    test_env_start(env);
+    bs_core_tick(env->core);
+    char *u1 = fake_sonarr_episodes_url(1);
+    CHECK_INT(calls(env, u1), 1);
+    fake_http_fail(&env->http, u1, BS_HTTP_TIMEOUT);
+    for (int i = 0; i < 96; i++)
+        advance(env, QUICK);
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 4); /* the sweep asked for both */
+    CHECK_INT(calls(env, u1), 2);
+    fake_sonarr_serve(&env->http, swept, 2);
+    return u1;
+}
+
+static void test_a_fetch_that_failed_in_a_full_sweep_is_asked_again_at_the_next_check(void)
+{
+    test_env *env = test_env_new();
+    char *u1 = sweep_losing_series_1(env);
+    size_t asked = calls(env, SONARR_HISTORY);
+    /* The next check is a light sync (no history asked), and it fetches
+     * Series 1 though its statistics didn't move; Series 2 not. */
+    advance(env, QUICK);
+    CHECK_INT(calls(env, SONARR_HISTORY), asked);
+    CHECK_INT(calls(env, u1), 3);
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 5);
+    /* Then back to quick checks, and Series 1 isn't asked again. */
+    advance(env, QUICK);
+    CHECK_INT(calls(env, SONARR_HISTORY), asked + 1);
+    CHECK_INT(calls(env, u1), 3);
+    free(u1);
+    test_env_free(env);
+}
+
+static void test_a_restart_after_a_partial_sweep_fetches_the_failed_series_at_start_up(void)
+{
+    test_env *env = test_env_new();
+    char *u1 = sweep_losing_series_1(env);
+    char *u2 = fake_sonarr_episodes_url(2);
+    /* The sweep is on record (a light sync at start-up), and the Series it
+     * missed is still marked: only that one is fetched. */
+    test_env_stop(env);
+    test_env_start(env);
+    bs_core_tick(env->core);
+    CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 3);
+    CHECK_INT(calls(env, u1), 3);
+    CHECK_INT(calls(env, u2), 2);
+    free(u1);
+    free(u2);
+    test_env_free(env);
+}
+
 static void test_the_intervals_come_from_the_config(void)
 {
     test_env *env = test_env_new();
@@ -960,6 +1020,8 @@ int main(void)
     RUN(test_a_failure_is_retried_at_the_next_scheduled_check);
     RUN(test_a_full_sweep_runs_at_first_startup_and_then_daily);
     RUN(test_startup_sweeps_only_when_the_last_sweep_is_older_than_the_interval);
+    RUN(test_a_fetch_that_failed_in_a_full_sweep_is_asked_again_at_the_next_check);
+    RUN(test_a_restart_after_a_partial_sweep_fetches_the_failed_series_at_start_up);
     RUN(test_the_intervals_come_from_the_config);
     RUN(test_refresh_catalog_on_home_runs_a_full_sweep_now);
     RUN(test_refresh_catalog_is_offered_on_an_empty_home_too);

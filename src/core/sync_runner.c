@@ -20,9 +20,13 @@
  *     (less BS_HISTORY_OVERLAP_MS). Anything that may have changed a file
  *     escalates to a light sync at once. After a failed light sync or full
  *     sweep (or one that left Episodes out) the next scheduled check is a
- *     light sync instead: the schedule is the retry;
+ *     light sync instead: the schedule is the retry. A Series whose Episode
+ *     fetch failed is stored with no statistics (catalog_sync.h), so that
+ *     light sync, and every one after it until one succeeds, fetches it;
  *   - full sweep: full_sweep_interval after the last good one ended; a
- *     failed one is retried at the next scheduled check;
+ *     failed one is retried at the next scheduled check. One that lost some
+ *     Episode fetches is on record as done: the Series it missed are
+ *     marked, as above, and survive a restart;
  *   - Refresh catalog: a full sweep of both now (or as soon as the check in
  *     flight ends).
  * One check at a time per source. */
@@ -384,8 +388,10 @@ static void finish_sonarr_sync(bs_sync_runner *r)
     }
     bs_ptr_list_clear(&before, free);
     bool ok = result.ok;
-    /* Series whose Episodes couldn't be fetched are asked again at the next
-     * scheduled check, not left until something else changes. */
+    /* Series whose Episodes couldn't be fetched were stored with no
+     * statistics: the next scheduled check is a light sync, which asks for
+     * them again (after a sweep too), not left until something else
+     * changes. */
     bool partial = result.episodes_failed > 0;
     bs_sync_result_clear(&result);
     bs_sync_sonarr_free(sync);
