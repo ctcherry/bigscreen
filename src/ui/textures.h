@@ -116,16 +116,14 @@ void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms);
 /* After drawing: starts the loads asked for while drawing (visible first)
  * and drops far-off textures over the cap. */
 void bs_textures_end_frame(bs_textures *tc);
-/* Loads finished but not uploaded yet: the loop should draw again (or,
- * pumping, call bs_textures_pump). After a pump that could do nothing
+/* Loads finished but not uploaded yet: the loop should call
+ * bs_textures_pump. After a pump that could do nothing
  * (bs_fit_pump_blocked) only a new finished load counts, until the next
  * frame: the loop then sleeps instead of pumping every 8 ms (UL-9). */
 bool bs_textures_uploads_pending(bs_textures *tc);
-/* Uploads go on between frames (unless BIGSCREEN_UPLOAD_PUMP=0):
- * bs_textures_pump takes finished loads and uploads under budget_ms
- * without drawing (glFlush, no swap); true if art drawn in the last frame
- * became ready, so a frame is due. */
-bool bs_textures_pumping(const bs_textures *tc);
+/* Uploads go on between frames: bs_textures_pump takes finished loads
+ * and uploads under budget_ms without drawing (glFlush, no swap); true if
+ * art drawn in the last frame became ready, so a frame is due. */
 bool bs_textures_pump(bs_textures *tc, double now_ms, double budget_ms);
 /* The framebuffer art is drawn on: it is decoded at the size it is drawn
  * at there (texture_rules.h; BIGSCREEN_ART_FIT=0: full size). Before

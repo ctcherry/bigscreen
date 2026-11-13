@@ -94,6 +94,25 @@ else
   osfile_test_os = files('platform/osfile_test_os_posix.c')
 endif
 
+# A saved GL program's file (src/ui/program_file.c): no GL, on every OS.
+test('test_program_file',
+  executable('test_program_file', files('ui/test_program_file.c', '../src/ui/program_file.c') + osfile_test_os,
+    include_directories: src_inc,
+    dependencies: [core_dep, osfile_dep],
+  ),
+  suite: 'ui',
+)
+
+# The environment switches (src/platform/switches.c): the reading rule,
+# the table and the start-up line, on every OS.
+test('test_switches',
+  executable('test_switches', files('platform/test_switches.c'),
+    include_directories: src_inc,
+    dependencies: platform_dep,
+  ),
+  suite: 'platform',
+)
+
 test('test_osfile',
   executable('test_osfile', files('platform/test_osfile.c') + osfile_test_os,
     include_directories: src_inc,
@@ -440,6 +459,7 @@ ui_tests = [
   'test_rail_layout',
   'test_text_wrap',
   'test_texture_rules',
+  'test_texture_sched',
   'test_title_fit',
   'test_ui_math',
   'test_visibility',
@@ -517,8 +537,9 @@ test('test_display',
 # (eglTerminate), and Mesa then leaves nothing for LeakSanitizer to report.
 egl_dep = dependency('egl', required: false)
 if egl_dep.found()
-  render_gl_sources = files('ui/render_gl_support.c', '../src/ui/gfx.c', '../src/ui/icons.c', '../src/ui/text.c',
-                            '../src/ui/textures.c', '../src/platform/art_codec.c')
+  render_gl_sources = files('ui/render_gl_support.c', '../src/ui/gfx.c', '../src/ui/gfx_prof.c', '../src/ui/program_cache.c', '../src/ui/program_file.c',
+                            '../src/ui/icons.c', '../src/ui/text.c',
+                            '../src/ui/textures.c', '../src/ui/textures_stats.c', '../src/platform/art_codec.c')
   render_gl_deps = [core_dep, ui_math_dep, platform_dep, osfile_dep, art_image_dep, art_io_dep, epoxy_dep, egl_dep,
                     harfbuzz_dep, freetype_dep, png_dep, jpeg_dep, webp_dep, threads_dep, m_dep,
                     sdl3_dep.partial_dependency(compile_args: true, includes: true)]
@@ -556,6 +577,15 @@ endif
 #   meson test -C <builddir> --setup e2e --suite e2e
 # It skips (77) when kwin_wayland or another program it needs is missing.
 if host_system == 'linux'
+  # tools/check-switches.sh: every BIGSCREEN_* variable read through the
+  # one table in src/platform/switches.c, and README's table the same set
+  # (XC-16).
+  test('check_switches', find_program('bash'),
+    args: [meson.project_source_root() / 'tools' / 'check-switches.sh', meson.project_source_root()],
+    suite: 'tools',
+    timeout: 30,
+  )
+
   test('test_serve_sh', find_program('bash'),
     args: [files('tools/test_serve_sh.sh'), meson.project_source_root() / 'packaging' / 'flatpak' / 'serve.sh'],
     suite: 'tools',

@@ -22,6 +22,11 @@ typedef struct bs_program_file {
     int64_t mtime; /* comparable between files of one listing */
 } bs_program_file;
 
+/* FNV-1a of `s` (NULL as "") into h, then a separator byte, so that
+ * ("ab", "c") and ("a", "bc") differ: the set's and a program's key's
+ * hash. */
+uint64_t bs_program_hash(uint64_t h, const char *s);
+
 /* The file name for a program (buf at least 38 bytes). */
 void bs_program_file_name(uint64_t set, uint64_t key, char *buf, size_t size);
 

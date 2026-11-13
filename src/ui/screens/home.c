@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "core/util.h"
+#include "platform/switches.h"
 #include "ui/accent.h"
 #include "ui/art_boxes.h"
 #include "ui/hit.h"
@@ -197,8 +198,7 @@ static bool debug_zones(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *v = getenv("BIGSCREEN_DEBUG_EDGE_ZONES");
-        on = v && strcmp(v, "1") == 0;
+        on = bs_switch_on("BIGSCREEN_DEBUG_EDGE_ZONES");
     }
     return on;
 }

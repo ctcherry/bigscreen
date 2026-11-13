@@ -17,6 +17,7 @@
 #include "display/display_os.h"
 #include "display/marker.h"
 #include "platform/platform.h"
+#include "platform/switches.h"
 
 #define ANSWER_TIMEOUT_MS 3000 /* KWin answers in ~10 ms; this is for a stuck compositor */
 
@@ -416,9 +417,9 @@ bs_display_adapter *bs_display_adapter_create(const char *cache_dir, const char 
     return a;
 }
 
-bool bs_display_adapter_open_beside(int marker_err, const char *exp)
+bool bs_display_adapter_open_beside(int marker_err, bool beside)
 {
-    if (exp && strcmp(exp, "0") == 0)
+    if (!beside)
         return false; /* BIGSCREEN_EXP_DISPLAY_BESIDE=0: as before */
     return marker_err == ENOENT;
 }
@@ -436,7 +437,7 @@ bs_display_adapter *bs_display_adapter_create_beside(const char *cache_dir, cons
     bs_display_adapter *a = adapter_new(cache_dir, output);
     bs_display_marker m;
     int err = bs_display_marker_read(a->marker_path, &m);
-    if (!bs_display_adapter_open_beside(err, getenv("BIGSCREEN_EXP_DISPLAY_BESIDE"))) {
+    if (!bs_display_adapter_open_beside(err, bs_switch_on("BIGSCREEN_EXP_DISPLAY_BESIDE"))) {
         if (err != ENOENT)
             BS_LOG_I("display", "a display-mode marker is left: putting the Display back before the window opens");
         adapter_open(a);

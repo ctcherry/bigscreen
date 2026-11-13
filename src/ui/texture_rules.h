@@ -109,6 +109,11 @@ double bs_fit_median(const double *v, size_t n);
  * turn) or a loader's result: it is blocked, and uploads stop counting as
  * pending (UL-9, UR-4). A fence still out signals by itself, so it is no
  * block. */
+/* Whether art decoded at have_w wide from a stored_w x stored_h file (fitted
+ * smaller: `reduced`) is too small for a fb_w x fb_h framebuffer: it was
+ * fitted while the framebuffer was smaller, and loads again (UR-5). */
+bool bs_fit_too_small(bs_fit_kind kind, int stored_w, int stored_h, bool reduced, int have_w, int fb_w, int fb_h);
+
 bool bs_fit_pump_blocked(bool progressed, int fences_out);
 
 #endif

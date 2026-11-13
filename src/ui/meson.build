@@ -5,7 +5,7 @@
 # SDL or GL, so tests/ui/ can link it on its own.
 bigscreen_ui_math = static_library('bigscreen_ui_math',
   files('accent.c', 'atlas_alloc.c', 'backdrop.c', 'bench_rules.c', 'cold_start.c', 'core_calls.c', 'dev_aids.c', 'display_follow.c',
-        'face_table.c', 'grid_layout.c', 'grid_motion.c', 'hdmi_eld.c', 'hit.c', 'home_rows.c', 'icon_shape.c', 'keep_awake.c', 'list_scroll.c', 'log_repeat.c', 'loop_rules.c', 'loop_slow.c', 'model_find.c', 'mpv_cache.c', 'mpv_last_error.c', 'mpv_setup.c', 'mpv_stop.c', 'pace_rules.c', 'pad_poll_rules.c', 'page_layout.c', 'prefetch_rules.c', 'program_cache_rules.c', 'rail_layout.c', 'text_wrap.c', 'texture_rules.c', 'title_fit.c', 'tween.c', 'visibility.c',
+        'face_table.c', 'grid_layout.c', 'grid_motion.c', 'hdmi_eld.c', 'hit.c', 'home_rows.c', 'icon_shape.c', 'keep_awake.c', 'list_scroll.c', 'log_repeat.c', 'loop_rules.c', 'loop_slow.c', 'model_find.c', 'mpv_cache.c', 'mpv_last_error.c', 'mpv_setup.c', 'mpv_stop.c', 'pace_rules.c', 'pad_poll_rules.c', 'page_layout.c', 'prefetch_rules.c', 'program_cache_rules.c', 'rail_layout.c', 'text_wrap.c', 'texture_rules.c', 'texture_sched.c', 'title_fit.c', 'tween.c', 'visibility.c',
         'window_mode.c'),
   include_directories: src_inc,
   dependencies: m_dep,
@@ -25,7 +25,8 @@ ui_keys_deps = [core_dep, ui_math_dep, sdl3_dep, epoxy_dep, harfbuzz_dep, freety
                 osfile_dep, m_dep]
 
 bigscreen_ui_keys = static_library('bigscreen_ui_keys',
-  files('gfx.c', 'icons.c', 'keys.c', 'keys_viewer.c', 'screenshot.c', 'text.c'),
+  files('gfx.c', 'gfx_prof.c', 'icons.c', 'keys.c', 'keys_viewer.c', 'program_cache.c', 'program_file.c', 'screenshot.c',
+        'text.c'),
   include_directories: src_inc,
   dependencies: ui_keys_deps,
 )
@@ -140,6 +141,7 @@ bigscreen_ui = static_library('bigscreen_ui',
     'toast.c',
   'help_overlay.c',
     'textures.c',
+    'textures_stats.c',
     'workers.c',
     'screens/error_page.c',
     'screens/exit_confirm.c',

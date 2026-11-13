@@ -58,3 +58,10 @@ size_t bs_program_cache_stale(const bs_program_file *files, size_t n, uint64_t s
     }
     return marked;
 }
+
+uint64_t bs_program_hash(uint64_t h, const char *s)
+{
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++)
+        h = (h ^ *p) * 1099511628211ull;
+    return (h ^ 0xff) * 1099511628211ull; /* a separator */
+}

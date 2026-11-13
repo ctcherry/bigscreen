@@ -79,7 +79,7 @@ static void round_of(int r)
         bs_textures_end_frame(tc);
         glFlush();
         if (rand() % 4 == 0) /* idle a while: pumps */
-            for (int k = 0; k < 3 && bs_textures_uploads_pending(tc) && bs_textures_pumping(tc); k++) {
+            for (int k = 0; k < 3 && bs_textures_uploads_pending(tc); k++) {
                 bs_textures_pump(tc, now_ms(), 3.0);
                 usleep(1000);
             }
