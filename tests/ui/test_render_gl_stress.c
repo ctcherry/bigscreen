@@ -8,7 +8,9 @@
  * error, a leak in our code or a data race. Offscreen like test_render_gl
  * (render_gl_support.c); exits 77 (skipped) without an EGL device.
  *
- * Arguments: rounds per upload path (default 3), then a seed (default 7).
+ * Then 200 caches made and destroyed with the upload thread (its start-up
+ * and shutdown). Arguments: rounds per upload path (default 3), then a
+ * seed (default 7).
  */
 #include <epoxy/gl.h>
 #include <stdio.h>
@@ -89,6 +91,34 @@ static void round_of(int r)
     fprintf(stderr, "round %d (%s uploads) done: %d frames\n", r, rgl_upload_contexts ? "thread" : "loop", frames);
 }
 
+/* The upload thread's start-up handshake and shutdown, 200 times: a cache
+ * made, a few asks over two frames (loads and batches in flight), then
+ * destroyed (D-textures 3c: the locks split between the cache, the upload
+ * thread and the pool). */
+static void churn(void)
+{
+    rgl_upload_contexts = true;
+    char h[32];
+    for (int i = 0; i < 200; i++) {
+        bs_textures *tc = bs_textures_create("/nonexistent-art", NULL);
+        for (int f = 0; f < 2; f++) {
+            bs_textures_set_framebuffer(tc, 1920, 1080);
+            bs_textures_begin_frame(tc, now_ms(), 3.0);
+            for (int k = 0; k < 4; k++) {
+                snprintf(h, sizeof h, "c%d", (i * 3 + k) % 50);
+                bs_textures_get(tc, h, k == 0 ? BS_ART_BACKDROP : BS_ART_CARD);
+            }
+            bs_textures_end_frame(tc);
+            glFlush();
+        }
+        if (i % 3 == 0)
+            usleep(2000); /* now and then a batch completes before the destroy */
+        bs_textures_destroy(tc);
+    }
+    rgl_upload_contexts = false;
+    fprintf(stderr, "churn: 200 caches made and destroyed with the upload thread\n");
+}
+
 int main(int argc, char **argv)
 {
     int rounds = argc > 1 ? atoi(argv[1]) : 3;
@@ -104,7 +134,8 @@ int main(int argc, char **argv)
         rgl_upload_contexts = r % 2 == 1; /* alternate: loop uploads, then the upload thread */
         round_of(r);
     }
+    churn();
     rgl_close();
-    fprintf(stderr, "%d rounds in %.1f s\n", 2 * rounds, (now_ms() - t0) / 1000);
+    fprintf(stderr, "%d rounds and the churn in %.1f s\n", 2 * rounds, (now_ms() - t0) / 1000);
     return 0;
 }

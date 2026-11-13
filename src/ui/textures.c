@@ -28,6 +28,7 @@
 #include "ui/ui.h"
 #include "ui/upload_context_os.h"
 #include "ui/upload_loop.h"
+#include "ui/upload_thread.h"
 
 #define BUCKETS 8192
 #define LOADERS 2
@@ -36,8 +37,6 @@
 #define DECODED_CAP_1080P (48u << 20)
 #define DECODED_CAP_MAX_FACTOR 4.0
 #define RESIDENT_CAP_MAX_FACTOR 2.0 /* BS_TEXTURES_MAX_MB at 1080p, twice that at 4K */
-#define UP_RING_BYTES (32u << 20) /* the upload thread's staging buffer */
-#define UP_RING_ALIGN 256
 #define HURRY_EVERY_MS 1000.0 /* a missing texture on screen asks the Artwork Pipeline again after this */
 #define MIB (1024.0 * 1024.0)
 #define RETIRE_MAX 2 /* loop uploads: upload frames retired a call */
@@ -139,27 +138,14 @@ struct bs_textures {
     pthread_t threads[LOADERS];
     int thread_count;
     bool results_waiting; /* mirror of results != NULL, read without the lock by the loop */
-    /* The upload thread, with a GL context sharing the loop's: decoded art
-     * goes from the loaders to it (upq) and on to `results` once it is on
-     * the GPU, so the loop thread never pays for an upload (ticket 27:
-     * iris spends 1.5-5 ms creating a texture's storage and 3-10 ms
-     * allocating a 1080p pixel buffer). Without the shared context, the
-     * loop uploads under the frame budget as before. gl_thread is set
-     * before the loaders start and never changed while they run. */
-    bool gl_thread;
-    pthread_t up_thread;
-    pthread_cond_t up_work;
-    entry *upq;
-    bs_upload_context *up_ctx; /* its context (upload_context_os.h) */
-    int up_started; /* 0 starting, 1 its context is current, -1 it isn't */
-    bool up_storage; /* immutable texture storage, in its context */
-    /* Its staging buffer, made once (no buffer a texture, ticket 27: 3-10
-     * ms each for a 1080p backdrop on iris); all of it is free again after
-     * each batch's wait. */
-    bool up_ring_tried;
-    GLuint up_ring;
-    uint8_t *up_map; /* mapped for good (GL_ARB_buffer_storage), else NULL: glBufferSubData */
-    size_t up_head;
+    /* The upload thread (upload_thread.h), with a GL context sharing the
+     * loop's: decoded art goes from the loaders to it and comes back in
+     * `results` once it is on the GPU, so the loop thread never pays for an
+     * upload (ticket 27: iris spends 1.5-5 ms creating a texture's storage
+     * and 3-10 ms allocating a 1080p pixel buffer). NULL: the loop uploads
+     * under the frame budget (up_loop). Set before the loaders start and
+     * never changed while they run. */
+    bs_upload_thread *up_thread;
     /* Without it (Windows' default, ticket 24: a second context costs a
      * driver thread for good on NVIDIA), the loop uploads. The loaders make
      * the mip levels, and each frame the loop stages a few chunks of rows
@@ -322,10 +308,10 @@ static void *loader_main(void *arg)
             e->load.reduced = e->load.pixels.w < e->load.stored_w;
             e->load.mips = bs_fit_needs_mips(fit.kind, e->load.stored_w);
             /* The loop uploads the mip levels too, rather than
-             * glGenerateMipmap in its frame (gl_thread never changes while
+             * glGenerateMipmap in its frame (up_thread never changes while
              * loaders run); the upload thread has the GPU make them. */
             uint64_t t0 = bs_art_io_now();
-            e->load.levels = !e->load.mips ? 1 : !tc->gl_thread ? bs_image_add_mips(&e->load.pixels) : 0;
+            e->load.levels = !e->load.mips ? 1 : !tc->up_thread ? bs_image_add_mips(&e->load.pixels) : 0;
             ns[BS_ART_IO_OTHER] += bs_art_io_now() - t0;
             e->load.bytes = bs_image_mip_offset(e->load.pixels.w, e->load.pixels.h, e->load.levels > 0 ? e->load.levels : 1);
             /* Loaded art only (a missing file is a placeholder, not art). */
@@ -335,10 +321,11 @@ static void *loader_main(void *arg)
         }
         free(error);
         pthread_mutex_lock(&tc->lock);
-        if (tc->gl_thread && e->load.pixels.px) {
-            e->job_next = tc->upq;
-            tc->upq = e;
-            pthread_cond_signal(&tc->up_work);
+        if (tc->up_thread && e->load.pixels.px) {
+            /* The upload thread holds it now; its own lock, not ours. */
+            pthread_mutex_unlock(&tc->lock);
+            bs_upload_thread_submit(tc->up_thread, &e->load);
+            pthread_mutex_lock(&tc->lock);
             continue;
         }
         e->job_next = tc->results;
@@ -366,7 +353,6 @@ bs_textures *bs_textures_create(const char *art_dir, bs_art_store *store)
     tc->stats = bs_textures_stats_create();
     pthread_mutex_init(&tc->lock, NULL);
     pthread_cond_init(&tc->work, NULL);
-    pthread_cond_init(&tc->up_work, NULL);
     if (art_dir) {
         tc->art_dir = bs_xstrdup(art_dir);
         tc->store = store;
@@ -378,13 +364,13 @@ bs_textures *bs_textures_create(const char *art_dir, bs_art_store *store)
             BS_LOG_I("ui", "art uploads on their own thread (a shared GL context)");
         else
             BS_LOG_I("ui", "art uploads on the loop thread (one GL context), under the frame's upload budget");
-        if (tc->gl_thread)
+        if (tc->up_thread)
             bs_texture_pool_set_shared(tc->pool, true);
         for (int i = 0; i < LOADERS; i++)
             if (pthread_create(&tc->threads[tc->thread_count], NULL, loader_main, tc) == 0)
                 tc->thread_count++;
     }
-    if (!tc->gl_thread)
+    if (!tc->up_thread)
         tc->up_loop = bs_upload_loop_create(tc->pool, tc->stats);
     return tc;
 }
@@ -447,16 +433,15 @@ void bs_textures_destroy(bs_textures *tc)
     pthread_mutex_lock(&tc->lock);
     tc->stop = true;
     pthread_cond_broadcast(&tc->work);
-    pthread_cond_broadcast(&tc->up_work);
     pthread_mutex_unlock(&tc->lock);
+    /* A loader that finishes a decode after `stop` still hands it on. */
     for (int i = 0; i < tc->thread_count; i++)
         pthread_join(tc->threads[i], NULL);
-    if (tc->gl_thread) {
-        pthread_join(tc->up_thread, NULL);
-        tc->gl_thread = false; /* the pool is the loop's alone again */
-        bs_texture_pool_set_shared(tc->pool, false);
-        bs_upload_context_destroy(tc->up_ctx);
-        tc->up_ctx = NULL;
+    if (tc->up_thread) {
+        /* Its batch in hand completes (batch_done runs), then it ends. */
+        bs_upload_thread_stop(tc->up_thread);
+        tc->up_thread = NULL;
+        bs_texture_pool_set_shared(tc->pool, false); /* the loop's alone again */
     }
     /* The threads are done with the counts. */
     const bs_upload_costs *costs = tc->up_loop ? bs_upload_loop_costs(tc->up_loop) : NULL;
@@ -486,7 +471,6 @@ void bs_textures_destroy(bs_textures *tc)
     free(tc->verdicts);
     pthread_mutex_destroy(&tc->lock);
     pthread_cond_destroy(&tc->work);
-    pthread_cond_destroy(&tc->up_work);
     bs_textures_stats_destroy(tc->stats);
     if (tc->own_store)
         bs_art_store_close(tc->store);
@@ -616,110 +600,6 @@ bool bs_textures_art_ready(bs_textures *tc, const char *handle)
 
 /* ---- Each frame ----------------------------------------------------------------- */
 
-/* The upload thread's staging buffer: made once, mapped for good
- * where GL_ARB_buffer_storage is; NULL map = written with glBufferSubData. */
-static bool up_ring_ready(bs_textures *tc)
-{
-    if (tc->up_ring_tried)
-        return tc->up_ring != 0;
-    tc->up_ring_tried = true;
-    glGenBuffers(1, &tc->up_ring);
-    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, tc->up_ring);
-    if (epoxy_gl_version() >= 44 || epoxy_has_gl_extension("GL_ARB_buffer_storage")) {
-        GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-        glBufferStorage(GL_PIXEL_UNPACK_BUFFER, UP_RING_BYTES, NULL, flags);
-        tc->up_map = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, UP_RING_BYTES, flags);
-    }
-    if (!tc->up_map) {
-        glDeleteBuffers(1, &tc->up_ring);
-        glGenBuffers(1, &tc->up_ring);
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, tc->up_ring);
-        glBufferData(GL_PIXEL_UNPACK_BUFFER, UP_RING_BYTES, NULL, GL_STREAM_DRAW);
-    }
-    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-    tc->up_head = 0;
-    return tc->up_ring != 0;
-}
-
-/* Waits for everything the upload thread issued. */
-static void up_wait_gpu(void)
-{
-    GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-    GLenum waited;
-    do /* complete, however long it takes: the loop must never sample a half-written texture */
-        waited = glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
-    while (waited == GL_TIMEOUT_EXPIRED);
-    if (waited == GL_WAIT_FAILED)
-        glFinish();
-    glDeleteSync(fence);
-}
-
-/* The GL work of an upload on the upload thread: a texture with the image
- * (level 0) and its mipmaps, if it has any (pool under the lock). */
-static GLuint gl_upload(bs_textures *tc, entry *e)
-{
-    const bs_image *img = &e->load.pixels;
-    bool storage = tc->up_storage;
-    int levels = e->load.mips ? bs_image_mip_levels(img->w, img->h) : 1;
-    void *taken = NULL;
-    GLuint id = storage ? bs_texture_pool_take(tc->pool, img->w, img->h, levels, &taken) : 0;
-    GLsync fence = taken;
-    if (fence) { /* the loop's last frames with it are done before we write */
-        glWaitSync(fence, 0, GL_TIMEOUT_IGNORED);
-        glDeleteSync(fence);
-    }
-    bool reused = id != 0;
-    if (!reused)
-        glGenTextures(1, &id);
-    glBindTexture(GL_TEXTURE_2D, id);
-    if (!reused && storage) {
-        /* Immutable storage for the whole mip chain. */
-        double m0 = bs_mono_ms();
-        glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, img->w, img->h);
-        bs_textures_stats_made(tc->stats, bs_mono_ms() - m0);
-    }
-    /* RGBA8 (the loader expanded RGB), so the driver copies rather than
-     * converts. Through a pixel buffer: the driver only copies the bytes
-     * into it, and the copy into the (tiled) texture happens on the GPU.
-     * Straight from client memory, Mesa tiles on the CPU: 1.5-5 ms per
-     * poster here. The staging buffer is free again after each batch's
-     * wait; what doesn't fit in what is left of it (a batch of 4K
-     * backdrops), or if it can't be made, gets a buffer of its own rather
-     * than a wait on the GPU mid-batch. */
-    size_t n = (size_t)img->w * img->h * 4, off = 0;
-    GLuint pbo = 0;
-    if (up_ring_ready(tc) && tc->up_head + n <= UP_RING_BYTES) {
-        off = tc->up_head;
-        tc->up_head = (tc->up_head + n + UP_RING_ALIGN - 1) / UP_RING_ALIGN * UP_RING_ALIGN;
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, tc->up_ring);
-        if (tc->up_map)
-            memcpy(tc->up_map + off, img->px, n);
-        else
-            glBufferSubData(GL_PIXEL_UNPACK_BUFFER, (GLintptr)off, (GLsizeiptr)n, img->px);
-    } else {
-        glGenBuffers(1, &pbo);
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
-        glBufferData(GL_PIXEL_UNPACK_BUFFER, (GLsizeiptr)n, img->px, GL_STREAM_DRAW);
-    }
-    const void *at = (const void *)(uintptr_t)off;
-    if (storage)
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, img->w, img->h, GL_RGBA, GL_UNSIGNED_BYTE, at);
-    else
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, img->w, img->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, at);
-    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-    if (pbo)
-        glDeleteBuffers(1, &pbo);
-    if (levels > 1) /* the GPU makes the rest */
-        glGenerateMipmap(GL_TEXTURE_2D);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels - 1);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, levels > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    return id;
-}
-
-
 /* ---- Uploads on the loop thread ----------------------------------------------- */
 
 /* Decoded pixels done with: freed by a loader (a large free is up to
@@ -800,9 +680,9 @@ void bs_textures_first_frame_shown(bs_textures *tc)
     if (tc->first_made)
         return;
     tc->first_made = true;
-    if (tc->gl_thread || !bs_upload_loop_has_storage(tc->up_loop) || tc->fb_w <= 0 || tc->fb_h <= 0) {
+    if (tc->up_thread || !bs_upload_loop_has_storage(tc->up_loop) || tc->fb_w <= 0 || tc->fb_h <= 0) {
         BS_LOG_I("ui", "art: no storage made for the first cards (%s)",
-                 tc->gl_thread                              ? "the upload thread makes it"
+                 tc->up_thread                              ? "the upload thread makes it"
                  : !bs_upload_loop_has_storage(tc->up_loop) ? "no texture storage"
                                                             : "no framebuffer yet");
         return;
@@ -942,81 +822,30 @@ static bool loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
     return retired > 0 || stepped;
 }
 
-static void *upload_main(void *arg)
+/* The upload thread's finished batch (on that thread, no lock held): each
+ * load back to its entry, onto `results` for the loop. */
+static void batch_done(void *ctx, bs_texture_load *batch, size_t n, double batch_ms)
 {
-    bs_textures *tc = arg;
-    bool current = bs_upload_context_make_current(tc->up_ctx);
+    bs_textures *tc = ctx;
+    entry *first = NULL, *last = NULL;
+    for (bs_texture_load *l = batch; l; l = l->next) {
+        entry *e = entry_of(l);
+        e->job_next = NULL;
+        if (last)
+            last->job_next = e;
+        else
+            first = e;
+        last = e;
+    }
+    if (!first)
+        return;
     pthread_mutex_lock(&tc->lock);
-    tc->up_started = current ? 1 : -1;
-    pthread_cond_broadcast(&tc->up_work);
-    if (!current) {
-        pthread_mutex_unlock(&tc->lock);
-        bs_upload_context_release(tc->up_ctx);
-        return NULL;
-    }
-    tc->up_storage = epoxy_gl_version() >= 42 || epoxy_has_gl_extension("GL_ARB_texture_storage");
-    /* Its context stays for the process's life: NVIDIA keeps a driver
-     * thread for every context that has existed, and won't make one again
-     * sharing a context current on another thread (ticket 24). */
-    while (!tc->stop) {
-        if (!tc->upq) {
-            pthread_cond_wait(&tc->up_work, &tc->lock);
-            continue;
-        }
-        /* All that is queued (at most BS_TEXSCHED_MAX_QUEUED), then one wait on the GPU
-         * for the lot, rather than a round trip each. */
-        entry *batch = tc->upq;
-        tc->upq = NULL;
-        pthread_mutex_unlock(&tc->lock);
-        double t0 = bs_mono_ms();
-        /* The batch's GPU span, for the bench's per-layer timing (ticket 42). */
-        GLuint span_q[2] = {0, 0};
-        if (bs_gfx_prof_spans_wanted()) {
-            glGenQueries(2, span_q);
-            glQueryCounter(span_q[0], GL_TIMESTAMP);
-        }
-        size_t n = 0;
-        for (entry *e = batch; e; e = e->job_next, n++) {
-            uint64_t u0 = bs_art_io_now();
-            e->load.tex = (bs_texture){.id = gl_upload(tc, e), .w = e->load.pixels.w, .h = e->load.pixels.h};
-            bs_art_io_add(e->load.io_slot, BS_ART_IO_UPLOAD, bs_art_io_now() - u0);
-        }
-        /* On the GPU before the loop may draw them. */
-        uint64_t w0 = bs_art_io_now();
-        if (span_q[0])
-            glQueryCounter(span_q[1], GL_TIMESTAMP);
-        up_wait_gpu();
-        if (span_q[0]) {
-            GLuint64 g0 = 0, g1 = 0;
-            glGetQueryObjectui64v(span_q[0], GL_QUERY_RESULT, &g0);
-            glGetQueryObjectui64v(span_q[1], GL_QUERY_RESULT, &g1);
-            glDeleteQueries(2, span_q);
-            bs_gfx_prof_upload_span(g0, g1, t0, bs_mono_ms());
-        }
-        uint64_t waited = (bs_art_io_now() - w0) / n; /* ticket 37: the batch's wait, shared out */
-        for (entry *e = batch; e; e = e->job_next)
-            bs_art_io_add(e->load.io_slot, BS_ART_IO_UPLOAD, waited);
-        tc->up_head = 0;
-        entry *last = batch;
-        for (entry *e = batch; e; e = e->job_next) {
-            bs_image_free(&e->load.pixels);
-            last = e;
-        }
-        double took = bs_mono_ms() - t0;
-        pthread_mutex_lock(&tc->lock);
-        bs_textures_stats_batch(tc->stats, n, took);
-        last->job_next = tc->results;
-        tc->results = batch;
-        __atomic_store_n(&tc->results_waiting, true, __ATOMIC_RELEASE);
-        pthread_mutex_unlock(&tc->lock);
-        bs_ui_wake(BS_WAKE_LOADER);
-        pthread_mutex_lock(&tc->lock);
-    }
+    bs_textures_stats_batch(tc->stats, n, batch_ms);
+    last->job_next = tc->results;
+    tc->results = first;
+    __atomic_store_n(&tc->results_waiting, true, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&tc->lock);
-    if (tc->up_ring)
-        glDeleteBuffers(1, &tc->up_ring); /* unmaps it */
-    bs_upload_context_release(tc->up_ctx);
-    return NULL;
+    bs_ui_wake(BS_WAKE_LOADER);
 }
 
 /* A context sharing the current one, for the upload thread; false = none
@@ -1028,31 +857,8 @@ static bool start_upload_thread(bs_textures *tc)
     int a = bs_switch_auto("BIGSCREEN_UPLOAD_THREAD");
     if (a < 0 ? !bs_upload_thread_by_default() : a == 0)
         return false;
-    tc->up_ctx = bs_upload_context_create();
-    if (!tc->up_ctx)
-        return false;
-    tc->gl_thread = true;
-    if (pthread_create(&tc->up_thread, NULL, upload_main, tc) != 0) {
-        tc->gl_thread = false;
-        bs_upload_context_destroy(tc->up_ctx);
-        tc->up_ctx = NULL;
-        return false;
-    }
-    /* Wait until its context is current (before any loader runs), so a
-     * failure falls back to uploading on the loop thread cleanly. */
-    pthread_mutex_lock(&tc->lock);
-    while (tc->up_started == 0)
-        pthread_cond_wait(&tc->up_work, &tc->lock);
-    bool ok = tc->up_started > 0;
-    pthread_mutex_unlock(&tc->lock);
-    if (!ok) {
-        pthread_join(tc->up_thread, NULL);
-        tc->gl_thread = false;
-        bs_upload_context_destroy(tc->up_ctx);
-        tc->up_ctx = NULL;
-        return false;
-    }
-    return true;
+    tc->up_thread = bs_upload_thread_start(tc->pool, tc->stats, batch_done, tc);
+    return tc->up_thread != NULL;
 }
 
 static bool over_cap(const bs_textures *tc) { return tc->resident_bytes > cap_bytes(tc); }
@@ -1266,7 +1072,7 @@ static bs_texsched_load load_now(const bs_textures *tc)
                               .decoded_bytes = tc->decoded_bytes,
                               .avg = avg_bytes(tc),
                               .queued = tc->queued,
-                              .loop_uploads = !tc->gl_thread};
+                              .loop_uploads = !tc->up_thread};
 }
 
 /* Bytes the prefetches may bring in this frame without pushing art out
@@ -1388,7 +1194,7 @@ static bool take_loads(bs_textures *tc, double now_ms, double budget_ms, bs_tfra
     }
     if (tc->waiting.count)
         prune_waiting(tc);
-    if (tc->gl_thread)
+    if (tc->up_thread)
         return true;
     bool work = done || bs_upload_loop_fences_out(tc->up_loop) || bs_upload_loop_busy(tc->up_loop) || tc->waiting.count;
     if (done)
@@ -1486,7 +1292,7 @@ void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h)
  * can't be (the upload thread makes its own storage). */
 static double make_return_storage(bs_textures *tc, int w, int h)
 {
-    if (tc->gl_thread || !bs_upload_loop_has_storage(tc->up_loop))
+    if (tc->up_thread || !bs_upload_loop_has_storage(tc->up_loop))
         return -1;
     double ms;
     return bs_upload_loop_premake(tc->up_loop, w, h, 1, &ms) ? ms : -1;
@@ -1537,7 +1343,7 @@ double bs_textures_cover(bs_textures *tc, bool covered)
         snprintf(storage, sizeof storage, "storage for a %dx%d backdrop made and pooled in %.2f ms", bw, bh, made);
     else
         snprintf(storage, sizeof storage, "%s",
-                 tc->gl_thread ? "storage made on the upload thread" : "no storage made (no texture storage)");
+                 tc->up_thread ? "storage made on the upload thread" : "no storage made (no texture storage)");
     BS_LOG_I("ui", "playback screen gone after %.1f s: %zu of the %zu art textures the screen beneath showed still on "
                    "the GPU; %s before the first frame back",
              (t0 - tc->covered_ms) / 1000.0, kept, shown, storage);
