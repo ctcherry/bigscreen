@@ -572,3 +572,14 @@ if host_system == 'linux'
 endif
 add_test_setup('default', exclude_suites: ['e2e'], is_default: true)
 add_test_setup('e2e')
+
+# Benchmarks (release build: `meson test --benchmark`). Each prints its
+# numbers; compare ratios against another commit in the same session.
+bench_scratch = meson.current_build_dir() / 'bench-scratch'
+bench_si = executable('bench_si', files('bench/bench_si.c'),
+  include_directories: [src_inc, include_directories('bench')],
+  c_args: ['-DBENCH_SI_BUILDER'],
+  link_with: test_support_core,
+  dependencies: [test_support_core_dep, sqlite_dep],
+)
+benchmark('bench_si', bench_si, args: [bench_scratch], suite: 'bench')

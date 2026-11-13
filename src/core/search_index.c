@@ -29,6 +29,8 @@ typedef struct entry {
 struct bs_search_index {
     entry *entries;
     size_t count;
+    size_t cap;
+    int refs;
 };
 
 /* ---- Normalising ------------------------------------------------------------ */
@@ -99,8 +101,71 @@ static void buf_finish(buf *b)
         buf_put(b, "", 0);
 }
 
-/* Both normal forms of `text`. */
-static void normalise_forms(const char *text, char **joined, char **spaced)
+/* Letters with no decomposition that the on-screen keyboard can't type
+ * (CF-18), after case folding: what they are typed as. */
+static const char *extra_fold(utf8proc_int32_t cp)
+{
+    switch (cp) {
+    case 0x00F8: return "o";  /* ø */
+    case 0x0142: return "l";  /* ł */
+    case 0x0111: return "d";  /* đ */
+    case 0x00F0: return "d";  /* ð */
+    case 0x00FE: return "th"; /* þ */
+    case 0x00E6: return "ae"; /* æ */
+    case 0x0153: return "oe"; /* œ */
+    case 0x0131: return "i";  /* ı */
+    case 0x0127: return "h";  /* ħ */
+    case 0x0167: return "t";  /* ŧ */
+    default: return NULL;
+    }
+}
+
+static bool ascii_alnum(unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); }
+static bool ascii_space(unsigned char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+/* The same result as the utf8proc path for text that is all ASCII. */
+static bool normalise_ascii(const char *text, char **joined, char **spaced)
+{
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++, n++)
+        if (*p >= 0x80)
+            return false;
+    /* "&" grows to " and ": at most 5 bytes for 1. */
+    char *j = bs_xmalloc(n * 5 + 1), *s = bs_xmalloc(n * 5 + 1);
+    size_t jl = 0, sl = 0;
+#define SEP(b, l) do { if ((l) && (b)[(l) - 1] != ' ') (b)[(l)++] = ' '; } while (0)
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if (c >= 'A' && c <= 'Z')
+            c = (unsigned char)(c - 'A' + 'a');
+        if (c == '&') {
+            SEP(j, jl); SEP(s, sl);
+            memcpy(j + jl, "and", 3); jl += 3;
+            memcpy(s + sl, "and", 3); sl += 3;
+            SEP(j, jl); SEP(s, sl);
+        } else if (ascii_alnum(c)) {
+            j[jl++] = (char)c;
+            s[sl++] = (char)c;
+        } else {
+            unsigned char prev = i > 0 ? (unsigned char)text[i - 1] : 0, next = (unsigned char)text[i + 1];
+            if (prev >= 'A' && prev <= 'Z') prev = (unsigned char)(prev - 'A' + 'a');
+            if (next >= 'A' && next <= 'Z') next = (unsigned char)(next - 'A' + 'a');
+            bool inside = !ascii_space(c) && i > 0 && ascii_alnum(prev) && i + 1 < n && ascii_alnum(next);
+            if (!inside)
+                SEP(j, jl);
+            SEP(s, sl);
+        }
+    }
+#undef SEP
+    while (jl && j[jl - 1] == ' ') jl--;
+    while (sl && s[sl - 1] == ' ') sl--;
+    j[jl] = s[sl] = '\0';
+    *joined = j;
+    *spaced = s;
+    return true;
+}
+
+static void normalise_utf8proc(const char *text, char **joined, char **spaced)
 {
     utf8proc_uint8_t *mapped = NULL;
     utf8proc_ssize_t len = utf8proc_map((const utf8proc_uint8_t *)text, 0, &mapped,
@@ -128,6 +193,9 @@ static void normalise_forms(const char *text, char **joined, char **spaced)
                 buf_put(&s, "and", 3);
                 buf_sep(&j);
                 buf_sep(&s);
+            } else if (extra_fold(cp)) {
+                buf_put(&j, extra_fold(cp), strlen(extra_fold(cp)));
+                buf_put(&s, extra_fold(cp), strlen(extra_fold(cp)));
             } else if (is_alnum_cp(cp)) {
                 buf_cp(&j, cp);
                 buf_cp(&s, cp);
@@ -148,10 +216,25 @@ static void normalise_forms(const char *text, char **joined, char **spaced)
     *spaced = s.data;
 }
 
+/* Both normal forms of `text`. */
+static void normalise_forms(const char *text, char **joined, char **spaced)
+{
+    if (!normalise_ascii(text, joined, spaced))
+        normalise_utf8proc(text, joined, spaced);
+}
+
 char *bs_search_normalise(const char *text)
 {
     char *joined, *spaced;
     normalise_forms(text, &joined, &spaced);
+    free(spaced);
+    return joined;
+}
+
+char *bs_search_normalise_reference(const char *text)
+{
+    char *joined, *spaced;
+    normalise_utf8proc(text, &joined, &spaced);
     free(spaced);
     return joined;
 }
@@ -220,26 +303,29 @@ static void entry_add_name(entry *e, const char *text)
     e->names[e->name_count++] = probe;
 }
 
-/* The sort title, the alternate titles (a JSON array of strings) and, for a
- * Movie, the original title of one catalog row. */
-static void add_catalog_names(sqlite3 *db, const char *table, bool has_original, entry *e)
+static char *dup_or_null(const char *s) { return s ? bs_xstrdup(s) : NULL; }
+
+/* One Title of the lean read -> one entry: the names are the title, the
+ * alternate titles and, for a Movie, the original title. */
+static void add_title(bs_search_index *index, const bs_library_title *t, bool is_series)
 {
-    char *sql = bs_xasprintf("SELECT sort_title, alternate_titles%s FROM %s WHERE key = ?1",
-                             has_original ? ", original_title" : "", table);
-    sqlite3_stmt *st;
-    int rc = sqlite3_prepare_v2(db, sql, -1, &st, NULL);
-    free(sql);
-    if (rc != SQLITE_OK) {
-        BS_LOG_E("search", "title query failed: %s", sqlite3_errmsg(db));
-        return;
+    if (index->count == index->cap) {
+        index->cap = index->cap ? index->cap * 2 : 256;
+        index->entries = bs_xrealloc(index->entries, index->cap * sizeof *index->entries);
     }
-    bs_db_bind_text(st, 1, e->hit.key);
-    if (sqlite3_step(st) == SQLITE_ROW) {
-        char *sort = bs_db_column_dup(st, 0);
-        e->sort = bs_search_normalise(sort && *sort ? sort : e->hit.title);
-        free(sort);
-        char *alts = bs_db_column_dup(st, 1);
-        yyjson_doc *doc = alts ? yyjson_read(alts, strlen(alts), 0) : NULL;
+    entry *e = &index->entries[index->count++];
+    *e = (entry){.hit = {.is_series = is_series,
+                         .key = bs_xstrdup(t->key),
+                         .title = bs_xstrdup(t->title),
+                         .year = t->year,
+                         .poster = dup_or_null(t->poster),
+                         .fanart = dup_or_null(t->fanart),
+                         .clearlogo = dup_or_null(t->clearlogo)}};
+    entry_add_name(e, t->title);
+    e->sort = bs_search_normalise(t->sort_title && *t->sort_title ? t->sort_title : t->title);
+    /* Nearly always exactly "[]". */
+    if (t->alternate_titles && strcmp(t->alternate_titles, "[]") != 0) {
+        yyjson_doc *doc = yyjson_read(t->alternate_titles, strlen(t->alternate_titles), 0);
         size_t i, n;
         yyjson_val *el;
         yyjson_arr_foreach(yyjson_doc_get_root(doc), i, n, el)
@@ -248,65 +334,92 @@ static void add_catalog_names(sqlite3 *db, const char *table, bool has_original,
                 entry_add_name(e, yyjson_get_str(el));
         }
         yyjson_doc_free(doc);
-        free(alts);
-        if (has_original) {
-            char *original = bs_db_column_dup(st, 2);
-            entry_add_name(e, original);
-            free(original);
-        }
     }
-    sqlite3_finalize(st);
+    if (!is_series)
+        entry_add_name(e, t->original_title);
 }
 
-static char *dup_or_null(const char *s) { return s ? bs_xstrdup(s) : NULL; }
+/* A build in progress: the index so far, which table it is on and the last
+ * key read from it. */
+struct bs_search_builder {
+    bs_search_index *index;
+    bs_subject_kind kind; /* BS_SUBJECT_MOVIE, then BS_SUBJECT_SERIES */
+    bool done;
+    char *last;
+};
 
-static entry *new_entry(bs_search_index *index, bool is_series, const char *key, const char *title, int year,
-                        const char *poster, const char *fanart, const char *clearlogo)
+bs_search_builder *bs_search_builder_new(void)
 {
-    index->entries = bs_xrealloc(index->entries, (index->count + 1) * sizeof *index->entries);
-    entry *e = &index->entries[index->count++];
-    *e = (entry){.hit = {.is_series = is_series,
-                         .key = bs_xstrdup(key),
-                         .title = bs_xstrdup(title),
-                         .year = year,
-                         .poster = dup_or_null(poster),
-                         .fanart = dup_or_null(fanart),
-                         .clearlogo = dup_or_null(clearlogo)}};
-    entry_add_name(e, title);
-    return e;
+    bs_search_builder *b = bs_xcalloc(1, sizeof *b);
+    b->index = bs_xcalloc(1, sizeof *b->index);
+    b->index->refs = 1;
+    b->kind = BS_SUBJECT_MOVIE;
+    return b;
+}
+
+bool bs_search_builder_step(bs_search_builder *b, sqlite3 *db, int max_titles)
+{
+    while (max_titles > 0 && !b->done) {
+        bs_library_titles page;
+        if (!bs_library_titles_page(db, b->kind, true, b->last, max_titles, &page)) {
+            BS_LOG_E("search", "title query failed: %s", sqlite3_errmsg(db));
+            b->done = true;
+            break;
+        }
+        for (size_t i = 0; i < page.count; i++)
+            add_title(b->index, &page.items[i], b->kind == BS_SUBJECT_SERIES);
+        free(b->last);
+        b->last = page.count ? bs_xstrdup(page.items[page.count - 1].key) : NULL;
+        int got = (int)page.count;
+        bs_library_titles_clear(&page);
+        if (got < max_titles) { /* this table is done */
+            free(b->last);
+            b->last = NULL;
+            if (b->kind == BS_SUBJECT_MOVIE)
+                b->kind = BS_SUBJECT_SERIES;
+            else
+                b->done = true;
+        }
+        max_titles -= got;
+    }
+    return !b->done;
+}
+
+bs_search_index *bs_search_builder_finish(bs_search_builder *b)
+{
+    bs_search_index *index = b->index;
+    free(b->last);
+    free(b);
+    return index;
+}
+
+void bs_search_builder_free(bs_search_builder *b)
+{
+    if (!b)
+        return;
+    bs_search_index_free(b->index);
+    free(b->last);
+    free(b);
 }
 
 bs_search_index *bs_search_index_build(sqlite3 *db)
 {
-    bs_search_index *index = bs_xcalloc(1, sizeof *index);
-    bs_library_movies movies;
-    if (bs_library_movies_az(db, &movies)) {
-        for (size_t i = 0; i < movies.count; i++) {
-            const bs_library_movie *m = &movies.items[i];
-            entry *e = new_entry(index, false, m->key, m->title, m->year, m->poster, m->fanart, m->clearlogo);
-            add_catalog_names(db, "movie", true, e);
-            if (!e->sort)
-                e->sort = bs_search_normalise(m->title);
-        }
-    }
-    bs_library_movies_clear(&movies);
-    bs_library_series_list series;
-    if (bs_library_series_az(db, &series)) {
-        for (size_t i = 0; i < series.count; i++) {
-            const bs_library_series *s = &series.items[i];
-            entry *e = new_entry(index, true, s->key, s->title, s->year, s->poster, s->fanart, s->clearlogo);
-            add_catalog_names(db, "series", false, e);
-            if (!e->sort)
-                e->sort = bs_search_normalise(s->title);
-        }
-    }
-    bs_library_series_list_clear(&series);
+    bs_search_builder *b = bs_search_builder_new();
+    while (bs_search_builder_step(b, db, 1 << 20))
+        ;
+    return bs_search_builder_finish(b);
+}
+
+bs_search_index *bs_search_index_retain(bs_search_index *index)
+{
+    if (index)
+        index->refs++;
     return index;
 }
 
 void bs_search_index_free(bs_search_index *index)
 {
-    if (!index)
+    if (!index || --index->refs > 0)
         return;
     for (size_t i = 0; i < index->count; i++) {
         entry *e = &index->entries[i];
