@@ -37,6 +37,11 @@ char *bs_strcasestr(const char *haystack, const char *needle);
  * Free it. */
 char *bs_url_display(const char *url);
 
+/* A fast 64-bit hash of `len` bytes (FNV-1a taken 8 bytes at a time, with a
+ * shift-xor after each multiply; the tail byte by byte). Tells a reply body
+ * from the last one; not a security hash. */
+uint64_t bs_hash64(const void *data, size_t len);
+
 /*
  * Paths in the core are UTF-8 with '/' separators on every OS (ADR 0012).
  * The style says how roots are spelled: posix has "/", windows has drive

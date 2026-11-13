@@ -437,6 +437,38 @@ static void test_a_restart_after_a_partial_sweep_fetches_the_failed_series_at_st
     test_env_free(env);
 }
 
+/* ---- An unchanged /movie reply (CD-7) ------------------------------------------- */
+
+static int64_t last_seen_without_file_of(test_env *env, const char *key)
+{
+    return state_int(env, "SELECT last_seen_without_file_ms FROM movie_arrival WHERE key = ?1", key);
+}
+
+/* A Movie without a file is written at every sighting, so its
+ * last_seen_without_file_ms is the one outside sign of a commit. */
+static void test_an_unchanged_movie_reply_is_not_committed_again(void)
+{
+    test_env *env = test_env_new();
+    fake_movie wanted[] = {{.id = 1, .tmdb = 601, .title = "A", .year = 2020}};
+    fake_radarr_serve_movies(&env->http, wanted, 1);
+    fake_sonarr_serve(&env->http, NULL, 0);
+    history(env, "[]", "[]");
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    int64_t t0 = env->clock.wall_ms;
+    CHECK_INT(last_seen_without_file_of(env, "tmdb:601"), t0);
+    /* A light sync on the same body: nothing parsed or committed. */
+    quick_check_with_news(env, false);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2);
+    CHECK_INT(last_seen_without_file_of(env, "tmdb:601"), t0);
+    /* A full sweep never takes the shortcut. */
+    CHECK(menu_choose(core, "Refresh catalog"));
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 3);
+    CHECK_INT(last_seen_without_file_of(env, "tmdb:601"), env->clock.wall_ms);
+    CHECK(env->clock.wall_ms > t0);
+    test_env_free(env);
+}
+
 /* ---- What history names (CD-1) ------------------------------------------------ */
 
 /* The path catalog.db has for an Episode file, or NULL. */
@@ -1199,6 +1231,7 @@ int main(void)
     RUN(test_startup_sweeps_only_when_the_last_sweep_is_older_than_the_interval);
     RUN(test_a_fetch_that_failed_in_a_full_sweep_is_asked_again_at_the_next_check);
     RUN(test_a_restart_after_a_partial_sweep_fetches_the_failed_series_at_start_up);
+    RUN(test_an_unchanged_movie_reply_is_not_committed_again);
     RUN(test_a_renamed_episode_file_has_its_new_path_after_the_next_quick_check);
     RUN(test_history_fetches_only_the_series_it_names);
     RUN(test_a_series_moved_to_another_folder_is_fetched_at_the_next_light_sync);

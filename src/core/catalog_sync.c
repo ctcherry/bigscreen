@@ -23,33 +23,73 @@ char *bs_sync_radarr_light_url(const bs_source_config *radarr)
     return bs_radarr_movies_url(&client);
 }
 
-void bs_sync_radarr_light_apply(sqlite3 *db, const bs_source_config *radarr, bs_http_response *response,
-                                int64_t now_ms, bs_sync_result *out)
+char *bs_sync_body_mark(const char *body, size_t len)
 {
-    *out = (bs_sync_result){0};
-    bs_movie_list movies = {0};
+    return bs_xasprintf("%zu:%zu:%016llx", bs_catalog_migration_count, len,
+                        (unsigned long long)bs_hash64(body ? body : "", body ? len : 0));
+}
+
+#define RADARR_MARK "sync_mark_radarr"
+
+bool bs_sync_radarr_unchanged(sqlite3 *db, const char *mark)
+{
+    char *in_catalog = bs_catalog_info(db, RADARR_MARK), *in_state = bs_state_info(db, RADARR_MARK);
+    bool same = mark && in_catalog && in_state && strcmp(in_catalog, mark) == 0 && strcmp(in_state, mark) == 0;
+    free(in_catalog);
+    free(in_state);
+    return same;
+}
+
+bool bs_sync_radarr_parse(const bs_source_config *radarr, bs_http_response *response, bs_movie_list *movies,
+                          char **error)
+{
+    *movies = (bs_movie_list){0};
+    *error = NULL;
     bs_source_client client = bs_radarr_client(NULL, radarr);
     bs_source_reply reply;
-    bool fetched = bs_radarr_movies_from_response(&client, response, &movies, &reply);
-    if (!fetched)
-        out->error = bs_xstrdup(reply.message ? reply.message : "Radarr's Movies couldn't be fetched");
+    bool fetched = bs_radarr_movies_from_response(&client, response, movies, &reply);
+    if (!fetched) {
+        *error = bs_xstrdup(reply.message ? reply.message : "Radarr's Movies couldn't be fetched");
+        BS_LOG_W("sync", "Radarr sync failed; keeping the last good catalog: %s", *error);
+    }
     bs_source_reply_clear(&reply);
-    if (!fetched)
-        goto done;
-    out->title_count = movies.count;
+    return fetched;
+}
+
+/* Inside the commit's transaction: `mark` to both stores, where it isn't
+ * already (an unchanged sweep writes nothing); NULL removes it from both. */
+static bool write_radarr_mark(sqlite3 *db, const char *mark, char **error)
+{
+    char *in_catalog = bs_catalog_info(db, RADARR_MARK), *in_state = bs_state_info(db, RADARR_MARK);
+    bool ok = true;
+    if (mark ? !in_state || strcmp(in_state, mark) != 0 : in_state != NULL)
+        ok = bs_state_set_info(db, RADARR_MARK, mark);
+    if (ok && (mark ? !in_catalog || strcmp(in_catalog, mark) != 0 : in_catalog != NULL))
+        ok = bs_catalog_set_info(db, RADARR_MARK, mark);
+    if (!ok)
+        *error = bs_xasprintf("writing the radarr commit mark: %s", sqlite3_errmsg(db));
+    free(in_catalog);
+    free(in_state);
+    return ok;
+}
+
+void bs_sync_radarr_commit(sqlite3 *db, const bs_movie_list *movies, int64_t now_ms, const char *mark,
+                           bs_sync_result *out)
+{
+    *out = (bs_sync_result){.title_count = movies->count};
     /* One transaction over catalog.db and the attached state.db. In WAL mode
      * the commit is atomic per file only; ADR 0009 says why that's safe. */
     if (!bs_db_begin(db, &out->error))
         goto done;
-    if (!bs_catalog_replace_movies(db, &movies, &out->changed, &out->error) ||
-        !bs_state_record_movie_sightings(db, &movies, now_ms, &out->error) || !bs_db_commit(db, &out->error)) {
+    if (!bs_catalog_replace_movies(db, movies, &out->changed, &out->error) ||
+        !bs_state_record_movie_sightings(db, movies, now_ms, &out->error) || !write_radarr_mark(db, mark, &out->error) ||
+        !bs_db_commit(db, &out->error)) {
         bs_db_rollback(db);
         bs_ptr_list_clear(&out->changed, free);
         goto done;
     }
     out->ok = true;
 done:
-    bs_movie_list_clear(&movies);
     if (!out->ok)
         BS_LOG_W("sync", "Radarr sync failed; keeping the last good catalog: %s", out->error);
 }

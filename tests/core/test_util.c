@@ -3,6 +3,7 @@
  * and the time formatting built on them. Every epoch below was checked
  * with `date -u -d ... +%s`. */
 #include <stdlib.h>
+#include <string.h>
 
 #include "../test.h"
 #include "core/duration.h"
@@ -270,6 +271,24 @@ static void test_timefmt(void)
     CHECK_STR(buf, "31 Dec");
 }
 
+/* D-sync step 9: the hash that tells a Radarr /movie body from the last. */
+static void test_hash64_tells_bodies_apart(void)
+{
+    const char a[] = "[{\"id\":1,\"title\":\"Alien\",\"hasFile\":true}]";
+    char b[sizeof a];
+    memcpy(b, a, sizeof a);
+    b[20] ^= 1; /* one byte differs */
+    CHECK(bs_hash64(a, sizeof a - 1) != bs_hash64(b, sizeof b - 1));
+    /* Two lengths of the same prefix, inside the 8-byte words and the tail. */
+    CHECK(bs_hash64(a, 16) != bs_hash64(a, 17));
+    CHECK(bs_hash64(a, 16) != bs_hash64(a, 24));
+    CHECK(bs_hash64(a, 0) != bs_hash64(a, 1));
+    /* The same bytes at another address. */
+    char *copy = bs_xstrdup(a);
+    CHECK(bs_hash64(copy, sizeof a - 1) == bs_hash64(a, sizeof a - 1));
+    free(copy);
+}
+
 int main(void)
 {
     RUN(test_xasprintf);
@@ -283,5 +302,6 @@ int main(void)
     RUN(test_timefmt);
     RUN(test_duration_parse_saturates);
     RUN(test_url_display_drops_userinfo);
+    RUN(test_hash64_tells_bodies_apart);
     return test_report();
 }
