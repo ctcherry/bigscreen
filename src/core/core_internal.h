@@ -75,6 +75,14 @@ void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start);
 /* The catalog or state.db changed: every screen reloads (ticks, bars,
  * buttons). */
 void bs_core_data_changed(bs_core *core);
+/* Whether the data change being notified happened while the screens under
+ * the playback screen were hidden: the Playback Controller pops its screen
+ * (the screen under it is shown again, on_shown) and only then notifies
+ * its own Watch State change, with this set for that one call. Home takes
+ * such a change as one that came while it was hidden (ticket 17); the
+ * Series page relies on seeing it after the pop (tickets 14 and 45). */
+bool bs_core_change_while_hidden(const bs_core *core);
+void bs_core_set_change_while_hidden(bs_core *core, bool hidden);
 /* Refresh catalog (the Menu on Home, ticket 17): a full sweep of both
  * sources now, or as soon as the check each has in flight ends. */
 void bs_core_refresh_catalog(bs_core *core);
