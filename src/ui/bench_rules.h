@@ -150,6 +150,22 @@ bool bs_bench_state_untouched(uint64_t before, uint64_t after);
  * message screen's frames (ticket 85, US-4 C). */
 bool bs_bench_return_skipped(size_t returns);
 
+/*
+ * The cold start counts the core's opening (ticket 86, US-5; the
+ * reviewer's option a). In a plain launch the core opens on its own thread
+ * beside the window, and the window waits for it where it needs it (the
+ * join: await_core, right after the workers stage). Under --bench the loop
+ * sleeps in the driver baseline's sample meanwhile, and the sample is
+ * taken off the cold start, so a core that finished during it looked free.
+ * The time it would have made the window wait without the pause is added
+ * back: the window would have reached the join `pause` earlier, so the
+ * wait there would have been max(0, core_done - (join - pause)); less the
+ * wait already measured, max(0, core_done - join). All on the loop clock.
+ */
+/* The ms to add to the measured cold start; 0 with no pause, or with the
+ * core's finish or the join unknown (< 0). */
+double bs_bench_cold_hidden_ms(double pause_from, double pause_to, double join_at, double core_done_at);
+
 /* Driver/OS threads that woke in a window, by module (Windows) or comm
  * (Linux), most wakeups first. */
 typedef struct bs_bench_module {

@@ -702,8 +702,43 @@ static void test_state_writes_fail_and_a_return_that_never_played_is_skipped(voi
     CHECK(!bs_bench_return_skipped(3));
 }
 
+/* Ticket 86 (US-5): the cold start counts the core's opening the baseline
+ * sample hid. The sample runs 1000-4500 on the loop clock (3.5 s); the
+ * window path reaches the core's join at 4700, so without the sample it
+ * would have been there at 1200. */
+static void test_a_core_faster_than_the_window_path_adds_nothing(void)
+{
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 800) == 0);  /* done before the sample */
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 1150) == 0); /* done before the plain join */
+}
+
+static void test_a_core_finishing_inside_the_pause_adds_what_the_window_would_have_waited(void)
+{
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 3000) == 1800); /* plain: join 1200, waits to 3000 */
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 4500) == 3300);
+}
+
+static void test_a_core_slower_than_the_window_path_adds_the_whole_pause(void)
+{
+    /* The loop waited 500 ms at the join (measured); a plain launch would
+     * have waited 4000. */
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 5200) == 3500);
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 4600) == 3400);
+}
+
+static void test_no_pause_or_unknown_times_add_nothing(void)
+{
+    CHECK(bs_bench_cold_hidden_ms(0, 0, 4700, 5200) == 0); /* BIGSCREEN_BENCH_DRIVER_BASELINE: no sample */
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, -1, 3000) == 0);
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, -1) == 0);
+}
+
 int main(void)
 {
+    RUN(test_a_core_faster_than_the_window_path_adds_nothing);
+    RUN(test_a_core_finishing_inside_the_pause_adds_what_the_window_would_have_waited);
+    RUN(test_a_core_slower_than_the_window_path_adds_the_whole_pause);
+    RUN(test_no_pause_or_unknown_times_add_nothing);
     RUN(test_the_grid_check_wants_a_movie_focused_with_the_strip_there);
     RUN(test_the_strip_checks_want_focus_on_it);
     RUN(test_select_on_a_movie_page_only_on_play);

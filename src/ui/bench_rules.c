@@ -586,6 +586,16 @@ bool bs_bench_state_untouched(uint64_t before, uint64_t after) { return after ==
 
 bool bs_bench_return_skipped(size_t returns) { return returns == 0; }
 
+double bs_bench_cold_hidden_ms(double pause_from, double pause_to, double join_at, double core_done_at)
+{
+    double pause = pause_to - pause_from;
+    if (!(pause > 0) || join_at < 0 || core_done_at < 0 || join_at < pause_to)
+        return 0;
+    double plain_wait = core_done_at - (join_at - pause);
+    double measured_wait = core_done_at - join_at;
+    return (plain_wait > 0 ? plain_wait : 0) - (measured_wait > 0 ? measured_wait : 0);
+}
+
 bs_bench_back_verdict bs_bench_back_judge(const bs_bench_back *b, size_t returns)
 {
     if (!returns || !b->intervals)

@@ -48,7 +48,8 @@
  *         ticket 24's amendment, 2026-11-10); a thread that started or
  *         ended in the phase counts as a wakeup; and process CPU < 1% of
  *         one core (ticket 83: a thread that spins never blocks)
- *   cold start to Home < 1000 ms (less the baseline's sample)
+ *   cold start to Home < 1000 ms (less the baseline's sample, plus any of
+ *         the core's opening the sample hid: ticket 86, bench_rules.h)
  *
  * The baseline is sampled at create, before the renderer, its upload
  * context and the workers exist (3 s, 1 s short). The idle phase starts

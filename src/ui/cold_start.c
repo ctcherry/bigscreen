@@ -76,6 +76,13 @@ double bs_cold_ms(bs_cold_stage stage)
     return ms < 0 ? 0 : ms;
 }
 
+double bs_cold_at_ms(bs_cold_stage stage)
+{
+    if ((int)stage < 0 || (int)stage >= BS_COLD_COUNT || !C.marked[stage])
+        return -1;
+    return C.at[stage];
+}
+
 void bs_cold_format(char *buf, size_t size)
 {
     if (!size)
