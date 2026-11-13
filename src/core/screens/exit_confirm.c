@@ -74,10 +74,13 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
     case BS_ACTION_SELECT:
         answer(core, c, c->focus == BTN_YES);
         return true;
-    case BS_ACTION_PLAY_PAUSE:
-        if (c->kind == BS_CONFIRM_STOP)
+    case BS_ACTION_PLAY_PAUSE: {
+        /* Decided before answer(): it pops the dialog and frees c. */
+        bool stop = c->kind == BS_CONFIRM_STOP;
+        if (stop)
             answer(core, c, false); /* the remote's Play: watch on */
-        return c->kind == BS_CONFIRM_STOP;
+        return stop;
+    }
     case BS_ACTION_UP:
     case BS_ACTION_DOWN:
         return true; /* nothing above or below; never wraps */
