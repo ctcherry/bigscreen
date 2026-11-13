@@ -1,0 +1,148 @@
+
+bigscreen --bench: wayland, 3840x2160 at 59.940 Hz (vsync budget 16.68 ms, half 8.34 ms)
+GL: Mesa Intel(R) UHD Graphics 630 (CFL GT2) "fixture"; pacing: from the frame callback; timer queries: on
+window: mixed, by phase (the bars say which). fullscreen: frames are judged by missed vsyncs (<= 1%) and the frame interval (p99 <= 1.5
+refresh periods); the CPU+GPU p95 is information, beside the GPU clock it ran at (the
+governor clocks an iGPU down when the compositor scans us out; ticket 60); windowed: today's bar, frame CPU+GPU p95 within half the vsync budget and missed vsyncs <= 1%
+
+phase secs frames | int p50 int p99 miss% | cpu50 cpu95 gpu95 c+g95 | lat50 lat99 | cpu% sw/s mainsw late
+load 9.3 83 | 17.07 18.69 0.00 | 2.89 4.47 3.40 7.16 | 16.0 22.5 | 3.7 27.5 86 0
+idle 10.0 0 | nan nan 0.00 | nan nan nan nan | nan nan | 0.4 0.7 3 0
+home-scroll 7.9 431 | 17.13 35.20 1.15 | 2.92 4.47 3.40 7.16 | 16.2 22.7 | 3.7 164.6 434 0
+home-fanart 10.6 389 | 17.10 18.69 0.00 | 2.92 4.47 3.40 7.16 | 16.2 22.8 | 3.7 110.8 392 0
+movies-grid 17.4 1003 | 17.10 18.69 0.50 | 2.92 4.47 3.40 7.16 | 16.2 22.7 | 3.7 173.3 1006 0
+fast-scroll 26.1 1489 | 17.10 18.69 0.00 | 2.92 4.47 3.40 7.16 | 16.2 22.8 | 3.7 171.4 1492 0
+pages 19.5 613 | 17.10 18.65 0.00 | 2.92 4.47 3.40 7.16 | 16.2 22.7 | 3.7 94.7 616 0
+return 31.5 1121 | 17.10 18.65 0.00 | 2.92 4.47 3.40 7.16 | 16.2 22.8 | 3.7 107.0 1124 0
+hidden 5.8 0 | nan nan 0.00 | nan nan nan nan | nan nan | 3.7 1.2 3 0
+
+columns: int = swap-to-swap ms between back-to-back frames (the compositor's callback stamps are in the JSON);
+miss% = missed vsyncs over vsync slots, from swap-to-swap intervals of back-to-back frames (> 1.5 periods);
+cpu/gpu/c+g = frame CPU, GPU (GL_TIME_ELAPSED) and their sum, ms; lat = input to swap, ms;
+cpu% = process CPU as a share of one core; sw/s, mainsw = <switches> (all threads per
+second, main thread total); late = frames swapped 600 ms or more into the phase (standby: BIGSCREEN_BENCH_STANDBY_GRACE_S).
+
+card art per phase: shown = cards that came on screen, bare = of them without their art (bare
+frames: card draws without it), ready = ms from on screen to its art drawn, for the bare ones (p50/p95/max,
+count), upload max = the loop's texture work in one animating frame (any frame), ms (0 with the upload thread):
+phase shown bare frames | rdy50 rdy95 rdymax n | upmax (any)
+load 27 7 11 | 105.7 186.4 186.4 7 | 1.93 4.17
+idle 0 0 0 | nan nan nan 0 | 1.93 4.17
+home-scroll 143 39 61 | 105.7 186.4 191.6 39 | 1.93 4.17
+home-fanart 129 35 55 | 105.7 186.4 191.6 35 | 1.93 4.17
+movies-grid 334 91 143 | 109.1 188.1 195.0 91 | 1.93 4.17
+fast-scroll 496 135 212 | 107.4 186.4 195.0 135 | 1.93 4.17
+pages 204 55 87 | 109.1 186.4 191.6 55 | 1.93 4.17
+return 373 101 160 | 109.1 186.4 195.0 101 | 1.93 4.17
+
+the way back from playback (ticket 41), return: 3 returns (stand-in Player loads 0), 180 frames watched; new storage on them 0 (slowest 0.00 ms), the most a frame's texture work took 0.71 ms; storage made before the first frame back: yes
+ (the slowest of that: 2.33 ms)
+
+art I/O per phase (ticket 37; loads finished in the phase): files, ms in all, open+read share,
+p95 ms of open, read, decode and upload (the exit log's "art io:" lines have the rest):
+phase files ms o+r% | open95 read95 dec95 up95
+
+GPU busy, this process only (the kernel's per-client count, the upload thread's included),
+ms a frame drawn, against the GL timer's mean (which also spans other processes' work):
+ load busy 2.17, timer mean 2.17
+ home-scroll busy 2.17, timer mean 2.19
+ home-fanart busy 2.17, timer mean 2.18
+ movies-grid busy 2.17, timer mean 2.18
+ fast-scroll busy 2.17, timer mean 2.18
+ pages busy 2.17, timer mean 2.18
+ return busy 2.17, timer mean 2.18
+
+GPU clock while each frame runs (sysfs, sampled at its swap), MHz mean and p50 of a 1150 top, beside
+the GPU ms mean/p95 (the same work takes longer at a lower clock):
+ load 607 / 604 MHz; gpu 2.17/ 3.40
+ home-scroll 610 / 610 MHz; gpu 2.19/ 3.40
+ home-fanart 609 / 610 MHz; gpu 2.18/ 3.40
+ movies-grid 609 / 610 MHz; gpu 2.18/ 3.40
+ fast-scroll 609 / 610 MHz; gpu 2.18/ 3.40
+ pages 609 / 610 MHz; gpu 2.18/ 3.40
+ return 609 / 610 MHz; gpu 2.18/ 3.40
+
+presentation feedback (the compositor's, per frame): presented or discarded (replaced before it
+was shown); zero copy = scanned out from our buffer (no composite; KWin sets it from 6.8 on, never
+before); vsync = presented at a vblank;
+2-in-1 = presented in the refresh the frame before already was (an extra frame); run start = a
+run's frames 2-4 (KWin answers their callbacks early); missed = vblanks between frames of a run
+with no new frame, by the compositor's counter; light = swap to presented, p50/p95 ms:
+ load presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
+ home-scroll presentation: 21 presented, 3 discarded, zero-copy 62%, vsync 100%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 3 frames, 0 discarded, 0 2-in-1, GPU thrown away 0.00 ms/run; missed 3/23; light 8.0/9.5
+ home-fanart presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
+ movies-grid presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
+ fast-scroll presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
+ pages presentation: 15 presented, 1 discarded, zero-copy 60%, vsync 100%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 3 frames, 0 discarded, 0 2-in-1, GPU thrown away 0.00 ms/run; missed 2/16; light 8.4/9.5
+ return presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
+
+capacity diagnostic (BIGSCREEN_BENCH_CAPACITY; ticket 60): the clock is pinned at 1150 MHz (i915; the top is 1150): each animating phase's "capacity" line in
+the bars is its CPU+GPU p95 at that clock. Undo the pin when done:
+# undo: the hardware's range (min first; a reboot also undoes it)
+echo 350 | sudo tee /sys/class/drm/card1/gt_min_freq_mhz
+echo 1150 | sudo tee /sys/class/drm/card1/gt_max_freq_mhz
+
+wake events and the longest drain (workers into the core, on the loop thread):
+ load 10 wakes, longest 1.4 ms
+ idle 1 wakes, longest 1.4 ms
+ home-scroll 48 wakes, longest 1.4 ms
+ home-fanart 44 wakes, longest 1.4 ms
+ movies-grid 112 wakes, longest 1.4 ms
+ fast-scroll 166 wakes, longest 1.4 ms
+ pages 69 wakes, longest 1.4 ms
+ return 125 wakes, longest 1.4 ms
+ hidden 1 wakes, longest 1.4 ms
+
+idle: the loop woke 2 times (0.20/s). Threads by <switches>, most first:
+ 97 9.70/s tid 5001 kwin_way:gdrv0 [driver/OS]
+ 14 1.40/s tid 5002 wl_cursor_surfa [compositor cursor]
+ 3 0.30/s tid 4242 bigscreen [ours] [the loop]
+ bigscreen's own threads 0.30/s; driver/OS threads 10.10/s, 1 at >= 1/s: kwin_way:gdrv0 9.70/s (1 thread, 1 at >= 1/s); kwin_way:sh0 0.40/s (1 thread)
+ SDL's Wayland cursor thread (compositor-driven, outside the bar) 1.40/s
+
+driver baseline (one plain GL window and context, before the renderer and workers): 1 driver/OS threads at >= 1/s, 11.00/s in all, over 3.0 s here: kwin_way:gdrv0 10.33/s (1 thread, 1 at >= 1/s); llvmpipe-0 0.67/s (1 thread)
+ the guard fails on more such threads while idle, or a rate over baseline x 1.25 + 1.0/s (14.75/s)
+
+cold start to the first Home frame with cards: 813 ms (less the 3512 ms driver baseline sample, plus the 41 ms of the Display adapter's and the core's opening it hid)
+
+bars:
+ PASS idle frames drawn 0.00 (limit 0.00)
+ PASS idle <wakeup bar> 0.30/s (limit 1.00/s)
+ info idle driver/OS threads by module (reported, not judged): kwin_way:gdrv0 9.70/s (1 thread, 1 at >= 1/s); kwin_way:sh0 0.40/s (1 thread)
+ info idle SDL's Wayland cursor thread, compositor-driven (reported, not judged): 1.40/s
+ PASS idle driver threads vs baseline: 1 vs 1, rate 10.10 vs 11.00/s 10.10/s (limit 14.75/s)
+ PASS idle process CPU, share of one core 0.42% (limit 1.00%)
+ PASS home-scroll frame CPU+GPU p95 within half the vsync budget (windowed) 7.16ms (limit 8.34ms)
+ FAIL home-scroll missed vsyncs 1.15% (limit 1.00%)
+ info home-scroll capacity: frame CPU+GPU p95 at a pinned 1150 MHz 7.16ms (limit 8.34ms, not judged) [within half the budget; the clock did NOT hold (p50 610 MHz)]
+ PASS home-scroll back-to-back frame rate within 2% of the display's 57.75 fps (limit 61.14 fps) [from each run's frame 5 on; 57.75 fps counting every interval]
+ info home-fanart frame CPU+GPU p95 (fullscreen: information) 7.16ms (limit 8.34ms, not judged) [within half the budget at a GPU clock of 609/610 MHz mean/p50, top 1150]
+ PASS home-fanart missed vsyncs 0.00% (limit 1.00%)
+ PASS home-fanart frame interval p99 within 1.5 refresh periods (fullscreen) 18.69ms (limit 25.03ms)
+ info home-fanart capacity: frame CPU+GPU p95 at a pinned 1150 MHz 7.16ms (limit 8.34ms, not judged) [within half the budget; the clock did NOT hold (p50 610 MHz)]
+ PASS home-fanart back-to-back frame rate within 2% of the display's 58.42 fps (limit 61.14 fps) [from each run's frame 5 on; 58.48 fps counting every interval]
+ PASS movies-grid frame CPU+GPU p95 within half the vsync budget (windowed) 7.16ms (limit 8.34ms)
+ PASS movies-grid missed vsyncs 0.50% (limit 1.00%)
+ info movies-grid capacity: frame CPU+GPU p95 at a pinned 1150 MHz 7.16ms (limit 8.34ms, not judged) [within half the budget; the clock did NOT hold (p50 610 MHz)]
+ PASS movies-grid back-to-back frame rate within 2% of the display's 58.16 fps (limit 61.14 fps) [from each run's frame 5 on; 58.16 fps counting every interval]
+ PASS fast-scroll frame CPU+GPU p95 within half the vsync budget (windowed) 7.16ms (limit 8.34ms)
+ PASS fast-scroll missed vsyncs 0.00% (limit 1.00%)
+ info fast-scroll capacity: frame CPU+GPU p95 at a pinned 1150 MHz 7.16ms (limit 8.34ms, not judged) [within half the budget; the clock did NOT hold (p50 610 MHz)]
+ PASS fast-scroll back-to-back frame rate within 2% of the display's 58.47 fps (limit 61.14 fps) [from each run's frame 5 on; 58.48 fps counting every interval]
+ PASS pages frame CPU+GPU p95 within half the vsync budget (windowed) 7.16ms (limit 8.34ms)
+ PASS pages missed vsyncs 0.00% (limit 1.00%)
+ info pages capacity: frame CPU+GPU p95 at a pinned 1150 MHz 7.16ms (limit 8.34ms, not judged) [within half the budget; the clock did NOT hold (p50 610 MHz)]
+ PASS pages back-to-back frame rate within 2% of the display's 58.49 fps (limit 61.14 fps) [from each run's frame 5 on; 58.47 fps counting every interval]
+ PASS return frame CPU+GPU p95 within half the vsync budget (windowed) 7.16ms (limit 8.34ms)
+ PASS return missed vsyncs 0.00% (limit 1.00%)
+ info return capacity: frame CPU+GPU p95 at a pinned 1150 MHz 7.16ms (limit 8.34ms, not judged) [within half the budget; the clock did NOT hold (p50 610 MHz)]
+ PASS return back-to-back frame rate within 2% of the display's 58.49 fps (limit 61.14 fps) [from each run's frame 5 on; 58.48 fps counting every interval]
+ PASS return new storage on the first frames back from playback 0.00 (limit 0.00)
+ FAIL return missed vsyncs on the first frames back from playback 1.00 (limit 0.00) [177 intervals of 180 frames, the longest 34.5 ms]
+ PASS hidden frames drawn after the grace period 0.00 (limit 0.00)
+ PASS load cold start to Home 812.70ms (limit 1000.00ms)
+ skip standby frames drawn in standby n/a [not run: set BIGSCREEN_BENCH_STANDBY_S on the machine with the TV]
+ PASS run rows of the Household's state written to state.db 0.00 (limit 0.00)
+
+bench: BARS FAILED
+JSON written to <json>
