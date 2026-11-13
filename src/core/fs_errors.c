@@ -51,10 +51,6 @@ bs_fs_probe_result bs_fs_probe_classify(const bs_fs_port *fs, const char *path, 
             return r;
         }
     }
-    if (!fs->list_subdirs) {
-        r.share_up = true;
-        return r;
-    }
     char **names = NULL;
     size_t count = 0;
     if (fs->list_subdirs(fs->self, share_root, &names, &count) != 0)

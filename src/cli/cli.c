@@ -11,6 +11,7 @@
 #include "cli/bs_build_info.h"
 #include "cli/shares_check.h"
 #include "core/core.h"
+#include "core/display_rules.h"
 #include "core/file_check.h"
 #include "core/log.h"
 #include "core/path_suggest.h"
@@ -541,7 +542,7 @@ static int run_keys(const char *config_path, const char *home)
     bs_config_result *loaded = NULL;
     bs_fs_stat st;
     if (bs_host_fs()->stat(bs_host_fs()->self, config_path, &st) == 0) {
-        loaded = bs_config_load(bs_host_fs(), home, NULL, config_path);
+        loaded = bs_config_load(bs_host_fs(), home, NULL, config_path, false);
         cr = loaded;
     }
     const bs_config *config = cr ? cr->config : NULL;
@@ -852,6 +853,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
             .cache_dir = paths->dirs.cache,
             .bench = g_bench,
             .windowed = cr && cr->config && !cr->config->ui.fullscreen,
+            .relock_ms = cr && cr->config ? (double)bs_display_longest_relock_ms(&cr->config->playback) : 0,
             .artwork = artwork,
             .art_dir = art_dir,
             .art_store = art_store,

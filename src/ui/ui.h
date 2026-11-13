@@ -40,6 +40,9 @@ typedef struct bs_ui_options {
      * maximises nor tiles it (a true 16:9 frame for screenshots). Implies
      * windowed. 0 = the default window. */
     int window_w, window_h;
+    /* The longest re-lock hold the config sets (bs_display_longest_relock_ms):
+     * the fullscreen check after a switch waits past it. 0 unknown. */
+    double relock_ms;
     bool bench;           /* `--bench` (bench.h): run the scripted tour, report, end; rc 1 if a bar failed */
     /* Dev aids (BIGSCREEN_SCREENSHOT, BIGSCREEN_ACTIONS,
      * BIGSCREEN_SCREENSHOT_DELAY_MS): */

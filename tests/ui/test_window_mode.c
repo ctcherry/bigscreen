@@ -102,9 +102,29 @@ static void test_a_switch_is_checked_now_later_and_after_the_relock(void)
     CHECK(bs_window_mode_next_check(&m) == 5000 + BS_WINDOW_MODE_RECHECK_MS);
     CHECK(bs_window_mode_check_due(&m, 5000 + BS_WINDOW_MODE_RECHECK_MS));
     CHECK(bs_window_mode_next_check(&m) == 5000 + BS_WINDOW_MODE_LATE_CHECK_MS);
-    CHECK(BS_WINDOW_MODE_LATE_CHECK_MS > 5500); /* past the film re-lock hold */
+    CHECK(BS_WINDOW_MODE_LATE_CHECK_MS > 5500); /* past the default film re-lock hold */
     CHECK(bs_window_mode_check_due(&m, 20000));
     CHECK(bs_window_mode_next_check(&m) < 0);
+}
+
+/* relock_delay_* may be set up to 30 s: the late check follows the longest
+ * configured hold, not the default's 5.5 s. */
+static void test_the_late_check_waits_past_the_configured_relock(void)
+{
+    bs_window_mode m = focused_fullscreen();
+    bs_window_mode_set_relock(&m, 30000); /* relock_delay_60 = "30s" (bs_display_longest_relock_ms) */
+    bs_window_mode_display_changed(&m, 5000);
+    CHECK(bs_window_mode_check_due(&m, 5000));
+    CHECK(bs_window_mode_check_due(&m, 5000 + BS_WINDOW_MODE_RECHECK_MS));
+    CHECK(!bs_window_mode_check_due(&m, 5000 + 30000)); /* still re-locking */
+    CHECK(bs_window_mode_next_check(&m) == 5000 + 30000 + BS_WINDOW_MODE_LATE_MARGIN_MS);
+    CHECK(bs_window_mode_check_due(&m, 5000 + 30000 + BS_WINDOW_MODE_LATE_MARGIN_MS));
+
+    bs_window_mode_set_relock(&m, 0); /* unknown: the default */
+    bs_window_mode_display_changed(&m, 0);
+    bs_window_mode_check_due(&m, 0);
+    bs_window_mode_check_due(&m, BS_WINDOW_MODE_RECHECK_MS);
+    CHECK(bs_window_mode_next_check(&m) == BS_WINDOW_MODE_LATE_CHECK_MS);
 }
 
 static void test_a_lost_fullscreen_is_put_back_on_top(void)
@@ -160,6 +180,7 @@ int main(void)
     RUN(test_our_own_leave_is_not_put_back);
     RUN(test_an_unasked_enter_is_followed);
     RUN(test_a_switch_is_checked_now_later_and_after_the_relock);
+    RUN(test_the_late_check_waits_past_the_configured_relock);
     RUN(test_a_lost_fullscreen_is_put_back_on_top);
     RUN(test_no_checks_for_a_window);
     RUN(test_windowed_place);
