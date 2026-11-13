@@ -98,6 +98,25 @@ static void test_hover_keeps_the_notices_window(void)
     CHECK_INT(bs_list_first_for_pointer(4, -1, 12, 6), 4);
 }
 
+/* US-9: under the Menu (focus -1/-1) the Notices page stays on the Notice
+ * being dismissed, not row 0; the ring is drawn only with focus in the
+ * list (notices_page.c). */
+static void test_the_notices_list_stays_on_its_row_while_focus_is_elsewhere(void)
+{
+    int kept = bs_list_kept_focus(0, 9, 12); /* focus on the tenth Notice */
+    CHECK_INT(kept, 9);
+    int first = bs_list_first_for_focus(kept, 6);
+    CHECK_INT(first, 4);
+    kept = bs_list_kept_focus(kept, -1, 12); /* the Menu opens over it */
+    CHECK_INT(kept, 9);
+    CHECK_INT(bs_list_first_for_pointer(first, kept, 12, 6), 4);
+    /* Dismissed: the list is shorter, kept stays within it. */
+    CHECK_INT(bs_list_kept_focus(9, -1, 9), 8);
+    CHECK_INT(bs_list_kept_focus(9, 3, 9), 3);
+    CHECK_INT(bs_list_kept_focus(5, -1, 0), 0);
+    CHECK_INT(bs_list_kept_focus(5, 20, 12), 5); /* out of range: not a focus in the list */
+}
+
 int main(void)
 {
     RUN(test_keys_scroll_the_episode_list_as_before);
@@ -105,5 +124,6 @@ int main(void)
     RUN(test_a_still_pointer_never_walks_the_episode_list);
     RUN(test_keys_move_the_notices_window_as_before);
     RUN(test_hover_keeps_the_notices_window);
+    RUN(test_the_notices_list_stays_on_its_row_while_focus_is_elsewhere);
     return test_report();
 }

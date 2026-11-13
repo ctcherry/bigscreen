@@ -30,6 +30,14 @@ float bs_list_scroll_for_pointer(float current, int focus, int count, int rows, 
     return s < 0 ? 0 : s > max ? max : s;
 }
 
+int bs_list_kept_focus(int kept, int focus, int count)
+{
+    int k = focus >= 0 && focus < count ? focus : kept;
+    if (k >= count)
+        k = count - 1;
+    return k < 0 ? 0 : k;
+}
+
 int bs_list_first_for_focus(int focus, int visible) { return focus >= visible ? focus - visible + 1 : 0; }
 
 int bs_list_first_for_pointer(int first, int focus, int count, int visible)

@@ -33,4 +33,9 @@ int bs_list_first_for_focus(int focus, int visible);
  * least move that shows it; focus -1 keeps `first`. */
 int bs_list_first_for_pointer(int first, int focus, int count, int visible);
 
+/* The row a list scrolls for (US-9): `focus` while it is in the list
+ * (0..count-1), else `kept`, the last row focused (focus is elsewhere:
+ * under the Menu, on the rail), within the list. 0 for an empty list. */
+int bs_list_kept_focus(int kept, int focus, int count);
+
 #endif
