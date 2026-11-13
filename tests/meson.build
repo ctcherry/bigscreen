@@ -49,6 +49,7 @@ core_tests = [
   'test_paths',
   'test_playback',
   'test_home',
+  'test_home_rules',
   'test_follow_marks',
   'test_playback_overlay',
   'test_rail',
@@ -577,3 +578,16 @@ if host_system == 'linux'
 endif
 add_test_setup('default', exclude_suites: ['e2e'], is_default: true)
 add_test_setup('e2e')
+
+# Design D-stalls' benchmarks (tests/tools/bench_*.c over gen.h, one
+# program): `meson test --benchmark` in a release build dir, on the parent
+# commit and on the step's, compared as a ratio (tests/tools/bench.h).
+benchmark('bench_stalls',
+  executable('bench_stalls', files('tools/bench_stalls.c', 'tools/bench_home.c'),
+    include_directories: src_inc,
+    link_with: test_support_core,
+    dependencies: [test_support_core_dep, sqlite_dep],
+  ),
+  suite: 'bench',
+  timeout: 900,
+)

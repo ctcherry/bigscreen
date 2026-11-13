@@ -176,6 +176,12 @@ bool bs_catalog_series_az(sqlite3 *db, bs_library_series_list *out);
  * false (both zeroed) when it isn't in the Library. */
 bool bs_library_series_get(sqlite3 *db, const char *key, bs_library_series *series,
                            bs_library_series_details *details);
+/* bs_library_series_get without the Watched tick, the Season count and the
+ * Follow State (three subqueries per Series), for Home's cards:
+ * series->watched is false, details->season_count 0 and details->follow
+ * Automatic. */
+bool bs_library_series_brief(sqlite3 *db, const char *key, bs_library_series *series,
+                             bs_library_series_details *details);
 
 /* An Episode as the Series page sees it at a given time. */
 typedef enum bs_episode_status {
@@ -237,6 +243,44 @@ double bs_library_file_fps(sqlite3 *db, bool episode, const char *key);
 char *bs_library_series_key_of(const char *episode_key);
 
 bs_follow_state bs_library_follow_state(sqlite3 *db, const char *series_key);
+
+/* ---- What Home's rules read (home_rules.h) ----------------------------------- */
+
+/* When things happened to a Movie or Episode (state.db). */
+typedef struct bs_library_times {
+    int64_t last_played_ms; /* playback last stopped (the Resume Point's time); 0 = never */
+    int64_t watched_at_ms;  /* became Watched; 0 = not Watched */
+    int64_t arrival_ms;     /* Arrival; -1 = none recorded */
+} bs_library_times;
+
+typedef struct bs_library_movie_activity {
+    char *key;
+    bs_watch_state watch;
+    bs_library_times times;
+} bs_library_movie_activity;
+
+typedef struct bs_library_series_activity {
+    char *key;
+    bs_follow_state follow;
+    int64_t last_activity_ms;     /* series_state's; 0 = none */
+    bs_library_episodes episodes; /* as bs_library_series_episodes lists them; air_date is not read */
+    bs_library_times *times;      /* one per Episode, same index */
+} bs_library_series_activity;
+
+/* Every Library Movie and Series with what Home's rules read, A–Z as
+ * bs_library_movies_az and bs_library_series_az order them, from three
+ * statements (Movies, Series, and every Episode in one pass). Episode
+ * status is at wall time `now_ms`. Returns false (and everything empty)
+ * if a query failed. */
+typedef struct bs_library_activity {
+    bs_library_movie_activity *movies;
+    size_t movie_count;
+    bs_library_series_activity *series;
+    size_t series_count;
+} bs_library_activity;
+
+bool bs_library_activity_load(sqlite3 *db, int64_t now_ms, bs_library_activity *out);
+void bs_library_activity_clear(bs_library_activity *activity);
 
 /* ---- Files and Unplayable (ticket 21) --------------------------------------- */
 
