@@ -18,6 +18,7 @@
 #include "ui/grid_layout.h"
 #include "ui/hit.h"
 #include "ui/info_area.h"
+#include "ui/model_find.h"
 #include "ui/prefetch_rules.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
@@ -51,7 +52,6 @@ static const bs_prefetch_reach REACH = {.screens = 1.0f, .run_screens = 2.0f, .m
 typedef struct search_paint {
     bs_backdrop backdrop;
     bs_grid_layout layout;
-    int result_focus;  /* the results' last focused index */
     bool had_focus;
     bs_tween ring_x, ring_y, ring_w, ring_h, scroll;
     double fade_end; /* a poster or logo fade still running; -1 = none */
@@ -112,15 +112,16 @@ static void update(void *state, const bs_screen_model *m, double now, bool enter
     const bs_model_section *g = section_of(m, BS_SECTION_GRID);
     const bs_model_section *kb = section_of(m, BS_SECTION_KEYBOARD);
     int count = g ? (int)g->item_count : 0;
-    if (focus_in(m, g))
-        p->result_focus = m->focus.item;
-    if (p->result_focus >= count)
-        p->result_focus = count ? count - 1 : 0;
+    /* The result the core focuses, or will on Right; not the painter's
+     * memory, which kept the last focused one after a query change moved
+     * the core's to 0 (US-1). Read from each model, so entering starts
+     * afresh. */
+    int result_focus = bs_search_result_focus(m, g);
     /* Hovering a result keeps the results where they are while it shows
      * whole (US-2). */
     float scroll_to = m->focus_by_pointer && !entered
-                          ? bs_grid_scroll_for_pointer(&p->layout, count ? p->result_focus : -1, count, (float)p->scroll.to)
-                          : bs_grid_scroll_for_focus(&p->layout, count ? p->result_focus : -1, count);
+                          ? bs_grid_scroll_for_pointer(&p->layout, count ? result_focus : -1, count, (float)p->scroll.to)
+                          : bs_grid_scroll_for_focus(&p->layout, count ? result_focus : -1, count);
     if (entered)
         p->track = (bs_prefetch_track){0};
     float pitch = bs_grid_row_pitch(&p->layout);

@@ -9,6 +9,7 @@
 #include "ui/grid_layout.h"
 #include "ui/grid_motion.h"
 #include "ui/hit.h"
+#include "ui/model_find.h"
 #include "ui/tween.h"
 
 #define NEAR(a, b) (fabs((double)(a) - (double)(b)) < 1e-3)
@@ -678,6 +679,43 @@ static void test_hits_from_an_older_model_find_nothing(void)
     CHECK_INT(bs_hits_find(120, 120, false, 42).item, 5);
 }
 
+/* US-1: Search's results scroll to the result the core focuses, or will
+ * focus on Right: after a query change that is result 0 (the information
+ * area describes it), not the one last focused under the old query. */
+static void test_search_scrolls_to_the_result_the_core_will_focus(void)
+{
+    static char *keys[12] = {"m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "s10", "m11"};
+    static bs_model_item items[12];
+    for (int i = 0; i < 12; i++)
+        items[i].subject = (bs_subject){i == 10 ? BS_SUBJECT_SERIES : BS_SUBJECT_MOVIE, keys[i]};
+    bs_model_section sections[2] = {{.kind = BS_SECTION_KEYBOARD}, {.kind = BS_SECTION_GRID, .items = items, .item_count = 12}};
+    bs_screen_model m = {.sections = sections, .section_count = 2};
+    /* Focus in the results: that result. */
+    m.focus = (bs_focus){1, 8};
+    m.info.present = true;
+    m.info.subject = items[8].subject;
+    CHECK_INT(bs_search_result_focus(&m, &sections[1]), 8);
+    /* Back on the keyboard, the query unchanged: the core keeps result 8. */
+    m.focus = (bs_focus){0, 3};
+    CHECK_INT(bs_search_result_focus(&m, &sections[1]), 8);
+    /* Another letter: the core's result is 0 again, so the scroll is. */
+    m.info.subject = items[0].subject;
+    CHECK_INT(bs_search_result_focus(&m, &sections[1]), 0);
+    bs_grid_layout g = {.columns = 4, .top = 400, .card_w = 200, .card_h = 300, .gap_y = 26, .view_bottom = 1026};
+    CHECK(NEAR(bs_grid_scroll_for_focus(&g, bs_search_result_focus(&m, &sections[1]), 12), 0));
+    /* Kind and key both match (a Series and a Movie may share a key). */
+    m.info.subject = (bs_subject){BS_SUBJECT_SERIES, "s10"};
+    CHECK_INT(bs_search_result_focus(&m, &sections[1]), 10);
+    m.info.subject = (bs_subject){BS_SUBJECT_SERIES, "m4"};
+    CHECK_INT(bs_search_result_focus(&m, &sections[1]), 0);
+    /* No information area, no results: 0. */
+    m.info.present = false;
+    CHECK_INT(bs_search_result_focus(&m, &sections[1]), 0);
+    CHECK_INT(bs_search_result_focus(&m, NULL), 0);
+    CHECK_INT(bs_model_item_about(&sections[1], &(bs_subject){BS_SUBJECT_MOVIE, "m11"}), 11);
+    CHECK_INT(bs_model_item_about(&sections[1], &(bs_subject){BS_SUBJECT_NONE, NULL}), -1);
+}
+
 static void test_pixels_map_back_to_the_canvas(void)
 {
     float x, y;
@@ -855,6 +893,7 @@ int main(void)
     RUN(test_the_pointer_finds_the_item_drawn_under_it);
     RUN(test_a_clipped_card_never_covers_the_grids_header);
     RUN(test_hits_from_an_older_model_find_nothing);
+    RUN(test_search_scrolls_to_the_result_the_core_will_focus);
     RUN(test_pixels_map_back_to_the_canvas);
     RUN(test_search_results_clear_the_overview_and_the_focus_ring);
     RUN(test_a_clip_grown_by_the_rings_reach_holds_its_glow);
