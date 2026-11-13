@@ -79,6 +79,33 @@ int bs_bench_threads_gone(const bs_bench_switches *snap, int snap_n, const bs_be
 double bs_bench_cpu_pct(double cpu_ms, double wall_ms);
 bool bs_bench_idle_cpu_ok(double cpu_pct);
 
+/*
+ * The frames back from playback, judged on their own (ticket 84, US-12):
+ * the return phase spends most of its vsync slots on the playback screen,
+ * which under --bench draws every vsync with nothing to render, so its
+ * missed-vsync share and CPU+GPU p95 are mostly those empty frames. The
+ * first 60 frames after the playback screen goes (textures.h's return
+ * window) get their own bar: none of them missed a vsync.
+ */
+/* Vsyncs missed by one swap-to-swap interval of back-to-back frames:
+ * over 1.5 periods, round(interval / period) - 1; else none. */
+long bs_bench_interval_missed(double interval_ms, double period_ms);
+typedef struct bs_bench_back {
+    long frames;       /* frames in the return window */
+    long intervals;    /* of them, drawn straight on from the frame before */
+    long missed;       /* vsyncs those intervals missed */
+    double longest_ms; /* the longest of those intervals, 0 none */
+} bs_bench_back;
+/* One frame in the window; interval_ms < 0: not back to back (the loop
+ * slept before it), so no interval is judged. */
+void bs_bench_back_add(bs_bench_back *b, double interval_ms, double period_ms);
+typedef enum bs_bench_back_verdict {
+    BS_BENCH_BACK_PASS,
+    BS_BENCH_BACK_FAIL, /* a vsync missed */
+    BS_BENCH_BACK_SKIP, /* the playback screen never came up, or no interval to judge */
+} bs_bench_back_verdict;
+bs_bench_back_verdict bs_bench_back_judge(const bs_bench_back *b, size_t returns);
+
 /* Driver/OS threads that woke in a window, by module (Windows) or comm
  * (Linux), most wakeups first. */
 typedef struct bs_bench_module {

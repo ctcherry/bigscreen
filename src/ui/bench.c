@@ -160,6 +160,8 @@ typedef struct phase {
     /* Ticket 39: the first frames after the playback screen went. */
     size_t returns, return_frames, return_makes;
     double return_make_max_ms, return_frame_max_ms, return_storage_ms;
+    bs_bench_back back; /* ticket 84: those frames' intervals, on their own */
+    char back_note[96];
 } phase;
 
 typedef enum step_kind { S_PHASE, S_KEY, S_ACT, S_MIN, S_RESTORE, S_HOLD, S_DPMS, S_ANNOUNCE, S_END } step_kind;
@@ -262,6 +264,7 @@ struct bs_bench {
     bool prev_continuous; /* the last frame followed straight on from the one before */
     int burst;            /* frames in the current run without a sleep, this one included */
     double pending_input;
+    size_t back_seen; /* textures.h's return_frames at the last read (ticket 84) */
 };
 
 _Static_assert(BS_PRESENT_ZERO_COPY == BS_BENCH_PRESENT_ZERO_COPY && BS_PRESENT_VSYNC == BS_BENCH_PRESENT_VSYNC &&
@@ -306,6 +309,24 @@ static void split_thread(bs_bench_split *s, const bs_bench_os_thread *who, long 
         bs_bench_split_add(s, who->origin, who->ours, n);
 }
 
+/* The art cache's counts. A read starts its maxima again, so they are
+ * kept in the phase at every read (the return phase reads every frame,
+ * ticket 84). */
+static void art_read(bs_bench *b, phase *p, bs_textures_counts *art)
+{
+    bs_textures_read_counts(b->tex, art);
+    if (art->upload_max_ms > p->upload_max_ms)
+        p->upload_max_ms = art->upload_max_ms;
+    if (art->upload_max_any_ms > p->upload_max_any_ms)
+        p->upload_max_any_ms = art->upload_max_any_ms;
+    if (art->return_make_max_ms > p->return_make_max_ms)
+        p->return_make_max_ms = art->return_make_max_ms;
+    if (art->return_frame_max_ms > p->return_frame_max_ms)
+        p->return_frame_max_ms = art->return_frame_max_ms;
+    if (art->return_storage_ms > p->return_storage_ms)
+        p->return_storage_ms = art->return_storage_ms;
+}
+
 static void phase_end(bs_bench *b, double now)
 {
     if (b->cur < 0)
@@ -316,23 +337,13 @@ static void phase_end(bs_bench *b, double now)
     p->gpu1_ms = bs_bench_os_gpu_busy_ms();
     p->io1 = bs_art_io_mark();
     bs_textures_counts art;
-    bs_textures_read_counts(b->tex, &art);
+    art_read(b, p, &art);
     p->cards_shown += art.cards_shown - p->art0.cards_shown;
     p->cards_bare += art.cards_bare - p->art0.cards_bare;
     p->card_frames_bare += art.card_frames_bare - p->art0.card_frames_bare;
-    if (art.upload_max_ms > p->upload_max_ms)
-        p->upload_max_ms = art.upload_max_ms;
-    if (art.upload_max_any_ms > p->upload_max_any_ms)
-        p->upload_max_any_ms = art.upload_max_any_ms;
     p->returns += art.returns - p->art0.returns;
     p->return_frames += art.return_frames - p->art0.return_frames;
     p->return_makes += art.return_makes - p->art0.return_makes;
-    if (art.return_make_max_ms > p->return_make_max_ms)
-        p->return_make_max_ms = art.return_make_max_ms;
-    if (art.return_frame_max_ms > p->return_frame_max_ms)
-        p->return_frame_max_ms = art.return_frame_max_ms;
-    if (art.return_storage_ms > p->return_storage_ms)
-        p->return_storage_ms = art.return_storage_ms;
     double lat[512];
     for (size_t at = p->art0.cards_ready, n; at < art.cards_ready; at += n) {
         n = bs_textures_card_latencies(b->tex, at, art.cards_ready, lat, sizeof lat / sizeof lat[0]);
@@ -389,6 +400,7 @@ static void set_phase(bs_bench *b, int idx, double now)
     p->snap_n = bs_bench_os_thread_switches(p->snap, MAX_TIDS);
     p->return_storage_ms = -1;
     bs_textures_read_counts(b->tex, &p->art0); /* and the upload maxima start again */
+    b->back_seen = p->art0.return_frames;
 }
 
 /* ---- The script --------------------------------------------------------- */
@@ -1022,6 +1034,15 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
         }
         if (b->pending_input >= 0)
             dv_push(&p->lat, now - b->pending_input);
+        /* Ticket 84: a frame inside textures.h's return window (its count
+         * moved since the last read) is one of the frames back. */
+        if (b->cur == P_RETURN && b->tex) {
+            bs_textures_counts art;
+            art_read(b, p, &art);
+            if (art.return_frames > b->back_seen)
+                bs_bench_back_add(&p->back, continuous ? now - b->last_swap : -1, b->period_ms);
+            b->back_seen = art.return_frames;
+        }
     }
     if (b->trace_path) {
         if (b->trace_n == b->trace_cap) {
@@ -1496,10 +1517,24 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         if (d->silent)
             add_bar(bars, &nb, d->name, "frames drawn after the grace period", (double)p->late_frames, 0, "",
                     p->late_frames == 0 ? V_PASS : V_FAIL, NULL);
-        if (i == P_RETURN) /* ticket 41: storage made on the frames back (loop uploads; the upload thread makes its own) */
+        if (i == P_RETURN) { /* ticket 41: storage made on the frames back (loop uploads; the upload thread makes its own) */
             add_bar(bars, &nb, d->name, "new storage on the first frames back from playback", (double)p->return_makes,
                     0, "", !p->returns ? V_SKIP : p->return_makes == 0 ? V_PASS : V_FAIL,
                     !p->returns ? "the playback screen never came up" : NULL);
+            /* Ticket 84: those frames on their own, not diluted by the playback screen's. */
+            bs_bench_back_verdict bv = bs_bench_back_judge(&p->back, p->returns);
+            if (!p->returns)
+                snprintf(p->back_note, sizeof p->back_note, "the playback screen never came up");
+            else if (!p->back.intervals)
+                snprintf(p->back_note, sizeof p->back_note, "none of the %ld frames back came straight after another",
+                         p->back.frames);
+            else
+                snprintf(p->back_note, sizeof p->back_note, "%ld intervals of %ld frames, the longest %.1f ms",
+                         p->back.intervals, p->back.frames, p->back.longest_ms);
+            add_bar(bars, &nb, d->name, "missed vsyncs on the first frames back from playback",
+                    bv == BS_BENCH_BACK_SKIP ? NAN : (double)p->back.missed, 0, "",
+                    bv == BS_BENCH_BACK_PASS ? V_PASS : bv == BS_BENCH_BACK_FAIL ? V_FAIL : V_SKIP, p->back_note);
+        }
         if (jf) {
             fprintf(jf, "%s    {\"name\": \"%s\", \"description\": \"%s\", ", first_json ? "" : ",\n", d->name, d->what);
             first_json = false;
@@ -1543,6 +1578,9 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             json_num(jf, "upload_frame_max_any_ms", p->upload_max_any_ms, false);
             fprintf(jf, "\"returns\": %zu, \"return_frames\": %zu, \"return_new_storage\": %zu, ", p->returns,
                     p->return_frames, p->return_makes);
+            fprintf(jf, "\"back_frames\": %ld, \"back_intervals\": %ld, \"back_missed_vsyncs\": %ld, ", p->back.frames,
+                    p->back.intervals, p->back.missed);
+            json_num(jf, "back_interval_max_ms", p->back.intervals ? p->back.longest_ms : NAN, false);
             json_num(jf, "return_new_storage_max_ms", p->return_make_max_ms, false);
             json_num(jf, "return_upload_frame_max_ms", p->return_frame_max_ms, false);
             json_num(jf, "return_storage_before_ms", p->return_storage_ms >= 0 ? p->return_storage_ms : NAN, false);

@@ -28,6 +28,8 @@
  *         the CPU+GPU p95 is information, beside the GPU clock it ran at
  *         (bench_rules.h; ticket 60: fullscreen, an iGPU's governor runs
  *         our frames at its floor clock, so the p95 measured the governor)
+ *   return: no missed vsync on the first 60 frames back from playback,
+ *         judged on their own (ticket 84)
  *   0 frames while hidden or in standby
  *   idle: 0 frames, < 1 wakeup/s on bigscreen's own threads (the loop, our
  *         workers, SDL's and mpv's), with the driver's and the OS's threads

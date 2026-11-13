@@ -518,8 +518,42 @@ static void test_idle_process_cpu_is_judged_under_one_percent(void)
     CHECK(!bs_bench_idle_cpu_ok(100));
 }
 
+/* Ticket 84 (US-12): the frames back from playback are judged on their
+ * own, so a hitch there can't hide among the playback screen's frames. */
+static void test_an_interval_misses_vsyncs_past_one_and_a_half_periods(void)
+{
+    double p = 1000.0 / 60;
+    CHECK_INT(bs_bench_interval_missed(p, p), 0);
+    CHECK_INT(bs_bench_interval_missed(1.49 * p, p), 0);
+    CHECK_INT(bs_bench_interval_missed(1.6 * p, p), 1);  /* one late frame */
+    CHECK_INT(bs_bench_interval_missed(2.0 * p, p), 1);
+    CHECK_INT(bs_bench_interval_missed(4.2 * p, p), 3);  /* a stall of several periods */
+    CHECK_INT(bs_bench_interval_missed(50, 0), 0);
+}
+
+static void test_one_late_frame_back_fails_however_many_frames_were_fine(void)
+{
+    double p = 1000.0 / 60;
+    bs_bench_back b = {0};
+    bs_bench_back_add(&b, -1, p); /* after a sleep: not judged */
+    for (int i = 0; i < 59; i++)
+        bs_bench_back_add(&b, p, p);
+    CHECK_INT(b.frames, 60);
+    CHECK_INT(b.intervals, 59);
+    CHECK(bs_bench_back_judge(&b, 3) == BS_BENCH_BACK_PASS);
+    bs_bench_back_add(&b, 2.1 * p, p);
+    CHECK_INT(b.missed, 1);
+    CHECK(b.longest_ms == 2.1 * p);
+    CHECK(bs_bench_back_judge(&b, 3) == BS_BENCH_BACK_FAIL); /* 1 of ~1,000 slots would have passed the 1% bar */
+    CHECK(bs_bench_back_judge(&b, 0) == BS_BENCH_BACK_SKIP); /* the playback screen never came up */
+    bs_bench_back none = {.frames = 4};
+    CHECK(bs_bench_back_judge(&none, 3) == BS_BENCH_BACK_SKIP);
+}
+
 int main(void)
 {
+    RUN(test_an_interval_misses_vsyncs_past_one_and_a_half_periods);
+    RUN(test_one_late_frame_back_fails_however_many_frames_were_fine);
     RUN(test_threads_that_start_or_end_count_as_wakeups);
     RUN(test_idle_process_cpu_is_judged_under_one_percent);
     RUN(test_json_strings_are_escaped);

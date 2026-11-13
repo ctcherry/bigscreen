@@ -403,6 +403,31 @@ double bs_bench_cpu_pct(double cpu_ms, double wall_ms) { return wall_ms > 0 ? 10
 
 bool bs_bench_idle_cpu_ok(double cpu_pct) { return cpu_pct < BS_BENCH_IDLE_CPU_BAR_PCT; }
 
+long bs_bench_interval_missed(double interval_ms, double period_ms)
+{
+    if (!(period_ms > 0) || !(interval_ms > 1.5 * period_ms))
+        return 0;
+    return (long)floor(interval_ms / period_ms + 0.5) - 1;
+}
+
+void bs_bench_back_add(bs_bench_back *b, double interval_ms, double period_ms)
+{
+    b->frames++;
+    if (interval_ms < 0)
+        return;
+    b->intervals++;
+    b->missed += bs_bench_interval_missed(interval_ms, period_ms);
+    if (interval_ms > b->longest_ms)
+        b->longest_ms = interval_ms;
+}
+
+bs_bench_back_verdict bs_bench_back_judge(const bs_bench_back *b, size_t returns)
+{
+    if (!returns || !b->intervals)
+        return BS_BENCH_BACK_SKIP;
+    return b->missed ? BS_BENCH_BACK_FAIL : BS_BENCH_BACK_PASS;
+}
+
 bool bs_bench_run_passes(bool bars_held, bool complete, bool gave_up, bool json_written)
 {
     return bars_held && complete && !gave_up && json_written;
