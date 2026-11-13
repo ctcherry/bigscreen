@@ -85,6 +85,13 @@
  * zero copy (direct scanout), two in one refresh, the vblanks the
  * compositor saw missed, and the GPU time spent on discarded frames.
  */
+/*
+ * Where it lives (ticket 93): the script and these hooks in bench.c; the
+ * frame accounting and every rule a bar applies in bench_rules.c (pure,
+ * tests/ui/test_bench_rules.c); the report, judged and written from one
+ * results struct, in bench_report.c (tests/ui/test_bench_report.c renders
+ * a fixed one, and a fixed run's whole report against a kept copy).
+ */
 #ifndef BS_UI_BENCH_H
 #define BS_UI_BENCH_H
 

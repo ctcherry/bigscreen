@@ -6,6 +6,7 @@
  *
  * BIGSCREEN_BENCH_GOLDEN_WRITE=<dir> writes this build's (normalised)
  * report there instead of comparing, to make new copies on purpose. */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,7 @@
 #include "../test.h"
 #include "ui/bench.h"
 #include "ui/bench_os.h"
+#include "ui/bench_report.h"
 #include "ui/bench_testing.h"
 #include "ui/cold_start.h"
 
@@ -161,8 +163,280 @@ static void test_the_report_of_a_fixed_run_is_unchanged(void)
     free(json);
 }
 
+/* ---- A small JSON reader, for the test below ---------------------------- */
+
+typedef enum { J_NULL, J_BOOL, J_NUM, J_STR, J_ARR, J_OBJ } jtype;
+typedef struct jval {
+    jtype t;
+    double num;
+    bool b;
+    char *str;                 /* J_STR */
+    struct jval **items;       /* J_ARR / J_OBJ values */
+    char **keys;               /* J_OBJ */
+    size_t n;
+} jval;
+
+typedef struct { const char *p; bool bad; } jin;
+
+static void jws(jin *in)
+{
+    while (*in->p == ' ' || *in->p == '\n' || *in->p == '\t' || *in->p == '\r')
+        in->p++;
+}
+
+static char *jstring(jin *in)
+{
+    if (*in->p != '"') {
+        in->bad = true;
+        return NULL;
+    }
+    in->p++;
+    size_t cap = 64, n = 0;
+    char *s = malloc(cap);
+    while (*in->p && *in->p != '"') {
+        char c = *in->p++;
+        if (c == '\\') {
+            char e = *in->p++;
+            if (e == 'u') {
+                unsigned v = 0;
+                for (int k = 0; k < 4; k++) {
+                    char h = *in->p++;
+                    v = v * 16 + (unsigned)(h >= 'a' ? h - 'a' + 10 : h >= 'A' ? h - 'A' + 10 : h - '0');
+                }
+                c = (char)v;
+            } else if (e == 'n') {
+                c = '\n';
+            } else if (e == '"' || e == '\\' || e == '/') {
+                c = e;
+            } else {
+                in->bad = true;
+            }
+        } else if ((unsigned char)c < 0x20) {
+            in->bad = true; /* a raw control character */
+        }
+        if (n + 2 > cap)
+            s = realloc(s, cap *= 2);
+        s[n++] = c;
+    }
+    if (*in->p != '"')
+        in->bad = true;
+    else
+        in->p++;
+    s[n] = '\0';
+    return s;
+}
+
+static jval *jparse(jin *in);
+
+static void jadd(jval *v, char *key, jval *item)
+{
+    v->items = realloc(v->items, (v->n + 1) * sizeof *v->items);
+    v->keys = realloc(v->keys, (v->n + 1) * sizeof *v->keys);
+    v->items[v->n] = item;
+    v->keys[v->n] = key;
+    v->n++;
+}
+
+static jval *jparse(jin *in)
+{
+    jws(in);
+    jval *v = calloc(1, sizeof *v);
+    char c = *in->p;
+    if (c == '{' || c == '[') {
+        bool obj = c == '{';
+        v->t = obj ? J_OBJ : J_ARR;
+        in->p++;
+        jws(in);
+        if (*in->p == (obj ? '}' : ']')) {
+            in->p++;
+            return v;
+        }
+        while (!in->bad) {
+            jws(in);
+            char *key = NULL;
+            if (obj) {
+                key = jstring(in);
+                jws(in);
+                if (*in->p != ':')
+                    in->bad = true;
+                in->p++;
+            }
+            jadd(v, key, jparse(in));
+            jws(in);
+            if (*in->p == ',') {
+                in->p++;
+                continue;
+            }
+            if (*in->p == (obj ? '}' : ']')) {
+                in->p++;
+                break;
+            }
+            in->bad = true;
+        }
+    } else if (c == '"') {
+        v->t = J_STR;
+        v->str = jstring(in);
+    } else if (strncmp(in->p, "null", 4) == 0) {
+        in->p += 4;
+    } else if (strncmp(in->p, "true", 4) == 0 || strncmp(in->p, "false", 5) == 0) {
+        v->t = J_BOOL;
+        v->b = *in->p == 't';
+        in->p += v->b ? 4 : 5;
+    } else {
+        char *end;
+        v->t = J_NUM;
+        v->num = strtod(in->p, &end);
+        if (end == in->p)
+            in->bad = true;
+        in->p = end;
+    }
+    return v;
+}
+
+static void jfree(jval *v)
+{
+    if (!v)
+        return;
+    for (size_t i = 0; i < v->n; i++) {
+        jfree(v->items[i]);
+        free(v->keys[i]);
+    }
+    free(v->items);
+    free(v->keys);
+    free(v->str);
+    free(v);
+}
+
+static const jval *jget(const jval *v, const char *key)
+{
+    for (size_t i = 0; v && v->t == J_OBJ && i < v->n; i++)
+        if (strcmp(v->keys[i], key) == 0)
+            return v->items[i];
+    return NULL;
+}
+
+/* A fixed results struct (no bench, no measuring): one windowed animating
+ * phase with a late frame, the idle phase, the rest not run. */
+static void fixed_results(bs_bench_results *r)
+{
+    memset(r, 0, sizeof *r);
+    static const char *const names[BS_BENCH_REPORT_PHASES] = {"load", "idle", "home-scroll", "home-fanart",
+                                                             "movies-grid", "fast-scroll", "pages", "return",
+                                                             "standby", "hidden"};
+    for (int i = 0; i < BS_BENCH_REPORT_PHASES; i++) {
+        r->ph[i].name = names[i];
+        r->ph[i].what = "a \"phase\"";
+        r->ph[i].animating = i >= 2 && i <= 7;
+        r->ph[i].idle = i == 1;
+        r->ph[i].silent = i >= 8;
+        r->ph[i].is_return = i == 7;
+    }
+    r->backend = "x11";
+    r->gl_renderer = "llvmpipe \\ \"quoted\"";
+    r->fb_w = 1920;
+    r->fb_h = 1080;
+    r->hz = 60;
+    r->budget_ms = 1000.0 / 60;
+    r->pacing = r->pacing_json = "swap_interval";
+    r->timer_queries = true;
+    r->cold_ms = 640;
+    r->stage_n = 1;
+    r->stage_name[0] = "home";
+    r->stage_ms[0] = 640;
+    r->complete = true;
+    r->switches_label = "voluntary context switches";
+    r->wakeup_bar = "idle wakeups per second";
+    bs_bench_phase_result *idle = &r->ph[1];
+    idle->ran = true;
+    idle->secs = 10;
+    idle->cpu_pct = 0.2;
+    idle->switches_known = true;
+    bs_bench_split_init(&idle->split, 10);
+    bs_bench_split_add(&idle->split, "bigscreen", true, 2);
+    bs_bench_phase_result *p = &r->ph[2];
+    p->ran = true;
+    p->secs = 8;
+    p->frames = 480;
+    p->swap_intervals = p->fps_intervals = 479;
+    p->slots = 480;
+    p->missed = 6; /* 1.25% of the slots: over the bar */
+    p->missed_pct = 600.0 / 480;
+    p->i50 = 16.7;
+    p->i99 = 33.4;
+    p->fps = p->fps_all = 59.9;
+    p->c50 = 2;
+    p->c95 = 3;
+    p->g95 = 2;
+    p->t95 = 5;
+    p->tot_n = 480;
+    p->gpu_busy_per_frame = NAN;
+    p->mhz_p50 = p->mhz_mean = NAN;
+    idle->gpu_busy_per_frame = idle->mhz_p50 = idle->mhz_mean = NAN;
+    for (int i = 0; i < BS_BENCH_REPORT_PHASES; i++)
+        if (r->ph[i].ran)
+            r->ph[i].l50 = r->ph[i].l99 = r->ph[i].cb50 = r->ph[i].cb99 = r->ph[i].rdy50 = r->ph[i].rdy95 =
+                r->ph[i].rdymax = r->ph[i].wait95 = r->ph[i].wait99 = r->ph[i].gpu_mean = NAN;
+    idle->i50 = idle->i99 = idle->c50 = idle->c95 = idle->g95 = idle->t95 = NAN;
+}
+
+static void test_a_fixed_results_struct_renders_valid_json(void)
+{
+    bs_bench_results *r = malloc(sizeof *r);
+    fixed_results(r);
+    bs_bench_report_judge(r);
+    /* Judged: home-scroll's cost, missed vsyncs, frame rate; idle's frames,
+     * wakeups, two info rows, the guard (skipped: no baseline), CPU; the
+     * animating phases that never ran; load; standby skipped. */
+    CHECK(bs_bench_report_held(r) == false); /* five animating phases never ran */
+    char path[1024];
+    snprintf(path, sizeof path, "%s/bench-report-fixed.json", BENCH_OUT_DIR);
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (!f) {
+        free(r);
+        return;
+    }
+    bs_bench_report_json(r, f);
+    fclose(f);
+    char *text = slurp(path);
+    CHECK(text != NULL);
+    jin in = {text, false};
+    jval *root = text ? jparse(&in) : NULL;
+    if (root)
+        jws(&in);
+    CHECK(root && !in.bad && *in.p == '\0'); /* valid, and nothing after it */
+    CHECK(root && root->t == J_OBJ);
+    const jval *gl = jget(root, "gl_renderer");
+    CHECK(gl && gl->t == J_STR && strcmp(gl->str, "llvmpipe \\ \"quoted\"") == 0);
+    const jval *phases = jget(root, "phases");
+    CHECK(phases && phases->t == J_ARR && phases->n == 2); /* the two that ran */
+    const jval *hs = phases && phases->n == 2 ? phases->items[1] : NULL;
+    CHECK(hs && jget(hs, "name") && strcmp(jget(hs, "name")->str, "home-scroll") == 0);
+    CHECK(hs && jget(hs, "missed_vsyncs") && jget(hs, "missed_vsyncs")->num == 6);
+    CHECK(hs && jget(hs, "latency_p50_ms") && jget(hs, "latency_p50_ms")->t == J_NULL);
+    CHECK(hs && jget(hs, "description") && strcmp(jget(hs, "description")->str, "a \"phase\"") == 0);
+    const jval *bars = jget(root, "bars");
+    CHECK(bars && bars->t == J_ARR);
+    int fails = 0, passes = 0;
+    for (size_t i = 0; bars && i < bars->n; i++) {
+        const jval *res = jget(bars->items[i], "result");
+        fails += res && strcmp(res->str, "FAIL") == 0;
+        passes += res && strcmp(res->str, "PASS") == 0;
+    }
+    CHECK_INT(fails, 6); /* home-scroll's missed vsyncs, five phases that never ran */
+    CHECK(passes >= 5);
+    const jval *pass = jget(root, "pass");
+    CHECK(pass && pass->t == J_BOOL && !pass->b);
+    const jval *complete = jget(root, "complete");
+    CHECK(complete && complete->t == J_BOOL && complete->b);
+    jfree(root);
+    free(text);
+    free(r);
+}
+
 int main(void)
 {
     RUN(test_the_report_of_a_fixed_run_is_unchanged);
+    RUN(test_a_fixed_results_struct_renders_valid_json);
     return test_report();
 }
