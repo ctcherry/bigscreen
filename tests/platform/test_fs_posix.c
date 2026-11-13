@@ -256,11 +256,11 @@ static void *no_work(void *arg) { return arg; }
 static int probe_answer = -1;
 static uint64_t probe_id;
 
-static void deliver(void *ctx, uint64_t id, int err)
+static void deliver(void *ctx, uint64_t id, const bs_fs_probe_result *result)
 {
     (void)ctx;
     probe_id = id;
-    probe_answer = err;
+    probe_answer = result->err;
 }
 
 /* PL-23: when no thread can be started for a probe, the answer is still
@@ -281,7 +281,7 @@ static void test_a_probe_whose_thread_cant_start_still_checks_the_file(void)
         fprintf(stderr, "  (RLIMIT_NPROC doesn't stop threads here: the threaded probe is checked)\n");
     if (limited && !stops_threads)
         pthread_join(t, NULL);
-    fs->probe_start(fs->self, file, 42);
+    fs->probe_start(fs->self, file, NULL, 42);
     if (limited)
         setrlimit(RLIMIT_NPROC, &old);
     for (int i = 0; i < 200 && !bs_fs_probe_drain(deliver, NULL); i++)
