@@ -5,6 +5,7 @@
 #include "ui/cards.h"
 
 #include "ui/accent.h"
+#include "ui/art_boxes.h"
 #include "ui/icons.h"
 #include "ui/text.h"
 #include "ui/tween.h"
@@ -126,7 +127,7 @@ double bs_card_draw_landscape(bs_paint_ctx *ctx, const bs_model_item *item, bs_r
 
     /* The clearlogo toward the upper left, or the title as styled text. */
     float pad = r.w * 0.05f;
-    bs_rect box = {r.x + pad, r.y + pad, r.w * 0.58f, r.h * 0.36f};
+    bs_rect box = {r.x + pad, r.y + pad, r.w * BS_ART_BOX_CARD_LOGO_W_SHARE, r.h * BS_ART_BOX_CARD_LOGO_H_SHARE};
     const char *logo_handle = item->images[BS_IMAGE_CLEARLOGO];
     const bs_texture *logo = logo_handle ? bs_textures_get(ctx->textures, logo_handle, BS_ART_LOGO) : NULL;
     float logo_alpha = logo && logo->w > 0 && logo->h > 0 ? fade_in(ctx, logo, &fade_end) : 0;

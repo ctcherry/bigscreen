@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "ui/accent.h"
+#include "ui/art_boxes.h"
 #include "ui/backdrop.h"
 #include "ui/cards.h"
 #include "ui/gfx.h"
@@ -27,22 +28,22 @@
 #define HEADING_BASELINE 120.0f
 #define FIELD_Y 156.0f
 #define FIELD_H 84.0f
-#define KEY_SIZE 76.0f
-#define KEY_GAP 10.0f
+#define KEY_SIZE BS_ART_BOX_SEARCH_KEY_SIZE
+#define KEY_GAP BS_ART_BOX_SEARCH_KEY_GAP
 #define KEY_TOP 268.0f
 #define KEY_RADIUS 14.0f
-#define KEY_COLUMNS 6
-#define KEYS_W (KEY_COLUMNS * KEY_SIZE + (KEY_COLUMNS - 1) * KEY_GAP)
+#define KEY_COLUMNS BS_ART_BOX_SEARCH_KEY_COLUMNS
+#define KEYS_W BS_ART_BOX_SEARCH_KEYS_W
 /* The results run from the keyboard's right to the content's right edge,
  * where the grids end (ticket 29); the cards take the width. */
-#define RESULTS_GAP 82.0f /* the keyboard to the results */
-#define RESULTS_LEFT (LEFT + KEYS_W + RESULTS_GAP)
-#define RESULTS_W (BS_CONTENT_RIGHT - RESULTS_LEFT)
+#define RESULTS_GAP BS_ART_BOX_SEARCH_RESULTS_GAP /* the keyboard to the results */
+#define RESULTS_LEFT BS_ART_BOX_SEARCH_RESULTS_LEFT
+#define RESULTS_W BS_ART_BOX_SEARCH_RESULTS_W
 #define RESULTS_TOP BS_SEARCH_RESULTS_TOP /* clear of the overview and the ring (ticket 38) */
-#define RESULT_COLUMNS 4
-#define RESULT_GAP_X 24.0f
+#define RESULT_COLUMNS BS_ART_BOX_SEARCH_RESULT_COLUMNS
+#define RESULT_GAP_X BS_ART_BOX_SEARCH_RESULT_GAP_X
 #define RESULT_GAP_Y 26.0f
-#define RESULT_W ((RESULTS_W - (RESULT_COLUMNS - 1) * RESULT_GAP_X) / RESULT_COLUMNS)
+#define RESULT_W BS_ART_BOX_SEARCH_POSTER_W
 #define RING_GAP BS_RING_GAP
 #define RING_WIDTH BS_RING_WIDTH
 #define RING_GLOW BS_RING_GLOW
@@ -68,7 +69,7 @@ static void *create(void)
             .left = RESULTS_LEFT,
             .top = RESULTS_TOP,
             .card_w = RESULT_W,
-            .card_h = RESULT_W * 1.5f,
+            .card_h = BS_ART_BOX_SEARCH_POSTER_H,
             .gap_x = RESULT_GAP_X,
             .gap_y = RESULT_GAP_Y,
             .view_bottom = BS_CANVAS_H - BS_SAFE_Y,
@@ -299,8 +300,8 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         bs_info_layout layout = {
             .x = RESULTS_LEFT,
             .logo_bottom = BS_SEARCH_LOGO_BOTTOM,
-            .logo_max_w = 560,
-            .logo_max_h = 110,
+            .logo_max_w = BS_ART_BOX_SEARCH_LOGO_W,
+            .logo_max_h = BS_ART_BOX_SEARCH_LOGO_H,
             .width = RESULTS_W,
             .overview_lines = BS_SEARCH_OVERVIEW_LINES,
         };
