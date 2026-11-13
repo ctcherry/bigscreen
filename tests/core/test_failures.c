@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "../test.h"
+#include "core/failure.h"
 #include "core/log.h"
 #include "harness.h"
 
@@ -603,6 +604,81 @@ static void test_an_early_end_after_a_read_error_is_a_stop_not_the_end(void)
     test_env_free(env);
 }
 
+/* PB-4: an early end of file is the stream stopping, whatever mpv logged
+ * before it: never Damaged, never an Unplayable mark. The first line is
+ * the harmless index warning an MKV logs at the start; the second a real
+ * damage line, which still only says the read stopped when mpv itself
+ * reported an end of file rather than an error. */
+static void test_an_early_end_of_file_is_a_read_error_at_most(void)
+{
+    static const char *const details[] = {
+        "[mkv] Discarding potentially broken or useless index.",
+        "[ffmpeg/demuxer] matroska,webm: Invalid data found when processing input",
+        "[vd] Failed to initialize a decoder for codec 'vvc'.",
+    };
+    for (size_t i = 0; i < sizeof details / sizeof *details; i++) {
+        test_env *env = test_env_new();
+        bs_core *core = start(env, 1);
+        play(core, 0);
+        loaded(core, 5400);
+        event(core, BS_PLAYER_TIME_POS, 600);
+        end_file(core, BS_PLAYER_END_EOF, NULL, details[i]);
+        CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+        CHECK_STR(pb(core)->message, "The Media Share couldn't read this file.");
+        CHECK_INT(watch_column(env, "resume_ms", "tmdb:1001"), 600000);
+        CHECK_INT(watch_column(env, "watched", "tmdb:1001"), 0);
+        press(core, BS_ACTION_BACK);
+        CHECK(model(core)->info.unplayable == NULL);
+        test_env_free(env);
+    }
+}
+
+/* PB-4: what mpv logs on a healthy file isn't damage: a busy demuxer
+ * queue ("packet") and the index warning ("broken"). Each needle's true
+ * positive still is. */
+static void test_damage_is_told_by_damage_lines_only(void)
+{
+    static const struct {
+        const char *detail;
+        bs_failure reason;
+    } cases[] = {
+        {"[demux] Too many packets in the demuxer packet queues:", BS_FAILURE_UNKNOWN},
+        {"[mkv] Discarding potentially broken or useless index.", BS_FAILURE_UNKNOWN},
+        {"[ffmpeg/demuxer] matroska,webm: Invalid data found when processing input", BS_FAILURE_DAMAGED},
+        {"[ffmpeg/video] h264: corrupted macroblock 12 34 (total_coeff=-1)", BS_FAILURE_DAMAGED},
+        {"[ffmpeg/video] hevc: Invalid NAL unit size (1234 > 567).", BS_FAILURE_DAMAGED},
+        {"[ffmpeg/video] h264: error while decoding MB 61 21, bytestream -5", BS_FAILURE_DAMAGED},
+        {"[ffmpeg/demuxer] mov,mp4,m4a: stream 1, offset 0x1234: partial file (truncated)", BS_FAILURE_DAMAGED},
+        {"[mkv] EBML element header too large", BS_FAILURE_DAMAGED},
+        {"[ffmpeg/demuxer] matroska: Read beyond end of file", BS_FAILURE_DAMAGED},
+        {"[ffmpeg/demuxer] parsing failed", BS_FAILURE_DAMAGED},
+        {"[ffmpeg/audio] aac: Invalid packet size", BS_FAILURE_DAMAGED},
+        {"[ffmpeg/video] mpeg2video: broken frame", BS_FAILURE_DAMAGED},
+        {"[lavf] incomplete file", BS_FAILURE_DAMAGED},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        char *codec = NULL;
+        bs_failure got = bs_failure_from_player("loading failed", cases[i].detail, &codec);
+        if (got != cases[i].reason)
+            fprintf(stderr, "  %s: %s, expected %s\n", cases[i].detail, bs_failure_id(got),
+                    bs_failure_id(cases[i].reason));
+        CHECK_INT(got, cases[i].reason);
+        free(codec);
+    }
+
+    /* And partway through, as an error end: Couldn't play, no mark. */
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 1);
+    play(core, 0);
+    loaded(core, 5400);
+    event(core, BS_PLAYER_TIME_POS, 600);
+    end_file(core, BS_PLAYER_END_ERROR, "loading failed", "[demux] Too many packets in the demuxer packet queues:");
+    CHECK_STR(pb(core)->message, "Couldn't play this file.");
+    press(core, BS_ACTION_BACK);
+    CHECK(model(core)->info.unplayable == NULL);
+    test_env_free(env);
+}
+
 static void test_the_end_of_the_file_with_a_warning_is_still_the_end(void)
 {
     test_env *env = test_env_new();
@@ -787,6 +863,8 @@ int main(void)
     RUN(test_an_unplayable_episode_keeps_its_next_up_card_with_the_mark);
     RUN(test_a_failure_partway_saves_stops_and_marks_only_damage);
     RUN(test_an_early_end_after_a_read_error_is_a_stop_not_the_end);
+    RUN(test_an_early_end_of_file_is_a_read_error_at_most);
+    RUN(test_damage_is_told_by_damage_lines_only);
     RUN(test_the_end_of_the_file_with_a_warning_is_still_the_end);
     RUN(test_a_hung_check_waits_then_gives_up_and_back_always_works);
     RUN(test_a_play_waiting_on_the_share_checks_its_file_once_it_answers);

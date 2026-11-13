@@ -41,7 +41,8 @@ typedef enum bs_failure {
 bs_failure bs_failure_from_errno(int err, bool share_reachable);
 
 /* The Player's end-file error (`error`: mpv's error string; `detail`: the
- * last error mpv logged for the file; either may be NULL). *codec gets the
+ * last error-level line mpv logged in the final seconds before the end,
+ * ui/mpv_last_error.h; either may be NULL). *codec gets the
  * codec named in a decoder failure (malloc'd) or NULL. */
 bs_failure bs_failure_from_player(const char *error, const char *detail, char **codec);
 

@@ -12,10 +12,13 @@ const char *bs_fs_strerror(int err)
     return strerror(err);
 }
 
+/* EHOSTDOWN, ENOTCONN and ESTALE: what a CIFS mount whose server is gone
+ * answers (BS_EHOSTDOWN and BS_ESTALE are EHOSTUNREACH where the OS has no
+ * such code: compat.h). */
 bool bs_fs_err_unreachable(int err)
 {
     return err == EHOSTUNREACH || err == ENETUNREACH || err == ENETDOWN || err == ETIMEDOUT ||
-           err == ECONNREFUSED || err == ECONNRESET;
+           err == ECONNREFUSED || err == ECONNRESET || err == BS_EHOSTDOWN || err == ENOTCONN || err == BS_ESTALE;
 }
 
 static bool is_sep(char c) { return c == '/' || c == '\\'; }
