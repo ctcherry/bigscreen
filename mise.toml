@@ -11,3 +11,7 @@ uv = "0.13.7"
 [tasks.check]
 description = "The check before a merge: debug and sanitizer builds and suites, the e2e smoke test (tools/check.sh)"
 run = "tools/check.sh"
+
+[tasks.libmpv]
+description = "Build the Windows libmpv from pinned sources, or find it in its cache, and print its prefix (packaging/windows/build-libmpv.sh)"
+run = "packaging/windows/build-libmpv.sh"

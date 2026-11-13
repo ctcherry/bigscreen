@@ -109,7 +109,8 @@ def main():
         fail("subprojects with no wrap in subprojects/: %s" % ", ".join(missing))
 
     # The dependency prefix (build-deps.sh): SDL3 and libepoxy from their
-    # source tarballs, libmpv's client API notice from its header.
+    # source tarballs, libmpv's client API notice from its header, and,
+    # when libmpv was built from source, the licences of everything in it.
     src = os.path.join(a.win_root, "src")
     from_tarball(os.path.join(src, "SDL3-%s.tar.gz" % a.sdl), "SDL3-%s/LICENSE.txt" % a.sdl,
                  os.path.join(lic, "SDL3", "LICENSE.txt"))
@@ -119,10 +120,32 @@ def main():
     rows.append(("libepoxy", a.epoxy, "static", shipped("libepoxy")))
     write(os.path.join(lic, "mpv", "client-api-notice.txt"),
           leading_comments(os.path.join(a.prefix, "include", "mpv", "client.h")))
-    rows.append(("libmpv", a.mpv, "libmpv-2.dll",
-                 shipped("mpv") + ". The prebuilt archive (https://github.com/shinchiro/mpv-winbuild-cmake)"
-                 " ships no licence texts; mpv is GPLv2+ (https://github.com/mpv-player/mpv) and"
-                 " the DLL includes FFmpeg and the other libraries that recipe builds."))
+    built = os.path.join(a.prefix, "share", "licenses", "libmpv")
+    if os.path.isdir(built):
+        # Built from source (build-libmpv.sh): each library linked into the
+        # DLL left its licence texts under <name>/ and its version in
+        # <name>.tsv.
+        components = sorted(f[: -len(".tsv")] for f in os.listdir(built) if f.endswith(".tsv"))
+        if "mpv" not in components:
+            fail("%s lists no mpv" % built)
+        rows.append(("libmpv", a.mpv, "libmpv-2.dll", shipped("mpv")
+                     + ". It links in the libraries below, each listed with its licence."))
+        for name in components:
+            with open(os.path.join(built, name + ".tsv"), encoding="utf-8") as f:
+                version = f.read().split("\t")[1].strip()
+            files = sorted(os.listdir(os.path.join(built, name)))
+            if not files:
+                fail("%s/%s holds no licence file" % (built, name))
+            for fn in files:
+                with open(os.path.join(built, name, fn), "rb") as f:
+                    write(os.path.join(lic, "libmpv", name, fn), f.read())
+            rows.append((name, version, "in libmpv-2.dll",
+                         ", ".join("licenses/libmpv/%s/%s" % (name, fn) for fn in files)))
+    else:
+        rows.append(("libmpv", a.mpv, "libmpv-2.dll",
+                     shipped("mpv") + ". The prebuilt archive (https://github.com/shinchiro/mpv-winbuild-cmake)"
+                     " ships no licence texts; mpv is GPLv2+ (https://github.com/mpv-player/mpv) and"
+                     " the DLL includes FFmpeg and the other libraries that recipe builds."))
 
     # The toolchain's runtime, linked into every exe: compiler-rt (LLVM)
     # and winpthreads (mingw-w64).
