@@ -12,14 +12,14 @@
  * windows (the app then closes as it does for Alt+F4), or, with no window
  * (a CLI command), end it with TerminateProcess.
  *
- * The app writes UTF-8. Into a console, the launcher writes it as UTF-16
- * with WriteConsoleW, which shows it right whatever the console's output
- * code page (on a stock Windows console 437 or 850, not UTF-8). WriteFile
- * of the UTF-8 bytes depends on that code page, and on a real console the
- * first character after the switch to UTF-8 came out as a space (ticket
- * 29). The launcher still sets the output code page to UTF-8 while it runs,
- * for its own messages, and puts the old one back before it exits, Ctrl+C
- * included (DC-4). Into a pipe or a file the bytes go through untouched.
+ * The app writes UTF-8. Into a console, the launcher writes it, and its
+ * own messages, as UTF-16 with WriteConsoleW, which shows it right
+ * whatever the console's output code page (on a stock Windows console 437
+ * or 850, not UTF-8). It never changes that code page or anything else of
+ * the console's (ticket 33; DC-4 used to switch it to UTF-8, and on a real
+ * console the first character after the switch came out as a space, ticket
+ * 29). Into a pipe or a file the bytes go through untouched, and its own
+ * messages go as UTF-8.
  *
  * Windows only, Win32 and the CRT only: no core, no SDL.
  */
@@ -39,40 +39,38 @@ static DWORD volatile app_pid;
  * it does. */
 static volatile LONG interrupted;
 
-/* The console's output code page before ours; 0 when we didn't change it.
- * Put back once, by whichever of main and the console's event thread
- * gets there first. */
-static volatile LONG old_output_cp;
-
-/* In a console (stdout or stderr is one), its output code page becomes
- * UTF-8 for as long as we run. */
-static void console_utf8(void)
+static bool is_console(HANDLE h)
 {
     DWORD mode;
-    if (!GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode) &&
-        !GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &mode))
-        return;
-    UINT cp = GetConsoleOutputCP();
-    if (cp && cp != CP_UTF8 && SetConsoleOutputCP(CP_UTF8))
-        InterlockedExchange(&old_output_cp, (LONG)cp);
+    return h && h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode);
 }
 
-static void console_restore(void)
+/* Writes `len` UTF-16 units to the console `to`. */
+static void put_console(HANDLE to, const wchar_t *text, int len)
 {
-    UINT cp = (UINT)InterlockedExchange(&old_output_cp, 0);
-    if (cp)
-        SetConsoleOutputCP(cp);
+    DWORD written;
+    for (int at = 0; at < len; at += (int)written)
+        if (!WriteConsoleW(to, text + at, (DWORD)(len - at), &written, NULL) || written == 0)
+            return;
 }
 
-/* Writes a message to our stderr (UTF-16 to UTF-8; there is no app yet
- * whose output it could mix with). */
+/* Writes a message to our stderr: as it is into a console, else as UTF-8
+ * (there is no app yet whose output it could mix with). */
 static void say(const wchar_t *text)
 {
-    char buf[1024];
-    int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, buf, sizeof buf, NULL, NULL);
+    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+    if (!err || err == INVALID_HANDLE_VALUE)
+        return;
+    if (is_console(err)) {
+        put_console(err, text, (int)wcslen(text));
+        return;
+    }
+    int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, NULL, 0, NULL, NULL);
+    char *buf = n > 1 ? malloc((size_t)n) : NULL;
     DWORD written;
-    if (n > 1)
-        WriteFile(GetStdHandle(STD_ERROR_HANDLE), buf, (DWORD)(n - 1), &written, NULL);
+    if (buf && WideCharToMultiByte(CP_UTF8, 0, text, -1, buf, n, NULL, NULL) == n)
+        WriteFile(err, buf, (DWORD)(n - 1), &written, NULL);
+    free(buf);
 }
 
 /* bigscreen.exe beside this exe: our own path with its extension swapped.
@@ -115,16 +113,14 @@ typedef struct relay {
  * U+FFFD), else the bytes as they are. */
 static void put(HANDLE to, bool console, const unsigned char *buf, DWORD n)
 {
-    DWORD written;
     if (!console) {
+        DWORD written;
         WriteFile(to, buf, n, &written, NULL);
         return;
     }
     wchar_t wide[4096 + 3]; /* never more UTF-16 units than bytes */
     int len = MultiByteToWideChar(CP_UTF8, 0, (const char *)buf, (int)n, wide, (int)(sizeof wide / sizeof *wide));
-    for (int at = 0; at < len; at += (int)written)
-        if (!WriteConsoleW(to, wide + at, (DWORD)(len - at), &written, NULL) || written == 0)
-            return;
+    put_console(to, wide, len);
 }
 
 /* How many of the `n` bytes at `buf` end on a whole UTF-8 character: all
@@ -154,9 +150,9 @@ static DWORD WINAPI relay_main(void *arg)
 {
     relay *r = arg;
     unsigned char buf[4096 + 3];
-    DWORD kept = 0, got, mode;
+    DWORD kept = 0, got;
     bool out = r->to && r->to != INVALID_HANDLE_VALUE;
-    bool console = out && GetConsoleMode(r->to, &mode);
+    bool console = out && is_console(r->to);
     while (ReadFile(r->from, buf + kept, sizeof buf - kept, &got, NULL) && got > 0) {
         DWORD have = kept + got, whole = whole_utf8(buf, have);
         if (out && whole)
@@ -187,19 +183,16 @@ static BOOL CALLBACK close_window(HWND hwnd, LPARAM arg)
 }
 
 /* Runs on a thread of its own that Windows starts for the event. TRUE:
- * handled, so this launcher stays and keeps waiting for the app's exit
- * (and puts the code page back as it ends). The console closing, a log off
- * or a shut down end the launcher here: the code page goes back first.
- * Installed first thing, so a Ctrl+C that comes before the app runs is
- * ours too, not Windows's default (which would end the launcher with the
- * code page still UTF-8, and leave the app running on its own): the app
+ * handled, so this launcher stays and keeps waiting for the app's exit.
+ * The console closing, a log off or a shut down end the launcher here
+ * (FALSE: Windows's default). Installed first thing, so a Ctrl+C that
+ * comes before the app runs is ours too, not Windows's default (which
+ * would end the launcher and leave the app running on its own): the app
  * has no window yet, so it is ended as soon as it runs. */
 static BOOL WINAPI on_console_event(DWORD event)
 {
-    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) {
-        console_restore();
+    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT)
         return FALSE;
-    }
     InterlockedExchange(&interrupted, 1);
     HANDLE app = app_process;
     if (!app)
@@ -262,11 +255,13 @@ static int run(void)
     if (!CreateProcessW(exe, GetCommandLineW(), NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL,
                         &si.StartupInfo, &pi)) {
         DWORD err = GetLastError();
-        wchar_t msg[64];
-        say(L"bigscreen: couldn't start ");
-        say(exe);
-        swprintf(msg, sizeof msg / sizeof *msg, L" (Windows error %lu).\n", (unsigned long)err);
-        say(msg);
+        size_t cap = wcslen(exe) + 64;
+        wchar_t *msg = malloc(cap * sizeof *msg);
+        if (msg) {
+            swprintf(msg, cap, L"bigscreen: couldn't start %ls (Windows error %lu).\n", exe, (unsigned long)err);
+            say(msg);
+            free(msg);
+        }
         return 1;
     }
     DeleteProcThreadAttributeList(attrs);
@@ -310,8 +305,5 @@ static int run(void)
 int wmain(void)
 {
     SetConsoleCtrlHandler(on_console_event, TRUE);
-    console_utf8();
-    int code = run();
-    console_restore();
-    return code;
+    return run();
 }

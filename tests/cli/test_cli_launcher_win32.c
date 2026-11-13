@@ -3,9 +3,9 @@
  * and exit code through, with non-ASCII arguments intact. Each case runs
  * the same command through the launcher and straight against the exe, and
  * expects the same answer. In a console of its own (Wine's conhost), the
- * app's UTF-8 shows right on code page 437 and the code page is put back,
- * after Ctrl+C too; a stock Windows console is on the hardware checklist
- * (W4). Meson passes the launcher's
+ * app's UTF-8 and the launcher's own messages show right on code page 437,
+ * and the code page is never changed, Ctrl+C included; a stock Windows
+ * console is on the hardware checklist (W4). Meson passes the launcher's
  * path in $BIGSCREEN_COM. */
 #include <stdbool.h>
 #include <stdio.h>
@@ -280,6 +280,7 @@ static void press_ctrl_c(DWORD launcher_pid)
             Sleep(50);
     }
     CHECK(k.up);
+    CHECK_INT((int)GetConsoleOutputCP(), 437); /* while the app runs */
     CHECK(GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0));
 }
 
@@ -312,10 +313,10 @@ static DWORD WINAPI decoy_main(void *arg)
 static BOOL WINAPI ignore_ctrl_c(DWORD event) { return event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT; }
 
 /* In a console on a stock code page (437), the app's UTF-8 shows as
- * written, and the console has its own code page back afterwards: after a
- * normal exit and after Ctrl+C. Before the fix the console showed
- * "--caf├⌐-..." for "--café-...". */
-static void test_a_console_shows_utf8_and_gets_its_code_page_back(void)
+ * written, and the launcher never changes the code page: it is 437 before,
+ * while the app runs and after, a normal exit and Ctrl+C alike (ticket 33).
+ * Before DC-4 the console showed "--caf├⌐-..." for "--café-...". */
+static void test_a_console_shows_utf8_and_its_code_page_never_changes(void)
 {
     FreeConsole();
     if (!AllocConsole()) {
@@ -339,8 +340,8 @@ static void test_a_console_shows_utf8_and_gets_its_code_page_back(void)
     CHECK(console_shows(console, L"unknown option \"--café-x\""));
     CHECK_INT((int)GetConsoleOutputCP(), 437);
 
-    /* Ctrl+C: the launcher closes the app's window, and still puts the
-     * code page back. Another "bigscreen keys" window is already up (as
+    /* Ctrl+C: the launcher closes the app's window; the code page is
+     * checked while the window is up, then after. Another "bigscreen keys" window is already up (as
      * when test_cli_keys_win32 runs alongside): the Ctrl+C waits for the
      * window of the app this launcher started, not for any of that title. */
     decoy d = {.ready = CreateEventW(NULL, TRUE, FALSE, NULL)};
@@ -415,19 +416,23 @@ static void test_a_character_cut_between_writes_shows_whole(void)
 }
 
 /* Into a console, the app's UTF-8 shows right whatever the console's
- * output code page is when it comes: here the stand-in app puts it back to
- * 437 before its first line. On a real console the first character after
- * the launcher's switch to UTF-8 showed as a space (ticket 29); the
- * launcher writes UTF-16 to a console, which no code page touches. */
+ * output code page: the launcher writes UTF-16 to a console, which no code
+ * page touches (on a real console, WriteFile of UTF-8 lost the first
+ * character after a switch to UTF-8, ticket 29). The stand-in app reports
+ * the code page it sees while it runs: the console's own, unchanged. */
 static void test_console_output_does_not_depend_on_the_code_page(void)
 {
     cli_env *env = cli_env_new();
     char *com = com_with_split_writer(env);
     HANDLE console;
     CHECK(open_console(&console));
-    CHECK_INT(run_in_console(env, com, console, L"cp437", 30000, NULL), 0);
-    CHECK(console_shows(console, L"\x2713 first line"));
+    CHECK_INT(run_in_console(env, com, console, L"cp", 30000, NULL), 0);
+    CHECK(console_shows(console, L"\x2713 code page 437"));
     CHECK_INT((int)GetConsoleOutputCP(), 437);
+    CHECK(SetConsoleOutputCP(850));
+    CHECK_INT(run_in_console(env, com, console, L"cp", 30000, NULL), 0);
+    CHECK(console_shows(console, L"\x2713 code page 850"));
+    CHECK_INT((int)GetConsoleOutputCP(), 850);
     CloseHandle(console);
     FreeConsole();
     free(com);
@@ -449,15 +454,53 @@ static void test_output_into_a_file_is_byte_exact(void)
     cli_env_free(env);
 }
 
+/* The launcher's own messages show right too: in a folder named
+ * "Fichiers télé 映画" with no bigscreen.exe beside it, it says it couldn't
+ * start that path, into a console as written (code page 437, never
+ * changed), into a file as UTF-8. */
+static void test_a_launcher_message_with_non_ascii_text(void)
+{
+    cli_env *env = cli_env_new();
+    const char *name = "Fichiers t\xc3\xa9l\xc3\xa9 \xe6\x98\xa0\xe7\x94\xbb";
+    char *dir = cli_env_mkdir(env, name);
+    char *com = bs_xasprintf("%s/bigscreen.com", dir);
+    wchar_t from[1024], to[1024];
+    MultiByteToWideChar(CP_UTF8, 0, com_path(), -1, from, 1024);
+    MultiByteToWideChar(CP_UTF8, 0, com, -1, to, 1024);
+    CHECK(CopyFileW(from, to, FALSE));
+
+    HANDLE console;
+    CHECK(open_console(&console));
+    CHECK_INT(run_in_console(env, com, console, L"--help", 30000, NULL), 1);
+    CHECK(console_shows(console, L"bigscreen: couldn't start "));
+    CHECK(console_shows(console, L"Fichiers télé 映画"));
+    CHECK(console_shows(console, L"bigscreen.exe (Windows error 2)."));
+    CHECK_INT((int)GetConsoleOutputCP(), 437);
+    CloseHandle(console);
+    FreeConsole();
+
+    cli_result via = cli_proc_wait(cli_spawn(env, com, NULL, "--help", NULL));
+    CHECK_INT(via.exit_code, 1);
+    CHECK_CONTAINS(via.err, "bigscreen: couldn't start ");
+    CHECK_CONTAINS(via.err, name);
+    CHECK_CONTAINS(via.err, "bigscreen.exe (Windows error 2).\n");
+    CHECK_STR(via.out, "");
+    cli_result_free(&via);
+    free(com);
+    free(dir);
+    cli_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_stdout_and_exit_0_pass_through);
     RUN(test_stderr_exit_code_and_utf8_args_pass_through);
     RUN(test_utf8_path_argument_opens_the_file);
     RUN(test_output_through_pipes_arrives_whole);
-    RUN(test_a_console_shows_utf8_and_gets_its_code_page_back);
+    RUN(test_a_console_shows_utf8_and_its_code_page_never_changes);
     RUN(test_a_character_cut_between_writes_shows_whole);
     RUN(test_console_output_does_not_depend_on_the_code_page);
     RUN(test_output_into_a_file_is_byte_exact);
+    RUN(test_a_launcher_message_with_non_ascii_text);
     return test_report();
 }
