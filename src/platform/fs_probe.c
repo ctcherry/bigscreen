@@ -71,11 +71,24 @@ void bs_fs_probe_start(int (*probe)(void *self, const char *path), const char *p
     int rc = pthread_create(&thread, &attr, probe_thread, job);
     pthread_attr_destroy(&attr);
     if (rc != 0) {
-        /* Can't start a thread: answer with the failure rather than never. */
+        /* Can't start a thread: check the file here rather than answer with
+         * the thread's error code as if it were the file's. This blocks
+         * the caller only when the share hangs, as a port without
+         * probe_start would. */
+        BS_LOG_W("fs", "can't start a file check's thread (%s); checking on this thread", strerror(rc));
+        answer(id, job->probe(NULL, job->path));
         free(job->path);
         free(job);
-        answer(id, rc);
     }
+}
+
+void bs_fs_names_free(char ***names, size_t *count)
+{
+    for (size_t i = 0; i < *count; i++)
+        free((*names)[i]);
+    free(*names);
+    *names = NULL;
+    *count = 0;
 }
 
 size_t bs_fs_probe_drain(void (*deliver)(void *ctx, uint64_t id, int err), void *ctx)

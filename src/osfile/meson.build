@@ -12,7 +12,7 @@ else
 endif
 
 bigscreen_osfile = static_library('bigscreen_osfile',
-  osfile_sources,
+  osfile_sources + files('osfile_log.c'),
   include_directories: src_inc,
   dependencies: osfile_os_deps,
 )

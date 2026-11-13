@@ -27,7 +27,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <windows.h>
 #include <commctrl.h>
 #include <sddl.h>
@@ -35,7 +34,6 @@
 #include "compat.h"
 #include "core/paths.h"
 #include "core/util.h"
-#include "osfile/osfile.h"
 #include "osfile/osfile_win32.h"
 #include "platform/platform.h"
 
@@ -51,7 +49,6 @@ static struct {
     wchar_t wclass[40];
     wchar_t mutex_name[256]; /* Local\bigscreen-<SID>-<key> */
     char endpoint[96];      /* for the log */
-    char *log_file;         /* may be NULL */
 } id;
 
 static HANDLE mutex;
@@ -147,7 +144,6 @@ static bool identity(void)
         snprintf(id.why, sizeof id.why, "there's no LOCALAPPDATA folder to name this bigscreen by");
         return false;
     }
-    id.log_file = bs_xstrdup(paths.log_file);
     char key[17];
     bool keyed = folder_key(paths.dirs.data, key);
     bs_paths_free(&paths);
@@ -345,27 +341,6 @@ void bs_instance_os_raise_listen_stop(void)
     rehook(); /* the subclass stays only for a session-end hook */
 }
 
-/* One line to stderr and, if its folder exists, the log, as log_sink.c. */
-void bs_instance_os_say(const char *level, const char *msg)
-{
-    char stamp[32];
-    struct timespec ts;
-    if (!timespec_get(&ts, TIME_UTC))
-        ts = (struct timespec){.tv_sec = time(NULL)};
-    time_t now = ts.tv_sec;
-    struct tm tm;
-    if (bs_localtime_r(&now, &tm)) {
-        size_t n = strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &tm);
-        snprintf(stamp + n, sizeof stamp - n, ".%03ld", ts.tv_nsec / 1000000);
-    } else
-        snprintf(stamp, sizeof stamp, "-");
-    fprintf(stderr, "%s %-5s supervisor: %s\n", stamp, level, msg);
-    identity();
-    FILE *f = id.log_file ? bs_osfile_open_append(id.log_file) : NULL;
-    if (f) {
-        fprintf(f, "%s %-5s supervisor: %s\n", stamp, level, msg);
-        fclose(f);
-    }
-}
+bool bs_instance_os_paths(bs_paths *out) { return bs_host_paths(out); }
 
 void bs_instance_os_sleep_ms(int ms) { Sleep((DWORD)ms); }

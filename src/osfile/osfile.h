@@ -23,9 +23,9 @@
 /* Opens an existing file for reading (binary). */
 FILE *bs_osfile_open_read(const char *path);
 
-/* Opens a file for appending, creating it if needed. On posix a new file
- * gets 0666 less the umask, as fopen's "a" does. */
-FILE *bs_osfile_open_append(const char *path);
+/* Opens a file for appending, creating it if needed (`mode` as for
+ * bs_osfile_create_new, for a new file only; on posix less the umask). */
+FILE *bs_osfile_open_append(const char *path, unsigned mode);
 
 /* Creates a new file for writing; fails with EEXIST if it is already
  * there. `mode` is the posix permission bits for it. On win32 a mode with
@@ -116,5 +116,20 @@ typedef struct bs_osfile_entry {
 
 int bs_osfile_list_files(const char *dir, bs_osfile_entry **entries, size_t *count);
 void bs_osfile_list_free(bs_osfile_entry *entries, size_t count);
+
+/* ---- The log's line (osfile_log.c, shared) -------------------------------------- */
+
+/* Every log line bigscreen writes, the app's sink (log_sink.c) and the
+ * instance layer's lines before it (instance.c), is spelled here once:
+ *
+ *     2026-11-10T01:24:25.123 info  app: message
+ *
+ * local time to the millisecond, the level padded to five, the module. */
+#define BS_OSFILE_LOG_STAMP_MAX 32
+/* Now, as the line's stamp ("-" if the local time can't be had). */
+void bs_osfile_log_stamp(char stamp[BS_OSFILE_LOG_STAMP_MAX]);
+/* Writes one line and flushes it, so the file has each line as it is
+ * logged however the stream is buffered. */
+void bs_osfile_log_write(FILE *out, const char *stamp, const char *level, const char *module, const char *message);
 
 #endif

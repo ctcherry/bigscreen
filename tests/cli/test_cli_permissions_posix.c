@@ -38,6 +38,21 @@ static void test_first_launch_template_is_private(void)
     cli_env_free(env);
 }
 
+/* XC-13: the log is created 0600 (it names the Household's titles and the
+ * Media Share's paths), private on its own, not only by its 0700 folder;
+ * the Supervisor's own lines create it so too. Run with a umask that
+ * would leave it world-readable. */
+static void test_the_log_is_created_private(void)
+{
+    mode_t old = umask(022);
+    cli_env *env = cli_env_new();
+    cli_result r = cli_run(env, NULL);
+    cli_result_free(&r);
+    CHECK_INT(file_mode(env->log_path), 0600);
+    cli_env_free(env);
+    umask(old);
+}
+
 static void test_a_config_others_can_read_is_a_warning(void)
 {
     sources_fixture f;
@@ -129,6 +144,7 @@ int main(void)
         return 77;
     }
     RUN(test_first_launch_template_is_private);
+    RUN(test_the_log_is_created_private);
     RUN(test_a_config_others_can_read_is_a_warning);
     RUN(test_unwritable_cache_dir_fails);
     RUN(test_unreadable_sample);

@@ -26,9 +26,9 @@ static FILE *open_stream(const char *path, int flags, unsigned mode, const char 
 
 FILE *bs_osfile_open_read(const char *path) { return open_stream(path, O_RDONLY, 0, "rb"); }
 
-FILE *bs_osfile_open_append(const char *path)
+FILE *bs_osfile_open_append(const char *path, unsigned mode)
 {
-    return open_stream(path, O_WRONLY | O_CREAT | O_APPEND, 0666, "ab");
+    return open_stream(path, O_WRONLY | O_CREAT | O_APPEND, mode, "ab");
 }
 
 FILE *bs_osfile_create_new(const char *path, unsigned mode)

@@ -10,7 +10,9 @@
  *   - FAKE_APP_EXIT=<n>: exits n at once; FAKE_APP_EXIT=kill: SIGKILLs itself;
  *   - FAKE_APP_CLOSE_THEN_SLEEP=<ms>: stops the raise listener, tells the
  *     Supervisor "closing", appends "closing sent", sleeps (a kernel-blocked
- *     exit) and exits 7;
+ *     exit) and exits 7; with FAKE_APP_PUT_BACK_MS=<ms> its closing order
+ *     first "puts the Display back" for that long, appending "putting back"
+ *     before and "put back" after (a slow restore, PL-11);
  *   - otherwise runs the raise listener on the Supervisor's socket, appends
  *     "raise token=<token>" for each request, and on SIGTERM or SIGINT
  *     appends "term <signal>" and exits 3 (SIGHUP has no handler, as in
@@ -67,6 +69,15 @@ static void wake(void)
 }
 
 static void on_term(int sig) { term_signal = sig; }
+
+/* The closing order's "put the Display back", as slow as asked. */
+static void put_back(void *ctx)
+{
+    (void)ctx;
+    note("putting back");
+    usleep((useconds_t)atoi(getenv("FAKE_APP_PUT_BACK_MS")) * 1000);
+    note("put back");
+}
 
 static void write_marker(const char *rate)
 {
@@ -138,7 +149,7 @@ int main(void)
     note("listening %s", listening ? "yes" : "no");
     const char *slow = getenv("FAKE_APP_CLOSE_THEN_SLEEP");
     if (slow) {
-        bs_instance_closing(NULL, NULL);
+        bs_instance_closing(getenv("FAKE_APP_PUT_BACK_MS") ? put_back : NULL, NULL);
         note("closing sent");
         usleep((useconds_t)atoi(slow) * 1000);
         return 7;

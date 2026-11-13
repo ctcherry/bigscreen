@@ -6,8 +6,11 @@
  *
  * Recording: a load claims a record (bs_art_io_begin) and adds each stage's
  * steady-clock time to it, from any thread. The records sit in one static
- * buffer (BS_ART_IO_MAX of them, claimed in order); later loads are only
- * counted (dropped). Nothing allocates or logs while recording.
+ * ring of BS_ART_IO_MAX, claimed in order, so it holds the latest loads;
+ * older ones are overwritten and counted (PL-17). Nothing allocates or
+ * logs while recording. A load still running when its slot comes round
+ * again (BS_ART_IO_MAX later claims; a hung read) adds to the newer
+ * record: measurement noise, never a fault.
  *
  * Summing up (bs_art_io_summarize) is pure: count, p50, p95, max and total
  * per variant and stage, over any run of records, and the open+read share.
@@ -58,15 +61,15 @@ typedef struct bs_art_io_rec {
 
 /* Steady clock (CLOCK_MONOTONIC; QueryPerformanceCounter on Windows), ns. */
 uint64_t bs_art_io_now(void);
-/* Claims a record; -1 once the buffer is full (then every call taking the
- * slot does nothing). */
+/* Claims a record (the ring's next slot). Every call taking a slot of -1
+ * does nothing. */
 int bs_art_io_begin(bs_art_io_kind kind);
 void bs_art_io_set_kind(int slot, bs_art_io_kind kind);
 /* Adds ns to a stage of the record (atomically: the upload may come from
  * another thread than the load). */
 void bs_art_io_add(int slot, bs_art_io_stage stage, uint64_t ns);
-/* Records claimed so far (at most BS_ART_IO_MAX): a phase is the run of
- * records between two marks. */
+/* Records claimed so far (counting every one, past BS_ART_IO_MAX too): a
+ * phase is the run of records between two marks. */
 size_t bs_art_io_mark(void);
 
 /* ---- Summing up (pure) ---- */
@@ -83,13 +86,14 @@ typedef struct bs_art_io_summary {
     double open_read_ms; /* open + read */
     double file_io_ms;   /* stat + open + read + close */
     double open_read_share, file_io_share; /* of total_ms, 0-1 (0 when nothing was timed) */
-    size_t dropped;      /* loads after the buffer filled (not in the figures) */
+    size_t dropped;      /* loads of the asked run overwritten in the ring (not in the figures) */
 } bs_art_io_summary;
 
 /* Sums up records [0, n). */
 void bs_art_io_summarize(const bs_art_io_rec *recs, size_t n, bs_art_io_summary *out);
-/* The same over the recorded buffer's [from, to) (marks), read atomically;
- * with_dropped says whether to report the loads dropped so far. */
+/* The same over the records [from, to) (marks; SIZE_MAX for "to the
+ * latest"), read atomically, less those the ring has overwritten;
+ * with_dropped says whether to report how many those were. */
 void bs_art_io_summarize_marks(size_t from, size_t to, bool with_dropped, bs_art_io_summary *out);
 
 /* One log line for a kind (BS_ART_IO_KINDS = all kinds): "card n=12: open

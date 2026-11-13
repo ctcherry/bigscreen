@@ -8,8 +8,15 @@
 
 #include <stdint.h>
 
+#include <stddef.h>
+
 /* Runs probe(NULL, path) on its own detached thread and queues its answer
- * under `id`. If no thread can be started, the failure is queued at once. */
+ * under `id`. If no thread can be started (the process is out of threads),
+ * the probe runs on the caller's thread instead: its answer is the file's,
+ * never the thread's failure code (PL-23). */
 void bs_fs_probe_start(int (*probe)(void *self, const char *path), const char *path, uint64_t id);
+
+/* Frees a list_subdirs result and empties it (both fs ports, on error). */
+void bs_fs_names_free(char ***names, size_t *count);
 
 #endif

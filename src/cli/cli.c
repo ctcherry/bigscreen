@@ -874,8 +874,8 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
          * workers go, never in bs_core_close (ticket 55). */
         bs_core_closing(a.core);
     }
-    /* The window is gone and the Resume Point saved. Put the display back,
-     * stop listening, let go of the lock and tell the Supervisor before the
+    /* The window is gone and the Resume Point saved. Stop listening, put
+     * the display back, let go of the lock and tell the Supervisor before the
      * teardown below (the Media Share's checks, artwork, core), which can
      * block in the kernel for minutes on a hung Media Share (ADR 0006's
      * amendment, ticket 28). libmpv's stop wait and teardown are not part of
