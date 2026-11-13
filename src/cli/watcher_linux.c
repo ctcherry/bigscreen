@@ -35,16 +35,6 @@ static void send_closing(void)
     closing_w = -1;
 }
 
-/* $<var>/bigscreen, else $HOME/<fallback>/bigscreen (as core/paths.c). */
-static void xdg_dir(char *out, size_t size, const char *var, const char *fallback)
-{
-    const char *v = getenv(var), *home = getenv("HOME");
-    if (v && v[0] == '/')
-        snprintf(out, size, "%s/bigscreen", v);
-    else
-        snprintf(out, size, "%s/%s/bigscreen", home && home[0] == '/' ? home : "/nonexistent", fallback);
-}
-
 /* SIGHUP goes on as SIGTERM: the app handles SIGTERM and SIGINT (its
  * closing save), not SIGHUP. */
 static void forward(int sig)
@@ -55,9 +45,12 @@ static void forward(int sig)
 
 static void restore_leftover_mode(void)
 {
-    char cache[4096], detail[256], *error = NULL;
-    xdg_dir(cache, sizeof cache, "XDG_CACHE_HOME", ".cache");
-    char *marker = bs_display_marker_path(cache);
+    char detail[256], *error = NULL;
+    bs_paths paths; /* the app's own rule (core/paths.c), so the same marker */
+    if (!bs_instance_os_paths(&paths))
+        return;
+    char *marker = bs_display_marker_path(paths.dirs.cache);
+    bs_paths_free(&paths);
     struct stat st;
     if (stat(marker, &st) == 0) {
         bs_display_answers answers = {0};

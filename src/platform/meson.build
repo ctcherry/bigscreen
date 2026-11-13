@@ -117,8 +117,9 @@ artwork_dep = declare_dependency(
 )
 
 # Single instance, raise and closing (instance.h): the shared policy over
-# the per-OS primitives (instance_os.h; ADR 0011, ADR 0012). On Linux libc
-# and threads only, so main() runs it before SDL, GL or libmpv; linked by
+# the per-OS primitives (instance_os.h; ADR 0011, ADR 0012). On Linux libc,
+# threads, osfile and the core's libc-only folder rule (core_paths_dep)
+# only, so main() runs it before SDL, GL or libmpv; linked by
 # the binary, the loop and the watcher. On Windows a named mutex and a
 # window message (instance_os_win32.c), keyed by the data folder from the
 # folder lookup.
@@ -128,7 +129,7 @@ if host_system == 'windows'
                    cc.find_library('advapi32')]
 else
   instance_os_sources = files('instance_os_posix.c')
-  instance_deps = [threads_dep, osfile_dep]
+  instance_deps = [threads_dep, osfile_dep, core_paths_dep]
 endif
 
 bigscreen_instance = static_library('bigscreen_instance',

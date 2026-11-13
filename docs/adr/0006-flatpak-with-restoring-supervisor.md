@@ -40,6 +40,10 @@ The ticket-28 amendment above listed libmpv in the slow teardown after `closing`
 
 The ticket-28 amendment above has the app put the display back and then stop its raise listener. The put-back takes from 10 ms to about 3 s, and in that time the listener still answered "ok": a relaunch logged "asked it to come to the front" and exited 0 while the old app went on closing, so nothing appeared. The closing order (`bs_instance_closing`) is now: stop listening, put the display back, let go of the lock, tell the supervisor. A relaunch during the put-back gets no answer (the supervisor closed its copy of the socket at the fork, so the connect is refused), waits for the lock as for any closing app, and starts a fresh instance. Windows already behaved so, since the window that answers is gone by then; it follows the same order.
 
+## Note (2026-11-13): the Supervisor finds its files by the core's folder rule (code review XC-11, PL-19)
+
+The Supervisor's code kept its own copy of the XDG rule to find the log and the display-mode marker. It now calls the core's `bs_paths_from_env` (`src/core/paths.c`) over `getenv`, through `bs_instance_os_paths`. `paths.c` and the `util.c` helpers under it are pure ISO C over libc and are built as their own small library (`bigscreen_core_paths`), which is all of the core the Supervisor links. So its link line is still libc, the instance layer, `osfile`, the display library and `libwayland-client`. Its log lines are spelled by `osfile`'s `bs_osfile_log_write`, the same writer the app's log sink uses.
+
 ## Amendment: the supervisor is Linux-only (Windows port)
 
 The forking supervisor is how Linux restores the display after a crash. Windows runs one process and relies on the OS reverting a `CDS_FULLSCREEN` mode, with the marker and next-start backstop kept; see ADR 0011. The single-instance logic and the marker rules become shared code over per-OS primitives, and the fork watcher becomes the Linux implementation of a platform-private watcher.

@@ -282,12 +282,14 @@ FILE *bs_osfile_open_read(const char *path)
     return open_stream(path, GENERIC_READ, SHARE_ALL, OPEN_EXISTING, _O_RDONLY, "rb", NULL);
 }
 
-FILE *bs_osfile_open_append(const char *path)
+FILE *bs_osfile_open_append(const char *path, unsigned mode)
 {
     /* FILE_APPEND_DATA without FILE_WRITE_DATA: every write lands at the
-     * end, even with another process appending too (the log). */
+     * end, even with another process appending too (the log). The DACL
+     * applies only when the file is new (OPEN_ALWAYS). */
+    void *sd = (mode & 077) ? NULL : bs_win32_private_sd(false);
     return open_stream(path, FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, SHARE_ALL, OPEN_ALWAYS,
-                       _O_WRONLY | _O_APPEND, "ab", NULL);
+                       _O_WRONLY | _O_APPEND, "ab", sd);
 }
 
 /* A mode with no group or other bits (0600) gets the private DACL; any

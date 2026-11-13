@@ -50,7 +50,11 @@ typedef struct bs_log_file_sink {
 
 /* Installs the sink (stderr only until bs_log_file_sink_open). */
 void bs_log_file_sink_install(bs_log_file_sink *sink);
-/* Opens the log file for appending. 0 or errno. */
+/* A log over this size at open is renamed to <log>.1 (one generation). */
+#define BS_LOG_ROTATE_BYTES (4LL * 1024 * 1024)
+/* Opens the log file for appending, created 0600 (a private DACL on
+ * Windows), after moving a log over BS_LOG_ROTATE_BYTES aside. 0 or
+ * errno. */
 int bs_log_file_sink_open(bs_log_file_sink *sink, const char *path);
 void bs_log_file_sink_close(bs_log_file_sink *sink);
 

@@ -1,11 +1,13 @@
 /* Single instance; see instance.h. Shared by every OS: ISO C only, the OS
- * through instance_os.h. */
+ * through instance_os.h, files through osfile.h. */
 #include "platform/instance.h"
 
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+
+#include "osfile/osfile.h"
 
 /* The latest raise request, for the loop. The listener writes it from its
  * own thread; a tiny spin lock is enough for a copy of 256 bytes a few
@@ -16,14 +18,27 @@ static char request_token[BS_INSTANCE_TOKEN_MAX];
 static _Atomic(void (*)(void)) wake_fn;
 static void (*release_hook)(void);
 
+/* One line to stderr and, if its folder exists, the log, spelled as the
+ * app's log sink spells it (bs_osfile_log_write). The log is opened per
+ * line: the app may rotate it meanwhile. */
 void bs_instance_say(const char *level, const char *fmt, ...)
 {
-    char msg[512];
+    char msg[512], stamp[BS_OSFILE_LOG_STAMP_MAX];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
-    bs_instance_os_say(level, msg);
+    bs_osfile_log_stamp(stamp);
+    bs_osfile_log_write(stderr, stamp, level, "supervisor", msg);
+    bs_paths paths;
+    if (!bs_instance_os_paths(&paths))
+        return;
+    FILE *f = bs_osfile_open_append(paths.log_file, 0600);
+    if (f) {
+        bs_osfile_log_write(f, stamp, level, "supervisor", msg);
+        fclose(f);
+    }
+    bs_paths_free(&paths);
 }
 
 bool bs_instance_is_launch(int argc, char **argv)

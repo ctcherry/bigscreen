@@ -15,6 +15,7 @@
 
 #include "../test.h"
 #include "cli_harness_posix.h"
+#include "core/paths.h"
 
 static const char *fake_bin(void)
 {
@@ -56,6 +57,16 @@ static cli_proc *start_waiting(fixture *f)
     cli_proc *p = cli_spawn(f->env, fake_bin(), extra, NULL);
     CHECK(cli_wait_for(f->app_log, "listening yes", 5000));
     return p;
+}
+
+/* A bs_env_lookup over a {name, value} table of five rows. */
+static const char *table_env(void *ctx, const char *name)
+{
+    const char *(*table)[2] = ctx;
+    for (int i = 0; i < 5; i++)
+        if (strcmp(table[i][0], name) == 0)
+            return table[i][1];
+    return NULL;
 }
 
 static char *app_log(const fixture *f)
@@ -361,6 +372,52 @@ static void test_a_launch_while_the_display_is_put_back_waits_then_starts(void)
     fixture_free(&f);
 }
 
+/* XC-11, PL-19: the Supervisor's lines go to the log the app writes, by
+ * the core's own folder rule (bs_paths_from_env): an XDG_STATE_HOME that
+ * is empty or relative says nothing, so $HOME/.local/state. */
+static void test_the_supervisor_logs_where_the_app_does(void)
+{
+    static const char *const states[] = {"XDG_STATE_HOME=", "XDG_STATE_HOME=relative/state", NULL};
+    fixture f;
+    fixture_init(&f);
+    char *other = bs_path_join(BS_PATH_POSIX, f.env->root, "elsewhere");
+    char *other_var = bs_xasprintf("XDG_STATE_HOME=%s", other);
+    char *other_dir = cli_env_mkdir(f.env, "elsewhere/bigscreen");
+    char *dir = cli_env_mkdir(f.env, "home/.local/state/bigscreen");
+    cli_proc *first = start_waiting(&f);
+    for (int i = 0; i <= 2; i++) {
+        const char *state = i < 2 ? states[i] : other_var;
+        const char *extra[] = {f.log_var, state, NULL};
+        cli_result r = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+        CHECK_INT(r.exit_code, 0);
+        cli_result_free(&r);
+        /* Where the core puts the app's log under the same variables. */
+        const char *table[][2] = {{"HOME", f.env->home}, {"XDG_STATE_HOME", strchr(state, '=') + 1},
+                                  {"XDG_CONFIG_HOME", f.env->config_home}, {"XDG_CACHE_HOME", f.env->cache_home},
+                                  {"XDG_DATA_HOME", f.env->data_home}};
+        bs_paths paths;
+        CHECK(bs_paths_from_env(BS_HOST_LINUX,
+                                &(bs_env_lookup){.ctx = table, .env = table_env}, NULL, &paths));
+        char *log = cli_read_file(paths.log_file ? paths.log_file : "");
+        CHECK(log && strstr(log, "supervisor: bigscreen is already running; asked it to come to the front"));
+        char *want = i < 2 ? bs_xstrdup(f.env->log_path) : bs_path_join(BS_PATH_POSIX, other_dir, "bigscreen.log");
+        CHECK_STR(paths.log_file, want);
+        free(want);
+        free(log);
+        bs_paths_free(&paths);
+        if (i < 2 && f.env->log_path)
+            remove(f.env->log_path);
+    }
+    cli_proc_signal(first, SIGTERM);
+    cli_result r = cli_proc_wait(first);
+    cli_result_free(&r);
+    free(dir);
+    free(other_dir);
+    free(other_var);
+    free(other);
+    fixture_free(&f);
+}
+
 /* SIGHUP (the terminal or session going away) reaches the app as SIGTERM:
  * the app has no SIGHUP handler, and SIGTERM gets it the closing save. */
 static void test_sighup_is_forwarded_as_sigterm(void)
@@ -654,6 +711,7 @@ int main(void)
     RUN(test_with_the_parent_killed_the_app_still_answers);
     RUN(test_a_closing_app_lets_a_new_launch_start_while_it_hangs);
     RUN(test_a_launch_while_the_display_is_put_back_waits_then_starts);
+    RUN(test_the_supervisor_logs_where_the_app_does);
     RUN(test_sighup_is_forwarded_as_sigterm);
     RUN(test_a_raise_whose_sender_has_gone_does_not_kill_the_app);
     RUN(test_sighup_to_the_process_group_ends_the_app_through_closing);

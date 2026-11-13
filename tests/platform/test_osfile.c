@@ -142,7 +142,7 @@ static void test_append_creates_then_adds_to_the_end(void)
 {
     char *path = path_in("log");
     for (int i = 0; i < 2; i++) {
-        FILE *f = bs_osfile_open_append(path);
+        FILE *f = bs_osfile_open_append(path, 0644);
         CHECK(f != NULL);
         if (f) {
             fprintf(f, "line %d\n", i);
@@ -179,7 +179,7 @@ static void test_every_handle_is_non_inheritable(void)
         CHECK(!osfile_test_inheritable(f));
         fclose(f);
     }
-    f = bs_osfile_open_append(path);
+    f = bs_osfile_open_append(path, 0644);
     CHECK(f != NULL);
     if (f) {
         CHECK(!osfile_test_inheritable(f));
