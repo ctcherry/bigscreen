@@ -604,14 +604,28 @@ bool bs_bench_path_has(const char *path_list, const char *name, bool (*is_exec)(
     }
 }
 
-double bs_bench_cold_hidden_ms(double pause_from, double pause_to, double join_at, double core_done_at)
+static double later(double a, double b) { return a > b ? a : b; }
+
+double bs_bench_cold_hidden_ms(double pause_from, double pause_to, const bs_bench_join *joins, size_t n)
 {
     double pause = pause_to - pause_from;
-    if (!(pause > 0) || join_at < 0 || core_done_at < 0 || join_at < pause_to)
+    if (!(pause > 0) || !n)
         return 0;
-    double plain_wait = core_done_at - (join_at - pause);
-    double measured_wait = core_done_at - join_at;
-    return (plain_wait > 0 ? plain_wait : 0) - (measured_wait > 0 ? measured_wait : 0);
+    for (size_t i = 0; i < n; i++)
+        if (joins[i].at < pause_to)
+            return 0;
+    /* Measured: the window left join i at max(at, done). Without the
+     * pause it reaches the first join `pause` earlier, and each later one
+     * after the same work as measured (at[i] - left[i - 1]). */
+    double left = later(joins[0].at, joins[0].done);
+    double plain_left = later(joins[0].at - pause, joins[0].done);
+    for (size_t i = 1; i < n; i++) {
+        double work = joins[i].at - left;
+        left = later(joins[i].at, joins[i].done);
+        plain_left = later(plain_left + (work > 0 ? work : 0), joins[i].done);
+    }
+    double hidden = plain_left - (left - pause);
+    return hidden > 0 ? hidden : 0;
 }
 
 bs_bench_back_verdict bs_bench_back_judge(const bs_bench_back *b, size_t returns)

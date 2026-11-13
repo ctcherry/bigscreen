@@ -232,7 +232,8 @@ struct bs_bench {
     bs_bench_split base_split; /* when measured here */
     double base_pause_ms;      /* the sample's time, taken off the cold start */
     double pause_from, pause_to; /* the sample, on the loop clock (ticket 86) */
-    double cold_hidden_ms;     /* the core's opening the sample hid, added back (ticket 86) */
+    double cold_hidden_ms;     /* the opening beside the window the sample hid, added back (ticket 86) */
+    double adapter_join, adapter_done; /* the Display adapter's join and its opener's finish (ticket 86), -1 unknown */
     char guard_what[160], guard_note[96], cursor_note[48];
     char modules_note[512];
     double cold_ms, cold_abs;
@@ -933,6 +934,7 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
     b->cold_ms = -1;
     b->cur = -1;
     b->last_phase = -1;
+    b->adapter_join = b->adapter_done = -1;
     b->pending_input = -1;
     b->last_q = -1;
     const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
@@ -981,6 +983,12 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
     BS_LOG_I("bench", "%.3f Hz (%.2f ms budget), pacing %s, timer queries %s", b->hz, b->period_ms,
              b->owns ? "from the frame callback" : "by swap interval 1", b->timer_queries ? "on" : "unavailable");
     return b;
+}
+
+void bs_bench_set_adapter(bs_bench *b, double join_ms, double done_ms)
+{
+    b->adapter_join = join_ms;
+    b->adapter_done = done_ms;
 }
 
 void bs_bench_set_textures(bs_bench *b, bs_textures *tex)
@@ -1147,12 +1155,14 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
             /* Not the baseline's sample, but whatever of the core's opening
              * it hid (ticket 86): the core is joined right after the
              * workers stage. */
-            b->cold_hidden_ms = bs_bench_cold_hidden_ms(b->pause_from, b->pause_to, bs_cold_at_ms(BS_COLD_WORKERS),
-                                                        bs_cold_at_ms(BS_COLD_CORE));
+            const bs_bench_join joins[] = {{b->adapter_join, b->adapter_done},
+                                           {bs_cold_at_ms(BS_COLD_WORKERS), bs_cold_at_ms(BS_COLD_CORE)}};
+            b->cold_hidden_ms = bs_bench_cold_hidden_ms(b->pause_from, b->pause_to, joins, 2);
             b->cold_ms = bs_bench_os_since_start_ms() - b->base_pause_ms + b->cold_hidden_ms;
             b->cold_abs = now;
             BS_LOG_I("bench", "first Home frame with cards, %.0f ms after the process started (less the baseline's "
-                     "sample, plus %.0f ms of the core's opening it hid)", b->cold_ms, b->cold_hidden_ms);
+                     "sample, plus %.0f ms of the Display adapter's and the core's opening it hid)", b->cold_ms,
+                     b->cold_hidden_ms);
         }
     }
 
@@ -1576,7 +1586,7 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         if (b->cold_ms < 0)
             fprintf(jf, "  \"cold_start_ms\": null,\n");
         else
-            fprintf(jf, "  \"cold_start_ms\": %.1f, \"cold_start_core_hidden_ms\": %.1f,\n", b->cold_ms,
+            fprintf(jf, "  \"cold_start_ms\": %.1f, \"cold_start_beside_hidden_ms\": %.1f,\n", b->cold_ms,
                     b->cold_hidden_ms);
         /* Each stage's end, ms since the process started (cold_start.h). */
         fprintf(jf, "  \"cold_start_stages\": {");
@@ -2023,7 +2033,7 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
     if (b->cold_ms < 0)
         printf("never reached Home with cards\n");
     else if (b->base_pause_ms > 0)
-        printf("%.0f ms (less the %.0f ms driver baseline sample, plus the %.0f ms of the core's opening it hid)\n",
+        printf("%.0f ms (less the %.0f ms driver baseline sample, plus the %.0f ms of the Display adapter's and the core's opening it hid)\n",
                b->cold_ms, b->base_pause_ms, b->cold_hidden_ms);
     else
         printf("%.0f ms\n", b->cold_ms);

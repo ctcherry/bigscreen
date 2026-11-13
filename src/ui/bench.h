@@ -49,7 +49,8 @@
  *         ended in the phase counts as a wakeup; and process CPU < 1% of
  *         one core (ticket 83: a thread that spins never blocks)
  *   cold start to Home < 1000 ms (less the baseline's sample, plus any of
- *         the core's opening the sample hid: ticket 86, bench_rules.h)
+ *         the Display adapter's and the core's opening the sample hid:
+ *         ticket 86, bench_rules.h)
  *
  * The baseline is sampled at create, before the renderer, its upload
  * context and the workers exist (3 s, 1 s short). The idle phase starts
@@ -103,6 +104,10 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
  * without their art and how long card art took (textures.h's counts). */
 struct bs_textures;
 void bs_bench_set_textures(bs_bench *b, struct bs_textures *tex);
+/* Ticket 86: the loop reached the Display adapter's join at `join_ms`
+ * (loop clock), and the adapter's opener thread had finished at `done_ms`
+ * (-1: it opened on the main thread). */
+void bs_bench_set_adapter(bs_bench *b, double join_ms, double done_ms);
 /* Prints the report and writes the JSON; true when every bar held. */
 bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, int fb_w, int fb_h);
 void bs_bench_destroy(bs_bench *b);

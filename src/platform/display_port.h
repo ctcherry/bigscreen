@@ -70,6 +70,12 @@ bool bs_display_adapter_open_beside(int marker_err, const char *exp);
  * flight and puts back a mode still switched. The quit path calls it before
  * telling the Supervisor "closing" (ticket 28). */
 void bs_display_adapter_settle(bs_display_adapter *a);
+/* When the helper thread that opened the adapter beside the window
+ * finished, on the loop's clock (CLOCK_MONOTONIC ms, mono.h's); -1 when it
+ * opened on the caller's thread (a marker, BIGSCREEN_EXP_DISPLAY_BESIDE=0,
+ * no thread) or for NULL. Joins the helper first, like every entry point;
+ * the bench's cold start asks it once the loop has (ticket 86). */
+double bs_display_adapter_opened_at_ms(bs_display_adapter *a);
 /* Waits for an answer still in flight, puts back a mode still switched
  * (from the marker), and disconnects. */
 void bs_display_adapter_destroy(bs_display_adapter *a);

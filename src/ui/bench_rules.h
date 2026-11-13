@@ -151,20 +151,26 @@ bool bs_bench_state_untouched(uint64_t before, uint64_t after);
 bool bs_bench_return_skipped(size_t returns);
 
 /*
- * The cold start counts the core's opening (ticket 86, US-5; the
- * reviewer's option a). In a plain launch the core opens on its own thread
- * beside the window, and the window waits for it where it needs it (the
- * join: await_core, right after the workers stage). Under --bench the loop
- * sleeps in the driver baseline's sample meanwhile, and the sample is
- * taken off the cold start, so a core that finished during it looked free.
- * The time it would have made the window wait without the pause is added
- * back: the window would have reached the join `pause` earlier, so the
- * wait there would have been max(0, core_done - (join - pause)); less the
- * wait already measured, max(0, core_done - join). All on the loop clock.
+ * The cold start counts the opening done beside the window (ticket 86,
+ * US-5; the reviewer's option a). In a plain launch the Display adapter
+ * and the core open on their own threads while the window starts, and the
+ * window waits for each where it needs it (its join: the adapter in
+ * bs_workers_start, the core in await_core). Under --bench the loop sleeps
+ * in the driver baseline's sample meanwhile, and the sample is taken off
+ * the cold start, so work that finished during it looked free. The run is
+ * replayed without the pause: the window reaches its first join `pause`
+ * earlier, waits there until that thread is done, does its own work up to
+ * the next join as measured, and so on; what that adds over the measured
+ * path, less the pause, is added back. All on the loop clock.
  */
-/* The ms to add to the measured cold start; 0 with no pause, or with the
- * core's finish or the join unknown (< 0). */
-double bs_bench_cold_hidden_ms(double pause_from, double pause_to, double join_at, double core_done_at);
+typedef struct bs_bench_join {
+    double at;   /* the window reached it (before any wait); < 0 unknown */
+    double done; /* the thread finished; < 0: nothing to wait for (opened on the main thread, or unknown) */
+} bs_bench_join;
+/* The ms to add to the measured cold start, for joins in the order the
+ * window reached them; 0 with no pause, or with a join unknown or before
+ * the pause ended. */
+double bs_bench_cold_hidden_ms(double pause_from, double pause_to, const bs_bench_join *joins, size_t n);
 
 /* Whether `name` is in one of `path_list`'s folders (a POSIX PATH, ':'
  * between; an empty entry is the current folder), as `is_exec(path, ctx)`

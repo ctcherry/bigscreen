@@ -702,35 +702,41 @@ static void test_state_writes_fail_and_a_return_that_never_played_is_skipped(voi
     CHECK(!bs_bench_return_skipped(3));
 }
 
+static double core_only(double from, double to, double at, double done)
+{
+    const bs_bench_join j[] = {{at, done}};
+    return bs_bench_cold_hidden_ms(from, to, j, 1);
+}
+
 /* Ticket 86 (US-5): the cold start counts the core's opening the baseline
  * sample hid. The sample runs 1000-4500 on the loop clock (3.5 s); the
  * window path reaches the core's join at 4700, so without the sample it
  * would have been there at 1200. */
 static void test_a_core_faster_than_the_window_path_adds_nothing(void)
 {
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 800) == 0);  /* done before the sample */
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 1150) == 0); /* done before the plain join */
+    CHECK(core_only(1000, 4500, 4700, 800) == 0);  /* done before the sample */
+    CHECK(core_only(1000, 4500, 4700, 1150) == 0); /* done before the plain join */
 }
 
 static void test_a_core_finishing_inside_the_pause_adds_what_the_window_would_have_waited(void)
 {
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 3000) == 1800); /* plain: join 1200, waits to 3000 */
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 4500) == 3300);
+    CHECK(core_only(1000, 4500, 4700, 3000) == 1800); /* plain: join 1200, waits to 3000 */
+    CHECK(core_only(1000, 4500, 4700, 4500) == 3300);
 }
 
 static void test_a_core_slower_than_the_window_path_adds_the_whole_pause(void)
 {
     /* The loop waited 500 ms at the join (measured); a plain launch would
      * have waited 4000. */
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 5200) == 3500);
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 4600) == 3400);
+    CHECK(core_only(1000, 4500, 4700, 5200) == 3500);
+    CHECK(core_only(1000, 4500, 4700, 4600) == 3400);
 }
 
 static void test_no_pause_or_unknown_times_add_nothing(void)
 {
-    CHECK(bs_bench_cold_hidden_ms(0, 0, 4700, 5200) == 0); /* BIGSCREEN_BENCH_DRIVER_BASELINE: no sample */
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, -1, 3000) == 0);
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, -1) == 0);
+    CHECK(core_only(0, 0, 4700, 5200) == 0); /* BIGSCREEN_BENCH_DRIVER_BASELINE: no sample */
+    CHECK(core_only(1000, 4500, -1, 3000) == 0);
+    CHECK(core_only(1000, 4500, 4700, -1) == 0);
 }
 
 /* Ticket 79b (US-20): kscreen-doctor is looked for on PATH first. */
@@ -748,8 +754,32 @@ static void test_a_command_is_found_on_path_or_not(void)
     CHECK(!bs_bench_path_has("", "x", fake_exec, "/x"));
 }
 
+/* The Display adapter's opener, joined first (bs_workers_start, at 4600),
+ * then the core (at the workers stage). */
+static void test_an_adapter_slower_than_the_core_and_the_window_path_adds_the_whole_pause(void)
+{
+    /* The adapter is done at 5500, after the core (3000) and after the
+     * window reached it (4600); the window then works 100 ms to the core's
+     * join at 5600. Without the pause it would still have waited for the
+     * adapter until 5500: all of the sample was hidden. */
+    const bs_bench_join slow[] = {{4600, 5500}, {5600, 3000}};
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, slow, 2) == 3500);
+    /* The adapter inside the pause (3000), the core earlier: the plain
+     * window reaches the adapter at 1100, waits to 3000. */
+    const bs_bench_join inside[] = {{4600, 3000}, {4700, 800}};
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, inside, 2) == 1900);
+    /* Both inside, the core later: after the adapter (3000) and 100 ms of
+     * work the plain window reaches the core at 3100, waits to 4000. */
+    const bs_bench_join both[] = {{4600, 3000}, {4700, 4000}};
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, both, 2) == 2800);
+    /* Opened on the main thread (no wait), the core as before. */
+    const bs_bench_join main_thread[] = {{4600, -1}, {4700, 3000}};
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, main_thread, 2) == core_only(1000, 4500, 4700, 3000));
+}
+
 int main(void)
 {
+    RUN(test_an_adapter_slower_than_the_core_and_the_window_path_adds_the_whole_pause);
     RUN(test_a_command_is_found_on_path_or_not);
     RUN(test_a_core_faster_than_the_window_path_adds_nothing);
     RUN(test_a_core_finishing_inside_the_pause_adds_what_the_window_would_have_waited);

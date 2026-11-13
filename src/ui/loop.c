@@ -1146,7 +1146,10 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         bs_bench_set_textures(L.bench, bs_renderer_textures(L.renderer));
     if (opt->player)
         bs_mpv_player_attach(opt->player, L.window);
+    double adapter_join = bs_mono_ms(); /* bs_workers_start joins the Display adapter's opener */
     bs_workers_start(opt);
+    if (L.bench) /* ticket 86: the cold start counts what the baseline sample hid of it */
+        bs_bench_set_adapter(L.bench, adapter_join, bs_display_adapter_opened_at_ms(opt->display));
     L.devices = bs_devices_start(L.window, pads);
     bs_ui_raise_attach(L.window); /* a second launch can now raise it */
     bs_window_os_set_icons(L.window);
