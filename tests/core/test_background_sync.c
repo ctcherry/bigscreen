@@ -856,7 +856,7 @@ static void test_a_removed_focused_episode_row_moves_focus_to_its_neighbour(void
     fake_series four = series(1, 81, "Show", 4, 1);
     four.stats = "four";
     fake_sonarr_serve(&env->http, &four, 1);
-    history(env, "[]", IMPORTED);
+    history(env, "[]", imported_before_next_check(env));
     advance(env, QUICK);
     CHECK(open_series(core, "tvdb:81"));
     CHECK(focus_row(core, "Season 1", "S1·E3"));
@@ -866,7 +866,7 @@ static void test_a_removed_focused_episode_row_moves_focus_to_its_neighbour(void
     without_e3.episode_count = 3;
     without_e3.stats = "three";
     fake_sonarr_serve(&env->http, &without_e3, 1);
-    history(env, "[]", IMPORTED);
+    history(env, "[]", imported_before_next_check(env));
     advance(env, QUICK);
     CHECK(row(core, "S1·E3") == NULL);
     CHECK_STR(focused_line(core), "S1·E4");
