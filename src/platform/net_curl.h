@@ -25,7 +25,11 @@
 typedef void (*bs_net_done_fn)(void *ctx, bs_http_response *response);
 
 /* Queues a GET. `accept` is the Accept header ("application/json",
- * "image/jpeg"). `done` is called exactly once, also when the thread shuts down
+ * "image/jpeg"). A request may wait inside the adapter before it is sent
+ * (it sends at most 4 at a time to one host, oldest first). `timeout_ms`
+ * counts from when the request is sent, not from the submit, so a caller
+ * may submit any number at once and none times out unsent.
+ * `done` is called exactly once, also when the thread shuts down
  * first (outcome BS_HTTP_FAILED, "cancelled"). A submit while it shuts down,
  * also one from inside a `done`, is only queued and cancelled after the
  * submitter returns, never inside the call, so the calls never nest.

@@ -1,6 +1,7 @@
 /* The loop's side of the worker threads; see workers.h. */
 #include "ui/workers.h"
 
+#include "core/tunables.h"
 #include "platform/artwork.h"
 #include "platform/display_port.h"
 #include "platform/http_curl.h"
@@ -53,6 +54,12 @@ static void deliver_display_change(void *ctx, bool back, const char *display)
         bs_core_on_display_back(ctx, display);
     else
         bs_core_on_display_gone(ctx, display);
+}
+
+void bs_workers_turn(void)
+{
+    if (bs_curl_http_begin_turn(BS_HTTP_ANSWERS_PER_TURN))
+        bs_ui_wake();
 }
 
 bool bs_workers_on_wake(bs_core *core, bs_renderer *renderer, const bs_ui_options *opt)

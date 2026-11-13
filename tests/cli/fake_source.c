@@ -41,6 +41,8 @@ struct cli_source {
     atomic_bool stopping;
     /* Route files 000000.route up to here exist; the test thread adds them. */
     atomic_int route_count;
+    /* Slept before answering each request (cli_source_set_delay_ms). */
+    atomic_int delay_ms;
 };
 
 typedef struct request {
@@ -212,6 +214,9 @@ static void serve(cli_source *src, cli_sock s)
     if (!read_request(s, &req))
         return;
     log_request(src, &req);
+    int delay = atomic_load(&src->delay_ms);
+    if (delay > 0)
+        cli_os_sleep_ms(delay);
     if (!req.api_key || strcmp(req.api_key, src->api_key) != 0) {
         static const char unauthorized[] = "{\"error\":\"Unauthorized\"}";
         respond(s, &req, 401, unauthorized, sizeof unauthorized - 1);
@@ -269,6 +274,7 @@ cli_source *cli_source_start(cli_env *env, const char *api_key)
     s->api_key = bs_xstrdup(api_key);
     atomic_init(&s->stopping, false);
     atomic_init(&s->route_count, 0);
+    atomic_init(&s->delay_ms, 0);
     s->listener = cli_os_listen(&s->port);
     s->url = bs_xasprintf("http://127.0.0.1:%d", s->port);
     s->thread = cli_os_thread_start(server_thread, s);
@@ -318,6 +324,8 @@ void cli_source_route_file(cli_source *source, const char *path, int status, con
 }
 
 char *cli_source_requests(const cli_source *source) { return cli_read_file(source->log); }
+
+void cli_source_set_delay_ms(cli_source *source, int ms) { atomic_store(&source->delay_ms, ms); }
 
 void cli_source_stop(cli_source *source)
 {

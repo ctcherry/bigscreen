@@ -102,6 +102,12 @@ typedef struct bs_fs_port {
  *     carrying the caller's `id`. The answer may arrive during `start`
  *     itself (the test fake does that), so the core must be ready for it
  *     before calling `start`. Every started request gets exactly one answer.
+ *     A request may wait inside the adapter before it is sent (the libcurl
+ *     adapter sends at most 4 at a time to one host, oldest first).
+ *     `timeout_ms` counts from when the request is sent, not from `start`,
+ *     so the core may start any number at once and none times out unsent.
+ *     Nothing bounds the wait itself: behind a host that has stopped
+ *     answering, a request waits for the ones ahead of it to time out.
  */
 
 typedef enum bs_http_outcome {

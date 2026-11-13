@@ -12,8 +12,11 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "platform/net_queue.h"
 
 #define MAX_BODY (256 * 1024 * 1024)
+/* At most this many requests at a time to one host: the FIFO's limit
+ * (net_queue.h), and libcurl's own as a backstop. */
 #define MAX_HOST_CONNECTIONS 4
 #define IDLE_POLL_MS (24 * 60 * 60 * 1000) /* woken by curl_multi_wakeup long before */
 
@@ -32,6 +35,7 @@ typedef struct transfer {
     char errbuf[CURL_ERROR_SIZE];
     bs_net_done_fn done;
     void *ctx;
+    char *host;            /* the per-host limit's key (bs_net_queue_host) */
     struct transfer *next; /* in the submit queue */
 } transfer;
 
@@ -63,6 +67,7 @@ static transfer *transfer_new(const bs_http_request *req, const char *accept)
     t->curl = curl_easy_init();
     if (!t->curl)
         return t;
+    t->host = bs_net_queue_host(req->url);
     char *accept_header = bs_xasprintf("Accept: %s", accept);
     t->headers = curl_slist_append(NULL, accept_header);
     free(accept_header);
@@ -144,6 +149,7 @@ static void transfer_finish(transfer *t, CURLcode rc, bs_http_response *out)
     curl_slist_free_all(t->headers);
     if (t->curl)
         curl_easy_cleanup(t->curl);
+    free(t->host);
     free(t);
 }
 
@@ -196,19 +202,44 @@ static transfer *take_queue(void)
     return t;
 }
 
+/* Hands libcurl every waiting transfer whose host has a slot free, oldest
+ * first. True when any started. */
+static bool start_waiting(bs_net_queue *q)
+{
+    bool started = false;
+    for (transfer *t; (t = bs_net_queue_start(q));) {
+        if (curl_multi_add_handle(N.multi, t->curl) != CURLM_OK) {
+            bs_net_queue_ended(q, t->host);
+            deliver(t, CURLE_FAILED_INIT);
+            continue;
+        }
+        started = true;
+    }
+    return started;
+}
+
 static void *net_main(void *arg)
 {
     (void)arg;
+    /* The waiting transfers (finding PL-5): this thread's alone, no lock.
+     * libcurl is given at most MAX_HOST_CONNECTIONS per host, so each one
+     * it has is on the wire and its CURLOPT_TIMEOUT_MS counts from there. */
+    bs_net_queue *q = bs_net_queue_new(MAX_HOST_CONNECTIONS);
     int running = 0;
     while (!atomic_load(&N.stop)) {
         for (transfer *t = take_queue(), *next; t; t = next) {
             next = t->next;
-            if (!t->curl || curl_multi_add_handle(N.multi, t->curl) != CURLM_OK)
+            t->next = NULL;
+            if (!t->curl)
                 deliver(t, CURLE_FAILED_INIT);
+            else
+                bs_net_queue_push(q, t->host, t);
         }
+        start_waiting(q);
         curl_multi_perform(N.multi, &running);
         CURLMsg *msg;
         int left;
+        bool ended = false;
         while ((msg = curl_multi_info_read(N.multi, &left))) {
             if (msg->msg != CURLMSG_DONE)
                 continue;
@@ -217,20 +248,29 @@ static void *net_main(void *arg)
             transfer *t = NULL;
             curl_easy_getinfo(c, CURLINFO_PRIVATE, (char **)&t);
             curl_multi_remove_handle(N.multi, c);
+            bs_net_queue_ended(q, t->host); /* before deliver frees t */
             deliver(t, rc);
+            ended = true;
         }
+        /* Slots came free and waiting ones took them: perform those now. */
+        if (ended && start_waiting(q))
+            continue;
         /* Sleeps until a socket is ready, curl's own timer, or a wakeup. */
         curl_multi_poll(N.multi, NULL, 0, running ? 1000 : IDLE_POLL_MS, NULL);
     }
-    /* Shutting down: cancel everything still out. */
+    /* Shutting down: cancel everything still out, then what waits for a
+     * slot, oldest first. */
     CURL **handles = curl_multi_get_handles(N.multi);
     for (size_t i = 0; handles && handles[i]; i++) {
         transfer *t = NULL;
         curl_easy_getinfo(handles[i], CURLINFO_PRIVATE, (char **)&t);
         curl_multi_remove_handle(N.multi, handles[i]);
+        bs_net_queue_ended(q, t->host);
         cancel(t);
     }
     curl_free(handles);
+    for (transfer *t; (t = bs_net_queue_pop(q));)
+        cancel(t);
     /* A `done` may submit again (the Artwork Pipeline starts its next
      * download); while stopping that only queues, so take the queue until
      * it stays empty, one level deep however many follow. */
@@ -239,6 +279,7 @@ static void *net_main(void *arg)
             next = t->next;
             cancel(t);
         }
+    bs_net_queue_free(q);
     return NULL;
 }
 

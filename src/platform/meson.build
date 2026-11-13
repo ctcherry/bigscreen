@@ -38,18 +38,32 @@ platform_dep = declare_dependency(
   dependencies: platform_deps,
 )
 
+# The network thread's per-host FIFO (net_queue.c): a pure rule with no
+# libcurl or threads, so tests/platform/ links it on its own.
+bigscreen_net_queue = static_library('bigscreen_net_queue',
+  files('net_queue.c'),
+  include_directories: src_inc,
+  dependencies: [core_dep],
+)
+
+net_queue_dep = declare_dependency(
+  link_with: bigscreen_net_queue,
+  include_directories: src_inc,
+  dependencies: [core_dep],
+)
+
 # The Catalog Source HTTP port over libcurl, kept apart so core tests never
 # link libcurl.
 bigscreen_http_curl = static_library('bigscreen_http_curl',
   files('http_curl.c', 'net_curl.c'),
   include_directories: src_inc,
-  dependencies: [core_dep, curl_dep, threads_dep],
+  dependencies: [core_dep, net_queue_dep, curl_dep, threads_dep],
 )
 
 http_curl_dep = declare_dependency(
   link_with: bigscreen_http_curl,
   include_directories: src_inc,
-  dependencies: [core_dep, curl_dep, threads_dep],
+  dependencies: [core_dep, net_queue_dep, curl_dep, threads_dep],
 )
 
 # The Artwork Pipeline's pure pixel work (resize, crop, blur, the baked

@@ -315,6 +315,30 @@ test('test_net_shutdown',
   timeout: 60,
 )
 
+# tests/platform/: the network thread's per-host FIFO (code-review ticket
+# 17, PL-5), pure.
+test('test_net_queue',
+  executable('test_net_queue', files('platform/test_net_queue.c'),
+    include_directories: src_inc,
+    dependencies: net_queue_dep,
+  ),
+  suite: 'platform',
+)
+
+# tests/platform/: the network thread against a slow local source (the CLI
+# harness's fake source, one connection at a time): a timeout runs from
+# when the request is sent, and stopping ends every waiting request once
+# (code-review ticket 17).
+test('test_net_curl',
+  executable('test_net_curl', files('platform/test_net_curl.c'),
+    include_directories: src_inc,
+    dependencies: [http_curl_dep],
+    link_with: test_support_cli,
+  ),
+  suite: 'platform',
+  timeout: 60,
+)
+
 # tests/platform/: the art store (ticket 37b): keys, the files backend, the
 # SQLite backend's dual writes, imports, concurrency and corruption.
 test('test_art_store',

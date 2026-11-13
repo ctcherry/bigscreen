@@ -801,6 +801,9 @@ static void run(loop *L)
                     break;
             }
         }
+        /* With no core nothing drains, and the wake would repeat for ever. */
+        if (L->core)
+            bs_workers_turn();
         double now = bs_mono_ms();
         if (L->bench && !bs_bench_poll(L->bench, L->core, now))
             break;
