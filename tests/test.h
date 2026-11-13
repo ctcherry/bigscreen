@@ -31,10 +31,23 @@ static const char *test_current = "";
 
 #define CHECK(cond) CHECK_AT((cond), __FILE__, __LINE__, "CHECK(%s) failed", #cond)
 
+/* Integers only: a floating side would be truncated (CHECK_INT(1.9, 1)
+ * would pass), so it doesn't compile; use CHECK_NUM. */
+#define CHECK_IS_INTEGER_(x) _Generic((x), float: 0, double: 0, long double: 0, default: 1)
 #define CHECK_INT(actual, expected)                                                        \
     do {                                                                                   \
+        _Static_assert(CHECK_IS_INTEGER_(actual) && CHECK_IS_INTEGER_(expected),           \
+                       "CHECK_INT on a floating value: use CHECK_NUM");                    \
         long long a_ = (long long)(actual), e_ = (long long)(expected);                    \
         CHECK_AT(a_ == e_, __FILE__, __LINE__, "%s == %lld, expected %lld", #actual, a_, e_); \
+    } while (0)
+
+/* Floating values, equal within `tolerance`. */
+#define CHECK_NUM(actual, expected, tolerance)                                             \
+    do {                                                                                   \
+        double a_ = (actual), e_ = (expected), t_ = (tolerance);                           \
+        CHECK_AT(a_ >= e_ - t_ && a_ <= e_ + t_, __FILE__, __LINE__,                       \
+                 "%s == %g, expected %g (within %g)", #actual, a_, e_, t_);                \
     } while (0)
 
 #define CHECK_STR(actual, expected)                                                        \

@@ -33,11 +33,13 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#include "compat.h"
 #include "platform/instance.h"
 #include "platform/instance_win32.h"
 
 static Uint32 wake_event;
 
+static void note(const char *fmt, ...) BS_PRINTF(1, 2);
 static void note(const char *fmt, ...)
 {
     const char *path = getenv("FAKE_APP_LOG");

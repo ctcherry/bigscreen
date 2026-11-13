@@ -1,7 +1,8 @@
 /*
  * The real instance layer (src/platform/instance.c) and Supervisor
  * (src/cli/watcher_linux.c) around a fake app, for test_cli_supervisor:
- * no SDL, no display. Its child, in place of the app:
+ * no SDL, no display. It appends "acquiring" to $FAKE_APP_LOG as it goes
+ * for the single-instance lock. Its child, in place of the app:
  *
  *   - appends "started pid=<pid>" to $FAKE_APP_LOG;
  *   - with FAKE_APP_MARKER=<refresh mHz> writes a display-mode marker for
@@ -25,12 +26,14 @@
 #include <unistd.h>
 
 #include "cli/watcher.h"
+#include "compat.h"
 #include "display/marker.h"
 #include "platform/instance.h"
 
 static int wake_pipe[2];
 static volatile sig_atomic_t term_signal;
 
+static void note(const char *fmt, ...) BS_PRINTF(1, 2);
 static void note(const char *fmt, ...)
 {
     const char *path = getenv("FAKE_APP_LOG");
@@ -77,6 +80,7 @@ static void write_marker(const char *rate)
 
 int main(void)
 {
+    note("acquiring");
     int rc = bs_instance_acquire();
     if (rc < 0)
         rc = bs_watcher_start();
