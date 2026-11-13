@@ -348,6 +348,7 @@ ui_tests = [
   'test_log_repeat',
   'test_mpv_cache',
   'test_mpv_stop',
+  'test_page_layout',
   'test_pace_rules',
   'test_prefetch_rules',
   'test_program_cache_rules',

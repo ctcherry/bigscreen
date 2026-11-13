@@ -24,6 +24,7 @@
 #include "ui/icons.h"
 #include "ui/info_area.h"
 #include "ui/list_scroll.h"
+#include "ui/page_layout.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
 
@@ -60,7 +61,8 @@
 #define COL_MARK (RIGHT - 104.0f) /* centre: a Resume Point bar ends inside the row */
 #define RING_GAP 5.0f
 #define RING_RADIUS 16.0f
-#define MAX_TABS 64
+#define MAX_TABS 64 /* laid out at a time, around the selected one (US-19) */
+#define TAB_MARGIN 16 /* tabs kept laid out either side of the selected one */
 #define FADE_H 70.0f /* the list fades out over this at the bottom edge */
 
 typedef struct page_paint {
@@ -68,7 +70,8 @@ typedef struct page_paint {
     bool snap;
     bs_tween ring_x, ring_y, ring_w, ring_h;
     bs_tween scroll;     /* list scroll, in rows' canvas units */
-    bs_tween tab_scroll; /* how far the tabs have slid left */
+    bs_tween tab_scroll; /* how far the tabs have slid left, from tab_lo's left */
+    int tab_lo;          /* the first tab laid out (bs_tab_window) */
     double fade_end;
     bool has_ring;
 } page_paint;
@@ -287,14 +290,36 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     }
 
     /* The Season tabs: a long run (20 Seasons) slides sideways to keep the
-     * selected tab in view. */
-    size_t tab_count = s.tabs ? s.tabs->item_count : 0;
+     * selected tab in view. Only MAX_TABS are laid out, from tab_lo, a
+     * window kept around the selected one (US-19: a daily show's 80
+     * Seasons). */
+    int all_tabs = s.tabs ? (int)s.tabs->item_count : 0, selected = 0;
+    for (int i = 0; i < all_tabs; i++)
+        if (s.tabs->items[i].selected)
+            selected = i;
+    int lo = bs_tab_window(all_tabs, selected, MAX_TABS, TAB_MARGIN, p->tab_lo);
+    if (lo != p->tab_lo) {
+        /* The layout's origin moves to tab `lo`: shift the slide by the
+         * tabs between, so nothing jumps. */
+        float shift = 0;
+        for (int i = lo < p->tab_lo ? lo : p->tab_lo; i < (lo < p->tab_lo ? p->tab_lo : lo) && i < all_tabs; i++)
+            shift += bs_text_width(ctx->text, s.tabs->items[i].selected ? BS_FONT_SEMIBOLD : BS_FONT_MEDIUM, TAB_SIZE,
+                                   s.tabs->items[i].lines[0] ? s.tabs->items[i].lines[0] : "") +
+                     TAB_GAP;
+        if (lo < p->tab_lo)
+            shift = -shift;
+        p->tab_scroll.from -= shift;
+        p->tab_scroll.to -= shift;
+    }
+    p->tab_lo = lo;
+    size_t tab_count = (size_t)(all_tabs - lo);
     if (tab_count > MAX_TABS)
         tab_count = MAX_TABS;
+    const bs_model_item *tabs = s.tabs ? s.tabs->items + lo : NULL;
     float tx[MAX_TABS], tw[MAX_TABS];
     float x = TABS_LEFT, sel_l = TABS_LEFT, sel_r = TABS_LEFT;
     for (size_t i = 0; i < tab_count; i++) {
-        const bs_model_item *tab = &s.tabs->items[i];
+        const bs_model_item *tab = &tabs[i];
         tw[i] = bs_text_width(ctx->text, tab->selected ? BS_FONT_SEMIBOLD : BS_FONT_MEDIUM, TAB_SIZE,
                               tab->lines[0] ? tab->lines[0] : "");
         tx[i] = x;
@@ -318,16 +343,17 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     bs_gfx_clip(&tabs_clip);
     bs_hit_clip(&tabs_clip);
     for (size_t i = 0; i < tab_count; i++) {
-        const bs_model_item *tab = &s.tabs->items[i];
+        const bs_model_item *tab = &tabs[i];
+        int index = lo + (int)i; /* in the section */
         float at = tx[i] - tab_shift;
         if (at >= TABS_LEFT - 30 && at + tw[i] <= RIGHT) /* inside the tabs' window */
-            bs_hit_item(m, s.tabs, (int)i, (bs_rect){at - TAB_PAD, TABS_BASELINE - 46, tw[i] + 2 * TAB_PAD, 66});
+            bs_hit_item(m, s.tabs, index, (bs_rect){at - TAB_PAD, TABS_BASELINE - 46, tw[i] + 2 * TAB_PAD, 66});
         bs_text_draw(ctx->text, tab->selected ? BS_FONT_SEMIBOLD : BS_FONT_MEDIUM, TAB_SIZE, at, TABS_BASELINE,
                      tab->lines[0] ? tab->lines[0] : "",
                      tab->selected ? BS_COLOR_TEXT : (bs_color){0.94f, 0.92f, 0.88f, 0.72f});
         if (tab->selected)
             bs_gfx_rrect((bs_rect){at - 10, TAB_BAR_Y, tw[i] + 20, 6}, 3, bs_accent(), bs_accent());
-        if (s.focus_kind == BS_SECTION_TABS && (int)i == s.focus_item) {
+        if (s.focus_kind == BS_SECTION_TABS && index == s.focus_item) {
             ring = (bs_rect){tx[i] - want - TAB_PAD, TABS_BASELINE - 46, tw[i] + 2 * TAB_PAD, 66};
             have_ring = true;
         }
@@ -348,6 +374,15 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     bs_gfx_clip(&list_clip);
     bs_hit_clip(&list_clip);
     int count = s.list ? (int)s.list->item_count : 0;
+    if (s.focus_kind == BS_SECTION_EPISODE_LIST && s.focus_item >= 0 && s.focus_item < count) {
+        /* Where the focused row will be once the scroll settles, so the
+         * ring and the list arrive together; before the loop, which skips
+         * rows out of view (US-19: after a jump longer than the window the
+         * ring would be absent, then slide in from its old place). */
+        ring = (bs_rect){ROW_LEFT, list_y + (float)s.focus_item * ROW_H + 4 - (float)p->scroll.to, RIGHT - ROW_LEFT,
+                         ROW_H - 8};
+        have_ring = true;
+    }
     for (int i = 0; i < count; i++) {
         float top = list_y + (float)i * ROW_H - scroll;
         if (top + ROW_H < LIST_TOP || top > BS_CANVAS_H)
@@ -357,13 +392,6 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
             bs_hit_item(m, s.list, i, (bs_rect){ROW_LEFT, top, RIGHT - ROW_LEFT, ROW_H});
         if (i + 1 < count)
             bs_gfx_rrect((bs_rect){ROW_LEFT, top + ROW_H - 1, RIGHT - ROW_LEFT, 1.5f}, 0, divider, divider);
-        if (s.focus_kind == BS_SECTION_EPISODE_LIST && i == s.focus_item) {
-            /* Where the row will be once the scroll settles, so the ring
-             * and the list arrive together. */
-            ring = (bs_rect){ROW_LEFT, list_y + (float)i * ROW_H + 4 - (float)p->scroll.to, RIGHT - ROW_LEFT,
-                             ROW_H - 8};
-            have_ring = true;
-        }
     }
     /* Rows running off the bottom fade into the background, across the
      * whole window (full bleed, gfx.h), so out of the list's clip. */
