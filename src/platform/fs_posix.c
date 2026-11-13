@@ -160,9 +160,14 @@ static int fs_list_subdirs(void *self, const char *path, char ***names, size_t *
     if (!d)
         return errno;
     size_t cap = 0;
-    struct dirent *e;
-    errno = 0;
-    while ((e = readdir(d))) {
+    /* errno is reset before each readdir, the only way to tell its end from
+     * its failure; a failed fstatat on the way (an entry deleted meanwhile)
+     * must not read as the listing's error (PL-14). */
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(d);
+        if (!e)
+            break;
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
             continue;
         bool dir = e->d_type == DT_DIR;
@@ -177,10 +182,11 @@ static int fs_list_subdirs(void *self, const char *path, char ***names, size_t *
             *names = bs_xrealloc(*names, cap * sizeof **names);
         }
         (*names)[(*count)++] = bs_xstrdup(e->d_name);
-        errno = 0;
     }
     int err = errno;
     closedir(d);
+    if (err)
+        bs_fs_names_free(names, count);
     return err;
 }
 

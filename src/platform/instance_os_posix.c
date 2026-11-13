@@ -204,8 +204,14 @@ static void *listen_main(void *arg)
         if (fds[1].revents)
             break;
         int c = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC);
-        if (c < 0)
+        if (c < 0) {
+            /* Out of descriptors (EMFILE, ENFILE) or memory: the connection
+             * stays queued and poll would say so again at once. Wait a
+             * little (still stoppable) rather than spin (PL-23). */
+            if (errno != EINTR && errno != ECONNABORTED && errno != EAGAIN)
+                poll(&fds[1], 1, 100);
             continue;
+        }
         char token[BS_INSTANCE_TOKEN_MAX];
         if (read_request(c, token)) {
             listener.cb(token);

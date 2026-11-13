@@ -102,6 +102,19 @@ test('test_osfile',
   suite: 'platform',
 )
 
+if host_system != 'windows'
+  # tests/platform/: the POSIX fs and clock ports (test_fs_win32's
+  # counterpart); it defines readdir itself to give DT_UNKNOWN and a
+  # failing listing (libdl for dlsym's RTLD_NEXT).
+  test('test_fs_posix',
+    executable('test_fs_posix', files('platform/test_fs_posix.c'),
+      include_directories: src_inc,
+      dependencies: [platform_dep, cc.find_library('dl', required: false)],
+    ),
+    suite: 'platform',
+  )
+endif
+
 if host_system == 'windows'
   # tests/platform/: the Win32 fs and clock ports and their edge (UTF-16
   # paths, Win32 errors), on a real disk under Wine or on the PC.
