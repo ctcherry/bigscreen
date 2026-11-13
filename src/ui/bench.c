@@ -271,14 +271,11 @@ _Static_assert(BS_PRESENT_ZERO_COPY == BS_BENCH_PRESENT_ZERO_COPY && BS_PRESENT_
 
 /* ---- Phases ------------------------------------------------------------- */
 
-/* A thread's switches since `snap`. One missing there started in between
- * (or took an ended thread's id), so all of its count is new. */
+/* A thread's switches since `snap` (bench_rules.h: one that started in
+ * between counts at least 1). */
 static long switched(const bs_bench_os_switches *snap, int snap_n, const bs_bench_os_switches *now)
 {
-    for (int j = 0; j < snap_n; j++)
-        if (snap[j].tid == now->tid)
-            return now->count >= snap[j].count ? (long)(now->count - snap[j].count) : (long)now->count;
-    return (long)now->count;
+    return bs_bench_thread_wakes(snap, snap_n, now);
 }
 
 /* An idle phase's busiest threads, named while they still run. */
@@ -363,6 +360,15 @@ static void phase_end(bs_bench *b, double now)
             split_thread(&p->split, &who, d);
             note_thread(p, end[i].tid, d, &who);
         }
+    }
+    /* Ticket 83: a thread that ended during the phase woke at least once;
+     * it can't be named any more, so it counts as ours. */
+    int gone = en > 0 ? bs_bench_threads_gone(p->snap, p->snap_n, end, en) : 0;
+    p->sw_all += gone;
+    if (idle && gone > 0) {
+        bs_bench_os_thread who = {.name = "(threads that ended in the phase)", .origin = "?", .ours = true};
+        bs_bench_split_add(&p->split, who.origin, true, gone);
+        note_thread(p, 0, gone, &who);
     }
 }
 
@@ -1433,7 +1439,7 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
         double missed_pct = p->slots ? 100.0 * (double)p->missed / (double)p->slots : 0;
         double fps = p->cont_ms > 0 ? 1000.0 * (double)p->cont_n / p->cont_ms : 0;
         double fps_all = p->all_ms > 0 ? 1000.0 * (double)p->all_n / p->all_ms : 0;
-        double cpu_pct = s > 0 ? 100.0 * (p->cpu1_ms - p->cpu0_ms) / (p->t1 - p->t0) : 0;
+        double cpu_pct = bs_bench_cpu_pct(p->cpu1_ms - p->cpu0_ms, p->t1 - p->t0);
         double sw_s = s > 0 ? (double)p->sw_all / s : 0;
         printf("%-12s %6.1f %6ld | %7.2f %7.2f %6.2f | %6.2f %6.2f %6.2f %6.2f | %6.1f %6.1f | %5.1f %5.1f %6ld %4ld\n",
                d->name, s, p->frames, i50, i99, missed_pct, c50, c95, g95, t95, l50, l99, cpu_pct, sw_s, p->sw_main,
@@ -1483,6 +1489,9 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
             add_bar(bars, &nb, d->name, "frames drawn", (double)p->frames, 0, "", p->frames == 0 ? V_PASS : V_FAIL,
                     NULL);
             idle_wakeup_bars(b, p, d->name, bars, &nb);
+            /* Ticket 83: a thread that spins never blocks, so only the CPU shows it. */
+            add_bar(bars, &nb, d->name, "process CPU, share of one core", cpu_pct, BS_BENCH_IDLE_CPU_BAR_PCT, "%",
+                    bs_bench_idle_cpu_ok(cpu_pct) ? V_PASS : V_FAIL, NULL);
         }
         if (d->silent)
             add_bar(bars, &nb, d->name, "frames drawn after the grace period", (double)p->late_frames, 0, "",

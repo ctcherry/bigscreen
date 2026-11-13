@@ -493,8 +493,35 @@ static void test_a_json_not_written_fails_the_run(void)
     CHECK(!bs_bench_run_passes(true, true, false, false));
 }
 
+/* Ticket 83 (US-11): threads that start or end count as wakeups, and the
+ * idle phase's process CPU is a bar. */
+static void test_threads_that_start_or_end_count_as_wakeups(void)
+{
+    const bs_bench_switches before[] = {{1, 100}, {2, 50}, {3, 7}};
+    const bs_bench_switches after[] = {{1, 103}, {2, 50}, {4, 0}, {5, 9}};
+    CHECK_INT(bs_bench_thread_wakes(before, 3, &after[0]), 3);
+    CHECK_INT(bs_bench_thread_wakes(before, 3, &after[1]), 0);
+    CHECK_INT(bs_bench_thread_wakes(before, 3, &after[2]), 1); /* new, never blocked (a spinner): still a wakeup */
+    CHECK_INT(bs_bench_thread_wakes(before, 3, &after[3]), 9); /* new: all of its count */
+    CHECK_INT(bs_bench_threads_gone(before, 3, after, 4), 1);  /* thread 3 ended */
+    CHECK_INT(bs_bench_threads_gone(before, 3, before, 3), 0);
+    CHECK_INT(bs_bench_threads_gone(before, 3, after, 0), 3);
+}
+
+static void test_idle_process_cpu_is_judged_under_one_percent(void)
+{
+    CHECK(bs_bench_cpu_pct(50, 10000) == 0.5);
+    CHECK(bs_bench_cpu_pct(10000, 10000) == 100); /* a spinning thread: a whole core */
+    CHECK(bs_bench_cpu_pct(5, 0) == 0);
+    CHECK(bs_bench_idle_cpu_ok(0.5));
+    CHECK(!bs_bench_idle_cpu_ok(1.0));
+    CHECK(!bs_bench_idle_cpu_ok(100));
+}
+
 int main(void)
 {
+    RUN(test_threads_that_start_or_end_count_as_wakeups);
+    RUN(test_idle_process_cpu_is_judged_under_one_percent);
     RUN(test_json_strings_are_escaped);
     RUN(test_a_json_not_written_fails_the_run);
     RUN(test_a_run_that_stops_early_says_where);

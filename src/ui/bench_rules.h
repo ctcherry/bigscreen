@@ -53,6 +53,32 @@ bool bs_bench_comm_is_driver(const char *comm);
  * 15 characters, "wl_cursor_surfa". Matches that prefix and nothing else. */
 bool bs_bench_comm_is_wayland_cursor(const char *comm);
 
+/* One thread's context switch count so far (bench_os.h fills them). */
+typedef struct bs_bench_switches {
+    unsigned long tid;
+    long long count;
+} bs_bench_switches;
+
+/* A thread's wakeups between two snapshots (ticket 83, US-11): its count
+ * since `snap`; a thread missing there started in between (or took an
+ * ended thread's id), and its starting is a wakeup, so it counts all of
+ * its switches and at least 1 (a new thread that spins never blocks). */
+long bs_bench_thread_wakes(const bs_bench_switches *snap, int snap_n, const bs_bench_switches *now);
+/* Threads in `snap` missing from `now`: they ended in between, and each
+ * counts as one wakeup. Nothing tells whose they were, so they count as
+ * ours (the stricter side). */
+int bs_bench_threads_gone(const bs_bench_switches *snap, int snap_n, const bs_bench_switches *now, int now_n);
+
+/* The idle phase's process CPU bar (ticket 83): under 1% of one core over
+ * the phase (ADR 0004 quotes 1% in standby). It sees a thread that spins
+ * or polls with sched_yield, which never blocks and so barely shows in
+ * the voluntary switches the wakeup bar counts on Linux. */
+#define BS_BENCH_IDLE_CPU_BAR_PCT 1.0
+/* Process CPU over a window as a share of one core, %; 0 for an empty
+ * window. */
+double bs_bench_cpu_pct(double cpu_ms, double wall_ms);
+bool bs_bench_idle_cpu_ok(double cpu_pct);
+
 /* Driver/OS threads that woke in a window, by module (Windows) or comm
  * (Linux), most wakeups first. */
 typedef struct bs_bench_module {

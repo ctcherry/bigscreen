@@ -379,6 +379,30 @@ void bs_bench_stopped_note(char *out, size_t n, const char *phase, const char *l
 
 bool bs_bench_absent_phase_fails(bool animating) { return animating; }
 
+long bs_bench_thread_wakes(const bs_bench_switches *snap, int snap_n, const bs_bench_switches *now)
+{
+    for (int j = 0; j < snap_n; j++)
+        if (snap[j].tid == now->tid)
+            return now->count >= snap[j].count ? (long)(now->count - snap[j].count) : (long)now->count;
+    return now->count > 0 ? (long)now->count : 1;
+}
+
+int bs_bench_threads_gone(const bs_bench_switches *snap, int snap_n, const bs_bench_switches *now, int now_n)
+{
+    int gone = 0;
+    for (int j = 0; j < snap_n; j++) {
+        bool there = false;
+        for (int i = 0; i < now_n && !there; i++)
+            there = now[i].tid == snap[j].tid;
+        gone += !there;
+    }
+    return gone;
+}
+
+double bs_bench_cpu_pct(double cpu_ms, double wall_ms) { return wall_ms > 0 ? 100.0 * cpu_ms / wall_ms : 0; }
+
+bool bs_bench_idle_cpu_ok(double cpu_pct) { return cpu_pct < BS_BENCH_IDLE_CPU_BAR_PCT; }
+
 bool bs_bench_run_passes(bool bars_held, bool complete, bool gave_up, bool json_written)
 {
     return bars_held && complete && !gave_up && json_written;

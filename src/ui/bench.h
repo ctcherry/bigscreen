@@ -34,7 +34,9 @@
  *         listed beside it by module and not judged; but no more driver/OS
  *         threads waking >= 1/s, and no materially higher driver/OS rate,
  *         than a baseline of one plain GL window and context (bench_rules.h;
- *         ticket 24's amendment, 2026-11-10)
+ *         ticket 24's amendment, 2026-11-10); a thread that started or
+ *         ended in the phase counts as a wakeup; and process CPU < 1% of
+ *         one core (ticket 83: a thread that spins never blocks)
  *   cold start to Home < 1000 ms (less the baseline's sample)
  *
  * The baseline is sampled at create, before the renderer, its upload
