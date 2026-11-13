@@ -9,9 +9,19 @@ source_assets = meson.project_source_root() / 'assets'
 if host_system == 'windows' and build_machine.system() != 'windows'
   source_assets = 'Z:' + source_assets
 endif
+# The Meson build type (debug, debugoptimized, release, ...), which the
+# first log line and --version name beside the commit, so a debug build on
+# the PC can be told from an optimised one (BT-1). A hand-set optimisation
+# level makes the build type "custom"; then the level is named too.
+build_type = get_option('buildtype')
+if build_type == 'custom'
+  build_type = 'custom -O' + get_option('optimization')
+endif
+build_type_arg = '-DBS_BUILD_TYPE="' + build_type + '"'
 cli_args = [
   '-DBS_VERSION="' + meson.project_version() + '"',
   '-DBS_SOURCE_ASSETS_DIR="' + source_assets + '"',
+  build_type_arg,
 ]
 # The commit and date this build is from, for the first log line and
 # --version (ticket 58): the same commit BUILD.txt states, from the same

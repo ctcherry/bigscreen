@@ -205,13 +205,13 @@ if host_system == 'linux'
 endif
 
 # The CLI tests see what bigscreen was built with (test_cli_logging: the
-# version and commit it logs and prints with --version).
+# version, commit and build type it logs and prints with --version).
 foreach name : cli_tests
   exe = executable(name, [files('cli/' + name + '.c'), build_info_h],
     include_directories: src_inc,
     link_with: test_support_cli,
     dependencies: core_dep,
-    c_args: ['-DBS_VERSION="' + meson.project_version() + '"'],
+    c_args: ['-DBS_VERSION="' + meson.project_version() + '"', build_type_arg],
   )
   test(name, exe,
     suite: 'cli',

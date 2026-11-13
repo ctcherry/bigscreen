@@ -46,10 +46,11 @@ typedef struct cli_options {
 
 /* The help, in two halves around the default config path, which differs
  * by OS (usage() puts it in). */
-/* What this build is: the version, the commit BUILD.txt states and the
- * day it was built (meson/build-commit.sh). The first log line and
- * --version both say it, so a stale install shows (ticket 58). */
-#define BS_BUILD BS_VERSION " (commit " BS_BUILD_COMMIT ", built " BS_BUILD_DATE ")"
+/* What this build is: the version, the commit BUILD.txt states, the
+ * day it was built (meson/build-commit.sh) and the Meson build type
+ * (src/cli/meson.build). The first log line and --version both say it,
+ * so a stale install or a debug build shows (ticket 58, BT-1). */
+#define BS_BUILD BS_VERSION " (commit " BS_BUILD_COMMIT ", built " BS_BUILD_DATE ", " BS_BUILD_TYPE ")"
 
 static const char usage_head[] =
     "Usage: bigscreen [--config <path>]\n"

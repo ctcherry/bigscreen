@@ -30,6 +30,12 @@ add_project_arguments(
 # makes. The options below apply only to those subprojects.
 host_system = host_machine.system()
 if host_system == 'windows'
+  # Debug info as CodeView, not clang's default DWARF, so the linker's
+  # bigscreen.pdb (src/cli/meson.build) holds procedures, types and line
+  # numbers for our code, not only public symbols (BT-9). Only where -g is on.
+  if get_option('debug')
+    add_project_arguments('-gcodeview', language: 'c')
+  endif
   # Their code, their warnings: our -Werror would otherwise reach them.
   wrap_options = ['werror=false']
   # zlib is only pulled in by curl and libpng; ask for it first so it gets

@@ -3,7 +3,8 @@ bigscreen for Windows
 
 A 10-foot media browser and player for a TV. This folder is the whole
 program: nothing is installed anywhere else, and it needs no admin rights.
-BUILD.txt says which build this is.
+BUILD.txt says which build this is. THIRD-PARTY.txt lists the libraries
+it includes; their licences are in the licenses folder.
 
 Requirements
 ------------
@@ -150,7 +151,7 @@ the folder to your PATH). That runs bigscreen.com, which shows the output:
   bigscreen --check     checks the config and the sources; changes nothing
   bigscreen paths       helps write the [[path_map]] rules
   bigscreen keys        shows what each key or remote button does
-  bigscreen --version   the version and commit, as in BUILD.txt
+  bigscreen --version   the version, commit and build type, as in BUILD.txt
   bigscreen --help      everything else
 
 The first run writes a config template to %APPDATA%\bigscreen\config.toml.
@@ -159,8 +160,8 @@ Fill in the Sonarr and Radarr URLs and API keys, then run
 
 The log is %LOCALAPPDATA%\bigscreen\bigscreen.log. Check it first when
 something looks wrong. Each launch logs the build first: its version, the
-commit BUILD.txt names and the day it was built ("bigscreen --version"
-prints the same).
+commit BUILD.txt names, the day it was built and the build type
+("bigscreen --version" prints the same).
 
 Films on a network share
 ------------------------
