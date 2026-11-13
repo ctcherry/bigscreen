@@ -16,8 +16,9 @@
  *
  * The Player failing before the first frame is classified from mpv's
  * error and the last error it logged. A file-caused reason sets the
- * Unplayable mark (catalog.db, keyed on the Media Share path, size and
- * dateAdded). The first frame of a later Play clears it.
+ * Unplayable mark (catalog.db: the Movie or Episode, its file's source and
+ * Media Share paths, size and dateAdded). The first frame of a later Play
+ * clears it.
  *
  * Partway through, an mpv error, or an early end of file with an error
  * logged (a read error ends mpv's demuxer like an EOF), stops with
@@ -72,10 +73,11 @@ void bs_pb_fail_free_probes(bs_playback *p)
 void bs_pb_fail_clear(bs_playback *p)
 {
     free(p->path);
+    free(p->source_path);
     free(p->share_root);
     free(p->heading);
     free(p->detail);
-    p->path = p->share_root = p->heading = p->detail = NULL;
+    p->path = p->source_path = p->share_root = p->heading = p->detail = NULL;
 }
 
 /* ---- Failing ------------------------------------------------------------------ */
@@ -117,9 +119,17 @@ static bool share_reachable(bs_core *core, const char *root, const char *path, i
 
 static void set_mark(bs_core *core, const bs_playback *p, bs_failure reason, const char *codec)
 {
+    if (!p->source_path)
+        return; /* the file query failed: nothing to tie a mark to */
+    bs_unplayable_file file = {.episode = p->kind == BS_SUBJECT_EPISODE,
+                               .key = p->key,
+                               .source_path = p->source_path,
+                               .path = p->path,
+                               .size = p->file_size,
+                               .date_added_ms = p->file_date_ms};
     char *error = NULL;
-    if (!bs_catalog_set_unplayable(bs_core_library_db(core), p->path, p->file_size, p->file_date_ms,
-                                   bs_failure_id(reason), reason == BS_FAILURE_CANT_DECODE ? codec : NULL, &error)) {
+    if (!bs_catalog_set_unplayable(bs_core_library_db(core), &file, bs_failure_id(reason),
+                                   reason == BS_FAILURE_CANT_DECODE ? codec : NULL, &error)) {
         BS_LOG_E("playback", "%s", error);
         free(error);
         return;
@@ -215,10 +225,14 @@ void bs_pb_fail_check(bs_core *core, bs_playback *p, char *path, const char *sha
     p->path = path;
     p->share_root = bs_xstrdup(share_root);
     p->file_size = p->file_date_ms = -1;
+    free(p->source_path);
+    p->source_path = NULL;
     bs_library_file file;
     if (bs_library_file_of(bs_core_library_db(core), p->kind ? p->kind : BS_SUBJECT_MOVIE, p->key, &file)) {
         p->file_size = file.size;
         p->file_date_ms = file.date_added_ms;
+        p->source_path = file.source_path; /* taken */
+        file.source_path = NULL;
         bs_library_file_clear(&file);
     }
     p->stall_since_ms = bs_pb_monotonic_now(core);

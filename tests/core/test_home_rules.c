@@ -174,19 +174,23 @@ static void quiet(void *self, bs_log_level level, const char *module, const char
  * files and one on a file that is gone. */
 static sqlite3 *messy_catalog(int seed)
 {
-    static char from[] = "/data", to[] = "/mnt/share";
-    const bs_path_rule rules[] = {{.from = from, .to = to}};
     rng_state = 88172645463325252ULL * (unsigned long long)seed + 12345;
     sqlite3 *db = gen_open(root);
     gen_fill(db, 30 + seed * 7, 20 + seed * 3, 14 + seed % 30, true);
-    bs_library_use_path_map(db, rules, 1);
-    ex(db, "INSERT OR IGNORE INTO unplayable (path, size, date_added_ms, reason)"
-           " SELECT replace(file_path, '/data', '/mnt/share'), 1000, 5, 'not_there' FROM movie"
-           "  WHERE has_file = 1 AND radarr_id % 9 = 0;"
-           "INSERT OR IGNORE INTO unplayable (path, size, date_added_ms, reason)"
-           " SELECT replace(path, '/data', '/mnt/share'), 1000, 5, 'damaged' FROM episode_file"
-           "  WHERE sonarr_id % 11 = 0;"
-           "INSERT INTO unplayable (path, size, date_added_ms, reason) VALUES ('/mnt/share/gone.mkv', 1, 2, 'x')");
+    /* Marks name their file (catalog migration 6, D-stalls step 5). */
+    ex(db, "INSERT OR IGNORE INTO unplayable (path, size, date_added_ms, reason, kind, key, source_path)"
+           " SELECT replace(file_path, '/data', '/mnt/share'), coalesce(file_size, -1),"
+           "        coalesce(file_date_added_ms, -1), 'not_there', 'movie', key, file_path FROM movie"
+           "  WHERE has_file = 1 AND file_path IS NOT NULL AND radarr_id % 9 = 0;"
+           "INSERT OR IGNORE INTO unplayable (path, size, date_added_ms, reason, kind, key, source_path)"
+           " SELECT replace(f.path, '/data', '/mnt/share'), coalesce(f.size, -1), coalesce(f.date_added_ms, -1),"
+           "        'damaged', 'episode',"
+           "        (SELECT e.key FROM episode e WHERE e.series_key = f.series_key"
+           "          AND e.episode_file_id = f.sonarr_id ORDER BY e.key LIMIT 1), f.path"
+           "   FROM episode_file f WHERE f.sonarr_id % 11 = 0 AND EXISTS (SELECT 1 FROM episode e"
+           "    WHERE e.series_key = f.series_key AND e.episode_file_id = f.sonarr_id);"
+           "INSERT INTO unplayable (path, size, date_added_ms, reason, kind, key, source_path)"
+           " VALUES ('/mnt/share/gone.mkv', 1, 2, 'x', 'movie', 'tmdb:0', '/data/gone.mkv')");
     return db;
 }
 

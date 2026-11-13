@@ -166,8 +166,14 @@ static bool open_stores(bs_core *core, const bs_core_init *init, bs_diags *diags
             free(error);
         }
     }
-    if (ok) /* Unplayable marks are keyed on the Media Share path (ticket 21) */
-        bs_library_use_path_map(core->catalog, init->config->path_map, init->config->path_map_count);
+    if (ok) { /* a mark made under other [[path_map]] rules is forgotten (ticket 21) */
+        char *error = NULL;
+        if (!bs_catalog_revalidate_unplayable(core->catalog, init->config->path_map, init->config->path_map_count,
+                                              &error)) {
+            BS_LOG_E("library", "%s", error);
+            free(error);
+        }
+    }
     if (ok) /* every write to state.db goes through this connection */
         sqlite3_update_hook(core->catalog, state_row_written, core);
     free(catalog_path);

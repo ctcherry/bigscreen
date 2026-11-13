@@ -8,7 +8,8 @@ We accept that rather than give up WAL (concurrent readers, cheap commits) or th
 
 - Table names must be unique across both stores, because of the attach.
 - Any future *sync* write to `state.db` that is derived from catalog rows has to keep this rule or carry its own repair. Reviews check for it.
-- The Household's own actions are different: a bulk mark (ticket 16) reads `catalog.db` to find the Episodes with a file, but it writes only `state.db`, in one transaction of its own, so there is no half-commit across files to heal. (The Unplayable reason lives in `catalog.db`, so it's outside this rule too.)
+- The Household's own actions are different: a bulk mark (ticket 16) reads `catalog.db` to find the Episodes with a file, but it writes only `state.db`, in one transaction of its own, so there is no half-commit across files to heal.
+- Unplayable marks live in `catalog.db`, keyed on the file that failed (its Movie or Episode, source path, size and dateAdded). A sync deletes the marks that match no current file inside its own transaction, on `catalog.db` alone, so nothing here relies on a commit across the two files. Marks are lost with the cache and come back when the file fails to play again.
 
 ## Amendment: durability, one connection, and a cache the core replaces itself (code review CD-2, CD-5)
 

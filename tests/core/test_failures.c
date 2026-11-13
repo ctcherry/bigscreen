@@ -15,6 +15,7 @@
 #include "../test.h"
 #include "core/core_internal.h"
 #include "core/failure.h"
+#include "core/library.h"
 #include "core/log.h"
 #include "harness.h"
 
@@ -580,6 +581,312 @@ static void test_an_unplayable_episode_keeps_its_next_up_card_with_the_mark(void
     test_env_free(env);
 }
 
+/* ---- Marks name their file (D-stalls step 5) ------------------------------------------ */
+
+/* How many Unplayable marks catalog.db holds, through a connection of its own. */
+static int mark_count(test_env *env)
+{
+    char *path = bs_dirs_catalog_db(&env->dirs);
+    sqlite3 *db = NULL;
+    sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL);
+    free(path);
+    int out = -1;
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "SELECT count(*) FROM unplayable", -1, &st, NULL) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW)
+            out = sqlite3_column_int(st, 0);
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    return out;
+}
+
+/* A sync of both sources now (Refresh catalog), against what the fakes serve. */
+static void sync_now(bs_core *core)
+{
+    bs_core_refresh_catalog(core);
+    for (int i = 0; i < 4; i++)
+        bs_core_tick(core);
+}
+
+/* On the Movies grid: focus the `index`th poster, from wherever focus is in the grid. */
+static void focus_poster(bs_core *core, int index)
+{
+    for (int guard = 0; guard < 16; guard++) {
+        const bs_model_item *focused = bs_model_focused(model(core));
+        const bs_model_item *want = grid_item(core, index);
+        if (!focused || !want || strcmp(focused->subject.key, want->subject.key) == 0)
+            return;
+        const bs_model_section *g = bs_model_find_section(model(core), BS_SECTION_GRID);
+        int at = 0;
+        while (g && at < (int)g->item_count && strcmp(g->items[at].subject.key, focused->subject.key) != 0)
+            at++;
+        press(core, at < index ? BS_ACTION_RIGHT : BS_ACTION_LEFT);
+    }
+}
+
+/* From the Movies grid: Play the `index`th Movie and fail it as damaged,
+ * back on the grid. */
+static void fail_movie(bs_core *core, int index)
+{
+    focus_poster(core, index);
+    play(core, 0);
+    end_file(core, BS_PLAYER_END_ERROR, "loading failed", "Invalid data found when processing input");
+    press(core, BS_ACTION_SELECT); /* the message: back to the page */
+    press(core, BS_ACTION_BACK);   /* the grid */
+}
+
+/* The Menu on the focused item, then its entry `label`. */
+static bool menu_pick(bs_core *core, const char *label)
+{
+    press(core, BS_ACTION_MENU);
+    const bs_model_section *entries = bs_model_overlay_find_section(model(core), BS_SECTION_BUTTONS);
+    for (size_t i = 0; entries && i < entries->item_count; i++) {
+        if (strcmp(entries->items[i].lines[0], label) == 0) {
+            for (size_t k = 0; k < i; k++)
+                press(core, BS_ACTION_DOWN);
+            press(core, BS_ACTION_SELECT);
+            return true;
+        }
+    }
+    press(core, BS_ACTION_BACK);
+    return false;
+}
+
+static void test_a_mark_whose_file_was_replaced_is_deleted_by_the_next_sync(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 2);
+    fail_movie(core, 0);
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    CHECK(grid_item(core, 0)->unplayable);
+    CHECK_INT(mark_count(env), 1);
+
+    /* Radarr now has another file for it (new size and dateAdded). */
+    serve_movies(env, 2, "2026-06-01T00:00:00Z", 2000);
+    sync_now(core);
+    CHECK(!grid_item(core, 0)->unplayable);
+    CHECK_INT(mark_count(env), 0);
+    test_env_free(env);
+}
+
+static void test_a_mark_whose_title_left_the_catalog_is_deleted_by_the_next_sync(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 2);
+    fail_movie(core, 1);
+    CHECK(grid_item(core, 1)->unplayable);
+    CHECK_INT(mark_count(env), 1);
+
+    serve_movies(env, 1, "2026-01-01T00:00:00Z", 1000); /* Movie 02 is gone from Radarr */
+    sync_now(core);
+    CHECK(grid_item(core, 1) == NULL);
+    CHECK(!grid_item(core, 0)->unplayable);
+    CHECK_INT(mark_count(env), 0);
+    test_env_free(env);
+}
+
+/* "Show": S1·E1 and S1·E2 are one file, S1·E3 its own. */
+static const fake_episode two_part_eps[] = {
+    {1, 1, 9001, NULL, "2025-01-01T02:00:00Z", 501, NULL, 45},
+    {1, 2, 9002, NULL, "2025-01-01T02:00:00Z", 501, NULL, 45},
+    {1, 3, 9003, NULL, "2025-01-08T02:00:00Z", 503, NULL, 45},
+};
+
+static const char *const two_part_paths[] = {"/tv/Show/S01E01-E02.mkv", "/tv/Show/S01E01-E02.mkv",
+                                             "/tv/Show/S01E03.mkv"};
+
+static bs_core *start_with_show(test_env *env, fake_series *series)
+{
+    load_config(env);
+    test_env_write(env, "share/tv/Show/S01E01-E02.mkv", "not really a video", 0644);
+    test_env_write(env, "share/tv/Show/S01E03.mkv", "not really a video", 0644);
+    *series = (fake_series){.tvdb = 90, .title = "Show", .year = 2025, .episodes = two_part_eps, .episode_count = 3,
+                            .file_paths = two_part_paths};
+    fake_sonarr_serve(&env->http, series, 1);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    return core;
+}
+
+/* From the Series page of "Show": Play S1·E1 (its main button) and fail it. */
+static void fail_first_episode(bs_core *core)
+{
+    test_open_section(core, BS_RAIL_SERIES);
+    press(core, BS_ACTION_SELECT); /* the Series page */
+    press(core, BS_ACTION_SELECT); /* Play S1·E1 */
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    end_file(core, BS_PLAYER_END_ERROR, "loading failed", "[mkv] Invalid data");
+    CHECK_STR(pb(core)->message, DAMAGED);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+}
+
+static bool row_unplayable(bs_core *core, size_t row)
+{
+    const bs_model_section *list = bs_model_find_section(model(core), BS_SECTION_EPISODE_LIST);
+    return list && row < list->item_count && list->items[row].unplayable;
+}
+
+static bool episode_unplayable(bs_core *core, const char *key)
+{
+    return bs_library_unplayable(bs_core_library_db(core), BS_SUBJECT_EPISODE, key, NULL);
+}
+
+static void test_a_mark_on_a_multi_episode_file_shows_on_every_episode_of_it(void)
+{
+    test_env *env = test_env_new();
+    fake_series series;
+    bs_core *core = start_with_show(env, &series);
+    fail_first_episode(core);
+    /* The page lists the file once ("S1·E1–E2"), with the mark. */
+    const bs_model_section *list = bs_model_find_section(model(core), BS_SECTION_EPISODE_LIST);
+    CHECK(list && list->item_count == 2);
+    CHECK(row_unplayable(core, 0) && !row_unplayable(core, 1));
+    /* Every Episode on the file is Unplayable (Home's cards, Auto-play). */
+    CHECK(episode_unplayable(core, "tvdb:90:ep:9001"));
+    CHECK(episode_unplayable(core, "tvdb:90:ep:9002"));
+    CHECK(!episode_unplayable(core, "tvdb:90:ep:9003"));
+    CHECK_INT(mark_count(env), 1); /* one mark, for the one file */
+    test_env_free(env);
+}
+
+static void test_a_series_whose_fetch_failed_keeps_its_marks(void)
+{
+    test_env *env = test_env_new();
+    fake_series series;
+    bs_core *core = start_with_show(env, &series);
+    fail_first_episode(core);
+    CHECK(row_unplayable(core, 0));
+
+    /* Sonarr has a new file for S1·E1 now, but the Episode fetch fails:
+     * the old Episodes are kept, and so is the mark. */
+    fake_episode moved[3];
+    memcpy(moved, two_part_eps, sizeof moved);
+    moved[0].file = moved[1].file = 601;
+    moved[0].date_added = moved[1].date_added = "2026-06-01T00:00:00Z";
+    series.episodes = moved;
+    series.stats = "upgraded";
+    fake_sonarr_serve(&env->http, &series, 1);
+    char *url = fake_sonarr_episodes_url(1);
+    fake_http_fail(&env->http, url, BS_HTTP_TIMEOUT);
+    size_t calls = fake_http_calls_to(&env->http, url);
+    sync_now(core);
+    CHECK(fake_http_calls_to(&env->http, url) > calls); /* it was asked, and failed */
+    CHECK(row_unplayable(core, 0));
+    CHECK(episode_unplayable(core, "tvdb:90:ep:9001") && episode_unplayable(core, "tvdb:90:ep:9002"));
+    CHECK_INT(mark_count(env), 1);
+
+    /* Once the fetch works the new file replaces the old one, and the mark goes. */
+    fake_sonarr_serve(&env->http, &series, 1);
+    sync_now(core);
+    CHECK(!row_unplayable(core, 0));
+    CHECK(!episode_unplayable(core, "tvdb:90:ep:9001") && !episode_unplayable(core, "tvdb:90:ep:9002"));
+    CHECK_INT(mark_count(env), 0);
+    free(url);
+    test_env_free(env);
+}
+
+static void test_a_changed_path_mapping_drops_the_marks_made_under_the_old_one(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 2);
+    fail_movie(core, 0);
+    CHECK_INT(mark_count(env), 1);
+    test_env_stop(env);
+
+    /* The same rules again: the mark stays. */
+    core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(mark_count(env), 1);
+    test_env_stop(env);
+
+    /* /movies now maps somewhere else. */
+    char *other = bs_path_join(BS_PATH_POSIX, env->share_dir, "films");
+    char *tv = bs_path_join(BS_PATH_POSIX, env->share_dir, "tv");
+    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/movies\"\nto = \"%s\"\n"
+                              "[[path_map]]\nfrom = \"/tv\"\nto = \"%s\"\n",
+                              test_minimal_config, other, tv);
+    test_env_mkdir(env, "share/films");
+    CHECK(test_env_load_config(env, toml)->config != NULL);
+    core = test_env_start(env);
+    CHECK_INT(mark_count(env), 0); /* checked as the stores open, before any sync */
+    bs_core_tick(core);
+    test_open_section(core, BS_RAIL_MOVIES);
+    CHECK(!grid_item(core, 0)->unplayable);
+    free(toml);
+    free(other);
+    free(tv);
+    test_env_free(env);
+}
+
+static void test_marks_are_read_once_until_a_mark_or_a_prune_changes_them(void)
+{
+    test_env *env = test_env_new();
+    load_config(env);
+    serve_movies(env, 2, "2026-01-01T00:00:00Z", 1000);
+    fake_series series = {.tvdb = 90, .title = "Show", .year = 2025, .episodes = two_part_eps, .episode_count = 3};
+    fake_sonarr_serve(&env->http, &series, 1);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    test_open_section(core, BS_RAIL_MOVIES);
+    sqlite3 *db = bs_core_library_db(core);
+    fail_movie(core, 0);
+    CHECK(grid_item(core, 0)->unplayable);
+    size_t reads = bs_library_unplayable_refreshes(db);
+
+    /* A watched mark (Movie 02, from the grid's Menu). */
+    focus_poster(core, 1);
+    CHECK(menu_pick(core, "Mark watched"));
+    CHECK(grid_item(core, 1)->watched && grid_item(core, 0)->unplayable);
+    CHECK_INT(bs_library_unplayable_refreshes(db), reads);
+
+    /* A playback save (Movie 02 plays and stops partway). */
+    press(core, BS_ACTION_SELECT);
+    press(core, BS_ACTION_SELECT);
+    loaded(core, 5400);
+    event(core, BS_PLAYER_TIME_POS, 600);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    CHECK(grid_item(core, 0)->unplayable);
+    CHECK_INT(bs_library_unplayable_refreshes(db), reads);
+
+    /* A Follow State change (the Series grid's Menu), then the Movies again. */
+    test_open_section(core, BS_RAIL_SERIES);
+    CHECK(menu_pick(core, "Follow"));
+    test_open_section(core, BS_RAIL_MOVIES);
+    CHECK(grid_item(core, 0)->unplayable);
+    CHECK_INT(bs_library_unplayable_refreshes(db), reads);
+
+    /* A set: Movie 02 fails too. */
+    fail_movie(core, 1);
+    CHECK(grid_item(core, 1)->unplayable);
+    CHECK_INT(bs_library_unplayable_refreshes(db), reads + 1);
+
+    /* A clear: Movie 01 plays now. */
+    focus_poster(core, 0);
+    play(core, 0);
+    loaded(core, 5400);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    press(core, BS_ACTION_BACK);
+    CHECK(!grid_item(core, 0)->unplayable && grid_item(core, 1)->unplayable);
+    CHECK_INT(bs_library_unplayable_refreshes(db), reads + 2);
+
+    /* A sync that prunes nothing reads nothing; one that prunes does. */
+    sync_now(core);
+    CHECK(grid_item(core, 1)->unplayable);
+    CHECK_INT(bs_library_unplayable_refreshes(db), reads + 2);
+    serve_movies(env, 2, "2026-06-01T00:00:00Z", 2000);
+    sync_now(core);
+    CHECK(!grid_item(core, 1)->unplayable);
+    CHECK_INT(mark_count(env), 0);
+    CHECK_INT(bs_library_unplayable_refreshes(db), reads + 3);
+    test_env_free(env);
+}
+
 /* ---- Partway through ------------------------------------------------------------------ */
 
 static void test_a_failure_partway_saves_stops_and_marks_only_damage(void)
@@ -949,6 +1256,12 @@ int main(void)
     RUN(test_an_upgraded_file_starts_clean);
     RUN(test_unplayable_movies_leave_continue_watching_and_recently_added);
     RUN(test_an_unplayable_episode_keeps_its_next_up_card_with_the_mark);
+    RUN(test_a_mark_whose_file_was_replaced_is_deleted_by_the_next_sync);
+    RUN(test_a_mark_whose_title_left_the_catalog_is_deleted_by_the_next_sync);
+    RUN(test_a_mark_on_a_multi_episode_file_shows_on_every_episode_of_it);
+    RUN(test_a_series_whose_fetch_failed_keeps_its_marks);
+    RUN(test_a_changed_path_mapping_drops_the_marks_made_under_the_old_one);
+    RUN(test_marks_are_read_once_until_a_mark_or_a_prune_changes_them);
     RUN(test_a_failure_partway_saves_stops_and_marks_only_damage);
     RUN(test_an_early_end_after_a_read_error_is_a_stop_not_the_end);
     RUN(test_an_early_end_of_file_is_a_read_error_at_most);

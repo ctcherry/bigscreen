@@ -547,6 +547,21 @@ if egl_dep.found()
   )
 endif
 
+# tests/tools/bench_*.c: the D-stalls benchmarks over a synthetic catalog
+# of the reviewers' sizes (gen.h). Not tests: run them from a release build
+# with `meson test -C <builddir> --benchmark` and compare with the parent
+# commit in the same session. POSIX only (thread CPU time).
+if host_system != 'windows'
+  benchmark('bench_unplayable',
+    executable('bench_unplayable', files('tools/bench_unplayable.c'),
+      include_directories: src_inc,
+      dependencies: [core_dep, sqlite_dep],
+      build_by_default: false,
+    ),
+    timeout: 300,
+  )
+endif
+
 # tests/tools/: packaging/flatpak/serve.sh publishes only the build's
 # allowlist (finding BT-2): refusals, sums, and curl on a loopback port.
 # A dev-box script, so not in the Windows cross build; skips (77) without
