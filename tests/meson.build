@@ -576,6 +576,15 @@ endif
 #   meson test -C <builddir> --setup e2e --suite e2e
 # It skips (77) when kwin_wayland or another program it needs is missing.
 if host_system == 'linux'
+  # tools/check-switches.sh: every BIGSCREEN_* variable read through the
+  # one table in src/platform/switches.c, and README's table the same set
+  # (XC-16).
+  test('check_switches', find_program('bash'),
+    args: [meson.project_source_root() / 'tools' / 'check-switches.sh', meson.project_source_root()],
+    suite: 'tools',
+    timeout: 30,
+  )
+
   test('test_serve_sh', find_program('bash'),
     args: [files('tools/test_serve_sh.sh'), meson.project_source_root() / 'packaging' / 'flatpak' / 'serve.sh'],
     suite: 'tools',
