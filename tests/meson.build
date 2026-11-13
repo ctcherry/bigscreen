@@ -387,6 +387,18 @@ if host_system == 'windows'
   subdir_done()
 endif
 
+# tests/ui/: the Wayland pacer's waits (pacer_linux.c, finding UL-2) on a
+# real libwayland-client connection over a socketpair, with a fake
+# compositor on a thread: answered, timed out, a signal, the compositor
+# gone. Linux only; no display needed.
+test('test_pacer_wayland',
+  executable('test_pacer_wayland', files('ui/test_pacer_wayland.c'),
+    include_directories: src_inc,
+    dependencies: [ui_dep, threads_dep],
+  ),
+  suite: 'ui',
+)
+
 # tests/platform/: the display library's marker and mode picking
 # (src/display/); no compositor needed.
 test('test_display',
