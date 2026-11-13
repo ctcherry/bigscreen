@@ -280,15 +280,14 @@ void bs_pb_load(bs_core *core, bs_playback *p)
     bs_pb_switch_early(core, p,
                        bs_library_file_fps(bs_core_library_db(core), p->kind == BS_SUBJECT_EPISODE, p->key));
     p->load_id = bs_core_next_request_id(core); /* events about this file carry it back */
-    int rc = player && player->load
-                 ? player->load(player->self, &(bs_player_load){.path = path,
-                                                                .start_s = (double)start_ms / 1000.0,
-                                                                .paused = true,
-                                                                .options = config->mpv,
-                                                                .option_count = config->mpv_count,
-                                                                .cache_mb = config->playback.cache_mb,
-                                                                .id = p->load_id})
-                 : -1;
+    int rc = player ? player->load(player->self, &(bs_player_load){.path = path,
+                                                                   .start_s = (double)start_ms / 1000.0,
+                                                                   .paused = true,
+                                                                   .options = config->mpv,
+                                                                   .option_count = config->mpv_count,
+                                                                   .cache_mb = config->playback.cache_mb,
+                                                                   .id = p->load_id})
+                    : -1;
     if (rc != 0) {
         bs_pb_switch_restore(core, p); /* an early switch, if any */
         p->early_fps = 0;
@@ -356,7 +355,7 @@ void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, con
     if (p->phase != BS_PLAYBACK_MESSAGE)
         bs_pb_save(core, p, why);
     const bs_player_port *player = bs_core_ports(core)->player;
-    if (stop_player && p->player_loaded && player && player->stop)
+    if (stop_player && p->player_loaded && player)
         player->stop(player->self);
     /* The file is stopped (or ended) before the restore below is asked;
      * with BIGSCREEN_EXP_AUDIO_AFTER_HOLD the restore also waits for the

@@ -8,8 +8,11 @@
  * SQLite on catalog.db/state.db and the log sink are the only exceptions.
  *
  * Each port is a struct of function pointers plus a `self` pointer that is
- * passed back on every call. To extend a port, append a member and update
- * the real adapter and the fake; a NULL member means "not supported yet".
+ * passed back on every call. Above each port, "Required:" lists the members
+ * every adapter and fake must set, which the core calls without looking,
+ * and "Optional:" the ones that may be NULL ("not supported"), which the
+ * core checks before every call. To extend a port, append a member, list it
+ * in one of the two, and update the real adapter and the fake.
  *
  * Answers that arrive later (Player events, display-mode applied/failed)
  * are delivered back into the core by the platform loop through the
@@ -26,6 +29,7 @@
 
 /* ---- Clock -------------------------------------------------------------- */
 
+/* Required: monotonic_ms, wall_ms. */
 typedef struct bs_clock_port {
     void *self;
     /* Monotonic milliseconds, for timers, deadlines and animations. */
@@ -67,6 +71,10 @@ typedef struct bs_fs_probe_result {
                      * (err == 0, no root given, or err already says the server can't be reached) */
 } bs_fs_probe_result;
 
+/* Required: stat, read_file, create_file, make_dirs, probe_writable_dir,
+ * probe_readable, list_subdirs.
+ * Optional: probe_start.
+ * Paths are borrowed: an adapter that keeps one past the call copies it. */
 typedef struct bs_fs_port {
     void *self;
     int (*stat)(void *self, const char *path, bs_fs_stat *out);
@@ -100,7 +108,7 @@ typedef struct bs_fs_port {
      * An adapter that offers probe_start must let stat, probe_readable and
      * list_subdirs be called from that thread while the core's thread
      * calls any member.
-     * NULL = not supported: the core calls bs_fs_probe_classify itself. */
+     * NULL: the core calls bs_fs_probe_classify itself. */
     void (*probe_start)(void *self, const char *path, const char *share_root, uint64_t id);
     /* How this host spells paths (util.h): roots, and how a person reads
      * them. Every path the core joins, checks or shows follows it. Zero
@@ -153,6 +161,12 @@ typedef struct bs_http_response {
 
 void bs_http_response_clear(bs_http_response *response);
 
+/* Required: get.
+ * Optional: start (NULL: no network; a sync ends at once and keeps the
+ * last good catalog). The port itself may be NULL, as start.
+ * The request and its strings (url, api_key) are borrowed: they need live
+ * only for the call, and an adapter that sends later copies them (the
+ * libcurl adapter does). */
 typedef struct bs_http_port {
     void *self;
     void (*get)(void *self, const bs_http_request *request, bs_http_response *out);
@@ -197,6 +211,10 @@ typedef struct bs_player_load {
  * `cache_mb` sizes the read-ahead cache (ticket 30): applied after the
  * defaults and before `options`, so [mpv] can still change any of it.
  */
+/* Required: load, set_pause, seek, stop.
+ * Optional: set_audio_track, set_subtitle_track, set_display_fps_override,
+ * release_audio. The port itself may be NULL (mpv couldn't start): nothing
+ * plays. The load and its strings are borrowed for the call. */
 typedef struct bs_player_port {
     void *self;
     int (*load)(void *self, const bs_player_load *load);
@@ -213,7 +231,7 @@ typedef struct bs_player_port {
      * core asks no display mode change until that long after audio last
      * played. 0: it doesn't wait (as before). */
     int audio_release_ms;
-    /* Ticket 52c, optional (NULL: the core waits audio_release_ms): close
+    /* Ticket 52c (NULL: the core waits audio_release_ms): close
      * the audio device now. Once the Player's audio output has closed (or
      * it is paused), the adapter suspends the idle sinks (pipewire-pulse,
      * ui/audio_sink.h) and answers with exactly one
@@ -234,7 +252,6 @@ typedef enum bs_player_event_kind {
     BS_PLAYER_CHAPTER_LIST,
     BS_PLAYER_DISPLAY_FPS,
     BS_PLAYER_END_FILE,
-    BS_PLAYER_RENDER_UPDATE, /* kept in the loop by the libmpv adapter; never sent */
     /* Appended by ticket 09: the loaded file's first frame is ready (still
      * paused). number = the video height in pixels, 0 if unknown. */
     BS_PLAYER_LOADED,
@@ -279,7 +296,9 @@ typedef struct bs_player_event {
     bs_player_event_kind kind;
     double number;      /* time-pos, duration, percent-pos, display-fps; LOADED: height */
     bool flag;          /* pause; cache idle */
-    const char *text;   /* end-file error, raw JSON for lists */
+    /* END_FILE with BS_PLAYER_END_ERROR: mpv's error ("loading failed"),
+     * else NULL; valid only during the call. */
+    const char *text;
     bs_player_end_reason end_reason; /* END_FILE (appended by ticket 09) */
     /* LOADED (appended by ticket 10): the content's frame rate, mpv's
      * container-fps, else estimated-vf-fps; 0 = unknown. */
@@ -297,7 +316,7 @@ typedef struct bs_player_event {
      * logged for the file (e.g. "Failed to initialize a decoder for codec
      * 'av1'.", "Input/output error"), NULL if none; for classifying the
      * failure (core/failure.h). Also set on an EOF, which a read error can
-     * cause partway through. */
+     * cause partway through. Valid only during the call. */
     const char *detail;
     /* The load this event is about (bs_player_load.id). 0 = about no file
      * (AUDIO_RELEASED, DISPLAY_FPS), or from a Player that doesn't say (the
@@ -333,6 +352,9 @@ typedef struct bs_display_mode {
  * bs_core_on_display_back. The policy (the grace, pausing, the backstop on
  * return) is the core's (core/playback_loss.c).
  */
+/* Optional: every member (the bench's stand-in has only current_mode and
+ * request_mode; the test fake has no backstop). The port itself may be
+ * NULL: no switching. */
 typedef struct bs_display_port {
     void *self;
     /* false when the backend can't switch (gamescope, X11, ...). */
@@ -387,6 +409,8 @@ typedef struct bs_artwork_job {
     bool backdrop_fallback;
 } bs_artwork_job;
 
+/* Optional: every member, and the port itself (bs_ports.artwork). The job
+ * and its strings are borrowed: request copies them. */
 typedef struct bs_artwork_port {
     void *self;
     /* Queues the job (copying it); returns at once. */
@@ -399,7 +423,7 @@ typedef struct bs_artwork_port {
      * (the catalog's every handle), in the background: what a forget
      * missed (one overtaken by a download in progress, or still queued at
      * exit; PL-8). The core calls it once a run, after the first good sync
-     * of both Catalog Sources, and never with an empty set. May be NULL. */
+     * of both Catalog Sources, and never with an empty set. */
     void (*keep_only)(void *self, const char *const *handles, size_t count);
 } bs_artwork_port;
 

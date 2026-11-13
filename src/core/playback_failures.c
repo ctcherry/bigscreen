@@ -108,7 +108,7 @@ static void fail(bs_core *core, bs_playback *p, bs_failure reason, const char *c
     if (p->path && (mid_play ? bs_failure_marks_mid_play(reason) : bs_failure_marks_at_start(reason)))
         set_mark(core, p, reason, codec);
     const bs_player_port *player = bs_core_ports(core)->player;
-    if (p->player_loaded && player && player->stop)
+    if (p->player_loaded && player)
         player->stop(player->self);
     p->player_loaded = false;
     if (mid_play) {

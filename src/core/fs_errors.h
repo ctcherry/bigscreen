@@ -43,9 +43,8 @@ bool bs_fs_err_unreachable(int err);
  *   4. root_err = stat(share_root). An error, or not a folder: down.
  *   5. err != ENOENT: up.
  *   6. ENOENT: up if the file's own folder exists and is a folder; else up
- *      if the root has at least one sub-folder (list_subdirs; a port
- *      without it: up); else down (an unmounted share's empty mount point,
- *      wayfinder 18). list_subdirs failing: down. */
+ *      if the root has at least one sub-folder (list_subdirs); else down
+ *      (an unmounted share's empty mount point, wayfinder 18). list_subdirs failing: down. */
 bs_fs_probe_result bs_fs_probe_classify(const bs_fs_port *fs, const char *path, const char *share_root);
 
 /* Which of the above `err` (not 0) on `path` is. For ENOENT below a UNC

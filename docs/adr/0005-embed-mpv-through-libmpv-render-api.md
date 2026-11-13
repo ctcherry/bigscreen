@@ -23,3 +23,10 @@ Decided in the wayfinder ticket "Choose the Windows video path". Embedding throu
 - **macOS:** `videotoolbox`, zero-copy through CGL (IINA's model).
 
 If the copy proves too slow on Windows, two fixes would be tried in order, both inside the player adapter: first a GPU downscale before the copy (for example `d3d11vpp` scaling, not yet verified under the GL render API), then the D3D11 render API (mpv 0.42 or later) shared into GL with `WGL_NV_DX_interop2`, checked at runtime with a fallback to copy. HDR is still out. On Windows too, the way back to HDR is a separate `mpv --vo=gpu-next` process.
+
+## Amendment (2026-11-13): no MPV_RENDER_PARAM_ADVANCED_CONTROL (review finding XC-15)
+
+bigscreen creates its render context without `MPV_RENDER_PARAM_ADVANCED_CONTROL`, and has since 3bd465b (tickets 65 and 66). With it, mpv's direct rendering (software decode on an NVIDIA or AMD GL) gets each frame buffer from the loop thread through `mpv_render_context_update`, with no timeout, and `render.h` then forbids that thread ever waiting on mpv's core. The loop does wait on it: `mpv_get_property` at a file's first frame, the synchronous Windows mode switch, and the stop at quit. So the decoder, the core and the loop deadlocked: playback froze at its start and the stop at quit never ended (winbox's GTX 9xx on a 2160p HEVC file it can't decode in hardware; reproduced on Linux with a GTX 1650). Without advanced control mpv's waits on the render thread time out, and nothing in mpv waits on the loop.
+
+The cost is a copy per software-decoded frame: mpv decodes into its own buffers and uploads them, where direct rendering would have decoded straight into GL memory. Hardware decoding (`vaapi` zero-copy on Linux, `d3d11va-copy` on Windows) is unaffected. Advanced control could come back only if the loop never waits on mpv's core, including at quit and in the Windows mode switch. `tools/check-mpv-dr.sh` is the regression check: it plays a 2160p HEVC 10-bit clip with `hwdec=no` on an NVIDIA or AMD GPU while holding the loop thread, and fails on any stop that doesn't end.
+
