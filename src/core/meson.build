@@ -73,6 +73,7 @@ core_sources = files(
   'store/db.c',
   'store/state.c',
   'store/state_migrations.c',
+  'sync_runner.c',
 )
 
 core_deps = [sqlite_dep, tomlc17_dep, yyjson_dep, utf8proc_dep, m_dep]

@@ -9,6 +9,9 @@
 #include "core/tunables.h"
 #include "core/util.h"
 
+const char *bs_source_key(bs_source_kind kind) { return kind == BS_SONARR ? "sonarr" : "radarr"; }
+const char *bs_source_name(bs_source_kind kind) { return kind == BS_SONARR ? "Sonarr" : "Radarr"; }
+
 static const char *key_name(const bs_source_client *c)
 {
     return c->config->api_key_file ? "api_key_file" : "api_key";
