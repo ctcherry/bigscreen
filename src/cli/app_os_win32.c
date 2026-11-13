@@ -51,7 +51,7 @@ static void put_display_back(void *display);
 
 /* WM_ENDSESSION: the session is ending, and Windows may end the process
  * as soon as this returns. Stop playback (the Resume Point is saved), then
- * the closing order: put the Display back, stop listening, let go of the
+ * the closing order: stop listening, put the Display back, let go of the
  * mutex. The loop then quits as if the window had closed, if it gets the
  * time. If the message came inside a call into the core (a mode switch),
  * stopping playback waits for that call to return (bs_ui_end_session);
@@ -127,7 +127,7 @@ static void put_display_back(void *display)
     BS_LOG_D("app", "closing: display put back, letting go of the single-instance mutex");
 }
 
-/* Put the Display back, then stop listening and let go of the mutex, so a
+/* Stop listening, put the Display back and let go of the mutex, so a
  * relaunch starts fresh while the teardown finishes. */
 void bs_app_os_closing(bs_app_os *os) { bs_instance_closing(put_display_back, os->display); }
 

@@ -327,6 +327,40 @@ static void test_a_closing_app_lets_a_new_launch_start_while_it_hangs(void)
     fixture_free(&f);
 }
 
+/* PL-11: a launch while a closing app puts the Display back (the window
+ * gone, the restore taking seconds) must not be answered "ok" by the
+ * dying app's listener, which would end it with nothing on screen. It
+ * waits for the lock instead and starts a fresh instance (ADR 0006). */
+static void test_a_launch_while_the_display_is_put_back_waits_then_starts(void)
+{
+    fixture f;
+    fixture_init(&f);
+    const char *slow[] = {f.log_var, "FAKE_APP_CLOSE_THEN_SLEEP=200", "FAKE_APP_PUT_BACK_MS=1500", NULL};
+    cli_proc *old = cli_spawn(f.env, fake_bin(), slow, NULL);
+    CHECK(cli_wait_for(f.app_log, "putting back", 5000));
+
+    const char *extra[] = {f.log_var, NULL};
+    cli_proc *fresh = cli_spawn(f.env, fake_bin(), extra, NULL);
+    for (int i = 0; i < 200 && starts(&f) < 2; i++)
+        usleep(50 * 1000);
+    CHECK_INT(starts(&f), 2); /* a fresh instance, not a raise to the closing one */
+    char *log = app_log(&f);
+    const char *back = strstr(log, "put back"), *second = strstr(log, "started");
+    second = second ? strstr(second + 1, "started") : NULL;
+    CHECK(back && second && back < second); /* it waited for the put-back */
+    free(log);
+
+    cli_result r = cli_proc_wait(old);
+    CHECK_INT(r.exit_code, 7);
+    cli_result_free(&r);
+    cli_proc_signal(fresh, SIGTERM);
+    r = cli_proc_wait(fresh);
+    CHECK_INT(r.exit_code, 3);
+    CHECK_NOT_CONTAINS(r.err, "asked it to come to the front");
+    cli_result_free(&r);
+    fixture_free(&f);
+}
+
 /* SIGHUP (the terminal or session going away) reaches the app as SIGTERM:
  * the app has no SIGHUP handler, and SIGTERM gets it the closing save. */
 static void test_sighup_is_forwarded_as_sigterm(void)
@@ -619,6 +653,7 @@ int main(void)
     RUN(test_a_launch_while_the_app_is_closing_waits_then_starts);
     RUN(test_with_the_parent_killed_the_app_still_answers);
     RUN(test_a_closing_app_lets_a_new_launch_start_while_it_hangs);
+    RUN(test_a_launch_while_the_display_is_put_back_waits_then_starts);
     RUN(test_sighup_is_forwarded_as_sigterm);
     RUN(test_a_raise_whose_sender_has_gone_does_not_kill_the_app);
     RUN(test_sighup_to_the_process_group_ends_the_app_through_closing);

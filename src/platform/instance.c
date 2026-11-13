@@ -103,9 +103,12 @@ void bs_instance_set_release_hook(void (*hook)(void)) { release_hook = hook; }
 
 void bs_instance_closing(void (*put_back)(void *ctx), void *ctx)
 {
+    /* Stop answering first: the Display's put-back can take seconds, and a
+     * relaunch answered "ok" meanwhile would end with nothing on screen.
+     * Unanswered, it waits for the lock and starts fresh (PL-11). */
+    bs_instance_os_raise_listen_stop();
     if (put_back)
         put_back(ctx);
-    bs_instance_os_raise_listen_stop();
     bs_instance_os_lock_release();
     void (*hook)(void) = release_hook;
     release_hook = NULL;
