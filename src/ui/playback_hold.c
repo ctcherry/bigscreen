@@ -6,12 +6,13 @@
 #include <string.h>
 
 #include "core/util.h"
+#include "ui/art_boxes.h"
 #include "ui/gfx.h"
 #include "ui/tween.h"
 
 #define DIM 0.35f            /* black over the (already darkened) backdrop */
-#define LOGO_MAX_W 720.0f
-#define LOGO_MAX_H 280.0f
+#define LOGO_MAX_W BS_ART_BOX_HOLD_LOGO_W
+#define LOGO_MAX_H BS_ART_BOX_HOLD_LOGO_H
 #define LOGO_CENTER_Y 470.0f
 #define SPINNER_Y 860.0f
 #define SPINNER_R 16.0f

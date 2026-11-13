@@ -354,6 +354,7 @@ test('test_display_presence',
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
   'test_accent',
+  'test_art_boxes',
   'test_atlas_alloc',
   'test_bench_rules',
   'test_cold_start',

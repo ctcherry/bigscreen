@@ -77,6 +77,7 @@ static bs_textures *new_textures(void) { return bs_textures_create("/nonexistent
  * and the "won't decode" lines textures.c's loaders log. */
 static char text_line[1024];
 static atomic_int bad_lines;
+static int link_errors; /* "... didn't link" lines logged */
 static void log_sink(void *self, bs_log_level level, const char *module, const char *message)
 {
     (void)self;
@@ -84,6 +85,8 @@ static void log_sink(void *self, bs_log_level level, const char *module, const c
         atomic_fetch_add(&bad_lines, 1);
     if (!strncmp(message, "text: ", 6))
         snprintf(text_line, sizeof text_line, "%s", message);
+    if (strstr(message, "didn't link"))
+        link_errors++;
     if (level <= BS_LOG_WARN)
         fprintf(stderr, "[%s] %s\n", module, message);
 }
@@ -192,9 +195,10 @@ static void case_text_other_scripts(void)
 
 /* ---- gfx: an overlay's dim over a screen that drew nothing (UR-2; tint_t.c) -- */
 
-/* A corner of a white "video" under a 0.6 dim, with or without a quad
- * drawn under the tint first; an overlay's scrim in the middle. */
-static float tint_corner(bool content_drew)
+/* A corner of a white "video" under a 0.6 dim, with a quad drawn under
+ * the tint first (1), nothing (0), or only a base layer (2: a clear
+ * full-width band the base pass takes); an overlay's scrim in the middle. */
+static float tint_corner(int content_drew)
 {
     int W = 640, H = 360;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -205,8 +209,10 @@ static float tint_corner(bool content_drew)
     bs_gfx_begin_over(W, H, bs_view_fit(W, H));
     bs_gfx_tint tint = {.dim_rect = {0, 0, BS_CANVAS_W, BS_CANVAS_H}, .dim_alpha = 0.6f};
     bs_gfx_set_tint(&tint);
-    if (content_drew) /* the content painter draws something small (a pill) under the tint */
+    if (content_drew == 1) /* the content painter draws something small (a pill) under the tint */
         bs_gfx_rrect((bs_rect){900, 500, 100, 40}, 10, (bs_color){0, 0, 0, 1}, (bs_color){0, 0, 0, 1});
+    else if (content_drew == 2) /* only base layers (the hold's fade through black, at 0) */
+        bs_gfx_hgradient((bs_rect){0, 0, BS_CANVAS_W, 200}, (bs_color){0, 0, 0, 0}, (bs_color){0, 0, 0, 0});
     /* else the content painter draws nothing (playing, controls hidden) */
     bs_gfx_set_alpha(1);
     bs_gfx_set_tint(NULL);
@@ -220,14 +226,174 @@ static float tint_corner(bool content_drew)
 
 static void case_tint_over_quad(void)
 {
-    float v = tint_corner(true);
+    float v = tint_corner(1);
     CHECK_AT(fabsf(v - 0.40f) < 0.02f, __FILE__, __LINE__, "corner %.2f, expected 0.40", v);
 }
 
 static void case_tint_nothing(void)
 {
-    float v = tint_corner(false);
+    float v = tint_corner(0);
     CHECK_AT(fabsf(v - 0.40f) < 0.02f, __FILE__, __LINE__, "corner %.2f, expected 0.40 (the dim is lost)", v);
+}
+
+static void case_tint_base_only(void)
+{
+    float v = tint_corner(2);
+    CHECK_AT(fabsf(v - 0.40f) < 0.02f, __FILE__, __LINE__, "corner %.2f, expected 0.40 (the dim is lost)", v);
+}
+
+/* ---- gfx: the GL state libmpv is handed (UR-10) ----------------------------- */
+
+/* A 2x2 texture of one colour (RGBA bytes). */
+static GLuint solid_texture(const unsigned char rgba[4])
+{
+    unsigned char px[16];
+    for (int i = 0; i < 4; i++)
+        memcpy(px + 4 * i, rgba, 4);
+    GLuint t;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return t;
+}
+
+/* After bs_gfx_end, what the next frame's mpv_render_context_render gets:
+ * GL's defaults (mpv/render_gl.h asks for them, GL_BLEND by name). The
+ * frame draws text (unpack alignment 1), a cross-fade's two images in the
+ * base pass (units 1, 2), art as a quad (unit 0) and an icon-like mask. */
+static void case_gl_state_after_end(void)
+{
+    bs_text *t = new_text();
+    if (!t)
+        return;
+    GLuint a = solid_texture((unsigned char[4]){255, 0, 0, 255}), b = solid_texture((unsigned char[4]){0, 0, 255, 255});
+    bs_gfx_begin(TW, TH, bs_view_fit(TW, TH), BS_COLOR_BG);
+    bs_gfx_image((bs_rect){0, 0, BS_CANVAS_W, BS_CANVAS_H}, 0, a, 1);
+    bs_gfx_image((bs_rect){0, 0, BS_CANVAS_W, BS_CANVAS_H}, 0, b, 0.5f);
+    bs_gfx_image((bs_rect){100, 100, 200, 300}, 12, a, 1);
+    bs_text_draw(t, BS_FONT_REGULAR, 34, 200, 600, "State left for libmpv", BS_COLOR_TEXT);
+    bs_gfx_end();
+    GLint v = -1;
+    CHECK_AT(!glIsEnabled(GL_BLEND), __FILE__, __LINE__, "GL_BLEND left on");
+    glGetIntegerv(GL_CURRENT_PROGRAM, &v);
+    CHECK_AT(v == 0, __FILE__, __LINE__, "program %d left in use", v);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &v);
+    CHECK_AT(v == 0, __FILE__, __LINE__, "vertex array %d left bound", v);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &v);
+    CHECK_AT(v == 0, __FILE__, __LINE__, "array buffer %d left bound", v);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &v);
+    CHECK_AT(v == GL_TEXTURE0, __FILE__, __LINE__, "active texture unit %d, expected 0", v - GL_TEXTURE0);
+    for (int u = 0; u < 5; u++) {
+        glActiveTexture(GL_TEXTURE0 + (GLenum)u);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &v);
+        CHECK_AT(v == 0, __FILE__, __LINE__, "texture %d left bound on unit %d", v, u);
+    }
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &v);
+    CHECK_AT(v == 4, __FILE__, __LINE__, "GL_UNPACK_ALIGNMENT %d, expected 4", v);
+    /* And the next frame still draws: begin() sets ours again. */
+    bs_gfx_begin(TW, TH, bs_view_fit(TW, TH), (bs_color){0, 0, 0, 1});
+    bs_gfx_image((bs_rect){100, 100, 200, 300}, 12, a, 1);
+    bs_gfx_end();
+    unsigned char px[4];
+    glReadPixels(TW * 200 / 1920, TH - TH * 250 / 1080, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    CHECK_AT(px[0] > 250 && px[2] < 5, __FILE__, __LINE__, "the art after a reset reads %d,%d,%d", px[0], px[1], px[2]);
+    glDeleteTextures(1, &a);
+    glDeleteTextures(1, &b);
+    bs_text_destroy(t);
+}
+
+/* ---- gfx: a base program that doesn't link (UR-17) ------------------------- */
+
+/* glLinkProgram through libepoxy's pointer, made to fail while `fail_links`
+ * is set: an uncompiled shader attached is a link error on every driver. */
+static PFNGLLINKPROGRAMPROC real_link;
+static bool fail_links;
+static int links_failed;
+static void GLAPIENTRY failing_link(GLuint prog)
+{
+    if (fail_links) {
+        GLuint bad = glCreateShader(GL_FRAGMENT_SHADER);
+        glAttachShader(prog, bad);
+        glDeleteShader(bad);
+        links_failed++;
+    }
+    real_link(prog);
+}
+
+/* A full-width band of each kind the base pass takes (a gradient across,
+ * one down, an image) over the clear colour; the middle stays clear. */
+static void link_fail_frame(GLuint red, bool shaded)
+{
+    bs_gfx_begin(TW, TH, bs_view_fit(TW, TH), (bs_color){0, 0, 1, 1});
+    if (!shaded) {
+        bs_gfx_hgradient((bs_rect){0, 0, BS_CANVAS_W, 200}, (bs_color){0, 1, 0, 1}, (bs_color){0, 1, 0, 1});
+        bs_gfx_rrect((bs_rect){0, 300, BS_CANVAS_W, 200}, 0, (bs_color){1, 1, 0, 1}, (bs_color){1, 1, 0, 1});
+        bs_gfx_image((bs_rect){0, 880, BS_CANVAS_W, 200}, 0, red, 1);
+    } else { /* gradients that vary, partly transparent, over each other */
+        bs_gfx_hgradient((bs_rect){0, 0, BS_CANVAS_W, 600}, (bs_color){0, 1, 0, 1}, (bs_color){1, 0, 0, 0.2f});
+        bs_gfx_rrect((bs_rect){0, 300, BS_CANVAS_W, 500}, 0, (bs_color){1, 1, 0, 0.9f}, (bs_color){0, 0, 0, 0.3f});
+        bs_gfx_image((bs_rect){0, 700, BS_CANVAS_W, 300}, 0, red, 0.6f);
+    }
+    bs_gfx_end();
+}
+
+static void case_base_link_fails(void)
+{
+    GLuint red = solid_texture((unsigned char[4]){255, 0, 0, 255});
+    real_link = epoxy_glLinkProgram;
+    epoxy_glLinkProgram = failing_link;
+    fail_links = true;
+    links_failed = link_errors = 0;
+    for (int f = 0; f < 5; f++) {
+        glClearColor(1, 0, 1, 1); /* what an undrawn frame would show */
+        glClear(GL_COLOR_BUFFER_BIT);
+        link_fail_frame(red, false);
+    }
+    link_fail_frame(red, true);
+    unsigned char *fallback = read_rgba(TW, TH);
+    fail_links = false;
+    epoxy_glLinkProgram = real_link;
+    fprintf(stderr, "  6 frames of one layer list: %d links tried, %d errors logged\n", links_failed, link_errors);
+    CHECK_AT(links_failed == 1, __FILE__, __LINE__, "%d links of the failed program, expected 1", links_failed);
+    CHECK_AT(link_errors == 1, __FILE__, __LINE__, "%d link errors logged, expected 1", link_errors);
+    /* The varying frame matches what the same calls draw as quads (a
+     * clear quad first closes the base pass) to within rounding. */
+    bs_gfx_begin(TW, TH, bs_view_fit(TW, TH), (bs_color){0, 0, 1, 1});
+    bs_gfx_rrect((bs_rect){10, 10, 10, 10}, 0, (bs_color){0, 0, 0, 0}, (bs_color){0, 0, 0, 0});
+    bs_gfx_hgradient((bs_rect){0, 0, BS_CANVAS_W, 600}, (bs_color){0, 1, 0, 1}, (bs_color){1, 0, 0, 0.2f});
+    bs_gfx_rrect((bs_rect){0, 300, BS_CANVAS_W, 500}, 0, (bs_color){1, 1, 0, 0.9f}, (bs_color){0, 0, 0, 0.3f});
+    bs_gfx_image((bs_rect){0, 700, BS_CANVAS_W, 300}, 0, red, 0.6f);
+    bs_gfx_end();
+    unsigned char *quads = read_rgba(TW, TH);
+    int worst = 0;
+    for (size_t i = 0; i < (size_t)TW * TH * 4; i++) {
+        int d = abs(fallback[i] - quads[i]);
+        worst = d > worst ? d : worst;
+    }
+    CHECK_AT(worst <= 1, __FILE__, __LINE__, "the fallback differs from the quads by up to %d", worst);
+    free(fallback);
+    free(quads);
+    /* The fallback: the clear colour, then the layers as quads. */
+    link_fail_frame(red, false);
+    unsigned char *px = read_rgba(TW, TH);
+    const struct { int y; unsigned char r, g, b; const char *what; } at[] = {
+        {TH - 100, 0, 255, 0, "the gradient across"},
+        {TH - 400, 255, 255, 0, "the gradient down"},
+        {TH - 700, 0, 0, 255, "the clear colour"},
+        {TH - 980, 255, 0, 0, "the image"},
+    };
+    for (size_t i = 0; i < sizeof at / sizeof *at; i++) {
+        const unsigned char *p = px + ((size_t)at[i].y * TW + TW / 2) * 4;
+        bool ok = abs(p[0] - at[i].r) < 4 && abs(p[1] - at[i].g) < 4 && abs(p[2] - at[i].b) < 4;
+        CHECK_AT(ok, __FILE__, __LINE__, "%s reads %d,%d,%d, expected %d,%d,%d", at[i].what, p[0], p[1], p[2], at[i].r,
+                 at[i].g, at[i].b);
+    }
+    free(px);
+    glDeleteTextures(1, &red);
 }
 
 /* ---- Text: the face table (UR-3; text_t.c) ---------------------------------- */
@@ -661,7 +827,10 @@ static const gl_case cases[] = {
     {"text_latin", case_text_latin, NULL},
     {"text_other_scripts", case_text_other_scripts, "UR-18"},
     {"tint_over_quad", case_tint_over_quad, NULL},
-    {"tint_nothing", case_tint_nothing, "UR-2"},
+    {"tint_nothing", case_tint_nothing, NULL},
+    {"tint_base_only", case_tint_base_only, NULL},
+    {"gl_state_after_end", case_gl_state_after_end, NULL},
+    {"base_link_fails", case_base_link_fails, NULL},
     {"text_one_more_face", case_text_one_more_face, NULL},
     {"text_full_table", case_text_full_table, NULL},
     {"atlas_full", case_atlas_full, NULL},

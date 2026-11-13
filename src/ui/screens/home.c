@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "ui/accent.h"
+#include "ui/art_boxes.h"
 #include "ui/hit.h"
 #include "ui/backdrop.h"
 #include "ui/cards.h"
@@ -43,17 +44,17 @@
 #define EMPTY_LEFT 640.0f /* right of the rail drawer and its fade */
 #define INFO_SCALE 0.84f
 #define LOGO_BOTTOM 142.0f
-#define LOGO_MAX_W 620.0f
-#define LOGO_MAX_H 118.0f
+#define LOGO_MAX_W BS_ART_BOX_HOME_LOGO_W
+#define LOGO_MAX_H BS_ART_BOX_HOME_LOGO_H
 #define INFO_W 1150.0f
 #define ROW_TITLE_Y 390.0f /* the focused row's heading baseline */
 #define ROW_TITLE_SIZE 40.0f
 #define TITLE_TO_CARD BS_TITLE_TO_CARD
 #define CARD_TO_TITLE 72.0f /* a card's foot to the next heading's baseline */
-#define LAND_W 420.0f
-#define LAND_H 236.0f
-#define POSTER_W 200.0f
-#define POSTER_H 300.0f
+#define LAND_W BS_ART_BOX_HOME_LANDSCAPE_W
+#define LAND_H BS_ART_BOX_HOME_LANDSCAPE_H
+#define POSTER_W BS_ART_BOX_HOME_POSTER_W
+#define POSTER_H BS_ART_BOX_HOME_POSTER_H
 #define CARD_GAP 22.0f
 #define RING_GAP BS_RING_GAP
 #define RING_WIDTH BS_RING_WIDTH

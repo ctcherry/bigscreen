@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "ui/accent.h"
+#include "ui/art_boxes.h"
 #include "ui/hit.h"
 #include "ui/backdrop.h"
 #include "ui/cards.h"
@@ -31,8 +32,8 @@
 #define LEFT BS_CONTENT_LEFT   /* content edge, beside the rail (ticket 29) */
 #define RIGHT BS_CONTENT_RIGHT /* the list's right edge, the grids' mirror */
 #define LOGO_BOTTOM 196.0f
-#define LOGO_MAX_W 720.0f
-#define LOGO_MAX_H 150.0f
+#define LOGO_MAX_W BS_ART_BOX_SERIES_LOGO_W
+#define LOGO_MAX_H BS_ART_BOX_SERIES_LOGO_H
 #define TEXT_W 1100.0f
 #define BTN_Y 300.0f
 #define BTN_H 86.0f
