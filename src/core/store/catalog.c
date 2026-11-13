@@ -438,6 +438,32 @@ bool bs_catalog_last_full_sweep(sqlite3 *db, const char *source, int64_t *ms)
     return read_ms(db, "last_full_sweep_", source, ms);
 }
 
+char *bs_catalog_info(sqlite3 *db, const char *key)
+{
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "SELECT value FROM main.store_info WHERE key = ?1", -1, &st, NULL) != SQLITE_OK)
+        return NULL;
+    bs_db_bind_text(st, 1, key);
+    char *out = sqlite3_step(st) == SQLITE_ROW ? bs_db_column_dup(st, 0) : NULL;
+    sqlite3_finalize(st);
+    return out;
+}
+
+bool bs_catalog_set_info(sqlite3 *db, const char *key, const char *value)
+{
+    sqlite3_stmt *st;
+    const char *sql = value ? "INSERT OR REPLACE INTO main.store_info (key, value) VALUES (?1, ?2)"
+                            : "DELETE FROM main.store_info WHERE key = ?1";
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK)
+        return false;
+    bs_db_bind_text(st, 1, key);
+    if (value)
+        bs_db_bind_text(st, 2, value);
+    bool ok = sqlite3_step(st) == SQLITE_DONE;
+    sqlite3_finalize(st);
+    return ok;
+}
+
 void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths)
 {
     sqlite3_stmt *st;

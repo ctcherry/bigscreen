@@ -65,9 +65,17 @@ void bs_sync_radarr_light_apply(sqlite3 *db, const bs_source_config *radarr, bs_
  *      so every later sync (light or full, after a restart too) fetches it
  *      until one succeeds; it doesn't fail the sync.
  *   4. bs_sync_sonarr_commit once every answer is in: the Series list and
- *      the fetched Episodes, with Arrival, in one transaction.
+ *      the fetched Episodes, with Arrival, in one transaction. When it
+ *      changed anything (or the stores disagree), it also writes the
+ *      commit mark, sync_mark_sonarr, to both stores' store_info: state.db's
+ *      value + 1, so the two are equal after a whole commit.
  *
- * Nothing is written before step 4, and a failure there writes nothing. */
+ * Nothing is written before step 4, and a failure there writes nothing.
+ *
+ * A commit is atomic per file only (ADR 0009). bs_sync_stores_agree says
+ * whether both stores hold the same commit mark of `source` ("sonarr"), or
+ * neither holds one; when they don't, the last commit was only half saved
+ * and the next light sync must be a full sweep to heal it. */
 typedef struct bs_sonarr_sync bs_sonarr_sync;
 
 char *bs_sync_sonarr_series_url(const bs_source_config *sonarr);
@@ -81,6 +89,7 @@ char *bs_sync_sonarr_episodes_url(const bs_sonarr_sync *sync, size_t i);
 void bs_sync_sonarr_episodes_apply(bs_sonarr_sync *sync, size_t i, bs_http_response *response);
 void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs_sync_result *out);
 void bs_sync_sonarr_free(bs_sonarr_sync *sync);
+bool bs_sync_stores_agree(sqlite3 *db, const char *source);
 
 /* The quick check on either source, around the asynchronous HTTP port: the
  * history/since request for everything since `since_ms` (wall clock; fetch

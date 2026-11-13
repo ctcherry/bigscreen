@@ -88,4 +88,10 @@ bool bs_state_remember_subtitles(sqlite3 *db, const char *key, const char *lang,
 bool bs_state_forget_audio(sqlite3 *db, const char *key, char **error);
 bool bs_state_forget_subtitles(sqlite3 *db, const char *key, char **error);
 
+/* A value in state.db's store_info (state.store_info, through the catalog
+ * connection's attach): malloc'd, or NULL when there is none (or on a read
+ * error). Setting NULL deletes the entry; false on a write error. */
+char *bs_state_info(sqlite3 *db, const char *key);
+bool bs_state_set_info(sqlite3 *db, const char *key, const char *value);
+
 #endif

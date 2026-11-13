@@ -343,6 +343,112 @@ static void test_one_sources_sync_never_forgets_the_others_art(void)
     test_env_free(env);
 }
 
+/* ---- A commit half saved (ADR 0009) --------------------------------------------- */
+
+/* Runs `sql` on a store file while the core is stopped. Frees `path`. */
+static void run_sql(char *path, const char *sql)
+{
+    sqlite3 *db = open_db(path, SQLITE_OPEN_READWRITE);
+    CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+}
+
+static void test_a_sync_whose_state_half_was_lost_heals_at_the_next_sync(void)
+{
+    test_env *env = test_env_new();
+    fake_series series[] = {{.tvdb = 100, .title = "North of Night", .episodes = two_files, .episode_count = 2}};
+    start_with_series(env, series, 1);
+    CHECK_INT(episode_arrival_of(env, "tvdb:100:ep:1002"), ms("2026-02-02T00:00:00Z"));
+    /* The commit reached catalog.db only. */
+    test_env_stop(env);
+    run_sql(bs_dirs_state_db(&env->dirs),
+            "DELETE FROM episode_arrival; DELETE FROM store_info WHERE key = 'sync_mark_sonarr'");
+    /* The start-up light sync (statistics unchanged) fetches it again. */
+    test_env_start(env);
+    bs_core_tick(env->core);
+    char *u1 = fake_sonarr_episodes_url(1);
+    CHECK_INT(fake_http_calls_to(&env->http, u1), 2);
+    CHECK_INT(episode_arrival_of(env, "tvdb:100:ep:1001"), ms("2026-02-01T00:00:00Z"));
+    CHECK_INT(episode_arrival_of(env, "tvdb:100:ep:1002"), ms("2026-02-02T00:00:00Z"));
+    /* Healed: the next light sync fetches nothing. */
+    restart(env);
+    CHECK_INT(fake_http_calls_to(&env->http, u1), 2);
+    free(u1);
+    test_env_free(env);
+}
+
+static void test_a_sync_whose_catalog_half_was_lost_heals_at_the_next_sync(void)
+{
+    test_env *env = test_env_new();
+    fake_series series[] = {
+        {.tvdb = 100, .title = "North of Night", .episodes = two_files, .episode_count = 2},
+        {.tvdb = 200, .title = "Alpha Station", .episodes = one_file, .episode_count = 1},
+    };
+    start_with_series(env, series, 2);
+    test_env_stop(env);
+    run_sql(bs_dirs_catalog_db(&env->dirs), "DELETE FROM store_info WHERE key = 'sync_mark_sonarr'");
+    test_env_start(env);
+    bs_core_tick(env->core);
+    CHECK_INT(fake_http_calls_to(&env->http, FAKE_SONARR_EPISODES_URL), 4); /* every Series */
+    restart(env);
+    CHECK_INT(fake_http_calls_to(&env->http, FAKE_SONARR_EPISODES_URL), 4);
+    test_env_free(env);
+}
+
+static void test_a_deleted_state_db_gets_its_arrival_back_at_the_next_sync(void)
+{
+    test_env *env = test_env_new();
+    fake_series series[] = {{.tvdb = 100, .title = "North of Night", .episodes = two_files, .episode_count = 2}};
+    start_with_series(env, series, 1);
+    test_env_stop(env);
+    char *path = bs_dirs_state_db(&env->dirs);
+    char *wal = bs_xasprintf("%s-wal", path), *shm = bs_xasprintf("%s-shm", path);
+    CHECK(remove(path) == 0);
+    remove(wal);
+    remove(shm);
+    free(path);
+    free(wal);
+    free(shm);
+    test_env_start(env);
+    bs_core_tick(env->core);
+    CHECK_INT(fake_http_calls_to(&env->http, FAKE_SONARR_EPISODES_URL), 2);
+    CHECK_INT(episode_arrival_of(env, "tvdb:100:ep:1001"), ms("2026-02-01T00:00:00Z"));
+    CHECK_INT(episode_arrival_of(env, "tvdb:100:ep:1002"), ms("2026-02-02T00:00:00Z"));
+    test_env_free(env);
+}
+
+static int64_t data_version(sqlite3 *db)
+{
+    sqlite3_stmt *st;
+    int64_t out = -1;
+    if (sqlite3_prepare_v2(db, "PRAGMA data_version", -1, &st, NULL) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW)
+            out = sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    return out;
+}
+
+static void test_an_unchanged_sonarr_sync_does_not_write_state_db(void)
+{
+    test_env *env = test_env_new();
+    /* Every Episode has a file: a sighting without one is rewritten each
+     * time (Arrival's rule), which would be a write. */
+    fake_series series[] = {
+        {.tvdb = 100, .title = "North of Night", .episodes = two_files, .episode_count = 2},
+        {.tvdb = 200, .title = "Alpha Station", .episodes = one_file, .episode_count = 1},
+    };
+    start_with_series(env, series, 2);
+    sqlite3 *watch = open_db(bs_dirs_state_db(&env->dirs), SQLITE_OPEN_READONLY);
+    int64_t before = data_version(watch);
+    CHECK(before >= 0);
+    restart(env);
+    CHECK_INT(fake_http_calls_to(&env->http, FAKE_SONARR_SERIES_URL), 2); /* it synced */
+    CHECK_INT(data_version(watch), before);
+    sqlite3_close(watch);
+    test_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_light_sync_fetches_the_series_list_then_episodes_per_series);
@@ -358,5 +464,9 @@ int main(void)
     RUN(test_an_episode_key_falls_back_and_carries_over_when_a_tvdb_id_arrives);
     RUN(test_series_art_is_asked_for_through_sonarr);
     RUN(test_one_sources_sync_never_forgets_the_others_art);
+    RUN(test_a_sync_whose_state_half_was_lost_heals_at_the_next_sync);
+    RUN(test_a_sync_whose_catalog_half_was_lost_heals_at_the_next_sync);
+    RUN(test_a_deleted_state_db_gets_its_arrival_back_at_the_next_sync);
+    RUN(test_an_unchanged_sonarr_sync_does_not_write_state_db);
     return test_report();
 }

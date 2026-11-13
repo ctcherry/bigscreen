@@ -16,3 +16,11 @@ We accept that rather than give up WAL (concurrent readers, cheap commits) or th
 - **One connection.** `state.db`'s own connection only applies its migrations and is closed; from then on it is read and written only through the catalog connection's attach.
 - **A playback save is one transaction.** `bs_pb_save` writes every Episode a multi-episode file covers, and the Series' activity, in one `BEGIN IMMEDIATE … COMMIT`, so a periodic save is one commit and the Episodes of one file are saved together or not at all.
 - **The cache replaces itself.** A `catalog.db` made by a newer build (`user_version` above this build's migration count) or damaged (SQLite says it is not a database, or corrupt) is deleted with its `-wal` and `-shm`, logged at warn, and made again once; the next sync fills it. Any other failure (permissions, a full disk, a lock) leaves it alone and reaches the Error page as before. `state.db` is never deleted: one from a newer build stops the app with a sentence that says to install that newer build again.
+
+## Amendment: what heals a half-commit, and what Catalog Sync keeps beside the catalog (code review CD-1, CD-3, CD-8)
+
+"Heals itself on the next sync" was only true where the next sync rewrites everything. Sonarr's light sync fetches the Episodes of some Series. So each Sonarr sync commit that changes anything also writes one mark (`sync_mark_sonarr`) to `store_info` in both stores, inside its transaction, worked out from `state.db` alone (its value + 1). A light sync that finds the two marks differ does the whole job: it fetches every Series. A deleted `state.db` is healed the same way. (Radarr's sync rewrites everything today and needs no mark yet; when its light sync learns to skip a reply it has already stored, it gets its own mark, `sync_mark_radarr`, by the same rule.)
+
+The Series whose Episodes must be fetched whatever their statistics are recorded in `catalog.db` (`series.stats` is NULL): a Series named by Sonarr's history, or whose fetch failed. That only decides what to fetch, and losing it with the cache loses nothing.
+
+`store_info` is the one table name both stores share; every statement on it names its schema.

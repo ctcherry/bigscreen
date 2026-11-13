@@ -50,6 +50,11 @@ bool bs_catalog_last_sync(sqlite3 *db, const char *source, int64_t *ms);
  * full_sweep_interval. Losing it costs one early sweep. */
 bool bs_catalog_record_full_sweep(sqlite3 *db, const char *source, int64_t now_ms);
 bool bs_catalog_last_full_sweep(sqlite3 *db, const char *source, int64_t *ms);
+/* A value in catalog.db's store_info (main.store_info): malloc'd, or NULL
+ * when there is none (or on a read error). Setting NULL deletes the entry;
+ * false on a write error. */
+char *bs_catalog_info(sqlite3 *db, const char *key);
+bool bs_catalog_set_info(sqlite3 *db, const char *key, const char *value);
 /* The file_path (as Radarr reports it, char *, free each) of every Movie
  * that has a file. */
 void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths);

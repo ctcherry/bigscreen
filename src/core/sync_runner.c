@@ -21,11 +21,15 @@
  *     or full sweep started), less BS_HISTORY_OVERLAP_MS. A light sync
  *     leaves `since` where it was, unless there is none yet. Anything that
  *     may have changed a file escalates to a light sync at once; on Sonarr
- *     the Series history names are marked to be fetched by it. After a failed light sync or full
- *     sweep (or one that left Episodes out) the next scheduled check is a
- *     light sync instead: the schedule is the retry. A Series whose Episode
- *     fetch failed is stored with no statistics (catalog_sync.h), so that
- *     light sync, and every one after it until one succeeds, fetches it;
+ *     the Series history names are marked to be fetched by it. After a
+ *     failed light sync or full sweep (or one that left Episodes out) the
+ *     next scheduled check is a light sync instead: the schedule is the
+ *     retry. A Series whose Episode fetch failed is stored with no
+ *     statistics (catalog_sync.h), so that light sync, and every one after
+ *     it until one succeeds, fetches it;
+ *   - a Sonarr light sync whose stores' commit marks differ (a commit only
+ *     half saved, or a deleted state.db; catalog_sync.h) runs as a full
+ *     sweep;
  *   - full sweep: full_sweep_interval after the last good one ended; a
  *     failed one is retried at the next scheduled check. One that lost some
  *     Episode fetches is on record as done: the Series it missed are
@@ -152,6 +156,12 @@ static void http_start(bs_sync_runner *r, bs_source_kind kind, const char *url, 
 static void start_check(bs_sync_runner *r, bs_source_kind kind, check_kind check)
 {
     source_checks *s = &r->sources[kind];
+    /* A light sync fetches only some Series, so it can't heal a commit that
+     * reached one store and not the other (ADR 0009): a sweep does. */
+    if (kind == BS_SONARR && check == CHECK_LIGHT && !bs_sync_stores_agree(r->db, bs_source_key(kind))) {
+        BS_LOG_I("sync", "the last Sonarr sync was only half saved; fetching every Series");
+        check = CHECK_FULL;
+    }
     const bs_http_port *http = r->ports->http;
     if (!http || !http->start) {
         BS_LOG_W("sync", "%s %s failed; keeping the last good catalog: there is no network access", bs_source_name(kind),
