@@ -9,6 +9,7 @@
  */
 #include <stdlib.h>
 
+#include "core/util.h"
 #include "ui/accent.h"
 #include "ui/hit.h"
 #include "ui/list_scroll.h"
@@ -37,7 +38,7 @@ typedef struct picker_paint {
     bs_tween scroll;
 } picker_paint;
 
-static void *create(void) { return calloc(1, sizeof(picker_paint)); }
+static void *create(void) { return bs_xcalloc(1, sizeof(picker_paint)); }
 static void destroy(void *state) { free(state); }
 
 static const bs_picker_layout LAYOUT = {

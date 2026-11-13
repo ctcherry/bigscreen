@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/util.h"
 #include "ui/accent.h"
 #include "ui/art_boxes.h"
 #include "ui/hit.h"
@@ -77,7 +78,7 @@ typedef struct home_paint {
 
 static void *create(void)
 {
-    home_paint *p = calloc(1, sizeof(home_paint));
+    home_paint *p = bs_xcalloc(1, sizeof(home_paint));
     if (p)
         p->fade_end = -1;
     return p;
