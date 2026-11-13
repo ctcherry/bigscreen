@@ -182,6 +182,23 @@ static void test_a_pump_that_waits_returns_with_the_answer(void)
     fc_stop(c);
 }
 
+/* A pump that waits for an answer, and the connection goes instead: it
+ * says lost (it said 0 before, as if it had timed out). */
+static void test_a_pump_that_loses_the_connection_while_waiting_says_lost(void)
+{
+    fc *c = start_at("HDMI-A-2", 0);
+    fc_on_apply(c, FC_DISCONNECT, NULL);
+    bs_display_answers answers = {0};
+    bs_display_os *os = open_ok(&answers);
+    bs_display_os_mode m = {3840, 2160, 23976};
+    uint32_t id = bs_display_os_set_mode(os, NULL, &m);
+    CHECK(id > 0);
+    CHECK_INT(bs_display_os_pump(os, id, 2000), -1);
+    CHECK(!bs_display_answers_has(&answers, id));
+    bs_display_os_close(os);
+    fc_stop(c);
+}
+
 /* ---- The backstop over the real backend --------------------------------------- */
 
 /* A marker for HDMI-A-2 at 3840x2160@refresh_mhz in the run folder;
@@ -312,6 +329,7 @@ int main(void)
     RUN(test_the_watcher_wakes_once_per_batch);
     RUN(test_a_lost_connection_wakes_once_and_the_pump_says_lost);
     RUN(test_a_pump_that_waits_returns_with_the_answer);
+    RUN(test_a_pump_that_loses_the_connection_while_waiting_says_lost);
     RUN(test_the_backstop_puts_a_leftover_mode_back);
     RUN(test_the_backstop_only_deletes_the_marker_when_the_mode_is_already_back);
     RUN(test_a_refused_restore_keeps_the_marker_and_gives_the_reason);

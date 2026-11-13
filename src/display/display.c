@@ -653,10 +653,19 @@ static dreq *req_new(bs_display *d, struct wl_proxy *config)
     return r;
 }
 
+static int pump(bs_display *d, int timeout_ms);
+
 uint32_t bs_display_request_mode(bs_display *d, const char *output, int32_t width, int32_t height,
                                  int32_t refresh_mhz)
 {
     if (d->lost || d->backend == BS_DISPLAY_BACKEND_NONE)
+        return 0;
+    /* Read what has arrived before naming any object (DC-6): below device
+     * version 26 the compositor destroys a removed mode at once, and naming
+     * it is a protocol error that ends the connection. This narrows the
+     * race to the time between this read and the flush below; the adapter
+     * reconnects if it is lost anyway. */
+    if (pump(d, 0) < 0)
         return 0;
     dout *o = find_out(d, output);
     if (!o || !o->enabled)
@@ -761,6 +770,29 @@ lost:
 
 int bs_display_dispatch(bs_display *d) { return pump(d, 0); }
 
+bool bs_display_lost(const bs_display *d) { return d->lost; }
+
+void bs_display_lost_reason(const bs_display *d, char *out, size_t size)
+{
+    if (!size)
+        return;
+    out[0] = '\0';
+    if (!d->lost)
+        return;
+    int err = wl_display_get_error(d->wl);
+    if (err == EPROTO) {
+        const struct wl_interface *iface = NULL;
+        uint32_t code = wl_display_get_protocol_error(d->wl, &iface, NULL);
+        snprintf(out, size, "protocol error %u on %s", code, iface ? iface->name : "an object");
+    } else if (err && err != EPIPE) {
+        snprintf(out, size, "%s", strerror(err));
+    } else {
+        /* The end of the stream (libwayland says EPIPE), or a hang-up
+         * seen before libwayland read it. */
+        snprintf(out, size, "the compositor closed the connection");
+    }
+}
+
 bool bs_display_take_result(bs_display *d, bs_display_result *out)
 {
     if (!d->result_count)
@@ -793,7 +825,21 @@ int bs_display_wait(bs_display *d, uint32_t id, int timeout_ms, bs_display_resul
             }
         }
         int64_t left = deadline - now_ms();
-        if (left <= 0 || pump(d, (int)left) < 0)
+        if (left <= 0)
             return -1;
+        if (pump(d, (int)left) < 0) {
+            /* The answer may have been read with the loss. */
+            for (size_t i = 0; i < d->result_count; i++) {
+                if (d->results[i].id == id) {
+                    bs_display_result r = d->results[i];
+                    memmove(&d->results[i], &d->results[i + 1], (d->result_count - i - 1) * sizeof *d->results);
+                    d->result_count--;
+                    if (out)
+                        *out = r;
+                    return r.applied ? 1 : 0;
+                }
+            }
+            return -1;
+        }
     }
 }

@@ -94,6 +94,12 @@ int bs_display_pick_mode(const bs_display_mode_info *modes, size_t count, int32_
 uint32_t bs_display_request_mode(bs_display *d, const char *output, int32_t width, int32_t height,
                                  int32_t refresh_mhz);
 
+/* Whether the connection is gone (every call then gives 0, false or -1). */
+bool bs_display_lost(const bs_display *d);
+/* Why, for one log line: "protocol error 1 on wl_display", the errno's
+ * text, or "the compositor closed the connection". "" while not lost. */
+void bs_display_lost_reason(const bs_display *d, char *out, size_t size);
+
 /* The connection's fd, to poll for POLLIN. */
 int bs_display_fd(const bs_display *d);
 /* Sends what is queued and handles what has arrived, without blocking.

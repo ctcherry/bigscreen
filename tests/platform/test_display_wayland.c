@@ -8,10 +8,9 @@
  * a path that doesn't exist, and every connection names the socket this
  * test made under $TMPDIR (or /tmp).
  *
- * One test documents today's behaviour where a review finding is real, and
- * passes: test_a_mode_removed_below_version_26_and_named_unread_loses_the_connection
- * (DC-6's protocol error). Its fix changes it (design D-display-tests,
- * step 8). */
+ * The library reads what has arrived before it names an object in a
+ * request, so a mode the compositor destroyed (below device version 26) is
+ * never named (DC-6, design D-display-tests step 8). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -300,43 +299,45 @@ static void test_a_removed_mode_is_no_longer_offered(void)
     fc_stop(c);
 }
 
-/* DC-6 as it is today: below mode version 26 the compositor destroys a
- * removed mode at once (kde-output-device-v2.xml), so a request naming it
- * before the client has read `removed` is a protocol error, fatal to the
- * connection. Step 8 of design D-display-tests (read before naming)
- * changes the first half. */
-static void test_a_mode_removed_below_version_26_and_named_unread_loses_the_connection(void)
+/* Below mode version 26 the compositor destroys a removed mode at once
+ * (kde-output-device-v2.xml), so naming it after that is a protocol error,
+ * fatal to the connection (DC-6). The request reads what has arrived
+ * first: the mode is gone, nothing is asked, and the connection lives. The
+ * race between that read and the flush is left; the adapter reconnects. */
+static void test_a_mode_removed_below_version_26_is_read_before_it_is_named(void)
 {
     fc *c = start(FC_KDE_REGISTRY, 25);
     bs_display *d = connect_ok();
     fc_mode_remove(c, 0, 3);
-    uint32_t id = bs_display_request_mode(d, NULL, 3840, 2160, 23976); /* `removed` not read yet */
-    CHECK(id > 0);
+    fc_mode_remove(c, 0, 2);
+    /* `removed` not read yet: the request reads it first. */
+    CHECK_INT(bs_display_request_mode(d, NULL, 3840, 2160, 23976), 0);
+    CHECK(!bs_display_lost(d));
+    CHECK_INT(bs_display_dispatch(d), 0);
+    fc_sync(c);
+    CHECK_INT(fc_counts_now(c).applies, 0);
+    bs_display_output o;
+    CHECK(bs_display_output_find(d, NULL, &o));
+    CHECK_INT(o.mode_count, 2);
+    uint32_t id = bs_display_request_mode(d, NULL, 3840, 2160, 59940);
     bs_display_result r;
-    CHECK_INT(bs_display_wait(d, id, 2000, &r), -1);
-    CHECK_INT(bs_display_dispatch(d), -1);
-    CHECK_INT(bs_display_request_mode(d, NULL, 3840, 2160, 24000), 0); /* lost for good */
-    CHECK_INT(fc_counts_now(c).applies, 0); /* the error came before the apply */
+    CHECK_INT(bs_display_wait(d, id, 5000, &r), 1);
     bs_display_disconnect(d);
     fc_stop(c);
 
-    /* At version 26 the object lives until the client releases it: the
-     * compositor refuses the mode and the connection lives. */
+    /* At version 26 the object lives until the client releases it. The
+     * request reads `removed` the same way, and the release queued while
+     * dispatching it went out at the end of that read. */
     c = start(FC_KDE_REGISTRY, 26);
-    fc_on_apply(c, FC_FAILED, "no such mode");
     d = connect_ok();
     fc_mode_remove(c, 0, 3);
-    id = bs_display_request_mode(d, NULL, 3840, 2160, 23976);
-    CHECK(id > 0);
-    CHECK_INT(bs_display_wait(d, id, 2000, &r), 0);
-    CHECK_STR(r.reason, "no such mode");
-    /* The release queued while dispatching `removed` went out at the end
-     * of that pump. */
+    fc_mode_remove(c, 0, 2);
+    CHECK_INT(bs_display_request_mode(d, NULL, 3840, 2160, 23976), 0);
     fc_sync(c);
-    CHECK_INT(fc_counts_now(c).mode_releases, 1);
-    bs_display_output o;
+    CHECK_INT(fc_counts_now(c).mode_releases, 2);
+    CHECK_INT(fc_counts_now(c).applies, 0);
     CHECK(bs_display_output_find(d, NULL, &o));
-    CHECK_INT(o.mode_count, 3);
+    CHECK_INT(o.mode_count, 2);
     bs_display_disconnect(d);
     fc_stop(c);
 }
@@ -464,6 +465,52 @@ static void test_a_lost_connection_ends_every_call_and_a_new_one_works(void)
     id = bs_display_request_mode(d, NULL, 3840, 2160, 23976);
     CHECK_INT(bs_display_wait(d, id, 5000, &r), 1);
     CHECK_INT(fc_counts_now(c).clients, 5);
+    bs_display_disconnect(d);
+    fc_stop(c);
+}
+
+/* Why the connection went, for one log line. */
+static void test_the_reason_for_a_lost_connection(void)
+{
+    fc *c = start(FC_KDE_REGISTRY, 0);
+    bs_display *d = connect_ok();
+    char why[128];
+    bs_display_lost_reason(d, why, sizeof why);
+    CHECK_STR(why, "");
+    CHECK(!bs_display_lost(d));
+    fc_on_apply(c, FC_PROTOCOL_ERROR, NULL);
+    uint32_t id = bs_display_request_mode(d, NULL, 3840, 2160, 23976);
+    bs_display_result r;
+    CHECK_INT(bs_display_wait(d, id, 5000, &r), -1);
+    CHECK(bs_display_lost(d));
+    bs_display_lost_reason(d, why, sizeof why);
+    CHECK_STR(why, "protocol error 0 on kde_output_configuration_v2");
+    bs_display_disconnect(d);
+
+    /* The compositor closes the connection. The run gives this text (the
+     * end of the stream, not an errno), pinned here. */
+    d = connect_ok();
+    fc_disconnect_clients(c);
+    CHECK_INT(bs_display_dispatch(d), -1);
+    CHECK(bs_display_lost(d));
+    bs_display_lost_reason(d, why, sizeof why);
+    CHECK_STR(why, "the compositor closed the connection");
+    bs_display_disconnect(d);
+    fc_stop(c);
+}
+
+/* An answer that arrived just before the connection went is still the
+ * answer. */
+static void test_an_answer_read_with_the_loss_is_still_returned(void)
+{
+    fc *c = start(FC_KDE_REGISTRY, 0);
+    bs_display *d = connect_ok();
+    uint32_t id = bs_display_request_mode(d, NULL, 3840, 2160, 23976);
+    fc_sync(c); /* applied, and the answer sent */
+    fc_disconnect_clients(c);
+    bs_display_result r;
+    CHECK_INT(bs_display_wait(d, id, 5000, &r), 1);
+    CHECK_INT(r.id, id);
     bs_display_disconnect(d);
     fc_stop(c);
 }
@@ -597,11 +644,13 @@ int main(void)
     RUN(test_silence_times_the_wait_out);
     RUN(test_an_output_removed_mid_request_is_gone_and_comes_back_as_new);
     RUN(test_a_removed_mode_is_no_longer_offered);
-    RUN(test_a_mode_removed_below_version_26_and_named_unread_loses_the_connection);
+    RUN(test_a_mode_removed_below_version_26_is_read_before_it_is_named);
     RUN(test_a_removed_output_is_released);
     RUN(test_power_cycling_the_tv_does_not_grow_the_list);
     RUN(test_below_version_21_a_gone_output_is_dropped_locally_and_can_come_back);
     RUN(test_a_lost_connection_ends_every_call_and_a_new_one_works);
+    RUN(test_the_reason_for_a_lost_connection);
+    RUN(test_an_answer_read_with_the_loss_is_still_returned);
     RUN(test_a_progressive_mode_is_taken_before_an_interlaced_one);
     RUN(test_below_version_24_the_first_listed_is_taken);
     RUN(test_wlr_lists_applies_and_is_cancelled);

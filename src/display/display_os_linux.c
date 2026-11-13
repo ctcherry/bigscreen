@@ -148,7 +148,7 @@ int bs_display_os_pump(bs_display_os *os, uint32_t wait_id, int timeout_ms)
         snprintf(a.reason, sizeof a.reason, "%s", r.reason);
         bs_display_answers_push(os->answers, &a);
     }
-    return 0;
+    return bs_display_lost(os->d) ? -1 : 0; /* a wait that ended with the connection (DC-6) */
 }
 
 /* ---- The watcher ------------------------------------------------------------ */
