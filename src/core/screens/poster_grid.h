@@ -1,6 +1,8 @@
 /*
- * What the Movies and Series grids share: focus movement, the sort/filter
- * header above the grid, and the letter strip beside it (ticket 19).
+ * The Movies and Series grids: one table-driven screen (poster_grid.c
+ * defines both bs_screen_movies_grid and bs_screen_series_grid), with its
+ * focus movement, the sort/filter header above the grid, and the letter
+ * strip beside it (ticket 19).
  *
  * The grid has three zones. Focus is in the GRID (a poster), in the HEADER
  * (Sort, Unwatched only: reached with Up from the top row, Down comes

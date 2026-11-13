@@ -577,6 +577,97 @@ static void test_the_letter_step_api_moves_between_letters_that_have_titles(void
     test_env_free(env);
 }
 
+/* ---- One grid screen (CS-7) ------------------------------------------------------------------ */
+
+#define SAME_COUNT (2 * COLS + 3) /* three rows, the last one short */
+
+/* The same walk on whichever grid is on screen, with SAME_COUNT Titles
+ * named "<prefix> 01".."<prefix> NN" in A–Z order. */
+static void walk_the_grid(bs_core *core, const char *prefix)
+{
+    char want[32];
+    CHECK_INT(model(core)->focus.item, 0);
+    press(core, BS_ACTION_RIGHT);
+    CHECK_INT(model(core)->focus.item, 1);
+    press(core, BS_ACTION_DOWN);
+    CHECK_INT(model(core)->focus.item, 1 + COLS);
+    press(core, BS_ACTION_DOWN);
+    CHECK_INT(model(core)->focus.item, 1 + 2 * COLS);
+    press(core, BS_ACTION_DOWN); /* the bottom edge */
+    CHECK_INT(model(core)->focus.item, 1 + 2 * COLS);
+    press(core, BS_ACTION_LEFT);
+    CHECK_INT(model(core)->focus.item, 2 * COLS);
+    press(core, BS_ACTION_UP);
+    CHECK_INT(model(core)->focus.item, COLS);
+    snprintf(want, sizeof want, "%s %02d", prefix, COLS + 1);
+    CHECK_STR(focused_title(core), want);
+    /* Page keys: BS_GRID_PAGE_ROWS rows in the same column, stopping at the ends. */
+    press(core, BS_ACTION_PAGE_UP);
+    CHECK_INT(model(core)->focus.item, 0);
+    press(core, BS_ACTION_PAGE_DOWN);
+    CHECK_INT(model(core)->focus.item, 2 * COLS);
+    press(core, BS_ACTION_PAGE_DOWN);
+    CHECK_INT(model(core)->focus.item, 2 * COLS);
+    press(core, BS_ACTION_PAGE_UP);
+    CHECK_INT(model(core)->focus.item, 0);
+    /* The mouse: the header, a letter, a poster; nothing out of range. */
+    int header_s = header(core) ? (int)(header(core) - model(core)->sections) : -1;
+    int strip_s = strip(core) ? (int)(strip(core) - model(core)->sections) : -1;
+    int grid_s = grid(core) ? (int)(grid(core) - model(core)->sections) : -1;
+    CHECK(bs_core_focus(core, &(bs_pointer_target){.section = header_s, .item = BS_GRID_HEADER_UNWATCHED}));
+    CHECK(focus_in_header(core));
+    CHECK_INT(model(core)->focus.item, BS_GRID_HEADER_UNWATCHED);
+    CHECK(bs_core_focus(core, &(bs_pointer_target){.section = strip_s, .item = 3}));
+    CHECK(focus_on_strip(core));
+    CHECK_INT(model(core)->focus.item, 3);
+    CHECK(bs_core_focus(core, &(bs_pointer_target){.section = grid_s, .item = COLS + 2}));
+    CHECK_INT(model(core)->focus.section, grid_s);
+    CHECK_INT(model(core)->focus.item, COLS + 2);
+    CHECK(!bs_core_focus(core, &(bs_pointer_target){.section = grid_s, .item = SAME_COUNT}));
+    CHECK_INT(model(core)->focus.item, COLS + 2);
+    snprintf(want, sizeof want, "%s %02d", prefix, COLS + 3);
+    CHECK_STR(focused_title(core), want);
+}
+
+static void test_the_series_grid_moves_and_opens_like_the_movies_grid(void)
+{
+    static char names[3][SAME_COUNT][24];
+    fake_movie movies[SAME_COUNT];
+    fake_series series[SAME_COUNT];
+    fake_episode eps[SAME_COUNT][1];
+    for (int i = 0; i < SAME_COUNT; i++) {
+        snprintf(names[0][i], sizeof names[0][i], "Film %02d", i + 1);
+        snprintf(names[1][i], sizeof names[1][i], "Show %02d", i + 1);
+        snprintf(names[2][i], sizeof names[2][i], "/m/%02d.mkv", i + 1);
+        movies[i] = (fake_movie){.tmdb = i + 1, .title = names[0][i], .file = names[2][i], .date_added = ADDED("01-01")};
+        eps[i][0] = (fake_episode)EP(1, 1, 9000 + i, 100 + i, "2026-01-01T00:00:00Z");
+        series[i] = (fake_series){.tvdb = i + 1, .title = names[1][i], .episodes = eps[i], .episode_count = 1};
+    }
+
+    test_env *env = test_env_new();
+    bs_core *core = start_movies(env, movies, SAME_COUNT);
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    walk_the_grid(core, "Film");
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_STR(bs_model_top(model(core))->subject.key, "tmdb:10");
+    test_env_free(env);
+
+    env = test_env_new();
+    core = start_with_series(env, series, SAME_COUNT);
+    open_series_grid(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_grid);
+    CHECK_STR(grid(core)->title, "Series");
+    walk_the_grid(core, "Show");
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    CHECK_STR(bs_model_top(model(core))->subject.key, "tvdb:10");
+    press(core, BS_ACTION_BACK); /* back on the same poster */
+    CHECK_INT(top_kind(core), BS_SCREEN_series_grid);
+    CHECK_STR(focused_title(core), "Show 10");
+    test_env_free(env);
+}
+
 static void test_letter_jump_index_is_pure_and_total(void)
 {
     const char l[] = {'#', 'A', 'A', 'D', 'Z'};
@@ -618,5 +709,6 @@ int main(void)
     RUN(test_letter_jump_index_is_pure_and_total);
     RUN(test_the_bench_reads_each_grids_saved_sort_and_filter);
     RUN(test_household_writes_count_the_householders_state_not_a_syncs);
+    RUN(test_the_series_grid_moves_and_opens_like_the_movies_grid);
     return test_report();
 }
