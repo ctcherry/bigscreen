@@ -1,7 +1,7 @@
 /* The display library's pure parts (src/display/): the marker's format and
  * files, what restoring finds with no compositor to ask, and picking an
  * output's mode for a rate. No compositor is needed: the live Wayland side
- * is checked with `bigscreen display-modes` (and on linuxbox). */
+ * is tested against a fake compositor in test_display_wayland.c. */
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>

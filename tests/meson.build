@@ -209,6 +209,41 @@ if host_system == 'linux'
   cli_env += {'FAKE_APP_BIN': fake_supervised_app.full_path()}
 endif
 
+# The fake compositor (tests/platform/fake_compositor.c, design
+# D-display-tests): a thread in the test with its own event loop, on a
+# socket the test makes, speaking the three output protocols display.c
+# speaks, so the display library, its backend, the Supervisor's restore
+# and the real binary's start-up backstop run against a compositor in the
+# suite. It links display_dep for the interface symbols and generates only
+# the server headers. Without wayland-server the tests that need it build
+# from tests/platform/skip_no_fake_compositor.c and exit 77 (skipped).
+cli_extra_deps = {}
+fake_compositor_found = false
+if host_system == 'linux'
+  wayland_server_dep = dependency('wayland-server', required: false)
+  fake_compositor_found = wayland_server_dep.found()
+endif
+if fake_compositor_found
+  fake_compositor_headers = []
+  foreach proto : ['kde-output-device-v2', 'kde-output-management-v2', 'wlr-output-management-unstable-v1']
+    fake_compositor_headers += custom_target(proto + '-server-header',
+      input: meson.project_source_root() / 'protocols' / proto + '.xml',
+      output: proto + '-server-protocol.h',
+      command: [wayland_scanner, 'server-header', '@INPUT@', '@OUTPUT@'],
+    )
+  endforeach
+  test_support_wayland = static_library('test_support_wayland',
+    files('platform/fake_compositor.c') + fake_compositor_headers,
+    include_directories: src_inc,
+    dependencies: [wayland_server_dep, threads_dep],
+  )
+  fake_compositor_dep = declare_dependency(
+    link_with: test_support_wayland,
+    include_directories: include_directories('platform'),
+    dependencies: [display_dep, wayland_server_dep, threads_dep],
+  )
+endif
+
 # The CLI tests see what bigscreen was built with (test_cli_logging: the
 # version, commit and build type it logs and prints with --version). A
 # stamp is expected only when meson/build-commit.sh has one to give: a git
@@ -501,6 +536,25 @@ test('test_display',
   ),
   suite: 'platform',
 )
+
+# tests/platform/: the display library (display.c) against the fake
+# compositor: outputs and modes listed, an apply answered step by step,
+# outputs and modes going away, the connection lost, wlr and no output
+# management. Skips (77) without wayland-server.
+if fake_compositor_found
+  test('test_display_wayland',
+    executable('test_display_wayland', files('platform/test_display_wayland.c'),
+      include_directories: src_inc,
+      dependencies: [display_dep, fake_compositor_dep],
+    ),
+    suite: 'platform',
+  )
+else
+  test('test_display_wayland',
+    executable('test_display_wayland', files('platform/skip_no_fake_compositor.c')),
+    suite: 'platform',
+  )
+endif
 
 # tests/ui/: the rendering files with a real GL context (UR-7): gfx.c,
 # text.c and textures.c on an offscreen EGL pbuffer (Mesa's surfaceless
