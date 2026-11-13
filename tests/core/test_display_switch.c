@@ -1340,6 +1340,11 @@ static void test_the_delay_by_direction(void)
     CHECK_INT(bs_display_relock_delay_ms(24, 59.94, &c), 4500);
     CHECK_INT(bs_display_relock_delay_ms(60, 59.94, &c), 4000);
     CHECK_INT(bs_display_relock_delay_ms(59.94, 60, &c), 4000);
+    CHECK_INT(bs_display_longest_relock_ms(&c), 5500);
+    c.relock_delay_60_ms = 30000; /* the most the config allows */
+    CHECK_INT(bs_display_longest_relock_ms(&c), 30000);
+    c.relock_delay_59_60_ms = 30001;
+    CHECK_INT(bs_display_longest_relock_ms(&c), 30001);
 }
 
 /* ---- Logging ------------------------------------------------------------------ */

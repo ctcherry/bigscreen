@@ -43,6 +43,7 @@ typedef struct parser {
     const char *account;
     const char *path;
     char *config_dir;
+    bool flatpak; /* sandboxed: only the config folder is visible (ADR 0006) */
     bs_config *config;
     bs_diags *diags;
 } parser;
@@ -486,6 +487,19 @@ static char *private_command(bs_path_style style, const char *shown, const char 
     return bs_xasprintf(quoted ? "chmod 600 \"%s\"" : "chmod 600 %s", shown);
 }
 
+/* `path` names something inside `folder` (both in the core's '/' form), with
+ * no ".." step that could lead back out. */
+static bool inside_folder(const char *path, const char *folder)
+{
+    size_t n = strlen(folder);
+    if (strncmp(path, folder, n) != 0 || path[n] != '/')
+        return false;
+    for (const char *q = path + n; (q = strstr(q, "/..")) != NULL; q += 3)
+        if (q[3] == '/' || q[3] == '\0')
+            return false;
+    return true;
+}
+
 static void read_key_file(parser *p, const source_info *src, bs_source_config *out, toml_datum_t d)
 {
     char *key = bs_xasprintf("%s.api_key_file", src->section);
@@ -508,7 +522,13 @@ static void read_key_file(parser *p, const source_info *src, bs_source_config *o
     int err = p->fs->stat(p->fs->self, path, &st);
     if (!err)
         err = p->fs->read_file(p->fs->self, path, &data, &len);
-    if (err) {
+    if (err && p->flatpak && bs_fs_why_kind_of(p->fs, path, err) == BS_FS_WHY_MISSING &&
+        !inside_folder(path, p->config_dir)) {
+        /* The sandbox's config folder is the host's ~/.config/bigscreen
+         * bind-mounted, and nothing else of the home folder (ADR 0006). */
+        ERR(p, key, d, "%s \"%s\" can't be read (%s). The Flatpak sees only files inside ~/.config/bigscreen, so move the file there and set %s to its name.",
+            key, shown, bs_fs_strerror(err), key);
+    } else if (err) {
         ERR(p, key, d, "%s \"%s\" can't be read (%s). Check the path and its permissions.", key, shown,
             bs_fs_strerror(err));
     } else {
@@ -961,7 +981,8 @@ static bool config_is_utf16(const char *text, size_t len)
     return memchr(text, '\0', len < 64 ? len : 64) != NULL;
 }
 
-bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const char *account, const char *path)
+bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const char *account, const char *path,
+                                 bool flatpak)
 {
     bs_config_result *result = bs_xcalloc(1, sizeof *result);
     bs_fs_stat st;
@@ -1019,6 +1040,7 @@ bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const c
         .account = account,
         .path = path,
         .config_dir = bs_path_dirname(fs->path_style, path),
+        .flatpak = flatpak,
         .config = config,
         .diags = &result->diags,
     };

@@ -29,6 +29,7 @@ int bs_app_window_run(bs_core *core, const bs_app_window *win, struct bs_mpv_pla
         .cache_dir = win->cache_dir,
         .windowed = win->windowed || (windowed && windowed[0] && strcmp(windowed, "0") != 0),
         .bench = win->bench,
+        .relock_ms = win->relock_ms,
         .screenshot_path = getenv("BIGSCREEN_SCREENSHOT"),
         .actions = getenv("BIGSCREEN_ACTIONS"),
         .screenshot_delay_ms = delay && delay[0] ? atof(delay) : -1,

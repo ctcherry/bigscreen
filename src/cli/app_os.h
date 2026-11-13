@@ -35,6 +35,7 @@ typedef struct bs_app_window {
     const char *cache_dir; /* saved GL programs go under it */
     bool bench; /* --bench */
     bool windowed; /* [ui] fullscreen = false: start in a normal window */
+    double relock_ms; /* the config's longest re-lock hold; 0 no config */
     struct bs_artwork *artwork; /* may be NULL */
     const char *art_dir;
     struct bs_art_store *art_store; /* the art store (ticket 37b); may be NULL */
