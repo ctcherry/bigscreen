@@ -134,9 +134,65 @@ static void test_no_answer_in_10_s_plays_at_the_current_rate(void)
     advance(env, 1);
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
     CHECK_INT(unpaused(env), 1);
-    answer(env, true); /* a late answer: mpv is told the new rate */
+    /* PB-12: the request is forgotten, so the next Play doesn't wait for
+     * it; an answer after that is dropped by the adapter. */
+    CHECK_STR(fake_display_last(&env->display), "forget");
+    answer(env, true);
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
-    CHECK_STR(env->player.commands.items[env->player.commands.count - 1], "display-fps-override 23.976");
+    CHECK_STR(env->player.commands.items[env->player.commands.count - 1], "pause no");
+    test_env_free(env);
+}
+
+/* PB-12: an answer that never comes is forgotten at the 10 s timeout. The
+ * switch counts as made, so Stop puts the display back at once, and the
+ * next Play switches without waiting for the lost answer. */
+static void test_a_lost_answer_is_forgotten_and_the_next_play_does_not_wait_for_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    advance(env, 10000);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_display_last(&env->display), "forget");
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    answer(env, true);
+    advance(env, 5000); /* past the re-lock */
+    press(core, BS_ACTION_SELECT); /* Play again */
+    loaded(core, FILM);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 2);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 23.976");
+    test_env_free(env);
+}
+
+/* PB-12: Back in the hold, Play again: the next film waits on the first
+ * switch's answer. That switch fails, so nothing is put back, and the next
+ * film decides at once instead of holding until the 10 s timeout. */
+static void test_a_failed_switch_of_a_stopped_session_lets_the_next_play_decide_at_once(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    press(core, BS_ACTION_BACK); /* stops in the hold: put back once answered */
+    press(core, BS_ACTION_SELECT); /* Play again */
+    loaded(core, FILM);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 1);
+    answer(env, false);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 2); /* its own switch, now */
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 23.976");
     test_env_free(env);
 }
 
@@ -326,6 +382,61 @@ static void test_a_switch_that_cannot_be_asked_for_plays_at_the_current_rate(voi
     press(core, BS_ACTION_BACK);
     ANSWER_STOP(core);
     CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    test_env_free(env);
+
+    /* PB-8: 25 fps on a display with neither 25 nor 50 Hz: both are asked
+     * for, once each, and it plays at 60. */
+    env = test_env_new();
+    env->display.no_mode_hz[0] = 25;
+    env->display.no_mode_hz[1] = 50;
+    env->display.no_mode_count = 2;
+    core = start(env, NULL);
+    play(core, 0);
+    loaded(core, 25);
+    CHECK_INT(fake_display_count(&env->display, "refused switch 3840x2160@25"), 1);
+    CHECK_INT(fake_display_count(&env->display, "refused switch 3840x2160@50"), 1);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 0);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 60");
+    test_env_free(env);
+}
+
+/* PB-8: a display without the content's own rate gets the next rate that
+ * plays it evenly: 50 Hz for 25 fps, 59.94 Hz for 29.97 fps. */
+static void check_next_rate(double fps, double missing, const char *want, const char *override)
+{
+    test_env *env = test_env_new();
+    env->display.no_mode_hz[0] = missing;
+    env->display.no_mode_count = 1;
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, fps);
+    CHECK_INT(fake_display_count(&env->display, "refused switch"), 1);
+    CHECK_STR(fake_display_last(&env->display), want);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), override);
+    test_env_free(env);
+}
+
+static void test_a_rate_the_display_lacks_tries_the_next_that_plays_evenly(void)
+{
+    check_next_rate(25, 25, "switch 3840x2160@50", "display-fps-override 50");
+    check_next_rate(30000.0 / 1001.0, 30000.0 / 1001.0, "switch 3840x2160@59.94", "display-fps-override 59.9401");
+}
+
+/* PB-8: the early switch, from the catalog's rate, does the same. */
+static void test_an_early_switch_also_tries_the_next_rate(void)
+{
+    test_env *env = test_env_new();
+    env->display.no_mode_hz[0] = 25;
+    env->display.no_mode_count = 1;
+    bs_core *core = start_fps(env, NULL, 25);
+    play(core, 0);
+    CHECK_INT(phase(core), BS_PLAYBACK_STARTING);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@50");
     test_env_free(env);
 }
 
@@ -1189,6 +1300,35 @@ static void test_the_best_matching_rate(void)
     CHECK(!bs_display_rate_matches(24, 23.976));
 }
 
+/* PB-8: the next candidate once rates are refused (the Display has no such
+ * mode): another rate that plays the content evenly, else none. */
+static void check_except(double display_hz, double fps, const double *refused, size_t n, double expected, int line)
+{
+    double got = bs_display_switch_target_except(display_hz, fps, refused, n);
+    double diff = got - expected;
+    CHECK_AT(diff < 0.0005 && diff > -0.0005, __FILE__, line, "target(%g Hz, %g fps, %zu refused) == %g, expected %g",
+             display_hz, fps, n, got, expected);
+}
+#define EXCEPT(hz, fps, expected, ...)                                                                                 \
+    do {                                                                                                               \
+        const double refused_[] = {__VA_ARGS__};                                                                       \
+        check_except(hz, fps, refused_, sizeof refused_ / sizeof refused_[0], expected, __LINE__);                     \
+    } while (0)
+
+static void test_the_next_rate_when_one_is_refused(void)
+{
+    CHECK(bs_display_switch_target_except(60, 25, NULL, 0) == bs_display_switch_target(60, 25));
+    EXCEPT(60, 25, 50, 25);
+    EXCEPT(60, 29.97, 59.94, 29.97);
+    EXCEPT(60, 30000.0 / 1001.0, 60000.0 / 1001.0, 30000.0 / 1001.0);
+    EXCEPT(60, 25, 0, 25, 50);              /* nothing else plays it evenly */
+    EXCEPT(60, 23.976, 0, 23.976);          /* 47.952 isn't a rate */
+    EXCEPT(60, 24, 0, 24);
+    EXCEPT(24, 30, 0, 60);                  /* 60 for 30 fps; 30 isn't a rate */
+    EXCEPT(60, 23.95, 0, 23.976);           /* a noisy estimate: only its nearest rate */
+    EXCEPT(60, 25, 25, 59.94);              /* refusing an unrelated rate changes nothing */
+}
+
 static void test_the_delay_by_direction(void)
 {
     bs_playback_config c = {.relock_delay_film_ms = 5500, .relock_delay_60_ms = 4500, .relock_delay_59_60_ms = 4000};
@@ -1246,6 +1386,8 @@ int main(void)
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on Movies */
     RUN(test_a_film_switches_holds_5_5_s_from_applied_then_starts_at_the_new_rate);
     RUN(test_no_answer_in_10_s_plays_at_the_current_rate);
+    RUN(test_a_lost_answer_is_forgotten_and_the_next_play_does_not_wait_for_it);
+    RUN(test_a_failed_switch_of_a_stopped_session_lets_the_next_play_decide_at_once);
     RUN(test_seeking_works_after_the_hold_and_not_during_it);
     RUN(test_back_to_60_holds_4_5_s);
     RUN(test_between_59_94_and_60_holds_4_s);
@@ -1258,6 +1400,8 @@ int main(void)
     RUN(test_a_backend_that_cannot_switch_plays_at_once_and_leaves_the_rate_to_mpv);
     RUN(test_an_unknown_frame_rate_plays_at_the_current_rate);
     RUN(test_a_switch_that_cannot_be_asked_for_plays_at_the_current_rate);
+    RUN(test_a_rate_the_display_lacks_tries_the_next_that_plays_evenly);
+    RUN(test_an_early_switch_also_tries_the_next_rate);
     RUN(test_failed_plays_at_once_at_the_current_rate_and_nothing_is_put_back);
     RUN(test_stopping_puts_the_original_mode_back);
     RUN(test_the_end_of_the_file_and_closing_also_put_it_back);
@@ -1298,6 +1442,7 @@ int main(void)
     RUN(test_the_press_to_picture_model);
     RUN(test_the_switch_is_logged_before_it_is_asked_and_timed);
     RUN(test_the_best_matching_rate);
+    RUN(test_the_next_rate_when_one_is_refused);
     RUN(test_the_delay_by_direction);
     return test_report();
 }

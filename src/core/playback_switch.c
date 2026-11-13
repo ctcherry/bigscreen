@@ -311,10 +311,20 @@ static void start_playing(bs_core *core, bs_playback *p)
     bs_pb_autoplay_paused_changed(core, p);
 }
 
+/* The hold takes every key, releases too (screens/playback.c): coming from
+ * playing or paused, a seek key or Shift held now would never be let go
+ * (PB-11). */
+static void enter_hold(bs_core *core, bs_playback *p)
+{
+    if (p->phase == BS_PLAYBACK_PLAYING || p->phase == BS_PLAYBACK_PAUSED)
+        bs_pb_overlay_drop_keys(core, p);
+    p->phase = BS_PLAYBACK_HOLD;
+}
+
 /* Holds paused until `due_ms` (monotonic), then starts. */
 static void hold_until(bs_core *core, bs_playback *p, int64_t due_ms)
 {
-    p->phase = BS_PLAYBACK_HOLD;
+    enter_hold(core, p);
     p->hold_waiting = false;
     p->hold_due_ms = due_ms;
     p->quiet_wait = false;
@@ -325,7 +335,7 @@ static void hold_until(bs_core *core, bs_playback *p, int64_t due_ms)
  * at the current rate (hold_due_ms is that safety deadline while waiting). */
 static void hold_waiting(bs_core *core, bs_playback *p)
 {
-    p->phase = BS_PLAYBACK_HOLD;
+    enter_hold(core, p);
     p->hold_waiting = true;
     p->hold_due_ms = bs_pb_monotonic_now(core) + BS_DISPLAY_ANSWER_TIMEOUT_MS;
     p->quiet_wait = false;
@@ -376,6 +386,27 @@ static bool ask_switch(bs_core *core, bs_playback *p, const bs_display_mode *cur
     return true;
 }
 
+/* Asks for `target` Hz for `fps`; when the Display port refuses a rate (it
+ * has no such mode), the next that also plays the content evenly, 50 for
+ * 25 say (PB-8). The rate asked for, else 0. */
+static double ask_switch_or_next(bs_core *core, bs_playback *p, const bs_display_mode *cur, double target,
+                                 double fps, const char *note)
+{
+    double refused[8];
+    size_t refused_count = 0;
+    while (!ask_switch(core, p, cur, target, fps, note)) {
+        refused[refused_count++] = target;
+        double next = refused_count < sizeof refused / sizeof refused[0]
+                          ? bs_display_switch_target_except(cur->refresh_hz, fps, refused, refused_count)
+                          : 0;
+        if (next <= 0)
+            return 0;
+        BS_LOG_I("display", "couldn't ask for %.3f Hz: %.3f Hz also plays %.3f fps evenly", target, next, fps);
+        target = next;
+    }
+    return target;
+}
+
 /* Decides, once the frame rate is known and no request is in flight. */
 static void decide(bs_core *core, bs_playback *p)
 {
@@ -418,7 +449,7 @@ static void decide(bs_core *core, bs_playback *p)
         p->quiet_wait = true;
         return;
     }
-    if (!ask_switch(core, p, &cur, target, p->content_fps, "")) {
+    if (!ask_switch_or_next(core, p, &cur, target, p->content_fps, "")) {
         BS_LOG_W("display", "couldn't ask for %dx%d@%.3f Hz for %.3f fps: playing at %.3f Hz", cur.width,
                  cur.height, target, p->content_fps, cur.refresh_hz);
         start_at_current_rate(core, p, "the switch couldn't be asked for");
@@ -458,7 +489,7 @@ static void early_switch(bs_core *core, bs_playback *p, double catalog_fps)
             p->early_wait_fps = catalog_fps;
         return;
     }
-    if (!ask_switch(core, p, &cur, target, catalog_fps, " (the catalog's, before the first frame)")) {
+    if (!ask_switch_or_next(core, p, &cur, target, catalog_fps, " (the catalog's, before the first frame)")) {
         BS_LOG_D("display", "couldn't ask early for %.3f Hz: the first frame decides", target);
         return;
     }
@@ -582,6 +613,7 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
         if (applied) {
             int64_t delay = bs_display_relock_delay_ms(d->from.refresh_hz, d->to.refresh_hz, &config->playback);
             d->settled_ms = now + delay;
+            bs_pb_loss_settle_started(p);
             BS_LOG_I("display", "applied %.3f Hz in %lld ms; holding %lld ms for the TV/AVR to re-lock",
                      d->to.refresh_hz, took, (long long)delay);
         } else {
@@ -595,7 +627,13 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
             d->restore_when_answered = false;
             if (d->switched)
                 restore_when_quiet(core, p);
-            return false;
+            /* PB-12: a next session waiting on this answer, with nothing
+             * now asked (no restore was needed, or it couldn't be asked),
+             * decides at once. */
+            if (!waiting || d->pending != BS_PB_DISPLAY_IDLE)
+                return false;
+            decide(core, p);
+            return true;
         }
         if (!waiting) {
             /* A late answer after the safety timeout: the film is already
@@ -619,6 +657,7 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
         if (applied) {
             int64_t delay = bs_display_relock_delay_ms(d->from.refresh_hz, d->to.refresh_hz, &config->playback);
             d->settled_ms = now + delay;
+            bs_pb_loss_settle_started(p);
             BS_LOG_I("display", "put back to %.3f Hz in %lld ms", d->to.refresh_hz, took);
         } else {
             BS_LOG_W("display", "couldn't put the display back to %.3f Hz (answered in %lld ms); the marker stays "
@@ -635,6 +674,23 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
 
 /* ---- The hold ending, and the end of the session --------------------------- */
 
+/* The answer didn't come in time: the request is dropped (its answer, if
+ * one ever comes, isn't delivered), so later Plays don't each wait for it
+ * (PB-12). What was switched counts as switched: the end of the session
+ * puts the original mode back. */
+static void forget_unanswered(bs_core *core, bs_playback *p)
+{
+    struct bs_pb_display *d = &p->display;
+    if (d->pending == BS_PB_DISPLAY_IDLE)
+        return;
+    BS_LOG_I("display", "the %s in flight is forgotten", d->pending == BS_PB_DISPLAY_SWITCHING ? "switch" : "restore");
+    const bs_display_port *port = display_port(core);
+    if (port && port->forget)
+        port->forget(port->self);
+    d->pending = BS_PB_DISPLAY_IDLE;
+    d->restore_when_answered = false; /* the session that wanted it is over; this one puts it back */
+}
+
 bool bs_pb_switch_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 {
     restore_due(core, p, now_ms); /* also between sessions (ticket 52) */
@@ -650,6 +706,7 @@ bool bs_pb_switch_tick(bs_core *core, bs_playback *p, int64_t now_ms)
          * still handled (the display state outlives the hold). */
         BS_LOG_W("display", "no answer from the compositor in %d ms: playing at the current rate",
                  BS_DISPLAY_ANSWER_TIMEOUT_MS);
+        forget_unanswered(core, p);
         start_playing(core, p);
         return true;
     }

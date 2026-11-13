@@ -274,6 +274,13 @@ static void cancel_hold(bs_playback *p, int64_t now)
         p->mini_until_ms = -1;
 }
 
+void bs_pb_overlay_drop_keys(bs_core *core, bs_playback *p)
+{
+    if (p->key_held)
+        cancel_hold(p, bs_pb_monotonic_now(core));
+    p->shift = false;
+}
+
 /* next_chapter / prev_chapter: to the next chapter's start; back to this
  * chapter's start, or the one before when just past it. */
 static void chapter_seek(bs_core *core, bs_playback *p, int dir, int64_t now)

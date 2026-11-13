@@ -11,6 +11,9 @@
  *     and 60 fps content gets 60): the smallest whole multiple within
  *     0.05%, else (a noisy estimated-vf-fps) the nearest rate within 0.5%.
  *     Nothing within 0.5% (variable or odd frame rates): no switch.
+ *   - A rate the Display has no mode at (the Display port refuses it) is
+ *     skipped for the next that also plays the content evenly: 50 for 25,
+ *     59.94 for 29.97 (PB-8). A noisy estimate has no next rate.
  *   - The re-lock hold after the compositor's applied() depends on the
  *     direction (wayfinder 15): between 59.94 and 60, relock_delay_59_60;
  *     back to 59.94/60, relock_delay_60; anything else (into a film rate),
@@ -20,6 +23,7 @@
 #define BS_DISPLAY_RULES_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "core/config.h"
@@ -28,6 +32,10 @@ bool bs_display_rate_matches(double display_hz, double content_fps);
 /* The rate to switch to, or 0 to stay: it already matches, the frame rate
  * is unknown, or no rate fits. */
 double bs_display_switch_target(double display_hz, double content_fps);
+/* As bs_display_switch_target, skipping the `refused` rates (asked for,
+ * and the Display has no such mode): the next candidate, or 0. */
+double bs_display_switch_target_except(double display_hz, double content_fps, const double *refused,
+                                       size_t refused_count);
 /* How long the TV/AVR needs after a change from `from_hz` to `to_hz`. */
 int64_t bs_display_relock_delay_ms(double from_hz, double to_hz, const bs_playback_config *config);
 

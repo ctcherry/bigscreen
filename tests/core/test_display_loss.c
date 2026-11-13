@@ -5,7 +5,7 @@
  *   - loss mid-playback pauses, ends the switch and keeps the marker;
  *   - the backstop runs on return, restoring or deleting the marker;
  *   - play after return re-switches with Settle;
- *   - removals during a switch or Settle are ignored;
+ *   - removals during a switch, a restore or Settle are ignored;
  *   - the 2 s grace, with a re-switch if the mode was lost inside it;
  *   - loss away from playback only hides the window;
  *   - late answers are ignored. */
@@ -291,6 +291,54 @@ static void test_a_removal_during_the_settle_hold_is_ignored(void)
 
 /* Still gone once the Settle is over: then it is a real loss, counted
  * after the grace from there. */
+/* PB-13: the TV blips on the way back to 60 Hz, before the restore is
+ * answered. As during a switch, the removal waits for the restore's
+ * Settle, and only then does the grace start. */
+static void test_a_removal_during_a_restore_in_flight_is_ignored(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    press(core, BS_ACTION_STOP);
+    ANSWER_STOP(core);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    gone(env); /* before the compositor's applied() */
+    advance(env, 300);
+    answer(env, true); /* Settle: 4.5 s from here */
+    advance(env, 2500);
+    CHECK(!hidden(core));
+    advance(env, 2000 + BS_DISPLAY_LOSS_GRACE_MS - 100); /* Settle over, then the grace */
+    CHECK(!hidden(core));
+    advance(env, 100);
+    CHECK(hidden(core));
+    test_env_free(env);
+}
+
+/* PB-13: the grace is already running when a restore is asked (the
+ * removal is reported while the Display still answers). Its answer starts
+ * Settle, and the grace goes back to waiting for it. */
+static void test_a_grace_running_when_a_restore_is_answered_waits_for_its_settle(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    advance(env, 1000); /* past Settle */
+    bs_core_on_display_gone(core, env->display.name);
+    advance(env, 500);
+    press(core, BS_ACTION_STOP);
+    ANSWER_STOP(core);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    advance(env, 300);
+    answer(env, true); /* Settle: 4.5 s from here */
+    advance(env, 1500); /* 2.3 s after the removal */
+    CHECK(!hidden(core));
+    advance(env, 3000 + BS_DISPLAY_LOSS_GRACE_MS - 100);
+    CHECK(!hidden(core));
+    advance(env, 100);
+    CHECK(hidden(core));
+    test_env_free(env);
+}
+
 static void test_still_gone_after_the_settle_counts_after_the_grace(void)
 {
     test_env *env = test_env_new();
@@ -379,6 +427,55 @@ static void test_a_re_switch_while_paused_stays_paused(void)
 
 /* ---- Away from playback ------------------------------------------------------------------------ */
 
+/* PB-11: Right is down when the TV comes back at another mode; its
+ * release comes during the re-switch hold, which takes every key. The
+ * held key is let go when the hold starts, so no scrub runs by itself
+ * after it. */
+static void test_a_key_held_into_a_re_switch_hold_does_not_scrub_after_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    advance(env, 1000);
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_RIGHT, .phase = BS_ACTION_PRESS});
+    gone(env);
+    advance(env, 200);
+    back(env, &DESKTOP); /* inside the grace, at 60 Hz: switch again and hold */
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_RIGHT, .phase = BS_ACTION_RELEASE});
+    answer(env, true);
+    advance(env, 5600);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    advance(env, 5000);
+    CHECK(!model(core)->playback.scrubbing);
+    CHECK_INT(model(core)->playback.preview_ms, -1);
+    CHECK_INT(player(env, "seek"), 0);
+    test_env_free(env);
+}
+
+/* PB-11: the same for Shift: let go during the hold, a tap after it seeks
+ * 10 s, not 60. */
+static void test_shift_held_into_a_re_switch_hold_is_let_go(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    advance(env, 1000);
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_FAST_MODIFIER, .phase = BS_ACTION_PRESS});
+    gone(env);
+    advance(env, 200);
+    back(env, &DESKTOP);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_FAST_MODIFIER, .phase = BS_ACTION_RELEASE});
+    answer(env, true);
+    advance(env, 5600);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_RIGHT, .phase = BS_ACTION_PRESS});
+    bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_RIGHT, .phase = BS_ACTION_RELEASE});
+    CHECK_STR(fake_player_last(&env->player, "seek"), "seek 1210 exact");
+    test_env_free(env);
+}
+
 static void test_a_loss_away_from_playback_only_hides_the_window(void)
 {
     test_env *env = test_env_new();
@@ -422,8 +519,10 @@ static void test_a_film_started_while_the_display_is_lost_waits_paused(void)
 
 /* ---- Late answers ------------------------------------------------------------------------------ */
 
-/* The next film waits on the last one's restore; the Display goes: the
- * restore is forgotten, the film stays paused, and the answer, when it
+/* The next film waits on the last one's restore; the Display goes. The
+ * removal is ignored while the restore is in flight (PB-13); with no
+ * answer the hold's timeout forgets the restore (PB-12) and starts the
+ * film, the grace runs, and the loss pauses it. The answer, when it
  * comes, changes nothing. */
 static void test_late_answers_are_ignored_and_playback_stays_paused(void)
 {
@@ -438,15 +537,19 @@ static void test_late_answers_are_ignored_and_playback_stays_paused(void)
     CHECK_INT(phase(core), BS_PLAYBACK_HOLD); /* waiting for the restore */
     gone(env);
     advance(env, BS_DISPLAY_LOSS_GRACE_MS);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK(!hidden(core));
+    advance(env, BS_DISPLAY_ANSWER_TIMEOUT_MS - BS_DISPLAY_LOSS_GRACE_MS);
     CHECK_STR(fake_display_last(&env->display), "forget");
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    advance(env, BS_DISPLAY_LOSS_GRACE_MS + 100); /* the grace starts at the next tick */
+    CHECK(hidden(core));
     CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
     CHECK(env->display.marker);
     size_t before = env->display.calls.count;
     answer(env, true); /* the restore's answer, late */
     CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
     CHECK_INT(env->display.calls.count, before); /* no switch asked for it */
-    CHECK_INT(player(env, "pause no"), 1);
-    /* The hold's safety timeout is gone with it. */
     advance(env, BS_DISPLAY_ANSWER_TIMEOUT_MS);
     CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
     test_env_free(env);
@@ -493,10 +596,14 @@ int main(void)
     RUN(test_an_ordinary_pause_and_play_does_not_switch_again);
     RUN(test_a_removal_during_a_switch_in_flight_is_ignored);
     RUN(test_a_removal_during_the_settle_hold_is_ignored);
+    RUN(test_a_removal_during_a_restore_in_flight_is_ignored);
+    RUN(test_a_grace_running_when_a_restore_is_answered_waits_for_its_settle);
     RUN(test_still_gone_after_the_settle_counts_after_the_grace);
     RUN(test_back_inside_the_grace_at_the_switched_mode_changes_nothing);
     RUN(test_back_inside_the_grace_at_another_mode_switches_again_and_holds);
     RUN(test_a_re_switch_while_paused_stays_paused);
+    RUN(test_a_key_held_into_a_re_switch_hold_does_not_scrub_after_it);
+    RUN(test_shift_held_into_a_re_switch_hold_is_let_go);
     RUN(test_a_loss_away_from_playback_only_hides_the_window);
     RUN(test_a_film_started_while_the_display_is_lost_waits_paused);
     RUN(test_late_answers_are_ignored_and_playback_stays_paused);

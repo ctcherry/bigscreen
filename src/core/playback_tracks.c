@@ -240,5 +240,6 @@ void bs_playback_open_track_picker(bs_core *core, bs_playback *p, unsigned secti
 {
     if (!running(p) || !p->tracks_known || bs_core_overlay_on_top(core))
         return;
+    p->shift = false; /* the picker takes no releases: Shift let go under it would stay held (PB-11) */
     bs_core_push_screen(core, BS_SCREEN_track_picker, &(bs_track_picker_params){.sections = sections});
 }

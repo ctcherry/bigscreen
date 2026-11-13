@@ -20,11 +20,11 @@
 
 static const bs_display_port *display_port(const bs_core *core) { return bs_core_ports(core)->display; }
 
-/* A switch in flight, or the TV/AVR still re-locking after our last
- * change: hotplug blips are expected, so removals don't count. */
+/* A switch or restore in flight, or the TV/AVR still re-locking after our
+ * last change: hotplug blips are expected, so removals don't count. */
 static bool settling(const bs_playback *p, int64_t now)
 {
-    return p->display.pending == BS_PB_DISPLAY_SWITCHING || now < p->display.settled_ms;
+    return p->display.pending != BS_PB_DISPLAY_IDLE || now < p->display.settled_ms;
 }
 
 static bool same_mode(const bs_display_mode *a, const bs_display_mode *b)
@@ -185,7 +185,7 @@ bool bs_playback_on_display_gone(bs_core *core, bs_playback *p, const char *name
     d->absent = true;
     d->absent_since_ms = now;
     if (settling(p, now)) {
-        BS_LOG_I("display", "ignored for now: a switch or its Settle hold is under way");
+        BS_LOG_I("display", "ignored for now: a switch, a restore or its Settle hold is under way");
         d->grace = false;
         return false;
     }
@@ -236,6 +236,17 @@ int64_t bs_pb_loss_deadline(const bs_playback *p)
         return d->grace_due_ms;
     /* Ignored during a switch: the grace starts once its Settle is over. */
     return d->pending == BS_PB_DISPLAY_IDLE ? d->settled_ms : -1;
+}
+
+void bs_pb_loss_settle_started(bs_playback *p)
+{
+    struct bs_pb_display *d = &p->display;
+    if (!d->absent || d->lost || !d->grace)
+        return;
+    /* A removal from before the change: its blips are expected now, so the
+     * grace waits for Settle, as for a removal during the change (PB-13). */
+    BS_LOG_I("display", "%s is still gone, and our change was just applied: the grace waits for Settle", d->name);
+    d->grace = false;
 }
 
 bool bs_pb_loss_tick(bs_core *core, bs_playback *p, int64_t now_ms)

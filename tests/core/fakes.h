@@ -164,13 +164,18 @@ typedef struct fake_display {
     bs_display_port port;
     bool can_switch;         /* false: current_mode and every request say no */
     bool refuse;             /* request_mode/restore_mode return false (nothing asked) */
+    /* PB-8: rates the Display has no mode at: request_mode returns false
+     * for them, as the adapter does, and records "refused switch <mode>". */
+    double no_mode_hz[4];
+    size_t no_mode_count;
     bs_display_mode current; /* 3840x2160@60 by default */
     /* char *, in call order: "switch <w>x<h>@<hz>" and "restore <w>x<h>@<hz>",
      * hz printed with %g (23.976 as 23.976). */
     bs_ptr_list calls;
     bs_display_mode last;    /* the mode last asked for */
     size_t unanswered;       /* asked, not yet answered */
-    /* Display loss (ticket 17). Calls also record "forget" and
+    /* Display loss (ticket 17). Calls also record "forget" (which, as the
+     * adapter does, drops the request in flight: its answer never comes) and
      * "backstop restore <w>x<h>@<hz>" / "backstop already" / "backstop none". */
     const char *name;        /* "HDMI-A-1" */
     bool gone;               /* current_mode and every request say no */
