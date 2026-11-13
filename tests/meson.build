@@ -2,7 +2,9 @@
 #   tests/core/  in-process: the headless core over six faked ports, real
 #                catalog.db/state.db on temp dirs. One executable per area.
 #   tests/cli/   the real `bigscreen` binary as a subprocess.
-#   tests/ui/    pure renderer math (layout, tweens); no display needed.
+#   tests/ui/    pure renderer math (layout, tweens); no display needed. Where
+#                EGL is found, also test_render_gl: the rendering files on an
+#                offscreen GL context (see its block at the end).
 # To add a test file, add its name to the matching list below.
 
 # The harness's OS calls (temp tree, modes, the real fs the fake wraps) are
@@ -407,3 +409,42 @@ test('test_display_adapter',
   ),
   suite: 'platform',
 )
+
+# tests/ui/: the rendering files with a real GL context (UR-7): gfx.c,
+# text.c and textures.c on an offscreen EGL pbuffer (Mesa's surfaceless
+# platform or an EGL device: no window, nothing on the desktop session),
+# with an in-memory art store (render_gl_support.c). Only where EGL is
+# found, so never in the Windows cross build; each exits 77 (skipped) on a
+# machine with no EGL device. test_render_gl's cases that fail today
+# because a review finding is real print "KNOWN (UR-n)" and pass; see its
+# header for how to clear a mark or add a case. test_render_gl_stress
+# (the review's stress_t.c) is meant for the sanitizer builds and quick
+# enough (about 4 s) to run in every suite. Both close the display
+# (eglTerminate), and Mesa then leaves nothing for LeakSanitizer to report.
+egl_dep = dependency('egl', required: false)
+if egl_dep.found()
+  render_gl_sources = files('ui/render_gl_support.c', '../src/ui/gfx.c', '../src/ui/icons.c', '../src/ui/text.c',
+                            '../src/ui/textures.c', '../src/platform/art_codec.c')
+  render_gl_deps = [core_dep, ui_math_dep, platform_dep, osfile_dep, art_image_dep, art_io_dep, epoxy_dep, egl_dep,
+                    harfbuzz_dep, freetype_dep, png_dep, jpeg_dep, webp_dep, threads_dep, m_dep,
+                    sdl3_dep.partial_dependency(compile_args: true, includes: true)]
+  render_gl_args = ['-DRGL_FONT_DIR="' + (meson.project_source_root() / 'assets' / 'fonts') + '"']
+  test('test_render_gl',
+    executable('test_render_gl', files('ui/test_render_gl.c') + render_gl_sources,
+      include_directories: src_inc,
+      c_args: render_gl_args,
+      dependencies: render_gl_deps,
+    ),
+    suite: 'ui',
+    timeout: 120,
+  )
+  test('test_render_gl_stress',
+    executable('test_render_gl_stress', files('ui/test_render_gl_stress.c') + render_gl_sources,
+      include_directories: src_inc,
+      c_args: render_gl_args,
+      dependencies: render_gl_deps,
+    ),
+    suite: 'ui',
+    timeout: 300,
+  )
+endif
