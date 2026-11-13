@@ -308,6 +308,78 @@ static void test_a_closing_app_lets_a_new_launch_start_while_it_hangs(void)
     fixture_free(&f);
 }
 
+/* SIGHUP (the terminal or session going away) reaches the app as SIGTERM:
+ * the app has no SIGHUP handler, and SIGTERM gets it the closing save. */
+static void test_sighup_is_forwarded_as_sigterm(void)
+{
+    fixture f;
+    fixture_init(&f);
+    cli_proc *p = start_waiting(&f);
+    cli_proc_signal(p, SIGHUP);
+    cli_result r = cli_proc_wait(p);
+    CHECK_INT(r.exit_code, 3);
+    char *log = app_log(&f);
+    char *want = bs_xasprintf("term %d", SIGTERM);
+    CHECK_CONTAINS(log, want);
+    free(want);
+    free(log);
+    CHECK_NOT_CONTAINS(r.err, "killed by signal");
+    cli_result_free(&r);
+    fixture_free(&f);
+}
+
+/* For cli_set_child_setup: what a launcher can leave behind. */
+static void stderr_to_a_dead_pipe(void)
+{
+    int fds[2];
+    if (pipe(fds) == 0) { /* the reader has gone: `| tee` killed, ssh dropped */
+        close(fds[0]);
+        dup2(fds[1], STDERR_FILENO);
+        close(fds[1]);
+    }
+}
+
+static void sigchld_ignored(void) { signal(SIGCHLD, SIG_IGN); } /* survives exec */
+
+/* DC-2: with stderr on a pipe nobody reads, the Supervisor puts the display
+ * back before it writes anything about the app's death. The fake app, unlike
+ * bigscreen's main, leaves SIGPIPE at its default, so the Supervisor still
+ * dies on its first line; the restore (here, deleting an unreadable marker)
+ * has happened by then. */
+static void test_the_supervisor_restores_before_it_writes_to_a_dead_stderr(void)
+{
+    fixture f;
+    fixture_init(&f);
+    const char *extra[] = {f.log_var, "FAKE_APP_MARKER=junk", "FAKE_APP_EXIT=kill", NULL};
+    cli_set_child_setup(stderr_to_a_dead_pipe);
+    cli_result r = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    cli_set_child_setup(NULL);
+    CHECK(cli_wait_for(f.app_log, "started", 5000));
+    CHECK(access(f.marker, F_OK) != 0);
+    cli_result_free(&r);
+    fixture_free(&f);
+}
+
+/* DC-10: a launcher that leaves SIGCHLD ignored would have the kernel reap
+ * the app, and the Supervisor would report exit 0 for a crash. */
+static void test_the_childs_status_survives_sigchld_ignored_at_exec(void)
+{
+    fixture f;
+    fixture_init(&f);
+    cli_set_child_setup(sigchld_ignored);
+    const char *five[] = {f.log_var, "FAKE_APP_EXIT=5", NULL};
+    cli_result r = cli_proc_wait(cli_spawn(f.env, fake_bin(), five, NULL));
+    CHECK_INT(r.exit_code, 5);
+    cli_result_free(&r);
+    const char *killed[] = {f.log_var, "FAKE_APP_EXIT=kill", NULL};
+    r = cli_proc_wait(cli_spawn(f.env, fake_bin(), killed, NULL));
+    CHECK_INT(r.exit_code, 128 + SIGKILL);
+    CHECK_CONTAINS(r.err, "the app was killed by signal 9");
+    cli_result_free(&r);
+    cli_set_child_setup(NULL);
+    fixture_free(&f);
+}
+
 static void test_without_a_runtime_dir_it_runs_unlocked(void)
 {
     fixture f;
@@ -397,6 +469,30 @@ static void test_bigscreen_keeps_its_status_and_the_marker_with_no_compositor(vo
     fixture_free(&f);
 }
 
+/* XC-8: with stderr on a pipe nobody reads, bigscreen (SIGPIPE ignored from
+ * main, so in both processes) neither dies on its first log line nor
+ * stops the Supervisor's restore: the app's own status, and the restore's
+ * line in the log. */
+static void test_bigscreen_with_a_dead_stderr_keeps_its_status_and_restores(void)
+{
+    fixture f;
+    fixture_init(&f);
+    cli_env_write_config(f.env, "[sonarr]\nurl = \"http://sonarr.test:8989\"\n", 0600);
+    char *marker = cli_env_write(f.env, "home/.cache/bigscreen/display-mode",
+                                 "version=1\noutput=HDMI-A-2\nwidth=3840\nheight=2160\nrefresh_mhz=60000\n", 0600);
+    cli_set_child_setup(stderr_to_a_dead_pipe);
+    cli_result r = cli_proc_wait(cli_spawn(f.env, NULL, NULL, NULL));
+    cli_set_child_setup(NULL);
+    CHECK_INT(r.exit_code, 1); /* no window, as with a live stderr */
+    char *log = cli_read_file(f.env->log_path);
+    CHECK_CONTAINS(log ? log : "", "supervisor: after the app exited");
+    CHECK_NOT_CONTAINS(log ? log : "", "killed by signal");
+    free(log);
+    cli_result_free(&r);
+    free(marker);
+    fixture_free(&f);
+}
+
 int main(void)
 {
     RUN(test_a_second_launch_raises_the_first_and_exits_0);
@@ -408,9 +504,13 @@ int main(void)
     RUN(test_a_launch_while_the_app_is_closing_waits_then_starts);
     RUN(test_with_the_parent_killed_the_app_still_answers);
     RUN(test_a_closing_app_lets_a_new_launch_start_while_it_hangs);
+    RUN(test_sighup_is_forwarded_as_sigterm);
+    RUN(test_the_supervisor_restores_before_it_writes_to_a_dead_stderr);
+    RUN(test_the_childs_status_survives_sigchld_ignored_at_exec);
     RUN(test_without_a_runtime_dir_it_runs_unlocked);
     RUN(test_cli_commands_ignore_a_running_instance);
     RUN(test_bigscreen_launched_twice_raises_the_running_one);
     RUN(test_bigscreen_keeps_its_status_and_the_marker_with_no_compositor);
+    RUN(test_bigscreen_with_a_dead_stderr_keeps_its_status_and_restores);
     return test_report();
 }

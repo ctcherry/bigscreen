@@ -12,7 +12,10 @@
  *     exit) and exits 7;
  *   - otherwise runs the raise listener on the Supervisor's socket, appends
  *     "raise token=<token>" for each request, and on SIGTERM or SIGINT
- *     appends "term <signal>" and exits 3.
+ *     appends "term <signal>" and exits 3 (SIGHUP has no handler, as in
+ *     the app).
+ * Unlike bigscreen's main it leaves SIGPIPE at its default, so a test can
+ * see the Supervisor's order of work on its own.
  */
 #include <errno.h>
 #include <poll.h>

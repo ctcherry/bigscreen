@@ -133,6 +133,10 @@ static int output_fd(const char *path, int *parent_end)
     return fds[1];
 }
 
+static void (*child_setup)(void);
+
+void cli_set_child_setup(void (*setup)(void)) { child_setup = setup; }
+
 cli_os_proc *cli_os_spawn(const cli_os_spawn_args *args)
 {
     cli_os_proc *p = bs_xcalloc(1, sizeof *p);
@@ -148,6 +152,8 @@ cli_os_proc *cli_os_spawn(const cli_os_spawn_args *args)
         dup2(null, STDIN_FILENO);
         dup2(out, STDOUT_FILENO);
         dup2(err, STDERR_FILENO);
+        if (child_setup)
+            child_setup();
         execve(args->bin, (char *const *)args->argv, args->envp);
         _exit(127);
     }
