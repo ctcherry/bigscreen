@@ -22,6 +22,7 @@
  */
 #include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 #include <windows.h>
 
@@ -102,17 +103,43 @@ typedef struct relay {
     HANDLE thread;
 } relay;
 
+/* How many of the `n` bytes at `buf` end on a whole UTF-8 character: all
+ * of them, less a lead byte and its continuation bytes at the end when
+ * the rest of that character hasn't come yet. */
+static DWORD whole_utf8(const unsigned char *buf, DWORD n)
+{
+    for (DWORD k = 1; k <= 3 && k <= n; k++) {
+        unsigned char b = buf[n - k];
+        if ((b & 0xC0) == 0x80)
+            continue; /* a continuation byte: look further back */
+        DWORD len = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
+        return k < len ? n - k : n;
+    }
+    return n;
+}
+
 /* Copies one pipe to one of our outputs until the app closes it. Bytes go
- * through untouched (UTF-8 stays UTF-8). */
+ * through untouched (UTF-8 stays UTF-8), but never with a character cut
+ * in two across writes: a read ends wherever the pipe had got to, often
+ * inside a character (the app's CRT writes a line in pieces), and a
+ * console shows each half of a character written apart as a "?". The
+ * tail of a cut character waits for the next read; at the end of the
+ * pipe whatever is left goes out as it is. */
 static DWORD WINAPI relay_main(void *arg)
 {
     relay *r = arg;
-    char buf[4096];
-    DWORD got, written;
-    while (ReadFile(r->from, buf, sizeof buf, &got, NULL) && got > 0) {
-        if (r->to && r->to != INVALID_HANDLE_VALUE)
-            WriteFile(r->to, buf, got, &written, NULL);
+    unsigned char buf[4096 + 3];
+    DWORD kept = 0, got, written;
+    bool out = r->to && r->to != INVALID_HANDLE_VALUE;
+    while (ReadFile(r->from, buf + kept, sizeof buf - kept, &got, NULL) && got > 0) {
+        DWORD have = kept + got, whole = whole_utf8(buf, have);
+        if (out && whole)
+            WriteFile(r->to, buf, whole, &written, NULL);
+        kept = have - whole;
+        memmove(buf, buf + whole, kept);
     }
+    if (out && kept)
+        WriteFile(r->to, buf, kept, &written, NULL);
     return 0;
 }
 
