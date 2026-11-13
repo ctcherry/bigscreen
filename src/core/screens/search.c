@@ -45,6 +45,7 @@
 #include "core/screens/poster_grid.h"
 #include "core/screens/screen.h"
 #include "core/screens/series_page.h"
+#include "core/screens/title_model.h"
 #include "core/search_index.h"
 #include "core/util.h"
 
@@ -368,15 +369,8 @@ static void build_info(const bs_core *core, const bs_search_hit *hit, bs_screen_
         bs_library_series series;
         bs_library_series_details d;
         if (bs_library_series_get(db, hit->key, &series, &d)) {
-            bs_model_info *info = bs_model_set_info(model, BS_SUBJECT_SERIES, series.key, series.title);
-            info->year = series.year;
-            info->rating = d.rating;
-            info->season_count = d.season_count;
-            bs_model_info_set_text(&info->overview, d.overview);
-            bs_model_info_set_text(&info->certification, d.certification);
-            bs_model_info_set_image(info, BS_IMAGE_POSTER, series.poster);
-            bs_model_info_set_image(info, BS_IMAGE_FANART, series.fanart);
-            bs_model_info_set_image(info, BS_IMAGE_CLEARLOGO, series.clearlogo);
+            bs_title_facts facts = bs_title_facts_of_series(&series, &d);
+            bs_title_info(model, &facts);
         }
         bs_library_series_free(&series);
         bs_library_series_details_clear(&d);
@@ -384,15 +378,8 @@ static void build_info(const bs_core *core, const bs_search_hit *hit, bs_screen_
         bs_library_movie movie;
         bs_library_movie_details d;
         if (bs_library_movie_get(db, hit->key, &movie, &d)) {
-            bs_model_info *info = bs_model_set_info(model, BS_SUBJECT_MOVIE, movie.key, movie.title);
-            info->year = movie.year;
-            info->runtime_min = movie.runtime_min;
-            info->rating = d.rating;
-            bs_model_info_set_text(&info->overview, d.overview);
-            bs_model_info_set_text(&info->certification, d.certification);
-            bs_model_info_set_image(info, BS_IMAGE_POSTER, movie.poster);
-            bs_model_info_set_image(info, BS_IMAGE_FANART, movie.fanart);
-            bs_model_info_set_image(info, BS_IMAGE_CLEARLOGO, movie.clearlogo);
+            bs_title_facts facts = bs_title_facts_of_movie(&movie, &d);
+            bs_title_info(model, &facts);
         }
         bs_library_movie_free(&movie);
         bs_library_movie_details_clear(&d);
@@ -428,17 +415,18 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     }
     for (size_t i = 0; i < s->hits.count; i++) {
         const bs_search_hit *h = &s->hits.items[i];
-        bs_model_item *item = bs_model_add_item(model, results, BS_CARD_POSTER,
-                                                h->is_series ? BS_SUBJECT_SERIES : BS_SUBJECT_MOVIE, h->key);
-        bs_model_item_set_line(item, 0, "%s", h->title);
-        if (h->year > 0)
-            bs_model_item_set_line(item, 1, "%d", h->year);
+        bs_title_facts facts = {.kind = h->is_series ? BS_SUBJECT_SERIES : BS_SUBJECT_MOVIE,
+                                .key = h->key,
+                                .title = h->title,
+                                .year = h->year,
+                                .rating = -1,
+                                .images = {[BS_IMAGE_POSTER] = h->poster,
+                                           [BS_IMAGE_FANART] = h->fanart,
+                                           [BS_IMAGE_CLEARLOGO] = h->clearlogo}};
+        bs_model_item *item = bs_title_poster_item(model, results, &facts);
         item->badge = bs_xstrdup(h->is_series ? "Series" : "Movie");
         if (!h->is_series) /* the can't-play mark (ticket 21) */
             item->unplayable = bs_library_unplayable(bs_core_library_db(core), BS_SUBJECT_MOVIE, h->key, NULL);
-        bs_model_item_set_image(item, BS_IMAGE_POSTER, h->poster);
-        bs_model_item_set_image(item, BS_IMAGE_FANART, h->fanart);
-        bs_model_item_set_image(item, BS_IMAGE_CLEARLOGO, h->clearlogo);
     }
     model->focus = s->area == AREA_RESULTS ? (bs_focus){results, s->result} : (bs_focus){keyboard, s->key};
     if (s->hits.count)

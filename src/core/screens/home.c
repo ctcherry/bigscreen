@@ -52,6 +52,7 @@
 #include "core/log.h"
 #include "core/screens/screen.h"
 #include "core/screens/series_page.h"
+#include "core/screens/title_model.h"
 #include "core/tunables.h"
 #include "core/util.h"
 
@@ -341,16 +342,25 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
     }
 }
 
+static bs_title_facts home_facts(const bs_home_card *c)
+{
+    bs_title_facts f = {.kind = c->kind,
+                        .key = c->key,
+                        .title = c->title,
+                        .year = c->year,
+                        .runtime_min = c->runtime_min,
+                        .rating = c->rating,
+                        .certification = c->certification,
+                        .overview = c->overview};
+    for (int r = 0; r < BS_IMAGE_ROLE_COUNT; r++)
+        f.images[r] = c->images[r];
+    return f;
+}
+
 static void build_info(bs_screen_model *model, const bs_home_card *c)
 {
-    bs_model_info *info = bs_model_set_info(model, c->kind, c->key, c->title);
-    info->year = c->year;
-    info->runtime_min = c->runtime_min;
-    info->rating = c->rating;
-    bs_model_info_set_text(&info->certification, c->certification);
-    bs_model_info_set_text(&info->overview, c->overview);
-    for (int r = 0; r < BS_IMAGE_ROLE_COUNT; r++)
-        bs_model_info_set_image(info, (bs_image_role)r, c->images[r]);
+    bs_title_facts facts = home_facts(c);
+    bs_title_info(model, &facts);
 }
 
 static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_model *model)
@@ -371,16 +381,21 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
         bool posters = r == BS_HOME_RECENT_MOVIES;
         for (size_t i = 0; i < row->count; i++) {
             const bs_home_card *c = &row->cards[i];
-            bs_model_item *item =
-                bs_model_add_item(model, s, posters ? BS_CARD_POSTER : c->missing ? BS_CARD_MISSING : BS_CARD_LANDSCAPE,
-                                   c->kind, c->key);
-            bs_model_item_set_line(item, 0, "%s", c->title);
-            if (c->label)
-                bs_model_item_set_line(item, 1, "%s", c->label);
-            else if (posters && c->year > 0)
-                bs_model_item_set_line(item, 1, "%d", c->year);
-            for (int role = 0; role < BS_IMAGE_ROLE_COUNT; role++)
-                bs_model_item_set_image(item, (bs_image_role)role, c->images[role]);
+            bs_model_item *item;
+            if (posters) {
+                bs_title_facts facts = home_facts(c);
+                item = bs_title_poster_item(model, s, &facts);
+                if (c->label)
+                    bs_model_item_set_line(item, 1, "%s", c->label);
+            } else {
+                /* A landscape card's second line is the Episode label, not a year. */
+                item = bs_model_add_item(model, s, c->missing ? BS_CARD_MISSING : BS_CARD_LANDSCAPE, c->kind, c->key);
+                bs_model_item_set_line(item, 0, "%s", c->title);
+                if (c->label)
+                    bs_model_item_set_line(item, 1, "%s", c->label);
+                for (int role = 0; role < BS_IMAGE_ROLE_COUNT; role++)
+                    bs_model_item_set_image(item, (bs_image_role)role, c->images[role]);
+            }
             item->progress = c->progress;
             item->runtime_min = c->runtime_min;
             /* The can't-play mark (ticket 21): Next Up keeps its card with it;

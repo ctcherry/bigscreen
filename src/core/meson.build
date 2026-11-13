@@ -59,6 +59,7 @@ core_sources = files(
   'screens/poster_grid.c',
   'screens/series_grid.c',
   'screens/series_page.c',
+  'screens/title_model.c',
   'screens/screens.c',
   'source_checks.c',
   'sources/client.c',

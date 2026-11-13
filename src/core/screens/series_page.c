@@ -35,6 +35,7 @@
  * main button (wayfinder 18). Back is the core's: pop one level.
  */
 #include "core/screens/series_page.h"
+#include "core/screens/title_model.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -553,18 +554,9 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
 {
     const page_state *p = screen->state;
     const bs_library_series *s = &p->series;
-    bs_model_info *info = bs_model_set_info(model, BS_SUBJECT_SERIES, p->key, s->title);
-    info->year = s->year;
-    info->rating = p->details.rating;
-    info->season_count = p->details.season_count;
-    bs_model_info_set_text(&info->overview, p->details.overview);
-    bs_model_info_set_text(&info->certification, p->details.certification);
-    bs_model_info_set_text(&info->tag, p->details.follow == BS_FOLLOW_FOLLOWING ? "Following"
-                                       : p->details.follow == BS_FOLLOW_IGNORED ? "Ignored"
-                                                                                 : NULL);
-    bs_model_info_set_image(info, BS_IMAGE_POSTER, s->poster);
-    bs_model_info_set_image(info, BS_IMAGE_FANART, s->fanart);
-    bs_model_info_set_image(info, BS_IMAGE_CLEARLOGO, s->clearlogo);
+    bs_title_facts facts = bs_title_facts_of_series(s, &p->details);
+    facts.key = p->key;
+    bs_model_info *info = bs_title_info(model, &facts);
 
     /* The reason line above the buttons, for the Episode Play plays (21). */
     if (!p->gone && p->target >= 0 && p->eps.items[p->target].status == BS_EPISODE_PLAYABLE)

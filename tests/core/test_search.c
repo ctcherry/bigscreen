@@ -361,6 +361,22 @@ static void test_results_update_as_the_keyboard_types_and_the_top_hit_drives_the
     test_env_free(env);
 }
 
+static void test_the_information_area_shows_the_follow_state_tag(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "sta");
+    CHECK_STR(model(core)->info.title, "Star Blazers");
+    CHECK(model(core)->info.tag == NULL); /* Automatic: no tag */
+    bs_core_set_follow(core, "tvdb:500", BS_FOLLOW_FOLLOWING);
+    CHECK_STR(model(core)->info.tag, "Following");
+    bs_core_set_follow(core, "tvdb:500", BS_FOLLOW_IGNORED);
+    CHECK_STR(model(core)->info.tag, "Ignored");
+    bs_core_set_follow(core, "tvdb:500", BS_FOLLOW_AUTOMATIC);
+    CHECK(model(core)->info.tag == NULL);
+    test_env_free(env);
+}
+
 static void test_right_from_the_last_column_enters_the_results_and_left_comes_back(void)
 {
     test_env *env = test_env_new();
@@ -1014,6 +1030,7 @@ int main(void)
     RUN(test_slash_opens_search_from_a_page_and_not_from_the_menu);
     RUN(test_the_query_results_and_focus_are_kept_after_visiting_a_title);
     RUN(test_the_query_survives_a_visit_to_another_section);
+    RUN(test_the_information_area_shows_the_follow_state_tag);
     RUN(test_the_index_follows_the_catalog);
     RUN(test_the_ascii_fast_path_gives_what_the_reference_gives);
     RUN(test_letters_the_keyboard_cannot_type_fold_to_ones_it_can);
