@@ -755,9 +755,16 @@ static bool dispatch_action(bs_core *core, const bs_action_event *event)
     /* "/" from anywhere: no screen wanted it (playback and overlays do), so
      * open the Search section; Back there comes back to this section
      * (Windows ticket 54). Only where there is a rail to open it from: never
-     * away from the Error page or "Getting your library…". */
-    if (event->action == BS_ACTION_SEARCH && !bs_core_overlay_on_top(core) && bs_core_rail_present(core)) {
-        bs_rail_open_search(core, &core->rail);
+     * away from the Error page or "Getting your library…". `home` (a
+     * remote's Home key) opens the Home section the same way (CS-4). */
+    if ((event->action == BS_ACTION_SEARCH || event->action == BS_ACTION_HOME) && !bs_core_overlay_on_top(core) &&
+        bs_core_rail_present(core)) {
+        if (event->action == BS_ACTION_SEARCH) {
+            bs_rail_open_search(core, &core->rail);
+        } else {
+            core->rail.search_back = false; /* as opening a section from the rail does */
+            bs_rail_select(core, &core->rail, BS_RAIL_HOME);
+        }
         core->model_dirty = true;
         return true;
     }

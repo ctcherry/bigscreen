@@ -483,6 +483,37 @@ static void test_right_from_the_last_column_enters_the_results_and_left_comes_ba
     test_env_free(env);
 }
 
+/* first / last (Home and End on a keyboard): the ends of the results; nothing
+ * while focus is on the on-screen keyboard (CS-4, batch 12 answer 5). */
+static void test_first_and_last_go_to_the_ends_of_the_results_and_leave_the_keyboard_alone(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "star");
+    CHECK_INT(results(core)->item_count, 5);
+    CHECK_STR(focused_line(core), "A");
+    uint64_t r0 = model(core)->revision;
+    press(core, BS_ACTION_LAST);
+    press(core, BS_ACTION_FIRST);
+    CHECK(model(core)->revision == r0);
+    CHECK_INT(model(core)->focus.section, 1);
+    CHECK_STR(focused_line(core), "A");
+    CHECK_STR(query(core), "star");
+    press_n(core, BS_ACTION_RIGHT, 6); /* into the results */
+    CHECK_STR(focused_line(core), "Star Blazers");
+    press(core, BS_ACTION_LAST);
+    CHECK_INT(model(core)->focus.section, 2);
+    CHECK_STR(focused_line(core), "Wars of Stars");
+    CHECK_STR(model(core)->info.title, "Wars of Stars");
+    uint64_t r1 = model(core)->revision;
+    press(core, BS_ACTION_LAST); /* already there: nothing changes */
+    CHECK(model(core)->revision == r1);
+    press(core, BS_ACTION_FIRST);
+    CHECK_STR(focused_line(core), "Star Blazers");
+    CHECK_INT(top_kind(core), BS_SCREEN_search);
+    test_env_free(env);
+}
+
 static void test_no_matches_says_so_and_focus_stays_on_the_keyboard(void)
 {
     test_env *env = test_env_new();
@@ -1315,6 +1346,7 @@ int main(void)
     RUN(test_the_on_screen_keys_type_space_delete_and_clear);
     RUN(test_results_update_as_the_keyboard_types_and_the_top_hit_drives_the_information_area);
     RUN(test_right_from_the_last_column_enters_the_results_and_left_comes_back);
+    RUN(test_first_and_last_go_to_the_ends_of_the_results_and_leave_the_keyboard_alone);
     RUN(test_no_matches_says_so_and_focus_stays_on_the_keyboard);
     RUN(test_escape_goes_back_and_never_deletes);
     RUN(test_backspace_deletes_with_the_os_repeat_and_does_nothing_when_empty);

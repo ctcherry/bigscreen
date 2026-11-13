@@ -162,6 +162,90 @@ static void test_up_and_down_move_the_cursor_and_never_wrap(void)
     test_env_free(env);
 }
 
+/* first / last (Home and End on a keyboard) while the rail has focus: its
+ * first and last entry, the Notices entry when there is one (CS-4). The
+ * grid behind it never moves. */
+static void test_first_and_last_move_the_rail_cursor_while_it_has_focus(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 20);
+    press(core, BS_ACTION_RIGHT); /* poster 1, so the grid's first would be a move */
+    press(core, BS_ACTION_BACK);  /* to the rail, leaving the grid on poster 1 */
+    CHECK(model(core)->rail.focused);
+    CHECK_INT(model(core)->rail.focus_entry, BS_RAIL_MOVIES);
+    press(core, BS_ACTION_LAST);
+    CHECK_INT(model(core)->rail.focus_entry, BS_RAIL_SEARCH);
+    press(core, BS_ACTION_FIRST);
+    CHECK_INT(model(core)->rail.focus_entry, BS_RAIL_HOME);
+    bs_core_notice_raise(core, "test-a", "First.");
+    press(core, BS_ACTION_LAST);
+    CHECK_INT(model(core)->rail.focus_entry, BS_RAIL_ENTRY_COUNT); /* "1 notice" */
+    CHECK(model(core)->rail.focused);
+    CHECK_INT(model(core)->rail.current, BS_RAIL_MOVIES);
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    press(core, BS_ACTION_FIRST);
+    press(core, BS_ACTION_RIGHT);
+    CHECK_INT(focused_index(core), 1); /* the grid never moved */
+    test_env_free(env);
+}
+
+/* `home` (a remote's Home key) opens the Home section from anywhere with a
+ * rail and no Menu or dialog over it (CS-4). */
+static void test_home_opens_the_home_section_from_anywhere(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 3);
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    press(core, BS_ACTION_HOME); /* from the Movies grid */
+    CHECK_INT(top_kind(core), BS_SCREEN_home);
+    CHECK_INT(model(core)->rail.current, BS_RAIL_HOME);
+    CHECK_INT(model(core)->screen_count, 1);
+    press(core, BS_ACTION_HOME); /* on Home already: stays */
+    CHECK_INT(top_kind(core), BS_SCREEN_home);
+
+    press(core, BS_ACTION_LEFT); /* to the rail (Home's rows are empty: maybe already there) */
+    CHECK(model(core)->rail.focused);
+    press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_SELECT); /* Movies */
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    press(core, BS_ACTION_HOME); /* from a Movie page: it is popped */
+    CHECK_INT(top_kind(core), BS_SCREEN_home);
+    CHECK_INT(model(core)->screen_count, 1);
+    press(core, BS_ACTION_LEFT);
+    press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_SELECT); /* back to Movies: the page is gone, the grid kept its place */
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    CHECK_INT(model(core)->screen_count, 1);
+
+    press(core, BS_ACTION_SEARCH);
+    CHECK_INT(top_kind(core), BS_SCREEN_search);
+    press(core, BS_ACTION_HOME); /* from Search */
+    CHECK_INT(top_kind(core), BS_SCREEN_home);
+    CHECK(!bs_core_rail(core)->search_back); /* Back from Search later does not come here */
+
+    press(core, BS_ACTION_LEFT);
+    press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_SELECT); /* Movies */
+    press(core, BS_ACTION_SELECT); /* a Movie page */
+    press(core, BS_ACTION_MENU);
+    CHECK(model(core)->overlay.active);
+    press(core, BS_ACTION_HOME); /* not while the Menu is up */
+    CHECK(model(core)->overlay.active);
+    CHECK_INT(top_kind(core), BS_SCREEN_menu);
+    CHECK_INT(model(core)->rail.current, BS_RAIL_MOVIES);
+    test_env_free(env);
+
+    env = test_env_new();
+    core = test_env_launch(env); /* no config: the Error page */
+    CHECK_INT(top_kind(core), BS_SCREEN_error_page);
+    press(core, BS_ACTION_HOME); /* not on the Error page */
+    CHECK_INT(top_kind(core), BS_SCREEN_error_page);
+    CHECK_INT(model(core)->screen_count, 1);
+    test_env_free(env);
+}
+
 static void test_left_on_the_rail_goes_nowhere(void)
 {
     test_env *env = test_env_new();
@@ -483,6 +567,8 @@ int main(void)
     RUN(test_right_from_the_rail_returns_to_the_contents_last_focus);
     RUN(test_while_the_rail_has_focus_content_actions_do_not_reach_the_grid);
     RUN(test_up_and_down_move_the_cursor_and_never_wrap);
+    RUN(test_first_and_last_move_the_rail_cursor_while_it_has_focus);
+    RUN(test_home_opens_the_home_section_from_anywhere);
     RUN(test_left_on_the_rail_goes_nowhere);
     RUN(test_select_opens_a_section_and_hands_focus_to_it);
     RUN(test_opening_movies_again_returns_to_where_the_grid_was_left);

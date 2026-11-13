@@ -265,6 +265,49 @@ static void test_select_on_the_main_button_or_a_row_plays_that_episode(void)
     test_env_free(env);
 }
 
+/* first / last (Home and End on a keyboard) in the Episode list: the ends of
+ * the selected Season (CS-4). */
+static void test_first_and_last_go_to_the_ends_of_the_episode_list(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    CHECK(open_series(core, "tvdb:100"));
+    CHECK(focus_row(core, "Season 2", S(2, 2)));
+    press(core, BS_ACTION_LAST);
+    CHECK_INT(focused_section(core), BS_SECTION_EPISODE_LIST);
+    CHECK_STR(focused_line(core), S(2, 6)); /* an unaired row is still a row */
+    uint64_t r0 = model(core)->revision;
+    press(core, BS_ACTION_LAST); /* already there: nothing changes */
+    CHECK(model(core)->revision == r0);
+    press(core, BS_ACTION_FIRST);
+    CHECK_STR(focused_line(core), S(2, 1));
+    CHECK_STR(selected_tab(core), "Season 2");
+    test_env_free(env);
+}
+
+/* Nothing on the main button or the Season tabs (batch 12 answer 5). */
+static void test_first_and_last_do_nothing_on_the_button_and_the_tabs(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    CHECK(open_series(core, "tvdb:100"));
+    CHECK_INT(focused_section(core), BS_SECTION_BUTTONS);
+    uint64_t r0 = model(core)->revision;
+    press(core, BS_ACTION_FIRST);
+    press(core, BS_ACTION_LAST);
+    CHECK(model(core)->revision == r0);
+    CHECK_INT(focused_section(core), BS_SECTION_BUTTONS);
+    CHECK(select_tab(core, "Season 2"));
+    uint64_t r1 = model(core)->revision;
+    press(core, BS_ACTION_FIRST);
+    press(core, BS_ACTION_LAST);
+    CHECK(model(core)->revision == r1);
+    CHECK_INT(focused_section(core), BS_SECTION_TABS);
+    CHECK_STR(selected_tab(core), "Season 2");
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    test_env_free(env);
+}
+
 /* ---- Multi-episode files --------------------------------------------------------- */
 
 static void test_a_multi_episode_file_is_one_row_labelled_with_its_range(void)
@@ -428,5 +471,7 @@ int main(void)
     RUN(test_the_follow_state_tag_shows_when_not_automatic);
     RUN(test_back_returns_to_the_grid_on_the_same_poster);
     RUN(test_the_grid_ticks_a_series_once_every_regular_episode_with_a_file_is_watched);
+    RUN(test_first_and_last_go_to_the_ends_of_the_episode_list);
+    RUN(test_first_and_last_do_nothing_on_the_button_and_the_tabs);
     return test_report();
 }

@@ -295,7 +295,8 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
      * Search does nothing with (Shift alone, whose capital letter types
      * over the selection next) leaves it (CS-3). */
     bool acts = bs_action_is_direction(action) || action == BS_ACTION_SELECT || action == BS_ACTION_PAGE_UP ||
-                action == BS_ACTION_PAGE_DOWN;
+                action == BS_ACTION_PAGE_DOWN ||
+                (s->area == AREA_RESULTS && (action == BS_ACTION_FIRST || action == BS_ACTION_LAST));
     if (s->selected && acts) {
         s->selected = false;
         bs_core_model_changed(core);
@@ -349,6 +350,13 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
         if (paged < 0)
             return false;
         s->result = paged;
+        return true;
+    }
+    int end = bs_action_list_end(action, (int)s->hits.count); /* first / last (CS-4) */
+    if (end >= 0) {
+        if (s->result == end)
+            return false;
+        s->result = end;
         return true;
     }
     if (!bs_action_is_direction(action))

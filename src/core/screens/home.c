@@ -329,6 +329,14 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
             h->col[h->row] = col + BS_ROW_PAGE_CARDS < last ? col + BS_ROW_PAGE_CARDS : last;
         return h->col[h->row] != col;
     }
+    case BS_ACTION_FIRST: /* the ends of the focused row (CS-4) */
+    case BS_ACTION_LAST: {
+        int end = bs_action_list_end(event->action, (int)row_len(h, h->row));
+        if (end < 0 || h->col[h->row] == (size_t)end)
+            return false;
+        h->col[h->row] = (size_t)end;
+        return true;
+    }
     case BS_ACTION_UP:
     case BS_ACTION_DOWN: {
         int step = event->action == BS_ACTION_UP ? -1 : 1;

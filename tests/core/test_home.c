@@ -619,6 +619,37 @@ static void test_the_rows_come_in_order_and_up_down_move_between_them(void)
     test_env_free(env);
 }
 
+/* first / last (Home and End on a keyboard): the ends of the focused row,
+ * which keep their positions when focus moves to another row (CS-4). */
+static void test_first_and_last_go_to_the_ends_of_the_focused_row(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {a_movie(1, "Paused", OLD), a_movie(2, "New A", days_ago(1)), a_movie(3, "New B", days_ago(2)),
+                           a_movie(4, "New C", days_ago(3))};
+    start(env, movies, 4, NULL, 0);
+    bs_core *core = seed_all(env, sql_of(resume_row("tmdb:1", 600000, DAY), NULL));
+    CHECK_ROWS(core, "Continue Watching | Recently Added Movies");
+    press(core, BS_ACTION_DOWN);
+    CHECK_STR(focused_row_title(core), "Recently Added Movies");
+    uint64_t r0 = model(core)->revision;
+    press(core, BS_ACTION_FIRST); /* already there: nothing changes */
+    CHECK(model(core)->revision == r0);
+    press(core, BS_ACTION_LAST);
+    CHECK_STR(focused_line(core, 0), "New C");
+    press(core, BS_ACTION_UP);
+    CHECK_STR(focused_row_title(core), "Continue Watching");
+    press(core, BS_ACTION_LAST); /* a one-card row: nothing to move */
+    CHECK_STR(focused_line(core, 0), "Paused");
+    press(core, BS_ACTION_DOWN);
+    CHECK_STR(focused_line(core, 0), "New C"); /* the row kept its position */
+    press(core, BS_ACTION_FIRST);
+    CHECK_STR(focused_row_title(core), "Recently Added Movies");
+    CHECK_STR(focused_line(core, 0), "New A");
+    CHECK(!model(core)->rail.focused);
+    CHECK_INT(top_kind(core), BS_SCREEN_home);
+    test_env_free(env);
+}
+
 /* The wheel (Windows ticket 46): down and up move between the rows, a row
  * a notch, clamped at the first and last. The rows slide up under a still
  * pointer as focus goes down (the focused row sits at the top), so each
@@ -983,6 +1014,7 @@ int main(void)
     RUN(test_rows_never_repeat_a_series_or_movie);
     RUN(test_each_row_is_capped_at_20);
     RUN(test_the_rows_come_in_order_and_up_down_move_between_them);
+    RUN(test_first_and_last_go_to_the_ends_of_the_focused_row);
     RUN(test_the_wheel_moves_between_the_rows_both_ways);
     RUN(test_the_information_area_follows_focus);
     RUN(test_select_on_a_recently_added_episode_opens_its_series_page_on_it);
