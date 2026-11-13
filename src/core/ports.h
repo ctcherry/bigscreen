@@ -121,6 +121,9 @@ typedef struct bs_http_request {
     const char *url;
     const char *api_key; /* sent as X-Api-Key; may be NULL */
     int timeout_ms;
+    /* A reply larger than this fails ("reply too large"); 0 = the
+     * adapter's own limit (256 MB, for the catalog). */
+    size_t max_body;
 } bs_http_request;
 
 typedef struct bs_http_response {
@@ -364,6 +367,12 @@ typedef struct bs_artwork_port {
     void (*forget)(void *self, const char *handle);
     /* Holds downloads while playback runs (spec: images wait until it stops). */
     void (*set_paused)(void *self, bool paused);
+    /* Deletes every cached file whose handle is not one of these `count`
+     * (the catalog's every handle), in the background: what a forget
+     * missed (one overtaken by a download in progress, or still queued at
+     * exit; PL-8). The core calls it once a run, after the first good sync
+     * of both Catalog Sources, and never with an empty set. May be NULL. */
+    void (*keep_only)(void *self, const char *const *handles, size_t count);
 } bs_artwork_port;
 
 /* ---- All six ---------------------------------------------------------------- */

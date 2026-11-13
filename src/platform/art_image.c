@@ -93,44 +93,87 @@ static void free_taps(taps *t)
 static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 static inline uint8_t to_byte(float v) { return (uint8_t)(v <= 0 ? 0 : v >= 255 ? 255 : v + 0.5f); }
 
-bs_image bs_image_resize(const bs_image *src, int w, int h)
+/* Both passes over float pixels of c channels, into `out` (w * h * c
+ * floats). With `premultiply` (4 channels), colour is multiplied by alpha
+ * (0..1) as it is read, so it is summed weighted by alpha. */
+static void resample(const bs_image *src, int w, int h, const taps *tx, const taps *ty, bool premultiply, float *out)
 {
     int c = src->channels;
-    bs_image out = bs_image_new(w, h, c);
-    if (!src->px || src->w <= 0 || src->h <= 0)
-        return out;
-    /* Horizontal pass into floats (src->h rows of w), then vertical. */
-    taps tx = make_taps(src->w, w), ty = make_taps(src->h, h);
     float *mid = bs_xmalloc(sizeof(float) * (size_t)w * (size_t)src->h * (size_t)c);
     for (int y = 0; y < src->h; y++) {
         const uint8_t *row = src->px + (size_t)y * src->w * c;
         float *mrow = mid + (size_t)y * w * c;
         for (int x = 0; x < w; x++) {
             float acc[4] = {0};
-            for (int k = 0; k < tx.count[x]; k++) {
-                float wt = tx.weights[tx.offset[x] + k];
-                const uint8_t *p = row + (size_t)clampi(tx.first[x] + k, 0, src->w - 1) * c;
+            for (int k = 0; k < tx->count[x]; k++) {
+                float wt = tx->weights[tx->offset[x] + k];
+                const uint8_t *p = row + (size_t)clampi(tx->first[x] + k, 0, src->w - 1) * c;
+                float a = premultiply ? p[3] / 255.0f : 1.0f;
                 for (int ch = 0; ch < c; ch++)
-                    acc[ch] += wt * p[ch];
+                    acc[ch] += wt * p[ch] * (ch < 3 ? a : 1.0f);
             }
             memcpy(mrow + (size_t)x * c, acc, sizeof(float) * (size_t)c);
         }
     }
     for (int y = 0; y < h; y++) {
-        uint8_t *orow = out.px + (size_t)y * w * c;
+        float *orow = out + (size_t)y * w * c;
         for (int x = 0; x < w; x++) {
             float acc[4] = {0};
-            for (int k = 0; k < ty.count[y]; k++) {
-                float wt = ty.weights[ty.offset[y] + k];
-                const float *p = mid + ((size_t)clampi(ty.first[y] + k, 0, src->h - 1) * w + x) * c;
+            for (int k = 0; k < ty->count[y]; k++) {
+                float wt = ty->weights[ty->offset[y] + k];
+                const float *p = mid + ((size_t)clampi(ty->first[y] + k, 0, src->h - 1) * w + x) * c;
                 for (int ch = 0; ch < c; ch++)
                     acc[ch] += wt * p[ch];
             }
-            for (int ch = 0; ch < c; ch++)
-                orow[(size_t)x * c + ch] = to_byte(acc[ch]);
+            memcpy(orow + (size_t)x * c, acc, sizeof(float) * (size_t)c);
         }
     }
     free(mid);
+}
+
+static bool opaque(const bs_image *img)
+{
+    size_t n = (size_t)img->w * img->h;
+    for (size_t i = 0; i < n; i++)
+        if (img->px[i * 4 + 3] != 255)
+            return false;
+    return true;
+}
+
+bs_image bs_image_resize(const bs_image *src, int w, int h)
+{
+    int c = src->channels;
+    bs_image out = bs_image_new(w, h, c);
+    if (!src->px || src->w <= 0 || src->h <= 0)
+        return out;
+    taps tx = make_taps(src->w, w), ty = make_taps(src->h, h);
+    size_t n = (size_t)w * h;
+    float *plain = bs_xmalloc(sizeof(float) * n * (size_t)c);
+    resample(src, w, h, &tx, &ty, false, plain);
+    /* PL-15: with alpha, colour is weighted by it (premultiplied, then
+     * divided back out), so the colour under transparent pixels (black,
+     * in most PNGs) doesn't darken the edges. Where everything summed is
+     * transparent, the plain average stands (a JPEG made from the image
+     * drops alpha and shows it). */
+    float *weighted = NULL;
+    if (c == 4 && !opaque(src)) {
+        weighted = bs_xmalloc(sizeof(float) * n * 4);
+        resample(src, w, h, &tx, &ty, true, weighted);
+    }
+    for (size_t i = 0; i < n; i++) {
+        const float *p = plain + i * c;
+        uint8_t *o = out.px + i * c;
+        for (int ch = 0; ch < c; ch++)
+            o[ch] = to_byte(p[ch]);
+        if (weighted) {
+            float a = weighted[i * 4 + 3] / 255.0f; /* the same alpha as plain's */
+            if (a > 1e-4f)
+                for (int ch = 0; ch < 3; ch++)
+                    o[ch] = to_byte(weighted[i * 4 + ch] / a);
+        }
+    }
+    free(plain);
+    free(weighted);
     free_taps(&tx);
     free_taps(&ty);
     return out;
@@ -187,16 +230,6 @@ void bs_image_blur(bs_image *img, int radius)
             box_line(img->px + (size_t)x * c, img->h, (size_t)img->w * c, c, radius, tmp);
     }
     free(tmp);
-}
-
-void bs_image_darken(bs_image *img, float factor)
-{
-    size_t n = (size_t)img->w * img->h;
-    for (size_t i = 0; i < n; i++) {
-        uint8_t *p = img->px + i * img->channels;
-        for (int ch = 0; ch < 3; ch++)
-            p[ch] = to_byte(p[ch] * factor);
-    }
 }
 
 static float smoothstep(float e0, float e1, float x)
@@ -292,9 +325,23 @@ int bs_image_add_mips(bs_image *img)
             const uint8_t *r1 = src + (size_t)(2 * y + 1 < sh ? 2 * y + 1 : 2 * y) * sw * 4;
             for (int x = 0; x < dw; x++) {
                 size_t x0 = (size_t)(2 * x) * 4, x1 = (size_t)(2 * x + 1 < sw ? 2 * x + 1 : 2 * x) * 4;
-                for (int c = 0; c < 4; c++)
-                    dst[((size_t)y * dw + x) * 4 + c] =
-                        (uint8_t)((r0[x0 + c] + r0[x1 + c] + r1[x0 + c] + r1[x1 + c] + 2) / 4);
+                const uint8_t *q[4] = {r0 + x0, r0 + x1, r1 + x0, r1 + x1};
+                uint8_t *d = dst + ((size_t)y * dw + x) * 4;
+                unsigned alpha = q[0][3] + q[1][3] + q[2][3] + q[3][3];
+                d[3] = (uint8_t)((alpha + 2) / 4);
+                /* PL-15: colour weighted by alpha (for opaque pixels the
+                 * same as the plain average, to the bit); all four
+                 * transparent, the plain average. */
+                for (int c = 0; c < 3; c++) {
+                    if (alpha) {
+                        unsigned sum = 0;
+                        for (int k = 0; k < 4; k++)
+                            sum += (unsigned)q[k][c] * q[k][3];
+                        d[c] = (uint8_t)((sum + alpha / 2) / alpha);
+                    } else {
+                        d[c] = (uint8_t)((q[0][c] + q[1][c] + q[2][c] + q[3][c] + 2) / 4);
+                    }
+                }
             }
         }
     }

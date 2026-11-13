@@ -379,6 +379,38 @@ static unsigned find_gen(const char *dir)
     return best;
 }
 
+/* PL-13: broken packs set aside (art.v1.pack.bad, art.v1.<n>.pack.bad),
+ * each as large as the art cache, are deleted at the next good open but
+ * the newest (by its last write; the one a report would ask about). */
+static void drop_old_bad(const char *dir)
+{
+    bs_osfile_entry *list = NULL;
+    size_t n = 0;
+    if (bs_osfile_list_files(dir, &list, &n) != 0)
+        return;
+    const size_t stem = strlen(PACK_STEM "."), tail = strlen(".pack.bad");
+    bool *bad = bs_xcalloc(n + 1, sizeof *bad);
+    size_t newest = n;
+    for (size_t i = 0; i < n; i++) {
+        size_t len = strlen(list[i].name);
+        /* "art.v1" + ".pack.bad" at the least, the generation between */
+        bad[i] = strncmp(list[i].name, PACK_STEM ".", stem) == 0 && len + 1 >= stem + tail &&
+                 strcmp(list[i].name + len - tail, ".pack.bad") == 0;
+        if (bad[i] && (newest == n || list[i].mtime > list[newest].mtime ||
+                       (list[i].mtime == list[newest].mtime && strcmp(list[i].name, list[newest].name) > 0)))
+            newest = i;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (bad[i] && i != newest) {
+            char *p = bs_path_join(bs_host_fs()->path_style, dir, list[i].name);
+            bs_osfile_remove(p);
+            free(p);
+        }
+    }
+    free(bad);
+    bs_osfile_list_free(list, n);
+}
+
 static void write_header(unsigned char *h, unsigned gen)
 {
     memcpy(h, PACK_MAGIC, 8);
@@ -714,6 +746,7 @@ static bs_art_backend *pk_open(const char *dir, bool *broken, double *open_ms, d
         BS_LOG_I("art", "art store: read %lld bytes past its index", good - from);
     *open_ms = (double)(t1 - t0) / 1e6;
     *index_ms = (double)(t2 - t1) / 1e6;
+    drop_old_bad(dir);
     return &s->base;
 }
 

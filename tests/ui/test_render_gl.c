@@ -685,11 +685,14 @@ static void case_fb_grows_thread(void)
 
 /* ---- textures.c: a file that won't decode vs no file (UR-13) ---------------- */
 
+/* No file is hurried; a file that won't decode is logged once and made
+ * again (bs_artwork_remake), not hurried: hurrying finds it on file. */
+
 static void case_bad_file(void)
 {
     bs_textures *tc = new_textures();
     bs_textures_set_artwork(tc, (bs_artwork *)tc); /* any non-NULL: the stub counts */
-    int hurried[2] = {atomic_load(&rgl_hurries[0]), atomic_load(&rgl_hurries[1])};
+    int hurried[2] = {atomic_load(&rgl_hurries[0]), atomic_load(&rgl_hurries[1])}, remakes = atomic_load(&rgl_remakes);
     int lines = atomic_load(&bad_lines);
     bool bad_drawn = false, missing_drawn = false;
     double t0 = now_ms();
@@ -706,13 +709,15 @@ static void case_bad_file(void)
     }
     bs_textures_destroy(tc);
     int missing_n = atomic_load(&rgl_hurries[0]) - hurried[0], bad_n = atomic_load(&rgl_hurries[1]) - hurried[1];
+    remakes = atomic_load(&rgl_remakes) - remakes;
     lines = atomic_load(&bad_lines) - lines;
-    fprintf(stderr, "  1.3 s on screen, loaded twice: no file hurried %d times, the bad file %d times; the bad file "
-                    "logged %d times\n",
-            missing_n, bad_n, lines);
+    fprintf(stderr, "  1.3 s on screen, loaded twice: no file hurried %d times, the bad file %d times and remade %d "
+                    "times; the bad file logged %d times\n",
+            missing_n, bad_n, remakes, lines);
     CHECK(!bad_drawn && !missing_drawn);
     CHECK(missing_n >= 2); /* at once, and again a second later */
     CHECK_INT(bad_n, 0);
+    CHECK(remakes >= 1); /* the pipeline makes it once a run, however often asked */
     CHECK_INT(lines, 1);
 }
 

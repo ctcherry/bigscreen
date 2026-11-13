@@ -1,6 +1,7 @@
 /* The Artwork Pipeline's pure pixel work (resize, cover crop, blur, the
  * baked backdrop). No files, codecs or GL. */
 #include <stdlib.h>
+#include <string.h>
 
 #include "../test.h"
 #include "platform/art_image.h"
@@ -99,17 +100,44 @@ static void test_upscaling_interpolates(void)
     bs_image_free(&src);
 }
 
-static void test_alpha_is_resampled_too(void)
+/* A white logo on transparent black (RGB 0 under alpha 0, the usual PNG):
+ * a downscaled edge pixel is white at part alpha, not grey (PL-15), since
+ * colour is weighted by alpha. Alpha itself is resampled like colour. */
+static void test_alpha_is_resampled_and_weights_colour(void)
 {
     bs_image src = solid(20, 20, 4, 255, 255, 255);
     for (int y = 0; y < 20; y++)
-        for (int x = 0; x < 10; x++)
-            px(&src, x, y)[3] = 0;
+        for (int x = 0; x < 10; x++) {
+            uint8_t *p = px(&src, x, y);
+            p[0] = p[1] = p[2] = p[3] = 0;
+        }
     bs_image out = bs_image_resize(&src, 4, 4);
     CHECK_INT(out.channels, 4);
     CHECK_INT(px(&out, 0, 0)[3], 0);
     CHECK_INT(px(&out, 3, 3)[3], 255);
+    int edges = 0;
+    for (int x = 0; x < 4; x++) {
+        const uint8_t *p = px(&out, x, 2);
+        if (p[3] > 0 && p[3] < 255) {
+            edges++;
+            CHECK_INT(p[0], 255);
+            CHECK_INT(p[1], 255);
+            CHECK_INT(p[2], 255);
+        }
+    }
+    CHECK(edges > 0); /* the edge is there to see */
     bs_image_free(&out);
+    /* Fully transparent everywhere: the colour is averaged as it was (a
+     * JPEG made from it drops the alpha and shows that colour). */
+    bs_image clear = solid(8, 8, 4, 40, 80, 120);
+    for (int i = 0; i < 64; i++)
+        clear.px[i * 4 + 3] = 0;
+    out = bs_image_resize(&clear, 2, 2);
+    CHECK_INT(px(&out, 1, 1)[0], 40);
+    CHECK_INT(px(&out, 1, 1)[2], 120);
+    CHECK_INT(px(&out, 1, 1)[3], 0);
+    bs_image_free(&out);
+    bs_image_free(&clear);
     bs_image_free(&src);
 }
 
@@ -148,17 +176,6 @@ static void test_blur_spreads_a_point_and_keeps_flat_areas(void)
     CHECK_INT(px(&flat, 0, 0)[0], 90);
     CHECK_INT(px(&flat, 4, 4)[0], 90);
     bs_image_free(&flat);
-}
-
-static void test_darken_scales_colour_not_alpha(void)
-{
-    bs_image img = solid(2, 2, 4, 200, 100, 50);
-    bs_image_darken(&img, 0.5f);
-    CHECK_INT(px(&img, 1, 1)[0], 100);
-    CHECK_INT(px(&img, 1, 1)[1], 50);
-    CHECK_INT(px(&img, 1, 1)[2], 25);
-    CHECK_INT(px(&img, 1, 1)[3], 255);
-    bs_image_free(&img);
 }
 
 /* The backdrop is dimmed everywhere, and darkest toward the bottom left. */
@@ -223,10 +240,10 @@ static void test_mip_chain_matches_gl_sizes_and_averages(void)
     px(&img, 1, 1)[3] = 0;
     CHECK_INT(bs_image_add_mips(&img), 3);
     const uint8_t *l1 = img.px + 60, *l2 = img.px + 68;
-    CHECK_INT(l1[0], 55);  /* (0 + 10 + 100 + 110) / 4: rows 0-1, columns 0-1 */
+    CHECK_INT(l1[0], 37);  /* (0 + 10 + 100) / 3: rows 0-1, columns 0-1; the transparent 110 doesn't count */
     CHECK_INT(l1[4], 75);  /* columns 2-3; column 4 and row 2 are left out */
     CHECK_INT(l1[3], 191); /* one transparent pixel of four: (3 * 255 + 2) / 4 */
-    CHECK_INT(l2[0], 65);  /* the 1x1 averages the 2x1 */
+    CHECK_INT(l2[0], 59);  /* the 1x1 averages the 2x1: (37 * 191 + 75 * 255) / (191 + 255) */
     CHECK_INT(l1[7], 255);
     bs_image_free(&img);
     /* A flat colour stays flat all the way down. */
@@ -238,6 +255,15 @@ static void test_mip_chain_matches_gl_sizes_and_averages(void)
     CHECK_INT(last[2], 50);
     CHECK_INT(last[3], 255);
     bs_image_free(&flat);
+    /* PL-15: white on transparent black stays white at the edge. */
+    bs_image logo = solid(2, 2, 4, 255, 255, 255);
+    memset(px(&logo, 0, 0), 0, 4);
+    memset(px(&logo, 0, 1), 0, 4);
+    CHECK_INT(bs_image_add_mips(&logo), 2);
+    const uint8_t *edge = logo.px + 16;
+    CHECK_INT(edge[0], 255);
+    CHECK_INT(edge[3], 128); /* (2 * 255 + 2) / 4 */
+    bs_image_free(&logo);
 }
 
 int main(void)
@@ -246,10 +272,9 @@ int main(void)
     RUN(test_resizing_a_flat_image_keeps_its_colour);
     RUN(test_downscaling_averages_detail);
     RUN(test_upscaling_interpolates);
-    RUN(test_alpha_is_resampled_too);
+    RUN(test_alpha_is_resampled_and_weights_colour);
     RUN(test_cover_crops_the_centre);
     RUN(test_blur_spreads_a_point_and_keeps_flat_areas);
-    RUN(test_darken_scales_colour_not_alpha);
     RUN(test_the_baked_backdrop_darkens_toward_the_left_and_bottom);
     RUN(test_the_baked_foot_darkens_toward_the_bottom);
     RUN(test_gradient_runs_top_to_bottom);

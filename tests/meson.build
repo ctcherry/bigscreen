@@ -325,6 +325,17 @@ test('test_art_io',
   suite: 'platform',
 )
 
+# tests/platform/: decoding the images a Catalog Source sends (PL-6,
+# PL-22): huge headers refused, truncated and corrupt files, CMYK, the
+# JPEG scale step. The test makes its images with libjpeg and libwebp.
+test('test_art_codec',
+  executable('test_art_codec', files('platform/test_art_codec.c'),
+    include_directories: src_inc,
+    dependencies: [artwork_dep, jpeg_dep, webp_dep],
+  ),
+  suite: 'platform',
+)
+
 # tests/platform/: the real Artwork port's queue (ticket 29), with its own
 # download function in place of the network thread; no network or codecs
 # (every download answers 404).
