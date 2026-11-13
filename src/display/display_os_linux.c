@@ -5,18 +5,22 @@
  *
  * The watcher is a small thread that polls the connection's fd and calls
  * `wake` when something arrives, then waits until the loop has pumped it,
- * so it never spins on unread data.
+ * so it never spins on unread data. It also calls `wake` once at the
+ * deadline bs_display_os_wake_after sets (the adapter's on a request in
+ * flight).
  */
 #include "display/display_os.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "display/display.h"
@@ -36,7 +40,15 @@ struct bs_display_os {
     pthread_cond_t drained;
     uint64_t drain_gen;
     bool stopping;
+    int64_t wake_at_ms; /* wake_after's deadline, monotonic ms; 0 = none. Under `lock`. */
 };
+
+static int64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
 bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
 {
@@ -69,6 +81,8 @@ void bs_display_os_close(bs_display_os *os)
 const char *bs_display_os_label(bs_display_os *os) { return bs_display_backend_label(os->d); }
 
 bool bs_display_os_can_switch(bs_display_os *os) { return bs_display_backend_of(os->d) != BS_DISPLAY_BACKEND_NONE; }
+
+void bs_display_os_lost_reason(bs_display_os *os, char *out, size_t size) { bs_display_lost_reason(os->d, out, size); }
 
 bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_display_os_info *out)
 {
@@ -157,15 +171,44 @@ static void *watch(void *arg)
 {
     bs_display_os *os = arg;
     for (;;) {
+        pthread_mutex_lock(&os->lock);
+        int64_t at = os->wake_at_ms;
+        pthread_mutex_unlock(&os->lock);
+        int timeout = -1;
+        if (at) {
+            int64_t left = at - mono_ms();
+            timeout = left <= 0 ? 0 : left > INT_MAX ? INT_MAX : (int)left;
+        }
         struct pollfd fds[2] = {{.fd = bs_display_fd(os->d), .events = POLLIN},
                                 {.fd = os->stop_pipe[0], .events = POLLIN}};
-        int n = poll(fds, 2, -1);
+        int n = poll(fds, 2, timeout);
         if (n < 0 && errno == EINTR)
             continue;
-        if (n < 0 || fds[1].revents)
+        if (n < 0)
             break;
-        if (!fds[0].revents)
+        if (fds[1].revents) {
+            /* Told to stop, or wake_after moved the deadline. */
+            pthread_mutex_lock(&os->lock);
+            bool stop = os->stopping;
+            pthread_mutex_unlock(&os->lock);
+            if (stop)
+                break;
+            char byte;
+            if (read(os->stop_pipe[0], &byte, 1) < 0) {
+                /* nothing to do: the next poll says so again */
+            }
             continue;
+        }
+        if (!fds[0].revents) {
+            /* The poll timed out: wake for the deadline once it has passed. */
+            pthread_mutex_lock(&os->lock);
+            bool due = os->wake_at_ms && mono_ms() >= os->wake_at_ms;
+            if (due)
+                os->wake_at_ms = 0;
+            pthread_mutex_unlock(&os->lock);
+            if (!due)
+                continue;
+        }
         pthread_mutex_lock(&os->lock);
         uint64_t gen = os->drain_gen;
         pthread_mutex_unlock(&os->lock);
@@ -182,6 +225,17 @@ static void *watch(void *arg)
             break;
     }
     return NULL;
+}
+
+void bs_display_os_wake_after(bs_display_os *os, int after_ms)
+{
+    if (!os->watching)
+        return;
+    pthread_mutex_lock(&os->lock);
+    os->wake_at_ms = after_ms > 0 ? mono_ms() + after_ms : 0;
+    pthread_mutex_unlock(&os->lock);
+    ssize_t w = write(os->stop_pipe[1], "k", 1); /* the watcher works out its wait again */
+    (void)w;
 }
 
 static void stop_watching(bs_display_os *os)

@@ -590,6 +590,24 @@ else
   )
 endif
 
+# tests/platform/: the Display adapter over the real Linux backend and
+# library, against the fake compositor: a lost connection survived by
+# connecting again, once (DC-6). Skips (77) without wayland-server.
+if fake_compositor_found
+  test('test_display_adapter_wayland',
+    executable('test_display_adapter_wayland', files('platform/test_display_adapter_wayland.c'),
+      include_directories: src_inc,
+      dependencies: [display_port_dep, fake_compositor_dep],
+    ),
+    suite: 'platform',
+  )
+else
+  test('test_display_adapter_wayland',
+    executable('test_display_adapter_wayland', files('platform/skip_no_fake_compositor.c')),
+    suite: 'platform',
+  )
+endif
+
 # tests/ui/: the rendering files with a real GL context (UR-7): gfx.c,
 # text.c and textures.c on an offscreen EGL pbuffer (Mesa's surfaceless
 # platform or an EGL device: no window, nothing on the desktop session),

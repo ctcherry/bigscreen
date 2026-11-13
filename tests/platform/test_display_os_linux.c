@@ -154,6 +154,30 @@ static void test_a_lost_connection_wakes_once_and_the_pump_says_lost(void)
     fc_stop(c);
 }
 
+/* The adapter's deadline (DC-6): one wake about after_ms from now, with
+ * nothing arrived; a later call replaces it, 0 cancels it. */
+static void test_wake_after_wakes_once_and_can_be_cancelled(void)
+{
+    fc *c = start_at("HDMI-A-2", 0);
+    bs_display_answers answers = {0};
+    bs_display_os *os = open_ok(&answers);
+    watch_from_zero(os);
+    bs_display_os_wake_after(os, 30);
+    CHECK(wait_woke());
+    CHECK_INT(bs_display_os_pump(os, 0, 0), 0);
+    CHECK_INT(answers.count, 0); /* nothing had arrived */
+    bs_display_os_wake_after(os, 60000);
+    bs_display_os_wake_after(os, 0);
+    fc_output_set_current(c, 0, 3); /* something arrives: one wake for it */
+    CHECK(wait_woke());
+    CHECK_INT(bs_display_os_pump(os, 0, 0), 0);
+    CHECK(bs_display_os_set_wake(os, NULL)); /* joins the watcher: the count is final */
+    CHECK_INT(atomic_load(&wakes), 2);
+    bs_display_os_close(os);
+    sem_destroy(&woke);
+    fc_stop(c);
+}
+
 static void test_a_pump_that_waits_returns_with_the_answer(void)
 {
     fc *c = start_at("HDMI-A-2", 0);
@@ -328,6 +352,7 @@ int main(void)
 
     RUN(test_the_watcher_wakes_once_per_batch);
     RUN(test_a_lost_connection_wakes_once_and_the_pump_says_lost);
+    RUN(test_wake_after_wakes_once_and_can_be_cancelled);
     RUN(test_a_pump_that_waits_returns_with_the_answer);
     RUN(test_a_pump_that_loses_the_connection_while_waiting_says_lost);
     RUN(test_the_backstop_puts_a_leftover_mode_back);

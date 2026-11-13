@@ -6,6 +6,8 @@ feedback (`src/ui/pacer_linux.c`, `presentation-time.xml`) talk to the composito
 these. They are copied unchanged so the build (and the Flatpak, whose SDK
 has no plasma-wayland-protocols) never needs them installed; Meson runs
 `wayland-scanner` over them (`src/display/meson.build`, `src/ui/meson.build`).
+The three output protocols are also scanned as server headers for the tests'
+fake compositor (`tests/platform/fake_compositor.c`, `tests/meson.build`).
 
 | file | from | commit | licence |
 |---|---|---|---|
