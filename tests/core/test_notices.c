@@ -593,8 +593,29 @@ static void test_an_unreadable_sample_file_raises_the_permission_notice(void)
     bs_core *core = test_env_start(env);
     bs_core_tick(core);
     CHECK_INT(model(core)->notices.count, 1);
-    CHECK_CONTAINS(model(core)->notices.items[0].sentence,
-                   "bigscreen isn't allowed to read this file. Check its permissions on the NAS.");
+    char *expected = bs_xasprintf("bigscreen isn't allowed to read this file. Check its permissions on the NAS. %s", bluey);
+    CHECK_STR(model(core)->notices.items[0].sentence, expected);
+    free(expected);
+    free(bluey);
+    test_env_free(env);
+}
+
+/* A sample file the Media Share can't read while the share itself answers:
+ * the sentence names the file. */
+static void test_a_sample_that_cannot_be_read_names_the_file(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    char *bluey = bs_path_join(BS_PATH_POSIX, env->root, "share/TV/Bluey/Season 1/Bluey - S01E01.mkv");
+    fake_fs_fail(&env->fs, bluey, EIO);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(model(core)->notices.count, 1);
+    char *expected = bs_xasprintf("The Media Share couldn't read this file. %s", bluey);
+    CHECK_STR(model(core)->notices.items[0].sentence, expected);
+    free(expected);
     free(bluey);
     test_env_free(env);
 }
@@ -691,6 +712,7 @@ int main(void)
     RUN(test_a_root_folder_without_a_rule_raises_a_notice);
     RUN(test_a_sample_file_missing_from_the_share_raises_a_notice);
     RUN(test_an_unreadable_sample_file_raises_the_permission_notice);
+    RUN(test_a_sample_that_cannot_be_read_names_the_file);
     RUN(test_a_media_share_that_cannot_be_reached_raises_the_unavailable_notice);
     RUN(test_the_sample_probe_is_asynchronous);
     return test_report();
