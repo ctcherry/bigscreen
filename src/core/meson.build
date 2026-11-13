@@ -24,6 +24,7 @@ core_sources = files(
   'playback.c',
   'playback_switch.c',
   'playback_loss.c',
+  'playback_presenting.c',
   'playback_overlay.c',
   'playback_tracks.c',
   'playback_failures.c',
