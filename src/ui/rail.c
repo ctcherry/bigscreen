@@ -7,19 +7,18 @@
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
 #include "ui/icons.h"
+#include "ui/rail_layout.h"
 #include "ui/tween.h"
 
 /* Canvas units. Everything across is placed from the icon column's centre,
- * the left side column (grid_layout.h), so the rail moves as one piece. */
-#define ICON_CX BS_SIDE_CX
+ * the left side column (grid_layout.h), so the rail moves as one piece. The
+ * bar and the ring are placed by rail_layout.h. */
+#define ICON_CX BS_RAIL_ICON_CX
 #define ICON_FIRST_CY 120.0f
-#define ICON_PITCH 104.0f
-#define BAR_X (ICON_CX - 34.0f) /* the current-section bar, left of the icon */
-#define BAR_W 5.0f
-#define BAR_H 64.0f
-#define ROW_X (BAR_X - 2.0f) /* the open rail's focus ring */
-#define ROW_W 276.0f
-#define ROW_H 76.0f
+#define ICON_PITCH BS_RAIL_PITCH
+#define ROW_X BS_RAIL_ROW_X
+#define ROW_W BS_RAIL_ROW_W
+#define ROW_H BS_RAIL_ROW_H
 #define LABEL_X (ICON_CX + 54.0f)
 #define LABEL_SIZE 36.0f
 #define DRAWER_W (ROW_X + ROW_W + 42.0f) /* solid part, behind the labels */
@@ -137,15 +136,16 @@ void bs_rail_paint_draw(bs_rail_paint *p, const bs_screen_model *model, bs_text 
                          with_alpha(shade, 0));
     }
 
-    /* The accent bar marks the current section whether collapsed or open. */
-    float bar_cy = (float)bs_tween_value(&p->bar_y, now_ms);
-    bs_gfx_rrect((bs_rect){BAR_X, bar_cy - BAR_H / 2, BAR_W, BAR_H}, BAR_W / 2, bs_accent(), bs_accent());
-
-    if (t > 0.001f && r->focus_entry >= 0) {
-        float ring_cy = (float)bs_tween_value(&p->ring_y, now_ms);
-        bs_rect row = {ROW_X, ring_cy - ROW_H / 2, ROW_W, ROW_H};
-        bs_gfx_rrect(row, 18, (bs_color){1, 1, 1, 0.07f * t}, (bs_color){1, 1, 1, 0.07f * t});
-        bs_gfx_ring(row, 18, 3.5f, 8, with_alpha(bs_accent(), t));
+    /* The accent bar marks the current section whether collapsed or open;
+     * the open rail's focus ring starts clear of it, and on the bar's row
+     * the bar shortens to fit inside the ring's straight side (rail_layout.h). */
+    bs_rail_marks m = bs_rail_marks_at((float)bs_tween_value(&p->bar_y, now_ms),
+                                       (float)bs_tween_value(&p->ring_y, now_ms), r->focus_entry >= 0, t);
+    bs_gfx_rrect(m.bar, BS_RAIL_BAR_W / 2, bs_accent(), bs_accent());
+    if (m.ring_shown) {
+        bs_color fill = {1, 1, 1, 0.07f * t};
+        bs_gfx_rrect(m.ring, BS_RAIL_RING_RADIUS, fill, fill);
+        bs_gfx_ring(m.ring, BS_RAIL_RING_RADIUS, BS_RAIL_RING_WIDTH, BS_RAIL_RING_GLOW, with_alpha(bs_accent(), t));
     }
 
     /* Every icon, then every label: the icons share one texture and the

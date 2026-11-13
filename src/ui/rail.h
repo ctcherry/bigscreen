@@ -3,6 +3,8 @@
  * A-movies-grid), not a screen painter. Icons only while collapsed, with a
  * short accent bar at the current section; it opens into a drawer with
  * labels and an accent focus ring while the Screen Model says it has focus.
+ * On the focused current row the bar shortens to sit inside the ring's
+ * straight left side (rail_layout.h, ticket 69).
  * Opening, closing and the ring's slide are presentation tweens (ADR 0010).
  *
  * Icons are drawn from line segments (gfx.h), so there are no image assets
