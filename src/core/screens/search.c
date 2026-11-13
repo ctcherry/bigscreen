@@ -470,6 +470,7 @@ const bs_screen_ops bs_screen_search = {
     .leave = leave,
     .on_action = on_action,
     .on_data_changed = on_data_changed,
+    .reloads_on = BS_CHANGE_TITLES,
     .on_text = on_text,
     .build_model = build_model,
     .on_focus = on_focus,

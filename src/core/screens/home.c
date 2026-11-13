@@ -36,9 +36,9 @@
  * Series' new card takes the place of its old one, other new ones go at its
  * end) until focus moves to another row or Home is shown again (on_shown),
  * and only then takes its real order, with focus still on the same card.
- * Rows focus isn't in, and Home while it is hidden, simply reload; so does
- * Home for playback's own change, notified just after playback closes
- * (bs_core_change_while_hidden, CS-1).
+ * Rows focus isn't in simply reload. Home while it is hidden isn't
+ * reloaded: the core reloads it as it is shown again, and then it takes its
+ * real order (bs_core_change_while_hidden; playback's own change too, CS-1).
  *
  * Unplayable items (21) carry the can't-play mark (item->unplayable); the
  * rules already leave them out of Continue Watching and Recently Added,
@@ -214,8 +214,8 @@ static void hold_row(home_state *h, int row, const bs_ptr_list *shown, const bs_
  * card of the same Series in that row (its next Episode), else on the same
  * position in that row, else on the nearest row that has cards; and holds
  * the focused row's order while Home is on screen. A change made while Home
- * was hidden (playback's own, notified as its screen closes) doesn't hold:
- * Home takes its real order (ticket 17). */
+ * was hidden (reloaded as it is shown again, playback's own included)
+ * doesn't hold: Home takes its real order (ticket 17). */
 static void on_data_changed(bs_core *core, bs_screen *screen)
 {
     home_state *h = screen->state;
@@ -228,7 +228,9 @@ static void on_data_changed(bs_core *core, bs_screen *screen)
             series[r] = c->series_key ? bs_xstrdup(c->series_key) : NULL;
         }
     int old_row = h->row;
-    bool shown = bs_core_content_screen(core) == screen && !bs_core_change_while_hidden(core);
+    /* The core reloads Home at once only while it is on screen; a change
+     * that came while it was hidden is applied as it is shown again. */
+    bool shown = !bs_core_change_while_hidden(core);
     bs_ptr_list order = {0}, order_series = {0};
     if (shown && old_row >= 0)
         row_keys(h, old_row, &order, &order_series);
@@ -432,6 +434,7 @@ const bs_screen_ops bs_screen_home = {
     .leave = leave,
     .on_action = on_action,
     .on_data_changed = on_data_changed,
+    .reloads_on = BS_CHANGE_WATCH | BS_CHANGE_TITLES | BS_CHANGE_UNPLAYABLE,
     .build_model = build_model,
     .has_focus_target = has_focus_target,
     .on_shown = on_shown,

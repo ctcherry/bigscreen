@@ -273,7 +273,7 @@ static void test_an_empty_filtered_grid_keeps_focus_on_sort_through_a_reload(voi
     CHECK_INT(model(core)->focus.item, BS_GRID_HEADER_SORT);
     press(core, BS_ACTION_SELECT); /* the sort changes */
     CHECK_INT(model(core)->focus.item, BS_GRID_HEADER_SORT);
-    bs_core_data_changed(core); /* a background sync */
+    bs_core_data_changed(core, BS_CHANGE_TITLES); /* a background sync */
     CHECK(focus_in_header(core));
     CHECK_INT(model(core)->focus.item, BS_GRID_HEADER_SORT);
     test_env_free(env);
@@ -426,6 +426,24 @@ static void test_menu_on_a_poster_offers_the_sort_and_filter_hint(void)
     test_env_free(env);
 }
 
+/* X-5: the hint only moves focus; no data changed, so nothing reloads. */
+static void test_the_sort_and_filter_hint_reloads_nothing(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_movies(env, four_movies, 4);
+    press(core, BS_ACTION_MENU);
+    const bs_model_section *entries = bs_model_overlay_find_section(model(core), BS_SECTION_BUTTONS);
+    CHECK(entries != NULL);
+    press_n(core, BS_ACTION_DOWN, entries ? (int)entries->item_count - 1 : 0);
+    uint64_t reloads = bs_core_reload_count(core);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(bs_core_reload_count(core), reloads);
+    CHECK(!model(core)->overlay.active);
+    CHECK(focus_in_header(core));
+    CHECK_INT(model(core)->focus.item, BS_GRID_HEADER_SORT);
+    test_env_free(env);
+}
+
 static void test_menu_on_a_series_poster_offers_the_hint_too(void)
 {
     test_env *env = test_env_new();
@@ -540,19 +558,19 @@ static void test_the_letter_step_api_moves_between_letters_that_have_titles(void
     bs_core *core = start_movies(env, lettered, 5);
     bs_screen *screen = (bs_screen *)bs_core_content_screen(core);
     CHECK(bs_poster_grid_letter_step(screen, 1));
-    bs_core_data_changed(core); /* rebuild the model, as the Action path will */
+    bs_core_model_changed(core); /* rebuild the model, as the Action path will */
     CHECK_STR(focused_title(core), "Alien");
     CHECK(bs_poster_grid_letter_step(screen, 1));
     CHECK(bs_poster_grid_letter_step(screen, 1)); /* B, then C is empty: D */
-    bs_core_data_changed(core);
+    bs_core_model_changed(core);
     CHECK_STR(focused_title(core), "Dune");
     CHECK(bs_poster_grid_letter_step(screen, -1));
-    bs_core_data_changed(core);
+    bs_core_model_changed(core);
     CHECK_STR(focused_title(core), "Blade");
     CHECK(bs_poster_grid_letter_step(screen, 1));
     CHECK(bs_poster_grid_letter_step(screen, 1));
     CHECK(!bs_poster_grid_letter_step(screen, 1)); /* Zodiac is the last letter */
-    bs_core_data_changed(core);
+    bs_core_model_changed(core);
     CHECK_STR(focused_title(core), "Zodiac");
     sort_cycle(core, 1);
     CHECK(!bs_poster_grid_letter_step(screen, -1)); /* only for A–Z */
@@ -590,6 +608,7 @@ int main(void)
     RUN(test_up_from_the_top_row_reaches_the_header_and_down_comes_back);
     RUN(test_menu_on_a_poster_offers_the_sort_and_filter_hint);
     RUN(test_menu_on_a_series_poster_offers_the_hint_too);
+    RUN(test_the_sort_and_filter_hint_reloads_nothing);
     RUN(test_the_strip_lists_every_letter_and_marks_the_empty_ones);
     RUN(test_right_from_the_last_column_enters_the_strip_and_ok_jumps_back);
     RUN(test_a_letter_with_no_titles_jumps_to_the_next_letter_that_has_one);

@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "../test.h"
+#include "core/core_internal.h"
 #include "core/failure.h"
 #include "core/log.h"
 #include "harness.h"
@@ -479,6 +480,36 @@ static void test_unplayable_movies_leave_continue_watching_and_recently_added(vo
     test_env_free(env);
 }
 
+/* Batch 12 steps 3 and 4: a mark is BS_CHANGE_UNPLAYABLE. Home's rules read
+ * the marks; the grid and the Movie page read them in build_model, so they
+ * are not reloaded for it. Home is parked, so it only goes stale: it
+ * reloads when its section is opened, and then leaves the Movie out. */
+static void test_setting_a_mark_reloads_home_and_not_the_grids(void)
+{
+    test_env *env = test_env_new();
+    load_config(env);
+    serve_movies(env, 2, "2026-11-05T00:00:00Z", 1000); /* 4 days before the fake Clock */
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK(row_has(core, "Recently Added Movies", "tmdb:1001"));
+    test_open_section(core, BS_RAIL_MOVIES); /* the Movies grid, Home parked */
+    play(core, 0);
+    uint64_t reloads = bs_core_reload_count(core);
+    end_file(core, BS_PLAYER_END_ERROR, "loading failed", "Invalid data found when processing input");
+    CHECK_INT(bs_core_reload_count(core) - reloads, 0);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_STR(model(core)->info.unplayable, DAMAGED);
+    press(core, BS_ACTION_BACK);
+    CHECK(grid_item(core, 0)->unplayable);
+    CHECK_INT(bs_core_reload_count(core) - reloads, 0);
+    test_open_section(core, BS_RAIL_HOME);
+    CHECK_INT(bs_core_reload_count(core) - reloads, 1); /* Home, as it is shown */
+    CHECK(!row_has(core, "Recently Added Movies", "tmdb:1001"));
+    CHECK(row_has(core, "Recently Added Movies", "tmdb:1002"));
+    test_env_free(env);
+}
+
 /* Episodes: the row's mark, the page's reason line, and Next Up keeping
  * its card with the mark. */
 static void test_an_unplayable_episode_keeps_its_next_up_card_with_the_mark(void)
@@ -913,6 +944,7 @@ int main(void)
     RUN(test_on_windows_the_message_and_notice_show_backslashes);
     RUN(test_on_windows_the_play_log_line_shows_backslashes);
     RUN(test_each_player_reason_at_the_start);
+    RUN(test_setting_a_mark_reloads_home_and_not_the_grids);
     RUN(test_a_mark_shows_on_the_poster_and_page_and_play_clears_it);
     RUN(test_an_upgraded_file_starts_clean);
     RUN(test_unplayable_movies_leave_continue_watching_and_recently_added);

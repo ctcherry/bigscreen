@@ -130,6 +130,7 @@ const bs_screen_ops bs_screen_movies_grid = {
     .leave = leave,
     .on_action = on_action,
     .on_data_changed = on_data_changed,
+    .reloads_on = BS_CHANGE_WATCH | BS_CHANGE_TITLES,
     .build_model = build_model,
     .on_focus = on_focus,
 };

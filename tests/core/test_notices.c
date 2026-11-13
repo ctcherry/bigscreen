@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "../test.h"
+#include "core/core_internal.h"
 #include "core/notices.h"
 #include "core/tunables.h"
 #include "harness.h"
@@ -372,6 +373,59 @@ static void test_dismiss_from_the_menu_hides_the_notice_and_its_rail_entry(void)
     test_env_free(env);
 }
 
+/* Batch 12 step 3: a Dismiss is BS_CHANGE_NOTICES, which only the Notices
+ * page reloads for (not the grid under it, nor parked Home). */
+static void test_dismissing_a_notice_reloads_only_the_notices_page(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    seed_catalog_then_restart(env);
+    fake_http_fail(&env->http, RADARR "/movie", BS_HTTP_CONNECT_FAILED);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    for (int i = 0; i < BS_POSTER_GRID_COLUMNS; i++)
+        press(core, BS_ACTION_LEFT);
+    for (int i = 0; i < 6; i++)
+        press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_notices_page);
+    press(core, BS_ACTION_MENU);
+    CHECK(model(core)->overlay.active);
+    uint64_t reloads = bs_core_reload_count(core);
+    press(core, BS_ACTION_SELECT); /* Dismiss */
+    CHECK_INT(model(core)->notices.count, 0);
+    CHECK_INT(bs_core_reload_count(core) - reloads, 1);
+    test_env_free(env);
+}
+
+/* CS-10: a Notice that clears itself tells the Notices page, which clamps
+ * its focus then, not at the next press. Focus is on the second of two; the
+ * second clears; a third arrives: focus is still on the first. */
+static void test_a_notice_that_clears_itself_reaches_the_notices_page(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    serve_movies(env);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    bs_core_notice_raise(core, "test-a", "First.");
+    bs_core_notice_raise(core, "test-b", "Second.");
+    for (int i = 0; i < BS_POSTER_GRID_COLUMNS; i++)
+        press(core, BS_ACTION_LEFT);
+    for (int i = 0; i < 6; i++)
+        press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_notices_page);
+    press(core, BS_ACTION_DOWN);
+    CHECK_STR(bs_model_focused(model(core))->lines[0], "Second.");
+    bs_core_notice_clear(core, "test-b");
+    bs_core_notice_raise(core, "test-c", "Third.");
+    const bs_model_section *list = bs_model_find_section(model(core), BS_SECTION_BUTTONS);
+    CHECK_INT(list->item_count, 2);
+    CHECK_STR(bs_model_focused(model(core))->lines[0], "First.");
+    test_env_free(env);
+}
+
 /* ---- Holding during playback ----------------------------------------------- */
 
 static void test_a_notice_raised_during_playback_toasts_after_it(void)
@@ -626,6 +680,8 @@ int main(void)
     RUN(test_the_keys_overlay_opens_over_the_notices_page);
     RUN(test_the_rail_has_no_notices_entry_without_notices);
     RUN(test_dismiss_from_the_menu_hides_the_notice_and_its_rail_entry);
+    RUN(test_dismissing_a_notice_reloads_only_the_notices_page);
+    RUN(test_a_notice_that_clears_itself_reaches_the_notices_page);
     RUN(test_a_notice_raised_during_playback_toasts_after_it);
     RUN(test_a_toast_showing_when_playback_starts_waits_for_the_end);
     RUN(test_checks_wait_for_the_first_tick_and_find_nothing_wrong_when_all_is_well);

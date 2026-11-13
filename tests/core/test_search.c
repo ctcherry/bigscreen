@@ -816,7 +816,7 @@ static void test_the_index_follows_the_catalog(void)
     type(core, "new");
     CHECK_INT(results(core)->item_count, 0);
     rename_movie(env, "tmdb:3", "New Hope");
-    bs_core_data_changed(core); /* what a sync that changed something does */
+    bs_core_data_changed(core, BS_CHANGE_TITLES); /* what a sync that changed something does */
     char *found = titles(core);
     CHECK_STR(found, "New Hope");
     free(found);

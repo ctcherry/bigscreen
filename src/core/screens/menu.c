@@ -125,6 +125,7 @@ const bs_screen_ops bs_screen_menu = {
     .leave = leave,
     .on_action = on_action,
     .on_data_changed = on_data_changed,
+    .reloads_on = BS_CHANGE_WATCH | BS_CHANGE_TITLES,
     .build_stack_entry = build_stack_entry,
     .build_model = build_model,
     .overlay = true,
