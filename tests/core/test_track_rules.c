@@ -480,6 +480,85 @@ static void test_audio_description_is_its_own_entry(void)
     bs_track_menu_free(&m);
 }
 
+/* Ticket 28: purpose words in a title, as whole words, any case. */
+static void test_purpose_words_in_a_title(void)
+{
+    const char *purpose[] = {"Commentary", "Audio Description", "English (described)", "Description",
+                             "English AD", "AD", "Signs & Songs", "Signs", "Songs", "English SDH",
+                             "Hearing Impaired", "Karaoke", "Isolated Score", "SCORE",
+                             "Director's Commentary", "Director’s Cut audio", "Directors track"};
+    for (size_t i = 0; i < N(purpose); i++)
+        CHECK(bs_track_title_has_purpose(purpose[i]));
+    const char *plain_titles[] = {NULL, "", "English", "Main", "English 5.1", "Surround 5.1", "Stereo",
+                                  "Dolby Digital Plus", "Adventure", "Bad", "Scorers", "Full Subtitles",
+                                  "Director", "Directorship", "Songsmith", "Designs", "Hearing"};
+    for (size_t i = 0; i < N(plain_titles); i++)
+        CHECK(!bs_track_title_has_purpose(plain_titles[i]));
+}
+
+/* Ticket 28: an untitled film track beside an "Audio Description" one is
+ * two entries; the title names the one that has it. */
+static void test_untitled_film_audio_and_audio_description_are_two_entries(void)
+{
+    bs_player_track t[] = {audio(1, "eng", "eac3", 6), audio(2, "eng", "eac3", 6)};
+    t[1].title = "Audio Description";
+    t[1].is_default = true;
+    bs_track_menu m = menu(t, N(t), true, 1, false);
+    CHECK_INT(m.count, 2);
+    CHECK_STR(m.entries[0].label, "English · Dolby Digital Plus 5.1");
+    CHECK_INT(m.entries[0].track_id, 1);
+    CHECK(m.entries[0].selected);
+    CHECK_STR(m.entries[1].label, "English · Dolby Digital Plus 5.1 · Audio Description");
+    CHECK_INT(m.entries[1].track_id, 2);
+    bs_track_menu_free(&m);
+}
+
+/* Ticket 28: a title that only restates the label still merges with an
+ * untitled look-alike. */
+static void test_untitled_and_english_titled_subtitles_are_one_entry(void)
+{
+    bs_player_track t[] = {sub(10, "eng", NULL), sub(11, "eng", "English")};
+    bs_track_menu m = menu(t, N(t), false, 0, false);
+    CHECK_INT(m.count, 2); /* Off, English */
+    CHECK_STR(m.entries[1].label, "English");
+    bs_track_menu_free(&m);
+}
+
+/* Ticket 28: "Signs & Songs" beside untitled full subtitles, either order. */
+static void test_signs_and_songs_and_untitled_full_subtitles_are_two_entries(void)
+{
+    bs_player_track t[] = {sub(1, "eng", "Signs & Songs"), sub(2, "eng", NULL)};
+    t[0].codec = t[1].codec = "ass";
+    t[0].is_default = true;
+    bs_track_menu m = menu(t, N(t), false, 0, false);
+    CHECK_INT(m.count, 3);
+    CHECK_STR(m.entries[1].label, "English · Signs & Songs");
+    CHECK_INT(m.entries[1].track_id, 1);
+    CHECK_STR(m.entries[2].label, "English");
+    CHECK_INT(m.entries[2].track_id, 2);
+    bs_track_menu_free(&m);
+    bs_player_track u[] = {sub(2, "eng", NULL), sub(1, "eng", "Signs & Songs")};
+    u[0].codec = u[1].codec = "ass";
+    m = menu(u, N(u), false, 0, false);
+    CHECK_INT(m.count, 3);
+    CHECK_STR(m.entries[1].label, "English");
+    CHECK_STR(m.entries[2].label, "English · Signs & Songs");
+    CHECK_INT(m.entries[2].track_id, 1);
+    bs_track_menu_free(&m);
+}
+
+/* Ticket 28: "English 5.1" restates language and layout: one entry. */
+static void test_untitled_and_english_5_1_audio_are_one_entry(void)
+{
+    bs_player_track t[] = {audio(1, "eng", "ac3", 6), audio(2, "eng", "ac3", 6)};
+    t[1].title = "English 5.1";
+    bs_track_menu m = menu(t, N(t), true, 1, false);
+    CHECK_INT(m.count, 1);
+    CHECK_STR(m.entries[0].label, "English · Dolby Digital 5.1");
+    CHECK_INT(m.entries[0].track_id, 1);
+    bs_track_menu_free(&m);
+}
+
 /* PB-10: look-alikes the codec name doesn't separate are numbered 1, 2, 3. */
 static void test_look_alikes_the_codec_doesnt_separate_are_numbered(void)
 {
@@ -702,6 +781,11 @@ int main(void)
     RUN(test_look_alikes_of_different_codecs_stay_apart_and_are_told_apart);
     RUN(test_tracks_with_different_titles_stay_apart);
     RUN(test_audio_description_is_its_own_entry);
+    RUN(test_purpose_words_in_a_title);
+    RUN(test_untitled_film_audio_and_audio_description_are_two_entries);
+    RUN(test_untitled_and_english_titled_subtitles_are_one_entry);
+    RUN(test_signs_and_songs_and_untitled_full_subtitles_are_two_entries);
+    RUN(test_untitled_and_english_5_1_audio_are_one_entry);
     RUN(test_look_alikes_the_codec_doesnt_separate_are_numbered);
     RUN(test_non_forced_in_a_title_is_not_forced);
     RUN(test_und_tracks_show_as_unknown_numbers_or_their_title);
