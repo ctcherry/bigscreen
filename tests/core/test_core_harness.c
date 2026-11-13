@@ -2,9 +2,11 @@
  * catalog.db/state.db in WAL mode on temp dirs. */
 #include <errno.h>
 #include <sqlite3.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "../test.h"
+#include "core/store/db.h"
 #include "harness.h"
 
 static char *pragma_text(const char *path, const char *pragma)
@@ -25,14 +27,26 @@ static char *pragma_text(const char *path, const char *pragma)
     return out;
 }
 
-static void expect_store(const char *path)
+/* WAL, with every migration in the list applied. */
+static void expect_store(const char *path, size_t migration_count)
 {
     char *mode = pragma_text(path, "journal_mode");
     CHECK_STR(mode, "wal");
     free(mode);
     char *version = pragma_text(path, "user_version");
-    CHECK(version && atoi(version) >= 1);
+    CHECK(version != NULL);
+    CHECK_INT(version ? atoi(version) : -1, migration_count);
     free(version);
+}
+
+static void set_user_version(const char *path, int version)
+{
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK);
+    char *sql = bs_xasprintf("PRAGMA user_version = %d", version);
+    CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+    free(sql);
+    sqlite3_close(db);
 }
 
 static void test_core_starts_over_fakes_with_wal_stores(void)
@@ -41,8 +55,8 @@ static void test_core_starts_over_fakes_with_wal_stores(void)
     CHECK(test_env_start(env) != NULL);
     char *catalog = bs_dirs_catalog_db(&env->dirs);
     char *state = bs_dirs_state_db(&env->dirs);
-    expect_store(catalog);
-    expect_store(state);
+    expect_store(catalog, bs_catalog_migration_count);
+    expect_store(state, bs_state_migration_count);
     free(catalog);
     free(state);
     test_env_free(env);
@@ -89,8 +103,67 @@ static void test_core_rebuilds_a_deleted_catalog(void)
     char *catalog = bs_dirs_catalog_db(&env->dirs);
     remove(catalog);
     CHECK(test_env_start(env) != NULL);
-    expect_store(catalog);
+    expect_store(catalog, bs_catalog_migration_count);
     free(catalog);
+    test_env_free(env);
+}
+
+/* CD-5: catalog.db is a cache, so one made by a newer build (a rollback on
+ * a test machine) or a damaged one is made again, not the Error page. */
+static void test_core_rebuilds_a_catalog_from_a_newer_build(void)
+{
+    test_env *env = test_env_new();
+    CHECK(test_env_start(env) != NULL);
+    test_env_stop(env);
+    char *catalog = bs_dirs_catalog_db(&env->dirs);
+    set_user_version(catalog, (int)bs_catalog_migration_count + 1);
+    CHECK(test_env_start(env) != NULL);
+    expect_store(catalog, bs_catalog_migration_count);
+    free(catalog);
+    test_env_free(env);
+}
+
+static void test_core_rebuilds_a_damaged_catalog(void)
+{
+    test_env *env = test_env_new();
+    CHECK(test_env_start(env) != NULL);
+    test_env_stop(env);
+    char *catalog = bs_dirs_catalog_db(&env->dirs);
+    FILE *f = fopen(catalog, "wb");
+    CHECK(f != NULL);
+    for (int i = 0; f && i < 100; i++)
+        fputs("not a database any more. ", f);
+    if (f)
+        fclose(f);
+    CHECK(test_env_start(env) != NULL);
+    expect_store(catalog, bs_catalog_migration_count);
+    free(catalog);
+    test_env_free(env);
+}
+
+/* state.db is precious: one from a newer build stops the core with a
+ * sentence that says how to get it back, and is kept as it is. */
+static void test_core_refuses_a_state_db_from_a_newer_build(void)
+{
+    test_env *env = test_env_new();
+    CHECK(test_env_start(env) != NULL);
+    test_env_stop(env);
+    char *state = bs_dirs_state_db(&env->dirs);
+    int newer = (int)bs_state_migration_count + 1;
+    set_user_version(state, newer);
+    bs_diags diags = {0};
+    bs_core *core = bs_core_open(
+        &(bs_core_init){.config = env->config_result->config, .ports = &env->ports, .dirs = &env->dirs}, &diags);
+    CHECK(core == NULL);
+    bs_core_close(core);
+    CHECK_INT(bs_diags_count(&diags, BS_ERROR), 1);
+    if (diags.count)
+        CHECK_CONTAINS(diags.items[0].message, "install that newer bigscreen again to use it");
+    bs_diags_clear(&diags);
+    char *version = pragma_text(state, "user_version");
+    CHECK_INT(version ? atoi(version) : -1, newer);
+    free(version);
+    free(state);
     test_env_free(env);
 }
 
@@ -138,6 +211,9 @@ int main(void)
     RUN(test_core_starts_over_fakes_with_wal_stores);
     RUN(test_core_restarts_over_existing_stores);
     RUN(test_core_rebuilds_a_deleted_catalog);
+    RUN(test_core_rebuilds_a_catalog_from_a_newer_build);
+    RUN(test_core_rebuilds_a_damaged_catalog);
+    RUN(test_core_refuses_a_state_db_from_a_newer_build);
     RUN(test_the_model_carries_the_accent);
     RUN(test_core_reports_an_unwritable_data_dir);
     RUN(test_core_sleeps_until_the_next_quick_check_when_idle);

@@ -97,15 +97,30 @@ void bs_pb_save(bs_core *core, bs_playback *p, const char *why)
         resume = p->position_ms;
     char *error = NULL;
     int64_t now = wall_now(core);
+    /* One commit per save, with the Series' activity: every Episode a
+     * multi-episode file covers is saved, or none is (CD-2, X-2). */
+    sqlite3 *db = bs_core_library_db(core);
+    if (!bs_db_begin(db, &error)) {
+        BS_LOG_E("playback", "state.db: saving the Resume Point of %s: %s", p->key, error);
+        free(error);
+        return;
+    }
     for (size_t i = 0; i < watch_key_count(p); i++) {
-        if (!bs_state_save_playback(bs_core_library_db(core), watch_key(p, i), resume, p->duration_ms, now, &error)) {
+        if (!bs_state_save_playback(db, watch_key(p, i), resume, p->duration_ms, now, &error)) {
             BS_LOG_E("playback", "%s", error);
             free(error);
+            bs_db_rollback(db);
             return;
         }
     }
     if (resume > 0)
         touch_activity(core, p, now);
+    if (!bs_db_commit(db, &error)) {
+        BS_LOG_E("playback", "state.db: saving the Resume Point of %s: %s", p->key, error);
+        free(error);
+        bs_db_rollback(db);
+        return;
+    }
     if (resume > 0)
         BS_LOG_D("playback", "%s: Resume Point of %s saved at %lld ms", why, p->key, (long long)resume);
     else

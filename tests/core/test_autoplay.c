@@ -264,6 +264,36 @@ static void test_a_multi_episode_file_plays_once_and_tracks_every_episode(void)
     test_env_free(env);
 }
 
+/* X-2: a multi-episode file's save is one transaction, so when one of its
+ * Episodes can't be written neither keeps a Resume Point. */
+static void test_a_multi_episode_save_is_all_or_nothing(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    CHECK(sqlite3_exec(bs_core_library_db(core),
+                       "CREATE TEMP TRIGGER refuse_e3 BEFORE INSERT ON state.watch_state"
+                       " WHEN NEW.key = '" EP(5203) "' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    play_row(core, PINES, "Season 2", "S2·E2–E3");
+    loaded(core, 0);
+    play_to(core, 900);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK(resume_of(env, EP(5202)) != 900000);
+    CHECK(resume_of(env, EP(5203)) != 900000);
+    /* With the Episode writable again, the next save stores both. */
+    CHECK(sqlite3_exec(bs_core_library_db(core), "DROP TRIGGER temp.refuse_e3", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(focus_row(core, "Season 2", "S2·E2–E3"));
+    press(core, BS_ACTION_SELECT);
+    loaded(core, 0);
+    play_to(core, 1200);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK_INT(resume_of(env, EP(5202)), 1200000);
+    CHECK_INT(resume_of(env, EP(5203)), 1200000);
+    test_env_free(env);
+}
+
 /* ---- The Next Episode prompt --------------------------------------------------- */
 
 static void test_the_prompt_comes_at_the_credits_chapter_and_counts_down_to_auto_play(void)
@@ -1294,6 +1324,7 @@ int main(void)
     RUN(test_an_episode_plays_through_path_mapping_with_its_heading);
     RUN(test_an_episode_resumes_and_marks_watched_at_the_threshold);
     RUN(test_a_multi_episode_file_plays_once_and_tracks_every_episode);
+    RUN(test_a_multi_episode_save_is_all_or_nothing);
     RUN(test_the_prompt_comes_at_the_credits_chapter_and_counts_down_to_auto_play);
     RUN(test_without_a_credits_chapter_the_prompt_takes_the_last_15_s_to_the_end);
     RUN(test_a_2642_s_episode_without_chapters_plays_to_its_end);
