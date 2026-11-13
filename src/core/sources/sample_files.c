@@ -1,9 +1,11 @@
 #include "core/sources/sample_files.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <yyjson.h>
 
+#include "core/log.h"
 #include "core/path_map.h"
 #include "core/sources/radarr.h"
 #include "core/tunables.h"
@@ -40,113 +42,32 @@ static bool all_found(const bs_sample_files *out)
     return true;
 }
 
-static bool radarr_samples(const bs_source_client *c, const bs_root_folders *folders, bs_sample_files *out,
-                           bs_source_reply *reply)
-{
-    bs_movie_list movies;
-    if (!bs_radarr_movies(c, &movies, reply))
-        return false;
-    for (size_t i = 0; i < movies.count && !all_found(out); i++) {
-        const char *file = movies.items[i].file_path;
-        if (!file)
-            continue;
-        long f = folder_of(folders, file);
-        if (f >= 0 && !out->paths[f])
-            out->paths[f] = bs_xstrdup(file);
-    }
-    bs_movie_list_clear(&movies);
-    return true;
-}
-
-/* The first Episode file path of one Series, or NULL. False when Sonarr
- * couldn't be asked. */
-static bool first_episode_file(const bs_source_client *c, int64_t series_id, char **file, bs_source_reply *reply)
-{
-    char *path = bs_xasprintf("/episodefile?seriesId=%lld", (long long)series_id);
-    bs_source_reply r;
-    bool ok = bs_source_get(c, path, &r);
-    if (ok) {
-        yyjson_doc *doc = yyjson_read(r.body, r.body_len, 0);
-        yyjson_val *root = yyjson_doc_get_root(doc);
-        if (yyjson_is_arr(root)) {
-            size_t i, max;
-            yyjson_val *ep;
-            yyjson_arr_foreach(root, i, max, ep)
-            {
-                const char *p = yyjson_get_str(yyjson_obj_get(ep, "path"));
-                if (p && *p) {
-                    *file = bs_xstrdup(p);
-                    break;
-                }
-            }
-        } else {
-            bs_source_reply_bad(c, path, &r);
-            ok = false;
-        }
-        yyjson_doc_free(doc);
-    }
-    if (!ok) {
-        bs_source_reply_clear(reply);
-        *reply = r;
-    } else {
-        bs_source_reply_clear(&r);
-    }
-    free(path);
-    return ok;
-}
-
-static bool sonarr_samples(const bs_source_client *c, const bs_root_folders *folders, bs_sample_files *out,
-                           bs_source_reply *reply)
-{
-    static const char path[] = "/series";
-    if (!bs_source_get(c, path, reply))
-        return false;
-    yyjson_doc *doc = yyjson_read(reply->body, reply->body_len, 0);
-    yyjson_val *root = yyjson_doc_get_root(doc);
-    if (!yyjson_is_arr(root)) {
-        yyjson_doc_free(doc);
-        bs_source_reply_bad(c, path, reply);
-        return false;
-    }
-    int *tries = bs_xcalloc(folders->count + 1, sizeof *tries);
-    bool ok = true;
-    size_t i, max;
-    yyjson_val *series;
-    yyjson_arr_foreach(root, i, max, series)
-    {
-        const char *dir = yyjson_get_str(yyjson_obj_get(series, "path"));
-        yyjson_val *id = yyjson_obj_get(series, "id");
-        yyjson_val *files = yyjson_ptr_get(series, "/statistics/episodeFileCount");
-        if (!dir || !yyjson_is_int(id) || (files && yyjson_get_sint(files) <= 0))
-            continue;
-        long f = folder_of(folders, dir);
-        if (f < 0 || out->paths[f] || tries[f] >= BS_SAMPLE_SERIES_TRIES)
-            continue;
-        tries[f]++;
-        if (!(ok = first_episode_file(c, yyjson_get_sint(id), &out->paths[f], reply)))
-            break;
-        if (all_found(out))
-            break;
-    }
-    free(tries);
-    yyjson_doc_free(doc);
-    return ok;
-}
-
 bool bs_sample_files_find(const bs_source_client *client, const bs_root_folders *folders, bs_sample_files *out,
                           bs_source_reply *reply)
 {
-    *out = (bs_sample_files){.paths = bs_xcalloc(folders->count + 1, sizeof(char *)), .count = folders->count};
     *reply = (bs_source_reply){0};
-    if (!folders->count)
-        return true;
-    bool ok = client->kind == BS_RADARR ? radarr_samples(client, folders, out, reply)
-                                        : sonarr_samples(client, folders, out, reply);
+    bs_sample_search search;
+    bs_sample_search_begin(&search, client->kind, folders);
+    const char *path;
+    int timeout_ms;
+    bool ok = true;
+    while (ok && bs_sample_search_next(&search, &path, &timeout_ms)) {
+        bs_source_reply_clear(reply);
+        if (!bs_source_get_timeout(client, path, timeout_ms, reply))
+            ok = false;
+        else if (!bs_sample_search_answer(&search, reply->body, reply->body_len)) {
+            bs_source_reply_bad(client, path, reply);
+            ok = false;
+        }
+    }
     if (ok) {
         free(reply->body);
         reply->body = NULL;
         reply->body_len = 0;
     }
+    *out = search.files;
+    search.files = (bs_sample_files){0};
+    bs_sample_search_end(&search);
     return ok;
 }
 
@@ -158,7 +79,7 @@ void bs_sample_files_clear(bs_sample_files *files)
     *files = (bs_sample_files){0};
 }
 
-/* ---- For the asynchronous check (core/background_checks.c) ----------------- */
+/* ---- The pieces ------------------------------------------------------------ */
 
 void bs_sample_files_init(bs_sample_files *out, size_t folder_count)
 {
@@ -224,4 +145,96 @@ bool bs_episode_files_first_path(const char *json, size_t len, char **path)
         }
     yyjson_doc_free(doc);
     return ok;
+}
+
+/* ---- The search in steps ----------------------------------------------------- */
+
+void bs_sample_search_begin(bs_sample_search *search, bs_source_kind kind, const bs_root_folders *folders)
+{
+    *search = (bs_sample_search){.kind = kind, .folders = folders};
+    bs_sample_files_init(&search->files, folders->count);
+    if (!folders->count)
+        search->phase = 3; /* nothing to look for: no request */
+}
+
+bool bs_sample_search_next(bs_sample_search *search, const char **path, int *timeout_ms)
+{
+    switch (search->phase) {
+    case 0:
+        search->phase = 1;
+        snprintf(search->path, sizeof search->path, "%s", search->kind == BS_RADARR ? "/movie" : "/series");
+        *timeout_ms = search->kind == BS_RADARR ? BS_HTTP_CATALOG_TIMEOUT_MS : BS_HTTP_TIMEOUT_MS;
+        *path = search->path;
+        return true;
+    case 2:
+        /* Sonarr: the next candidate Series whose folder still has no sample. */
+        while (search->next_candidate < search->candidates.count &&
+               search->files.paths[search->candidates.items[search->next_candidate].folder])
+            search->next_candidate++;
+        if (search->next_candidate >= search->candidates.count) {
+            search->phase = 3;
+            return false;
+        }
+        snprintf(search->path, sizeof search->path, "/episodefile?seriesId=%lld",
+                 (long long)search->candidates.items[search->next_candidate].series_id);
+        *timeout_ms = BS_HTTP_TIMEOUT_MS;
+        *path = search->path;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool radarr_answer(bs_sample_search *search, const char *body, size_t len)
+{
+    bs_movie_list movies;
+    char *error = NULL;
+    if (!bs_radarr_parse_movies(body, len, &movies, &error)) {
+        BS_LOG_W("radarr", "%s", error);
+        free(error);
+        return false;
+    }
+    for (size_t i = 0; i < movies.count; i++) {
+        const char *file = movies.items[i].file_path;
+        if (file && bs_sample_files_offer(search->folders, &search->files, file))
+            break;
+    }
+    bs_movie_list_clear(&movies);
+    return true;
+}
+
+bool bs_sample_search_answer(bs_sample_search *search, const char *body, size_t len)
+{
+    bool ok = false;
+    if (search->phase == 1 && search->kind == BS_RADARR) {
+        ok = radarr_answer(search, body, len);
+        search->phase = 3;
+        return ok;
+    }
+    if (search->phase == 1) {
+        ok = bs_sample_candidates_from_series(search->folders, body, len, &search->candidates);
+        search->phase = ok ? 2 : 3;
+        return ok;
+    }
+    if (search->phase == 2 && search->next_candidate < search->candidates.count) {
+        char *file = NULL;
+        ok = bs_episode_files_first_path(body, len, &file);
+        if (file)
+            bs_sample_files_offer(search->folders, &search->files, file);
+        free(file);
+        search->next_candidate++;
+        if (!ok)
+            search->phase = 3;
+        return ok;
+    }
+    return false;
+}
+
+const bs_sample_files *bs_sample_search_files(const bs_sample_search *search) { return &search->files; }
+
+void bs_sample_search_end(bs_sample_search *search)
+{
+    bs_sample_files_clear(&search->files);
+    free(search->candidates.items);
+    *search = (bs_sample_search){0};
 }
