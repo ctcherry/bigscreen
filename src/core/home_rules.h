@@ -7,8 +7,9 @@
  *     wall time passed in. It picks which Titles go in which row, in what
  *     order, after the cross-row dedup and the cap.
  *   - bs_home_rows_load: gathers those inputs from the stores (read-only,
- *     through library.h's queries plus a few lookups of its own) and turns
- *     the picks into cards the Home screen shows as they are.
+ *     bs_library_activity_load's three statements, and the Unplayable
+ *     marks) and turns the picks into cards the Home screen shows as they
+ *     are.
  * Neither reads the Clock or writes anything.
  *
  * The rules:
@@ -64,11 +65,7 @@ const char *bs_home_row_title(bs_home_row_kind row);
 
 /* When things happened to one Movie or Episode, from state.db. 0 = never
  * or unknown, except arrival_ms where -1 = unknown. */
-typedef struct bs_home_times {
-    int64_t last_played_ms; /* playback last stopped (the Resume Point's time) */
-    int64_t watched_at_ms;  /* became Watched */
-    int64_t arrival_ms;     /* Arrival; -1 = none recorded */
-} bs_home_times;
+typedef bs_library_times bs_home_times;
 
 typedef struct bs_home_movie_input {
     const char *key;

@@ -302,13 +302,19 @@ static char *series_image_handle(int64_t sonarr_id, const char *role, sqlite3_st
     "NOT EXISTS (SELECT 1 FROM episode e LEFT JOIN watch_state w ON w.key = e.key"         \
     "   WHERE e.series_key = s.key AND e.season > 0 AND e.episode_file_id IS NOT NULL"     \
     "   AND coalesce(w.watched, 0) = 0)"
-#define SERIES_COLUMNS                                                                     \
+/* The three computed columns are parameters, so bs_library_series_brief can
+ * pass constants and still share read_series and the column numbers. */
+#define SERIES_COLUMNS_WITH(watched, season_count, follow)                                 \
     "s.key, s.title, s.year, s.sonarr_id, s.poster_token, s.fanart_token, s.clearlogo_token,"   \
-    " " SERIES_WATCHED ","                                                                 \
+    " " watched ","                                                                        \
     " s.overview, s.rating, s.certification,"                                              \
-    " (SELECT count(DISTINCT e.season) FROM episode e WHERE e.series_key = s.key AND e.season > 0)," \
-    " (SELECT f.follow_state FROM series_state f WHERE f.key = s.key),"                    \
+    " " season_count ","                                                                   \
+    " " follow ","                                                                         \
     " s.sort_title"
+#define SERIES_COLUMNS                                                                     \
+    SERIES_COLUMNS_WITH(SERIES_WATCHED,                                                    \
+                        "(SELECT count(DISTINCT e.season) FROM episode e WHERE e.series_key = s.key AND e.season > 0)", \
+                        "(SELECT f.follow_state FROM series_state f WHERE f.key = s.key)")
 #define SERIES_FROM " FROM series s"
 
 static void read_series(sqlite3_stmt *st, bs_library_series *s)
@@ -398,14 +404,14 @@ bool bs_library_series_query(sqlite3 *db, bs_grid_prefs prefs, bs_library_series
 
 bool bs_catalog_series_az(sqlite3 *db, bs_library_series_list *out) { return query_series(db, "1", BS_SORT_AZ, out); }
 
-bool bs_library_series_get(sqlite3 *db, const char *key, bs_library_series *series,
-                           bs_library_series_details *details)
+/* One Library Series by key, read with `sql` (SERIES_COLUMNS or its brief form). */
+static bool series_one(sqlite3 *db, const char *sql, const char *key, bs_library_series *series,
+                       bs_library_series_details *details)
 {
     *series = (bs_library_series){0};
     *details = (bs_library_series_details){.rating = -1};
     sqlite3_stmt *st;
-    if (sqlite3_prepare_v2(db, "SELECT " SERIES_COLUMNS SERIES_FROM " WHERE s.key = ?1 AND " SERIES_IN_LIBRARY, -1,
-                           &st, NULL) != SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK) {
         BS_LOG_E("library", "Series query failed: %s", sqlite3_errmsg(db));
         return false;
     }
@@ -421,6 +427,30 @@ bool bs_library_series_get(sqlite3 *db, const char *key, bs_library_series *seri
     }
     sqlite3_finalize(st);
     return found;
+}
+
+bool bs_library_series_get(sqlite3 *db, const char *key, bs_library_series *series,
+                           bs_library_series_details *details)
+{
+    return series_one(db, "SELECT " SERIES_COLUMNS SERIES_FROM " WHERE s.key = ?1 AND " SERIES_IN_LIBRARY, key,
+                      series, details);
+}
+
+bool bs_library_series_brief(sqlite3 *db, const char *key, bs_library_series *series,
+                             bs_library_series_details *details)
+{
+    return series_one(db,
+                      "SELECT " SERIES_COLUMNS_WITH("0", "0", "NULL") SERIES_FROM " WHERE s.key = ?1 AND "
+                          SERIES_IN_LIBRARY,
+                      key, series, details);
+}
+
+/* An Episode's status at wall time `now_ms`, from its file and air time. */
+static bs_episode_status episode_status(const bs_library_episode *e, int64_t now_ms)
+{
+    return e->file_id                               ? BS_EPISODE_PLAYABLE
+           : e->air_ms >= 0 && e->air_ms <= now_ms ? BS_EPISODE_MISSING
+                                                    : BS_EPISODE_UNAIRED;
 }
 
 bool bs_library_series_episodes(sqlite3 *db, const char *series_key, int64_t now_ms, bs_library_episodes *out)
@@ -459,9 +489,7 @@ bool bs_library_series_episodes(sqlite3 *db, const char *series_key, int64_t now
                 .duration_ms = column_int_or_zero(st, 10),
             },
         };
-        e->status = e->file_id         ? BS_EPISODE_PLAYABLE
-                    : e->air_ms >= 0 && e->air_ms <= now_ms ? BS_EPISODE_MISSING
-                                                            : BS_EPISODE_UNAIRED;
+        e->status = episode_status(e, now_ms);
     }
     sqlite3_finalize(st);
     return true;
@@ -517,6 +545,195 @@ bs_follow_state bs_library_follow_state(sqlite3 *db, const char *series_key)
         follow = follow_of(sqlite3_column_text(st, 0));
     sqlite3_finalize(st);
     return follow;
+}
+
+/* ---- What Home's rules read ---------------------------------------------------- */
+
+/* The same WHERE and ORDER BY as bs_library_movies_az, so each Movie has the
+ * same index (Home's rules break ties on it). A Movie key only meets a
+ * watch_state and a movie_arrival row. */
+static const char activity_movies_sql[] =
+    "SELECT m.key, w.watched, w.resume_ms, w.duration_ms, w.last_played_ms, w.watched_at_ms, a.arrival_ms"
+    " FROM movie m"
+    " LEFT JOIN watch_state w ON w.key = m.key"
+    " LEFT JOIN movie_arrival a ON a.key = m.key"
+    " WHERE m." MOVIE_IN_LIBRARY " ORDER BY " MOVIE_AZ;
+
+/* The same membership and order as bs_library_series_az. */
+static const char activity_series_sql[] =
+    "SELECT s.key, f.follow_state, f.last_activity_ms"
+    " FROM series s LEFT JOIN series_state f ON f.key = s.key"
+    " WHERE " SERIES_IN_LIBRARY " ORDER BY " SERIES_AZ;
+
+/* Every Episode, in the episode_list index's own order (no sort, no join to
+ * series): within a Series by (season, number, key), as
+ * bs_library_series_episodes orders them. An Episode key only meets a
+ * watch_state and an episode_arrival row. */
+static const char activity_episodes_sql[] =
+    "SELECT e.series_key, e.key, e.season, e.number, e.title, e.air_ms, e.runtime_min, e.episode_file_id,"
+    " w.watched, w.resume_ms, w.duration_ms, w.last_played_ms, w.watched_at_ms, a.arrival_ms"
+    " FROM episode e"
+    " LEFT JOIN watch_state w ON w.key = e.key"
+    " LEFT JOIN episode_arrival a ON a.key = e.key"
+    " ORDER BY e.series_key, e.season, e.number, e.key";
+
+static int64_t column_or(sqlite3_stmt *st, int col, int64_t fallback)
+{
+    return sqlite3_column_type(st, col) == SQLITE_NULL ? fallback : sqlite3_column_int64(st, col);
+}
+
+/* Prepares `sql`; NULL (logged) on failure. */
+static sqlite3_stmt *activity_prepare(sqlite3 *db, const char *sql, const char *what)
+{
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK) {
+        BS_LOG_E("library", "Home %s query failed: %s", what, sqlite3_errmsg(db));
+        return NULL;
+    }
+    return st;
+}
+
+/* Finalizes a statement stepped until it stopped returning rows; false
+ * (logged) unless it ran to the end. */
+static bool activity_done(sqlite3 *db, sqlite3_stmt *st, int rc, const char *what)
+{
+    bool ok = rc == SQLITE_DONE;
+    if (!ok)
+        BS_LOG_E("library", "Home %s query failed: %s", what, sqlite3_errmsg(db));
+    sqlite3_finalize(st);
+    return ok;
+}
+
+static bool activity_movies(sqlite3 *db, bs_library_activity *out)
+{
+    sqlite3_stmt *st = activity_prepare(db, activity_movies_sql, "Movies");
+    if (!st)
+        return false;
+    size_t cap = 0;
+    int rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        if (out->movie_count == cap) {
+            cap = cap ? cap * 2 : 64;
+            out->movies = bs_xrealloc(out->movies, cap * sizeof *out->movies);
+        }
+        out->movies[out->movie_count++] = (bs_library_movie_activity){
+            .key = bs_db_column_dup(st, 0),
+            .watch = {sqlite3_column_int(st, 1) != 0, column_or(st, 2, 0), column_or(st, 3, 0)},
+            .times = {column_or(st, 4, 0), column_or(st, 5, 0), column_or(st, 6, -1)},
+        };
+    }
+    return activity_done(db, st, rc, "Movies");
+}
+
+static bool activity_series(sqlite3 *db, bs_library_activity *out)
+{
+    sqlite3_stmt *st = activity_prepare(db, activity_series_sql, "Series");
+    if (!st)
+        return false;
+    size_t cap = 0;
+    int rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        if (out->series_count == cap) {
+            cap = cap ? cap * 2 : 64;
+            out->series = bs_xrealloc(out->series, cap * sizeof *out->series);
+        }
+        out->series[out->series_count++] = (bs_library_series_activity){
+            .key = bs_db_column_dup(st, 0),
+            .follow = follow_of(sqlite3_column_text(st, 1)),
+            .last_activity_ms = column_or(st, 2, 0),
+        };
+    }
+    return activity_done(db, st, rc, "Series");
+}
+
+static int compare_series_activity(const void *a, const void *b)
+{
+    return strcmp((*(bs_library_series_activity *const *)a)->key, (*(bs_library_series_activity *const *)b)->key);
+}
+
+static int compare_key_series_activity(const void *key, const void *elem)
+{
+    return strcmp(key, (*(bs_library_series_activity *const *)elem)->key);
+}
+
+/* Reads every Episode once and hands each run of one Series' rows to that
+ * Series (looked up by key); a Series outside the Library is skipped. */
+static bool activity_episodes(sqlite3 *db, int64_t now_ms, bs_library_activity *out)
+{
+    sqlite3_stmt *st = activity_prepare(db, activity_episodes_sql, "Episodes");
+    if (!st)
+        return false;
+    bs_library_series_activity **by_key = bs_xcalloc(out->series_count + 1, sizeof *by_key);
+    for (size_t i = 0; i < out->series_count; i++)
+        by_key[i] = &out->series[i];
+    qsort(by_key, out->series_count, sizeof *by_key, compare_series_activity);
+    size_t *caps = bs_xcalloc(out->series_count + 1, sizeof *caps);
+    bs_library_series_activity *cur = NULL;
+    char *cur_key = NULL;
+    int rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        const char *series_key = (const char *)sqlite3_column_text(st, 0);
+        if (!series_key)
+            continue;
+        if (!cur_key || strcmp(cur_key, series_key) != 0) {
+            free(cur_key);
+            cur_key = bs_xstrdup(series_key);
+            bs_library_series_activity **found =
+                out->series_count ? bsearch(series_key, by_key, out->series_count, sizeof *by_key,
+                                            compare_key_series_activity)
+                                  : NULL;
+            cur = found ? *found : NULL;
+        }
+        if (!cur)
+            continue;
+        size_t *cap = &caps[cur - out->series];
+        bs_library_episodes *eps = &cur->episodes;
+        if (eps->count == *cap) {
+            *cap = *cap ? *cap * 2 : 32;
+            eps->items = bs_xrealloc(eps->items, *cap * sizeof *eps->items);
+            cur->times = bs_xrealloc(cur->times, *cap * sizeof *cur->times);
+        }
+        bs_library_episode *e = &eps->items[eps->count];
+        *e = (bs_library_episode){
+            .key = bs_db_column_dup(st, 1),
+            .season = sqlite3_column_int(st, 2),
+            .number = sqlite3_column_int(st, 3),
+            .title = bs_db_column_dup(st, 4),
+            .air_ms = column_or(st, 5, -1),
+            .runtime_min = sqlite3_column_int(st, 6),
+            .file_id = column_or(st, 7, 0),
+            .watch = {sqlite3_column_int(st, 8) != 0, column_or(st, 9, 0), column_or(st, 10, 0)},
+        };
+        e->status = episode_status(e, now_ms);
+        cur->times[eps->count++] = (bs_library_times){column_or(st, 11, 0), column_or(st, 12, 0), column_or(st, 13, -1)};
+    }
+    free(cur_key);
+    free(caps);
+    free(by_key);
+    return activity_done(db, st, rc, "Episodes");
+}
+
+bool bs_library_activity_load(sqlite3 *db, int64_t now_ms, bs_library_activity *out)
+{
+    *out = (bs_library_activity){0};
+    bool ok = activity_movies(db, out) && activity_series(db, out) && activity_episodes(db, now_ms, out);
+    if (!ok)
+        bs_library_activity_clear(out);
+    return ok;
+}
+
+void bs_library_activity_clear(bs_library_activity *activity)
+{
+    for (size_t i = 0; i < activity->movie_count; i++)
+        free(activity->movies[i].key);
+    for (size_t i = 0; i < activity->series_count; i++) {
+        free(activity->series[i].key);
+        free(activity->series[i].times);
+        bs_library_episodes_clear(&activity->series[i].episodes);
+    }
+    free(activity->movies);
+    free(activity->series);
+    *activity = (bs_library_activity){0};
 }
 
 bool bs_library_movie_file(sqlite3 *db, const char *key, char **path, char **title)

@@ -15,6 +15,8 @@
 #include <time.h>
 
 #include "../test.h"
+#include "core/core_internal.h"
+#include "core/log.h"
 #include "core/tunables.h"
 #include "harness.h"
 
@@ -792,6 +794,43 @@ static void test_a_mark_updates_home_and_keeps_focus_on_the_card(void)
     test_env_free(env);
 }
 
+static char log_buf[4096];
+
+static void capture(void *self, bs_log_level level, const char *module, const char *message)
+{
+    (void)self, (void)module;
+    size_t n = strlen(log_buf);
+    if (level <= BS_LOG_ERROR)
+        snprintf(log_buf + n, sizeof log_buf - n, "%s\n", message);
+}
+
+static void test_a_failed_home_load_keeps_the_rows_it_had(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {a_movie(1, "A", days_ago(1)), a_movie(2, "B", days_ago(2))};
+    fake_series series[] = {a_series(10, "Show", 2, days_ago(1))};
+    bs_core *core = start(env, movies, 2, series, 1);
+    CHECK_ROW(core, "Recently Added Episodes", "Show / S1·E1 · Ep 1");
+    CHECK_ROW(core, "Recently Added Movies", "A | B");
+    /* Home's Series statement fails: series_state is gone under it. */
+    char *path = bs_dirs_state_db(&env->dirs);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK);
+    free(path);
+    CHECK(sqlite3_exec(db, "ALTER TABLE series_state RENAME TO series_state_gone", NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+    log_buf[0] = 0;
+    bs_log_set_sink(capture, NULL);
+    bs_core_data_changed(core);
+    bs_log_set_sink(NULL, NULL);
+    CHECK_CONTAINS(log_buf, "Home Series query failed");
+    CHECK_ROWS(core, "Recently Added Episodes | Recently Added Movies");
+    CHECK_ROW(core, "Recently Added Episodes", "Show / S1·E1 · Ep 1");
+    CHECK_ROW(core, "Recently Added Movies", "A | B");
+    CHECK_STR(focused_line(core, 0), "Show");
+    test_env_free(env);
+}
+
 /* ---- Back from playback (CS-1) ---------------------------------------------------- */
 
 /* The Menu on the focused card, then its entry `label`. */
@@ -929,6 +968,7 @@ int main(void)
     RUN(test_select_on_continue_watching_resumes_at_once);
     RUN(test_select_on_an_episode_card_hands_it_to_playback);
     RUN(test_a_mark_updates_home_and_keeps_focus_on_the_card);
+    RUN(test_a_failed_home_load_keeps_the_rows_it_had);
     RUN(test_back_from_watching_a_next_up_card_the_row_is_in_its_real_order);
     RUN(test_back_from_resuming_a_continue_watching_card_the_row_is_in_its_real_order);
     RUN(test_mark_watched_on_a_next_up_card_puts_the_next_episode_in_its_place);

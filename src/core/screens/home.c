@@ -83,12 +83,17 @@ static int first_row(const home_state *h)
     return -1;
 }
 
+/* A load that fails (logged by the query) keeps the rows Home had. */
 static void load(bs_core *core, home_state *h)
 {
     const bs_clock_port *clock = bs_core_ports(core)->clock;
     int64_t started = clock->monotonic_ms(clock->self);
-    bs_home_rows_clear(&h->rows);
-    bs_home_rows_load(bs_core_library_db(core), bs_core_wall_ms(core), bs_core_config(core)->missing_grace_ms, &h->rows);
+    bs_home_rows rows;
+    if (bs_home_rows_load(bs_core_library_db(core), bs_core_wall_ms(core), bs_core_config(core)->missing_grace_ms,
+                          &rows)) {
+        bs_home_rows_clear(&h->rows);
+        h->rows = rows;
+    }
     BS_LOG_D("home", "rows %zu/%zu/%zu/%zu in %lld ms", h->rows.rows[0].count, h->rows.rows[1].count,
              h->rows.rows[2].count, h->rows.rows[3].count, (long long)(clock->monotonic_ms(clock->self) - started));
 }
