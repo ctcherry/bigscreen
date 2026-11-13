@@ -57,7 +57,7 @@ The position in a partly watched Movie or Episode that playback restarts from. R
 _Avoid_: Bookmark, progress
 
 **Watched**:
-A Movie or Episode is Watched once playback passes the watched threshold (90% by default) or it is marked watched by hand.
+A Movie or Episode is Watched once playback passes the watched threshold (90% by default) or plays to the end of its file, or it is marked watched by hand.
 _Avoid_: Seen, played, completed
 
 **Continue Watching**:

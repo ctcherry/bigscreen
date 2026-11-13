@@ -291,8 +291,10 @@ void bs_pb_autoplay_paused_changed(bs_core *core, bs_playback *p)
 static void play_next(bs_core *core, bs_playback *p, bool autoplay, bool finished, const char *why)
 {
     char *next = bs_xstrdup(p->next.key);
-    if (finished)
+    if (finished) {
+        p->finished = true; /* no Resume Point from the credits on (PB-5) */
         bs_pb_mark_watched(core, p, why);
+    }
     int autoplays = autoplay ? p->chain.autoplays + 1 : 0;
     p->chain.continuing = true;
     bs_pb_finish(core, p, true, false, why);
@@ -322,6 +324,7 @@ static void show_end(bs_core *core, bs_playback *p, bs_playback_end end, char *t
     p->next = next;
     p->end = end;
     p->end_title = title;
+    bs_pb_still_from_now(core, p); /* 30 min with no input end it (PB-2) */
     bs_pb_switch_on_play(core, p); /* the Series' fanart, dimmed */
     BS_LOG_I("playback", "Auto-play stops: %s", title);
 }
@@ -404,6 +407,7 @@ bool bs_playback_autoplay_input(bs_core *core, bs_playback *p, const bs_action_e
     p->chain.autoplays = 0; /* someone is there */
     bs_action a = event->action;
     if (end) {
+        bs_pb_still_from_now(core, p); /* someone is there: the 30 min start again (PB-2) */
         /* Said first: a finish clears the session, and its display restore
          * can be slow (ticket 66). */
         bs_playback_note(core, p, "the end screen");

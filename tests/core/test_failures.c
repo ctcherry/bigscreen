@@ -603,17 +603,57 @@ static void test_an_early_end_after_a_read_error_is_a_stop_not_the_end(void)
     test_env_free(env);
 }
 
+/* A 60 s clip ends 8 s after its last time-pos (87%, so not Watched by
+ * the threshold, and not early): the end of the file marks it (PB-6). */
 static void test_the_end_of_the_file_with_a_warning_is_still_the_end(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env, 1);
     play(core, 0);
-    loaded(core, 5400);
-    event(core, BS_PLAYER_TIME_POS, 5399);
-    event(core, BS_PLAYER_PERCENT_POS, 99.9);
+    loaded(core, 60);
+    event(core, BS_PLAYER_TIME_POS, 52);
+    CHECK_INT(watch_column(env, "watched", "tmdb:1001"), NO_ROW);
     end_file(core, BS_PLAYER_END_EOF, NULL, "[mkv] Discarding potentially broken or useless index.");
     CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
     CHECK_INT(watch_column(env, "watched", "tmdb:1001"), 1);
+    test_env_free(env);
+}
+
+/* PB-2: a failure message with nobody there ends the session after
+ * 30 min, its sentence kept as a Notice; any key restarts the time. The
+ * Notice clears once the file plays. */
+static void test_a_failure_message_times_out_into_a_notice(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 1);
+    play(core, 0);
+    loaded(core, 5400);
+    event(core, BS_PLAYER_TIME_POS, 1234);
+    end_file(core, BS_PLAYER_END_ERROR, "loading failed", "[ffmpeg] Input/output error");
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+    advance(env, 29 * 60000);
+    press(core, BS_ACTION_UP); /* someone is there: the time starts again */
+    advance(env, 29 * 60000);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+    CHECK(notice(core, "playback:tmdb:1001") == NULL);
+    advance(env, 60000);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_OFF);
+    CHECK_STR(notice(core, "playback:tmdb:1001"),
+              "Playback of Movie 01 stopped: The Media Share couldn't read this file.");
+    CHECK_INT(watch_column(env, "resume_ms", "tmdb:1001"), 1234000);
+    /* A start failure says "Couldn't play". */
+    env->player.load_result = -1;
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+    advance(env, 30 * 60000);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_OFF);
+    CHECK_STR(notice(core, "playback:tmdb:1001"), "Couldn't play Movie 01: bigscreen couldn't start its video player.");
+    /* It plays now: the Notice goes. */
+    env->player.load_result = 0;
+    press(core, BS_ACTION_SELECT);
+    loaded(core, 5400);
+    CHECK(notice(core, "playback:tmdb:1001") == NULL);
     test_env_free(env);
 }
 
@@ -788,6 +828,7 @@ int main(void)
     RUN(test_a_failure_partway_saves_stops_and_marks_only_damage);
     RUN(test_an_early_end_after_a_read_error_is_a_stop_not_the_end);
     RUN(test_the_end_of_the_file_with_a_warning_is_still_the_end);
+    RUN(test_a_failure_message_times_out_into_a_notice);
     RUN(test_a_hung_check_waits_then_gives_up_and_back_always_works);
     RUN(test_a_play_waiting_on_the_share_checks_its_file_once_it_answers);
     RUN(test_a_load_that_never_reaches_its_first_frame_gives_up_at_60_s);

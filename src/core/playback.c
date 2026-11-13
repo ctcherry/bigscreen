@@ -87,13 +87,23 @@ static void set_art_paused(bs_core *core, bs_playback *p, bool paused)
 
 /* ---- Watch State ------------------------------------------------------------ */
 
-/* Saves what playback measured, by the rules in watch_rules.h. */
+static bool past_threshold(const bs_core *core, const bs_playback *p)
+{
+    return bs_watch_passed_threshold(p->position_ms, p->duration_ms, p->percent,
+                                     bs_core_config(core)->watched_threshold);
+}
+
+/* Saves what playback measured, by the rules in watch_rules.h. Once
+ * Watched, a Resume Point is saved again only while the position is back
+ * below the threshold (a seek past it and back, PB-5); never for a file
+ * that finished. */
 void bs_pb_save(bs_core *core, bs_playback *p, const char *why)
 {
     if (!p->played)
         return; /* nothing ran: Watch State stays as it was */
     int64_t resume = -1;
-    if (!p->watched && bs_watch_keeps_resume_point(p->position_ms, p->duration_ms))
+    bool keeps = bs_watch_keeps_resume_point(p->position_ms, p->duration_ms);
+    if (keeps && !(p->watched && (p->finished || past_threshold(core, p))))
         resume = p->position_ms;
     char *error = NULL;
     int64_t now = wall_now(core);
@@ -125,18 +135,17 @@ void bs_pb_save(bs_core *core, bs_playback *p, const char *why)
         BS_LOG_D("playback", "%s: Resume Point of %s saved at %lld ms", why, p->key, (long long)resume);
     else
         BS_LOG_D("playback", "%s: %s has no Resume Point (%s)", why, p->key,
-                 p->watched ? "Watched" : "too near the start");
+                 keeps ? "Watched" : "too near the start");
 }
 
 static void check_threshold(bs_core *core, bs_playback *p)
 {
-    if (p->watched || !p->played)
+    if (p->watched || !p->played || p->mark_failed)
         return;
-    double threshold = bs_core_config(core)->watched_threshold;
-    if (!bs_watch_passed_threshold(p->position_ms, p->duration_ms, p->percent, threshold))
+    if (!past_threshold(core, p))
         return;
     char why[48];
-    snprintf(why, sizeof why, "passed %g%%", threshold);
+    snprintf(why, sizeof why, "passed %g%%", bs_core_config(core)->watched_threshold);
     bs_pb_mark_watched(core, p, why);
 }
 
@@ -146,14 +155,34 @@ void bs_pb_mark_watched(bs_core *core, bs_playback *p, const char *why)
         return;
     char *error = NULL;
     int64_t now = wall_now(core);
+    /* One commit with the Series' activity, as bs_pb_save: every Episode
+     * the file covers is marked, or none is. A failure isn't tried again
+     * on every time-pos, only after the next periodic save (PB-19). */
+    sqlite3 *db = bs_core_library_db(core);
+    if (!bs_db_begin(db, &error)) {
+        BS_LOG_E("playback", "state.db: marking %s watched: %s", p->key, error);
+        free(error);
+        p->mark_failed = true;
+        return;
+    }
     for (size_t i = 0; i < watch_key_count(p); i++) {
-        if (!bs_state_mark_watched(bs_core_library_db(core), watch_key(p, i), true, now, &error)) {
+        if (!bs_state_mark_watched(db, watch_key(p, i), true, now, &error)) {
             BS_LOG_E("playback", "%s", error);
             free(error);
+            bs_db_rollback(db);
+            p->mark_failed = true;
             return;
         }
     }
     touch_activity(core, p, now);
+    if (!bs_db_commit(db, &error)) {
+        BS_LOG_E("playback", "state.db: marking %s watched: %s", p->key, error);
+        free(error);
+        bs_db_rollback(db);
+        p->mark_failed = true;
+        return;
+    }
+    p->mark_failed = false;
     p->watched = true;
     BS_LOG_I("playback", "%s %s: marked Watched (%zu)", p->key, why, watch_key_count(p));
 }
@@ -169,6 +198,7 @@ void bs_pb_show_failure(bs_core *core, bs_playback *p, char *message)
     free(p->message);
     p->message = message;
     p->phase = BS_PLAYBACK_MESSAGE;
+    bs_pb_still_from_now(core, p);
     set_art_paused(core, p, false);
 }
 
@@ -362,6 +392,89 @@ void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, con
     }
 }
 
+/* ---- An end screen or a message with nobody there (PB-2) ----------------------- */
+
+/* The Notice a timed-out message leaves, keyed on the Movie or Episode. */
+static char *failure_notice_key(const bs_playback *p) { return bs_xasprintf("playback:%s", p->key); }
+
+static void clear_failure_notice(bs_core *core, const bs_playback *p)
+{
+    char *key = failure_notice_key(p);
+    bs_core_notice_clear(core, key);
+    free(key);
+}
+
+void bs_pb_still_from_now(bs_core *core, bs_playback *p) { p->still_since_ms = bs_pb_monotonic_now(core); }
+
+static bool still_counts(const bs_playback *p)
+{
+    return p->active && (p->phase == BS_PLAYBACK_END || p->phase == BS_PLAYBACK_MESSAGE);
+}
+
+static int64_t still_deadline(const bs_playback *p)
+{
+    return still_counts(p) ? p->still_since_ms + BS_BURN_IN_STOP_MS : -1;
+}
+
+/* BS_BURN_IN_STOP_MS (as paused, ticket 12) with no input on an end
+ * screen or a message: the session ends as Back would end it, so the
+ * display goes back, the keep-awake holds drop and the page returns. A
+ * message's sentence stays as a Notice, unless the Media Share's own
+ * Notice already says it. */
+static bool still_tick(bs_core *core, bs_playback *p, int64_t now_ms)
+{
+    if (!still_counts(p) || now_ms < still_deadline(p))
+        return false;
+    if (p->phase == BS_PLAYBACK_MESSAGE && p->message) {
+        const char *share = bs_core_notice_sentence(core, "media-share");
+        if (!share || strcmp(share, p->message) != 0) {
+            const char *title = p->title && *p->title ? p->title : "this";
+            char *key = failure_notice_key(p);
+            if (p->heading) /* mid-play: "Playback stopped" */
+                bs_core_notice_raise(core, key, "Playback of %s stopped: %s", title, p->message);
+            else
+                bs_core_notice_raise(core, key, "Couldn't play %s: %s", title, p->message);
+            free(key);
+        }
+    }
+    BS_LOG_I("playback", "%s for %d min with no input: ending the session",
+             p->phase == BS_PLAYBACK_END ? "an end screen" : "a message", BS_BURN_IN_STOP_MS / 60000);
+    bs_pb_finish(core, p, true, true, p->phase == BS_PLAYBACK_END ? "end screen timed out" : "message timed out");
+    return true;
+}
+
+/* ---- Player events ------------------------------------------------------------- */
+
+int64_t bs_pb_ms_of_s(double s)
+{
+    if (!(s > 0))
+        return 0; /* also NaN */
+    if (s > BS_PB_MAX_PLAYER_S)
+        s = BS_PB_MAX_PLAYER_S; /* also +Inf */
+    return (int64_t)(s * 1000.0);
+}
+
+/* The Player's end of file, after the first frame and not a failure
+ * (bs_pb_fail_on_end). Short of the end by the early-end rule, with
+ * nothing logged, the stream stopped (PB-3): never Watched and no
+ * Auto-play; the Resume Point is saved and the page comes back with no
+ * message. Otherwise the file played to its end and is Watched whatever
+ * the threshold saw (PB-6), then Auto-play or the page. */
+static void on_eof(bs_core *core, bs_playback *p)
+{
+    if (bs_pb_fail_ended_early(p)) {
+        BS_LOG_W("playback", "%s: end of file at %lld of %lld ms: not the end, the Resume Point stays", p->key,
+                 (long long)p->position_ms, (long long)p->duration_ms);
+        bs_pb_finish(core, p, false, true, "early end of file");
+        return;
+    }
+    p->finished = true;
+    bs_pb_mark_watched(core, p, "end of file");
+    if (bs_pb_autoplay_on_eof(core, p))
+        return; /* the next Episode, or an end screen (ticket 14) */
+    bs_pb_finish(core, p, false, true, "end of file");
+}
+
 bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_event *e)
 {
     if (e->kind == BS_PLAYER_AUDIO_RELEASED) /* also between sessions (ticket 52c) */
@@ -374,13 +487,14 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
             return false;
         p->loaded = true;
         bs_pb_fail_on_loaded(core, p); /* it plays: the Unplayable mark goes (ticket 21) */
+        clear_failure_notice(core, p); /* and a timed-out message's Notice (PB-2) */
         bs_pb_tracks_on_loaded(core, p); /* the tracks, before anything starts (ticket 13) */
         /* Switch the display and hold, or start now (ticket 10). */
         bs_pb_switch_on_loaded(core, p, e->fps);
         return true;
     case BS_PLAYER_TIME_POS: {
         int64_t old_s = p->position_ms / 1000, old_ms = p->position_ms;
-        p->position_ms = e->number > 0 ? (int64_t)(e->number * 1000.0) : 0;
+        p->position_ms = bs_pb_ms_of_s(e->number);
         if (p->phase == BS_PLAYBACK_PLAYING)
             p->played = true;
         /* The hung-share watchdog sees it move (ticket 21). */
@@ -390,7 +504,7 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
         return prompt || waking || p->position_ms / 1000 != old_s;
     }
     case BS_PLAYER_DURATION:
-        p->duration_ms = e->number > 0 ? (int64_t)(e->number * 1000.0) : -1;
+        p->duration_ms = e->number > 0 ? bs_pb_ms_of_s(e->number) : -1;
         check_threshold(core, p);
         bs_pb_autoplay_on_position(core, p);
         return true;
@@ -418,12 +532,12 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
         if (bs_pb_fail_on_end(core, p, e))
             return true;
         p->player_loaded = false; /* the Player is done with it */
-        if (e->end_reason == BS_PLAYER_END_EOF && bs_pb_autoplay_on_eof(core, p))
-            return true; /* the next Episode, or an end screen (ticket 14) */
+        if (e->end_reason == BS_PLAYER_END_EOF) {
+            on_eof(core, p);
+            return true;
+        }
         bs_pb_finish(core, p, false, true,
-               e->end_reason == BS_PLAYER_END_EOF     ? "end of file"
-               : e->end_reason == BS_PLAYER_END_ERROR ? "playback failed"
-                                                      : "player stopped");
+               e->end_reason == BS_PLAYER_END_ERROR ? "playback failed" : "player stopped");
         return true;
     default:
         return false;
@@ -453,6 +567,7 @@ int64_t bs_playback_next_deadline_ms(const bs_playback *p)
     due = bs_pb_min_deadline(due, bs_pb_overlay_next_deadline_ms(p));
     due = bs_pb_min_deadline(due, bs_pb_autoplay_next_deadline_ms(p));
     due = bs_pb_min_deadline(due, bs_pb_fail_deadline(p)); /* the watchdog (ticket 21) */
+    due = bs_pb_min_deadline(due, still_deadline(p));      /* an end screen or a message (PB-2) */
     return due;
 }
 
@@ -463,8 +578,10 @@ bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms)
     changed |= bs_pb_overlay_tick(core, p, now_ms);    /* may end the session (ticket 12) */
     changed |= bs_pb_autoplay_tick(core, p, now_ms);   /* the countdown; may start the next Episode (ticket 14) */
     changed |= bs_pb_fail_tick(core, p, now_ms);       /* the watchdog; may stop (ticket 21) */
+    changed |= still_tick(core, p, now_ms);            /* may end the session (PB-2) */
     if (!p->active || p->phase != BS_PLAYBACK_PLAYING || p->save_due_ms < 0 || now_ms < p->save_due_ms)
         return changed;
+    p->mark_failed = false; /* the threshold may try the mark again (PB-19) */
     bs_pb_save(core, p, "periodic");
     p->save_due_ms = now_ms + SAVE_INTERVAL_MS;
     return changed;
