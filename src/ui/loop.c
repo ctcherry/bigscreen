@@ -23,6 +23,7 @@
 #include "ui/keep_awake.h"
 #include "ui/keep_awake_os.h"
 #include "ui/keys.h"
+#include "ui/loop_slow.h"
 #include "ui/mono.h"
 #include "ui/pace_rules.h"
 #include "ui/pacer.h"
@@ -35,9 +36,6 @@
 #include "ui/window_mode.h"
 #include "ui/window_os.h"
 #include "ui/workers.h"
-
-/* A swap this long is logged (ticket 34). */
-#define BS_SWAP_STALL_LOG_MS 1000.0
 
 static atomic_uint wake_type;    /* 0 until registered */
 static atomic_bool wake_pending; /* coalesces bs_ui_wake bursts */
@@ -104,10 +102,50 @@ typedef struct loop {
     double paced_ms;        /* the sleep after the last swap while the swap doesn't wait (check_vsync_lie) */
     bs_pace_lie lie;        /* the swap not waiting for vsync (pace_rules.h) */
     bs_core_calls calls;    /* inside a call into the core, for the session's end (core_calls.h) */
+    bs_loop_slow slow;      /* which section held the loop (loop_slow.h) */
+    double inner_ms;        /* time taken by sections inside the current EVENTS or TICK */
 } loop;
 
 /* The loop while run() runs, for bs_ui_end_session (loop thread only). */
 static loop *running;
+
+/* A section of the pass took took_ms (loop_slow.h): logged when it held
+ * the loop for 100 ms or more, at most once per section every 10 s. */
+static void slow_feed(loop *L, bs_loop_section sec, double took, double now)
+{
+    bs_loop_slow_line line;
+    if (!bs_loop_slow_feed(&L->slow, sec, took, now, &line))
+        return;
+    if (line.skipped)
+        BS_LOG_W("ui", "the loop was held for %.0f ms in %s (window messages wait meanwhile); %u more over 100 ms "
+                       "since the last such line, the longest %.0f ms",
+                 took, bs_loop_section_name(sec), line.skipped, line.worst_ms);
+    else
+        BS_LOG_W("ui", "the loop was held for %.0f ms in %s (window messages wait meanwhile)", took,
+                 bs_loop_section_name(sec));
+}
+
+/* A section that may run inside EVENTS or TICK (or alone), begun at t0. */
+static void sec_end(loop *L, bs_loop_section sec, double t0)
+{
+    double now = bs_mono_ms(), took = now - t0;
+    L->inner_ms += took;
+    slow_feed(L, sec, took, now);
+}
+
+/* EVENTS and TICK: their own time is what the sections inside them didn't
+ * take, so a slow drain is named once, as itself. */
+static double outer_begin(loop *L)
+{
+    L->inner_ms = 0;
+    return bs_mono_ms();
+}
+
+static void outer_end(loop *L, bs_loop_section sec, double t0)
+{
+    double now = bs_mono_ms();
+    slow_feed(L, sec, now - t0 - L->inner_ms, now);
+}
 
 /* Try again: the CLI starts over and hands back a new core. */
 static void restart_core(loop *L)
@@ -117,7 +155,9 @@ static void restart_core(loop *L)
         return;
     }
     BS_LOG_I("ui", "Try again: starting over");
+    double t0 = bs_mono_ms();
     L->core = L->opt->restart(L->opt->restart_ctx, L->core);
+    sec_end(L, BS_SEC_RESTART, t0);
     if (!L->core)
         L->quit = true;
     L->dirty = true;
@@ -496,14 +536,31 @@ static void handle_event_in_core(loop *L, const SDL_Event *e)
         if (e->type == atomic_load(&wake_type)) {
             atomic_store(&wake_pending, false);
             /* The pad watcher: SDL_UpdateJoysticks queues the pads' events. */
-            if (L->devices)
-                bs_devices_on_wake(L->devices, bs_mono_ms());
+            if (L->devices) {
+                double tp = bs_mono_ms();
+                bs_devices_on_wake(L->devices, tp);
+                sec_end(L, BS_SEC_PADS, tp);
+            }
             /* On wake: drain the workers' queues into the core and the
-             * renderer (workers.c). */
+             * renderer (workers.c), each timed apart. */
             double t0 = L->bench ? bs_mono_ms() : 0;
-            if (L->core && bs_workers_on_wake(L->core, L->renderer, L->opt))
-                L->dirty = true;
+            static const struct {
+                unsigned source;
+                bs_loop_section sec;
+            } drains[] = {
+                {BS_WAKE_HTTP, BS_SEC_DRAIN_HTTP},       {BS_WAKE_FS, BS_SEC_DRAIN_FS},
+                {BS_WAKE_ART, BS_SEC_DRAIN_ART},         {BS_WAKE_PLAYER, BS_SEC_DRAIN_PLAYER},
+                {BS_WAKE_DISPLAY, BS_SEC_DRAIN_DISPLAY},
+            };
+            for (size_t i = 0; L->core && i < sizeof drains / sizeof drains[0]; i++) {
+                double td = bs_mono_ms();
+                if (bs_workers_drain(L->core, L->renderer, L->opt, drains[i].source))
+                    L->dirty = true;
+                sec_end(L, drains[i].sec, td);
+            }
+            double tr = bs_mono_ms();
             bs_ui_raise_take(L->window); /* a second launch */
+            sec_end(L, BS_SEC_RAISE, tr);
             /* A switch or put-back applied: is the window still
              * fullscreen, now and after the re-lock? (ticket 34) */
             unsigned switches = bs_display_adapter_applied(L->opt->display);
@@ -702,6 +759,23 @@ static double dev_shot_due_ms(const loop *L)
 /* A playback session is on: the pointer hides after 1 s. */
 static bool playback_on(loop *L) { return L->core && bs_core_model(L->core)->playback.phase != BS_PLAYBACK_OFF; }
 
+/* A real event (not the dev aids' synthetic ones): timed as SDL events,
+ * less the sections that ran inside it. */
+static void handle_timed(loop *L, const SDL_Event *e)
+{
+    double t0 = outer_begin(L);
+    handle_event(L, e);
+    outer_end(L, BS_SEC_EVENTS, t0);
+}
+
+/* Every event SDL has queued, until a quit. */
+static void poll_events(loop *L)
+{
+    SDL_Event e;
+    while (!L->quit && SDL_PollEvent(&e))
+        handle_timed(L, &e);
+}
+
 static void sleep_until_needed(loop *L, double now, double wake)
 {
     int64_t dl = bs_core_next_deadline_ms(L->core);
@@ -738,7 +812,7 @@ static void sleep_until_needed(loop *L, double now, double wake)
         got = SDL_WaitEventTimeout(&e, ms <= 0 ? 0 : (Sint32)ceil(ms));
     }
     if (got)
-        handle_event(L, &e);
+        handle_timed(L, &e);
 }
 
 /* Whether the window can be seen: SDL's events, and on Windows the OS's
@@ -852,9 +926,11 @@ static void run(loop *L)
     running = L;
     while (!L->quit) {
         if (L->opt->poll_core) {
+            double tc = bs_mono_ms();
             core_enter(L);
             bs_core *core = L->opt->poll_core(L->opt->core_ctx, L->core);
             core_leave(L);
+            sec_end(L, BS_SEC_POLL_CORE, tc);
             if (core != L->core) {
                 L->core = core;
                 L->dirty = true;
@@ -876,14 +952,18 @@ static void run(loop *L)
         if (L->dev == DEV_FINISHING && bs_dev_end_due(L->shot_ms, now, false))
             break; /* not drawing (hidden, stalled): the shot is written all the same */
         int64_t dl = bs_core_next_deadline_ms(L->core);
+        double tt = outer_begin(L);
         core_enter(L);
         if (dl >= 0 && now >= (double)dl)
             bs_core_tick(L->core);
         after_input(L);
         core_leave(L);
-        if (L->quit)
+        if (L->quit) {
+            outer_end(L, BS_SEC_TICK, tt);
             break; /* a Try again that gave no core leaves L->core NULL (ui.h) */
+        }
         check_fullscreen(L, now);
+        outer_end(L, BS_SEC_TICK, tt);
         const bs_screen_model *model = bs_core_model(L->core);
         if (model->display_gone != L->display_gone) {
             /* The Display is lost: the window counts as hidden until it is
@@ -898,8 +978,10 @@ static void run(loop *L)
         }
         follow_playback(L, model);
         sync_text_input(L, model);
+        double tu = bs_mono_ms();
         if (bs_renderer_update(L->renderer, model, now))
             L->dirty = true;
+        sec_end(L, BS_SEC_UPDATE, tu);
         /* Video: a frame every vsync while playing (mpv's display-resample
          * wants every one, ADR 0005); paused or starting, only when mpv has
          * a new frame. */
@@ -930,10 +1012,10 @@ static void run(loop *L)
             /* Idle after the first frame: a little of the renderer's work
              * ahead of need (base-pass programs, common glyphs), then look
              * at events and come back. */
+            double tw = bs_mono_ms();
             L->prewarm = bs_renderer_prewarm(L->renderer);
-            SDL_Event e;
-            while (!L->quit && SDL_PollEvent(&e))
-                handle_event(L, &e);
+            sec_end(L, BS_SEC_PREWARM, tw);
+            poll_events(L);
             continue;
         }
         if (!drawing) {
@@ -942,22 +1024,21 @@ static void run(loop *L)
             double pump = -1;
             if (!hidden && !bs_display_follow_hidden(&L->follow, L->display_gone) && !L->stalled &&
                 bs_renderer_uploads_pending(L->renderer)) {
-                if (bs_renderer_pump_uploads(L->renderer, now)) {
+                double tp = bs_mono_ms();
+                bool shown = bs_renderer_pump_uploads(L->renderer, now);
+                sec_end(L, BS_SEC_PUMP, tp);
+                if (shown) {
                     L->dirty = true;
                     continue;
                 }
                 pump = now + BS_UPLOAD_PUMP_MS;
             }
             sleep_until_needed(L, now, pump);
-            SDL_Event e;
-            while (!L->quit && SDL_PollEvent(&e))
-                handle_event(L, &e);
+            poll_events(L);
             continue;
         }
 
-        SDL_Event e;
-        while (!L->quit && SDL_PollEvent(&e))
-            handle_event(L, &e);
+        poll_events(L);
         if (L->quit)
             break;
         double wait_t0 = bs_mono_ms();
@@ -975,15 +1056,19 @@ static void run(loop *L)
         /* Events may have changed the model; draw the latest. */
         now = bs_mono_ms();
         model = bs_core_model(L->core);
+        tu = bs_mono_ms();
         bs_renderer_update(L->renderer, model, now);
+        sec_end(L, BS_SEC_UPDATE, tu);
         video = showing_video(L, model);
         /* The video first, into the default framebuffer, without waiting
          * for its target time; the UI goes on top (renderer.h). */
         if (L->bench)
             bs_bench_frame_begin(L->bench);
+        double td = bs_mono_ms();
         if (video)
             bs_mpv_player_render(L->opt->player, L->fb_w, L->fb_h);
         bs_renderer_draw(L->renderer, model, L->fb_w, L->fb_h, now);
+        sec_end(L, BS_SEC_DRAW, td);
         if (L->bench)
             bs_bench_frame_end(L->bench);
         /* A frame drawn mid-animation is followed by one more, so the last
@@ -1003,19 +1088,18 @@ static void run(loop *L)
         bs_pacer_before_swap(L->pacer, swap_t0);
         SDL_GL_SwapWindow(L->window);
         bs_pacer_after_swap(L->pacer); /* Windows: DwmFlush (pacer_win32.c) */
+        /* Nothing else runs meanwhile, window messages included: past 5 s
+         * Windows shows its "Not Responding" ghost (ticket 34). */
+        sec_end(L, BS_SEC_SWAP, swap_t0);
         if (last)
             break;
-        if (bs_mono_ms() - swap_t0 >= BS_SWAP_STALL_LOG_MS)
-            /* Nothing else runs meanwhile, window messages included: past
-             * 5 s Windows shows its "Not Responding" ghost, with a title
-             * bar (ticket 34). */
-            BS_LOG_W("ui", "the swap held the loop for %.0f ms (window messages wait meanwhile)", bs_mono_ms() - swap_t0);
         check_vsync_lie(L, bs_mono_ms());
         if (!L->first_frame_ms) {
             L->first_frame_ms = bs_mono_ms();
             if (!L->targeted) {
                 double t0 = bs_mono_ms(), took;
                 target_display(L);
+                sec_end(L, BS_SEC_AFTER_SWAP, t0);
                 took = bs_mono_ms() - t0;
                 if (took >= 0.5) /* Windows reads the Displays; Linux has nothing to do */
                     BS_LOG_I("ui", "the Display the window is on, found after the first frame in %.1f ms", took);
@@ -1031,7 +1115,9 @@ static void run(loop *L)
             /* After the first frame's marks, so neither it nor the cold
              * start waits for this (ticket 57). */
             L->first_shown = true;
+            double ta = bs_mono_ms();
             bs_renderer_first_frame_shown(L->renderer);
+            sec_end(L, BS_SEC_AFTER_SWAP, ta);
         }
     }
     stop_for_closing(L);

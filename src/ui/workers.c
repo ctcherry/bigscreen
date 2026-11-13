@@ -62,15 +62,28 @@ void bs_workers_turn(void)
         bs_ui_wake();
 }
 
-bool bs_workers_on_wake(bs_core *core, bs_renderer *renderer, const bs_ui_options *opt)
+bool bs_workers_drain(bs_core *core, bs_renderer *renderer, const bs_ui_options *opt, unsigned source)
 {
-    bs_curl_http_drain(deliver_http, core);
-    bs_fs_probe_drain(deliver_fs, core);
-    if (opt->artwork)
-        bs_artwork_drain_ready(opt->artwork, art_ready, renderer);
-    if (opt->player)
-        bs_mpv_player_drain(opt->player, deliver_player, core);
-    if (opt->display)
-        bs_display_adapter_drain(opt->display, deliver_display, deliver_display_change, core);
-    return true;
+    switch (source) {
+    case BS_WAKE_HTTP:
+        bs_curl_http_drain(deliver_http, core);
+        return true;
+    case BS_WAKE_FS:
+        bs_fs_probe_drain(deliver_fs, core);
+        return true;
+    case BS_WAKE_ART:
+        if (opt->artwork)
+            bs_artwork_drain_ready(opt->artwork, art_ready, renderer);
+        return true;
+    case BS_WAKE_PLAYER:
+        if (opt->player)
+            bs_mpv_player_drain(opt->player, deliver_player, core);
+        return true;
+    case BS_WAKE_DISPLAY:
+        if (opt->display)
+            bs_display_adapter_drain(opt->display, deliver_display, deliver_display_change, core);
+        return true;
+    default:
+        return false;
+    }
 }

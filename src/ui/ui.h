@@ -91,6 +91,23 @@ int bs_ui_run(bs_core *core, const bs_ui_options *options, char **error);
 /* Thread-safe; does nothing before bs_ui_run has started. */
 void bs_ui_wake(void);
 
+/* The sources of a wake. Each names what the loop runs for it (loop.c's
+ * wake branch); the drains are bs_workers_drain's. */
+enum {
+    BS_WAKE_HTTP = 1u << 0,    /* the network thread: answers for the core */
+    BS_WAKE_FS = 1u << 1,      /* a file probe answered, for the core */
+    BS_WAKE_ART = 1u << 2,     /* the Artwork Pipeline finished handles, for the renderer */
+    BS_WAKE_PLAYER = 1u << 3,  /* mpv: events, a new frame, the audio sink's answer */
+    BS_WAKE_DISPLAY = 1u << 4, /* the Display adapter: answers, Display gone or back */
+    BS_WAKE_RAISE = 1u << 5,   /* a second launch */
+    BS_WAKE_PADS = 1u << 6,    /* the pad watcher; on Windows WM_DEVICECHANGE */
+    BS_WAKE_LOADER = 1u << 7,  /* the texture loaders and the upload thread: results for the pump */
+    BS_WAKE_STARTUP = 1u << 8, /* cli.c: the shares thread answered (poll_core asks) */
+    BS_WAKE_WINDOW = 1u << 9,  /* the OS's say on the window changed (window_os_win32.c) */
+    BS_WAKE_QUIT = 1u << 10,   /* bs_ui_end_session */
+};
+#define BS_WAKE_ALL 0x7ffu
+
 /* The session is ending (Windows: WM_ENDSESSION, at log off or shut down)
  * and the process may be ended as soon as this returns: stops playback as
  * closing the window does, saving the Resume Point, and makes the loop
