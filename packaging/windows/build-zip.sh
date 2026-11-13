@@ -165,13 +165,19 @@ if [ "$got" != "$expected" ]; then
 fi
 
 # 4. The test folder, flat: the product's files, every bigscreen test exe,
-# crash.exe, the fixtures the tests name, run-tests.ps1 and tests.json
-# (Meson's test list with paths made relative to the folder).
+# crash.exe, the whole tests/fixtures tree as fixtures/ (less the e2e
+# suite's Python, which the PC doesn't run), run-tests.ps1 and tests.json
+# (Meson's test list with paths made relative to the folder). A test finds
+# a fixture through a path in its environment, which tests.json rewrites
+# to the folder's copy; step 4b stops the build if a test has a build-box
+# path compiled in instead (ticket 31: test_bench_report had).
 tests="$stage/tests"
 mkdir -p "$tests"
 cp -r "$product/." "$tests/"
 rm "$tests/README.txt"
 cp "$build/tests/crash.exe" "$here/run-tests.ps1" "$tests/"
+(cd "$repo_root/tests" && find fixtures -name __pycache__ -prune -o -type f ! -name '*.py' -print0 |
+    cpio -0pdm --quiet "$tests")
 meson introspect --tests "$build" > "$stage/tests-introspect.json"
 python3 -I - "$stage/tests-introspect.json" "$build" "$repo_root" "$tests" <<'PY'
 import json, os, shutil, sys
@@ -197,9 +203,10 @@ def place(path, what):
     elif p.startswith(os.path.join(build, "tests") + os.sep) and p.endswith(".exe"):
         rel = os.path.basename(p)
         shutil.copy2(p, os.path.join(dest, rel))
-    elif p.startswith(os.path.join(repo, "tests", "fixtures") + os.sep) and os.path.isdir(p):
+    elif p.startswith(os.path.join(repo, "tests", "fixtures") + os.sep):
         rel = os.path.relpath(p, os.path.join(repo, "tests"))
-        shutil.copytree(p, os.path.join(dest, rel), dirs_exist_ok=True)
+        if not os.path.exists(os.path.join(dest, rel)):
+            sys.exit("build-zip.sh: %s: %s isn't in the test folder's fixtures/" % (what, path))
     else:
         sys.exit("build-zip.sh: %s: don't know how to ship %s for the test zip" % (what, path))
     return "{root}\\" + rel.replace("/", "\\")
@@ -227,6 +234,33 @@ with open(os.path.join(dest, "tests.json"), "w") as f:
 print("test zip: %d tests" % len(tests))
 PY
 llvm-strip --strip-all "$tests"/*.exe
+
+# 4b. No test exe holds a path on this box (the source tree or the build
+# folder, as Meson passes them, Z: or not): on the PC nothing is there, so
+# a test reading one fails there and passes here. Paths reach the tests
+# through their environment (tests.json). __FILE__ names are relative
+# ("../tests/..."), so they don't count.
+python3 -I - "$repo_root" "$build" "$tests" <<'PY'
+import os, re, sys
+
+repo, build, dest = sys.argv[1:]
+roots = {os.path.realpath(repo), os.path.abspath(repo), os.path.realpath(build), os.path.abspath(build)}
+found = re.compile(r"(?<![.\w/])(?:[A-Za-z]:)?(?:%s)(?:[/\\][^\x00]*)?" % "|".join(re.escape(r) for r in roots))
+bad = 0
+for name in sorted(os.listdir(dest)):
+    if not name.lower().endswith(".exe") or name == "bigscreen.exe":
+        continue
+    data = open(os.path.join(dest, name), "rb").read()
+    texts = [m.group().decode("ascii") for m in re.finditer(rb"[\x20-\x7e]{6,}", data)]
+    texts += [m.group().decode("utf-16-le") for m in re.finditer(rb"(?:[\x20-\x7e]\x00){6,}", data)]
+    for path in sorted({m.group() for t in texts for m in found.finditer(t)}):
+        print("build-zip.sh: %s has a path on this box compiled in: %s (pass it in the test's env)" % (name, path),
+              file=sys.stderr)
+        bad = 1
+if bad:
+    sys.exit(1)
+print("test zip: no test exe names a path on this box")
+PY
 
 # 5. Every PE in both folders imports only the two shipped DLLs and Windows
 # system/UCRT DLLs; anything else new must be added here on purpose. (The
