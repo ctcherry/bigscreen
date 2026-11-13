@@ -14,6 +14,12 @@
  * locking all count; a TV turned off by its own remote doesn't, unless
  * the Display then drops (ticket 18).
  *
+ * Pads arriving (review finding UL-1): the same subclass takes
+ * WM_DEVICECHANGE (registered for every device interface class, and the
+ * DBT_DEVNODES_CHANGED broadcast every top-level window gets) and tells
+ * the pad watcher (pad_watcher_win32.c), which wakes the loop to look for
+ * new pads; SDL itself only notices them inside SDL_UpdateJoysticks.
+ *
  * Icons: SDL_RegisterApp sets only the class's icons, so WM_GETICON on the
  * window answered 0 for ICON_BIG, ICON_SMALL and ICON_SMALL2 (winbox).
  * The window gets its own from the exe's icon resource (bigscreen.rc's
@@ -34,9 +40,11 @@
 #include <string.h>
 #include <windows.h>
 #include <commctrl.h>
+#include <dbt.h>
 
 #include "core/log.h"
 #include "core/util.h"
+#include "ui/pad_watcher.h"
 #include "ui/ui.h"
 #include "ui/visibility.h"
 
@@ -49,6 +57,7 @@ static const GUID console_display_state = {0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x
 struct bs_window_os {
     HWND hwnd;
     HPOWERNOTIFY power;
+    HDEVNOTIFY devices; /* WM_DEVICECHANGE for every device interface */
     bool subclassed;
     bool display_off;
     bool minimized; /* as last read, for the log */
@@ -72,7 +81,13 @@ static LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             }
         }
     }
+    if (msg == WM_DEVICECHANGE &&
+        (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE || wp == DBT_DEVNODES_CHANGED)) {
+        BS_LOG_D("ui", "device change 0x%04lx: looking for pads", (unsigned long)wp);
+        bs_pad_watcher_device_changed();
+    }
     if (msg == WM_NCDESTROY) {
+        bs_pad_watcher_device_listener(false);
         RemoveWindowSubclass(hwnd, subclass_proc, id);
         w->subclassed = false;
     }
@@ -148,6 +163,17 @@ bs_window_os *bs_window_os_attach(SDL_Window *window)
     if (!w->power)
         BS_LOG_W("ui", "can't follow the display's power (error %lu): frames may be drawn while it is off",
                  (unsigned long)GetLastError());
+    if (w->subclassed) {
+        DEV_BROADCAST_DEVICEINTERFACE_W filter = {.dbcc_size = sizeof filter,
+                                                  .dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE};
+        w->devices = RegisterDeviceNotificationW(hwnd, &filter,
+                                                 DEVICE_NOTIFY_WINDOW_HANDLE | DEVICE_NOTIFY_ALL_INTERFACE_CLASSES);
+    }
+    if (w->devices)
+        bs_pad_watcher_device_listener(true);
+    else
+        BS_LOG_W("ui", "can't follow devices arriving (error %lu): looking for new pads every %d s instead",
+                 (unsigned long)GetLastError(), BS_PAD_ENUM_POLL_MS / 1000);
     return w;
 }
 
@@ -155,6 +181,9 @@ void bs_window_os_detach(bs_window_os *w)
 {
     if (!w)
         return;
+    bs_pad_watcher_device_listener(false);
+    if (w->devices)
+        UnregisterDeviceNotification(w->devices);
     if (w->power)
         UnregisterPowerSettingNotification(w->power);
     if (w->subclassed)

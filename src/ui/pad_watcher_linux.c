@@ -33,6 +33,7 @@ struct bs_pad_watcher {
     watched pads[MAX_PADS];
     int count;
     atomic_bool input, hotplug, quit;
+    atomic_bool hotplug_ok; /* inotify on /dev/input, in a running thread */
     atomic_ulong wakeups;
 };
 
@@ -89,6 +90,7 @@ static void *run(void *arg)
                 continue;
             BS_LOG_W("ui", "pad watcher: epoll_wait failed (%s); pads now only update while drawing",
                      strerror(errno));
+            atomic_store(&w->hotplug_ok, false); /* the loop's backstop poll takes over */
             return NULL;
         }
         atomic_fetch_add(&w->wakeups, 1);
@@ -156,7 +158,7 @@ bs_pad_watcher *bs_pad_watcher_start(void)
     epoll_ctl(w->ep, EPOLL_CTL_ADD, w->kick_fd, &e);
     if (w->ino >= 0 && inotify_add_watch(w->ino, "/dev/input", IN_CREATE | IN_DELETE | IN_ATTRIB) >= 0) {
         e = (struct epoll_event){.events = EPOLLIN, .data.fd = w->ino};
-        epoll_ctl(w->ep, EPOLL_CTL_ADD, w->ino, &e);
+        atomic_store(&w->hotplug_ok, epoll_ctl(w->ep, EPOLL_CTL_ADD, w->ino, &e) == 0);
     } else {
         BS_LOG_W("ui", "pad watcher: can't watch /dev/input for hot-plug (%s)", strerror(errno));
     }
@@ -259,4 +261,12 @@ const char *bs_pad_watcher_unwatched_why(void) { return "has no evdev node to wa
 
 bool bs_pad_watcher_take_input(bs_pad_watcher *w) { return w && atomic_exchange(&w->input, false); }
 bool bs_pad_watcher_take_hotplug(bs_pad_watcher *w) { return w && atomic_exchange(&w->hotplug, false); }
+bool bs_pad_watcher_hotplug_watched(const bs_pad_watcher *w) { return w && atomic_load(&w->hotplug_ok); }
+
+const double *bs_pad_watcher_recheck_ms(int *count)
+{
+    static const double delays[] = {500};
+    *count = 1;
+    return delays;
+}
 unsigned long bs_pad_watcher_wakeups(const bs_pad_watcher *w) { return w ? atomic_load(&w->wakeups) : 0; }

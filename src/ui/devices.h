@@ -5,9 +5,11 @@
  *
  * Pads: SDL's gamepad API, Xbox layout; the core maps them (pad_mapper.h).
  * SDL_HINT_AUTO_UPDATE_JOYSTICKS is 0 (set before SDL_Init), so the pads
- * are read only by SDL_UpdateJoysticks(): on the pad watcher's wake, every
- * frame while drawing, and every BS_PAD_POLL_MS while a pad the watcher
- * can't see (HIDAPI) is connected.
+ * are read, and new ones found, only by SDL_UpdateJoysticks(): on the pad
+ * watcher's wake, and as pad_poll_rules.h says (every frame while drawing,
+ * every BS_PAD_POLL_MS while a pad the watcher can't see is connected,
+ * the rechecks after a hot-plug, and the backstop poll with no hot-plug
+ * source).
  *
  * Mouse: the pointer is hit-tested against the last frame's rects
  * (hit.h). Hover moves focus only when the mouse itself moves; left click
@@ -49,11 +51,11 @@ void bs_devices_other_input(bs_devices *d);
  * hot-plug, SDL_UpdateJoysticks() queues the events. */
 void bs_devices_on_wake(bs_devices *d, double now_ms);
 /* Once a loop pass: updates the pads while drawing (`drawing`) or when a
- * poll or hot-plug recheck is due, and applies the pointer rule to the
+ * poll, a hot-plug recheck or the backstop is due, and applies the pointer rule to the
  * model (`playback`: a session is on). */
 void bs_devices_pass(bs_devices *d, bool drawing, bool playback, double now_ms);
-/* When the loop must wake for the devices (a poll, a recheck, the pointer
- * to hide), or -1. */
+/* When the loop must wake for the devices (a poll, a recheck, the
+ * backstop, the pointer to hide), or -1. */
 double bs_devices_next_ms(const bs_devices *d, bool playback);
 
 #endif
