@@ -34,7 +34,6 @@ struct bs_pad_watcher {
     int count;
     atomic_bool input, hotplug, quit;
     atomic_bool hotplug_ok; /* inotify on /dev/input, in a running thread */
-    atomic_ulong wakeups;
 };
 
 /* Only the watcher thread closes a pad's fd, so a read it is about to make
@@ -93,7 +92,6 @@ static void *run(void *arg)
             atomic_store(&w->hotplug_ok, false); /* the loop's backstop poll takes over */
             return NULL;
         }
-        atomic_fetch_add(&w->wakeups, 1);
         bool wake = false;
         for (int k = 0; k < n; k++) {
             int fd = evs[k].data.fd;
@@ -269,4 +267,3 @@ const double *bs_pad_watcher_recheck_ms(int *count)
     *count = 1;
     return delays;
 }
-unsigned long bs_pad_watcher_wakeups(const bs_pad_watcher *w) { return w ? atomic_load(&w->wakeups) : 0; }

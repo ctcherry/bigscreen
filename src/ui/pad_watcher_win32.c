@@ -44,5 +44,3 @@ void bs_pad_watcher_device_changed(void)
     atomic_store(&changed, true);
     bs_ui_wake();
 }
-
-unsigned long bs_pad_watcher_wakeups(const bs_pad_watcher *w) { return 0; }

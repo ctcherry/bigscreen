@@ -44,6 +44,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "ui/mono.h" /* "at N ms": the loop's clock, as its display lines */
 #include "ui/pad_watcher.h"
 #include "ui/ui.h"
 #include "ui/visibility.h"
@@ -76,7 +77,7 @@ static LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             if (off != w->display_off) {
                 w->display_off = off;
                 BS_LOG_I("ui", "the display is %s at %.0f ms", off ? "off: not drawing" : "on again: drawing",
-                         (double)SDL_GetTicks());
+                         bs_mono_ms());
                 bs_ui_wake(); /* the loop re-reads it */
             }
         }
@@ -199,7 +200,7 @@ bool bs_window_os_minimized(bs_window_os *w)
     if (minimized != w->minimized) {
         w->minimized = minimized;
         BS_LOG_I("ui", "the window is %s at %.0f ms", minimized ? "minimised: not drawing" : "shown again: drawing",
-                 (double)SDL_GetTicks());
+                 bs_mono_ms());
     }
     return minimized;
 }

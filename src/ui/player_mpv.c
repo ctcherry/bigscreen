@@ -1,6 +1,7 @@
 /* The libmpv Player adapter; see player_mpv.h. */
 #include "ui/player_mpv.h"
 
+#include <epoxy/gl.h>
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
 #include <stdatomic.h>
@@ -14,6 +15,7 @@
 #include "ui/hdmi_eld.h"
 #include "ui/log_repeat.h"
 #include "ui/mpv_cache.h"
+#include "ui/mpv_setup.h"
 #include "ui/mpv_stop.h"
 
 /* Observed properties, by reply id. */
@@ -69,8 +71,7 @@ struct bs_mpv_player {
     void (*_Atomic wake)(void);
     atomic_bool frame_flag; /* the render-update callback fired */
     /* The [mpv] overrides' names: never overridden per file. */
-    char **user;
-    size_t user_count;
+    bs_mpv_names user;
     /* The file the core is playing. */
     bool awaiting_start;   /* loadfile sent, its start-file not seen yet */
     int64_t current_entry; /* its playlist entry; 0 = none (stopped) */
@@ -133,14 +134,6 @@ static void abandon(bs_mpv_player *p, const char *why, const bs_mpv_stop_wait_re
 
 /* ---- Setup ---------------------------------------------------------------- */
 
-static bool user_set(const bs_mpv_player *p, const char *name)
-{
-    for (size_t i = 0; i < p->user_count; i++)
-        if (strcmp(p->user[i], name) == 0)
-            return true;
-    return false;
-}
-
 static void set_option(bs_mpv_player *p, const char *name, const char *value, const char *what)
 {
     int rc = mpv_set_option_string(p->mpv, name, value);
@@ -154,7 +147,7 @@ static void set_option(bs_mpv_player *p, const char *name, const char *value, co
 /* A per-file setting, unless [mpv] chose it. */
 static void set_property(bs_mpv_player *p, const char *name, const char *value)
 {
-    if (user_set(p, name))
+    if (bs_mpv_names_has(&p->user, name))
         return;
     mpv_set_property_async(p->mpv, 0, name, MPV_FORMAT_STRING, &value);
 }
@@ -204,13 +197,11 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
     for (size_t i = 0; i < cache.count; i++)
         set_option(p, cache.options[i].name, cache.options[i].value, "[playback] cache_mb");
     /* The config's [mpv] overrides, last. They are the same for every load
-     * (the config is read once), so they are applied once, here. */
-    for (size_t i = 0; i < load->option_count; i++) {
+     * (the config is read once), so they are applied once per mpv, here. */
+    for (size_t i = 0; i < load->option_count; i++)
         set_option(p, load->options[i].name, load->options[i].value, "[mpv]");
-        p->user = bs_xrealloc(p->user, (p->user_count + 1) * sizeof *p->user);
-        p->user[p->user_count++] = bs_xstrdup(load->options[i].name);
-    }
-    mpv_request_log_messages(p->mpv, bs_log_enabled(BS_LOG_DEBUG) ? "v" : "info");
+    bs_mpv_names_set(&p->user, load->options, load->option_count);
+    mpv_request_log_messages(p->mpv, bs_mpv_log_request(bs_log_enabled(BS_LOG_DEBUG)));
     int rc = mpv_initialize(p->mpv);
     if (rc < 0) {
         BS_LOG_E("mpv", "mpv_initialize failed: %s", mpv_error_string(rc));
@@ -314,7 +305,7 @@ static void command(bs_mpv_player *p, uint64_t reply, const char **args)
 
 static void set_display_fps(bs_mpv_player *p, double fps)
 {
-    if (fps <= 0 || user_set(p, "display-fps-override"))
+    if (fps <= 0 || bs_mpv_names_has(&p->user, "display-fps-override"))
         return;
     mpv_set_property_async(p->mpv, 0, "display-fps-override", MPV_FORMAT_DOUBLE, &fps);
 }
@@ -547,9 +538,7 @@ void bs_mpv_player_destroy(bs_mpv_player *p)
         return;
     bs_mpv_player_detach(p);
     bs_audio_sink_destroy(p->sink);
-    for (size_t i = 0; i < p->user_count; i++)
-        free(p->user[i]);
-    free(p->user);
+    bs_mpv_names_free(&p->user);
     free(p->font_dir);
     free(p->hwdec);
     free(p);
@@ -915,6 +904,39 @@ static void log_cache_state(bs_mpv_player *p)
              fw / 1048576.0, total / 1048576.0, end, rd);
 }
 
+/* MPV_EVENT_SHUTDOWN: mpv's core has quit by itself (an [mpv] option such
+ * as idle=no makes it quit when a file ends or is stopped) and waits for
+ * its clients to go; later commands would go nowhere. Its files are closed
+ * by then (END_FILE comes after the demuxer is closed), so freeing it
+ * can't block on a hung read the way a stuck stop's can: the render
+ * context (the GL context is current: drain runs on the loop thread) and
+ * the handle are freed, and the next load starts a fresh mpv. A file the
+ * core still waits on is ended for it, as an error: true when that was
+ * delivered. */
+static bool mpv_quit_by_itself(bs_mpv_player *p, void (*deliver)(void *ctx, const bs_player_event *event), void *ctx)
+{
+    BS_LOG_W("mpv", "mpv quit by itself (an [mpv] option such as idle=no?): the next Play starts a new one");
+    flush_repeats(p);
+    bs_mpv_stop_end_file(&p->stop); /* a stop still out has nothing left to wait for */
+    bool tell = bs_mpv_shutdown_ends_file(p->awaiting_start, p->current_entry);
+    mpv_set_wakeup_callback(p->mpv, NULL, NULL);
+    if (p->gl) {
+        mpv_render_context_set_update_callback(p->gl, NULL, NULL);
+        mpv_render_context_free(p->gl);
+        p->gl = NULL;
+    }
+    mpv_terminate_destroy(p->mpv);
+    p->mpv = NULL;
+    p->awaiting_start = false;
+    p->current_entry = 0;
+    p->ao_open = false;
+    atomic_store(&p->frame_flag, false);
+    if (tell)
+        deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_ERROR,
+                                        .text = "mpv quit", .detail = p->last_error[0] ? p->last_error : NULL});
+    return tell;
+}
+
 size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs_player_event *event), void *ctx)
 {
     size_t delivered = 0;
@@ -973,6 +995,10 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             send = true;
             break;
         }
+        case MPV_EVENT_SHUTDOWN:
+            if (mpv_quit_by_itself(p, deliver, ctx))
+                delivered++;
+            continue; /* p->mpv is NULL now: the loop ends */
         case MPV_EVENT_PLAYBACK_RESTART:
             if (p->current_entry && !p->restarted) {
                 p->restarted = true;
@@ -1077,6 +1103,9 @@ void bs_mpv_player_render(bs_mpv_player *p, int fb_w, int fb_h)
         return;
     if (atomic_exchange(&p->frame_flag, false))
         mpv_render_context_update(p->gl);
+    /* render_gl.h: GL state at its defaults on entry. The UI blends
+     * (gfx.c's begin() turns it on again for the frame drawn over this). */
+    glDisable(GL_BLEND);
     mpv_opengl_fbo fbo = {.fbo = 0, .w = fb_w, .h = fb_h};
     int flip = 1, block = 0;
     mpv_render_param params[] = {
