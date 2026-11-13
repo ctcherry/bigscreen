@@ -90,11 +90,6 @@ void bs_gfx_soft_rect(bs_rect r, float radius, float soft, bs_color c);
 /* A GL texture (art, from textures.c) filling the rect with rounded
  * corners, at `opacity` (times the screen alpha). */
 void bs_gfx_image(bs_rect r, float radius, unsigned texture, float opacity);
-/* The same for art known to be opaque (the cards' JPEGs): at full alpha the
- * pixels it covers needn't be drawn beneath it (ticket 42's experiments,
- * BIGSCREEN_EXP_OCCLUDE and BIGSCREEN_EXP_OPAQUE_ART; else as
- * bs_gfx_image). */
-void bs_gfx_image_opaque(bs_rect r, float radius, unsigned texture, float opacity);
 
 /* The backdrop: a tex_w x tex_h texture covering the whole window (not
  * just the canvas), scaled to cover and cropped (bs_cover_rect), at
