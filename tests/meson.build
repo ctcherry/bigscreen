@@ -698,3 +698,9 @@ bench_si = executable('bench_si', files('tools/bench_si.c'),
   dependencies: [test_support_core_dep, sqlite_dep],
 )
 benchmark('bench_si', bench_si, args: [bench_scratch], suite: 'bench')
+bench_artwork = executable('bench_artwork', files('tools/bench_artwork.c'),
+  include_directories: [src_inc, include_directories('tools')],
+  link_with: test_support_core,
+  dependencies: [test_support_core_dep, sqlite_dep],
+)
+benchmark('bench_artwork', bench_artwork, args: [bench_scratch], suite: 'bench')

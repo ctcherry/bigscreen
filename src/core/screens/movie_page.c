@@ -19,6 +19,7 @@
 #include "core/core_internal.h"
 #include "core/library.h"
 #include "core/screens/screen.h"
+#include "core/screens/title_model.h"
 #include "core/timefmt.h"
 #include "core/util.h"
 
@@ -136,15 +137,9 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
 {
     const page_state *p = screen->state;
     const bs_library_movie *m = &p->movie;
-    bs_model_info *info = bs_model_set_info(model, BS_SUBJECT_MOVIE, p->key, m->title);
-    info->year = m->year;
-    info->runtime_min = m->runtime_min;
-    info->rating = p->details.rating;
-    bs_model_info_set_text(&info->overview, p->details.overview);
-    bs_model_info_set_text(&info->certification, p->details.certification);
-    bs_model_info_set_image(info, BS_IMAGE_POSTER, m->poster);
-    bs_model_info_set_image(info, BS_IMAGE_FANART, m->fanart);
-    bs_model_info_set_image(info, BS_IMAGE_CLEARLOGO, m->clearlogo);
+    bs_title_facts facts = bs_title_facts_of_movie(m, &p->details);
+    facts.key = p->key; /* the Movie struct is empty when the page opened on a Movie that had left */
+    bs_model_info *info = bs_title_info(model, &facts);
 
     /* The Unplayable reason line above the buttons (ticket 21). */
     if (!p->gone)

@@ -18,6 +18,7 @@
 #include "core/library.h"
 #include "core/screens/poster_grid.h"
 #include "core/screens/screen.h"
+#include "core/screens/title_model.h"
 #include "core/tunables.h"
 #include "core/util.h"
 
@@ -101,13 +102,8 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     bs_poster_grid_model_empty(model, section, &g->pg, "Movie", "No Movies yet");
     for (size_t i = 0; i < g->movies.count; i++) {
         const bs_library_movie *m = &g->movies.items[i];
-        bs_model_item *item = bs_model_add_item(model, section, BS_CARD_POSTER, BS_SUBJECT_MOVIE, m->key);
-        bs_model_item_set_line(item, 0, "%s", m->title);
-        if (m->year > 0)
-            bs_model_item_set_line(item, 1, "%d", m->year);
-        bs_model_item_set_image(item, BS_IMAGE_POSTER, m->poster);
-        bs_model_item_set_image(item, BS_IMAGE_FANART, m->fanart);
-        bs_model_item_set_image(item, BS_IMAGE_CLEARLOGO, m->clearlogo);
+        bs_title_facts facts = bs_title_facts_of_movie(m, NULL);
+        bs_model_item *item = bs_title_poster_item(model, section, &facts);
         item->watched = m->watch.watched;
         item->progress = bs_watch_progress(&m->watch, m->runtime_min);
         item->unplayable = bs_library_unplayable(bs_core_library_db(core), BS_SUBJECT_MOVIE, m->key, NULL); /* 21 */
