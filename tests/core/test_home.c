@@ -15,6 +15,8 @@
 #include <time.h>
 
 #include "../test.h"
+#include "core/core_internal.h"
+#include "core/log.h"
 #include "core/tunables.h"
 #include "harness.h"
 
@@ -561,6 +563,28 @@ static void test_each_row_is_capped_at_20(void)
     test_env_free(env);
 }
 
+/* US-13: a row says which it is by row_id, whichever other rows show. */
+static void test_home_rows_carry_a_stable_row_id(void)
+{
+    test_env *env = test_env_new();
+    fake_series series[] = {a_series(10, "Show", 6, OLD)};
+    start(env, NULL, 0, series, 1);
+    bs_core *core = seed_all(env, sql_of(watched_row(ep_key(10, 1), DAY), NULL));
+    CHECK_ROWS(core, "Next Up"); /* Continue Watching is empty */
+    CHECK_INT(home_row(core, "Next Up")->row_id, 1);
+    test_env_free(env);
+
+    env = test_env_new();
+    fake_movie movies[] = {a_movie(1, "Paused", OLD), a_movie(2, "New A", days_ago(1))};
+    fake_series both[] = {a_series(10, "Next", 3, OLD), a_series(20, "Fresh", 2, days_ago(1))};
+    start(env, movies, 2, both, 2);
+    core = seed_all(env, sql_of(resume_row("tmdb:1", 600000, DAY), watched_row(ep_key(10, 1), DAY), NULL));
+    CHECK_ROWS(core, "Continue Watching | Next Up | Recently Added Episodes | Recently Added Movies");
+    for (int i = 0; i < BS_MODEL_HOME_ROW_IDS; i++)
+        CHECK_INT(model(core)->sections[i].row_id, i);
+    test_env_free(env);
+}
+
 static void test_the_rows_come_in_order_and_up_down_move_between_them(void)
 {
     test_env *env = test_env_new();
@@ -592,6 +616,37 @@ static void test_the_rows_come_in_order_and_up_down_move_between_them(void)
     CHECK_INT(model(core)->rail.focus_entry, BS_RAIL_HOME);
     press(core, BS_ACTION_RIGHT);
     CHECK_STR(focused_line(core, 0), "New A");
+    test_env_free(env);
+}
+
+/* first / last (Home and End on a keyboard): the ends of the focused row,
+ * which keep their positions when focus moves to another row (CS-4). */
+static void test_first_and_last_go_to_the_ends_of_the_focused_row(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {a_movie(1, "Paused", OLD), a_movie(2, "New A", days_ago(1)), a_movie(3, "New B", days_ago(2)),
+                           a_movie(4, "New C", days_ago(3))};
+    start(env, movies, 4, NULL, 0);
+    bs_core *core = seed_all(env, sql_of(resume_row("tmdb:1", 600000, DAY), NULL));
+    CHECK_ROWS(core, "Continue Watching | Recently Added Movies");
+    press(core, BS_ACTION_DOWN);
+    CHECK_STR(focused_row_title(core), "Recently Added Movies");
+    uint64_t r0 = model(core)->revision;
+    press(core, BS_ACTION_FIRST); /* already there: nothing changes */
+    CHECK(model(core)->revision == r0);
+    press(core, BS_ACTION_LAST);
+    CHECK_STR(focused_line(core, 0), "New C");
+    press(core, BS_ACTION_UP);
+    CHECK_STR(focused_row_title(core), "Continue Watching");
+    press(core, BS_ACTION_LAST); /* a one-card row: nothing to move */
+    CHECK_STR(focused_line(core, 0), "Paused");
+    press(core, BS_ACTION_DOWN);
+    CHECK_STR(focused_line(core, 0), "New C"); /* the row kept its position */
+    press(core, BS_ACTION_FIRST);
+    CHECK_STR(focused_row_title(core), "Recently Added Movies");
+    CHECK_STR(focused_line(core, 0), "New A");
+    CHECK(!model(core)->rail.focused);
+    CHECK_INT(top_kind(core), BS_SCREEN_home);
     test_env_free(env);
 }
 
@@ -792,6 +847,43 @@ static void test_a_mark_updates_home_and_keeps_focus_on_the_card(void)
     test_env_free(env);
 }
 
+static char log_buf[4096];
+
+static void capture(void *self, bs_log_level level, const char *module, const char *message)
+{
+    (void)self, (void)module;
+    size_t n = strlen(log_buf);
+    if (level <= BS_LOG_ERROR)
+        snprintf(log_buf + n, sizeof log_buf - n, "%s\n", message);
+}
+
+static void test_a_failed_home_load_keeps_the_rows_it_had(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {a_movie(1, "A", days_ago(1)), a_movie(2, "B", days_ago(2))};
+    fake_series series[] = {a_series(10, "Show", 2, days_ago(1))};
+    bs_core *core = start(env, movies, 2, series, 1);
+    CHECK_ROW(core, "Recently Added Episodes", "Show / S1·E1 · Ep 1");
+    CHECK_ROW(core, "Recently Added Movies", "A | B");
+    /* Home's Series statement fails: series_state is gone under it. */
+    char *path = bs_dirs_state_db(&env->dirs);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK);
+    free(path);
+    CHECK(sqlite3_exec(db, "ALTER TABLE series_state RENAME TO series_state_gone", NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+    log_buf[0] = 0;
+    bs_log_set_sink(capture, NULL);
+    bs_core_data_changed(core, BS_CHANGE_TITLES);
+    bs_log_set_sink(NULL, NULL);
+    CHECK_CONTAINS(log_buf, "Home Series query failed");
+    CHECK_ROWS(core, "Recently Added Episodes | Recently Added Movies");
+    CHECK_ROW(core, "Recently Added Episodes", "Show / S1·E1 · Ep 1");
+    CHECK_ROW(core, "Recently Added Movies", "A | B");
+    CHECK_STR(focused_line(core, 0), "Show");
+    test_env_free(env);
+}
+
 /* ---- Back from playback (CS-1) ---------------------------------------------------- */
 
 /* The Menu on the focused card, then its entry `label`. */
@@ -922,6 +1014,7 @@ int main(void)
     RUN(test_rows_never_repeat_a_series_or_movie);
     RUN(test_each_row_is_capped_at_20);
     RUN(test_the_rows_come_in_order_and_up_down_move_between_them);
+    RUN(test_first_and_last_go_to_the_ends_of_the_focused_row);
     RUN(test_the_wheel_moves_between_the_rows_both_ways);
     RUN(test_the_information_area_follows_focus);
     RUN(test_select_on_a_recently_added_episode_opens_its_series_page_on_it);
@@ -929,8 +1022,10 @@ int main(void)
     RUN(test_select_on_continue_watching_resumes_at_once);
     RUN(test_select_on_an_episode_card_hands_it_to_playback);
     RUN(test_a_mark_updates_home_and_keeps_focus_on_the_card);
+    RUN(test_a_failed_home_load_keeps_the_rows_it_had);
     RUN(test_back_from_watching_a_next_up_card_the_row_is_in_its_real_order);
     RUN(test_back_from_resuming_a_continue_watching_card_the_row_is_in_its_real_order);
     RUN(test_mark_watched_on_a_next_up_card_puts_the_next_episode_in_its_place);
+    RUN(test_home_rows_carry_a_stable_row_id);
     return test_report();
 }

@@ -10,3 +10,7 @@ The headless core is single-threaded and event-driven, and it never calls `time(
 ## Amendment: the ports are unchanged on other OSes
 
 The Windows port (and later macOS) adds adapters behind these same ports, such as `clock_win32.c` and `fs_win32.c`. The ports themselves stay as they are. How the tree is split per OS, and the core's UTF-8, `/`-separated path model, are in ADR 0012.
+
+## Amendment: long work on the core's thread runs in slices
+
+The core stays single-threaded. Work that cannot fit in a frame and need not finish at once (the Search Index: about 40 ms for 3,600 Titles) is cut into slices of a fixed amount of work, one per `bs_core_tick`. While a slice is pending the core's next deadline is "now", so the Platform Loop comes back between frames and events. No slice runs while a film is starting, in its display hold or playing (the same rule that holds a Catalog Sync). A caller that needs the result before the slices are done finishes them itself; the log says when that happened.

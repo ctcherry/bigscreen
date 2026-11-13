@@ -876,6 +876,38 @@ static void test_back_while_getting_the_library_asks_to_exit(void)
     test_env_free(env);
 }
 
+/* "/" has no rail to open Search from here (D-stalls section 7): leaving the
+ * root would leave first launch waiting for ever, with Home never shown. */
+static void test_slash_while_getting_the_library_does_not_leave_it(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {movie(1, "A", 2)};
+    fake_series shows[] = {series(1, 81, "Show", 2, 1)};
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    fake_sonarr_serve(&env->http, shows, 1);
+    env->http.hold = true;
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    press(core, BS_ACTION_SEARCH);
+    CHECK_INT(top_kind(core), BS_SCREEN_library_wait);
+    CHECK_INT(model(core)->screen_count, 1);
+    CHECK(!model(core)->rail.present);
+    fake_http_release(&env->http);
+    CHECK_INT(top_kind(core), BS_SCREEN_home); /* the library came in: Home as usual */
+    test_env_free(env);
+
+    /* The error variant too. */
+    env = test_env_new();
+    fake_http_fail(&env->http, FAKE_RADARR_MOVIES_URL, BS_HTTP_CONNECT_FAILED);
+    fake_http_fail(&env->http, FAKE_SONARR_SERIES_URL, BS_HTTP_CONNECT_FAILED);
+    core = test_env_start(env);
+    bs_core_tick(core);
+    press(core, BS_ACTION_SEARCH);
+    CHECK_INT(top_kind(core), BS_SCREEN_library_wait);
+    CHECK(bs_model_find_section(model(core), BS_SECTION_BUTTONS) != NULL);
+    test_env_free(env);
+}
+
 static void test_a_later_launch_shows_home_at_once_even_with_both_sources_down(void)
 {
     test_env *env = test_env_new();
@@ -1602,6 +1634,7 @@ int main(void)
     RUN(test_a_first_launch_with_neither_source_becomes_the_error_variant_and_retries_every_30_seconds);
     RUN(test_the_error_variant_has_try_again_and_quit);
     RUN(test_back_while_getting_the_library_asks_to_exit);
+    RUN(test_slash_while_getting_the_library_does_not_leave_it);
     RUN(test_a_later_launch_shows_home_at_once_even_with_both_sources_down);
     RUN(test_deleting_the_cache_costs_only_a_refetch_and_keeps_state_db);
     RUN(test_a_sync_never_reorders_the_home_row_focus_is_in);

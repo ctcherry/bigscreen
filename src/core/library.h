@@ -176,6 +176,40 @@ bool bs_catalog_series_az(sqlite3 *db, bs_library_series_list *out);
  * false (both zeroed) when it isn't in the Library. */
 bool bs_library_series_get(sqlite3 *db, const char *key, bs_library_series *series,
                            bs_library_series_details *details);
+/* bs_library_series_get without the Watched tick, the Season count and the
+ * Follow State (three subqueries per Series), for Home's cards:
+ * series->watched is false, details->season_count 0 and details->follow
+ * Automatic. */
+bool bs_library_series_brief(sqlite3 *db, const char *key, bs_library_series *series,
+                             bs_library_series_details *details);
+
+/* A Title as the catalog has it, with nothing worked out. */
+typedef struct bs_library_title {
+    char *key;
+    char *title;
+    int year;               /* 0 = unknown */
+    int64_t source_id;      /* Radarr's or Sonarr's id */
+    char *poster;           /* image handles, as bs_library_movie's: never NULL */
+    char *fanart;           /* NULL = none */
+    char *clearlogo;
+    char *sort_title;
+    char *alternate_titles; /* a JSON array of strings, as stored */
+    char *original_title;   /* Movies; NULL = none */
+} bs_library_title;
+
+typedef struct bs_library_titles {
+    bs_library_title *items;
+    size_t count;
+} bs_library_titles;
+
+void bs_library_titles_clear(bs_library_titles *titles);
+/* Up to `max` Titles of `kind` (BS_SUBJECT_MOVIE or BS_SUBJECT_SERIES) whose
+ * key sorts after `after_key` ("" = from the start), in key order.
+ * `library_only` leaves out Titles with nothing to play. */
+bool bs_library_titles_page(sqlite3 *db, bs_subject_kind kind, bool library_only, const char *after_key,
+                            int max, bs_library_titles *out);
+/* All of them, A-Z as bs_library_movies_az / bs_library_series_az order them. */
+bool bs_library_titles_az(sqlite3 *db, bs_subject_kind kind, bool library_only, bs_library_titles *out);
 
 /* An Episode as the Series page sees it at a given time. */
 typedef enum bs_episode_status {
@@ -238,6 +272,44 @@ char *bs_library_series_key_of(const char *episode_key);
 
 bs_follow_state bs_library_follow_state(sqlite3 *db, const char *series_key);
 
+/* ---- What Home's rules read (home_rules.h) ----------------------------------- */
+
+/* When things happened to a Movie or Episode (state.db). */
+typedef struct bs_library_times {
+    int64_t last_played_ms; /* playback last stopped (the Resume Point's time); 0 = never */
+    int64_t watched_at_ms;  /* became Watched; 0 = not Watched */
+    int64_t arrival_ms;     /* Arrival; -1 = none recorded */
+} bs_library_times;
+
+typedef struct bs_library_movie_activity {
+    char *key;
+    bs_watch_state watch;
+    bs_library_times times;
+} bs_library_movie_activity;
+
+typedef struct bs_library_series_activity {
+    char *key;
+    bs_follow_state follow;
+    int64_t last_activity_ms;     /* series_state's; 0 = none */
+    bs_library_episodes episodes; /* as bs_library_series_episodes lists them; air_date is not read */
+    bs_library_times *times;      /* one per Episode, same index */
+} bs_library_series_activity;
+
+/* Every Library Movie and Series with what Home's rules read, A–Z as
+ * bs_library_movies_az and bs_library_series_az order them, from three
+ * statements (Movies, Series, and every Episode in one pass). Episode
+ * status is at wall time `now_ms`. Returns false (and everything empty)
+ * if a query failed. */
+typedef struct bs_library_activity {
+    bs_library_movie_activity *movies;
+    size_t movie_count;
+    bs_library_series_activity *series;
+    size_t series_count;
+} bs_library_activity;
+
+bool bs_library_activity_load(sqlite3 *db, int64_t now_ms, bs_library_activity *out);
+void bs_library_activity_clear(bs_library_activity *activity);
+
 /* ---- Files and Unplayable (ticket 21) --------------------------------------- */
 
 /* The file a Library Movie or Episode plays, as the catalog has it now. */
@@ -253,19 +325,16 @@ typedef struct bs_library_file {
 bool bs_library_file_of(sqlite3 *db, bs_subject_kind kind, const char *key, bs_library_file *out);
 void bs_library_file_clear(bs_library_file *file);
 
-/* Gives the connection the SQL function bs_mapped_path(path, source) over
- * these [[path_map]] rules (copied), so Unplayable marks, which are keyed
- * on the Media Share path, can be joined to the catalog. The core calls it
- * once after opening the stores. */
-void bs_library_use_path_map(sqlite3 *db, const bs_path_rule *rules, size_t count);
-
 /* Whether a Movie or Episode is known to be Unplayable: there is a mark
- * for its file's Media Share path with the size and dateAdded the catalog
- * has now (so an upgraded file starts clean). When `reason` is not NULL
- * it gets the reason's sentence (core/failure.h; malloc'd) or NULL. The
- * marks are read once per change to the connection (a per-connection
- * cache), so asking for every card is cheap. Without
- * bs_library_use_path_map nothing is Unplayable. */
+ * naming it (or, for an Episode, another Episode of the Series on the same
+ * file) with the source path, size and dateAdded the catalog has now (so
+ * an upgraded file starts clean). When `reason` is not NULL it gets the
+ * reason's sentence (core/failure.h; malloc'd) or NULL. The marks are read
+ * into a per-connection cache, again only after a mark was set or cleared
+ * or a sync pruned some (bs_catalog_unplayable_writes), so asking for
+ * every card is cheap. */
 bool bs_library_unplayable(sqlite3 *db, bs_subject_kind kind, const char *key, char **reason);
+/* For tests: how many times the marks were read on this connection. */
+size_t bs_library_unplayable_refreshes(sqlite3 *db);
 
 #endif

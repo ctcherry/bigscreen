@@ -3,6 +3,9 @@
 # Flatpak). Runs, each in its own build folder under a scratch root:
 #
 #   1. debug     the default (dev) build and its suite
+#   1b. release  --buildtype=release (-O3) with -Werror, compiled but not
+#                run: GCC's optimiser finds warnings (-Wnull-dereference,
+#                -Wmaybe-uninitialized...) that the -O0 builds never see
 #   2. asan      -Db_sanitize=address,undefined -Dc_args=-fno-sanitize-recover=all
 #                and its suite
 #   3. e2e       the headless smoke test (suite e2e, setup e2e) against the
@@ -49,7 +52,7 @@ while [ $# -gt 0 ]; do
         --root=*) root="${1#--root=}" ;;
         -j) jobs="$2"; shift ;;
         -j*) jobs="${1#-j}" ;;
-        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
         *) echo "check.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
@@ -127,6 +130,14 @@ else
 fi
 
 if ! $debug_only; then
+    # 1b. Optimised, warnings still errors: compile everything, tests too.
+    if build release "$root/release" --buildtype=release; then
+        note release "pass  (compiled at -O3 with -Werror)"
+    else
+        note release "FAIL  (build; see above)"
+        failed=true
+    fi
+
     # 2. Address and UB sanitizers; any UB report ends the test.
     asan_built=false
     if build asan "$root/asan" -Db_sanitize=address,undefined -Dc_args=-fno-sanitize-recover=all; then
@@ -177,7 +188,7 @@ if ! $debug_only; then
 fi
 
 if ! $keep; then
-    rm -rf "$root/debug" "$root/asan" "$root/windows" "$home"
+    rm -rf "$root/debug" "$root/release" "$root/asan" "$root/windows" "$home"
 fi
 
 echo

@@ -137,5 +137,12 @@ void bs_display_os_displays_changed(bs_display_os *os);
  * thread when something has arrived to pump. A backend that answers
  * synchronously may have none. false when the watcher couldn't start. */
 bool bs_display_os_set_wake(bs_display_os *os, void (*wake)(void));
+/* One extra call of `wake` about after_ms from now, whether or not anything
+ * has arrived (the adapter's deadline on a request in flight). A later call
+ * replaces an earlier one; 0 cancels. Does nothing without a watcher, and
+ * in a backend that answers synchronously. */
+void bs_display_os_wake_after(bs_display_os *os, int after_ms);
+/* Why the last pump said -1, for one log line; "" when it never did. */
+void bs_display_os_lost_reason(bs_display_os *os, char *out, size_t size);
 
 #endif

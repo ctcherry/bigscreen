@@ -35,6 +35,7 @@
  * main button (wayfinder 18). Back is the core's: pop one level.
  */
 #include "core/screens/series_page.h"
+#include "core/screens/title_model.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -436,6 +437,14 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
             p->row++;
             return true;
         }
+        /* first / last: the ends of the Season's Episode list (CS-4). */
+        int end = bs_action_list_end(a, (int)tab->count);
+        if (end >= 0) {
+            if (p->row == (size_t)end)
+                return false;
+            p->row = (size_t)end;
+            return true;
+        }
         if (a == BS_ACTION_SELECT && p->row < tab->count) {
             size_t ep = tab->rows[p->row].first;
             if (!p->gone && playable(p, ep))
@@ -553,18 +562,9 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
 {
     const page_state *p = screen->state;
     const bs_library_series *s = &p->series;
-    bs_model_info *info = bs_model_set_info(model, BS_SUBJECT_SERIES, p->key, s->title);
-    info->year = s->year;
-    info->rating = p->details.rating;
-    info->season_count = p->details.season_count;
-    bs_model_info_set_text(&info->overview, p->details.overview);
-    bs_model_info_set_text(&info->certification, p->details.certification);
-    bs_model_info_set_text(&info->tag, p->details.follow == BS_FOLLOW_FOLLOWING ? "Following"
-                                       : p->details.follow == BS_FOLLOW_IGNORED ? "Ignored"
-                                                                                 : NULL);
-    bs_model_info_set_image(info, BS_IMAGE_POSTER, s->poster);
-    bs_model_info_set_image(info, BS_IMAGE_FANART, s->fanart);
-    bs_model_info_set_image(info, BS_IMAGE_CLEARLOGO, s->clearlogo);
+    bs_title_facts facts = bs_title_facts_of_series(s, &p->details);
+    facts.key = p->key;
+    bs_model_info *info = bs_title_info(model, &facts);
 
     /* The reason line above the buttons, for the Episode Play plays (21). */
     if (!p->gone && p->target >= 0 && p->eps.items[p->target].status == BS_EPISODE_PLAYABLE)
@@ -650,6 +650,7 @@ const bs_screen_ops bs_screen_series_page = {
     .leave = leave,
     .on_action = on_action,
     .on_data_changed = on_data_changed,
+    .reloads_on = BS_CHANGE_WATCH | BS_CHANGE_TITLES,
     .build_stack_entry = build_stack_entry,
     .build_model = build_model,
     .on_focus = on_focus,

@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/path_map.h"
 #include "core/store/db.h"
 
 static const char upsert_sql[] =
@@ -489,29 +490,78 @@ void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths)
     sqlite3_finalize(st);
 }
 
+void bs_catalog_series_sample_paths(sqlite3 *db, bs_ptr_list *paths)
+{
+    /* One search of episode_file_series per Series, no sort inside it. */
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db,
+                           "SELECT (SELECT f.path FROM episode_file f"
+                           "        WHERE f.series_key = s.key AND f.path IS NOT NULL"
+                           "        ORDER BY f.sonarr_id LIMIT 1)"
+                           " FROM series s ORDER BY s.sort_title",
+                           -1, &st, NULL) != SQLITE_OK)
+        return;
+    while (sqlite3_step(st) == SQLITE_ROW)
+        if (sqlite3_column_type(st, 0) != SQLITE_NULL)
+            bs_ptr_list_push(paths, bs_db_column_dup(st, 0));
+    sqlite3_finalize(st);
+}
+
 /* ---- Unplayable ------------------------------------------------------------------ */
 
-bool bs_catalog_set_unplayable(sqlite3 *db, const char *path, int64_t size, int64_t date_added_ms, const char *reason,
-                               const char *detail, char **error)
+#define WRITES_NAME "bs_unplayable_writes"
+
+/* The connection's write counter (bs_catalog_unplayable_writes), made on first use. */
+static int64_t *writes_of(sqlite3 *db)
+{
+    int64_t *n = sqlite3_get_clientdata(db, WRITES_NAME);
+    if (!n) {
+        n = bs_xcalloc(1, sizeof *n);
+        if (sqlite3_set_clientdata(db, WRITES_NAME, n, free) != SQLITE_OK)
+            return NULL; /* SQLite has freed it */
+    }
+    return n;
+}
+
+static void count_write(sqlite3 *db)
+{
+    int64_t *n = writes_of(db);
+    if (n)
+        (*n)++;
+}
+
+int64_t bs_catalog_unplayable_writes(sqlite3 *db)
+{
+    const int64_t *n = writes_of(db);
+    return n ? *n : 0;
+}
+
+bool bs_catalog_set_unplayable(sqlite3 *db, const bs_unplayable_file *file, const char *reason, const char *detail,
+                               char **error)
 {
     sqlite3_stmt *st;
     int rc = sqlite3_prepare_v2(db,
-                                "INSERT OR REPLACE INTO unplayable (path, size, date_added_ms, reason, detail)"
-                                " VALUES (?1, ?2, ?3, ?4, ?5)",
+                                "INSERT OR REPLACE INTO unplayable"
+                                " (path, size, date_added_ms, reason, detail, kind, key, source_path)"
+                                " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                                 -1, &st, NULL);
     if (rc == SQLITE_OK) {
-        bs_db_bind_text(st, 1, path);
-        sqlite3_bind_int64(st, 2, size);
-        sqlite3_bind_int64(st, 3, date_added_ms);
+        bs_db_bind_text(st, 1, file->path);
+        sqlite3_bind_int64(st, 2, file->size);
+        sqlite3_bind_int64(st, 3, file->date_added_ms);
         bs_db_bind_text(st, 4, reason);
         bs_db_bind_text(st, 5, detail);
+        bs_db_bind_text(st, 6, file->episode ? "episode" : "movie");
+        bs_db_bind_text(st, 7, file->key);
+        bs_db_bind_text(st, 8, file->source_path);
         rc = sqlite3_step(st);
         sqlite3_finalize(st);
     }
     if (rc != SQLITE_DONE) {
-        *error = bs_xasprintf("can't record that %s is Unplayable: %s", path, sqlite3_errmsg(db));
+        *error = bs_xasprintf("can't record that %s is Unplayable: %s", file->path, sqlite3_errmsg(db));
         return false;
     }
+    count_write(db);
     return true;
 }
 
@@ -530,5 +580,78 @@ bool bs_catalog_clear_unplayable(sqlite3 *db, const char *path, bool *cleared, c
         return false;
     }
     *cleared = sqlite3_changes(db) > 0;
+    if (*cleared)
+        count_write(db);
     return true;
+}
+
+/* A mark counts only while the catalog's file is the one that failed: the
+ * same Movie or Episode, source path, size and dateAdded. On an empty
+ * table each is a no-op. */
+static const char prune_movies_sql[] =
+    "DELETE FROM unplayable"
+    " WHERE kind = 'movie'"
+    "   AND NOT EXISTS (SELECT 1 FROM movie m"
+    "                    WHERE m.key = unplayable.key AND m.has_file = 1"
+    "                      AND m.file_path = unplayable.source_path"
+    "                      AND coalesce(m.file_size, -1) = unplayable.size"
+    "                      AND coalesce(m.file_date_added_ms, -1) = unplayable.date_added_ms)";
+
+static const char prune_episodes_sql[] =
+    "DELETE FROM unplayable"
+    " WHERE kind = 'episode'"
+    "   AND NOT EXISTS (SELECT 1 FROM episode p"
+    "                     JOIN episode_file f ON f.sonarr_id = p.episode_file_id"
+    "                    WHERE p.key = unplayable.key"
+    "                      AND f.path = unplayable.source_path"
+    "                      AND coalesce(f.size, -1) = unplayable.size"
+    "                      AND coalesce(f.date_added_ms, -1) = unplayable.date_added_ms)";
+
+bool bs_catalog_prune_unplayable(sqlite3 *db, bool episodes, char **error)
+{
+    if (sqlite3_exec(db, episodes ? prune_episodes_sql : prune_movies_sql, NULL, NULL, NULL) != SQLITE_OK) {
+        *error = bs_xasprintf("pruning the Unplayable marks: %s", sqlite3_errmsg(db));
+        return false;
+    }
+    if (sqlite3_changes(db) > 0)
+        count_write(db);
+    return true;
+}
+
+bool bs_catalog_revalidate_unplayable(sqlite3 *db, const bs_path_rule *rules, size_t count, char **error)
+{
+    sqlite3_stmt *st = NULL, *del = NULL;
+    bool ok = sqlite3_prepare_v2(db, "SELECT rowid, kind, source_path, path FROM unplayable", -1, &st, NULL) ==
+                  SQLITE_OK &&
+              sqlite3_prepare_v2(db, "DELETE FROM unplayable WHERE rowid = ?1", -1, &del, NULL) == SQLITE_OK;
+    bool deleted = false;
+    while (ok) {
+        int rc = sqlite3_step(st);
+        if (rc == SQLITE_DONE)
+            break;
+        if (rc != SQLITE_ROW) {
+            ok = false;
+            break;
+        }
+        const char *kind = (const char *)sqlite3_column_text(st, 1);
+        const char *source_path = (const char *)sqlite3_column_text(st, 2);
+        const char *path = (const char *)sqlite3_column_text(st, 3);
+        bs_source_scope source = kind && strcmp(kind, "episode") == 0 ? BS_SOURCE_SONARR : BS_SOURCE_RADARR;
+        char *mapped = source_path ? bs_path_map(rules, count, source, source_path, NULL) : NULL;
+        bool same = mapped && path && strcmp(mapped, path) == 0;
+        free(mapped);
+        if (same)
+            continue;
+        sqlite3_bind_int64(del, 1, sqlite3_column_int64(st, 0));
+        ok = sqlite3_step(del) == SQLITE_DONE;
+        sqlite3_reset(del);
+        deleted = true;
+    }
+    if (!ok)
+        *error = bs_xasprintf("checking the Unplayable marks against [[path_map]]: %s", sqlite3_errmsg(db));
+    sqlite3_finalize(st);
+    sqlite3_finalize(del);
+    if (deleted)
+        count_write(db);
+    return ok;
 }

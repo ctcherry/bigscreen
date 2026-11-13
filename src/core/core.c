@@ -27,23 +27,27 @@
 #include "core/tunables.h"
 #include "core/util.h"
 
+/* The deepest real stack is four (root, page, playback, overlay); a push
+ * past this is refused (X-6). */
+#define BS_SCREEN_STACK_MAX 8
+
 struct bs_core {
     const bs_config *config;
     const bs_ports *ports;
     sqlite3 *catalog; /* catalog.db, with state.db attached as "state" */
     uint64_t household_writes; /* rows of the Household's state written (bs_core_household_writes) */
 
-    bs_screen *screens; /* the stack, bottom first */
+    bs_screen screens[BS_SCREEN_STACK_MAX]; /* the stack, bottom first */
     size_t screen_count;
-    size_t screen_cap;
+    uint64_t reloads; /* on_data_changed calls made (bs_core_reload_count) */
 
     bs_input_mapper *mapper; /* keys and held buttons -> Actions (input_mapper.c) */
     bs_pad_mapper *pad;      /* gamepad events -> intents (pad_mapper.c, device_input.c) */
     bs_rail rail;
     bool rail_auto; /* the rail holds focus only because the root had nothing to focus */
     bool quit_requested;
-    /* The data change being notified happened while the screens under the
-     * playback screen were hidden (bs_core_change_while_hidden, CS-1). */
+    /* The reload being made is of a screen that went stale while hidden
+     * (shown_again; bs_core_change_while_hidden, CS-1). */
     bool change_while_hidden;
     /* Section roots set aside by bs_core_switch_section, so a section keeps
      * its state (grid position, Search query) while bigscreen runs. */
@@ -64,6 +68,11 @@ struct bs_core {
     int64_t first_retry_due_ms; /* monotonic; the failed variant's 30 s retry; -1 = none */
 
     bs_playback *playback; /* the Playback Controller (playback.c) */
+    /* The Search Index (bs_core_search_index): built in slices at idle. */
+    bs_search_index *search_index;     /* what Search uses; NULL until the first build ends */
+    bs_search_builder *search_builder; /* a build under way; NULL = none */
+    bool search_stale;                 /* Titles changed since the index (or the build) began */
+    uint64_t search_generation;        /* indexes swapped in so far */
     /* Ticket 20 */
     bs_notices *notices;
     bs_bg_checks *checks;
@@ -162,8 +171,14 @@ static bool open_stores(bs_core *core, const bs_core_init *init, bs_diags *diags
             free(error);
         }
     }
-    if (ok) /* Unplayable marks are keyed on the Media Share path (ticket 21) */
-        bs_library_use_path_map(core->catalog, init->config->path_map, init->config->path_map_count);
+    if (ok) { /* a mark made under other [[path_map]] rules is forgotten (ticket 21) */
+        char *error = NULL;
+        if (!bs_catalog_revalidate_unplayable(core->catalog, init->config->path_map, init->config->path_map_count,
+                                              &error)) {
+            BS_LOG_E("library", "%s", error);
+            free(error);
+        }
+    }
     if (ok) /* every write to state.db goes through this connection */
         sqlite3_update_hook(core->catalog, state_row_written, core);
     free(catalog_path);
@@ -181,10 +196,10 @@ static bs_screen *top_screen(bs_core *core)
 }
 
 static void push_screen(bs_core *core, bs_screen_kind kind, const void *params);
-static void pop_screen(bs_core *core);
+static void pop_screen(bs_core *core, bool show);
 
 void bs_core_push_screen(bs_core *core, bs_screen_kind kind, const void *params) { push_screen(core, kind, params); }
-void bs_core_pop_screen(bs_core *core) { pop_screen(core); }
+void bs_core_pop_screen(bs_core *core) { pop_screen(core, true); }
 size_t bs_core_screen_depth(const bs_core *core) { return core->screen_count; }
 
 bool bs_core_root_has_focus_target(const bs_core *core)
@@ -222,6 +237,12 @@ bool bs_core_overlay_on_top(const bs_core *core)
     return core->screen_count && ops_of(&core->screens[core->screen_count - 1])->overlay;
 }
 
+bool bs_core_rail_present(const bs_core *core)
+{
+    const bs_screen *content = bs_core_content_screen(core);
+    return content && !ops_of(content)->no_rail;
+}
+
 void bs_core_request_quit(bs_core *core)
 {
     core->quit_requested = true;
@@ -230,9 +251,9 @@ void bs_core_request_quit(bs_core *core)
 
 static void push_screen(bs_core *core, bs_screen_kind kind, const void *params)
 {
-    if (core->screen_count == core->screen_cap) {
-        core->screen_cap = core->screen_cap ? core->screen_cap * 2 : 8;
-        core->screens = bs_xrealloc(core->screens, core->screen_cap * sizeof *core->screens);
+    if (core->screen_count == BS_SCREEN_STACK_MAX) {
+        BS_LOG_E("core", "screen stack full (%d): %s not opened", BS_SCREEN_STACK_MAX, bs_screen_table[kind]->name);
+        return;
     }
     bs_screen *screen = &core->screens[core->screen_count++];
     *screen = (bs_screen){.kind = kind};
@@ -241,14 +262,31 @@ static void push_screen(bs_core *core, bs_screen_kind kind, const void *params)
     core->model_dirty = true;
 }
 
-/* The content screen is on screen again (ticket 17's on_shown). */
+static void reload(bs_core *core, bs_screen *screen)
+{
+    screen->stale = 0;
+    core->reloads++;
+    ops_of(screen)->on_data_changed(core, screen);
+}
+
+/* The content screen is on screen again (ticket 17's on_shown): a change
+ * that came while it was hidden is applied first (ADR 0013). */
 static void shown_again(bs_core *core, bs_screen *screen)
 {
-    if (screen && ops_of(screen)->on_shown)
+    if (!screen)
+        return;
+    if (screen->stale && ops_of(screen)->on_data_changed) {
+        core->change_while_hidden = true;
+        reload(core, screen);
+        core->change_while_hidden = false;
+    }
+    if (ops_of(screen)->on_shown)
         ops_of(screen)->on_shown(core, screen);
 }
 
-static void pop_screen(bs_core *core)
+/* `show` false: the screen beneath is about to be popped or parked too
+ * (a section switch), so it isn't shown again. */
+static void pop_screen(bs_core *core, bool show)
 {
     if (!core->screen_count)
         return;
@@ -258,8 +296,11 @@ static void pop_screen(bs_core *core)
         ops_of(screen)->leave(core, screen);
     core->model_dirty = true;
     /* An overlay closing doesn't count: the screen under it stayed shown. */
-    if (!overlay && core->screen_count && !bs_core_overlay_on_top(core))
+    if (show && !overlay && core->screen_count && !bs_core_overlay_on_top(core)) {
         shown_again(core, top_screen(core));
+        if (core->screen_count == 1) /* a stale root may have emptied or filled */
+            bs_core_rail_if_nothing_to_focus(core);
+    }
 }
 
 static void pop_all_screens(bs_core *core)
@@ -274,7 +315,7 @@ static void pop_all_screens(bs_core *core)
 void bs_core_switch_section(bs_core *core, bs_screen_kind kind)
 {
     while (core->screen_count > 1)
-        pop_screen(core);
+        pop_screen(core, false);
     if (core->screen_count) {
         /* Park the old root as it is, without leave(). */
         bs_screen *root = &core->screens[--core->screen_count];
@@ -292,14 +333,30 @@ void bs_core_switch_section(bs_core *core, bs_screen_kind kind)
     bs_core_rail_if_nothing_to_focus(core);
 }
 
-static void notify_data_changed(bs_core *core)
+/* `changes`: bs_change bits. A screen reloads only for those it lists, and
+ * only when it is on screen; a hidden one goes stale (ADR 0013). */
+static void notify_data_changed(bs_core *core, unsigned changes)
 {
-    for (size_t i = 0; i < core->screen_count; i++)
-        if (ops_of(&core->screens[i])->on_data_changed)
-            ops_of(&core->screens[i])->on_data_changed(core, &core->screens[i]);
+    /* The content screen is the topmost one that isn't an overlay (as in
+     * bs_core_model). It and an overlay above it are on screen: exact now. */
+    size_t content = core->screen_count;
+    while (content > 0 && ops_of(&core->screens[content - 1])->overlay)
+        content--;
+    for (size_t i = 0; i < core->screen_count; i++) {
+        bs_screen *s = &core->screens[i];
+        unsigned wanted = changes & ops_of(s)->reloads_on;
+        if (!wanted || !ops_of(s)->on_data_changed)
+            continue;
+        if (content > 0 && i >= content - 1)
+            reload(core, s);
+        else
+            s->stale |= wanted;
+    }
     for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
-        if (core->is_parked[k] && ops_of(&core->parked[k])->on_data_changed)
-            ops_of(&core->parked[k])->on_data_changed(core, &core->parked[k]);
+        if (core->is_parked[k])
+            core->parked[k].stale |= changes & ops_of(&core->parked[k])->reloads_on;
+    if (changes & BS_CHANGE_TITLES)
+        core->search_stale = true; /* rebuilt at idle; Search keeps the old one until then */
     core->model_dirty = true;
     bs_core_rail_if_nothing_to_focus(core);
 }
@@ -317,7 +374,7 @@ void bs_core_mark_watched(bs_core *core, const char *key, bool watched)
         return;
     }
     BS_LOG_I("core", "marked %s %s", key, watched ? "watched" : "unwatched");
-    notify_data_changed(core);
+    notify_data_changed(core, BS_CHANGE_WATCH);
 }
 
 void bs_core_mark_episode_watched(bs_core *core, const char *key, bool watched)
@@ -341,11 +398,66 @@ void bs_core_mark_episode_watched(bs_core *core, const char *key, bool watched)
     } else {
         BS_LOG_I("core", "marked %s %s (%zu Episode%s)", key, watched ? "watched" : "unwatched", keys.count,
                  keys.count == 1 ? "" : "s");
-        notify_data_changed(core);
+        notify_data_changed(core, BS_CHANGE_WATCH);
     }
     free(error);
     free(series);
     bs_ptr_list_clear(&keys, free);
+}
+
+void bs_core_mark_episodes(bs_core *core, const char *series_key, int season, bool watched)
+{
+    sqlite3 *db = core->catalog;
+    int64_t now = wall_now(core);
+    bs_library_episodes eps = {0};
+    char *error = NULL;
+    bool ok = series_key && bs_library_series_episodes(db, series_key, now, &eps) && bs_db_begin(db, &error);
+    size_t marked = 0;
+    for (size_t i = 0; ok && i < eps.count; i++) {
+        const bs_library_episode *e = &eps.items[i];
+        if (!e->file_id || (season >= 0 && e->season != season))
+            continue;
+        ok = bs_state_mark_watched(db, e->key, watched, now, &error);
+        marked++;
+    }
+    if (ok && watched)
+        ok = bs_state_touch_series_activity(db, series_key, now, &error);
+    else if (ok && season < 0)
+        ok = bs_state_clear_series_activity(db, series_key, &error);
+    if (ok)
+        ok = bs_db_commit(db, &error);
+    if (!ok) {
+        bs_db_rollback(db);
+        BS_LOG_E("core", "%s", error ? error : "bulk mark failed");
+    } else {
+        BS_LOG_I("core", "marked %zu Episode%s of %s %s", marked, marked == 1 ? "" : "s", series_key,
+                 watched ? "watched" : "unwatched");
+        notify_data_changed(core, BS_CHANGE_WATCH);
+    }
+    free(error);
+    bs_library_episodes_clear(&eps);
+}
+
+void bs_core_set_follow(bs_core *core, const char *series_key, bs_follow_state follow)
+{
+    char *error = NULL;
+    if (series_key && bs_state_set_follow(core->catalog, series_key, follow, &error)) {
+        BS_LOG_I("core", "%s is now %s", series_key,
+                 follow == BS_FOLLOW_FOLLOWING ? "Following" : follow == BS_FOLLOW_IGNORED ? "Ignored" : "Automatic");
+        notify_data_changed(core, BS_CHANGE_WATCH);
+    } else if (error) {
+        BS_LOG_E("core", "%s", error);
+    }
+    free(error);
+}
+
+void bs_core_save_grid_prefs(bs_core *core, const char *grid, bs_grid_prefs prefs)
+{
+    char *error = NULL;
+    if (!bs_state_save_grid_prefs(core->catalog, grid, prefs, &error)) {
+        BS_LOG_E("core", "%s", error);
+        free(error);
+    }
 }
 
 void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start)
@@ -353,8 +465,8 @@ void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start)
     bs_playback_play(core, core->playback, subject, from_start);
 }
 
-void bs_core_data_changed(bs_core *core) { notify_data_changed(core); }
-void bs_core_set_change_while_hidden(bs_core *core, bool hidden) { core->change_while_hidden = hidden; }
+void bs_core_data_changed(bs_core *core, unsigned changes) { notify_data_changed(core, changes); }
+uint64_t bs_core_reload_count(const bs_core *core) { return core->reloads; }
 bool bs_core_change_while_hidden(const bs_core *core) { return core->change_while_hidden; }
 bs_playback *bs_core_playback(const bs_core *core) { return core->playback; }
 
@@ -403,6 +515,7 @@ bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags)
         return NULL;
     }
     core->checks_due = init->run_background_checks;
+    core->search_stale = true; /* the first build starts on the first tick */
     /* Home is the start screen. It shows the local catalog at once; the
      * startup sync then brings it up to date. With nothing ever synced
      * (the first launch, or the cache deleted) there is nothing to draw it
@@ -476,8 +589,10 @@ void bs_core_close(bs_core *core)
     bs_pad_mapper_free(core->pad);
     bs_notices_free(core->notices);
     bs_bg_checks_free(core->checks);
-    free(core->screens);
     bs_sync_runner_free(core->sync);
+    /* After the screens have left: Search dropped its own reference. */
+    bs_search_builder_free(core->search_builder);
+    bs_search_index_free(core->search_index);
     bs_model_clear(&core->model);
     sqlite3_close(core->catalog);
     free(core);
@@ -628,7 +743,7 @@ static bool dispatch_action(bs_core *core, const bs_action_event *event)
      * is back where it was. Only a section's root has the rail beside it. */
     if (event->action == BS_ACTION_BACK && core->screen_count > 1) {
         core->taken_by = "Back: up a screen";
-        pop_screen(core);
+        pop_screen(core, true);
         return true;
     }
     if (event->action == BS_ACTION_MENU && open_menu(core))
@@ -639,9 +754,17 @@ static bool dispatch_action(bs_core *core, const bs_action_event *event)
     }
     /* "/" from anywhere: no screen wanted it (playback and overlays do), so
      * open the Search section; Back there comes back to this section
-     * (Windows ticket 54). */
-    if (event->action == BS_ACTION_SEARCH && !bs_core_overlay_on_top(core)) {
-        bs_rail_open_search(core, &core->rail);
+     * (Windows ticket 54). Only where there is a rail to open it from: never
+     * away from the Error page or "Getting your library…". `home` (a
+     * remote's Home key) opens the Home section the same way (CS-4). */
+    if ((event->action == BS_ACTION_SEARCH || event->action == BS_ACTION_HOME) && !bs_core_overlay_on_top(core) &&
+        bs_core_rail_present(core)) {
+        if (event->action == BS_ACTION_SEARCH) {
+            bs_rail_open_search(core, &core->rail);
+        } else {
+            core->rail.search_back = false; /* as opening a section from the rail does */
+            bs_rail_select(core, &core->rail, BS_RAIL_HOME);
+        }
         core->model_dirty = true;
         return true;
     }
@@ -801,6 +924,74 @@ void bs_core_on_display_back(bs_core *core, const char *name)
         core->model_dirty = true;
 }
 
+/* ---- The Search Index -------------------------------------------------------- */
+
+/* A build to start or carry on, and nothing holds it back: a film starting,
+ * in its hold or playing holds it, as it holds a sync (ADR 0008). */
+static bool search_work_pending(const bs_core *core)
+{
+    return core->config && core->catalog && !bs_playback_holds_sync(core->playback) &&
+           (core->search_stale || core->search_builder);
+}
+
+static void search_index_swap(bs_core *core, bs_search_index *index)
+{
+    bs_search_index *old = core->search_index;
+    core->search_index = index;
+    core->search_generation++;
+    bs_search_index_free(old); /* Search holds its own reference until it moves over */
+    core->model_dirty = true;  /* a Search on screen re-runs its query */
+}
+
+/* One slice, last in bs_core_tick (so a startup sync answered inside its
+ * start and the rebuild it causes land in the same tick). */
+static void search_index_tick(bs_core *core)
+{
+    if (!search_work_pending(core))
+        return;
+    if (core->search_stale && core->search_builder) { /* the catalog moved under it: start over */
+        bs_search_builder_free(core->search_builder);
+        core->search_builder = NULL;
+    }
+    if (!core->search_builder) {
+        core->search_builder = bs_search_builder_new();
+        core->search_stale = false;
+    }
+    if (bs_search_builder_step(core->search_builder, core->catalog, BS_SEARCH_INDEX_SLICE_TITLES))
+        return;
+    bs_search_index *index = bs_search_builder_finish(core->search_builder);
+    core->search_builder = NULL;
+    search_index_swap(core, index);
+}
+
+bs_search_index *bs_core_search_index(bs_core *core)
+{
+    if (core->search_index)
+        return core->search_index;
+    /* Search was reached and typed in before the first idle build ended (or
+     * before the first tick): finish it now. A build the catalog moved under
+     * is started over, whole. */
+    int64_t t0 = monotonic_now(core);
+    bs_search_index *index;
+    if (core->search_builder && !core->search_stale) {
+        while (bs_search_builder_step(core->search_builder, core->catalog, BS_SEARCH_INDEX_SLICE_TITLES))
+            ;
+        index = bs_search_builder_finish(core->search_builder);
+    } else {
+        bs_search_builder_free(core->search_builder);
+        index = bs_search_index_build(core->catalog);
+    }
+    core->search_builder = NULL;
+    core->search_stale = false;
+    search_index_swap(core, index);
+    BS_LOG_I("search", "Search Index built on demand: %zu Titles in %lld ms", bs_search_index_title_count(index),
+             (long long)(monotonic_now(core) - t0));
+    return index;
+}
+
+bs_search_index *bs_core_search_index_ready(const bs_core *core) { return core->search_index; }
+uint64_t bs_core_search_index_generation(const bs_core *core) { return core->search_generation; }
+
 /* ---- Time ------------------------------------------------------------------- */
 
 static int64_t earliest(int64_t a, int64_t b) { return a < 0 ? b : b < 0 ? a : a < b ? a : b; }
@@ -825,7 +1016,8 @@ int64_t bs_core_next_deadline_ms(const bs_core *core)
     if (core->help_open)
         next = earliest(next, core->help_due_ms);
     next = earliest(next, bs_edge_scroll_deadline(&core->edge));
-    return core->checks_due ? monotonic_now(core) : next;
+    /* A check to start, or a Search Index slice to run: tick again at once. */
+    return core->checks_due || search_work_pending(core) ? monotonic_now(core) : next;
 }
 
 /* ---- Notices ------------------------------------------------------------------- */
@@ -848,6 +1040,7 @@ void bs_core_notice_raise(bs_core *core, const char *key, const char *fmt, ...)
     if (bs_notices_raise(core->notices, key, sentence)) {
         BS_LOG_I("notice", "raised %s: %s", key, sentence);
         core->model_dirty = true;
+        notify_data_changed(core, BS_CHANGE_NOTICES); /* the Notices page reloads (CS-10) */
     }
     free(sentence);
     notices_sync(core);
@@ -858,6 +1051,7 @@ void bs_core_notice_clear(bs_core *core, const char *key)
     if (bs_notices_clear(core->notices, key)) {
         BS_LOG_I("notice", "cleared %s", key);
         core->model_dirty = true;
+        notify_data_changed(core, BS_CHANGE_NOTICES); /* the Notices page reloads (CS-10) */
     }
     notices_sync(core);
 }
@@ -866,7 +1060,7 @@ void bs_core_notice_dismiss(bs_core *core, const char *key)
 {
     if (bs_notices_dismiss(core->notices, key)) {
         core->model_dirty = true;
-        notify_data_changed(core); /* the Notices page reloads */
+        notify_data_changed(core, BS_CHANGE_NOTICES); /* the Notices page reloads */
     }
     notices_sync(core);
 }
@@ -897,7 +1091,7 @@ static uint64_t sync_request_ids(void *ctx, size_t count)
     next_request_id += count;
     return first;
 }
-static void sync_data_changed(void *ctx) { notify_data_changed(ctx); }
+static void sync_data_changed(void *ctx) { notify_data_changed(ctx, BS_CHANGE_TITLES); }
 static void sync_schedule_changed(void *ctx) { ((bs_core *)ctx)->model_dirty = true; }
 static void sync_source_problem(void *ctx, bs_source_kind kind, const char *reason)
 {
@@ -908,8 +1102,7 @@ static void sync_source_empty(void *ctx, bs_source_kind kind) { bs_core_source_e
 static void sync_source_synced(void *ctx, bs_source_kind kind)
 {
     bs_core *core = ctx;
-    if (kind == BS_RADARR)
-        bs_bg_checks_on_radarr_synced(core, core->checks);
+    bs_bg_checks_on_synced(core, core->checks, kind);
 }
 static void sync_first_step(void *ctx) { first_launch_progress(ctx); }
 
@@ -1034,6 +1227,7 @@ void bs_core_tick(bs_core *core)
     if (core->help_open && now >= core->help_due_ms)
         help_set(core, false); /* no input for BS_HELP_TIMEOUT_MS */
     bs_edge_scroll_tick(core, &core->edge, now);
+    search_index_tick(core);
 }
 
 /* ---- Screen Model ------------------------------------------------------------ */

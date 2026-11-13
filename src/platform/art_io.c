@@ -21,8 +21,12 @@ const char *const bs_art_io_stage_names[BS_ART_IO_STAGES] = {"stat",   "open",  
 static bs_art_io_rec recs[BS_ART_IO_MAX];
 static size_t claimed; /* may pass BS_ART_IO_MAX: the rest are dropped */
 
+uint64_t (*bs_art_io_clock)(void);
+
 uint64_t bs_art_io_now(void)
 {
+    if (bs_art_io_clock)
+        return bs_art_io_clock();
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;

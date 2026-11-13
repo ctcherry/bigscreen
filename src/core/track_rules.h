@@ -56,6 +56,13 @@ const char *bs_lang_name(const char *tag);
  * in the title), else full. */
 bs_track_kind bs_track_kind_of(const bs_player_track *track);
 
+/* Does the title name what the track is for, not just what the label says?
+ * One of the purpose words as a whole word, any case: commentary,
+ * description, described, AD, signs, songs, SDH, hearing impaired, karaoke,
+ * isolated, score, director's (either apostrophe), directors. "English",
+ * "Main" or "English 5.1" don't (ticket 28). NULL: no. */
+bool bs_track_title_has_purpose(const char *title);
+
 typedef struct bs_track_prefs {
     const char *const *audio_languages;
     size_t audio_language_count;
@@ -141,7 +148,8 @@ typedef struct bs_track_auto {
  * (subtitles), then the preferred languages (the config's, else the
  * Household's; "und"; and whatever is playing), then "More languages…", or,
  * once `expanded`, the rest. Identical-looking tracks (same language, kind
- * and codec, and not two different titles) are one entry; where only the
+ * and codec, not two different titles, and no title naming a purpose
+ * beside a different or no title) are one entry; where only the
  * title tells two entries apart it is in the label ("English · Full
  * Subtitles"), else the subtitle codec, else a number ("(1)", "(2)").
  * `current_id` is the track playing (0 = none/off). */

@@ -5,7 +5,7 @@
 #include "core/failure.h"
 #include "core/library.h"
 #include "core/log.h"
-#include "core/path_map.h"
+#include "core/store/catalog.h"
 #include "core/store/db.h"
 #include "core/util.h"
 
@@ -57,42 +57,6 @@ bool bs_library_file_of(sqlite3 *db, bs_subject_kind kind, const char *key, bs_l
     return true;
 }
 
-/* ---- bs_mapped_path(path, source) ---------------------------------------------- */
-
-typedef struct path_rules {
-    bs_path_rule *rules;
-    size_t count;
-} path_rules;
-
-static void path_rules_free(void *data)
-{
-    path_rules *r = data;
-    for (size_t i = 0; i < r->count; i++) {
-        free(r->rules[i].from);
-        free(r->rules[i].to);
-    }
-    free(r->rules);
-    free(r);
-}
-
-static void mapped_path_fn(sqlite3_context *ctx, int argc, sqlite3_value **argv)
-{
-    (void)argc;
-    const path_rules *r = sqlite3_user_data(ctx);
-    const char *path = (const char *)sqlite3_value_text(argv[0]);
-    const char *source = (const char *)sqlite3_value_text(argv[1]);
-    if (!path || !source) {
-        sqlite3_result_null(ctx);
-        return;
-    }
-    bs_source_scope scope = strcmp(source, "sonarr") == 0 ? BS_SOURCE_SONARR : BS_SOURCE_RADARR;
-    char *mapped = bs_path_map(r->rules, r->count, scope, path, NULL);
-    if (mapped)
-        sqlite3_result_text(ctx, mapped, -1, free);
-    else
-        sqlite3_result_null(ctx);
-}
-
 /* ---- The marks, cached per connection ------------------------------------------- */
 
 #define CACHE_NAME "bs_unplayable"
@@ -106,9 +70,10 @@ typedef struct mark {
 
 typedef struct mark_cache {
     bool valid;
-    sqlite3_int64 changes; /* sqlite3_total_changes64 when read */
-    mark *items;           /* by kind, then key */
+    int64_t writes;   /* bs_catalog_unplayable_writes when read */
+    mark *items;      /* by kind, then key */
     size_t count;
+    size_t refreshes; /* times the marks were read (bs_library_unplayable_refreshes) */
 } mark_cache;
 
 static void cache_empty(mark_cache *c)
@@ -129,20 +94,16 @@ static void cache_free(void *data)
     free(data);
 }
 
-void bs_library_use_path_map(sqlite3 *db, const bs_path_rule *rules, size_t count)
+/* The connection's cache, made on first use. */
+static mark_cache *cache_of(sqlite3 *db)
 {
-    path_rules *r = bs_xcalloc(1, sizeof *r);
-    r->rules = bs_xcalloc(count + 1, sizeof *r->rules);
-    r->count = count;
-    for (size_t i = 0; i < count; i++)
-        r->rules[i] = (bs_path_rule){.from = bs_xstrdup(rules[i].from),
-                                     .to = bs_xstrdup(rules[i].to),
-                                     .source = rules[i].source,
-                                     .line = rules[i].line};
-    if (sqlite3_create_function_v2(db, "bs_mapped_path", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, r, mapped_path_fn,
-                                   NULL, NULL, path_rules_free) != SQLITE_OK)
-        BS_LOG_E("library", "can't add bs_mapped_path: %s", sqlite3_errmsg(db));
-    sqlite3_set_clientdata(db, CACHE_NAME, bs_xcalloc(1, sizeof(mark_cache)), cache_free);
+    mark_cache *c = sqlite3_get_clientdata(db, CACHE_NAME);
+    if (!c) {
+        c = bs_xcalloc(1, sizeof *c);
+        if (sqlite3_set_clientdata(db, CACHE_NAME, c, cache_free) != SQLITE_OK)
+            return NULL; /* SQLite has freed it */
+    }
+    return c;
 }
 
 static int mark_cmp(const void *pa, const void *pb)
@@ -154,33 +115,42 @@ static int mark_cmp(const void *pa, const void *pb)
 }
 
 /* A mark counts only while the catalog's file is the one that failed: the
- * same Media Share path, size and dateAdded. */
+ * same Movie or Episode, source path, size and dateAdded (a sync prunes
+ * the others, catalog.h). CROSS JOIN pins the join order so the marks are
+ * the outer loop: each reaches its row through primary keys, and an
+ * Episode's mark spreads to every Episode of the Series on the same file
+ * (a multi-episode file) through the episode_list index. */
 static const char marks_sql[] =
-    "SELECT ?1, m.key, u.reason, u.detail FROM unplayable u"
-    " JOIN movie m ON m.has_file = 1 AND m.file_path IS NOT NULL"
-    "  AND COALESCE(m.file_size, -1) = u.size AND COALESCE(m.file_date_added_ms, -1) = u.date_added_ms"
-    " WHERE bs_mapped_path(m.file_path, 'radarr') = u.path"
+    "SELECT ?1, m.key, u.reason, u.detail"
+    "  FROM unplayable u CROSS JOIN movie m"
+    " WHERE u.kind = 'movie' AND m.key = u.key AND m.has_file = 1"
+    "   AND m.file_path = u.source_path"
+    "   AND coalesce(m.file_size, -1) = u.size"
+    "   AND coalesce(m.file_date_added_ms, -1) = u.date_added_ms"
     " UNION ALL"
-    " SELECT ?2, e.key, u.reason, u.detail FROM unplayable u"
-    " JOIN episode_file f ON f.path IS NOT NULL"
-    "  AND COALESCE(f.size, -1) = u.size AND COALESCE(f.date_added_ms, -1) = u.date_added_ms"
-    " JOIN episode e ON e.episode_file_id = f.sonarr_id"
-    " WHERE bs_mapped_path(f.path, 'sonarr') = u.path";
+    " SELECT ?2, e.key, u.reason, u.detail"
+    "  FROM unplayable u CROSS JOIN episode p CROSS JOIN episode_file f CROSS JOIN episode e"
+    " WHERE u.kind = 'episode' AND p.key = u.key"
+    "   AND f.sonarr_id = p.episode_file_id AND f.path = u.source_path"
+    "   AND coalesce(f.size, -1) = u.size"
+    "   AND coalesce(f.date_added_ms, -1) = u.date_added_ms"
+    "   AND e.series_key = p.series_key AND e.episode_file_id = p.episode_file_id";
 
 static mark_cache *fresh_cache(sqlite3 *db)
 {
-    mark_cache *c = sqlite3_get_clientdata(db, CACHE_NAME);
+    mark_cache *c = cache_of(db);
     if (!c)
-        return NULL; /* no path map: nothing is Unplayable */
-    sqlite3_int64 changes = sqlite3_total_changes64(db);
-    if (c->valid && c->changes == changes)
+        return NULL;
+    int64_t writes = bs_catalog_unplayable_writes(db);
+    if (c->valid && c->writes == writes)
         return c;
     cache_empty(c);
     c->valid = true;
-    c->changes = changes;
+    c->writes = writes;
+    c->refreshes++;
     sqlite3_stmt *st = NULL;
-    /* Nearly always none: then the join below, which maps every file's
-     * path, isn't worth running (cold start, ticket 27). */
+    /* Nearly always none: then the query below isn't worth preparing
+     * (cold start, ticket 27). */
     bool any = true;
     if (sqlite3_prepare_v2(db, "SELECT EXISTS (SELECT 1 FROM unplayable)", -1, &st, NULL) == SQLITE_OK) {
         any = sqlite3_step(st) != SQLITE_ROW || sqlite3_column_int(st, 0) != 0;
@@ -210,6 +180,12 @@ static mark_cache *fresh_cache(sqlite3 *db)
     if (c->count)
         qsort(c->items, c->count, sizeof *c->items, mark_cmp);
     return c;
+}
+
+size_t bs_library_unplayable_refreshes(sqlite3 *db)
+{
+    const mark_cache *c = sqlite3_get_clientdata(db, CACHE_NAME);
+    return c ? c->refreshes : 0;
 }
 
 bool bs_library_unplayable(sqlite3 *db, bs_subject_kind kind, const char *key, char **reason)

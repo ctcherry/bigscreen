@@ -137,12 +137,15 @@ typedef struct phase {
 /* S_ACT: an Action tapped; S_HELD_*: one held (ticket 85: never keys).
  * S_CHECK: the model as `arg` (a bs_bench_expect) says, or the run stops.
  * S_TO_COLUMN0: Lefts to the grid row's first column. S_RETURN_END: the
- * return phase's steps end (where a skipped return phase resumes). */
+ * return phase's steps end (where a skipped return phase resumes).
+ * S_HELD_LEFT_IN_ROW: Left held, let go at the row's first card
+ * (bs_bench_hold_left_done; its S_HELD_UP is then a no-op). */
 typedef enum step_kind {
     S_PHASE,
     S_ACT,
     S_HELD_DOWN,
     S_HELD_UP,
+    S_HELD_LEFT_IN_ROW,
     S_CHECK,
     S_TO_COLUMN0,
     S_RETURN_END,
@@ -238,6 +241,7 @@ struct bs_bench {
     char stop_note[480];
     bool refused;        /* the grids weren't A-Z and unfiltered: the script never started (ticket 85) */
     bool skipping;       /* Play showed a message: the return phase's steps are skipped */
+    bool hold_in_row;    /* a held Left to let go at the row's first card (S_HELD_LEFT_IN_ROW) */
     bool return_skipped; /* ... and so are its bars */
     bool writes_known;   /* the Household's state writes were read when the script started */
     uint64_t writes0, writes1; /* bs_core_household_writes then, and at the last poll */
@@ -444,17 +448,17 @@ static void build_script(bs_bench *b)
     t += 400;
     hold(b, t, BS_ACTION_RIGHT, 2600 * k);
     t += 2600 * k + 600;
-    hold(b, t, BS_ACTION_LEFT, 1600 * k);
+    /* Back along the row, let go at its first card: on a short row the
+     * repeat would otherwise go on to the rail (bs_bench_hold_left_done). */
+    add_step(b, t, S_HELD_LEFT_IN_ROW, NULL, (int)BS_ACTION_LEFT);
+    add_step(b, t + 1600 * k, S_HELD_UP, NULL, (int)BS_ACTION_LEFT);
     t += 1600 * k + 600;
 
     /* Home: focus moves that change the backdrop (a fanart cross-fade each). */
     expect(b, t, BS_BENCH_EXPECT_HOME, "before home-fanart");
     add_step(b, t, S_PHASE, NULL, P_HOME_FANART);
-    static const bs_action fan[] = {BS_ACTION_DOWN, BS_ACTION_RIGHT, BS_ACTION_RIGHT, BS_ACTION_UP,
-                                    BS_ACTION_RIGHT, BS_ACTION_DOWN,  BS_ACTION_LEFT,  BS_ACTION_DOWN,
-                                    BS_ACTION_LEFT,  BS_ACTION_UP,    BS_ACTION_UP};
-    for (size_t i = 0; i < sizeof fan / sizeof fan[0]; i++, t += 900)
-        tap(b, t, fan[i]);
+    for (size_t i = 0; i < bs_bench_fanart_move_count; i++, t += 900)
+        tap(b, t, bs_bench_fanart_moves[i]);
     t += 700;
 
     /* To Movies through the rail (unmeasured). */
@@ -686,7 +690,17 @@ static bool run_step(bs_bench *b, bs_core *core, const step *s, double now)
         input_sent(b, core, rev, now);
         break;
     }
+    case S_HELD_LEFT_IN_ROW: {
+        if (bs_bench_hold_left_done(bs_core_model(core)))
+            break; /* already on the first card: a Left now is the rail */
+        uint64_t rev = bs_core_model(core)->revision;
+        bs_core_on_held_action(core, "bench", (bs_action)s->arg, true);
+        b->hold_in_row = true;
+        input_sent(b, core, rev, now);
+        break;
+    }
     case S_HELD_UP:
+        b->hold_in_row = false;
         bs_core_on_held_action(core, "bench", (bs_action)s->arg, false);
         break;
     case S_CHECK:
@@ -794,6 +808,12 @@ bool bs_bench_poll(bs_bench *b, bs_core *core, double now)
             return false;
         }
         return true;
+    }
+    if (b->hold_in_row && bs_bench_hold_left_done(bs_core_model(core))) {
+        /* The row's first card: let go before the next repeat (125 ms
+         * apart; the loop polls every pass) takes it to the rail. */
+        bs_core_on_held_action(core, "bench", BS_ACTION_LEFT, false);
+        b->hold_in_row = false;
     }
     bool go = true;
     while (go && b->next < b->nsteps && now >= b->base + b->steps[b->next].at) {

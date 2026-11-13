@@ -47,17 +47,14 @@ static void push_handles(bs_ptr_list *out, const char *poster, const char *fanar
 void bs_artwork_catalog_handles(sqlite3 *db, bs_ptr_list *out)
 {
     *out = (bs_ptr_list){0};
-    bs_library_movies movies;
-    if (bs_catalog_movies_az(db, &movies)) {
-        for (size_t i = 0; i < movies.count; i++)
-            push_handles(out, movies.items[i].poster, movies.items[i].fanart, movies.items[i].clearlogo);
-        bs_library_movies_clear(&movies);
-    }
-    bs_library_series_list series;
-    if (bs_catalog_series_az(db, &series)) {
-        for (size_t i = 0; i < series.count; i++)
-            push_handles(out, series.items[i].poster, series.items[i].fanart, series.items[i].clearlogo);
-        bs_library_series_list_clear(&series);
+    static const bs_subject_kind kinds[] = {BS_SUBJECT_MOVIE, BS_SUBJECT_SERIES};
+    for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+        bs_library_titles titles;
+        if (!bs_library_titles_az(db, kinds[k], false, &titles))
+            continue;
+        for (size_t i = 0; i < titles.count; i++)
+            push_handles(out, titles.items[i].poster, titles.items[i].fanart, titles.items[i].clearlogo);
+        bs_library_titles_clear(&titles);
     }
 }
 
@@ -111,42 +108,38 @@ static void request_titles(const art_title *titles, size_t count, const bs_sourc
     }
 }
 
+/* The Library's Titles of one kind, asked for in A-Z order. */
+static void request_kind(sqlite3 *db, bs_subject_kind kind, const bs_source_client *client,
+                         mediacover_url_fn url_of, const bs_artwork_port *port)
+{
+    bs_library_titles list;
+    if (!bs_library_titles_az(db, kind, true, &list))
+        return;
+    art_title *titles = bs_xcalloc(list.count + 1, sizeof *titles);
+    for (size_t i = 0; i < list.count; i++) {
+        const bs_library_title *t = &list.items[i];
+        titles[i] = (art_title){t->source_id, t->poster, t->fanart, t->clearlogo, t->title, t->year};
+    }
+    request_titles(titles, list.count, client, url_of, port);
+    BS_LOG_D("artwork", "asked for the art of %zu %s", list.count, kind == BS_SUBJECT_SERIES ? "Series" : "Movies");
+    free(titles);
+    bs_library_titles_clear(&list);
+}
+
 void bs_artwork_request_library(sqlite3 *db, const bs_source_config *radarr, const bs_artwork_port *port)
 {
     if (!port || !port->request)
         return;
-    bs_library_movies movies;
-    if (!bs_library_movies_az(db, &movies))
-        return;
-    art_title *titles = bs_xcalloc(movies.count + 1, sizeof *titles);
-    for (size_t i = 0; i < movies.count; i++) {
-        const bs_library_movie *m = &movies.items[i];
-        titles[i] = (art_title){m->radarr_id, m->poster, m->fanart, m->clearlogo, m->title, m->year};
-    }
     bs_source_client client = bs_radarr_client(NULL, radarr);
-    request_titles(titles, movies.count, &client, bs_radarr_mediacover_url, port);
-    BS_LOG_D("artwork", "asked for the art of %zu Movies", movies.count);
-    free(titles);
-    bs_library_movies_clear(&movies);
+    request_kind(db, BS_SUBJECT_MOVIE, &client, bs_radarr_mediacover_url, port);
 }
 
 void bs_artwork_request_series(sqlite3 *db, const bs_source_config *sonarr, const bs_artwork_port *port)
 {
     if (!port || !port->request)
         return;
-    bs_library_series_list series;
-    if (!bs_library_series_az(db, &series))
-        return;
-    art_title *titles = bs_xcalloc(series.count + 1, sizeof *titles);
-    for (size_t i = 0; i < series.count; i++) {
-        const bs_library_series *s = &series.items[i];
-        titles[i] = (art_title){s->sonarr_id, s->poster, s->fanart, s->clearlogo, s->title, s->year};
-    }
     bs_source_client client = bs_sonarr_client(NULL, sonarr);
-    request_titles(titles, series.count, &client, bs_sonarr_mediacover_url, port);
-    BS_LOG_D("artwork", "asked for the art of %zu Series", series.count);
-    free(titles);
-    bs_library_series_list_clear(&series);
+    request_kind(db, BS_SUBJECT_SERIES, &client, bs_sonarr_mediacover_url, port);
 }
 
 static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }

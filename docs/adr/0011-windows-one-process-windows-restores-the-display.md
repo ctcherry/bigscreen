@@ -4,6 +4,8 @@ On Windows bigscreen runs as a single process with no supervisor. ADR 0006's for
 
 Restore-on-crash stays a guarantee. It rests on that revert, plus the same marker, next-start backstop and early restore at Settle that Linux has. That a crash and a `TerminateProcess` revert the mode is a must-pass check on the Windows test PC. If it fails, a watcher is added: the exe spawns itself with a hidden `--supervised` argument, inheriting only the single-instance mutex and a "closing" event; it restores from the marker when the app exits and never restarts it. Fork isn't an option on Windows, and fork-without-exec into AppKit is unsafe on macOS, so spawn-self is the non-Linux shape of a watcher.
 
+Under Wine (11.21, the null display driver) a mode set with `CDS_FULLSCREEN` is reverted when the process ends normally, a few tens of milliseconds after its handle is signalled, and is not reverted after `TerminateProcess`. The suite tests the first (`test_display_switch_win32`, under Wine only); the must-pass check on the Windows test PC stays the only proof of the second.
+
 We considered building that watcher from the start, for symmetry with Linux. We didn't, because its one job is probably done by Windows already, and it would be a second process to start, raise through and debug.
 
 ## Consequences

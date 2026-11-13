@@ -1,7 +1,7 @@
 /* The display library's pure parts (src/display/): the marker's format and
  * files, what restoring finds with no compositor to ask, and picking an
  * output's mode for a rate. No compositor is needed: the live Wayland side
- * is checked with `bigscreen display-modes` (and on linuxbox). */
+ * is tested against a fake compositor in test_display_wayland.c. */
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -198,9 +198,10 @@ static void test_a_marker_with_nowhere_to_restore_stays(void)
 /* ---- Picking a mode ------------------------------------------------------------- */
 
 static const bs_display_mode_info linuxbox[] = {
-    {3840, 2160, 60000, true}, {3840, 2160, 59940, false}, {3840, 2160, 50000, false}, {3840, 2160, 30000, false},
-    {3840, 2160, 29970, false}, {3840, 2160, 25000, false}, {3840, 2160, 24000, false}, {3840, 2160, 23976, false},
-    {1920, 1080, 60000, false}, {1920, 1080, 23976, false},
+    {3840, 2160, 60000, true, false},  {3840, 2160, 59940, false, false}, {3840, 2160, 50000, false, false},
+    {3840, 2160, 30000, false, false}, {3840, 2160, 29970, false, false}, {3840, 2160, 25000, false, false},
+    {3840, 2160, 24000, false, false}, {3840, 2160, 23976, false, false}, {1920, 1080, 60000, false, false},
+    {1920, 1080, 23976, false, false},
 };
 #define N (sizeof linuxbox / sizeof linuxbox[0])
 
@@ -221,15 +222,40 @@ static void test_the_nearest_mode_within_half_a_percent(void)
 {
     /* KWin's rounding: 23.98 and 59.94 often arrive as 23976/59940, but a
      * panel's 59.997 is near enough to 60. */
-    const bs_display_mode_info panel[] = {{3840, 2160, 59997, true}, {1920, 1080, 59963, false}};
+    const bs_display_mode_info panel[] = {{3840, 2160, 59997, true, false}, {1920, 1080, 59963, false, false}};
     CHECK_INT(bs_display_pick_mode(panel, 2, 3840, 2160, 60000), 0);
     CHECK_INT(bs_display_pick_mode(panel, 2, 3840, 2160, 23976), -1); /* no film mode */
     CHECK_INT(bs_display_pick_mode(panel, 2, 2560, 1440, 60000), -1); /* no such size */
-    const bs_display_mode_info no_film[] = {{3840, 2160, 60000, true}, {3840, 2160, 24000, false}};
+    const bs_display_mode_info no_film[] = {{3840, 2160, 60000, true, false},
+                                            {3840, 2160, 24000, false, false}};
     CHECK_INT(bs_display_pick_mode(no_film, 2, 3840, 2160, 23976), 1); /* 0.1% off: still better than 60 */
     CHECK_INT(bs_display_pick_mode(no_film, 2, 3840, 2160, 25000), -1);
-    const bs_display_mode_info variable[] = {{3840, 2160, 0, false}};
+    const bs_display_mode_info variable[] = {{3840, 2160, 0, false, false}};
     CHECK_INT(bs_display_pick_mode(variable, 1, 3840, 2160, 60000), -1);
+}
+
+/* DC-9: 1080i50 and 1080p50 (or 1080p at 49.95) have one size and nearly
+ * one rate; the progressive one is taken, nearer or not. */
+static void test_a_progressive_mode_wins_over_an_interlaced_one_at_any_distance(void)
+{
+    const bs_display_mode_info modes[] = {{1920, 1080, 50000, false, true}, {1920, 1080, 49950, false, false}};
+    CHECK_INT(bs_display_pick_mode(modes, 2, 1920, 1080, 50000), 1);
+    const bs_display_mode_info preferred_interlaced[] = {{1920, 1080, 50000, true, true},
+                                                         {1920, 1080, 50000, false, false}};
+    CHECK_INT(bs_display_pick_mode(preferred_interlaced, 2, 1920, 1080, 50000), 1);
+    /* Among progressive modes the rule is as before: the nearest. */
+    const bs_display_mode_info three[] = {
+        {1920, 1080, 50000, false, true}, {1920, 1080, 49950, false, false}, {1920, 1080, 50000, false, false}};
+    CHECK_INT(bs_display_pick_mode(three, 3, 1920, 1080, 50000), 2);
+}
+
+static void test_an_interlaced_mode_is_taken_when_it_is_the_only_one(void)
+{
+    const bs_display_mode_info modes[] = {{1920, 1080, 60000, true, false}, {1920, 1080, 50000, false, true}};
+    CHECK_INT(bs_display_pick_mode(modes, 2, 1920, 1080, 50000), 1);
+    /* A progressive mode more than 0.5% off doesn't count. */
+    const bs_display_mode_info far[] = {{1920, 1080, 50000, false, true}, {1920, 1080, 49000, false, false}};
+    CHECK_INT(bs_display_pick_mode(far, 2, 1920, 1080, 50000), 0);
 }
 
 int main(void)
@@ -245,5 +271,7 @@ int main(void)
     RUN(test_a_marker_with_nowhere_to_restore_stays);
     RUN(test_the_mode_for_each_rate_at_the_same_size);
     RUN(test_the_nearest_mode_within_half_a_percent);
+    RUN(test_a_progressive_mode_wins_over_an_interlaced_one_at_any_distance);
+    RUN(test_an_interlaced_mode_is_taken_when_it_is_the_only_one);
     return test_report();
 }

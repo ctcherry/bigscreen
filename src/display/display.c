@@ -19,6 +19,8 @@
 #include "kde-output-management-v2-client-protocol.h"
 #include "wlr-output-management-unstable-v1-client-protocol.h"
 
+#define BS_DRM_MODE_FLAG_INTERLACE (1u << 4) /* drm_mode.h; the cvt event's flags are DRM_MODE_FLAG_* */
+
 typedef struct dout dout;
 
 typedef struct dmode {
@@ -66,6 +68,7 @@ struct bs_display {
     uint32_t kde_management_version;
     struct wl_proxy *kde_registry;
     struct wl_proxy *wlr_manager;
+    uint32_t wlr_name; /* the manager's registry name (0: not offered); bound only when KDE's isn't */
     uint32_t wlr_version;
     uint32_t wlr_serial;
     dout **outs;
@@ -132,8 +135,9 @@ static void mode_drop(dmode *m)
     mode_free(m, true);
 }
 
-/* Both protocols' mode events: size, refresh, preferred, and the end of the
- * mode (KDE "removed", wlr "finished"). */
+/* Both protocols' mode events: size, refresh, preferred, KDE's cvt (v24+,
+ * whose flags say whether the mode is interlaced), and the end of the mode
+ * (KDE "removed", wlr "finished"). */
 static int mode_dispatch(const void *impl, void *target, uint32_t opcode, const struct wl_message *msg,
                          union wl_argument *args)
 {
@@ -147,6 +151,8 @@ static int mode_dispatch(const void *impl, void *target, uint32_t opcode, const 
         m->info.refresh_mhz = args[0].i;
     } else if (strcmp(msg->name, "preferred") == 0) {
         m->info.preferred = true;
+    } else if (strcmp(msg->name, "cvt") == 0) {
+        m->info.interlaced = (args[11].u & BS_DRM_MODE_FLAG_INTERLACE) != 0; /* flags, the twelfth argument */
     } else if (strcmp(msg->name, "removed") == 0 || strcmp(msg->name, "finished") == 0) {
         mode_drop(m);
     }
@@ -175,10 +181,14 @@ static dmode *mode_of(struct wl_proxy *proxy)
 
 /* ---- Outputs -------------------------------------------------------------- */
 
-static void out_free(dout *o)
+/* Frees an output and its modes. At device v21+ (wlr head v3+) the device
+ * is released, below that its proxy is destroyed locally; its modes are
+ * released (KDE mode v26+, wlr mode v3+) only with release_modes: an output
+ * that went away does, the connection closing doesn't. */
+static void out_free(dout *o, bool release_modes)
 {
     for (size_t i = 0; i < o->mode_count; i++)
-        mode_free(o->modes[i], false);
+        mode_free(o->modes[i], release_modes);
     free(o->modes);
     if (o->proxy) {
         if (o->d->backend == BS_DISPLAY_BACKEND_KDE && o->version >= KDE_OUTPUT_DEVICE_V2_RELEASE_SINCE_VERSION)
@@ -223,8 +233,8 @@ static void out_done(dout *o)
     push_change(o->d, true, o->name);
 }
 
-/* An output that went away stays listed as gone (so its proxy can't be
- * reused by mistake) until the connection closes. */
+/* An output that went away is marked gone here, inside its dispatcher, and
+ * released and freed by the next pump (sweep_gone). */
 static void out_gone(dout *o)
 {
     if (o->gone)
@@ -374,9 +384,13 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
         uint32_t v = min_u32(version, (uint32_t)kde_output_device_v2_interface.version);
         struct wl_proxy *p = wl_registry_bind(registry, name, &kde_output_device_v2_interface, v);
         out_add(d, p, name, kde_device_dispatch);
-    } else if (strcmp(interface, zwlr_output_manager_v1_interface.name) == 0 && !d->wlr_manager) {
+    } else if (strcmp(interface, zwlr_output_manager_v1_interface.name) == 0 && !d->wlr_name) {
+        /* Not bound here: the manager sends its heads at bind, and if KDE's
+         * management is offered too they would arrive for a proxy dropped
+         * unread, which loses the connection. Bound in bs_display_connect
+         * once every global is in, and only without KDE's. */
+        d->wlr_name = name;
         d->wlr_version = min_u32(version, (uint32_t)zwlr_output_manager_v1_interface.version);
-        d->wlr_manager = wl_registry_bind(registry, name, &zwlr_output_manager_v1_interface, d->wlr_version);
     }
 }
 
@@ -415,16 +429,16 @@ bs_display *bs_display_connect(const char *socket, char **error)
     d->registry = wl_display_get_registry(wl);
     wl_registry_add_listener(d->registry, &registry_listener, d);
     wl_display_roundtrip(wl); /* the globals */
-    /* KDE wins over wlr if a compositor offered both. */
+    /* KDE wins over wlr if a compositor offered both: the wlr manager is
+     * then never bound. */
     if (d->kde_management) {
         d->backend = BS_DISPLAY_BACKEND_KDE;
         snprintf(d->label, sizeof d->label, "KDE (kde_output_management_v2 v%u)", d->kde_management_version);
-        if (d->wlr_manager) {
-            wl_proxy_destroy(d->wlr_manager);
-            d->wlr_manager = NULL;
-        }
-    } else if (d->wlr_manager) {
+    } else if (d->wlr_name) {
         d->backend = BS_DISPLAY_BACKEND_WLR;
+        /* Its dispatcher is attached before anything is read for it (DC-8:
+         * heads arriving before a dispatcher were lost). */
+        d->wlr_manager = wl_registry_bind(d->registry, d->wlr_name, &zwlr_output_manager_v1_interface, d->wlr_version);
         wl_proxy_add_dispatcher(d->wlr_manager, wlr_manager_dispatch, NULL, d);
         snprintf(d->label, sizeof d->label, "wlroots (zwlr_output_manager_v1 v%u, untested)", d->wlr_version);
     } else {
@@ -462,7 +476,7 @@ void bs_display_disconnect(bs_display *d)
         req_free(d->reqs[i]);
     free(d->reqs);
     for (size_t i = 0; i < d->out_count; i++)
-        out_free(d->outs[i]);
+        out_free(d->outs[i], false);
     free(d->outs);
     free(d->results);
     if (d->kde_registry)
@@ -572,7 +586,11 @@ int bs_display_pick_mode(const bs_display_mode_info *modes, size_t count, int32_
             diff = -diff;
         if (diff * 200 > (int64_t)refresh_mhz) /* more than 0.5% off */
             continue;
-        if (best < 0 || diff < best_diff || (diff == best_diff && m->preferred)) {
+        /* A progressive mode beats an interlaced one at any distance;
+         * among modes of one kind, the nearest (then the preferred). */
+        bool best_interlaced = best >= 0 && modes[best].interlaced;
+        if (best < 0 || (best_interlaced && !m->interlaced) ||
+            (best_interlaced == m->interlaced && (diff < best_diff || (diff == best_diff && m->preferred)))) {
             best = (int)i;
             best_diff = diff;
         }
@@ -635,10 +653,19 @@ static dreq *req_new(bs_display *d, struct wl_proxy *config)
     return r;
 }
 
+static int pump(bs_display *d, int timeout_ms);
+
 uint32_t bs_display_request_mode(bs_display *d, const char *output, int32_t width, int32_t height,
                                  int32_t refresh_mhz)
 {
     if (d->lost || d->backend == BS_DISPLAY_BACKEND_NONE)
+        return 0;
+    /* Read what has arrived before naming any object (DC-6): below device
+     * version 26 the compositor destroys a removed mode at once, and naming
+     * it is a protocol error that ends the connection. This narrows the
+     * race to the time between this read and the flush below; the adapter
+     * reconnects if it is lost anyway. */
+    if (pump(d, 0) < 0)
         return 0;
     dout *o = find_out(d, output);
     if (!o || !o->enabled)
@@ -691,12 +718,28 @@ uint32_t bs_display_request_mode(bs_display *d, const char *output, int32_t widt
 
 int bs_display_fd(const bs_display *d) { return wl_display_get_fd(d->wl); }
 
+/* Releases and frees the outputs that went away (DC-15). Run at the start
+ * of a pump, outside every dispatcher, so it is the dispatch after the one
+ * that saw the removal. */
+static void sweep_gone(bs_display *d)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < d->out_count; i++) {
+        if (d->outs[i]->gone)
+            out_free(d->outs[i], true);
+        else
+            d->outs[kept++] = d->outs[i];
+    }
+    d->out_count = kept;
+}
+
 /* Reads and dispatches, waiting up to timeout_ms (0: not at all) for
  * something to arrive. */
 static int pump(bs_display *d, int timeout_ms)
 {
     if (d->lost)
         return -1;
+    sweep_gone(d);
     while (wl_display_prepare_read(d->wl) != 0)
         if (wl_display_dispatch_pending(d->wl) < 0)
             goto lost;
@@ -716,6 +759,9 @@ static int pump(bs_display *d, int timeout_ms)
     }
     if (wl_display_dispatch_pending(d->wl) < 0)
         goto lost;
+    /* What the dispatchers queued (a mode's release) goes out now. */
+    if (wl_display_flush(d->wl) < 0 && errno != EAGAIN)
+        goto lost;
     return 0;
 lost:
     d->lost = true;
@@ -723,6 +769,29 @@ lost:
 }
 
 int bs_display_dispatch(bs_display *d) { return pump(d, 0); }
+
+bool bs_display_lost(const bs_display *d) { return d->lost; }
+
+void bs_display_lost_reason(const bs_display *d, char *out, size_t size)
+{
+    if (!size)
+        return;
+    out[0] = '\0';
+    if (!d->lost)
+        return;
+    int err = wl_display_get_error(d->wl);
+    if (err == EPROTO) {
+        const struct wl_interface *iface = NULL;
+        uint32_t code = wl_display_get_protocol_error(d->wl, &iface, NULL);
+        snprintf(out, size, "protocol error %u on %s", code, iface ? iface->name : "an object");
+    } else if (err && err != EPIPE) {
+        snprintf(out, size, "%s", strerror(err));
+    } else {
+        /* The end of the stream (libwayland says EPIPE), or a hang-up
+         * seen before libwayland read it. */
+        snprintf(out, size, "the compositor closed the connection");
+    }
+}
 
 bool bs_display_take_result(bs_display *d, bs_display_result *out)
 {
@@ -756,7 +825,21 @@ int bs_display_wait(bs_display *d, uint32_t id, int timeout_ms, bs_display_resul
             }
         }
         int64_t left = deadline - now_ms();
-        if (left <= 0 || pump(d, (int)left) < 0)
+        if (left <= 0)
             return -1;
+        if (pump(d, (int)left) < 0) {
+            /* The answer may have been read with the loss. */
+            for (size_t i = 0; i < d->result_count; i++) {
+                if (d->results[i].id == id) {
+                    bs_display_result r = d->results[i];
+                    memmove(&d->results[i], &d->results[i + 1], (d->result_count - i - 1) * sizeof *d->results);
+                    d->result_count--;
+                    if (out)
+                        *out = r;
+                    return r.applied ? 1 : 0;
+                }
+            }
+            return -1;
+        }
     }
 }

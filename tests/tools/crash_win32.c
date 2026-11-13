@@ -6,7 +6,11 @@
  *
  *   (no option)    starts a thread in the target at address 0, so the
  *                  target takes an access violation and goes down through
- *                  its own unhandled-exception path and WER.
+ *                  its own unhandled-exception path and WER. A target
+ *                  built with Control Flow Guard (bigscreen.exe is) ends
+ *                  sooner on real Windows: ntdll finds address 0 isn't a
+ *                  valid thread start and fast-fails it, 0xC0000409, so
+ *                  no exception handler runs. Wine has no CFG: 0xC0000005.
  *   --assert       a thread in the target calls the UCRT's _wassert, as a
  *                  failed assert() in bigscreen or libmpv-2.dll does (both
  *                  share the exe's UCRT). In a GUI exe left at the CRT's

@@ -256,7 +256,10 @@ static void glyphs_drop(bs_text *t, int y0, int y1, int face)
         if (!old[i].key || (old[i].w && old[i].h && old[i].y >= y0 && old[i].y < y1) ||
             (int)(old[i].key >> 16) == face + 1)
             continue;
-        *glyph_slot(t, old[i].key) = old[i];
+        glyph *slot = glyph_slot(t, old[i].key); /* fewer than before: always found */
+        if (!slot)
+            break;
+        *slot = old[i];
         t->glyph_count++;
     }
     free(old);

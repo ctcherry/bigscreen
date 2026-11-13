@@ -13,6 +13,7 @@
 #include <string.h>
 #include <wchar.h>
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include "../test.h"
 #include "cli_harness.h"
@@ -157,9 +158,10 @@ static void test_output_through_pipes_arrives_whole(void)
 
 /* The launcher with its stdout and stderr on `console`, our own console,
  * and the env's folders; its exit code once it ends, or -1 when it hasn't
- * within `wait_ms`. With `started`, called once it runs (then the wait). */
-static int run_com_in_console(cli_env *env, HANDLE console, const wchar_t *args, int wait_ms,
-                              void (*started)(void))
+ * within `wait_ms`. With `started`, called once it runs with the
+ * launcher's process ID (then the wait). */
+static int run_in_console(cli_env *env, const char *com_utf8, HANDLE console, const wchar_t *args, int wait_ms,
+                          void (*started)(DWORD))
 {
     char **vars = cli_os_base_env(env);
     size_t total = 1;
@@ -173,7 +175,7 @@ static int run_com_in_console(cli_env *env, HANDLE console, const wchar_t *args,
     }
     free(vars);
     wchar_t com[1024], cmd[2048];
-    MultiByteToWideChar(CP_UTF8, 0, com_path(), -1, com, 1024);
+    MultiByteToWideChar(CP_UTF8, 0, com_utf8, -1, com, 1024);
     swprintf(cmd, 2048, L"\"%ls\" %ls", com, args);
     STARTUPINFOW si = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES};
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
@@ -187,7 +189,7 @@ static int run_com_in_console(cli_env *env, HANDLE console, const wchar_t *args,
     free(block);
     CloseHandle(pi.hThread);
     if (started)
-        started();
+        started(pi.dwProcessId);
     DWORD code = (DWORD)-1;
     if (WaitForSingleObject(pi.hProcess, (DWORD)wait_ms) == WAIT_OBJECT_0)
         GetExitCodeProcess(pi.hProcess, &code);
@@ -196,6 +198,9 @@ static int run_com_in_console(cli_env *env, HANDLE console, const wchar_t *args,
     CloseHandle(pi.hProcess);
     return (int)code;
 }
+
+#define run_com_in_console(env, console, args, wait_ms, started) \
+    run_in_console((env), com_path(), (console), (args), (wait_ms), (started))
 
 /* Whether the console's screen shows `text`. */
 static bool console_shows(HANDLE console, const wchar_t *text)
@@ -223,27 +228,85 @@ static bool console_shows(HANDLE console, const wchar_t *text)
     return found;
 }
 
-static BOOL CALLBACK keys_window_up(HWND hwnd, LPARAM found)
+/* The process that started process `pid`; 0 if it can't be found. */
+static DWORD parent_of(DWORD pid)
 {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+        return 0;
+    PROCESSENTRY32W e = {.dwSize = sizeof e};
+    DWORD parent = 0;
+    for (BOOL more = Process32FirstW(snap, &e); more; more = Process32NextW(snap, &e)) {
+        if (e.th32ProcessID == pid) {
+            parent = e.th32ParentProcessID;
+            break;
+        }
+    }
+    CloseHandle(snap);
+    return parent;
+}
+
+typedef struct keys_window {
+    DWORD launcher_pid;
+    bool up;
+} keys_window;
+
+/* A visible "bigscreen keys" window of the app the launcher started (not
+ * one of another bigscreen's: test_cli_keys_win32 may run alongside). */
+static BOOL CALLBACK keys_window_up(HWND hwnd, LPARAM arg)
+{
+    keys_window *k = (keys_window *)arg;
     wchar_t title[64];
-    if (IsWindowVisible(hwnd) && GetWindowTextW(hwnd, title, 64) && wcscmp(title, L"bigscreen keys") == 0) {
-        *(bool *)found = true;
+    DWORD pid = 0;
+    if (IsWindowVisible(hwnd) && GetWindowTextW(hwnd, title, 64) && wcscmp(title, L"bigscreen keys") == 0 &&
+        GetWindowThreadProcessId(hwnd, &pid) && parent_of(pid) == k->launcher_pid) {
+        k->up = true;
         return FALSE;
     }
     return TRUE;
 }
 
-/* Ctrl+C in the console once `bigscreen keys`'s window is up. */
-static void press_ctrl_c(void)
+/* Ctrl+C in the console once the window of the `bigscreen keys` this
+ * launcher started is up: by then the launcher is ready for it. Sooner, a
+ * Ctrl+C can reach it before it has its handler: it is ended by Windows's
+ * default (STATUS_CONTROL_C_EXIT), or, under Wine, the event can be lost
+ * and the app runs on. */
+static void press_ctrl_c(DWORD launcher_pid)
 {
-    bool up = false;
-    for (int i = 0; i < 300 && !up; i++) {
-        EnumWindows(keys_window_up, (LPARAM)&up);
-        if (!up)
+    keys_window k = {.launcher_pid = launcher_pid};
+    for (int i = 0; i < 300 && !k.up; i++) {
+        EnumWindows(keys_window_up, (LPARAM)&k);
+        if (!k.up)
             Sleep(50);
     }
-    CHECK(up);
+    CHECK(k.up);
     CHECK(GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0));
+}
+
+/* A visible "bigscreen keys" window of our own, on a thread that answers
+ * its messages (a window that doesn't would hold up the app's broadcasts). */
+typedef struct decoy {
+    HANDLE ready;
+    HWND hwnd;
+    DWORD thread_id;
+} decoy;
+
+static DWORD WINAPI decoy_main(void *arg)
+{
+    decoy *d = arg;
+    d->thread_id = GetCurrentThreadId();
+    d->hwnd = CreateWindowExW(0, L"STATIC", L"bigscreen keys", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 200, 100,
+                              NULL, NULL, GetModuleHandleW(NULL), NULL);
+    MSG msg;
+    PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE); /* the thread's queue, before ready */
+    SetEvent(d->ready);
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (d->hwnd)
+        DestroyWindow(d->hwnd);
+    return 0;
 }
 
 static BOOL WINAPI ignore_ctrl_c(DWORD event) { return event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT; }
@@ -277,13 +340,112 @@ static void test_a_console_shows_utf8_and_gets_its_code_page_back(void)
     CHECK_INT((int)GetConsoleOutputCP(), 437);
 
     /* Ctrl+C: the launcher closes the app's window, and still puts the
-     * code page back. */
+     * code page back. Another "bigscreen keys" window is already up (as
+     * when test_cli_keys_win32 runs alongside): the Ctrl+C waits for the
+     * window of the app this launcher started, not for any of that title. */
+    decoy d = {.ready = CreateEventW(NULL, TRUE, FALSE, NULL)};
+    HANDLE decoy_thread = CreateThread(NULL, 0, decoy_main, &d, 0, NULL);
+    CHECK(decoy_thread && WaitForSingleObject(d.ready, 10000) == WAIT_OBJECT_0 && d.hwnd);
     CHECK_INT(run_com_in_console(env, console, L"keys", 30000, press_ctrl_c), 0);
     CHECK_INT((int)GetConsoleOutputCP(), 437);
+    PostThreadMessageW(d.thread_id, WM_QUIT, 0, 0);
+    WaitForSingleObject(decoy_thread, 10000);
+    CloseHandle(decoy_thread);
+    CloseHandle(d.ready);
 
     CloseHandle(console);
     SetConsoleCtrlHandler(ignore_ctrl_c, FALSE);
     FreeConsole();
+    cli_env_free(env);
+}
+
+/* A copy of bigscreen.com beside split_writer.exe as its bigscreen.exe,
+ * in the env's folder; its path (free it). */
+static char *com_with_split_writer(cli_env *env)
+{
+    const char *writer = getenv("SPLIT_WRITER_BIN");
+    if (!writer) {
+        fprintf(stderr, "SPLIT_WRITER_BIN is not set\n");
+        exit(99);
+    }
+    char *dir = cli_env_mkdir(env, "split");
+    char *com = bs_xasprintf("%s/bigscreen.com", dir), *exe = bs_xasprintf("%s/bigscreen.exe", dir);
+    if (!CopyFileA(com_path(), com, FALSE) || !CopyFileA(writer, exe, FALSE)) {
+        fprintf(stderr, "couldn't copy bigscreen.com and split_writer.exe to %s\n", dir);
+        exit(99);
+    }
+    free(exe);
+    free(dir);
+    return com;
+}
+
+/* Our own console on code page 437, on `*console`. False if it can't be
+ * had. */
+static bool open_console(HANDLE *console)
+{
+    FreeConsole();
+    if (!AllocConsole()) {
+        fprintf(stderr, "couldn't make a console (Windows error %lu)\n", GetLastError());
+        return false;
+    }
+    SECURITY_ATTRIBUTES inherit = {.nLength = sizeof inherit, .bInheritHandle = TRUE};
+    *console = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                           OPEN_EXISTING, 0, NULL);
+    return *console != INVALID_HANDLE_VALUE && SetConsoleOutputCP(437);
+}
+
+/* The app's line comes in pieces through its pipe, and a piece can end
+ * inside a character: the console still shows the character whole, not as
+ * two "?" (each half written on its own). Here a stand-in app always cuts
+ * the "é" of "--café-x" in two; with the real app it happened in some runs
+ * only (ticket 29). */
+static void test_a_character_cut_between_writes_shows_whole(void)
+{
+    cli_env *env = cli_env_new();
+    char *com = com_with_split_writer(env);
+    HANDLE console;
+    CHECK(open_console(&console));
+    CHECK_INT(run_in_console(env, com, console, L"x", 30000, NULL), 2);
+    CHECK(console_shows(console, L"unknown option \"--café-x\"."));
+    CHECK_INT((int)GetConsoleOutputCP(), 437);
+    CloseHandle(console);
+    FreeConsole();
+    free(com);
+    cli_env_free(env);
+}
+
+/* Into a console, the app's UTF-8 shows right whatever the console's
+ * output code page is when it comes: here the stand-in app puts it back to
+ * 437 before its first line. On a real console the first character after
+ * the launcher's switch to UTF-8 showed as a space (ticket 29); the
+ * launcher writes UTF-16 to a console, which no code page touches. */
+static void test_console_output_does_not_depend_on_the_code_page(void)
+{
+    cli_env *env = cli_env_new();
+    char *com = com_with_split_writer(env);
+    HANDLE console;
+    CHECK(open_console(&console));
+    CHECK_INT(run_in_console(env, com, console, L"cp437", 30000, NULL), 0);
+    CHECK(console_shows(console, L"\x2713 first line"));
+    CHECK_INT((int)GetConsoleOutputCP(), 437);
+    CloseHandle(console);
+    FreeConsole();
+    free(com);
+    cli_env_free(env);
+}
+
+/* Into a file, the bytes go through exactly, UTF-8 or not, a lone lead
+ * byte at the very end included. */
+static void test_output_into_a_file_is_byte_exact(void)
+{
+    cli_env *env = cli_env_new();
+    char *com = com_with_split_writer(env);
+    cli_result via = cli_proc_wait(cli_spawn(env, com, NULL, "raw", NULL));
+    CHECK_INT(via.exit_code, 0);
+    CHECK_STR(via.err, "ok \xff\xc3\x28 end \xe2");
+    CHECK_STR(via.out, "");
+    cli_result_free(&via);
+    free(com);
     cli_env_free(env);
 }
 
@@ -294,5 +456,8 @@ int main(void)
     RUN(test_utf8_path_argument_opens_the_file);
     RUN(test_output_through_pipes_arrives_whole);
     RUN(test_a_console_shows_utf8_and_gets_its_code_page_back);
+    RUN(test_a_character_cut_between_writes_shows_whole);
+    RUN(test_console_output_does_not_depend_on_the_code_page);
+    RUN(test_output_into_a_file_is_byte_exact);
     return test_report();
 }

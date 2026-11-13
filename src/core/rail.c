@@ -104,6 +104,10 @@ bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_even
     case BS_ACTION_PAGE_UP:
     case BS_ACTION_PAGE_DOWN:
         return true; /* the hidden content is not paged under the rail (CS-9) */
+    case BS_ACTION_FIRST: /* the rail's first / last entry (CS-4) */
+    case BS_ACTION_LAST:
+        rail->cursor = bs_action_list_end(event->action, entry_count(core));
+        return true;
     default:
         return false;
     }
@@ -111,7 +115,7 @@ bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_even
 
 bool bs_rail_focus(bs_core *core, bs_rail *rail, int entry)
 {
-    if (confirm_on_top(core) || bs_core_screen_depth(core) != 1 || entry < 0 || entry >= entry_count(core))
+    if (!bs_core_rail_present(core) || confirm_on_top(core) || bs_core_screen_depth(core) != 1 || entry < 0 || entry >= entry_count(core))
         return false;
     rail->focused = true;
     rail->cursor = entry;
@@ -120,7 +124,7 @@ bool bs_rail_focus(bs_core *core, bs_rail *rail, int entry)
 
 bool bs_rail_activate(bs_core *core, bs_rail *rail, int entry)
 {
-    if (confirm_on_top(core) || entry < 0 || entry >= entry_count(core))
+    if (!bs_core_rail_present(core) || confirm_on_top(core) || entry < 0 || entry >= entry_count(core))
         return false;
     /* The rail is drawn over pages: its Notices entry is a click away
      * while that page is open, and a second page would need a second Back
@@ -166,6 +170,7 @@ void bs_rail_build_model(const bs_core *core, const bs_rail *rail, bs_screen_mod
     out->focused = holds_focus;
     out->focus_entry = holds_focus ? (rail->cursor < entry_count(core) ? rail->cursor : entry_count(core) - 1) : -1;
     out->expanded = holds_focus;
+    out->present = bs_core_rail_present(core);
     if (holds_focus)
         model->focus = (bs_focus){-1, -1};
 }

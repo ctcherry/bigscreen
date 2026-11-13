@@ -416,10 +416,10 @@ static void test_a_missing_card_appears_as_the_clock_passes_the_grace_period(voi
     bs_core *core = start_gap(env, NULL, iso(NOW - GRACE + 5000));
     CHECK(home_row(core, "Next Up") == NULL);
     fake_clock_advance(&env->clock, 5000); /* exactly at the boundary */
-    bs_core_data_changed(core);
+    bs_core_data_changed(core, BS_CHANGE_TITLES);
     CHECK(home_row(core, "Next Up") == NULL);
     fake_clock_advance(&env->clock, 1);
-    bs_core_data_changed(core);
+    bs_core_data_changed(core, BS_CHANGE_TITLES);
     CHECK_ROW(core, "Next Up", "Gap / S1·E2 missing");
     test_env_free(env);
 }

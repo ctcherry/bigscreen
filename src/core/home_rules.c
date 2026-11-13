@@ -205,81 +205,6 @@ void bs_home_decide(const bs_home_input *in, int64_t now_ms, bs_home_picks *out)
 
 /* ---- From the stores ---------------------------------------------------------- */
 
-/* A key -> times lookup over a few state.db tables, sorted by key (SQLite's
- * BINARY order, the same as strcmp). */
-typedef struct times_entry {
-    char *key;
-    bs_home_times times;
-    int64_t activity_ms;
-} times_entry;
-
-typedef struct times_table {
-    times_entry *items;
-    size_t count;
-} times_table;
-
-static void times_table_clear(times_table *t)
-{
-    for (size_t i = 0; i < t->count; i++)
-        free(t->items[i].key);
-    free(t->items);
-    *t = (times_table){0};
-}
-
-static int64_t column_or(sqlite3_stmt *st, int col, int64_t fallback)
-{
-    return sqlite3_column_type(st, col) == SQLITE_NULL ? fallback : sqlite3_column_int64(st, col);
-}
-
-/* Columns: key, last_played_ms, watched_at_ms, arrival_ms, activity_ms. */
-static bool times_table_load(sqlite3 *db, times_table *t)
-{
-    *t = (times_table){0};
-    sqlite3_stmt *st;
-    if (sqlite3_prepare_v2(db,
-                           "SELECT key, max(lp), max(wa), max(ar), max(ac) FROM ("
-                           "  SELECT key, last_played_ms AS lp, watched_at_ms AS wa, NULL AS ar, NULL AS ac"
-                           "   FROM watch_state"
-                           "  UNION ALL SELECT key, NULL, NULL, arrival_ms, NULL FROM movie_arrival"
-                           "  UNION ALL SELECT key, NULL, NULL, arrival_ms, NULL FROM episode_arrival"
-                           "  UNION ALL SELECT key, NULL, NULL, NULL, last_activity_ms FROM series_state"
-                           ") GROUP BY key ORDER BY key",
-                           -1, &st, NULL) != SQLITE_OK) {
-        BS_LOG_E("home", "Home times query failed: %s", sqlite3_errmsg(db));
-        return false;
-    }
-    size_t cap = 0;
-    while (sqlite3_step(st) == SQLITE_ROW) {
-        if (t->count == cap) {
-            cap = cap ? cap * 2 : 256;
-            t->items = bs_xrealloc(t->items, cap * sizeof *t->items);
-        }
-        t->items[t->count++] = (times_entry){
-            .key = bs_db_column_dup(st, 0),
-            .times = {column_or(st, 1, 0), column_or(st, 2, 0), column_or(st, 3, -1)},
-            .activity_ms = column_or(st, 4, 0),
-        };
-    }
-    sqlite3_finalize(st);
-    return true;
-}
-
-static int compare_entry(const void *key, const void *entry)
-{
-    return strcmp(key, ((const times_entry *)entry)->key);
-}
-
-static const times_entry *times_find(const times_table *t, const char *key)
-{
-    return key && t->count ? bsearch(key, t->items, t->count, sizeof *t->items, compare_entry) : NULL;
-}
-
-static bs_home_times times_of(const times_table *t, const char *key)
-{
-    const times_entry *e = times_find(t, key);
-    return e ? e->times : (bs_home_times){0, 0, -1};
-}
-
 static char *episode_overview(sqlite3 *db, const char *key)
 {
     sqlite3_stmt *st;
@@ -329,12 +254,12 @@ static bool movie_card(sqlite3 *db, const char *key, bs_home_card *c)
 
 /* An Episode card: the Series' title and art, "S1·E1–E2 · Title" for the
  * Episodes on the same file, their runtimes summed. */
-static bool episode_card(sqlite3 *db, const bs_library_series *series, const bs_library_episodes *eps, size_t index,
+static bool episode_card(sqlite3 *db, const char *series_key, const bs_library_episodes *eps, size_t index,
                          bs_home_card *c)
 {
     bs_library_series s;
     bs_library_series_details d;
-    if (!bs_library_series_get(db, series->key, &s, &d))
+    if (!bs_library_series_brief(db, series_key, &s, &d))
         return false;
     const bs_library_episode *ep = &eps->items[index];
     int last = ep->number, runtime = ep->runtime_min;
@@ -393,86 +318,65 @@ void bs_home_rows_clear(bs_home_rows *rows)
 bool bs_home_rows_load(sqlite3 *db, int64_t now_ms, int64_t missing_grace_ms, bs_home_rows *out)
 {
     *out = (bs_home_rows){0};
-    bs_library_movies movies;
-    bs_library_series_list series;
-    times_table times;
-    bool ok = bs_library_movies_az(db, &movies);
-    ok = bs_library_series_az(db, &series) && ok;
-    ok = times_table_load(db, &times) && ok;
-    out->library_empty = movies.count == 0 && series.count == 0;
+    bs_library_activity act;
+    if (!bs_library_activity_load(db, now_ms, &act))
+        return false;
+    out->library_empty = act.movie_count == 0 && act.series_count == 0;
 
-    bs_home_movie_input *mi = bs_xcalloc(movies.count + 1, sizeof *mi);
-    for (size_t i = 0; i < movies.count; i++) {
-        const bs_library_movie *m = &movies.items[i];
-        mi[i] = (bs_home_movie_input){m->key, m->watch, times_of(&times, m->key),
-                                      bs_home_unplayable(db, BS_SUBJECT_MOVIE, m->key)};
+    bs_home_movie_input *mi = bs_xcalloc(act.movie_count + 1, sizeof *mi);
+    for (size_t i = 0; i < act.movie_count; i++) {
+        const bs_library_movie_activity *m = &act.movies[i];
+        mi[i] = (bs_home_movie_input){m->key, m->watch, m->times, bs_home_unplayable(db, BS_SUBJECT_MOVIE, m->key)};
     }
 
-    bs_library_episodes *eps = bs_xcalloc(series.count + 1, sizeof *eps);
-    bs_home_series_input *si = bs_xcalloc(series.count + 1, sizeof *si);
-    for (size_t s = 0; ok && s < series.count; s++) {
-        const char *key = series.items[s].key;
-        ok = bs_library_series_episodes(db, key, now_ms, &eps[s]);
-        size_t n = eps[s].count;
-        bs_home_times *t = bs_xcalloc(n + 1, sizeof *t);
+    bs_home_series_input *si = bs_xcalloc(act.series_count + 1, sizeof *si);
+    for (size_t s = 0; s < act.series_count; s++) {
+        const bs_library_series_activity *sa = &act.series[s];
+        size_t n = sa->episodes.count;
         bool *unplayable = bs_xcalloc(n + 1, sizeof *unplayable);
-        const times_entry *own = times_find(&times, key);
-        int64_t activity = own ? own->activity_ms : 0;
+        int64_t activity = sa->last_activity_ms;
         for (size_t e = 0; e < n; e++) {
-            const bs_library_episode *ep = &eps[s].items[e];
-            t[e] = times_of(&times, ep->key);
+            const bs_library_episode *ep = &sa->episodes.items[e];
+            const bs_home_times *t = &sa->times[e];
             unplayable[e] = bs_home_unplayable(db, BS_SUBJECT_EPISODE, ep->key);
             /* Watch activity: becoming Watched, or a Resume Point being set. */
-            if (t[e].watched_at_ms > activity)
-                activity = t[e].watched_at_ms;
-            if ((ep->watch.resume_ms > 0 || ep->watch.watched) && t[e].last_played_ms > activity)
-                activity = t[e].last_played_ms;
+            if (t->watched_at_ms > activity)
+                activity = t->watched_at_ms;
+            if ((ep->watch.resume_ms > 0 || ep->watch.watched) && t->last_played_ms > activity)
+                activity = t->last_played_ms;
         }
-        si[s] = (bs_home_series_input){key, bs_library_follow_state(db, key), activity, eps[s].items, t, unplayable, n};
+        si[s] = (bs_home_series_input){sa->key, sa->follow, activity, sa->episodes.items, sa->times, unplayable, n};
     }
 
-    if (ok) {
-        bs_home_picks *picks = bs_xcalloc(1, sizeof *picks);
-        bs_home_decide(&(bs_home_input){missing_grace_ms, mi, movies.count, si, series.count}, now_ms, picks);
-        for (int r = 0; r < BS_HOME_ROW_COUNT; r++) {
-            bs_home_row *row = &out->rows[r];
-            row->cards = bs_xcalloc(picks->count[r] + 1, sizeof *row->cards);
-            for (size_t i = 0; i < picks->count[r]; i++) {
-                const bs_home_pick *p = &picks->items[r][i];
-                bs_home_card *c = &row->cards[row->count];
-                bool made = p->kind == BS_SUBJECT_MOVIE
-                                ? movie_card(db, movies.items[p->source].key, c)
-                                : episode_card(db, &series.items[p->source], &eps[p->source], p->episode, c);
-                if (made) {
-                    c->more = p->more;
-                    c->missing = p->missing;
-                    if (c->missing) {
-                        const bs_library_episode *ep = &eps[p->source].items[p->episode];
-                        free(c->label);
-                        c->label = bs_xasprintf("S%d·E%d missing", ep->season, ep->number);
-                    }
-                    row->count++;
+    bs_home_picks *picks = bs_xcalloc(1, sizeof *picks);
+    bs_home_decide(&(bs_home_input){missing_grace_ms, mi, act.movie_count, si, act.series_count}, now_ms, picks);
+    for (int r = 0; r < BS_HOME_ROW_COUNT; r++) {
+        bs_home_row *row = &out->rows[r];
+        row->cards = bs_xcalloc(picks->count[r] + 1, sizeof *row->cards);
+        for (size_t i = 0; i < picks->count[r]; i++) {
+            const bs_home_pick *p = &picks->items[r][i];
+            bs_home_card *c = &row->cards[row->count];
+            const bs_library_series_activity *sa = p->kind == BS_SUBJECT_MOVIE ? NULL : &act.series[p->source];
+            bool made = sa ? episode_card(db, sa->key, &sa->episodes, p->episode, c)
+                           : movie_card(db, act.movies[p->source].key, c);
+            if (made) {
+                c->more = p->more;
+                c->missing = p->missing;
+                if (c->missing) {
+                    const bs_library_episode *ep = &sa->episodes.items[p->episode];
+                    free(c->label);
+                    c->label = bs_xasprintf("S%d·E%d missing", ep->season, ep->number);
                 }
+                row->count++;
             }
         }
-        free(picks);
     }
+    free(picks);
 
-    for (size_t s = 0; s < series.count; s++) {
-        free((void *)si[s].times);
+    for (size_t s = 0; s < act.series_count; s++)
         free((void *)si[s].unplayable);
-        bs_library_episodes_clear(&eps[s]);
-    }
     free(si);
-    free(eps);
     free(mi);
-    times_table_clear(&times);
-    bs_library_series_list_clear(&series);
-    bs_library_movies_clear(&movies);
-    if (!ok) {
-        bool empty = out->library_empty;
-        bs_home_rows_clear(out);
-        out->library_empty = empty;
-    }
-    return ok;
+    bs_library_activity_clear(&act);
+    return true;
 }

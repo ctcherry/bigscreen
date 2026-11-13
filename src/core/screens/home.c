@@ -36,9 +36,9 @@
  * Series' new card takes the place of its old one, other new ones go at its
  * end) until focus moves to another row or Home is shown again (on_shown),
  * and only then takes its real order, with focus still on the same card.
- * Rows focus isn't in, and Home while it is hidden, simply reload; so does
- * Home for playback's own change, notified just after playback closes
- * (bs_core_change_while_hidden, CS-1).
+ * Rows focus isn't in simply reload. Home while it is hidden isn't
+ * reloaded: the core reloads it as it is shown again, and then it takes its
+ * real order (bs_core_change_while_hidden; playback's own change too, CS-1).
  *
  * Unplayable items (21) carry the can't-play mark (item->unplayable); the
  * rules already leave them out of Continue Watching and Recently Added,
@@ -52,11 +52,15 @@
 #include "core/log.h"
 #include "core/screens/screen.h"
 #include "core/screens/series_page.h"
+#include "core/screens/title_model.h"
 #include "core/tunables.h"
 #include "core/util.h"
 
 #define EMPTY_LIBRARY "Nothing to watch yet. Movies and Series appear here once Radarr and Sonarr have files."
 #define EMPTY_ROWS "Pick something from Movies or Series to get started."
+
+/* A row's section carries its bs_home_row_kind as row_id (screen_model.h). */
+_Static_assert(BS_HOME_ROW_COUNT == BS_MODEL_HOME_ROW_IDS, "Home's row ids are its bs_home_row_kind values");
 
 typedef struct home_state {
     bs_home_rows rows;
@@ -83,12 +87,17 @@ static int first_row(const home_state *h)
     return -1;
 }
 
+/* A load that fails (logged by the query) keeps the rows Home had. */
 static void load(bs_core *core, home_state *h)
 {
     const bs_clock_port *clock = bs_core_ports(core)->clock;
     int64_t started = clock->monotonic_ms(clock->self);
-    bs_home_rows_clear(&h->rows);
-    bs_home_rows_load(bs_core_library_db(core), bs_core_wall_ms(core), bs_core_config(core)->missing_grace_ms, &h->rows);
+    bs_home_rows rows;
+    if (bs_home_rows_load(bs_core_library_db(core), bs_core_wall_ms(core), bs_core_config(core)->missing_grace_ms,
+                          &rows)) {
+        bs_home_rows_clear(&h->rows);
+        h->rows = rows;
+    }
     BS_LOG_D("home", "rows %zu/%zu/%zu/%zu in %lld ms", h->rows.rows[0].count, h->rows.rows[1].count,
              h->rows.rows[2].count, h->rows.rows[3].count, (long long)(clock->monotonic_ms(clock->self) - started));
 }
@@ -214,8 +223,8 @@ static void hold_row(home_state *h, int row, const bs_ptr_list *shown, const bs_
  * card of the same Series in that row (its next Episode), else on the same
  * position in that row, else on the nearest row that has cards; and holds
  * the focused row's order while Home is on screen. A change made while Home
- * was hidden (playback's own, notified as its screen closes) doesn't hold:
- * Home takes its real order (ticket 17). */
+ * was hidden (reloaded as it is shown again, playback's own included)
+ * doesn't hold: Home takes its real order (ticket 17). */
 static void on_data_changed(bs_core *core, bs_screen *screen)
 {
     home_state *h = screen->state;
@@ -228,7 +237,9 @@ static void on_data_changed(bs_core *core, bs_screen *screen)
             series[r] = c->series_key ? bs_xstrdup(c->series_key) : NULL;
         }
     int old_row = h->row;
-    bool shown = bs_core_content_screen(core) == screen && !bs_core_change_while_hidden(core);
+    /* The core reloads Home at once only while it is on screen; a change
+     * that came while it was hidden is applied as it is shown again. */
+    bool shown = !bs_core_change_while_hidden(core);
     bs_ptr_list order = {0}, order_series = {0};
     if (shown && old_row >= 0)
         row_keys(h, old_row, &order, &order_series);
@@ -318,6 +329,14 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
             h->col[h->row] = col + BS_ROW_PAGE_CARDS < last ? col + BS_ROW_PAGE_CARDS : last;
         return h->col[h->row] != col;
     }
+    case BS_ACTION_FIRST: /* the ends of the focused row (CS-4) */
+    case BS_ACTION_LAST: {
+        int end = bs_action_list_end(event->action, (int)row_len(h, h->row));
+        if (end < 0 || h->col[h->row] == (size_t)end)
+            return false;
+        h->col[h->row] = (size_t)end;
+        return true;
+    }
     case BS_ACTION_UP:
     case BS_ACTION_DOWN: {
         int step = event->action == BS_ACTION_UP ? -1 : 1;
@@ -334,16 +353,25 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
     }
 }
 
+static bs_title_facts home_facts(const bs_home_card *c)
+{
+    bs_title_facts f = {.kind = c->kind,
+                        .key = c->key,
+                        .title = c->title,
+                        .year = c->year,
+                        .runtime_min = c->runtime_min,
+                        .rating = c->rating,
+                        .certification = c->certification,
+                        .overview = c->overview};
+    for (int r = 0; r < BS_IMAGE_ROLE_COUNT; r++)
+        f.images[r] = c->images[r];
+    return f;
+}
+
 static void build_info(bs_screen_model *model, const bs_home_card *c)
 {
-    bs_model_info *info = bs_model_set_info(model, c->kind, c->key, c->title);
-    info->year = c->year;
-    info->runtime_min = c->runtime_min;
-    info->rating = c->rating;
-    bs_model_info_set_text(&info->certification, c->certification);
-    bs_model_info_set_text(&info->overview, c->overview);
-    for (int r = 0; r < BS_IMAGE_ROLE_COUNT; r++)
-        bs_model_info_set_image(info, (bs_image_role)r, c->images[r]);
+    bs_title_facts facts = home_facts(c);
+    bs_title_info(model, &facts);
 }
 
 static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_model *model)
@@ -361,19 +389,25 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
         if (!row->count)
             continue;
         int s = bs_model_add_section(model, BS_SECTION_ROW, bs_home_row_title((bs_home_row_kind)r), 0);
+        bs_model_section_set_row_id(model, s, r); /* stable whichever rows show (US-13) */
         bool posters = r == BS_HOME_RECENT_MOVIES;
         for (size_t i = 0; i < row->count; i++) {
             const bs_home_card *c = &row->cards[i];
-            bs_model_item *item =
-                bs_model_add_item(model, s, posters ? BS_CARD_POSTER : c->missing ? BS_CARD_MISSING : BS_CARD_LANDSCAPE,
-                                   c->kind, c->key);
-            bs_model_item_set_line(item, 0, "%s", c->title);
-            if (c->label)
-                bs_model_item_set_line(item, 1, "%s", c->label);
-            else if (posters && c->year > 0)
-                bs_model_item_set_line(item, 1, "%d", c->year);
-            for (int role = 0; role < BS_IMAGE_ROLE_COUNT; role++)
-                bs_model_item_set_image(item, (bs_image_role)role, c->images[role]);
+            bs_model_item *item;
+            if (posters) {
+                bs_title_facts facts = home_facts(c);
+                item = bs_title_poster_item(model, s, &facts);
+                if (c->label)
+                    bs_model_item_set_line(item, 1, "%s", c->label);
+            } else {
+                /* A landscape card's second line is the Episode label, not a year. */
+                item = bs_model_add_item(model, s, c->missing ? BS_CARD_MISSING : BS_CARD_LANDSCAPE, c->kind, c->key);
+                bs_model_item_set_line(item, 0, "%s", c->title);
+                if (c->label)
+                    bs_model_item_set_line(item, 1, "%s", c->label);
+                for (int role = 0; role < BS_IMAGE_ROLE_COUNT; role++)
+                    bs_model_item_set_image(item, (bs_image_role)role, c->images[role]);
+            }
             item->progress = c->progress;
             item->runtime_min = c->runtime_min;
             /* The can't-play mark (ticket 21): Next Up keeps its card with it;
@@ -432,6 +466,7 @@ const bs_screen_ops bs_screen_home = {
     .leave = leave,
     .on_action = on_action,
     .on_data_changed = on_data_changed,
+    .reloads_on = BS_CHANGE_WATCH | BS_CHANGE_TITLES | BS_CHANGE_UNPLAYABLE,
     .build_model = build_model,
     .has_focus_target = has_focus_target,
     .on_shown = on_shown,

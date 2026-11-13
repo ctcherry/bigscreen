@@ -28,6 +28,7 @@ core_tests = [
   'test_autoplay',
   'test_background_sync',
   'test_catalog_sync',
+  'test_check_steps',
   'test_config',
   'test_core_harness',
   'test_error_page',
@@ -49,11 +50,14 @@ core_tests = [
   'test_paths',
   'test_playback',
   'test_home',
+  'test_home_rules',
   'test_follow_marks',
   'test_playback_overlay',
   'test_rail',
+  'test_sample_files',
   'test_screen_focus',
   'test_search',
+  'test_stale_screens',
   'test_series_page',
   'test_series_sync',
   'test_source_checks',
@@ -65,17 +69,29 @@ core_tests = [
   'test_util',
 ]
 
+# Core tests that do much more work than the rest get longer than meson's
+# 30 s: under the sanitizers on a busy box (Wine beside them in check.sh)
+# these two have hit it, while taking about 6 and 12 s on their own.
+core_test_timeouts = {'test_home_rules': 120, 'test_focus_settles': 120}
 foreach name : core_tests
   exe = executable(name, files('core/' + name + '.c'),
     include_directories: src_inc,
     link_with: test_support_core,
     dependencies: [test_support_core_dep, sqlite_dep],
   )
-  test(name, exe, suite: 'core')
+  test(name, exe, suite: 'core', timeout: core_test_timeouts.get(name, 30))
 endforeach
 
 # Ticket 63: the core's focus moves through the Movies grid's motion
 # (src/ui/grid_motion.c, pure): at rest the ring sits exactly on a card.
+test('test_bench_home',
+  executable('test_bench_home', files('core/test_bench_home.c'),
+    include_directories: src_inc,
+    link_with: test_support_core,
+    dependencies: [test_support_core_dep, sqlite_dep, ui_math_dep],
+  ),
+  suite: 'core',
+)
 test('test_focus_settles',
   executable('test_focus_settles', files('core/test_focus_settles.c'),
     include_directories: src_inc,
@@ -208,8 +224,12 @@ if host_system == 'windows'
   # also used by test_cli_lifecycle_win32. Not installed: build-zip.sh puts
   # it in the test zip only.
   crash_exe = executable('crash', files('tools/crash_win32.c'))
-  cli_depends += [fake_instance_app, bigscreen_com, crash_exe]
+  # split_writer.exe: bigscreen.exe's stand-in for a line whose "é" comes
+  # in two writes (test_cli_launcher_win32).
+  split_writer = executable('split_writer', files('cli/split_writer_win32.c'))
+  cli_depends += [fake_instance_app, bigscreen_com, crash_exe, split_writer]
   cli_env += {
+    'SPLIT_WRITER_BIN': host_drive + split_writer.full_path(),
     'FAKE_APP_BIN': host_drive + fake_instance_app.full_path(),
     'BIGSCREEN_COM': host_drive + bigscreen_com.full_path(),
     'CRASH_BIN': host_drive + crash_exe.full_path(),
@@ -228,6 +248,50 @@ if host_system == 'linux'
   cli_env += {'FAKE_APP_BIN': fake_supervised_app.full_path()}
 endif
 
+# The fake compositor (tests/platform/fake_compositor.c, design
+# D-display-tests): a thread in the test with its own event loop, on a
+# socket the test makes, speaking the three output protocols display.c
+# speaks, so the display library, its backend, the Supervisor's restore
+# and the real binary's start-up backstop run against a compositor in the
+# suite. It links display_dep for the interface symbols and generates only
+# the server headers. Without wayland-server the tests that need it build
+# from tests/platform/skip_no_fake_compositor.c and exit 77 (skipped).
+cli_extra_deps = {}
+fake_compositor_found = false
+if host_system == 'linux'
+  wayland_server_dep = dependency('wayland-server', required: false)
+  fake_compositor_found = wayland_server_dep.found()
+endif
+if fake_compositor_found
+  fake_compositor_headers = []
+  foreach proto : ['kde-output-device-v2', 'kde-output-management-v2', 'wlr-output-management-unstable-v1']
+    fake_compositor_headers += custom_target(proto + '-server-header',
+      input: meson.project_source_root() / 'protocols' / proto + '.xml',
+      output: proto + '-server-protocol.h',
+      command: [wayland_scanner, 'server-header', '@INPUT@', '@OUTPUT@'],
+    )
+  endforeach
+  test_support_wayland = static_library('test_support_wayland',
+    files('platform/fake_compositor.c') + fake_compositor_headers,
+    include_directories: src_inc,
+    dependencies: [wayland_server_dep, threads_dep],
+  )
+  fake_compositor_dep = declare_dependency(
+    link_with: test_support_wayland,
+    include_directories: include_directories('platform'),
+    dependencies: [display_dep, wayland_server_dep, threads_dep],
+    compile_args: ['-DBS_HAVE_FAKE_COMPOSITOR'],
+  )
+  # The real bigscreen against it (display-modes, the start-up backstop).
+  cli_tests += ['test_cli_display_linux']
+  cli_extra_deps += {'test_cli_supervisor': [fake_compositor_dep], 'test_cli_display_linux': [fake_compositor_dep]}
+elif host_system == 'linux'
+  test('test_cli_display_linux',
+    executable('test_cli_display_linux', files('platform/skip_no_fake_compositor.c')),
+    suite: 'cli',
+  )
+endif
+
 # The CLI tests see what bigscreen was built with (test_cli_logging: the
 # version, commit and build type it logs and prints with --version). A
 # stamp is expected only when meson/build-commit.sh has one to give: a git
@@ -239,7 +303,7 @@ foreach name : cli_tests
   exe = executable(name, [files('cli/' + name + '.c'), build_info_h],
     include_directories: src_inc,
     link_with: test_support_cli,
-    dependencies: core_dep,
+    dependencies: [core_dep] + cli_extra_deps.get(name, []),
     c_args: ['-DBS_VERSION="' + meson.project_version() + '"', build_type_arg,
              '-DBS_BUILD_STAMP_EXPECTED=' + (stamp_expected ? '1' : '0')],
   )
@@ -278,16 +342,21 @@ test('test_mpv_lazy', test_mpv_lazy, suite: 'ui',
 # ticket 93): the text and the JSON against the copies in fixtures/bench/,
 # kept from before the report was split out of bench.c. It links the
 # window's library but opens no window and makes no GL call. Under Wine it
-# finds SDL3.dll on the PATH Wine builds from WINEPATH.
+# finds SDL3.dll on the PATH Wine builds from WINEPATH. The kept copies'
+# folder comes in $BENCH_GOLDEN_DIR, not compiled in, so the Windows test
+# zip can point it at its own fixtures/bench (ticket 31); the reports go to
+# a temp folder.
+bench_report_env = {'BENCH_GOLDEN_DIR': host_drive + (meson.current_source_dir() / 'fixtures' / 'bench')}
+if host_system == 'windows'
+  bench_report_env += {'WINEPATH': host_drive + (sdl3_dep.get_variable(pkgconfig: 'prefix') / 'bin')}
+endif
 test('test_bench_report',
-  executable('test_bench_report', files('ui/test_bench_report.c'),
+  executable('test_bench_report', files('ui/test_bench_report.c') + osfile_test_os,
     include_directories: src_inc,
     dependencies: ui_dep,
-    c_args: ['-DBENCH_GOLDEN_DIR="' + host_drive + (meson.current_source_dir() / 'fixtures' / 'bench') + '"',
-             '-DBENCH_OUT_DIR="' + host_drive + meson.current_build_dir() + '"'],
   ),
   suite: 'ui',
-  env: host_system == 'windows' ? {'WINEPATH': host_drive + (sdl3_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
+  env: bench_report_env,
 )
 
 # The audio sink (src/ui/audio_sink.h, ticket 52c): libpulse opened on
@@ -498,6 +567,20 @@ if host_system == 'windows'
     suite: 'platform',
   )
 
+  # tests/platform/: the Win32 mode set and restore, the backend's
+  # synchronous answers, the backstop over it and the revert at a clean
+  # exit, under Wine's null display driver only (it skips itself anywhere
+  # else: a real Display is switched by the hardware checklist). The mode
+  # is one per wineserver and the tests above read it, so it runs alone.
+  test('test_display_switch_win32',
+    executable('test_display_switch_win32', files('platform/test_display_switch_win32.c') + osfile_test_os,
+      include_directories: src_inc,
+      dependencies: display_dep,
+    ),
+    is_parallel: false,
+    suite: 'platform',
+  )
+
   # test_display covers the Wayland library and stays Linux-only.
   subdir_done()
 endif
@@ -523,6 +606,62 @@ test('test_display',
   ),
   suite: 'platform',
 )
+
+# tests/platform/: the display library (display.c) against the fake
+# compositor: outputs and modes listed, an apply answered step by step,
+# outputs and modes going away, the connection lost, wlr and no output
+# management. Skips (77) without wayland-server.
+if fake_compositor_found
+  test('test_display_wayland',
+    executable('test_display_wayland', files('platform/test_display_wayland.c'),
+      include_directories: src_inc,
+      dependencies: [display_dep, fake_compositor_dep],
+    ),
+    suite: 'platform',
+  )
+else
+  test('test_display_wayland',
+    executable('test_display_wayland', files('platform/skip_no_fake_compositor.c')),
+    suite: 'platform',
+  )
+endif
+
+# tests/platform/: the Linux Display backend (display_os_linux.c: the pump
+# and the watcher thread) and the shared next-start backstop over it, with
+# the real library, against the fake compositor. Skips (77) without
+# wayland-server.
+if fake_compositor_found
+  test('test_display_os_linux',
+    executable('test_display_os_linux', files('platform/test_display_os_linux.c'),
+      include_directories: src_inc,
+      dependencies: [display_dep, fake_compositor_dep],
+    ),
+    suite: 'platform',
+  )
+else
+  test('test_display_os_linux',
+    executable('test_display_os_linux', files('platform/skip_no_fake_compositor.c')),
+    suite: 'platform',
+  )
+endif
+
+# tests/platform/: the Display adapter over the real Linux backend and
+# library, against the fake compositor: a lost connection survived by
+# connecting again, once (DC-6). Skips (77) without wayland-server.
+if fake_compositor_found
+  test('test_display_adapter_wayland',
+    executable('test_display_adapter_wayland', files('platform/test_display_adapter_wayland.c'),
+      include_directories: src_inc,
+      dependencies: [display_port_dep, fake_compositor_dep],
+    ),
+    suite: 'platform',
+  )
+else
+  test('test_display_adapter_wayland',
+    executable('test_display_adapter_wayland', files('platform/skip_no_fake_compositor.c')),
+    suite: 'platform',
+  )
+endif
 
 # tests/ui/: the rendering files with a real GL context (UR-7): gfx.c,
 # text.c and textures.c on an offscreen EGL pbuffer (Mesa's surfaceless
@@ -561,6 +700,21 @@ if egl_dep.found()
       dependencies: render_gl_deps,
     ),
     suite: 'ui',
+    timeout: 300,
+  )
+endif
+
+# tests/tools/bench_*.c: the D-stalls benchmarks over a synthetic catalog
+# of the reviewers' sizes (gen.h). Not tests: run them from a release build
+# with `meson test -C <builddir> --benchmark` and compare with the parent
+# commit in the same session. POSIX only (thread CPU time).
+if host_system != 'windows'
+  benchmark('bench_unplayable',
+    executable('bench_unplayable', files('tools/bench_unplayable.c'),
+      include_directories: src_inc,
+      dependencies: [core_dep, sqlite_dep],
+      build_by_default: false,
+    ),
     timeout: 300,
   )
 endif
@@ -605,3 +759,38 @@ if host_system == 'linux'
 endif
 add_test_setup('default', exclude_suites: ['e2e'], is_default: true)
 add_test_setup('e2e')
+
+# Design D-stalls' benchmarks (tests/tools/bench_*.c over gen.h, one
+# program): `meson test --benchmark` in a release build dir, on the parent
+# commit and on the step's, compared as a ratio (tests/tools/bench.h).
+benchmark('bench_stalls',
+  executable('bench_stalls', files('tools/bench_stalls.c', 'tools/bench_home.c'),
+    include_directories: src_inc,
+    link_with: test_support_core,
+    dependencies: [test_support_core_dep, sqlite_dep],
+  ),
+  suite: 'bench',
+  timeout: 900,
+)
+# Benchmarks (release build: `meson test --benchmark`). Each prints its
+# numbers; compare ratios against another commit in the same session.
+bench_scratch = meson.current_build_dir() / 'bench-scratch'
+bench_si = executable('bench_si', files('tools/bench_si.c'),
+  include_directories: [src_inc, include_directories('tools')],
+  c_args: ['-DBENCH_SI_BUILDER'],
+  link_with: test_support_core,
+  dependencies: [test_support_core_dep, sqlite_dep],
+)
+benchmark('bench_si', bench_si, args: [bench_scratch], suite: 'bench')
+bench_pm = executable('bench_pm', files('tools/bench_pm.c'),
+  include_directories: [src_inc, include_directories('tools')],
+  link_with: test_support_core,
+  dependencies: [test_support_core_dep],
+)
+benchmark('bench_pm', bench_pm, suite: 'bench')
+bench_artwork = executable('bench_artwork', files('tools/bench_artwork.c'),
+  include_directories: [src_inc, include_directories('tools')],
+  link_with: test_support_core,
+  dependencies: [test_support_core_dep, sqlite_dep],
+)
+benchmark('bench_artwork', bench_artwork, args: [bench_scratch], suite: 'bench')

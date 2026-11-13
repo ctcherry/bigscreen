@@ -3,7 +3,9 @@
  * next-start backstop (src/display/backstop.c) and the answer queue
  * (src/display/answers.c). The fake stands in for display_os_linux.c (or
  * Windows' backend): it answers on the next pump, as Wayland does, or at
- * once, as Windows does. */
+ * once, as Windows does. It can also take a request and never answer
+ * (applied or not), lose its connection, and fail to open again, for the
+ * adapter's deadline and reconnect (DC-6), on a test clock. */
 #include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -15,6 +17,7 @@
 #include <unistd.h>
 
 #include "../test.h"
+#include "core/log.h"
 #include "osfile_test_os.h"
 #include "display/backstop.h"
 #include "display/display_os.h"
@@ -34,7 +37,13 @@ static struct fake {
     bs_display_os_mode modes[MAX_MODES];
     size_t mode_count;
     bool sync;            /* answer inside set_mode (Windows) instead of on the next pump */
-    bool silent;          /* never answer */
+    bool silent;          /* apply, and never answer */
+    bool drop;            /* take the request, change nothing, never answer */
+    bool lost;            /* the connection is gone: the pump says -1 (until the next open) */
+    bool fail_reopen;     /* the second and later opens fail */
+    int opens;
+    int wake_after_ms;    /* the last bs_display_os_wake_after */
+    const char *lost_reason;
     bool refuse;          /* set_mode and restore_desktop ask nothing */
     bool next_fails;      /* the next answer is "failed" */
     bool gone;            /* the Display is unplugged (ticket 17) */
@@ -66,8 +75,31 @@ struct bs_display_os {
 };
 static bs_display_os the_os;
 
+/* The adapter's clock (bs_display_adapter_clock_hook), moved by hand. */
+static double test_now;
+static double test_clock(void) { return test_now; }
+
+/* Log lines containing `log_watch`, counted (and still printed). */
+static const char *log_watch;
+static int log_seen;
+
+static void log_sink(void *self, bs_log_level level, const char *module, const char *message)
+{
+    fprintf(stderr, "%s: %s: %s\n", bs_log_level_name(level), module, message);
+    if (log_watch && strstr(message, log_watch))
+        log_seen++;
+}
+
+static void watch_log(const char *text)
+{
+    log_watch = text;
+    log_seen = 0;
+}
+
 static void fake_reset(void)
 {
+    test_now = 1000;
+    log_watch = NULL;
     fake = (struct fake){
         .can_switch = true,
         .name = "HDMI-A-2",
@@ -117,16 +149,25 @@ bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
     while (atomic_load(&fake.hold_open))
         nanosleep(&(struct timespec){0, 1000000}, NULL);
     atomic_store(&fake.open_done, true);
-    if (fake.fail_open) {
+    fake.opens++;
+    if (fake.fail_open || (fake.fail_reopen && fake.opens > 1)) {
         *error = strdup("no compositor");
         return NULL;
     }
     fake.answers = answers;
+    fake.lost = false; /* a new connection */
     fake_read(NULL);
     return &the_os;
 }
 
-void bs_display_os_close(bs_display_os *os) { fake.answers = NULL; }
+/* An answer on its way is lost with the connection. */
+void bs_display_os_close(bs_display_os *os)
+{
+    fake.answers = NULL;
+    fake.in_flight = false;
+    fake.wake = NULL;
+    fake.wake_after_ms = 0;
+}
 const char *bs_display_os_label(bs_display_os *os) { return "fake"; }
 bool bs_display_os_can_switch(bs_display_os *os) { return fake.can_switch; }
 
@@ -163,6 +204,8 @@ static uint32_t asked(const char *display, const bs_display_os_mode *mode)
     snprintf(fake.last_display, sizeof fake.last_display, "%s", display ? display : "");
     fake.marker_there_when_asked = fake.marker_path && exists(fake.marker_path);
     uint32_t id = fake.next_id++;
+    if (fake.drop)
+        return id;
     bool applied = !fake.next_fails;
     fake.next_fails = false;
     if (applied)
@@ -199,7 +242,14 @@ int bs_display_os_pump(bs_display_os *os, uint32_t wait_id, int timeout_ms)
         bs_display_answers_push(fake.answers, &fake.wire);
         fake.in_flight = false;
     }
-    return 0;
+    return fake.lost ? -1 : 0;
+}
+
+void bs_display_os_wake_after(bs_display_os *os, int after_ms) { fake.wake_after_ms = after_ms; }
+
+void bs_display_os_lost_reason(bs_display_os *os, char *out, size_t size)
+{
+    snprintf(out, size, "%s", fake.lost ? (fake.lost_reason ? fake.lost_reason : "the compositor closed the connection") : "");
 }
 
 void bs_display_os_displays_changed(bs_display_os *os)
@@ -978,8 +1028,253 @@ static void test_the_helpers_finish_time_is_known_only_for_an_open_beside(void)
     CHECK(bs_display_adapter_opened_at_ms(NULL) < 0);
 }
 
+/* ---- No answer, and a lost connection (DC-6) --------------------------------- */
+
+static void loop_wake(void) {}
+
+/* A switch applied whose answer never came: after 12 s it counts as
+ * applied (the Display is at the mode asked for), and Stop restores. */
+static void test_a_switch_whose_answer_was_lost_counts_as_applied_after_the_deadline(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    fake.silent = true;
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    test_now += 11999;
+    CHECK_INT((int)drain(&w), 0);
+    CHECK(!w.port->request_mode(w.port->self, &DESKTOP)); /* still in flight */
+    test_now += 1;
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.applied, 1);
+    CHECK_INT((int)bs_display_adapter_applied(w.a), 1);
+    CHECK(exists(w.marker)); /* switched: the marker stays */
+    fake.silent = false;
+    CHECK(w.port->restore_mode(w.port->self, &DESKTOP));
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.applied, 2);
+    CHECK(!exists(w.marker));
+    world_end(&w);
+}
+
+/* A switch that never happened: it counts as failed, the marker stays (no
+ * answer never deletes one), and the next switch may be asked. */
+static void test_a_switch_that_never_happened_counts_as_failed_and_keeps_its_marker(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    fake.drop = true;
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    test_now += 12000;
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.failed, 1);
+    CHECK(exists(w.marker));
+    fake.drop = false;
+    bs_display_mode pal = {3840, 2160, 24};
+    CHECK(w.port->request_mode(w.port->self, &pal));
+    CHECK_INT(fake.sets, 2);
+    bs_display_marker m;
+    CHECK_INT(bs_display_marker_read(w.marker, &m), 0);
+    CHECK_INT(m.refresh_mhz, 60000); /* still the mode from before the first */
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.applied, 1);
+    world_end(&w);
+}
+
+static void test_a_restore_with_no_answer_deletes_the_marker_only_if_the_display_is_back(void)
+{
+    /* Back at the desktop mode: applied, and the marker is deleted. */
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    drain(&w);
+    fake.silent = true;
+    CHECK(w.port->restore_mode(w.port->self, &DESKTOP));
+    test_now += 12000;
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.applied, 2);
+    CHECK(!exists(w.marker));
+    world_end(&w);
+
+    /* Not back: failed, and the marker stays. */
+    fake_reset();
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    drain(&w);
+    fake.drop = true;
+    CHECK(w.port->restore_mode(w.port->self, &DESKTOP));
+    test_now += 12000;
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.failed, 1);
+    CHECK(exists(w.marker));
+    CHECK_INT(fake.current.refresh_mhz, 23976);
+    world_end(&w);
+}
+
+static void test_a_late_answer_after_the_deadline_is_dropped(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    fake.silent = true;
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    uint32_t id = fake.next_id - 1;
+    test_now += 12000;
+    CHECK_INT((int)drain(&w), 1);
+    bs_display_answers_push(fake.answers, &(bs_display_answer){.id = id, .applied = true});
+    CHECK_INT((int)drain(&w), 0);
+    CHECK_INT(w.applied, 1);
+    world_end(&w);
+}
+
+static void test_a_request_asks_for_a_wake_at_its_deadline_and_an_answer_cancels_it(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_INT(fake.wake_after_ms, 12100);
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(fake.wake_after_ms, 0);
+    /* Forgotten by the core: cancelled too. */
+    CHECK(w.port->restore_mode(w.port->self, &DESKTOP));
+    CHECK_INT(fake.wake_after_ms, 12100);
+    w.port->forget(w.port->self);
+    CHECK_INT(fake.wake_after_ms, 0);
+    world_end(&w);
+}
+
+static void test_a_lost_connection_is_reopened_once_and_said_once(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    bs_display_adapter_set_wake(w.a, loop_wake);
+    watch_log("lost the connection");
+    fake.lost = true;
+    fake.lost_reason = "protocol error 1 on wl_display";
+    drain(&w);
+    drain(&w);
+    drain(&w);
+    CHECK_INT(fake.opens, 2);
+    CHECK_INT(log_seen, 1);
+    CHECK(fake.wake == loop_wake); /* the new connection wakes the loop too */
+    CHECK_STR(w.changes, ""); /* the Display was there and still is */
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.applied, 1);
+    world_end(&w);
+}
+
+static void test_a_request_in_flight_when_the_connection_goes_is_settled_from_the_new_one(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM)); /* applied; the answer is lost with the connection */
+    fake.lost = true;
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.applied, 1);
+    CHECK(exists(w.marker));
+    /* And one that never happened. */
+    fake.drop = true;
+    CHECK(w.port->restore_mode(w.port->self, &DESKTOP));
+    fake.lost = true; /* the second loss: no new connection, so it failed */
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.failed, 1);
+    CHECK(exists(w.marker));
+    world_end(&w);
+}
+
+static void test_a_second_loss_ends_switching_with_one_more_line(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    watch_log("lost the connection");
+    fake.lost = true;
+    drain(&w);
+    CHECK_INT(log_seen, 1);
+    fake.lost = true;
+    drain(&w);
+    CHECK_INT(log_seen, 2);
+    CHECK_INT(fake.opens, 2);
+    bs_display_mode now;
+    CHECK(!w.port->current_mode(w.port->self, &now));
+    CHECK(!w.port->request_mode(w.port->self, &FILM));
+    watch_log("");
+    for (int i = 0; i < 10; i++)
+        CHECK_INT((int)drain(&w), 0);
+    CHECK_INT(log_seen, 0);
+    world_end(&w);
+}
+
+static void test_a_reopen_that_fails_keeps_the_marker_for_the_supervisor(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    drain(&w);
+    CHECK(exists(w.marker));
+    fake.fail_reopen = true;
+    fake.lost = true;
+    drain(&w);
+    CHECK_INT(fake.opens, 2);
+    CHECK_STR(w.changes, ""); /* nothing is known, so nothing is said */
+    bs_display_adapter_settle(w.a);
+    CHECK(exists(w.marker));
+    CHECK_INT(fake.restores, 0);
+    world_end(&w);
+}
+
+/* A new connection reports nothing as a change: what differs from what was
+ * last said is reported. */
+static void test_a_display_that_went_while_the_connection_was_down_is_reported_gone(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    fake.lost = true;
+    fake.gone = true;
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_STR(w.changes, "-HDMI-A-2");
+    world_end(&w);
+}
+
+static void test_a_display_that_came_back_while_the_connection_was_down_is_reported_back(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    fake.gone = true;
+    hotplug(false, "HDMI-A-2");
+    CHECK_INT((int)drain(&w), 1);
+    fake.lost = true;
+    fake.gone = false;
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_STR(w.changes, "-HDMI-A-2+HDMI-A-2");
+    world_end(&w);
+}
+
 int main(void)
 {
+    bs_log_set_sink(log_sink, NULL);
+    bs_display_adapter_clock_hook = test_clock;
     RUN(test_a_switch_writes_the_display_and_old_mode_before_asking);
     RUN(test_a_marker_that_cannot_be_written_refuses_the_switch);
     RUN(test_a_failed_switch_deletes_the_marker_it_wrote);
@@ -1008,5 +1303,16 @@ int main(void)
     RUN(test_every_entry_point_joins_the_helper_first);
     RUN(test_with_a_marker_the_backstop_runs_before_create_beside_returns);
     RUN(test_the_helpers_finish_time_is_known_only_for_an_open_beside);
+    RUN(test_a_switch_whose_answer_was_lost_counts_as_applied_after_the_deadline);
+    RUN(test_a_switch_that_never_happened_counts_as_failed_and_keeps_its_marker);
+    RUN(test_a_restore_with_no_answer_deletes_the_marker_only_if_the_display_is_back);
+    RUN(test_a_late_answer_after_the_deadline_is_dropped);
+    RUN(test_a_request_asks_for_a_wake_at_its_deadline_and_an_answer_cancels_it);
+    RUN(test_a_lost_connection_is_reopened_once_and_said_once);
+    RUN(test_a_request_in_flight_when_the_connection_goes_is_settled_from_the_new_one);
+    RUN(test_a_second_loss_ends_switching_with_one_more_line);
+    RUN(test_a_reopen_that_fails_keeps_the_marker_for_the_supervisor);
+    RUN(test_a_display_that_went_while_the_connection_was_down_is_reported_gone);
+    RUN(test_a_display_that_came_back_while_the_connection_was_down_is_reported_back);
     return test_report();
 }

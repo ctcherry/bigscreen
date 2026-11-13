@@ -8,9 +8,6 @@
 #include "core/screens/poster_grid.h"
 #include "core/screens/screen.h"
 #include "core/screens/series_page.h"
-#include "core/log.h"
-#include "core/store/db.h"
-#include "core/store/state.h"
 
 static bs_watch_state watch_of(const bs_core *core, const bs_subject *s)
 {
@@ -107,15 +104,7 @@ static bool can_automatic(const bs_core *core, const bs_subject *s) { return !fo
 static void set_follow(bs_core *core, const bs_subject *s, bs_follow_state state)
 {
     char *series = series_of(s);
-    char *error = NULL;
-    if (series && bs_state_set_follow(bs_core_library_db(core), series, state, &error)) {
-        BS_LOG_I("core", "%s is now %s", series,
-                 state == BS_FOLLOW_FOLLOWING ? "Following" : state == BS_FOLLOW_IGNORED ? "Ignored" : "Automatic");
-        bs_core_data_changed(core);
-    } else if (error) {
-        BS_LOG_E("core", "%s", error);
-    }
-    free(error);
+    bs_core_set_follow(core, series, state);
     free(series);
 }
 static void follow(bs_core *core, const bs_subject *s) { set_follow(core, s, BS_FOLLOW_FOLLOWING); }
@@ -162,40 +151,13 @@ static bool on_its_series_page_with_started(const bs_core *core, const bs_subjec
 }
 
 /* Marks every Episode with a file in the Season (-1 = the whole Series) in
- * one transaction. Watching is Series activity; marking the whole Series
- * unwatched clears it, so the 6-month clause lets the Series go. */
+ * one transaction (bs_core_mark_episodes). Watching is Series activity;
+ * marking the whole Series unwatched clears it, so the 6-month clause lets
+ * the Series go. */
 static void mark_many(bs_core *core, const bs_subject *s, int season, bool watched)
 {
-    sqlite3 *db = bs_core_library_db(core);
     char *series = series_of(s);
-    int64_t now = bs_core_wall_ms(core);
-    bs_library_episodes eps = {0};
-    char *error = NULL;
-    bool ok = series && bs_library_series_episodes(db, series, now, &eps) && bs_db_begin(db, &error);
-    size_t marked = 0;
-    for (size_t i = 0; ok && i < eps.count; i++) {
-        const bs_library_episode *e = &eps.items[i];
-        if (!e->file_id || (season >= 0 && e->season != season))
-            continue;
-        ok = bs_state_mark_watched(db, e->key, watched, now, &error);
-        marked++;
-    }
-    if (ok && watched)
-        ok = bs_state_touch_series_activity(db, series, now, &error);
-    else if (ok && season < 0)
-        ok = bs_state_clear_series_activity(db, series, &error);
-    if (ok)
-        ok = bs_db_commit(db, &error);
-    if (!ok) {
-        bs_db_rollback(db);
-        BS_LOG_E("core", "%s", error ? error : "bulk mark failed");
-    } else {
-        BS_LOG_I("core", "marked %zu Episode%s of %s %s", marked, marked == 1 ? "" : "s", series,
-                 watched ? "watched" : "unwatched");
-        bs_core_data_changed(core);
-    }
-    free(error);
-    bs_library_episodes_clear(&eps);
+    bs_core_mark_episodes(core, series, season, watched);
     free(series);
 }
 static void mark_season_watched(bs_core *core, const bs_subject *s) { mark_many(core, s, season_of(s), true); }

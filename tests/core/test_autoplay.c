@@ -1247,10 +1247,10 @@ static void test_a_hand_picked_season_is_kept_when_nothing_was_played(void)
     bs_core *core = start_with(env, NULL, 3);
     CHECK(open_series(core, RIDGE));
     CHECK(select_tab(core, "Season 3"));
-    bs_core_data_changed(core); /* what a sync that changed something does */
+    bs_core_data_changed(core, BS_CHANGE_TITLES); /* what a sync that changed something does */
     CHECK_STR(selected_tab(core), "Season 3");
     press(core, BS_ACTION_UP); /* on the main button, the Season stays too */
-    bs_core_data_changed(core);
+    bs_core_data_changed(core, BS_CHANGE_TITLES);
     CHECK_STR(selected_tab(core), "Season 3");
     CHECK_STR(main_label(core), "Play S1·E1");
     test_env_free(env);

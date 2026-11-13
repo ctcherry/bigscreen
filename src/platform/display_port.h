@@ -36,6 +36,15 @@
  * port's `forget` drops the request in flight (a late answer is then
  * dropped here; the core also forgets one unanswered for 10 s), and `backstop` runs the next-start backstop against the
  * marker when the Display comes back.
+ *
+ * No answer, and a lost connection (DC-6, ADR 0006's amendment): a request
+ * with no answer 12 s after it was asked (after the core's 10 s hold) is
+ * decided from the Display's mode: at the mode asked for it counts as
+ * applied, else as failed; no answer never deletes a marker a switch wrote.
+ * The backend's watcher is asked for a wake at that deadline. When the
+ * backend's connection is lost the adapter opens a new one, once per run,
+ * on the loop thread; a second loss ends refresh-rate switching until the
+ * next start.
  */
 #ifndef BS_PLATFORM_DISPLAY_PORT_H
 #define BS_PLATFORM_DISPLAY_PORT_H
@@ -106,5 +115,9 @@ unsigned bs_display_adapter_applied(const bs_display_adapter *a);
  * NULL), in order with them. Returns how many were delivered. */
 size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx, bool applied),
                                 void (*change)(void *ctx, bool back, const char *display), void *ctx);
+
+/* Tests: the adapter's clock for the deadline on a request in flight,
+ * monotonic ms. NULL = the real one. */
+extern double (*bs_display_adapter_clock_hook)(void);
 
 #endif

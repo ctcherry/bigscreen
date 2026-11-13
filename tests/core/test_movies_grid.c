@@ -268,12 +268,50 @@ static void test_other_actions_leave_focus_alone(void)
     press(core, BS_ACTION_RIGHT);
     for (int a = 0; a < BS_ACTION_COUNT; a++)
         /* Back goes to the rail, Select to the Movie page, Menu opens the Menu,
-         * Search (`/`) opens Search, page_* move a screen (ticket 23). */
+         * Search (`/`) opens Search, page_* move a screen (ticket 23), Home
+         * opens Home, first / last go to the ends (CS-4). */
         if (!bs_action_is_direction((bs_action)a) && a != BS_ACTION_BACK && a != BS_ACTION_SELECT &&
-            a != BS_ACTION_MENU && a != BS_ACTION_SEARCH && a != BS_ACTION_PAGE_UP && a != BS_ACTION_PAGE_DOWN)
+            a != BS_ACTION_MENU && a != BS_ACTION_SEARCH && a != BS_ACTION_PAGE_UP && a != BS_ACTION_PAGE_DOWN &&
+            a != BS_ACTION_HOME && a != BS_ACTION_FIRST && a != BS_ACTION_LAST)
             press(core, (bs_action)a);
     CHECK_INT(focused_index(core), 1);
     CHECK_INT(bs_core_model(core)->screen_count, 1);
+    test_env_free(env);
+}
+
+/* first / last (Home and End on a keyboard): the first and last poster (CS-4). */
+static void test_first_and_last_go_to_the_ends_of_the_grid(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 17);
+    press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_LAST);
+    CHECK_INT(focused_index(core), 16);
+    CHECK_STR(focused_title(core), "Movie 17");
+    press(core, BS_ACTION_FIRST);
+    CHECK_INT(focused_index(core), 0);
+    CHECK_STR(focused_title(core), "Movie 01");
+    CHECK_INT(bs_core_model(core)->screen_count, 1);
+    test_env_free(env);
+}
+
+/* A press that changes nothing is ignored: no new model, no frame. */
+static void test_first_at_the_first_poster_changes_nothing(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with_movies(env, 10);
+    CHECK_INT(focused_index(core), 0);
+    uint64_t r0 = bs_core_model(core)->revision;
+    press(core, BS_ACTION_FIRST);
+    CHECK(bs_core_model(core)->revision == r0);
+    CHECK_INT(focused_index(core), 0);
+    press(core, BS_ACTION_LAST);
+    uint64_t r1 = bs_core_model(core)->revision;
+    CHECK(r1 != r0);
+    CHECK_INT(focused_index(core), 9);
+    press(core, BS_ACTION_LAST);
+    CHECK(bs_core_model(core)->revision == r1);
     test_env_free(env);
 }
 
@@ -309,6 +347,8 @@ int main(void)
     RUN(test_down_into_a_short_last_row_lands_on_its_last_poster);
     RUN(test_a_single_row_does_not_move_vertically);
     RUN(test_other_actions_leave_focus_alone);
+    RUN(test_first_and_last_go_to_the_ends_of_the_grid);
+    RUN(test_first_at_the_first_poster_changes_nothing);
     RUN(test_the_revision_moves_only_when_the_model_changes);
     return test_report();
 }

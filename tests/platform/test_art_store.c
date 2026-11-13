@@ -327,6 +327,12 @@ static bs_art_store_kind K = BS_ART_STORE_SQLITE;
 
 static const char *store_name(void) { return K == BS_ART_STORE_SQLITE ? "art.v1.db" : "art.v1.pack"; }
 
+/* A clock that moves one tick (100 ns, Windows' step) each time it is read,
+ * and only then: a stage timed between two reads is at least a tick,
+ * however fast it ran (ticket 32). */
+static uint64_t ticks;
+static uint64_t tick_clock(void) { return ticks += 100; }
+
 static void test_writes_both_and_reads_the_store(void)
 {
     dirs d = make_dirs();
@@ -348,11 +354,17 @@ static void test_writes_both_and_reads_the_store(void)
     CHECK(holds(s, NULL, "k-1", BS_ART_LOGO, 2)); /* the writer's connection */
     CHECK_INT(hits(s), 3);
 
-    /* Timed as the lookup (open) and the blob or range read (read). */
+    /* Timed as the lookup (open) and the blob or range read (read). The
+     * pack's lookup is shorter than a Windows clock tick, so the real clock
+     * there often times it as 0 (still recorded): with a clock that ticks
+     * per read, each stage shows whether it was timed. */
     uint64_t ns[BS_ART_IO_STAGES] = {0};
     unsigned char *bytes = NULL;
     size_t len = 0;
+    bs_art_store_wait_import(s); /* no other thread reads the clock */
+    bs_art_io_clock = tick_clock;
     CHECK_INT(bs_art_store_get(s, r, "k-1", BS_ART_CARD, &bytes, &len, ns), 0);
+    bs_art_io_clock = NULL;
     CHECK(ns[BS_ART_IO_OPEN] > 0 && ns[BS_ART_IO_READ] > 0);
     free(bytes);
 

@@ -167,6 +167,40 @@ static void test_a_store_from_an_older_schema_is_migrated_and_keeps_its_rows(voi
     end();
 }
 
+/* Catalog migration 6 (D-stalls step 5): the unplayable table is made
+ * again with the columns that name the file; marks from before are
+ * dropped (each returns the next time its file fails to play). */
+static void test_catalog_migration_6_recreates_unplayable(void)
+{
+    begin();
+    char *catalog = path_in("catalog.db"), *error = NULL;
+    CHECK(bs_catalog_migration_count >= 6);
+    sqlite3 *db = bs_db_open(catalog, BS_PATH_POSIX, bs_catalog_migrations, 5, true, &error);
+    CHECK(db != NULL);
+    CHECK(sqlite3_exec(db,
+                       "INSERT INTO unplayable (path, size, date_added_ms, reason, detail)"
+                       " VALUES ('/share/movies/a.mkv', 1000, 5, 'damaged', NULL)",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+    CHECK_INT(version_of(catalog), 5);
+
+    db = open_catalog(catalog, &error);
+    CHECK(db != NULL);
+    if (db) {
+        CHECK_INT(query_int(db, "PRAGMA user_version"), bs_catalog_migration_count); /* 6 when written */
+        CHECK_INT(query_int(db, "SELECT count(*) FROM pragma_table_info('unplayable')"), 8);
+        CHECK_INT(query_int(db, "SELECT count(*) FROM pragma_table_info('unplayable')"
+                                " WHERE name IN ('kind', 'key', 'source_path')"),
+                  3);
+        CHECK_INT(query_int(db, "SELECT count(*) FROM unplayable"), 0);
+        sqlite3_close(db);
+    }
+    CHECK_STR(warnings, "");
+    free(error);
+    free(catalog);
+    end();
+}
+
 /* ---- A newer build's store ------------------------------------------------- */
 
 static void test_a_catalog_from_a_newer_build_is_made_again(void)
@@ -305,6 +339,7 @@ int main(void)
 {
     RUN(test_a_new_store_gets_every_migration);
     RUN(test_a_store_from_an_older_schema_is_migrated_and_keeps_its_rows);
+    RUN(test_catalog_migration_6_recreates_unplayable);
     RUN(test_a_catalog_from_a_newer_build_is_made_again);
     RUN(test_a_state_db_from_a_newer_build_is_refused_and_kept);
     RUN(test_a_damaged_catalog_is_deleted_with_its_wal_and_made_again);

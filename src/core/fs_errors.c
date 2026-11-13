@@ -48,25 +48,34 @@ static bool unc_parts(bs_path_style style, const char *path, const char **server
     return true;
 }
 
-bs_fs_why_kind bs_fs_why_kind_of(const bs_fs_port *fs, const char *path, int err)
+/* For a UNC path below its share ("//Vault/Public/x"), the length of the
+ * share's own path ("//Vault/Public"); 0 for any other path, including the
+ * share itself. */
+static size_t unc_share_root_len(bs_path_style style, const char *path)
 {
     const char *server, *share;
     size_t server_len, share_len;
-    bool unc = unc_parts(fs->path_style, path, &server, &server_len, &share, &share_len);
+    if (!unc_parts(style, path, &server, &server_len, &share, &share_len) || !share_len)
+        return 0;
+    const char *rest = share + share_len;
+    while (is_sep(*rest))
+        rest++;
+    return *rest ? (size_t)(share + share_len - path) : 0;
+}
+
+bs_fs_why_kind bs_fs_why_kind_from(bs_path_style style, const char *path, int err, bool unc_share_missing)
+{
+    const char *server, *share;
+    size_t server_len, share_len;
+    bool unc = unc_parts(style, path, &server, &server_len, &share, &share_len);
     if (err == ENOENT || err == ENOTDIR) {
         if (err != ENOENT || !unc || !share_len)
             return BS_FS_WHY_MISSING;
-        /* The share itself, or something below it: ask about the share. */
-        const char *rest = share + share_len;
-        while (is_sep(*rest))
-            rest++;
-        if (!*rest)
+        /* The share itself is told by the path's shape; below it, by what
+         * the share itself answered. */
+        if (!unc_share_root_len(style, path))
             return BS_FS_WHY_NO_SHARE;
-        char *root = bs_xstrndup(path, (size_t)(share + share_len - path));
-        bs_fs_stat st;
-        int root_err = fs->stat(fs->self, root, &st);
-        free(root);
-        return root_err == ENOENT ? BS_FS_WHY_NO_SHARE : BS_FS_WHY_MISSING;
+        return unc_share_missing ? BS_FS_WHY_NO_SHARE : BS_FS_WHY_MISSING;
     }
     if (bs_fs_err_unreachable(err))
         return unc && server_len ? BS_FS_WHY_NO_SERVER : BS_FS_WHY_UNREACHABLE;
@@ -75,6 +84,20 @@ bs_fs_why_kind bs_fs_why_kind_of(const bs_fs_port *fs, const char *path, int err
     if (err == BS_FS_ESIGNIN)
         return BS_FS_WHY_SIGNIN;
     return BS_FS_WHY_OTHER;
+}
+
+bs_fs_why_kind bs_fs_why_kind_of(const bs_fs_port *fs, const char *path, int err)
+{
+    bool share_missing = false;
+    size_t root_len = err == ENOENT ? unc_share_root_len(fs->path_style, path) : 0;
+    if (root_len) {
+        /* Something below the share: ask about the share. */
+        char *root = bs_xstrndup(path, root_len);
+        bs_fs_stat st;
+        share_missing = fs->stat(fs->self, root, &st) == ENOENT;
+        free(root);
+    }
+    return bs_fs_why_kind_from(fs->path_style, path, err, share_missing);
 }
 
 /* The server's name in the path, or "the server" when it isn't UNC. */
@@ -132,4 +155,19 @@ char *bs_fs_why_hint(bs_path_style style, const char *path, bs_fs_why_kind kind)
                      : bs_xstrdup("");
     free(server);
     return hint;
+}
+
+char *bs_fs_share_down_sentence(bs_path_style style, const char *share_root, const char *path, int err)
+{
+    char *root = bs_path_display(style, share_root);
+    /* Only a UNC path names the server the hint is about. */
+    const char *server, *share;
+    size_t server_len, share_len;
+    bool unc = unc_parts(style, path, &server, &server_len, &share, &share_len) && server_len;
+    bs_fs_why_kind kind = err && unc ? bs_fs_why_kind_from(style, path, err, false) : BS_FS_WHY_OTHER;
+    char *hint = bs_fs_why_hint(style, path, kind);
+    char *sentence = bs_xasprintf("The Media Share isn't available at %s.%s%s", root, *hint ? " " : "", hint);
+    free(hint);
+    free(root);
+    return sentence;
 }
