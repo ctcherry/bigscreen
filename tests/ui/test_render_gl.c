@@ -1042,6 +1042,64 @@ static void case_guards_without_switches(void)
     CHECK(counts.return_storage_ms >= 0);
 }
 
+/* ---- gfx_prof.c: per-layer GPU time (D-textures stage 2b) ------------------ */
+
+static double layer_ms[BS_GFX_LAYER_COUNT];
+static int layer_frames;
+
+static void layer_cb(void *ctx, int tag, const double ms[BS_GFX_LAYER_COUNT])
+{
+    (void)ctx;
+    (void)tag;
+    for (int i = 0; i < BS_GFX_LAYER_COUNT; i++)
+        layer_ms[i] += ms[i];
+    layer_frames++;
+}
+
+/* scene_t.c's frame (variant 1: the rail's drawer open), timed at level 2:
+ * the backdrop, the card art, the ring and the rail take GPU time; text,
+ * which it doesn't draw, takes none. Runs last: profiling stays on. */
+static void case_layer_times(void)
+{
+    const unsigned char grey[4] = {90, 90, 90, 255}, red[4] = {200, 30, 30, 255};
+    GLuint bd = solid_texture(grey), art = solid_texture(red);
+    bs_gfx_prof_enable(2);
+    memset(layer_ms, 0, sizeof layer_ms);
+    layer_frames = 0;
+    for (int f = 0; f < 4; f++) {
+        bs_gfx_prof_frame_begin(f);
+        bs_gfx_begin(1280, 720, bs_view_fit(1280, 720), BS_COLOR_BG);
+        bs_rect panel = {0, 0, 300, BS_CANVAS_H};
+        bs_gfx_set_occluder(&panel);
+        bs_gfx_backdrop(bd, 2, 2, 1.0f, 0.8f, 0);
+        bs_gfx_hgradient((bs_rect){0, 0, BS_CANVAS_W, BS_CANVAS_H}, (bs_color){0, 0, 0, 0.8f}, (bs_color){0, 0, 0, 0.1f});
+        bs_rect clip = {320, 560, 1600, 420};
+        bs_gfx_clip(&clip);
+        for (int i = 0; i < 6; i++)
+            bs_gfx_image((bs_rect){340 + i * 300.0f, 600, 280, 320}, 12, art, 1.0f);
+        bs_gfx_clip(NULL);
+        bs_gfx_ring((bs_rect){340, 600, 280, 320}, 12, 4, 18, (bs_color){1, 0.7f, 0.2f, 1});
+        bs_gfx_prof_layer(BS_GFX_LAYER_RAIL);
+        bs_gfx_rrect(panel, 0, (bs_color){0.1f, 0.1f, 0.12f, 1}, (bs_color){0.1f, 0.1f, 0.12f, 1});
+        bs_gfx_prof_layer(BS_GFX_LAYER_AUTO);
+        bs_gfx_end();
+        bs_gfx_prof_frame_end();
+    }
+    glFinish();
+    bs_gfx_prof_poll(layer_cb, NULL);
+    fprintf(stderr, "  %d frames timed: backdrop %.3f, card art %.3f, ring %.3f, rail %.3f, text %.3f ms\n",
+            layer_frames, layer_ms[BS_GFX_LAYER_BACKDROP], layer_ms[BS_GFX_LAYER_ART], layer_ms[BS_GFX_LAYER_RING],
+            layer_ms[BS_GFX_LAYER_RAIL], layer_ms[BS_GFX_LAYER_TEXT]);
+    CHECK_INT(layer_frames, 4);
+    CHECK(layer_ms[BS_GFX_LAYER_BACKDROP] > 0);
+    CHECK(layer_ms[BS_GFX_LAYER_ART] > 0);
+    CHECK(layer_ms[BS_GFX_LAYER_RING] > 0);
+    CHECK(layer_ms[BS_GFX_LAYER_RAIL] > 0);
+    CHECK(layer_ms[BS_GFX_LAYER_TEXT] == 0);
+    glDeleteTextures(1, &bd);
+    glDeleteTextures(1, &art);
+}
+
 /* ---- The glyph atlas when full (UR-11; atlas_t.c) --------------------------- */
 
 static void case_atlas_full(void)
@@ -1115,6 +1173,7 @@ static const gl_case cases[] = {
     {"art_ready_drawn_or_prefetched_asks_for_a_frame", case_art_ready_drawn_or_prefetched_asks_for_a_frame, NULL},
     {"art_ready_unknown_or_stale_asks_for_none", case_art_ready_unknown_or_stale_asks_for_none, NULL},
     {"no_file_while_made_asks_for_a_frame_when_asked", case_no_file_while_made_asks_for_a_frame_when_asked, NULL},
+    {"layer_times", case_layer_times, NULL}, /* last: profiling stays on */
 };
 
 static bool chosen(int argc, char **argv, const char *name)

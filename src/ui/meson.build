@@ -25,7 +25,7 @@ ui_keys_deps = [core_dep, ui_math_dep, sdl3_dep, epoxy_dep, harfbuzz_dep, freety
                 osfile_dep, m_dep]
 
 bigscreen_ui_keys = static_library('bigscreen_ui_keys',
-  files('gfx.c', 'icons.c', 'keys.c', 'keys_viewer.c', 'screenshot.c', 'text.c'),
+  files('gfx.c', 'gfx_prof.c', 'icons.c', 'keys.c', 'keys_viewer.c', 'screenshot.c', 'text.c'),
   include_directories: src_inc,
   dependencies: ui_keys_deps,
 )
