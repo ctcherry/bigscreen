@@ -71,7 +71,8 @@ static void draw(viewer *v, bs_text *text, int fb_w, int fb_h)
     } else {
         const press *p = &v->shown[0];
         bs_text_draw(text, BS_FONT_SEMIBOLD, 120, x, 400, p->name[0] ? p->name : "(no name)", bs_accent());
-        char *code = p->code > 0 ? bs_xasprintf("kernel code %d", p->code) : bs_xstrdup("kernel code unknown");
+        char *code = p->code > 0 ? bs_xasprintf("%s %d", bs_keys_code_kind(), p->code)
+                                 : bs_xasprintf("%s unknown", bs_keys_code_kind());
         bs_text_draw(text, BS_FONT_MEDIUM, 56, x, 500, code, BS_COLOR_TEXT);
         free(code);
         char *act = p->mapped ? bs_xasprintf("Action: %s", bs_action_name(p->action)) : bs_xstrdup("Action: none");
@@ -170,6 +171,7 @@ int bs_keys_viewer_run(const bs_input_mapper *mapper, const char *font_dir, char
         goto out;
 
     printf("bigscreen keys: press keys on the keyboard or remote. Ctrl+C or closing the window quits.\n");
+    printf("code: the %s; \"scancode:N\" in [keys] means that number.\n", bs_keys_code_kind());
     fflush(stdout);
     const char *shot = getenv("BIGSCREEN_SCREENSHOT");
     if (shot && !shot[0])

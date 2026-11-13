@@ -408,8 +408,8 @@ static void test_the_pointer_finds_an_edge_zone_over_the_card_beneath(void)
 
 static void test_the_backdrop_rule_is_fanart_else_poster(void)
 {
-    char *with[BS_IMAGE_ROLE_COUNT] = {[BS_IMAGE_POSTER] = "p", [BS_IMAGE_FANART] = "f"};
-    char *without[BS_IMAGE_ROLE_COUNT] = {[BS_IMAGE_POSTER] = "p"};
+    char *with[BS_IMAGE_ROLE_COUNT] = {[BS_IMAGE_POSTER] = (char *)"p", [BS_IMAGE_FANART] = (char *)"f"};
+    char *without[BS_IMAGE_ROLE_COUNT] = {[BS_IMAGE_POSTER] = (char *)"p"};
     char *none[BS_IMAGE_ROLE_COUNT] = {0};
     CHECK(SAME(bs_backdrop_handle(with), "f"));
     CHECK(SAME(bs_backdrop_handle(without), "p"));
@@ -423,7 +423,7 @@ static void test_a_page_backdrop_waits_for_its_art_then_fades_in(void)
     bs_backdrop_set(&b, "a", NULL);
     bs_backdrop_step(&b, 0, false, false, &l); /* not on the GPU yet: background only */
     CHECK(l.under == NULL && l.over == NULL);
-    CHECK_INT(bs_backdrop_animations_end(&b, 0), -1);
+    CHECK_NUM(bs_backdrop_animations_end(&b, 0), -1, 0);
     bs_backdrop_step(&b, 100, true, false, &l);
     CHECK(l.under == NULL && SAME(l.over, "a"));
     CHECK(NEAR(l.over_alpha, 0));
@@ -451,7 +451,7 @@ static void test_the_outgoing_backdrop_stops_drawing_when_the_fade_ends(void)
     CHECK(SAME(l.under, "a") && SAME(l.over, "b"));
     bs_backdrop_step(&b, 1010 + BS_BACKDROP_FADE_MS, true, false, &l);
     CHECK(SAME(l.under, "b") && l.over == NULL); /* only b from here on */
-    CHECK_INT(bs_backdrop_animations_end(&b, 1400), -1);
+    CHECK_NUM(bs_backdrop_animations_end(&b, 1400), -1, 0);
     bs_backdrop_clear(&b);
 }
 
@@ -494,7 +494,7 @@ static void test_reset_fades_the_next_page_in_from_the_background(void)
 static void test_the_stand_in_is_the_poster(void)
 {
     bs_backdrop b = {0};
-    char *with[BS_IMAGE_ROLE_COUNT] = {[BS_IMAGE_POSTER] = "p", [BS_IMAGE_FANART] = "f"};
+    char *with[BS_IMAGE_ROLE_COUNT] = {[BS_IMAGE_POSTER] = (char *)"p", [BS_IMAGE_FANART] = (char *)"f"};
     bs_backdrop_set_images(&b, with);
     CHECK(SAME(b.wanted, "f") && SAME(b.standin, "p"));
     char *none[BS_IMAGE_ROLE_COUNT] = {0};
@@ -516,7 +516,7 @@ static void test_missing_fanart_shows_the_stand_in_then_fades_to_the_fanart(void
     CHECK(l.under == NULL && SAME(l.over, "p") && l.over_standin);
     bs_backdrop_step(&b, 2000, false, true, &l);
     CHECK(SAME(l.under, "p") && l.under_standin && l.over == NULL);
-    CHECK_INT(bs_backdrop_animations_end(&b, 2000), -1);
+    CHECK_NUM(bs_backdrop_animations_end(&b, 2000), -1, 0);
     bs_backdrop_step(&b, 3000, true, false, &l); /* the fanart is made: it cross-fades in */
     CHECK(SAME(l.under, "p") && l.under_standin && SAME(l.over, "f") && !l.over_standin);
     bs_backdrop_step(&b, 3000 + BS_BACKDROP_FADE_MS, true, false, &l);

@@ -151,7 +151,7 @@ static void test_light_sync_commits_when_the_answer_arrives(void)
     /* Actions are handled while the request is out. */
     uint64_t before = bs_core_model(core)->revision;
     bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_DOWN});
-    CHECK(bs_core_model(core)->revision >= before);
+    CHECK(bs_core_model(core)->revision > before);
     /* Another tick doesn't start a second fetch. */
     fake_clock_advance(&env->clock, 1000);
     bs_core_tick(core);

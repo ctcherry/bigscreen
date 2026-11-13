@@ -23,18 +23,21 @@
 typedef struct watched {
     uint32_t id;
     int fd;
+    bool dead; /* removed by the loop; the watcher thread closes it */
 } watched;
 
 struct bs_pad_watcher {
-    int ep, stop_fd, ino;
+    int ep, stop_fd, kick_fd, ino;
     pthread_t thread;
     pthread_mutex_t mu;
     watched pads[MAX_PADS];
     int count;
     atomic_bool input, hotplug, quit;
-    atomic_ulong wakeups;
+    atomic_bool hotplug_ok; /* inotify on /dev/input, in a running thread */
 };
 
+/* Only the watcher thread closes a pad's fd, so a read it is about to make
+ * can never hit a descriptor number the process has since reused (UL-8). */
 static void forget_fd(bs_pad_watcher *w, int fd)
 {
     pthread_mutex_lock(&w->mu);
@@ -48,6 +51,33 @@ static void forget_fd(bs_pad_watcher *w, int fd)
     pthread_mutex_unlock(&w->mu);
 }
 
+/* The watcher thread, after a poke: closes every pad the loop removed. */
+static void reap_dead(bs_pad_watcher *w)
+{
+    pthread_mutex_lock(&w->mu);
+    for (int i = 0; i < w->count;) {
+        if (w->pads[i].dead) {
+            epoll_ctl(w->ep, EPOLL_CTL_DEL, w->pads[i].fd, NULL);
+            close(w->pads[i].fd);
+            w->pads[i] = w->pads[--w->count];
+        } else {
+            i++;
+        }
+    }
+    pthread_mutex_unlock(&w->mu);
+}
+
+static bool is_live(bs_pad_watcher *w, int fd)
+{
+    bool live = false;
+    pthread_mutex_lock(&w->mu);
+    for (int i = 0; i < w->count; i++)
+        if (w->pads[i].fd == fd && !w->pads[i].dead)
+            live = true;
+    pthread_mutex_unlock(&w->mu);
+    return live;
+}
+
 static void *run(void *arg)
 {
     bs_pad_watcher *w = arg;
@@ -59,14 +89,23 @@ static void *run(void *arg)
                 continue;
             BS_LOG_W("ui", "pad watcher: epoll_wait failed (%s); pads now only update while drawing",
                      strerror(errno));
+            atomic_store(&w->hotplug_ok, false); /* the loop's backstop poll takes over */
             return NULL;
         }
-        atomic_fetch_add(&w->wakeups, 1);
         bool wake = false;
         for (int k = 0; k < n; k++) {
             int fd = evs[k].data.fd;
             if (fd == w->stop_fd)
                 return NULL;
+            if (fd == w->kick_fd) {
+                uint64_t n64;
+                if (read(w->kick_fd, &n64, sizeof n64) < 0) {
+                }
+                reap_dead(w);
+                continue;
+            }
+            if (!is_live(w, fd))
+                continue; /* removed, and maybe already closed, since epoll_wait */
             if (fd == w->ino) {
                 char buf[4096];
                 while (read(w->ino, buf, sizeof buf) > 0) {
@@ -105,16 +144,19 @@ bs_pad_watcher *bs_pad_watcher_start(void)
     pthread_mutex_init(&w->mu, NULL);
     w->ep = epoll_create1(EPOLL_CLOEXEC);
     w->stop_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    w->kick_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     w->ino = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-    if (w->ep < 0 || w->stop_fd < 0) {
+    if (w->ep < 0 || w->stop_fd < 0 || w->kick_fd < 0) {
         BS_LOG_W("ui", "pad watcher: no epoll (%s); pads will be polled", strerror(errno));
         goto fail;
     }
     struct epoll_event e = {.events = EPOLLIN, .data.fd = w->stop_fd};
     epoll_ctl(w->ep, EPOLL_CTL_ADD, w->stop_fd, &e);
+    e.data.fd = w->kick_fd;
+    epoll_ctl(w->ep, EPOLL_CTL_ADD, w->kick_fd, &e);
     if (w->ino >= 0 && inotify_add_watch(w->ino, "/dev/input", IN_CREATE | IN_DELETE | IN_ATTRIB) >= 0) {
         e = (struct epoll_event){.events = EPOLLIN, .data.fd = w->ino};
-        epoll_ctl(w->ep, EPOLL_CTL_ADD, w->ino, &e);
+        atomic_store(&w->hotplug_ok, epoll_ctl(w->ep, EPOLL_CTL_ADD, w->ino, &e) == 0);
     } else {
         BS_LOG_W("ui", "pad watcher: can't watch /dev/input for hot-plug (%s)", strerror(errno));
     }
@@ -129,6 +171,8 @@ fail:
         close(w->ep);
     if (w->stop_fd >= 0)
         close(w->stop_fd);
+    if (w->kick_fd >= 0)
+        close(w->kick_fd);
     if (w->ino >= 0)
         close(w->ino);
     pthread_mutex_destroy(&w->mu);
@@ -149,6 +193,7 @@ void bs_pad_watcher_stop(bs_pad_watcher *w)
         close(w->pads[i].fd);
     close(w->ep);
     close(w->stop_fd);
+    close(w->kick_fd);
     if (w->ino >= 0)
         close(w->ino);
     pthread_mutex_destroy(&w->mu);
@@ -164,10 +209,20 @@ bool bs_pad_watcher_add(bs_pad_watcher *w, uint32_t id, const char *path)
         BS_LOG_W("ui", "pad watcher: can't open %s (%s); polling while that pad is connected", path, strerror(errno));
         return false;
     }
+    if (!bs_pad_watcher_add_fd(w, id, fd))
+        return false;
+    BS_LOG_I("ui", "pad watcher: watching %s for pad %u", path, id);
+    return true;
+}
+
+bool bs_pad_watcher_add_fd(bs_pad_watcher *w, uint32_t id, int fd)
+{
+    if (!w || fd < 0)
+        return false;
     pthread_mutex_lock(&w->mu);
     bool ok = w->count < MAX_PADS;
     if (ok) {
-        w->pads[w->count++] = (watched){id, fd};
+        w->pads[w->count++] = (watched){id, fd, false};
         struct epoll_event e = {.events = EPOLLIN, .data.fd = fd};
         ok = epoll_ctl(w->ep, EPOLL_CTL_ADD, fd, &e) == 0;
         if (!ok)
@@ -178,7 +233,6 @@ bool bs_pad_watcher_add(bs_pad_watcher *w, uint32_t id, const char *path)
         close(fd);
         return false;
     }
-    BS_LOG_I("ui", "pad watcher: watching %s for pad %u", path, id);
     return true;
 }
 
@@ -186,18 +240,30 @@ void bs_pad_watcher_remove(bs_pad_watcher *w, uint32_t id)
 {
     if (!w)
         return;
-    int fd = -1;
+    bool marked = false;
     pthread_mutex_lock(&w->mu);
     for (int i = 0; i < w->count; i++)
-        if (w->pads[i].id == id)
-            fd = w->pads[i].fd;
+        if (w->pads[i].id == id && !w->pads[i].dead) {
+            w->pads[i].dead = true;
+            marked = true;
+        }
     pthread_mutex_unlock(&w->mu);
-    if (fd >= 0)
-        forget_fd(w, fd);
+    if (marked) {
+        uint64_t one = 1;
+        if (write(w->kick_fd, &one, sizeof one) < 0 && errno != EAGAIN)
+            BS_LOG_W("ui", "pad watcher: couldn't tell the thread to drop pad %u", id);
+    }
 }
 
 const char *bs_pad_watcher_unwatched_why(void) { return "has no evdev node to watch (HIDAPI?)"; }
 
 bool bs_pad_watcher_take_input(bs_pad_watcher *w) { return w && atomic_exchange(&w->input, false); }
 bool bs_pad_watcher_take_hotplug(bs_pad_watcher *w) { return w && atomic_exchange(&w->hotplug, false); }
-unsigned long bs_pad_watcher_wakeups(const bs_pad_watcher *w) { return w ? atomic_load(&w->wakeups) : 0; }
+bool bs_pad_watcher_hotplug_watched(const bs_pad_watcher *w) { return w && atomic_load(&w->hotplug_ok); }
+
+const double *bs_pad_watcher_recheck_ms(int *count)
+{
+    static const double delays[] = {500};
+    *count = 1;
+    return delays;
+}

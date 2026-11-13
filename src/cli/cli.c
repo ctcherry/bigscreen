@@ -46,10 +46,11 @@ typedef struct cli_options {
 
 /* The help, in two halves around the default config path, which differs
  * by OS (usage() puts it in). */
-/* What this build is: the version, the commit BUILD.txt states and the
- * day it was built (meson/build-commit.sh). The first log line and
- * --version both say it, so a stale install shows (ticket 58). */
-#define BS_BUILD BS_VERSION " (commit " BS_BUILD_COMMIT ", built " BS_BUILD_DATE ")"
+/* What this build is: the version, the commit BUILD.txt states, the
+ * day it was built (meson/build-commit.sh) and the Meson build type
+ * (src/cli/meson.build). The first log line and --version both say it,
+ * so a stale install or a debug build shows (ticket 58, BT-1). */
+#define BS_BUILD BS_VERSION " (commit " BS_BUILD_COMMIT ", built " BS_BUILD_DATE ", " BS_BUILD_TYPE ")"
 
 static const char usage_head[] =
     "Usage: bigscreen [--config <path>]\n"
@@ -875,8 +876,12 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
     }
     /* The window is gone and the Resume Point saved. Put the display back,
      * stop listening, let go of the lock and tell the Supervisor before the
-     * teardown below, which can block in the kernel for minutes on a hung
-     * Media Share (ADR 0006's amendment, ticket 28). */
+     * teardown below (the Media Share's checks, artwork, core), which can
+     * block in the kernel for minutes on a hung Media Share (ADR 0006's
+     * amendment, ticket 28). libmpv's stop wait and teardown are not part of
+     * it: they ran as the window closed, before this (bs_ui_run's end, the
+     * window already hidden), and are bounded at about 2 s by leaving a
+     * stuck mpv behind (mpv_stop.h). */
     if (os)
         bs_app_os_closing(os);
     /* The Media Share never answered while the window was open: wait for it

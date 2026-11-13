@@ -11,7 +11,7 @@ packaging/flatpak/build-bundle.sh      # makes packaging/flatpak/out/bigscreen.f
 packaging/flatpak/serve.sh             # serves it on port 8787 until you press Ctrl-C
 ```
 
-The first build takes a while (it compiles FFmpeg and mpv). Later builds only rebuild bigscreen itself, about 30 seconds. The bundle is the working tree as it is, uncommitted changes included. `out/BUILD.txt` says which commit it is. See `packaging/flatpak/README.md` for firewall notes and `--install` (installs it on the dev box too).
+The first build takes a while (it compiles FFmpeg and mpv). Later builds only rebuild bigscreen itself, about 30 seconds. The bundle is the tracked files of the working tree as they are, uncommitted changes included (untracked files are left out). The script first runs `tools/check.sh --debug-only` and builds nothing if it fails. `out/BUILD.txt` says which commit it is and whether the check passed. See `packaging/flatpak/README.md` for firewall notes and `--install` (installs it on the dev box too).
 
 ## 2. Install or update (linuxbox)
 
@@ -112,7 +112,7 @@ bigscreen runs under a small supervisor. Only one copy runs at a time: starting 
 
 ## Logs
 
-`~/.local/state/bigscreen/bigscreen.log`. Check it first when something looks wrong. Each launch (and `--check`) logs the build as its first line, for example `startup: bigscreen 0.1.0 (commit 9bbda32, built 2026-11-10), config ...`; `bigscreen --version` prints the same. The commit is the one in the bundle's `BUILD.txt` (`+dirty` means the build had uncommitted changes), so a stale install shows there.
+`~/.local/state/bigscreen/bigscreen.log`. Check it first when something looks wrong. Each launch (and `--check`) logs the build as its first line, for example `startup: bigscreen 0.1.0 (commit 9bbda32, built 2026-11-10, debugoptimized), config ...`; `bigscreen --version` prints the same. The last word is the build type: `debug` is an unoptimised developer build. The commit is the one in the bundle's `BUILD.txt` (`+dirty` means the build had uncommitted changes), so a stale install shows there.
 
 ## Voices muffled, or sound in the wrong speakers, after many refresh switches
 
@@ -160,11 +160,11 @@ packaging/windows/build-zip.sh     # makes packaging/windows/out/bigscreen-windo
 packaging/flatpak/serve.sh         # serves them under /windows/ on port 8787 (next to the Flatpak, if built)
 ```
 
-`build-zip.sh` builds the working tree as it is (uncommitted changes included), runs the tests under Wine, and stops if anything fails. `out/BUILD.txt` says which commit it is, with the SDL and libmpv versions. It keeps `out/pdb/<commit>/bigscreen.pdb` (the debug symbols) for each build; back those up if you want a crash on the PC to be readable later. The first run needs the dependency prefix: see "Windows (cross build on the dev box)" in the README.
+`build-zip.sh` builds the working tree as it is (uncommitted changes included), runs the tests under Wine, and stops if anything fails. The zip is an optimised build with debug information (Meson's `debugoptimized`: `-O2 -g`; the shipped exe is stripped and the symbols are in the PDB below), and `build-zip.sh` refuses to package a build folder that is not optimised, including one named in `BIGSCREEN_WINDOWS_BUILD`. `out/BUILD.txt` says which commit it is, with the build type, the compiler and the SDL and libmpv versions (its libmpv line says whether `libmpv-2.dll` is the prebuilt one or was built from source: see the README's Windows build section); `bigscreen --version` and the log's first line name the build type too. The zip's `THIRD-PARTY.txt` lists the libraries it includes, with their licences in `licenses/`. It keeps `out/pdb/<commit>/bigscreen.pdb` (the debug symbols) for each build; back those up if you want a crash on the PC to be readable later. The first run needs the dependency prefix: see "Windows (cross build on the dev box)" in the README.
 
 ### 2. Install or update (the PC, PowerShell)
 
-`/windows/` always holds the current Windows build, the one that goes with the Flatpak at the server's root; `serve.sh` serves `packaging/windows/out` there. A build staged for testing is served under its own folder (for example `/windows-next13/`). For one of those, set `$dev` to that folder instead, and check the `BUILD.txt` in that folder: its `commit:` line must match the build you were told to install.
+`/windows/` always holds the current Windows build, the one that goes with the Flatpak at the server's root; `serve.sh` serves `packaging/windows/out` there. A build staged for testing is served under its own folder: on the dev box, `packaging/flatpak/serve.sh --stage windows-next13=<folder>` serves that folder's zips, `BUILD.txt` and `SHA256SUMS` under `/windows-next13/` (`--stage` can be given more than once). `serve.sh` serves only those files, checks each folder's `SHA256SUMS` first, and refuses to start if a folder holds a `.toml`, `.log`, `.db` or `.json` file or a dotfile. For a staged build, set `$dev` to its folder instead, and check the `BUILD.txt` in that folder: its `commit:` line must match the build you were told to install.
 
 ```powershell
 $dev = 'http://192.0.2.10:8787/windows'
@@ -305,4 +305,4 @@ bigscreen is a borderless fullscreen window with vsync, which Windows may presen
 
 ### Logs (Windows)
 
-`%LOCALAPPDATA%\bigscreen\bigscreen.log`. Check it first when something looks wrong: `Get-Content -Tail 50 "$env:LOCALAPPDATA\bigscreen\bigscreen.log"`. Each launch (and `--check`) logs the build as its first line (`startup: bigscreen 0.1.0 (commit 9bbda32, built 2026-11-10), config ...`), the same commit as the installed `BUILD.txt` and `bigscreen --version`.
+`%LOCALAPPDATA%\bigscreen\bigscreen.log`. Check it first when something looks wrong: `Get-Content -Tail 50 "$env:LOCALAPPDATA\bigscreen\bigscreen.log"`. Each launch (and `--check`) logs the build as its first line (`startup: bigscreen 0.1.0 (commit 9bbda32, built 2026-11-10, debugoptimized), config ...`), the same commit as the installed `BUILD.txt` and `bigscreen --version`.

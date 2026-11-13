@@ -331,7 +331,9 @@ void cli_os_close(cli_sock s) { close((int)s); }
 int cli_os_free_port(void)
 {
     int port;
-    close(bound_socket(&port)); /* nothing listens there now */
+    /* Bound and left open, never listening, for the test's life: a connect
+     * is refused, and no other test process can take the port meanwhile. */
+    (void)bound_socket(&port);
     return port;
 }
 

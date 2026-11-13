@@ -1273,7 +1273,8 @@ static void test_an_open_series_page_stays_with_no_longer_in_the_library(void)
     advance(env, QUICK);
     CHECK_INT(top_kind(core), BS_SCREEN_series_page);
     CHECK_STR(main_label(core), "No longer in the Library");
-    CHECK(main_button(core)->disabled);
+    const bs_model_item *button = main_button(core);
+    CHECK(button && button->disabled);
     press(core, BS_ACTION_BACK);
     CHECK(grid_item(core, "tvdb:81") == NULL);
     test_env_free(env);

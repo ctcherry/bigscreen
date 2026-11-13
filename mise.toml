@@ -1,7 +1,17 @@
 [tools]
 meson = "1.12.1"
-node = "lts"
-uv = "latest"
+# No build file or script uses node or uv (agent tooling only); pinned to the
+# versions in use so nothing floats.
+node = "24.22.2"
+uv = "0.13.7"
 # The Windows cross toolchain (UCRT). Only the Windows build uses it; its
 # tools are found by name on the PATH that `mise exec` sets up.
 "github:mstorsjo/llvm-mingw" = { version = "20261104", asset_pattern = "llvm-mingw-20261104-ucrt-ubuntu-22.04-x86_64.tar.xz" }
+
+[tasks.check]
+description = "The check before a merge: debug and sanitizer builds and suites, the e2e smoke test (tools/check.sh)"
+run = "tools/check.sh"
+
+[tasks.libmpv]
+description = "Build the Windows libmpv from pinned sources, or find it in its cache, and print its prefix (packaging/windows/build-libmpv.sh)"
+run = "packaging/windows/build-libmpv.sh"

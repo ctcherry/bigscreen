@@ -19,6 +19,7 @@
 #include "ui/bench.h"
 #include "ui/bench_os.h"
 #include "ui/cold_start.h"
+#include "ui/core_calls.h"
 #include "ui/keep_awake.h"
 #include "ui/keep_awake_os.h"
 #include "ui/keys.h"
@@ -100,7 +101,9 @@ typedef struct loop {
     bool first_shown;       /* bs_renderer_first_frame_shown called */
     double last_swap_ms;    /* the last swap; 0 = none */
     bool slept;             /* the loop slept since it (the next frame isn't back to back) */
+    double paced_ms;        /* the sleep after the last swap while the swap doesn't wait (check_vsync_lie) */
     bs_pace_lie lie;        /* the swap not waiting for vsync (pace_rules.h) */
+    bs_core_calls calls;    /* inside a call into the core, for the session's end (core_calls.h) */
 } loop;
 
 /* The loop while run() runs, for bs_ui_end_session (loop thread only). */
@@ -392,7 +395,33 @@ static void on_window_display_changed(loop *L)
     L->dirty = true;
 }
 
+static void stop_for_closing(loop *L);
+
+/* Around the loop's calls into the core (core_calls.h): a session's end
+ * that came meanwhile (WM_ENDSESSION, taken inside the call) closes the
+ * session once the outermost call has returned. */
+static void core_enter(loop *L) { bs_core_calls_enter(&L->calls); }
+
+static void core_leave(loop *L)
+{
+    if (!bs_core_calls_leave(&L->calls))
+        return;
+    BS_LOG_I("ui", "the session is ending: the core's call returned, stopping as the window closes");
+    stop_for_closing(L);
+    L->quit = true;
+}
+
+static void handle_event_in_core(loop *L, const SDL_Event *e);
+
+/* Every event may feed the core (input, the workers' drains on a wake). */
 static void handle_event(loop *L, const SDL_Event *e)
+{
+    core_enter(L);
+    handle_event_in_core(L, e);
+    core_leave(L);
+}
+
+static void handle_event_in_core(loop *L, const SDL_Event *e)
 {
     /* A press before the first frame could start a Play (and a switch). */
     if (!L->targeted && (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
@@ -517,7 +546,8 @@ static void dev_window_point(const loop *L, float cx, float cy, float *wx, float
 
 /* The pointer's dev tokens (ticket 63): "move:<x>:<y>" moves it to a canvas
  * point, "wheel:<notches>:<x>:<y>" turns the wheel there (positive is up,
- * fractions allowed), as the mouse's own events would. */
+ * fractions allowed), and "click:<x>:<y>" presses and releases the left
+ * button there (BT-5's smoke run), as the mouse's own events would. */
 static bool dev_pointer(loop *L, const char *tok)
 {
     float a = 0, x = 0, y = 0, wx, wy;
@@ -536,6 +566,17 @@ static bool dev_pointer(loop *L, const char *tok)
         e.wheel.mouse_x = wx;
         e.wheel.mouse_y = wy;
         e.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
+    } else if (sscanf(tok, "click:%f:%f", &x, &y) == 2) {
+        dev_window_point(L, x, y, &wx, &wy);
+        e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+        e.button.button = SDL_BUTTON_LEFT;
+        e.button.down = true;
+        e.button.clicks = 1;
+        e.button.x = wx;
+        e.button.y = wy;
+        handle_event(L, &e);
+        e.type = SDL_EVENT_MOUSE_BUTTON_UP;
+        e.button.down = false;
     } else {
         return false;
     }
@@ -558,7 +599,8 @@ static bool dev_size(loop *L, const char *tok)
 /* BIGSCREEN_ACTIONS tokens: "right" (an Action: press and release),
  * "hold:right" / "release:right" (one edge), "key:Down" (a key tapped
  * through the key table), "keydown:Right" / "keyup:Right", the pointer's
- * "move:<x>:<y>" and "wheel:<notches>:<x>:<y>" (above), "size:<w>x<h>", and
+ * "move:<x>:<y>", "wheel:<notches>:<x>:<y>" and "click:<x>:<y>" (above),
+ * "size:<w>x<h>", and
  * "wait:<ms>", which sends the rest that much later. Returns once every
  * token is sent (true) or at a wait (false). */
 static bool send_dev_actions(loop *L, double now)
@@ -585,7 +627,8 @@ static bool send_dev_actions(loop *L, double now)
             ok = dev_key(L, tok + 8, true);
         } else if (strncmp(tok, "keyup:", 6) == 0) {
             ok = dev_key(L, tok + 6, false);
-        } else if (strncmp(tok, "move:", 5) == 0 || strncmp(tok, "wheel:", 6) == 0) {
+        } else if (strncmp(tok, "move:", 5) == 0 || strncmp(tok, "wheel:", 6) == 0 ||
+                   strncmp(tok, "click:", 6) == 0) {
             ok = dev_pointer(L, tok);
         } else if (strncmp(tok, "size:", 5) == 0) {
             ok = dev_size(L, tok);
@@ -674,6 +717,10 @@ static void sleep_until_needed(loop *L, double now, double wake)
         bs_bench_slept(L->bench);
     }
     L->slept = true;
+    /* Not removable: while stalled, this poll is the only thing that sees
+     * the output presenting again. The pacer's frame callbacks arrive on its
+     * own Wayland queue, and SDL's wait doesn't return for that queue's
+     * events, so nothing else wakes the loop when they resume. */
     if (L->stalled && (wake < 0 || now + BS_PACE_STALLED_POLL_MS < wake))
         wake = now + BS_PACE_STALLED_POLL_MS;
     double dev = L->devices ? bs_devices_next_ms(L->devices, playback_on(L)) : -1;
@@ -723,10 +770,12 @@ static bool showing_video(const loop *L, const bs_screen_model *model)
  * Player are gone (ticket 55). Again is harmless. */
 static void stop_for_closing(loop *L)
 {
+    core_enter(L);
     bs_core_closing(L->core);
     if (L->core)
         follow_playback(L, bs_core_model(L->core));
     hold_awake(L, bs_keep_awake_want(false, false, false)); /* the bench's too */
+    core_leave(L);
 }
 
 /* The cold start ends at the first Home frame with cards (as --bench
@@ -774,9 +823,12 @@ static void start_pads(loop *L)
  * else would show it. */
 static void check_vsync_lie(loop *L, double now)
 {
-    double interval = L->last_swap_ms > 0 && !L->slept ? now - L->last_swap_ms : -1;
+    /* Our own pacing sleep (below) is taken out, so the lie ends only when
+     * the swap really waits again. */
+    double interval = L->last_swap_ms > 0 && !L->slept ? now - L->last_swap_ms - L->paced_ms : -1;
     L->last_swap_ms = now;
     L->slept = false;
+    L->paced_ms = 0;
     double period = -1;
     if (interval >= 0) {
         const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(L->window));
@@ -786,6 +838,13 @@ static void check_vsync_lie(loop *L, double now)
         BS_LOG_W("ui", "frames are going out faster than the display's %.0f Hz (%d in a row at under %.1f ms): the "
                        "swap isn't waiting for vsync (a driver setting forcing it off, or the display asleep)",
                  1000.0 / period, 2 * BS_PACE_LIE_FRAMES, period / BS_PACE_LIE_RATIO);
+    /* Windows and X11 have nothing else bounding the loop (Wayland's pacer
+     * has the stall rule): sleep to the refresh period (UL-13). */
+    double nap = bs_pace_lie_sleep_ms(&L->lie, interval, period);
+    if (nap > 0 && !bs_pacer_owns_frames(L->pacer)) {
+        SDL_Delay((Uint32)(nap + 0.5));
+        L->paced_ms = bs_mono_ms() - now;
+    }
 }
 
 static void run(loop *L)
@@ -793,7 +852,9 @@ static void run(loop *L)
     running = L;
     while (!L->quit) {
         if (L->opt->poll_core) {
+            core_enter(L);
             bs_core *core = L->opt->poll_core(L->opt->core_ctx, L->core);
+            core_leave(L);
             if (core != L->core) {
                 L->core = core;
                 L->dirty = true;
@@ -805,14 +866,23 @@ static void run(loop *L)
         if (L->core)
             bs_workers_turn();
         double now = bs_mono_ms();
-        if (L->bench && !bs_bench_poll(L->bench, L->core, now))
-            break;
+        if (L->bench) {
+            core_enter(L); /* the bench's own Actions */
+            bool more = bs_bench_poll(L->bench, L->core, now);
+            core_leave(L);
+            if (!more)
+                break;
+        }
         if (L->dev == DEV_FINISHING && bs_dev_end_due(L->shot_ms, now, false))
             break; /* not drawing (hidden, stalled): the shot is written all the same */
         int64_t dl = bs_core_next_deadline_ms(L->core);
+        core_enter(L);
         if (dl >= 0 && now >= (double)dl)
             bs_core_tick(L->core);
         after_input(L);
+        core_leave(L);
+        if (L->quit)
+            break; /* a Try again that gave no core leaves L->core NULL (ui.h) */
         check_fullscreen(L, now);
         const bs_screen_model *model = bs_core_model(L->core);
         if (model->display_gone != L->display_gone) {
@@ -925,7 +995,9 @@ static void run(loop *L)
         if (L->dev != DEV_OFF) {
             int64_t next = bs_core_next_deadline_ms(L->core);
             bool settled = !mid_animation && (next < 0 || next > now);
+            core_enter(L); /* the dev actions */
             last = dev_after_draw(L, now, settled);
+            core_leave(L);
         }
         double swap_t0 = bs_mono_ms();
         bs_pacer_before_swap(L->pacer, swap_t0);
@@ -973,9 +1045,17 @@ bool bs_ui_end_session(void)
     loop *L = running;
     if (!L)
         return false;
+    L->quit = true;
+    if (!bs_core_calls_end_session(&L->calls)) {
+        /* Taken inside a call into the core (a mode switch): closing the
+         * session now would re-enter it. The caller puts the Display
+         * back now; core_leave closes the session (UL-15). */
+        BS_LOG_I("ui", "the session is ending inside a call into the core: stopping once it returns");
+        bs_ui_wake();
+        return true;
+    }
     BS_LOG_I("ui", "the session is ending: stopping as the window closes");
     stop_for_closing(L);
-    L->quit = true;
     bs_ui_wake(); /* the loop may be asleep in SDL_WaitEvent, which this message didn't end */
     return true;
 }
@@ -1185,6 +1265,12 @@ out:
     hold_awake(&L, bs_keep_awake_want(false, false, false)); /* the bench's, when the loop never ran */
     bs_window_os_detach(L.winos);
     bs_ui_raise_detach();
+    /* Off the screen before the slow part: the Player's stop wait (up to
+     * 2 s, mpv_stop.h) and teardown below would otherwise leave the last
+     * film frame frozen there (UL-5). Hidden, not destroyed: the GL
+     * context stays current for mpv_render_context_free. */
+    if (L.window)
+        SDL_HideWindow(L.window);
     bs_devices_stop(L.devices);
     bs_workers_stop(opt);
     if (opt->player)

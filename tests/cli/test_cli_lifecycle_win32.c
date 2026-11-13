@@ -224,6 +224,55 @@ static void test_a_crash_ends_bigscreen_at_once_and_the_next_start_clears_the_ma
     cli_env_free(env);
 }
 
+/* crash.exe <how> makes bigscreen fail an assertion, as one in libmpv or
+ * SDL would: it ends within 2 s, held by no message box (DC-3). Before
+ * crash_quietly set the CRT's error mode and SDL's assertion hint, Wine
+ * showed "Assertion failed!" / "abnormal program termination" / SDL's
+ * assertion box and the process stayed. Returns bigscreen's stderr. */
+static char *bigscreen_ends_at_once_on(const char *how)
+{
+    cli_env *env = cli_env_new();
+    cli_proc *p = start_bigscreen(env);
+    char pid[24];
+    snprintf(pid, sizeof pid, "%lu", cli_proc_pid(p));
+    ULONGLONG t0 = GetTickCount64();
+    cli_result crash = cli_proc_wait(cli_spawn(env, env_bin("CRASH_BIN"), NULL, how, pid, NULL));
+    CHECK_INT(crash.exit_code, 0);
+    CHECK_CONTAINS(crash.out, "ended with exit code");
+    int code = 0;
+    if (!cli_os_proc_wait(cli_proc_os(p), 2000, &code)) {
+        fprintf(stderr, "bigscreen is still running after crash.exe %s: a dialog holds it\n", how);
+        cli_proc_terminate(p);
+        cli_result_free(&crash);
+        CHECK(false);
+        cli_env_free(env);
+        return bs_xstrdup("");
+    }
+    cli_result_free(&crash);
+    cli_result r = cli_proc_wait(p);
+    CHECK(r.exit_code != 0);
+    CHECK(GetTickCount64() - t0 < 8000);
+    CHECK_INT(at(env->log_path, "window closed"), -1);
+    char *err = bs_xstrdup(r.err ? r.err : "");
+    cli_result_free(&r);
+    cli_env_free(env);
+    return err;
+}
+
+static void test_a_failed_assertion_ends_bigscreen_at_once_with_no_dialog(void)
+{
+    char *err = bigscreen_ends_at_once_on("--assert");
+    CHECK_CONTAINS(err, "Assertion failed"); /* to stderr, not a message box */
+    CHECK_CONTAINS(err, "crash.exe --assert");
+    free(err);
+    free(bigscreen_ends_at_once_on("--abort"));
+}
+
+static void test_a_failed_sdl_assertion_ends_bigscreen_at_once_with_no_dialog(void)
+{
+    free(bigscreen_ends_at_once_on("--sdl-assert"));
+}
+
 /* First launch (no config, so the template is written and the window
  * opens on the setup message): the log has every line so far, and stdout
  * the setup sentence, while the window is still open. The checklist PC
@@ -253,5 +302,7 @@ int main(void)
     RUN(test_bigscreen_closes_on_wm_close);
     RUN(test_first_launch_logs_while_the_window_is_open);
     RUN(test_a_crash_ends_bigscreen_at_once_and_the_next_start_clears_the_marker);
+    RUN(test_a_failed_assertion_ends_bigscreen_at_once_with_no_dialog);
+    RUN(test_a_failed_sdl_assertion_ends_bigscreen_at_once_with_no_dialog);
     return test_report();
 }

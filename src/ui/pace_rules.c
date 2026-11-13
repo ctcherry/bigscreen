@@ -38,6 +38,13 @@ bool bs_pace_lie_feed(bs_pace_lie *l, double interval_ms, double period_ms)
     return true;
 }
 
+double bs_pace_lie_sleep_ms(const bs_pace_lie *l, double since_ms, double period_ms)
+{
+    if (!l->reported || since_ms < 0 || period_ms <= 0 || since_ms >= period_ms)
+        return 0;
+    return period_ms - since_ms;
+}
+
 bool bs_pace_skip_flush(bool *prev, bool spanned)
 {
     bool skip = spanned && *prev;

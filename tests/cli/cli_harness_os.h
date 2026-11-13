@@ -94,7 +94,7 @@ long cli_os_send(cli_sock s, const void *buf, long len);
 /* No more sending: the peer reads EOF after what was sent. */
 void cli_os_shutdown_send(cli_sock s);
 void cli_os_close(cli_sock s);
-/* A port where nothing listens (bound once, then closed). */
+/* A port where nothing listens (bound, never listening, held until exit). */
 int cli_os_free_port(void);
 
 typedef struct cli_os_thread cli_os_thread;

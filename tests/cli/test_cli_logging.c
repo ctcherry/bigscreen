@@ -131,16 +131,28 @@ static void test_log_lines_reach_the_file_while_running(void)
     cli_env_free(env);
 }
 
-/* The build (version, the commit BUILD.txt states, the day it was built)
- * is the log file's first line on every launch and every --check, and
- * --version prints the same (ticket 58), so a stale install shows. */
+/* The build (version, the commit BUILD.txt states, the day it was built,
+ * the Meson build type) is the log file's first line on every launch and
+ * every --check, and --version prints the same (ticket 58, BT-1), so a
+ * stale install or a debug build shows. */
 static void test_first_log_line_names_the_build(void)
 {
-    const char *build = "bigscreen " BS_VERSION " (commit " BS_BUILD_COMMIT ", built " BS_BUILD_DATE ")";
+    const char *build = "bigscreen " BS_VERSION " (commit " BS_BUILD_COMMIT ", built " BS_BUILD_DATE
+                        ", " BS_BUILD_TYPE ")";
+    /* One of Meson's build types, as src/cli/meson.build passes it. */
+    static const char *const types[] = {"plain", "debug", "debugoptimized", "release", "minsize"};
+    bool known = strncmp(BS_BUILD_TYPE, "custom -O", 9) == 0;
+    for (size_t i = 0; i < sizeof types / sizeof types[0]; i++)
+        known = known || strcmp(BS_BUILD_TYPE, types[i]) == 0;
+    CHECK(known);
     /* A real commit (or the Flatpak's copy of one), never a fallback, in a
-     * build from a git checkout. */
+     * build from a git checkout or a tree with .bigscreen-commit
+     * (BS_BUILD_STAMP_EXPECTED, tests/meson.build). A tarball has neither
+     * and builds as "unknown". */
+#if BS_BUILD_STAMP_EXPECTED
     CHECK(strcmp(BS_BUILD_COMMIT, "unknown") != 0);
     CHECK(strlen(BS_BUILD_COMMIT) >= 7);
+#endif
 
     cli_env *env = cli_env_new();
     cli_result v = cli_run(env, "--version", NULL);

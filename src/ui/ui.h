@@ -95,7 +95,10 @@ void bs_ui_wake(void);
  * and the process may be ended as soon as this returns: stops playback as
  * closing the window does, saving the Resume Point, and makes the loop
  * quit. Call it on the loop's thread, from inside the window's message
- * handling. False when no loop is running. */
+ * handling. When the message came while the loop thread was inside a call
+ * into the core (a mode switch takes sent messages), stopping waits until
+ * that call returns, so the core is not re-entered (core_calls.h, UL-15).
+ * False when no loop is running. */
 bool bs_ui_end_session(void);
 
 #endif

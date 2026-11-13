@@ -210,13 +210,19 @@ if host_system == 'linux'
 endif
 
 # The CLI tests see what bigscreen was built with (test_cli_logging: the
-# version and commit it logs and prints with --version).
+# version, commit and build type it logs and prints with --version). A
+# stamp is expected only when meson/build-commit.sh has one to give: a git
+# checkout rooted here, or a .bigscreen-commit; a tarball builds as "unknown".
+fs = import('fs')
+stamp_expected = fs.exists(meson.project_source_root() / '.git') or \
+                 fs.exists(meson.project_source_root() / '.bigscreen-commit')
 foreach name : cli_tests
   exe = executable(name, [files('cli/' + name + '.c'), build_info_h],
     include_directories: src_inc,
     link_with: test_support_cli,
     dependencies: core_dep,
-    c_args: ['-DBS_VERSION="' + meson.project_version() + '"'],
+    c_args: ['-DBS_VERSION="' + meson.project_version() + '"', build_type_arg,
+             '-DBS_BUILD_STAMP_EXPECTED=' + (stamp_expected ? '1' : '0')],
   )
   test(name, exe,
     suite: 'cli',
@@ -234,6 +240,17 @@ test_mpv_lazy = executable('test_mpv_lazy', files('ui/test_mpv_lazy.c', '../src/
   dependencies: [core_dep, mpv_dep.partial_dependency(compile_args: true, includes: true)] +
                 (host_system == 'windows' ? [] : [dependency('dl')]),
 )
+# The pad watcher thread (Linux only): pads removed while events arrive,
+# pipes for evdev nodes. Under -Db_sanitize=thread it is the UL-8 race check.
+if host_system == 'linux'
+  test_pad_watcher = executable('test_pad_watcher',
+    files('ui/test_pad_watcher.c', '../src/ui/pad_watcher_linux.c'),
+    include_directories: src_inc,
+    dependencies: [core_dep, threads_dep],
+  )
+  test('test_pad_watcher', test_pad_watcher, suite: 'ui')
+endif
+
 test('test_mpv_lazy', test_mpv_lazy, suite: 'ui',
   env: host_system == 'windows' ? {'WINEPATH': host_drive + (mpv_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
 )
@@ -390,8 +407,8 @@ test('test_display_presence',
 
 # tests/ui/: the renderer's pure layout and tween math, where the window
 # counts as hidden (the Display lost, minimised, the display off), fullscreen or a window (ticket 34), the
-# Windows pacer's vblank arithmetic, the art prefetch window, what Home does with a row below the screen, the title's fixed sizes and the font face table, the mpv cache options, the HDMI ELD's log line, the mpv log's repeat counter, the end-file's detail (mpv_last_error.c), when a stopped mpv counts as stuck (mpv_stop.c), what is kept awake (playback, the bench), which saved GL programs to delete, the dev aids' parsing, the accent colour's shades, the rail's bar and focus ring, the vector icons' snapping and coverage, and the bench's
-# idle wakeup rules (no SDL, GL or display), on every OS. The drawing itself is checked by screenshot
+# Windows pacer's vblank arithmetic, the art prefetch window, what Home does with a row below the screen, the title's fixed sizes and the font face table, the mpv cache options, the HDMI ELD's log line, the mpv log's repeat counter, the end-file's detail (mpv_last_error.c), a fresh mpv's [mpv] names and log level (mpv_setup.c), when the loop updates the pads (pad_poll_rules.c), when a stopped mpv counts as stuck (mpv_stop.c), what is kept awake (playback, the bench), which saved GL programs to delete, the dev aids' parsing, the accent colour's shades, the rail's bar and focus ring, the vector icons' snapping and coverage, and the bench's
+# idle wakeup rules, whether the session's end waits for a call into the core to return (no SDL, GL or display), on every OS. The drawing itself is checked by screenshot
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
   'test_accent',
@@ -399,6 +416,7 @@ ui_tests = [
   'test_atlas_alloc',
   'test_bench_rules',
   'test_cold_start',
+  'test_core_calls',
   'test_dev_aids',
   'test_face_table',
   'test_display_follow',
@@ -410,9 +428,11 @@ ui_tests = [
   'test_log_repeat',
   'test_mpv_cache',
   'test_mpv_last_error',
+  'test_mpv_setup',
   'test_mpv_stop',
   'test_page_layout',
   'test_pace_rules',
+  'test_pad_poll_rules',
   'test_prefetch_rules',
   'test_program_cache_rules',
   'test_rail_layout',
@@ -459,6 +479,18 @@ if host_system == 'windows'
   # test_display covers the Wayland library and stays Linux-only.
   subdir_done()
 endif
+
+# tests/ui/: the Wayland pacer's waits (pacer_linux.c, finding UL-2) on a
+# real libwayland-client connection over a socketpair, with a fake
+# compositor on a thread: answered, timed out, a signal, the compositor
+# gone. Linux only; no display needed.
+test('test_pacer_wayland',
+  executable('test_pacer_wayland', files('ui/test_pacer_wayland.c'),
+    include_directories: src_inc,
+    dependencies: [ui_dep, threads_dep],
+  ),
+  suite: 'ui',
+)
 
 # tests/platform/: the display library's marker and mode picking
 # (src/display/); no compositor needed.
@@ -508,3 +540,35 @@ if egl_dep.found()
     timeout: 300,
   )
 endif
+
+# tests/tools/: packaging/flatpak/serve.sh publishes only the build's
+# allowlist (finding BT-2): refusals, sums, and curl on a loopback port.
+# A dev-box script, so not in the Windows cross build; skips (77) without
+# curl or python3.
+#
+# tests/e2e/ (BT-5): the headless end-to-end smoke run, the real binary in
+# a headless nested KWin on its own D-Bus session, against the fixture
+# Sonarr/Radarr, with the fake Player; one test per BIGSCREEN_ACTIONS
+# script. Linux only, and in suite `e2e`, which the default setup leaves
+# out, so a plain `meson test` starts no compositor. Run it with
+#   meson test -C <builddir> --setup e2e --suite e2e
+# It skips (77) when kwin_wayland or another program it needs is missing.
+if host_system == 'linux'
+  test('test_serve_sh', find_program('bash'),
+    args: [files('tools/test_serve_sh.sh'), meson.project_source_root() / 'packaging' / 'flatpak' / 'serve.sh'],
+    suite: 'tools',
+    timeout: 60,
+  )
+
+  smoke_sh = find_program('e2e/smoke.sh')
+  foreach scenario : ['browse', 'play-stop', 'pointer-window']
+    test('e2e_' + scenario.underscorify(), smoke_sh,
+      args: [bigscreen_exe, meson.project_source_root(), scenario],
+      suite: 'e2e',
+      is_parallel: false,
+      timeout: 300,
+    )
+  endforeach
+endif
+add_test_setup('default', exclude_suites: ['e2e'], is_default: true)
+add_test_setup('e2e')

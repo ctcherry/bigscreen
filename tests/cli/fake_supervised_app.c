@@ -1,7 +1,8 @@
 /*
  * The real instance layer (src/platform/instance.c) and Supervisor
  * (src/cli/watcher_linux.c) around a fake app, for test_cli_supervisor:
- * no SDL, no display. Its child, in place of the app:
+ * no SDL, no display. It appends "acquiring" to $FAKE_APP_LOG as it goes
+ * for the single-instance lock. Its child, in place of the app:
  *
  *   - appends "started pid=<pid>" to $FAKE_APP_LOG;
  *   - with FAKE_APP_MARKER=<refresh mHz> writes a display-mode marker for
@@ -18,6 +19,10 @@
  *     FAKE_APP_CLOSE_ON_TERM=1 runs the closing order (bs_instance_closing)
  *     after the signal, as the app does after its closing save, and
  *     appends "closing on term".
+ *     It also exits 3, appending "owner gone", once its owner has gone: the
+ *     process in FAKE_APP_OWNER, by default the one that started the
+ *     Supervisor (the test). A test that times out, crashes or fails before
+ *     signalling it then leaves nothing running.
  * Unlike bigscreen's main it leaves SIGPIPE at its default, so a test can
  * see the Supervisor's order of work on its own.
  */
@@ -32,12 +37,14 @@
 #include <unistd.h>
 
 #include "cli/watcher.h"
+#include "compat.h"
 #include "display/marker.h"
 #include "platform/instance.h"
 
 static int wake_pipe[2];
 static volatile sig_atomic_t term_signal;
 
+static void note(const char *fmt, ...) BS_PRINTF(1, 2);
 static void note(const char *fmt, ...)
 {
     const char *path = getenv("FAKE_APP_LOG");
@@ -82,8 +89,27 @@ static void write_marker(const char *rate)
     free(path);
 }
 
+/* The test that owns this run, or 0. Set before the Supervisor starts the
+ * child, which inherits it. */
+static pid_t owner_pid(void)
+{
+    if (!getenv("FAKE_APP_OWNER")) {
+        char pid[32];
+        snprintf(pid, sizeof pid, "%d", (int)getppid());
+        setenv("FAKE_APP_OWNER", pid, 1);
+    }
+    return (pid_t)atoi(getenv("FAKE_APP_OWNER"));
+}
+
+static bool owner_gone(pid_t owner)
+{
+    return owner > 1 && kill(owner, 0) != 0 && errno == ESRCH;
+}
+
 int main(void)
 {
+    pid_t owner = owner_pid();
+    note("acquiring");
     int rc = bs_instance_acquire();
     if (rc < 0)
         rc = bs_watcher_start();
@@ -118,8 +144,13 @@ int main(void)
         return 7;
     }
     while (!term_signal) {
+        if (owner_gone(owner)) {
+            note("owner gone");
+            break;
+        }
         struct pollfd p = {.fd = wake_pipe[0], .events = POLLIN};
-        if (poll(&p, 1, -1) < 0 && errno == EINTR)
+        int n = poll(&p, 1, 250);
+        if (n <= 0)
             continue;
         char buf[16];
         if (read(wake_pipe[0], buf, sizeof buf) < 0)

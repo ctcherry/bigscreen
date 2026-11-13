@@ -18,9 +18,10 @@
  * Then a crash is made to end the process at once (ADR 0011): no "has
  * stopped working" dialog from Windows Error Reporting, which would hold
  * the process alive, and with it the switched Display mode, behind a
- * dialog nobody at the TV can see. Windows puts the mode back when the
- * process ends, and the next start's backstop deletes the marker. No
- * minidump or crash handler.
+ * dialog nobody at the TV can see. A failed assertion or abort() in the
+ * exe or in libmpv ends it the same way, with no message box. Windows
+ * puts the mode back when the process ends, and the next start's backstop
+ * deletes the marker. No minidump or crash handler.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,11 +29,21 @@
 #include <windows.h>
 #include <werapi.h>
 
+#include <SDL3/SDL_hints.h>
+
 #include "cli/cli.h"
 #include "platform/instance.h"
 
 /* A crash ends the process with no dialog: neither the old error box nor
- * WER's UI. The error mode is per process; the old flags are kept. */
+ * WER's UI. The error mode is per process; the old flags are kept.
+ *
+ * A failed assert() or an abort() is not a crash to Windows: in a
+ * GUI-subsystem exe the UCRT shows an "Assertion failed!" or "abort() has
+ * been called" message box, and libmpv-2.dll shares this exe's UCRT. So
+ * the CRT writes those to stderr instead (the log's pipe from bigscreen.com,
+ * or nowhere) and ends the process. SDL's own assertion handler shows a
+ * message box too; told to abort, it ends the process. (DC-3; checked by
+ * test_cli_lifecycle_win32 with crash.exe --assert and --sdl-assert.) */
 static void crash_quietly(void)
 {
     SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX);
@@ -40,6 +51,9 @@ static void crash_quietly(void)
     if (FAILED(hr))
         bs_instance_say("warn", "WerSetFlags failed (0x%08lx): a crash may wait behind an error dialog",
                         (unsigned long)hr);
+    _set_error_mode(_OUT_TO_STDERR);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG);
+    SDL_SetHint(SDL_HINT_ASSERT, "abort");
 }
 
 /* UTF-16 to UTF-8; NULL if it isn't valid UTF-16. */

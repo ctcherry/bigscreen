@@ -35,9 +35,9 @@ static void test_longest_prefix_at_component_boundaries(void)
 {
     /* Order deliberately puts the shorter prefix first. */
     const bs_path_rule rules[] = {
-        {.from = "/data", .to = "/var/mnt/nas/data"},
-        {.from = "/data/tv", .to = "/var/mnt/nas/TV"},
-        {.from = "/data/tv/Kids", .to = "/var/mnt/kids"},
+        {.from = (char *)"/data", .to = (char *)"/var/mnt/nas/data"},
+        {.from = (char *)"/data/tv", .to = (char *)"/var/mnt/nas/TV"},
+        {.from = (char *)"/data/tv/Kids", .to = (char *)"/var/mnt/kids"},
     };
     const map_case cases[] = {
         {"longest wins", S, "/data/tv/Show/S01E01.mkv", "/var/mnt/nas/TV/Show/S01E01.mkv"},
@@ -59,9 +59,9 @@ static void test_longest_prefix_at_component_boundaries(void)
 static void test_reverse_order_gives_same_answers(void)
 {
     const bs_path_rule rules[] = {
-        {.from = "/data/tv/Kids", .to = "/var/mnt/kids"},
-        {.from = "/data/tv", .to = "/var/mnt/nas/TV"},
-        {.from = "/data", .to = "/var/mnt/nas/data"},
+        {.from = (char *)"/data/tv/Kids", .to = (char *)"/var/mnt/kids"},
+        {.from = (char *)"/data/tv", .to = (char *)"/var/mnt/nas/TV"},
+        {.from = (char *)"/data", .to = (char *)"/var/mnt/nas/data"},
     };
     const map_case cases[] = {
         {"longest wins", S, "/data/tv/Show/S01E01.mkv", "/var/mnt/nas/TV/Show/S01E01.mkv"},
@@ -78,8 +78,8 @@ static void test_reverse_order_gives_same_answers(void)
 static void test_trailing_slashes_in_rules(void)
 {
     const bs_path_rule rules[] = {
-        {.from = "/tv/", .to = "/var/mnt/tv/"},
-        {.from = "/", .to = "/var/mnt/root"},
+        {.from = (char *)"/tv/", .to = (char *)"/var/mnt/tv/"},
+        {.from = (char *)"/", .to = (char *)"/var/mnt/root"},
     };
     const map_case cases[] = {
         {"from and to slashes", S, "/tv/Show/e.mkv", "/var/mnt/tv/Show/e.mkv"},
@@ -92,13 +92,13 @@ static void test_trailing_slashes_in_rules(void)
 static void test_per_source_rules(void)
 {
     const bs_path_rule rules[] = {
-        {.from = "/data", .to = "/var/mnt/tv", .source = BS_SOURCE_SONARR},
-        {.from = "/data", .to = "/var/mnt/movies", .source = BS_SOURCE_RADARR},
-        {.from = "/media", .to = "/var/mnt/both"},
-        {.from = "/media/4k", .to = "/var/mnt/4k-movies", .source = BS_SOURCE_RADARR},
-        {.from = "/media/x", .to = "/var/mnt/x-both"},
-        {.from = "/media/x", .to = "/var/mnt/x-sonarr", .source = BS_SOURCE_SONARR},
-        {.from = "/only-radarr", .to = "/var/mnt/r", .source = BS_SOURCE_RADARR},
+        {.from = (char *)"/data", .to = (char *)"/var/mnt/tv", .source = BS_SOURCE_SONARR},
+        {.from = (char *)"/data", .to = (char *)"/var/mnt/movies", .source = BS_SOURCE_RADARR},
+        {.from = (char *)"/media", .to = (char *)"/var/mnt/both"},
+        {.from = (char *)"/media/4k", .to = (char *)"/var/mnt/4k-movies", .source = BS_SOURCE_RADARR},
+        {.from = (char *)"/media/x", .to = (char *)"/var/mnt/x-both"},
+        {.from = (char *)"/media/x", .to = (char *)"/var/mnt/x-sonarr", .source = BS_SOURCE_SONARR},
+        {.from = (char *)"/only-radarr", .to = (char *)"/var/mnt/r", .source = BS_SOURCE_RADARR},
     };
     const map_case cases[] = {
         {"sonarr rule", S, "/data/Show/e.mkv", "/var/mnt/tv/Show/e.mkv"},
@@ -117,10 +117,10 @@ static void test_per_source_rules(void)
 static void test_backslashes_and_windows_paths(void)
 {
     const bs_path_rule rules[] = {
-        {.from = "D:\\Media\\TV", .to = "/var/mnt/tv"},
-        {.from = "\\\\nas\\Movies", .to = "/var/mnt/movies"},
-        {.from = "//nas2/share/", .to = "/var/mnt/nas2"},
-        {.from = "/posix/Case", .to = "/var/mnt/case"},
+        {.from = (char *)"D:\\Media\\TV", .to = (char *)"/var/mnt/tv"},
+        {.from = (char *)"\\\\nas\\Movies", .to = (char *)"/var/mnt/movies"},
+        {.from = (char *)"//nas2/share/", .to = (char *)"/var/mnt/nas2"},
+        {.from = (char *)"/posix/Case", .to = (char *)"/var/mnt/case"},
     };
     const map_case cases[] = {
         {"drive letter", S, "D:\\Media\\TV\\Show\\Season 1\\e.mkv", "/var/mnt/tv/Show/Season 1/e.mkv"},
@@ -146,9 +146,9 @@ static void test_unicode_nfc(void)
     /* "Amélie" with é precomposed (NFC, U+00E9) and decomposed (NFD,
      * e + U+0301). */
     const bs_path_rule rules[] = {
-        {.from = "/data/Am\xC3\xA9lie", .to = "/var/mnt/amelie"},
-        {.from = "/films/Am\x65\xCC\x81lie", .to = "/var/mnt/films-amelie"},
-        {.from = "D:\\\xC3\x89t\xC3\xA9", .to = "/var/mnt/ete"},
+        {.from = (char *)"/data/Am\xC3\xA9lie", .to = (char *)"/var/mnt/amelie"},
+        {.from = (char *)"/films/Am\x65\xCC\x81lie", .to = (char *)"/var/mnt/films-amelie"},
+        {.from = (char *)"D:\\\xC3\x89t\xC3\xA9", .to = (char *)"/var/mnt/ete"},
     };
     const map_case cases[] = {
         {"NFC path, NFC rule", R, "/data/Am\xC3\xA9lie/a.mkv", "/var/mnt/amelie/a.mkv"},

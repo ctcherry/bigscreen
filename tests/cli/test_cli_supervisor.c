@@ -10,6 +10,7 @@
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "../test.h"
@@ -61,6 +62,19 @@ static char *app_log(const fixture *f)
 {
     char *text = cli_read_file(f->app_log);
     return text ? text : bs_xstrdup("");
+}
+
+/* The app's pid from its "started pid=" note, or 0 (a failed check) when
+ * there is none: a changed note must never become kill(0, ...), which
+ * signals the test's whole process group. */
+static pid_t started_pid(const fixture *f)
+{
+    char *log = app_log(f);
+    const char *s = strstr(log, "started pid=");
+    long pid = s ? strtol(s + 12, NULL, 10) : 0;
+    free(log);
+    CHECK(pid > 1);
+    return pid > 1 ? (pid_t)pid : 0;
 }
 
 /* How many times the fake app started. */
@@ -218,6 +232,9 @@ static void test_a_launch_while_the_app_is_closing_waits_then_starts(void)
     CHECK(fd >= 0 && flock(fd, LOCK_EX) == 0);
     const char *extra[] = {f.log_var, "FAKE_APP_EXIT=4", NULL};
     cli_proc *p = cli_spawn(f.env, fake_bin(), extra, NULL);
+    /* Running (not still starting up on a loaded box), then given time to
+     * start if it didn't wait. */
+    CHECK(cli_wait_for(f.app_log, "acquiring", 5000));
     usleep(300 * 1000);
     char *log = app_log(&f);
     CHECK_NOT_CONTAINS(log, "started");
@@ -240,9 +257,7 @@ static void test_with_the_parent_killed_the_app_still_answers(void)
     fixture f;
     fixture_init(&f);
     cli_proc *first = start_waiting(&f);
-    char *log = app_log(&f);
-    int child = atoi(strstr(log, "started pid=") + 12);
-    free(log);
+    pid_t child = started_pid(&f);
     cli_proc_signal(first, SIGKILL);
     cli_result r = cli_proc_wait(first);
     cli_result_free(&r);
@@ -252,8 +267,10 @@ static void test_with_the_parent_killed_the_app_still_answers(void)
     CHECK_INT(second.exit_code, 0);
     CHECK(cli_wait_for(f.app_log, "raise token=", 5000));
     cli_result_free(&second);
-    kill(child, SIGTERM);
-    CHECK(cli_wait_for(f.app_log, "term", 5000));
+    if (child > 1) {
+        kill(child, SIGTERM);
+        CHECK(cli_wait_for(f.app_log, "term", 5000));
+    }
     fixture_free(&f);
 }
 
@@ -562,6 +579,35 @@ static void test_bigscreen_with_a_dead_stderr_keeps_its_status_and_restores(void
     fixture_free(&f);
 }
 
+/* The fake app ends itself when the test that started it is gone (a test
+ * that timed out or crashed must not leave it running for ever). Here its
+ * owner is a stand-in process that the test kills. */
+static void test_the_waiting_app_ends_when_its_test_is_gone(void)
+{
+    fixture f;
+    fixture_init(&f);
+    pid_t stand_in = fork();
+    if (stand_in == 0) {
+        pause();
+        _exit(0);
+    }
+    CHECK(stand_in > 1);
+    char *owner = bs_xasprintf("FAKE_APP_OWNER=%d", (int)stand_in);
+    const char *extra[] = {f.log_var, owner, NULL};
+    cli_proc *p = cli_spawn(f.env, fake_bin(), extra, NULL);
+    CHECK(cli_wait_for(f.app_log, "listening yes", 5000));
+    if (stand_in > 1) {
+        kill(stand_in, SIGKILL);
+        waitpid(stand_in, NULL, 0);
+    }
+    CHECK(cli_wait_for(f.app_log, "owner gone", 5000));
+    cli_result r = cli_proc_wait(p);
+    CHECK_INT(r.exit_code, 3);
+    cli_result_free(&r);
+    free(owner);
+    fixture_free(&f);
+}
+
 int main(void)
 {
     RUN(test_a_second_launch_raises_the_first_and_exits_0);
@@ -583,5 +629,6 @@ int main(void)
     RUN(test_bigscreen_launched_twice_raises_the_running_one);
     RUN(test_bigscreen_keeps_its_status_and_the_marker_with_no_compositor);
     RUN(test_bigscreen_with_a_dead_stderr_keeps_its_status_and_restores);
+    RUN(test_the_waiting_app_ends_when_its_test_is_gone);
     return test_report();
 }

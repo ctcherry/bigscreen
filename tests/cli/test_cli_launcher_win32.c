@@ -2,9 +2,12 @@
  * beside it with the same arguments, and passes the app's stdout, stderr
  * and exit code through, with non-ASCII arguments intact. Each case runs
  * the same command through the launcher and straight against the exe, and
- * expects the same answer. Ctrl+C through the launcher needs a real
- * console: it is on the hardware checklist. Meson passes the launcher's
+ * expects the same answer. In a console of its own (Wine's conhost), the
+ * app's UTF-8 shows right on code page 437 and the code page is put back,
+ * after Ctrl+C too; a stock Windows console is on the hardware checklist
+ * (W4). Meson passes the launcher's
  * path in $BIGSCREEN_COM. */
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +16,7 @@
 
 #include "../test.h"
 #include "cli_harness.h"
+#include "cli_harness_os.h"
 
 static const char *com_path(void)
 {
@@ -149,11 +153,146 @@ static void test_output_through_pipes_arrives_whole(void)
     cli_env_free(env);
 }
 
+/* ---- In a console (DC-4) -------------------------------------------------- */
+
+/* The launcher with its stdout and stderr on `console`, our own console,
+ * and the env's folders; its exit code once it ends, or -1 when it hasn't
+ * within `wait_ms`. With `started`, called once it runs (then the wait). */
+static int run_com_in_console(cli_env *env, HANDLE console, const wchar_t *args, int wait_ms,
+                              void (*started)(void))
+{
+    char **vars = cli_os_base_env(env);
+    size_t total = 1;
+    for (char **v = vars; *v; v++)
+        total += strlen(*v) + 1;
+    wchar_t *block = bs_xcalloc(total, sizeof *block);
+    wchar_t *o = block;
+    for (char **v = vars; *v; v++) {
+        o += MultiByteToWideChar(CP_UTF8, 0, *v, -1, o, (int)(total - (size_t)(o - block)));
+        free(*v);
+    }
+    free(vars);
+    wchar_t com[1024], cmd[2048];
+    MultiByteToWideChar(CP_UTF8, 0, com_path(), -1, com, 1024);
+    swprintf(cmd, 2048, L"\"%ls\" %ls", com, args);
+    STARTUPINFOW si = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES};
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = console;
+    si.hStdError = console;
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(com, cmd, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT, block, NULL, &si, &pi)) {
+        fprintf(stderr, "couldn't start bigscreen.com (Windows error %lu)\n", GetLastError());
+        exit(99);
+    }
+    free(block);
+    CloseHandle(pi.hThread);
+    if (started)
+        started();
+    DWORD code = (DWORD)-1;
+    if (WaitForSingleObject(pi.hProcess, (DWORD)wait_ms) == WAIT_OBJECT_0)
+        GetExitCodeProcess(pi.hProcess, &code);
+    else
+        TerminateProcess(pi.hProcess, 1);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+}
+
+/* Whether the console's screen shows `text`. */
+static bool console_shows(HANDLE console, const wchar_t *text)
+{
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (!GetConsoleScreenBufferInfo(console, &info))
+        return false;
+    DWORD cells = (DWORD)info.dwSize.X * (DWORD)info.dwSize.Y, got = 0;
+    wchar_t *screen = bs_xcalloc(cells + 1, sizeof *screen);
+    ReadConsoleOutputCharacterW(console, screen, cells, (COORD){0, 0}, &got);
+    bool found = wcsstr(screen, text) != NULL;
+    if (!found) {
+        /* What it shows instead, without the blank cells. */
+        char shown[2048];
+        size_t n = 0;
+        for (DWORD i = 0; i < got && n + 8 < sizeof shown; i++) {
+            if (screen[i] == L' ' && i + 1 < got && screen[i + 1] == L' ')
+                continue;
+            n += (size_t)WideCharToMultiByte(CP_UTF8, 0, &screen[i], 1, shown + n, 8, NULL, NULL);
+        }
+        shown[n] = '\0';
+        fprintf(stderr, "the console shows: %s\n", shown);
+    }
+    free(screen);
+    return found;
+}
+
+static BOOL CALLBACK keys_window_up(HWND hwnd, LPARAM found)
+{
+    wchar_t title[64];
+    if (IsWindowVisible(hwnd) && GetWindowTextW(hwnd, title, 64) && wcscmp(title, L"bigscreen keys") == 0) {
+        *(bool *)found = true;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* Ctrl+C in the console once `bigscreen keys`'s window is up. */
+static void press_ctrl_c(void)
+{
+    bool up = false;
+    for (int i = 0; i < 300 && !up; i++) {
+        EnumWindows(keys_window_up, (LPARAM)&up);
+        if (!up)
+            Sleep(50);
+    }
+    CHECK(up);
+    CHECK(GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0));
+}
+
+static BOOL WINAPI ignore_ctrl_c(DWORD event) { return event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT; }
+
+/* In a console on a stock code page (437), the app's UTF-8 shows as
+ * written, and the console has its own code page back afterwards: after a
+ * normal exit and after Ctrl+C. Before the fix the console showed
+ * "--caf├⌐-..." for "--café-...". */
+static void test_a_console_shows_utf8_and_gets_its_code_page_back(void)
+{
+    FreeConsole();
+    if (!AllocConsole()) {
+        fprintf(stderr, "couldn't make a console (Windows error %lu)\n", GetLastError());
+        CHECK(false);
+        return;
+    }
+    /* Our own Ctrl+C below is for the launcher. A handler, not
+     * SetConsoleCtrlHandler(NULL, TRUE): children inherit that, and the
+     * launcher would never see Ctrl+C. */
+    SetConsoleCtrlHandler(ignore_ctrl_c, TRUE);
+    SECURITY_ATTRIBUTES inherit = {.nLength = sizeof inherit, .bInheritHandle = TRUE};
+    HANDLE console = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 &inherit, OPEN_EXISTING, 0, NULL);
+    CHECK(console != INVALID_HANDLE_VALUE);
+    CHECK(SetConsoleOutputCP(437));
+    CHECK_INT((int)GetConsoleOutputCP(), 437);
+
+    cli_env *env = cli_env_new();
+    CHECK_INT(run_com_in_console(env, console, L"--café-x", 30000, NULL), 2);
+    CHECK(console_shows(console, L"unknown option \"--café-x\""));
+    CHECK_INT((int)GetConsoleOutputCP(), 437);
+
+    /* Ctrl+C: the launcher closes the app's window, and still puts the
+     * code page back. */
+    CHECK_INT(run_com_in_console(env, console, L"keys", 30000, press_ctrl_c), 0);
+    CHECK_INT((int)GetConsoleOutputCP(), 437);
+
+    CloseHandle(console);
+    SetConsoleCtrlHandler(ignore_ctrl_c, FALSE);
+    FreeConsole();
+    cli_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_stdout_and_exit_0_pass_through);
     RUN(test_stderr_exit_code_and_utf8_args_pass_through);
     RUN(test_utf8_path_argument_opens_the_file);
     RUN(test_output_through_pipes_arrives_whole);
+    RUN(test_a_console_shows_utf8_and_gets_its_code_page_back);
     return test_report();
 }

@@ -125,12 +125,12 @@ static void test_display_and_internal_forms(void)
 /* Home becomes "~" on Linux only: Windows shows the whole path. */
 static void test_paths_display_shortens_home_then_uses_the_style(void)
 {
-    bs_paths posix = {.home = "/home/ann"};
+    bs_paths posix = {.home = (char *)"/home/ann"};
     CHECK_OWNED(bs_paths_display(&posix, P, "/home/ann/.config/bigscreen/config.toml"),
                 "~/.config/bigscreen/config.toml");
     CHECK_OWNED(bs_paths_display(&posix, P, "/etc/bigscreen.toml"), "/etc/bigscreen.toml");
 
-    bs_paths windows = {.home = "C:/Users/ann"};
+    bs_paths windows = {.home = (char *)"C:/Users/ann"};
     CHECK_OWNED(bs_paths_display(&windows, W, "C:/Users/ann/AppData/Roaming/bigscreen/config.toml"),
                 "C:\\Users\\ann\\AppData\\Roaming\\bigscreen\\config.toml");
     CHECK_OWNED(bs_paths_display(&windows, W, "D:/bigscreen.toml"), "D:\\bigscreen.toml");
