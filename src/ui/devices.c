@@ -7,6 +7,8 @@
 #include "core/util.h"
 #include "ui/grid_layout.h"
 #include "ui/hit.h"
+#include "ui/mono.h"
+#include "ui/pad_poll_rules.h"
 #include "ui/pad_watcher.h"
 
 #define MAX_OPEN_PADS 16
@@ -24,8 +26,7 @@ struct bs_devices {
     open_pad pads[MAX_OPEN_PADS];
     int pad_count;
     int unwatched;          /* open pads the watcher can't see */
-    double next_poll_ms;    /* while unwatched > 0 */
-    double recheck_ms;      /* hot-plug recheck; -1 = none */
+    bs_pad_poll poll;       /* when to update the pads (pad_poll_rules.h) */
     bool pointer_shown;
     double pointer_moved_ms;
 };
@@ -34,7 +35,7 @@ bs_devices *bs_devices_start(SDL_Window *window, bool pads)
 {
     bs_devices *d = bs_xcalloc(1, sizeof *d);
     d->window = window;
-    d->recheck_ms = -1;
+    bs_pad_poll_init(&d->poll);
     if (pads)
         bs_devices_enable_pads(d);
     SDL_HideCursor(); /* until the mouse moves */
@@ -139,8 +140,7 @@ static void pad_added(bs_devices *d, SDL_JoystickID id)
     BS_LOG_I("ui", "pad %u connected: %s (%s)", (unsigned)id, SDL_GetGamepadName(pad) ? SDL_GetGamepadName(pad) : "?",
              path ? path : "no device path");
     if (!watched) {
-        if (d->unwatched++ == 0)
-            d->next_poll_ms = 0;
+        d->unwatched++; /* the next pass polls it at once */
         BS_LOG_I("ui", "pad %u %s: polling every %d ms while it is connected", (unsigned)id,
                  bs_pad_watcher_unwatched_why(), BS_PAD_POLL_MS);
     }
@@ -290,25 +290,28 @@ void bs_devices_on_wake(bs_devices *d, double now)
     bool hot = bs_pad_watcher_take_hotplug(d->watcher);
     if (bs_pad_watcher_take_input(d->watcher) || hot)
         SDL_UpdateJoysticks();
-    if (hot)
-        d->recheck_ms = now + BS_PAD_HOTPLUG_RECHECK_MS;
+    if (hot) {
+        int count;
+        const double *delays = bs_pad_watcher_recheck_ms(&count);
+        bs_pad_poll_hotplug(&d->poll, now, delays, count);
+    }
+}
+
+static bs_pad_poll_in poll_in(const bs_devices *d, bool drawing, double now)
+{
+    return (bs_pad_poll_in){.pads_on = d->pads_on,
+                            .drawing = drawing,
+                            .hotplug_source = bs_pad_watcher_hotplug_watched(d->watcher),
+                            .open = d->pad_count,
+                            .unwatched = d->unwatched,
+                            .now_ms = now};
 }
 
 void bs_devices_pass(bs_devices *d, bool drawing, bool playback, double now)
 {
-    if (d->pads_on) {
-        bool update = drawing && d->pad_count > 0;
-        if (d->unwatched > 0 && now >= d->next_poll_ms) {
-            update = true;
-            d->next_poll_ms = now + BS_PAD_POLL_MS;
-        }
-        if (d->recheck_ms >= 0 && now >= d->recheck_ms) {
-            update = true;
-            d->recheck_ms = -1;
-        }
-        if (update)
-            SDL_UpdateJoysticks();
-    }
+    bs_pad_poll_in in = poll_in(d, drawing, now);
+    if (bs_pad_poll_pass(&d->poll, &in))
+        SDL_UpdateJoysticks();
     if (d->pointer_shown &&
         now - d->pointer_moved_ms >= (playback ? BS_POINTER_HIDE_PLAYBACK_MS : BS_POINTER_HIDE_MS))
         hide_pointer(d);
@@ -318,10 +321,8 @@ static double earliest(double a, double b) { return a < 0 ? b : b < 0 ? a : a < 
 
 double bs_devices_next_ms(const bs_devices *d, bool playback)
 {
-    double next = -1;
-    if (d->pads_on && d->unwatched > 0)
-        next = d->next_poll_ms;
-    next = earliest(next, d->recheck_ms);
+    bs_pad_poll_in in = poll_in(d, false, bs_mono_ms()); /* drawing doesn't move the pads' wake */
+    double next = bs_pad_poll_next_ms(&d->poll, &in);
     if (d->pointer_shown)
         next = earliest(next, d->pointer_moved_ms + (playback ? BS_POINTER_HIDE_PLAYBACK_MS : BS_POINTER_HIDE_MS));
     return next;

@@ -33,3 +33,11 @@ W13 (`.scratch/windows-port/hardware-checklist.md`, Result lines) confirms it on
 - `79c63a1` (2026-11-10, ticket 27): 0.00% missed vsyncs in every judged phase, in all 3 runs, one of them after a 4-minute gap.
 
 `BIGSCREEN_DWM_FLUSH` stays as a dev switch. Still unmeasured: the skip path (a driver that blocks in `SwapBuffers`, possibly AMD or Intel, or a window DWM presents by independent flip) is only unit-tested, and winbox can't show a 120 Hz or VRR display.
+
+## Amendment (2026-11-13): finding new pads on every OS (review finding UL-1)
+
+With `SDL_HINT_AUTO_UPDATE_JOYSTICKS=0` SDL finds a new pad only inside `SDL_UpdateJoysticks()`; the hint also turns off SDL's own 3 s enumeration poll while no joystick is open. The text above has a hot-plug source only on Linux (inotify on `/dev/input`), so on Windows a pad that connected while none was open (plugged in after launch, or a wireless pad waking after it slept during a film) was never found until bigscreen restarted. The rule for when the loop calls `SDL_UpdateJoysticks()` and when it wakes for the pads is now one pure file, `src/ui/pad_poll_rules.c`, tested in `tests/ui/test_pad_poll_rules.c`:
+
+- Every frame while drawing with a pad open; every 16 ms while an open pad can't be watched (HIDAPI on Linux, every pad on Windows), as before.
+- Hot-plug sources: Linux, inotify, then one recheck 500 ms later (udev's permissions), as before. Windows: the window's subclass takes `WM_DEVICECHANGE` (registered for every device interface class, plus the `DBT_DEVNODES_CHANGED` broadcast), wakes the loop, and the loop checks again 350 ms and 2.1 s later, because SDL's own thread raises its "devices changed" flag 300 ms and 2 s after the message. A later message replaces the pending rechecks. Idle with no pad open still costs no wakeups.
+- A backstop: while pads are on, no hot-plug source works (Windows without the device notification, Linux when the watcher or its inotify couldn't start, or its thread stopped) and no 16 ms poll is running, the loop calls `SDL_UpdateJoysticks()` every 3 s, as SDL itself would. That is 0.33 wakeups a second, inside the idle bar.

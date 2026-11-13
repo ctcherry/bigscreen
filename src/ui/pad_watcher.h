@@ -10,10 +10,12 @@
  * the loop polls instead while one is connected (bs_pad_watcher_polling).
  * An idle pad on evdev costs no wakeups.
  *
- * The watcher is Linux-only (pad_watcher_linux.c). Windows has no wake to
- * watch (spec module 16): pad_watcher_win32.c starts nothing, so every
- * open pad is polled every BS_PAD_POLL_MS, as an unwatched pad is on
- * Linux, and idle with no pad open costs nothing.
+ * The watcher thread is Linux-only (pad_watcher_linux.c). Windows has no
+ * pad input to watch (spec module 16): pad_watcher_win32.c starts nothing,
+ * so every open pad is polled every BS_PAD_POLL_MS, as an unwatched pad is
+ * on Linux. Its hot-plug source is the window's WM_DEVICECHANGE
+ * (window_os_win32.c), so idle with no pad open costs nothing there
+ * either. When and how often the loop updates the pads: pad_poll_rules.h.
  */
 #ifndef BS_UI_PAD_WATCHER_H
 #define BS_UI_PAD_WATCHER_H
@@ -21,11 +23,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* How often the loop updates the pads while one can't be watched. */
-#define BS_PAD_POLL_MS 16
-/* Hot-plug: udev may set a new node's permissions a moment after it
- * appears, so the loop checks again this long after inotify fires. */
-#define BS_PAD_HOTPLUG_RECHECK_MS 500
+#include "ui/pad_poll_rules.h"
 
 typedef struct bs_pad_watcher bs_pad_watcher;
 
@@ -46,6 +44,20 @@ const char *bs_pad_watcher_unwatched_why(void);
  * (SDL_UpdateJoysticks is due), and whether /dev/input changed (hot-plug). */
 bool bs_pad_watcher_take_input(bs_pad_watcher *w);
 bool bs_pad_watcher_take_hotplug(bs_pad_watcher *w);
+/* Whether a hot-plug source works (pad_poll_rules.h's backstop runs
+ * while none does): Linux, inotify on /dev/input in a running watcher;
+ * Windows, the window taking WM_DEVICECHANGE. */
+bool bs_pad_watcher_hotplug_watched(const bs_pad_watcher *w);
+/* How long after a hot-plug the loop checks again, in ms (count in
+ * *count). Linux: udev may set a new node's permissions a moment after it
+ * appears. Windows: SDL raises its "devices changed" flag 300 ms and 2 s
+ * after the message. */
+const double *bs_pad_watcher_recheck_ms(int *count);
+/* Windows only, from the window's subclass (window_os_win32.c) on the
+ * loop thread: whether it takes WM_DEVICECHANGE, and that one came (a
+ * hot-plug: wakes the loop). */
+void bs_pad_watcher_device_listener(bool on);
+void bs_pad_watcher_device_changed(void);
 /* The watcher's own wakeups so far (for the idle measurement). */
 unsigned long bs_pad_watcher_wakeups(const bs_pad_watcher *w);
 
