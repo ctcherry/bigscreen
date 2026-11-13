@@ -83,6 +83,26 @@ wchar_t *bs_win32_wide_path(const char *path)
     return lf;
 }
 
+char *bs_win32_short_form(const char *path)
+{
+    const char *rest = path;
+    bool unc = false;
+    if (strncmp(path, "\\\\?\\", 4) == 0) {
+        if (_strnicmp(path + 4, "UNC\\", 4) == 0) {
+            rest = path + 8; /* server\share\... */
+            unc = true;
+        } else if (path[4] && path[5] == ':') {
+            rest = path + 4;
+        }
+    }
+    size_t len = strlen(rest) + 1;
+    char *out = xmalloc(len + (unc ? 2 : 0));
+    if (unc)
+        memcpy(out, "\\\\", 2);
+    memcpy(out + (unc ? 2 : 0), rest, len);
+    return out;
+}
+
 char *bs_win32_utf8(const wchar_t *text)
 {
     int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, NULL, 0, NULL, NULL);

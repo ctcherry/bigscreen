@@ -12,6 +12,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "platform/net_os.h"
 #include "platform/net_queue.h"
 
 #define MAX_BODY (256 * 1024 * 1024)
@@ -104,7 +105,10 @@ static char *connect_detail(CURL *curl, CURLcode rc)
     case BS_SOCKERR_HOSTUNREACH: return bs_xstrdup("host unreachable");
     case BS_SOCKERR_NETUNREACH: return bs_xstrdup("network unreachable");
     case 0: return bs_xstrdup("couldn't connect");
-    default: return bs_xstrdup(strerror((int)os_errno));
+    default: {
+        char buf[64];
+        return bs_xstrdup(bs_net_os_strerror(os_errno, buf));
+    }
     }
 }
 

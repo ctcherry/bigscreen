@@ -5,6 +5,7 @@
  * deliver no more than its budget. Drives the real network thread
  * (net_curl.c, http_curl.c) against the CLI harness's fake source, which
  * answers one connection at a time after a delay. */
+#include <errno.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,6 +18,8 @@
 #include "core/util.h"
 #include "platform/http_curl.h"
 #include "platform/net_curl.h"
+#include "platform/net_os.h"
+#include "compat.h"
 
 #define KEY "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 
@@ -178,6 +181,19 @@ static void test_shutdown_ends_every_waiting_request_once(void)
     CHECK_INT(atomic_load(&dones), 40);
 }
 
+/* XC-10, PL-21: a socket error reads as words on both OSes. On Windows it
+ * is a Winsock code, which strerror called "Unknown error"; it is worded
+ * as glibc words its errno twin. */
+static void test_socket_errors_read_as_words(void)
+{
+    char buf[64];
+    CHECK_STR(bs_net_os_strerror(BS_SOCKERR_TIMEDOUT, buf), "Connection timed out");
+    CHECK_STR(bs_net_os_strerror(BS_SOCKERR_CONNRESET, buf), "Connection reset by peer");
+    CHECK_STR(bs_net_os_strerror(BS_SOCKERR_CONNREFUSED, buf), "Connection refused");
+    const char *other = bs_net_os_strerror(99999, buf);
+    CHECK(other && other[0]);
+}
+
 int main(void)
 {
     env = cli_env_new();
@@ -188,6 +204,7 @@ int main(void)
     RUN(test_a_turn_delivers_no_more_than_its_budget);
     RUN(test_a_requests_timeout_starts_when_it_is_sent);
     RUN(test_shutdown_ends_every_waiting_request_once);
+    RUN(test_socket_errors_read_as_words);
     free(url);
     cli_source_set_delay_ms(source, 0);
     cli_env_free(env);

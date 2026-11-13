@@ -54,8 +54,11 @@ net_queue_dep = declare_dependency(
 
 # The Catalog Source HTTP port over libcurl, kept apart so core tests never
 # link libcurl.
+# The socket error's words are per OS (net_os_*.c): errno or Winsock.
+net_os_source = files(host_system == 'windows' ? 'net_os_win32.c' : 'net_os_posix.c')
+
 bigscreen_http_curl = static_library('bigscreen_http_curl',
-  files('http_curl.c', 'net_curl.c'),
+  files('http_curl.c', 'net_curl.c') + net_os_source,
   include_directories: src_inc,
   dependencies: [core_dep, net_queue_dep, curl_dep, threads_dep],
 )
