@@ -91,5 +91,8 @@ extern const bs_art_backend_ops bs_art_pack_ops; /* art_store_pack.c */
 /* The pack compacts at idle once its dead bytes pass this (32 MB) and a
  * quarter of the pack. Tests lower it. */
 extern long long bs_art_pack_compact_dead;
+/* Tests only: called where compaction has let go of the store's lock and not
+ * yet taken it again for the swap, so a test can close the store there. */
+extern void (*bs_art_pack_compact_swap_hook)(void);
 
 #endif

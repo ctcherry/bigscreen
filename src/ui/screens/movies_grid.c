@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "core/util.h"
 #include "ui/accent.h"
 #include "ui/cards.h"
 #include "ui/grid_layout.h"
@@ -49,7 +50,7 @@ typedef struct grid_paint {
 
 static void *create(void)
 {
-    grid_paint *p = calloc(1, sizeof(grid_paint));
+    grid_paint *p = bs_xcalloc(1, sizeof(grid_paint));
     if (p)
         p->fade_end = -1;
     return p;

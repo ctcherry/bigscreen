@@ -9,6 +9,7 @@
  */
 #include <stdlib.h>
 
+#include "core/util.h"
 #include "ui/accent.h"
 #include "ui/hit.h"
 #include "ui/backdrop.h"
@@ -47,7 +48,7 @@ typedef struct page_paint {
 
 static void *create(void)
 {
-    page_paint *p = calloc(1, sizeof(page_paint));
+    page_paint *p = bs_xcalloc(1, sizeof(page_paint));
     if (p) {
         p->focus = -1;
         p->fade_end = -1;

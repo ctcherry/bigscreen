@@ -1,3 +1,4 @@
+#include "core/util.h"
 #include "ui/hit.h"
 #include "ui/rail.h"
 
@@ -32,7 +33,7 @@ struct bs_rail_paint {
     bs_tween ring_y; /* centre of the focus ring's row */
 };
 
-bs_rail_paint *bs_rail_paint_create(void) { return calloc(1, sizeof(bs_rail_paint)); }
+bs_rail_paint *bs_rail_paint_create(void) { return bs_xcalloc(1, sizeof(bs_rail_paint)); }
 void bs_rail_paint_destroy(bs_rail_paint *p) { free(p); }
 
 /* The "N notices" entry (index BS_RAIL_ENTRY_COUNT) sits alone at the bottom. */

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "core/util.h"
 #include "ui/accent.h"
 #include "ui/hit.h"
 #include "ui/gfx.h"
@@ -25,7 +26,7 @@
 #define BTN_GAP 40.0f
 #define BTN_Y 820.0f
 
-static void *create(void) { return calloc(1, 1); }
+static void *create(void) { return bs_xcalloc(1, 1); }
 static void destroy(void *state) { free(state); }
 static void update(void *state, const bs_screen_model *m, double now, bool entered) {}
 static double animations_end(const void *state, double now) { return -1; }
