@@ -15,7 +15,10 @@
 # --debug-only) on this tree and refuses to build if that fails.
 # BIGSCREEN_BUNDLE_SKIP_CHECK=1 skips it for an emergency, and BUILD.txt
 # then says so. Only tracked files (`git ls-files`, as they are in the
-# working tree) and .bigscreen-commit reach the build, through a staging copy.
+# working tree) and .bigscreen-commit reach the build, through a staging copy
+# at a fixed path ($BIGSCREEN_FLATPAK_STATE/stage), so flatpak-builder's
+# module cache, which it keys by the manifest's path, serves every checkout.
+# $BIGSCREEN_FLATPAK_JOBS limits flatpak-builder's parallel jobs.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -28,7 +31,7 @@ install_here=false
 for arg in "$@"; do
     case "$arg" in
         --install) install_here=true ;;
-        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
         *) echo "build-bundle.sh: unknown argument: $arg" >&2; exit 2 ;;
     esac
 done
@@ -73,8 +76,9 @@ mkdir -p "$stage"
 trap 'rm -rf "$stage"' EXIT
 (
     cd "$repo_root"
-    # Tracked files still present (a deleted, uncommitted file is left out).
-    git ls-files -z --cached | while IFS= read -r -d '' f; do
+    # Tracked files still present (a deleted, uncommitted file is left out),
+    # minus the tickets and agent folders, which the build never reads.
+    git ls-files -z --cached -- . ':!.scratch' ':!.claude' ':!.agents' | while IFS= read -r -d '' f; do
         if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi
     done | tar --null --no-recursion -T - -cf -
 ) | tar -C "$stage" -xf -
@@ -88,6 +92,7 @@ flatpak-builder \
     --ccache \
     --force-clean \
     --default-branch=master \
+    ${BIGSCREEN_FLATPAK_JOBS:+--jobs="$BIGSCREEN_FLATPAK_JOBS"} \
     "$state/build-dir" "$stage/packaging/flatpak/$app_id.yml"
 
 flatpak build-bundle \
