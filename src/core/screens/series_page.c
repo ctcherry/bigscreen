@@ -437,6 +437,14 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
             p->row++;
             return true;
         }
+        /* first / last: the ends of the Season's Episode list (CS-4). */
+        int end = bs_action_list_end(a, (int)tab->count);
+        if (end >= 0) {
+            if (p->row == (size_t)end)
+                return false;
+            p->row = (size_t)end;
+            return true;
+        }
         if (a == BS_ACTION_SELECT && p->row < tab->count) {
             size_t ep = tab->rows[p->row].first;
             if (!p->gone && playable(p, ep))

@@ -232,6 +232,15 @@ bs_grid_result bs_poster_grid_on_action(bs_core *core, bs_poster_grid *pg, bs_ac
         save_prefs(core, pg);
         return BS_GRID_PREFS_CHANGED;
     }
+    /* first / last: the first or last poster from any zone (CS-4). */
+    int end = bs_action_list_end(action, pg->count);
+    if (action == BS_ACTION_FIRST || action == BS_ACTION_LAST) {
+        if (end < 0 || (pg->zone == BS_GRID_ZONE_GRID && pg->focus == end))
+            return BS_GRID_IGNORED;
+        pg->zone = BS_GRID_ZONE_GRID;
+        pg->focus = end;
+        return BS_GRID_HANDLED;
+    }
     switch (pg->zone) {
     case BS_GRID_ZONE_HEADER:
         return on_header(core, pg, action);

@@ -552,6 +552,34 @@ static void test_left_and_back_leave_the_strip_without_jumping(void)
     test_env_free(env);
 }
 
+/* first / last from the header or the strip land in the grid (CS-4, batch 12 answer 5). */
+static void test_first_and_last_from_the_header_or_the_strip_land_in_the_grid(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_movies(env, lettered, 5);
+    press(core, BS_ACTION_UP);
+    CHECK(focus_in_header(core));
+    press(core, BS_ACTION_LAST);
+    CHECK(!focus_in_header(core));
+    CHECK_STR(focused_title(core), "Zodiac");
+    press(core, BS_ACTION_UP);
+    CHECK(focus_in_header(core));
+    press(core, BS_ACTION_FIRST);
+    CHECK_STR(focused_title(core), "1917");
+    press_n(core, BS_ACTION_RIGHT, 5); /* along the row, then into the strip */
+    CHECK(focus_on_strip(core));
+    press(core, BS_ACTION_FIRST);
+    CHECK(!focus_on_strip(core));
+    CHECK_STR(focused_title(core), "1917");
+    press_n(core, BS_ACTION_RIGHT, 5);
+    CHECK(focus_on_strip(core));
+    press(core, BS_ACTION_LAST); /* Zodiac is focused behind the strip: still to the grid */
+    CHECK(!focus_on_strip(core));
+    CHECK_STR(focused_title(core), "Zodiac");
+    CHECK_INT(top_kind(core), BS_SCREEN_movies_grid);
+    test_env_free(env);
+}
+
 static void test_the_letter_step_api_moves_between_letters_that_have_titles(void)
 {
     test_env *env = test_env_new();
@@ -710,5 +738,6 @@ int main(void)
     RUN(test_the_bench_reads_each_grids_saved_sort_and_filter);
     RUN(test_household_writes_count_the_householders_state_not_a_syncs);
     RUN(test_the_series_grid_moves_and_opens_like_the_movies_grid);
+    RUN(test_first_and_last_from_the_header_or_the_strip_land_in_the_grid);
     return test_report();
 }

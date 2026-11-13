@@ -77,5 +77,8 @@ const char *bs_action_name(bs_action action);
 bool bs_action_from_name(const char *name, bs_action *out);
 /* up/down/left/right */
 bool bs_action_is_direction(bs_action action);
+/* Where `first` and `last` go in a list of `count` items: 0 for first,
+ * count - 1 for last; -1 for any other Action or an empty list. */
+int bs_action_list_end(bs_action action, int count);
 
 #endif

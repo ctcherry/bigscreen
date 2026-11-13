@@ -104,6 +104,10 @@ bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_even
     case BS_ACTION_PAGE_UP:
     case BS_ACTION_PAGE_DOWN:
         return true; /* the hidden content is not paged under the rail (CS-9) */
+    case BS_ACTION_FIRST: /* the rail's first / last entry (CS-4) */
+    case BS_ACTION_LAST:
+        rail->cursor = bs_action_list_end(event->action, entry_count(core));
+        return true;
     default:
         return false;
     }

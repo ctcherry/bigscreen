@@ -29,3 +29,14 @@ bool bs_action_is_direction(bs_action action)
     return action == BS_ACTION_UP || action == BS_ACTION_DOWN || action == BS_ACTION_LEFT ||
            action == BS_ACTION_RIGHT;
 }
+
+int bs_action_list_end(bs_action action, int count)
+{
+    if (count <= 0)
+        return -1;
+    if (action == BS_ACTION_FIRST)
+        return 0;
+    if (action == BS_ACTION_LAST)
+        return count - 1;
+    return -1;
+}
