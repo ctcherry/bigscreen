@@ -68,6 +68,12 @@ void test_open_section(bs_core *core, bs_rail_section section);
 extern int test_start_section;
 void test_env_stop(test_env *env);
 
+/* Ticks the core while its next deadline is due on the fake clock (at or
+ * before the clock's monotonic time), at most 1,000 times: the Search
+ * Index's slices after a Titles change, a check waiting to start. The
+ * clock does not move. */
+void test_settle(test_env *env);
+
 /* Ticket 68: Back or stop during playback asks "Stop watching?" (Keep
  * watching focused). This answers Stop, as the Household would: Right,
  * then OK. False (and nothing pressed) when the dialog isn't up. Test

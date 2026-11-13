@@ -68,6 +68,11 @@ struct bs_core {
     int64_t first_retry_due_ms; /* monotonic; the failed variant's 30 s retry; -1 = none */
 
     bs_playback *playback; /* the Playback Controller (playback.c) */
+    /* The Search Index (bs_core_search_index): built in slices at idle. */
+    bs_search_index *search_index;     /* what Search uses; NULL until the first build ends */
+    bs_search_builder *search_builder; /* a build under way; NULL = none */
+    bool search_stale;                 /* Titles changed since the index (or the build) began */
+    uint64_t search_generation;        /* indexes swapped in so far */
     /* Ticket 20 */
     bs_notices *notices;
     bs_bg_checks *checks;
@@ -344,6 +349,8 @@ static void notify_data_changed(bs_core *core, unsigned changes)
     for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
         if (core->is_parked[k])
             core->parked[k].stale |= changes & ops_of(&core->parked[k])->reloads_on;
+    if (changes & BS_CHANGE_TITLES)
+        core->search_stale = true; /* rebuilt at idle; Search keeps the old one until then */
     core->model_dirty = true;
     bs_core_rail_if_nothing_to_focus(core);
 }
@@ -502,6 +509,7 @@ bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags)
         return NULL;
     }
     core->checks_due = init->run_background_checks;
+    core->search_stale = true; /* the first build starts on the first tick */
     /* Home is the start screen. It shows the local catalog at once; the
      * startup sync then brings it up to date. With nothing ever synced
      * (the first launch, or the cache deleted) there is nothing to draw it
@@ -576,6 +584,9 @@ void bs_core_close(bs_core *core)
     bs_notices_free(core->notices);
     bs_bg_checks_free(core->checks);
     bs_sync_runner_free(core->sync);
+    /* After the screens have left: Search dropped its own reference. */
+    bs_search_builder_free(core->search_builder);
+    bs_search_index_free(core->search_index);
     bs_model_clear(&core->model);
     sqlite3_close(core->catalog);
     free(core);
@@ -899,6 +910,74 @@ void bs_core_on_display_back(bs_core *core, const char *name)
         core->model_dirty = true;
 }
 
+/* ---- The Search Index -------------------------------------------------------- */
+
+/* A build to start or carry on, and nothing holds it back: a film starting,
+ * in its hold or playing holds it, as it holds a sync (ADR 0008). */
+static bool search_work_pending(const bs_core *core)
+{
+    return core->config && core->catalog && !bs_playback_holds_sync(core->playback) &&
+           (core->search_stale || core->search_builder);
+}
+
+static void search_index_swap(bs_core *core, bs_search_index *index)
+{
+    bs_search_index *old = core->search_index;
+    core->search_index = index;
+    core->search_generation++;
+    bs_search_index_free(old); /* Search holds its own reference until it moves over */
+    core->model_dirty = true;  /* a Search on screen re-runs its query */
+}
+
+/* One slice, last in bs_core_tick (so a startup sync answered inside its
+ * start and the rebuild it causes land in the same tick). */
+static void search_index_tick(bs_core *core)
+{
+    if (!search_work_pending(core))
+        return;
+    if (core->search_stale && core->search_builder) { /* the catalog moved under it: start over */
+        bs_search_builder_free(core->search_builder);
+        core->search_builder = NULL;
+    }
+    if (!core->search_builder) {
+        core->search_builder = bs_search_builder_new();
+        core->search_stale = false;
+    }
+    if (bs_search_builder_step(core->search_builder, core->catalog, BS_SEARCH_INDEX_SLICE_TITLES))
+        return;
+    bs_search_index *index = bs_search_builder_finish(core->search_builder);
+    core->search_builder = NULL;
+    search_index_swap(core, index);
+}
+
+bs_search_index *bs_core_search_index(bs_core *core)
+{
+    if (core->search_index)
+        return core->search_index;
+    /* Search was reached and typed in before the first idle build ended (or
+     * before the first tick): finish it now. A build the catalog moved under
+     * is started over, whole. */
+    int64_t t0 = monotonic_now(core);
+    bs_search_index *index;
+    if (core->search_builder && !core->search_stale) {
+        while (bs_search_builder_step(core->search_builder, core->catalog, BS_SEARCH_INDEX_SLICE_TITLES))
+            ;
+        index = bs_search_builder_finish(core->search_builder);
+    } else {
+        bs_search_builder_free(core->search_builder);
+        index = bs_search_index_build(core->catalog);
+    }
+    core->search_builder = NULL;
+    core->search_stale = false;
+    search_index_swap(core, index);
+    BS_LOG_I("search", "Search Index built on demand: %zu Titles in %lld ms", bs_search_index_title_count(index),
+             (long long)(monotonic_now(core) - t0));
+    return index;
+}
+
+bs_search_index *bs_core_search_index_ready(const bs_core *core) { return core->search_index; }
+uint64_t bs_core_search_index_generation(const bs_core *core) { return core->search_generation; }
+
 /* ---- Time ------------------------------------------------------------------- */
 
 static int64_t earliest(int64_t a, int64_t b) { return a < 0 ? b : b < 0 ? a : a < b ? a : b; }
@@ -923,7 +1002,8 @@ int64_t bs_core_next_deadline_ms(const bs_core *core)
     if (core->help_open)
         next = earliest(next, core->help_due_ms);
     next = earliest(next, bs_edge_scroll_deadline(&core->edge));
-    return core->checks_due ? monotonic_now(core) : next;
+    /* A check to start, or a Search Index slice to run: tick again at once. */
+    return core->checks_due || search_work_pending(core) ? monotonic_now(core) : next;
 }
 
 /* ---- Notices ------------------------------------------------------------------- */
@@ -1134,6 +1214,7 @@ void bs_core_tick(bs_core *core)
     if (core->help_open && now >= core->help_due_ms)
         help_set(core, false); /* no input for BS_HELP_TIMEOUT_MS */
     bs_edge_scroll_tick(core, &core->edge, now);
+    search_index_tick(core);
 }
 
 /* ---- Screen Model ------------------------------------------------------------ */

@@ -30,8 +30,10 @@
  * Up from the results' top row goes back to the keyboard.
  *
  * The query, results and focus live in this screen's state, which the
- * section switch keeps while bigscreen runs. The index is rebuilt (lazily,
- * when next needed) after the catalog changes.
+ * section switch keeps while bigscreen runs. The index is the core's
+ * (bs_core_search_index), rebuilt at idle after the catalog changes; this
+ * screen holds a reference to the one its hits came from and moves to a new
+ * one when the core has swapped it in, re-running the query.
  *
  * The results grid moves focus with the grids' bs_poster_grid_move, at its
  * own four columns (the posters sit beside the keyboard).
@@ -59,8 +61,7 @@
 typedef enum area { AREA_KEYBOARD, AREA_RESULTS } area;
 
 typedef struct search_state {
-    bs_search_index *index; /* NULL until first needed */
-    bool stale;
+    bs_search_index *index; /* a retained reference; NULL until first needed */
     char query[MAX_QUERY_BYTES + 1];
     size_t query_len;
     bs_search_hits hits;
@@ -117,13 +118,6 @@ static int key_move(int key, bs_action action)
 
 /* ---- The query ------------------------------------------------------------------ */
 
-static void free_hits_and_index(search_state *s)
-{
-    bs_search_hits_clear(&s->hits);
-    bs_search_index_free(s->index);
-    s->index = NULL;
-}
-
 static bool query_is_blank(const search_state *s)
 {
     for (size_t i = 0; i < s->query_len; i++)
@@ -149,16 +143,17 @@ static void run_query(search_state *s, const char *keep_key)
         s->area = AREA_KEYBOARD;
 }
 
-/* Rebuilds the index if the catalog changed since it was built. */
-static void ensure_fresh(const bs_core *core, search_state *s)
+/* Moves to the core's index when it has changed, re-running the query. The
+ * selected result stays on the same Title when it is still a hit. */
+static void use_index(search_state *s, bs_search_index *index)
 {
-    if (s->index && !s->stale)
+    if (!index || index == s->index)
         return;
-    char *keep = s->area == AREA_RESULTS && s->result < (int)s->hits.count ? bs_xstrdup(s->hits.items[s->result].key)
-                                                                          : NULL;
-    free_hits_and_index(s);
-    s->index = bs_search_index_build(bs_core_library_db(core));
-    s->stale = false;
+    /* The old index is still alive: this screen holds a reference to it. */
+    char *keep = s->result < (int)s->hits.count ? bs_xstrdup(s->hits.items[s->result].key) : NULL;
+    bs_search_hits_clear(&s->hits);
+    bs_search_index_free(s->index);
+    s->index = bs_search_index_retain(index);
     run_query(s, keep);
     free(keep);
 }
@@ -201,27 +196,22 @@ static void clear_query(search_state *s)
 static void enter(bs_core *core, bs_screen *screen, const void *params)
 {
     search_state *s = bs_xcalloc(1, sizeof *s);
-    s->stale = true;
     screen->state = s; /* focus starts on "A" (key 0) */
 }
 
 static void leave(bs_core *core, bs_screen *screen)
 {
     search_state *s = screen->state;
-    free_hits_and_index(s);
+    bs_search_hits_clear(&s->hits);
+    bs_search_index_free(s->index);
     free(s);
     screen->state = NULL;
-}
-
-static void on_data_changed(bs_core *core, bs_screen *screen)
-{
-    ((search_state *)screen->state)->stale = true;
 }
 
 static bool on_text(bs_core *core, bs_screen *screen, const char *utf8)
 {
     search_state *s = screen->state;
-    ensure_fresh(core, s);
+    use_index(s, bs_core_search_index(core));
     bool typed = false;
     /* One code point at a time, so a composed string types as it arrives.
      * Control characters and "/" (the Search Action) never type. */
@@ -273,10 +263,31 @@ static void press_key(search_state *s, int key)
     }
 }
 
+/* Whether the hit's Title is still in the Library, by its page's getter. */
+static bool still_in_library(const bs_core *core, const bs_search_hit *hit)
+{
+    sqlite3 *db = bs_core_library_db(core);
+    bool found;
+    if (hit->is_series) {
+        bs_library_series series;
+        bs_library_series_details d;
+        found = bs_library_series_get(db, hit->key, &series, &d);
+        bs_library_series_free(&series);
+        bs_library_series_details_clear(&d);
+    } else {
+        bs_library_movie movie;
+        bs_library_movie_details d;
+        found = bs_library_movie_get(db, hit->key, &movie, &d);
+        bs_library_movie_free(&movie);
+        bs_library_movie_details_clear(&d);
+    }
+    return found;
+}
+
 static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *event)
 {
     search_state *s = screen->state;
-    ensure_fresh(core, s);
+    use_index(s, bs_core_search_index(core));
     bs_action action = event->action;
 
     /* Moving or choosing keeps the query and drops its selection; a press
@@ -321,6 +332,10 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
     /* Results. */
     if (action == BS_ACTION_SELECT) {
         const bs_search_hit *hit = &s->hits.items[s->result];
+        /* Between a sync and the index's swap a hit may have just left the
+         * Library: it opens nothing. */
+        if (!still_in_library(core, hit))
+            return false;
         if (hit->is_series) {
             bs_core_push_screen(core, BS_SCREEN_series_page, &(bs_series_page_params){.series_key = hit->key});
         } else {
@@ -402,7 +417,7 @@ static void build_info(const bs_core *core, const bs_search_hit *hit, bs_screen_
 static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_model *model)
 {
     search_state *s = screen->state;
-    ensure_fresh(core, s);
+    use_index(s, bs_core_search_index_ready(core));
 
     int field = bs_model_add_section(model, BS_SECTION_ROW, "Search", 0);
     bs_model_item *query = bs_model_add_item(model, field, BS_CARD_TEXT, BS_SUBJECT_NONE, NULL);
@@ -450,7 +465,7 @@ static bool on_focus(bs_core *core, bs_screen *screen, bs_section_kind kind, int
 {
     (void)section;
     search_state *s = screen->state;
-    ensure_fresh(core, s);
+    use_index(s, bs_core_search_index(core));
     if (kind == BS_SECTION_KEYBOARD && item < KEY_COUNT) {
         s->area = AREA_KEYBOARD;
         s->key = item;
@@ -469,8 +484,6 @@ const bs_screen_ops bs_screen_search = {
     .enter = enter,
     .leave = leave,
     .on_action = on_action,
-    .on_data_changed = on_data_changed,
-    .reloads_on = BS_CHANGE_TITLES,
     .on_text = on_text,
     .build_model = build_model,
     .on_focus = on_focus,

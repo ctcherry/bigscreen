@@ -198,6 +198,16 @@ bs_core *test_env_launch(test_env *env)
     return opened(env->core);
 }
 
+void test_settle(test_env *env)
+{
+    for (int i = 0; i < 1000 && env->core; i++) {
+        int64_t due = bs_core_next_deadline_ms(env->core);
+        if (due < 0 || due > env->clock.monotonic_ms)
+            return;
+        bs_core_tick(env->core);
+    }
+}
+
 void test_env_stop(test_env *env)
 {
     bs_core_close(env->core);

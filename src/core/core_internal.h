@@ -12,6 +12,7 @@
 #include "core/library.h"
 #include "core/notices.h"
 #include "core/screen_model.h"
+#include "core/search_index.h"
 #include "core/util.h"
 #include "core/screens/screen_kind.h"
 
@@ -112,6 +113,20 @@ uint64_t bs_core_reload_count(const bs_core *core);
  * hidden (ticket 17, CS-1); the Series page relies on seeing it with itself
  * on top (tickets 14 and 45). */
 bool bs_core_change_while_hidden(const bs_core *core);
+/* The Search Index (search_index.h), owned by the core: built at idle in
+ * slices of BS_SEARCH_INDEX_SLICE_TITLES from bs_core_tick, never while a
+ * film holds syncs, and rebuilt only after a BS_CHANGE_TITLES change. Until
+ * a rebuild ends the previous index stays in use (ADR 0008's amendment on
+ * slices).
+ * bs_core_search_index never returns NULL: if no index is ready yet, what is
+ * left of the first build is done now and logged (normally the core built it
+ * at idle long before). The caller keeps the index alive with
+ * bs_search_index_retain. */
+bs_search_index *bs_core_search_index(bs_core *core);
+/* The ready index, or NULL. For build_model, which may not change the core. */
+bs_search_index *bs_core_search_index_ready(const bs_core *core);
+/* How many indexes have been swapped in so far: the test knob. */
+uint64_t bs_core_search_index_generation(const bs_core *core);
 /* Refresh catalog (the Menu on Home, ticket 17): a full sweep of both
  * sources now, or as soon as the check each has in flight ends. */
 void bs_core_refresh_catalog(bs_core *core);
