@@ -25,6 +25,18 @@
 #define BS_SOCKERR_NETUNREACH ENETUNREACH
 #endif
 
+/* Two errnos a dead network share answers on POSIX (a CIFS mount whose
+ * server is gone: EHOSTDOWN, ESTALE) that Windows' CRT doesn't have. The
+ * Windows fs adapter answers EHOSTUNREACH for a server that is down or a
+ * connection that dropped (osfile_win32.c), so there they are that. */
+#if defined(_WIN32)
+#define BS_EHOSTDOWN EHOSTUNREACH
+#define BS_ESTALE EHOSTUNREACH
+#else
+#define BS_EHOSTDOWN EHOSTDOWN
+#define BS_ESTALE ESTALE
+#endif
+
 /* localtime_r: POSIX's name, UCRT's localtime_s (arguments swapped). */
 #if defined(_WIN32)
 #define bs_localtime_r(t, tm) (localtime_s((tm), (t)) == 0 ? (tm) : NULL)

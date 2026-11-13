@@ -62,7 +62,11 @@ static char *quoted_codec(const char *text)
 }
 
 /* What mpv logs for each, most specific first (checked against the last
- * error mpv logged for the file, then against its end-file error). */
+ * error mpv logged for the file, then against its end-file error).
+ * Damaged's needles are phrases, not lone words: "packet" and "broken"
+ * alone also match lines a healthy file logs ("Too many packets in the
+ * demuxer packet queues", "Discarding potentially broken or useless
+ * index"). */
 static const char *const not_found[] = {"no such file", NULL};
 static const char *const permission[] = {"permission denied", "operation not permitted", NULL};
 static const char *const read_error[] = {"input/output error", "read error", "i/o error", NULL};
@@ -72,7 +76,8 @@ static const char *const not_video[] = {"failed to recognize file format", "unre
                                         "no audio or video", "no video or audio", NULL};
 static const char *const damaged[] = {"invalid data", "corrupt", "damaged", "incomplete file", "truncated",
                                       "beyond end of file", "ebml", "invalid nal", "error while decoding",
-                                      "parsing failed", "broken", "packet", NULL};
+                                      "parsing failed", "broken frame", "broken file", "invalid packet",
+                                      "bad packet", NULL};
 
 static bs_failure classify(const char *text, char **codec)
 {

@@ -14,6 +14,7 @@
 #include "ui/hdmi_eld.h"
 #include "ui/log_repeat.h"
 #include "ui/mpv_cache.h"
+#include "ui/mpv_last_error.h"
 #include "ui/mpv_stop.h"
 
 /* Observed properties, by reply id. */
@@ -75,9 +76,10 @@ struct bs_mpv_player {
     bool awaiting_start;   /* loadfile sent, its start-file not seen yet */
     int64_t current_entry; /* its playlist entry; 0 = none (stopped) */
     bool restarted;        /* its first playback-restart was seen */
-    /* Ticket 21. The last error or warning mpv logged since the load, for
-     * classifying a failure (bs_player_event.detail). */
-    char last_error[256];
+    /* Ticket 21. The last error and the last warning mpv logged since the
+     * load, kept apart with when each came: an end-file's detail is a
+     * recent error only (mpv_last_error.h). */
+    bs_mpv_last_error last_error;
     /* A stop whose end-file hasn't come: on a hung Media Share mpv's
      * demuxer thread sits in a kernel read that `stop` can't interrupt,
      * and that handle never plays again, and mpv_terminate_destroy would
@@ -329,7 +331,7 @@ static int port_load(void *self, const bs_player_load *load)
     if (p->release_on && !p->sink)
         p->sink = bs_audio_sink_create(on_sink_done, p); /* connected on the first Play (ticket 52c) */
     log_cache(p);
-    p->last_error[0] = '\0';
+    bs_mpv_last_error_reset(&p->last_error);
     /* display-fps-override comes from the core once the hold is over
      * (core/playback_switch.c), at the rate the display has then. */
     char start[32];
@@ -748,8 +750,11 @@ static void log_message(bs_mpv_player *p, const mpv_event_log_message *m)
     while (n && m->text[n - 1] == '\n')
         n--;
     /* Ticket 21: what a failure is classified by (an end-file's detail). */
-    if (m->log_level <= MPV_LOG_LEVEL_WARN && n)
-        snprintf(p->last_error, sizeof p->last_error, "[%s] %.*s", m->prefix, (int)n, m->text);
+    bs_mpv_last_error_feed(&p->last_error,
+                           m->log_level <= MPV_LOG_LEVEL_ERROR  ? BS_MPV_LINE_ERROR
+                           : m->log_level <= MPV_LOG_LEVEL_WARN ? BS_MPV_LINE_WARN
+                                                                : BS_MPV_LINE_OTHER,
+                           m->prefix, m->text, n, now_ns());
     bs_log_level level = m->log_level <= MPV_LOG_LEVEL_ERROR ? BS_LOG_ERROR
                          : m->log_level <= MPV_LOG_LEVEL_WARN ? BS_LOG_WARN
                                                               : BS_LOG_DEBUG;
@@ -946,7 +951,7 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
                 p->awaiting_start = false;
                 out = (bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_ERROR,
                                         .text = mpv_error_string(ev->error),
-                                        .detail = p->last_error[0] ? p->last_error : NULL};
+                                        .detail = bs_mpv_last_error_detail(&p->last_error, now_ns())};
                 send = true;
             }
             break;
@@ -967,9 +972,11 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             out = (bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = end_reason(ef->reason),
                                     .text = ef->reason == MPV_END_FILE_REASON_ERROR ? mpv_error_string(ef->error)
                                                                                      : NULL,
-                                    .detail = p->last_error[0] ? p->last_error : NULL};
-            BS_LOG_I("mpv", "end of file: reason %d%s%s%s%s", (int)ef->reason, out.text ? ", " : "",
-                     out.text ? out.text : "", out.detail ? "; last logged: " : "", out.detail ? out.detail : "");
+                                    .detail = bs_mpv_last_error_detail(&p->last_error, now_ns())};
+            const char *warning = bs_mpv_last_error_warning(&p->last_error);
+            BS_LOG_I("mpv", "end of file: reason %d%s%s%s%s%s%s", (int)ef->reason, out.text ? ", " : "",
+                     out.text ? out.text : "", out.detail ? "; last error: " : "", out.detail ? out.detail : "",
+                     warning ? "; last warning: " : "", warning ? warning : "");
             send = true;
             break;
         }

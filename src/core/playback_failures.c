@@ -301,9 +301,14 @@ bool bs_pb_fail_on_end(bs_core *core, bs_playback *p, const bs_player_event *e)
         return false; /* it ended as files do */
     p->player_loaded = false; /* the Player is done with it */
     char *codec = NULL;
-    bs_failure reason = bs_failure_from_player(e->text, e->detail, &codec);
-    if (mid_play && e->end_reason == BS_PLAYER_END_EOF && reason == BS_FAILURE_UNKNOWN)
-        reason = BS_FAILURE_READ_ERROR; /* the stream gave out */
+    bs_failure reason;
+    if (mid_play && e->end_reason == BS_PLAYER_END_EOF)
+        /* mpv ended the file, not with an error: the only evidence is
+         * that the stream stopped. A read error, whatever was logged, so
+         * never Damaged and never an Unplayable mark (PB-4). */
+        reason = BS_FAILURE_READ_ERROR;
+    else
+        reason = bs_failure_from_player(e->text, e->detail, &codec);
     char *raw = e->detail && *e->detail ? bs_xasprintf("%s%s%s", e->text ? e->text : "", e->text ? ": " : "", e->detail)
                                         : bs_xstrdup(e->text ? e->text : "");
     fail(core, p, reason, codec, raw, mid_play);

@@ -114,6 +114,22 @@ static void test_an_unreachable_server(void)
     free(expected);
 }
 
+/* PB-18: what a Linux CIFS mount whose server is gone answers (host down,
+ * not connected, a stale handle) is "can't be reached" too. Windows' CRT
+ * has no EHOSTDOWN or ESTALE; its fs adapter answers EHOSTUNREACH there. */
+static void test_a_dead_cifs_mount_is_unreachable(void)
+{
+    const int codes[] = {BS_EHOSTDOWN, ENOTCONN, BS_ESTALE};
+    for (size_t i = 0; i < sizeof codes / sizeof *codes; i++) {
+        CHECK(bs_fs_err_unreachable(codes[i]));
+        shape_fs fs = make_fs(P);
+        CHECK_INT(bs_fs_why_kind_of(&fs.port, "/var/mnt/vault", codes[i]), BS_FS_WHY_UNREACHABLE);
+        fs = make_fs(W);
+        CHECK_WHY(&fs, "//Vault/Public", codes[i], "can't be reached (server Vault not found or not answering)");
+    }
+    CHECK(!bs_fs_err_unreachable(EIO));
+}
+
 static void test_permission_denied(void)
 {
     shape_fs fs = make_fs(W);
@@ -229,6 +245,7 @@ int main(void)
     RUN(test_a_missing_share_names_the_share_and_server);
     RUN(test_a_missing_folder_reads_as_before_off_a_share);
     RUN(test_an_unreachable_server);
+    RUN(test_a_dead_cifs_mount_is_unreachable);
     RUN(test_permission_denied);
     RUN(test_a_failed_sign_in);
     RUN(test_anything_else_keeps_the_system_words);
