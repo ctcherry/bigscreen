@@ -276,16 +276,38 @@ void bs_bench_os_thread_info(unsigned long tid, bs_bench_os_thread *out)
 /* The loop runs on the main thread, whose tid is the pid. */
 unsigned long bs_bench_os_main_thread_id(void) { return (unsigned long)getpid(); }
 
+static bool executable(const char *path, void *ctx)
+{
+    (void)ctx;
+    return access(path, X_OK) == 0;
+}
+
+/* kscreen-doctor runs in the background (it may take a moment while the
+ * loop draws on), so system() can't say whether it ran: it is looked for
+ * on PATH first, and its absence is logged (the Flatpak has none; the
+ * standby phase then fails on frames, and the log says why). */
+static void dpms(const char *state)
+{
+    if (!bs_bench_path_has(getenv("PATH"), "kscreen-doctor", executable, NULL)) {
+        BS_LOG_W("bench", "couldn't turn the display %s: kscreen-doctor isn't on PATH (not in the Flatpak); turn "
+                 "it %s by hand, or leave BIGSCREEN_BENCH_DPMS unset", state, state);
+        return;
+    }
+    char cmd[96];
+    snprintf(cmd, sizeof cmd, "kscreen-doctor --dpms %s >/dev/null 2>&1 &", state);
+    BS_LOG_I("bench", "kscreen-doctor --dpms %s", state);
+    if (system(cmd))
+        BS_LOG_W("bench", "couldn't run kscreen-doctor");
+}
+
 void bs_bench_os_display_off(SDL_Window *window)
 {
-    BS_LOG_I("bench", "kscreen-doctor --dpms off");
-    if (system("kscreen-doctor --dpms off >/dev/null 2>&1 &"))
-        BS_LOG_W("bench", "couldn't run kscreen-doctor");
+    (void)window;
+    dpms("off");
 }
 
 void bs_bench_os_display_on(SDL_Window *window)
 {
-    BS_LOG_I("bench", "kscreen-doctor --dpms on");
-    if (system("kscreen-doctor --dpms on >/dev/null 2>&1 &"))
-        BS_LOG_W("bench", "couldn't run kscreen-doctor");
+    (void)window;
+    dpms("on");
 }

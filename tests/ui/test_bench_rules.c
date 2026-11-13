@@ -443,8 +443,332 @@ static void test_pin_commands_pin_max_first_and_undo_min_first(void)
     CHECK_INT((int)strlen(small), 15);
 }
 
+/* Ticket 80 (US-3): a run that stops early names where, and fails. */
+static void test_a_run_that_stops_early_says_where(void)
+{
+    char note[160];
+    bs_bench_stopped_note(note, sizeof note, "home-scroll", "idle", 12, 340, NULL);
+    CHECK_STR(note, "stopped in home-scroll at step 12 of 340");
+    bs_bench_stopped_note(note, sizeof note, NULL, "home-fanart", 80, 340, "");
+    CHECK_STR(note, "stopped after home-fanart, between phases, at step 80 of 340");
+    bs_bench_stopped_note(note, sizeof note, NULL, NULL, 0, 0, NULL);
+    CHECK_STR(note, "the script never started");
+    bs_bench_stopped_note(note, sizeof note, "pages", "pages", 200, 340, "expected a Movie page");
+    CHECK_STR(note, "stopped in pages at step 200 of 340: expected a Movie page");
+    char tiny[12];
+    bs_bench_stopped_note(tiny, sizeof tiny, "pages", NULL, 1, 2, "why");
+    CHECK_INT((int)strlen(tiny), 11);
+}
+
+static void test_a_run_passes_only_when_complete(void)
+{
+    CHECK(bs_bench_run_passes(true, true, false, true));
+    CHECK(!bs_bench_run_passes(true, false, false, true)); /* stopped early: the bars held, the run didn't */
+    CHECK(!bs_bench_run_passes(false, true, false, true));
+    CHECK(!bs_bench_run_passes(true, true, true, true));
+    CHECK(bs_bench_absent_phase_fails(true));   /* an animating phase that never ran */
+    CHECK(!bs_bench_absent_phase_fails(false)); /* standby, not asked for */
+}
+
+/* Ticket 81 (US-18): the driver's strings are escaped, and a JSON that
+ * couldn't be written fails the run. */
+static void test_json_strings_are_escaped(void)
+{
+    char out[64];
+    CHECK_INT((int)bs_bench_json_escape("Mesa \"Intel\" C:\\x", out, sizeof out), 22);
+    CHECK_STR(out, "\"Mesa \\\"Intel\\\" C:\\\\x\"");
+    bs_bench_json_escape("a\tb\n", out, sizeof out);
+    CHECK_STR(out, "\"a\\u0009b\\u000a\"");
+    bs_bench_json_escape("", out, sizeof out);
+    CHECK_STR(out, "\"\"");
+    bs_bench_json_escape(NULL, out, sizeof out);
+    CHECK_STR(out, "\"\"");
+    char tiny[5];
+    CHECK_INT((int)bs_bench_json_escape("abcdef", tiny, sizeof tiny), 8); /* what it needed */
+    CHECK_STR(tiny, "\"abc");
+}
+
+static void test_a_json_not_written_fails_the_run(void)
+{
+    CHECK(!bs_bench_run_passes(true, true, false, false));
+}
+
+/* Ticket 83 (US-11): threads that start or end count as wakeups, and the
+ * idle phase's process CPU is a bar. */
+static void test_threads_that_start_or_end_count_as_wakeups(void)
+{
+    const bs_bench_switches before[] = {{1, 100}, {2, 50}, {3, 7}};
+    const bs_bench_switches after[] = {{1, 103}, {2, 50}, {4, 0}, {5, 9}};
+    CHECK_INT(bs_bench_thread_wakes(before, 3, &after[0]), 3);
+    CHECK_INT(bs_bench_thread_wakes(before, 3, &after[1]), 0);
+    CHECK_INT(bs_bench_thread_wakes(before, 3, &after[2]), 1); /* new, never blocked (a spinner): still a wakeup */
+    CHECK_INT(bs_bench_thread_wakes(before, 3, &after[3]), 9); /* new: all of its count */
+    CHECK_INT(bs_bench_threads_gone(before, 3, after, 4), 1);  /* thread 3 ended */
+    CHECK_INT(bs_bench_threads_gone(before, 3, before, 3), 0);
+    CHECK_INT(bs_bench_threads_gone(before, 3, after, 0), 3);
+}
+
+static void test_idle_process_cpu_is_judged_under_one_percent(void)
+{
+    CHECK(bs_bench_cpu_pct(50, 10000) == 0.5);
+    CHECK(bs_bench_cpu_pct(10000, 10000) == 100); /* a spinning thread: a whole core */
+    CHECK(bs_bench_cpu_pct(5, 0) == 0);
+    CHECK(bs_bench_idle_cpu_ok(0.5));
+    CHECK(!bs_bench_idle_cpu_ok(1.0));
+    CHECK(!bs_bench_idle_cpu_ok(100));
+}
+
+/* Ticket 84 (US-12): the frames back from playback are judged on their
+ * own, so a hitch there can't hide among the playback screen's frames. */
+static void test_an_interval_misses_vsyncs_past_one_and_a_half_periods(void)
+{
+    double p = 1000.0 / 60;
+    CHECK_INT(bs_bench_interval_missed(p, p), 0);
+    CHECK_INT(bs_bench_interval_missed(1.49 * p, p), 0);
+    CHECK_INT(bs_bench_interval_missed(1.6 * p, p), 1);  /* one late frame */
+    CHECK_INT(bs_bench_interval_missed(2.0 * p, p), 1);
+    CHECK_INT(bs_bench_interval_missed(4.2 * p, p), 3);  /* a stall of several periods */
+    CHECK_INT(bs_bench_interval_missed(50, 0), 0);
+}
+
+static void test_one_late_frame_back_fails_however_many_frames_were_fine(void)
+{
+    double p = 1000.0 / 60;
+    bs_bench_back b = {0};
+    bs_bench_back_add(&b, -1, p); /* after a sleep: not judged */
+    for (int i = 0; i < 59; i++)
+        bs_bench_back_add(&b, p, p);
+    CHECK_INT(b.frames, 60);
+    CHECK_INT(b.intervals, 59);
+    CHECK(bs_bench_back_judge(&b, 3) == BS_BENCH_BACK_PASS);
+    bs_bench_back_add(&b, 2.1 * p, p);
+    CHECK_INT(b.missed, 1);
+    CHECK(b.longest_ms == 2.1 * p);
+    CHECK(bs_bench_back_judge(&b, 3) == BS_BENCH_BACK_FAIL); /* 1 of ~1,000 slots would have passed the 1% bar */
+    CHECK(bs_bench_back_judge(&b, 0) == BS_BENCH_BACK_SKIP); /* the playback screen never came up */
+    bs_bench_back none = {.frames = 4};
+    CHECK(bs_bench_back_judge(&none, 3) == BS_BENCH_BACK_SKIP);
+}
+
+/* Ticket 85 (US-4): the script checks the Screen Model where it matters. */
+static bs_model_screen t_screens[2];
+static bs_model_section t_sections[3];
+static bs_model_item t_items[3][28];
+static bs_model_section t_over[1];
+static bs_model_item t_over_items[2];
+
+static bs_screen_model a_model(bs_screen_kind content)
+{
+    memset(t_screens, 0, sizeof t_screens);
+    memset(t_sections, 0, sizeof t_sections);
+    memset(t_items, 0, sizeof t_items);
+    t_screens[0].kind = content;
+    for (int i = 0; i < 3; i++)
+        t_sections[i].items = t_items[i];
+    bs_screen_model m = {.screens = t_screens, .screen_count = 1, .content_screen = 0, .sections = t_sections,
+                         .focus = {-1, -1}};
+    m.rail.focus_entry = -1;
+    return m;
+}
+
+/* The Movies grid: its sort and filter header, the grid, the letter strip. */
+static bs_screen_model a_grid(bool strip)
+{
+    bs_screen_model m = a_model(BS_SCREEN_movies_grid);
+    t_sections[0].kind = BS_SECTION_BUTTONS;
+    t_sections[0].item_count = 2;
+    t_items[0][0].lines[0] = (char *)"Sort";
+    t_sections[1].kind = BS_SECTION_GRID;
+    t_sections[1].columns = 7;
+    t_sections[1].item_count = 20;
+    for (int i = 0; i < 20; i++)
+        t_items[1][i].subject.kind = BS_SUBJECT_MOVIE;
+    t_sections[2].kind = BS_SECTION_LETTER_STRIP;
+    t_sections[2].item_count = 27;
+    m.section_count = strip ? 3 : 2;
+    m.focus = (bs_focus){1, 9};
+    return m;
+}
+
+static void test_the_grid_check_wants_a_movie_focused_with_the_strip_there(void)
+{
+    char saw[160];
+    bs_screen_model m = a_grid(true);
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_GRID, saw, sizeof saw));
+    m.focus = (bs_focus){0, 0}; /* the reviewer's case: Up past the top row reaches Sort */
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_GRID, saw, sizeof saw));
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_GRID_SCREEN, saw, sizeof saw)); /* before standby, hidden */
+    CHECK_STR(saw, "saw movies_grid, focus 0/0 \"Sort\"");
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_STRIP_TOP, NULL, 0)); /* so no Select there */
+    m = a_grid(false); /* sorted otherwise: no strip */
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_GRID, saw, sizeof saw));
+    m = a_grid(true);
+    m.rail.focused = true;
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_GRID, saw, sizeof saw));
+    m = a_grid(true);
+    m.overlay.active = true;
+    m.overlay.kind = BS_SCREEN_menu;
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_GRID, saw, sizeof saw));
+    CHECK_STR(saw, "saw movies_grid, menu over it, focus 0/0");
+}
+
+static void test_the_strip_checks_want_focus_on_it(void)
+{
+    bs_screen_model m = a_grid(true);
+    m.focus = (bs_focus){2, 0};
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_STRIP_TOP, NULL, 0));
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_STRIP, NULL, 0));
+    m.focus = (bs_focus){2, 5};
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_STRIP_TOP, NULL, 0));
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_STRIP, NULL, 0));
+    m.focus = (bs_focus){1, 6};
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_STRIP, NULL, 0));
+}
+
+static void test_select_on_a_movie_page_only_on_play(void)
+{
+    char saw[160];
+    bs_screen_model m = a_model(BS_SCREEN_movie_page);
+    t_sections[0].kind = BS_SECTION_BUTTONS;
+    t_sections[0].item_count = 3;
+    t_items[0][0].lines[0] = (char *)"Play";
+    t_items[0][0].primary = true;
+    t_items[0][1].lines[0] = (char *)"Play from start";
+    t_items[0][2].lines[0] = (char *)"Mark watched";
+    m.section_count = 1;
+    m.focus = (bs_focus){0, 0};
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_PLAY, saw, sizeof saw));
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_MOVIE_PAGE, saw, sizeof saw));
+    m.focus = (bs_focus){0, 2}; /* the open-loop script's second round landed here and marked the Movie */
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_PLAY, saw, sizeof saw));
+    CHECK_STR(saw, "saw movie_page, focus 0/2 \"Mark watched\"");
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_GRID, saw, sizeof saw));
+}
+
+static void test_overlays_playback_home_and_the_rail(void)
+{
+    char saw[160];
+    bs_screen_model m = a_model(BS_SCREEN_playback);
+    m.playback.phase = BS_PLAYBACK_PLAYING;
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_PLAYING, saw, sizeof saw));
+    m.playback.phase = BS_PLAYBACK_MESSAGE;
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_PLAYING, saw, sizeof saw));
+
+    m.playback.phase = BS_PLAYBACK_PAUSED;
+    t_over[0] = (bs_model_section){.kind = BS_SECTION_BUTTONS, .items = t_over_items, .item_count = 2};
+    t_over_items[0] = (bs_model_item){.lines = {(char *)"Keep watching"}};
+    t_over_items[1] = (bs_model_item){.lines = {(char *)"Stop"}};
+    m.overlay = (bs_model_overlay){.active = true, .kind = BS_SCREEN_exit_confirm, .sections = t_over,
+                                   .section_count = 1, .focus = {0, 0}};
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_STOP_ASKED, saw, sizeof saw)); /* Right not taken yet */
+    CHECK_STR(saw, "saw playback, exit_confirm over it, focus 0/0 \"Keep watching\"");
+    m.overlay.focus.item = 1;
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_STOP_ASKED, saw, sizeof saw));
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_MENU, saw, sizeof saw));
+    m.overlay.kind = BS_SCREEN_menu;
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_MENU, saw, sizeof saw));
+    m.help.active = true; /* the keys overlay over it */
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_MENU, saw, sizeof saw));
+
+    m = a_model(BS_SCREEN_home);
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_HOME, saw, sizeof saw));
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_RAIL_MOVIES, saw, sizeof saw));
+    m.rail.focused = true;
+    m.rail.focus_entry = BS_RAIL_HOME;
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_HOME, saw, sizeof saw));
+    CHECK(!bs_bench_expect_check(&m, BS_BENCH_EXPECT_RAIL_MOVIES, saw, sizeof saw));
+    m.rail.focus_entry = BS_RAIL_MOVIES;
+    CHECK(bs_bench_expect_check(&m, BS_BENCH_EXPECT_RAIL_MOVIES, saw, sizeof saw));
+    CHECK_STR(bs_bench_expect_name(BS_BENCH_EXPECT_RAIL_MOVIES), "the rail with focus on Movies");
+}
+
+static void test_the_bench_refuses_a_grid_not_sorted_a_to_z_or_filtered(void)
+{
+    char out[320];
+    CHECK(!bs_bench_grid_refuses("Movies", true, "A–Z", false, out, sizeof out));
+    CHECK(bs_bench_grid_refuses("Movies", false, "Recently Added", false, out, sizeof out));
+    CHECK_CONTAINS(out, "the Movies grid is sorted Recently Added; the bench's script needs both grids sorted A-Z");
+    CHECK(bs_bench_grid_refuses("Series", true, "A–Z", true, out, sizeof out));
+    CHECK_CONTAINS(out, "the Series grid is filtered to Unwatched only;");
+    CHECK(bs_bench_grid_refuses("Series", false, "Year", true, out, sizeof out));
+    CHECK_CONTAINS(out, "the Series grid is sorted Year and filtered to Unwatched only;");
+}
+
+static void test_state_writes_fail_and_a_return_that_never_played_is_skipped(void)
+{
+    CHECK(bs_bench_state_untouched(7, 7));
+    CHECK(!bs_bench_state_untouched(7, 8));
+    CHECK(bs_bench_return_skipped(0));
+    CHECK(!bs_bench_return_skipped(3));
+}
+
+/* Ticket 86 (US-5): the cold start counts the core's opening the baseline
+ * sample hid. The sample runs 1000-4500 on the loop clock (3.5 s); the
+ * window path reaches the core's join at 4700, so without the sample it
+ * would have been there at 1200. */
+static void test_a_core_faster_than_the_window_path_adds_nothing(void)
+{
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 800) == 0);  /* done before the sample */
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 1150) == 0); /* done before the plain join */
+}
+
+static void test_a_core_finishing_inside_the_pause_adds_what_the_window_would_have_waited(void)
+{
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 3000) == 1800); /* plain: join 1200, waits to 3000 */
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 4500) == 3300);
+}
+
+static void test_a_core_slower_than_the_window_path_adds_the_whole_pause(void)
+{
+    /* The loop waited 500 ms at the join (measured); a plain launch would
+     * have waited 4000. */
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 5200) == 3500);
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 4600) == 3400);
+}
+
+static void test_no_pause_or_unknown_times_add_nothing(void)
+{
+    CHECK(bs_bench_cold_hidden_ms(0, 0, 4700, 5200) == 0); /* BIGSCREEN_BENCH_DRIVER_BASELINE: no sample */
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, -1, 3000) == 0);
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, -1) == 0);
+}
+
+/* Ticket 79b (US-20): kscreen-doctor is looked for on PATH first. */
+static bool fake_exec(const char *path, void *ctx)
+{
+    return strcmp(path, (const char *)ctx) == 0;
+}
+
+static void test_a_command_is_found_on_path_or_not(void)
+{
+    CHECK(bs_bench_path_has("/usr/local/bin:/usr/bin", "kscreen-doctor", fake_exec, "/usr/bin/kscreen-doctor"));
+    CHECK(!bs_bench_path_has("/app/bin:/usr/bin", "kscreen-doctor", fake_exec, "/usr/local/bin/kscreen-doctor"));
+    CHECK(bs_bench_path_has("/a::/b", "x", fake_exec, "x")); /* an empty entry: the current folder */
+    CHECK(!bs_bench_path_has(NULL, "x", fake_exec, "x"));
+    CHECK(!bs_bench_path_has("", "x", fake_exec, "/x"));
+}
+
 int main(void)
 {
+    RUN(test_a_command_is_found_on_path_or_not);
+    RUN(test_a_core_faster_than_the_window_path_adds_nothing);
+    RUN(test_a_core_finishing_inside_the_pause_adds_what_the_window_would_have_waited);
+    RUN(test_a_core_slower_than_the_window_path_adds_the_whole_pause);
+    RUN(test_no_pause_or_unknown_times_add_nothing);
+    RUN(test_the_grid_check_wants_a_movie_focused_with_the_strip_there);
+    RUN(test_the_strip_checks_want_focus_on_it);
+    RUN(test_select_on_a_movie_page_only_on_play);
+    RUN(test_overlays_playback_home_and_the_rail);
+    RUN(test_the_bench_refuses_a_grid_not_sorted_a_to_z_or_filtered);
+    RUN(test_state_writes_fail_and_a_return_that_never_played_is_skipped);
+    RUN(test_an_interval_misses_vsyncs_past_one_and_a_half_periods);
+    RUN(test_one_late_frame_back_fails_however_many_frames_were_fine);
+    RUN(test_threads_that_start_or_end_count_as_wakeups);
+    RUN(test_idle_process_cpu_is_judged_under_one_percent);
+    RUN(test_json_strings_are_escaped);
+    RUN(test_a_json_not_written_fails_the_run);
+    RUN(test_a_run_that_stops_early_says_where);
+    RUN(test_a_run_passes_only_when_complete);
     RUN(test_our_windows_modules_are_ours_in_any_case_or_path);
     RUN(test_unknown_modules_count_as_ours);
     RUN(test_driver_and_os_modules_are_not_ours);

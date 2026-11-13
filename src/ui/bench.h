@@ -4,7 +4,16 @@
  * it against the agreed bars (spec, "Outside the automated seams").
  *
  * The loop calls these hooks and nothing else; the script drives the core
- * only through bs_core_on_key / bs_core_on_action, like a Household would.
+ * only through Actions (bs_core_on_action, and bs_core_on_held_action for
+ * holds), so the Household's [keys] can't change what it does (ticket 85).
+ * It is closed-loop where it matters: each phase starts with a check of the
+ * Screen Model, each navigation is followed by one, and Select is sent only
+ * when the focused item is the one the script means; a check that fails
+ * stops the run, named by its step. It refuses to start unless both grids
+ * are sorted A-Z with no filter, and a run that wrote any of the
+ * Household's state to state.db fails (bs_core_household_writes). When Play
+ * shows a message (no Movie file reachable), the rest of the return phase
+ * and its bars are skipped, and the report says so.
  * Phases: load (start to Home with cards, plus a settle), idle, home-scroll,
  * home-fanart (cross-fades), movies-grid, fast-scroll (Down held through
  * the Movies grid at the key repeat, then letter-strip jumps; the grid
@@ -13,8 +22,8 @@
  * ticket 41), standby (only when asked for), hidden (the window is
  * minimised).
  *
- * Per phase: frame intervals (swap to swap, and between frame callbacks
- * on Wayland) p50/p99, missed vsyncs, frame CPU and GPU time (GL
+ * Per phase: frame intervals (swap to swap; on Wayland the frame
+ * callbacks' stamps are in the JSON too) p50/p99, missed vsyncs, frame CPU and GPU time (GL
  * timer queries), input-to-swap latency, idle wakeups (context switches),
  * frames drawn while hidden or in standby, process CPU, and card art: cards
  * that came on screen without their art, how long it took to be drawn
@@ -28,14 +37,19 @@
  *         the CPU+GPU p95 is information, beside the GPU clock it ran at
  *         (bench_rules.h; ticket 60: fullscreen, an iGPU's governor runs
  *         our frames at its floor clock, so the p95 measured the governor)
+ *   return: no missed vsync on the first 60 frames back from playback,
+ *         judged on their own (ticket 84)
  *   0 frames while hidden or in standby
  *   idle: 0 frames, < 1 wakeup/s on bigscreen's own threads (the loop, our
  *         workers, SDL's and mpv's), with the driver's and the OS's threads
  *         listed beside it by module and not judged; but no more driver/OS
  *         threads waking >= 1/s, and no materially higher driver/OS rate,
  *         than a baseline of one plain GL window and context (bench_rules.h;
- *         ticket 24's amendment, 2026-11-10)
- *   cold start to Home < 1000 ms (less the baseline's sample)
+ *         ticket 24's amendment, 2026-11-10); a thread that started or
+ *         ended in the phase counts as a wakeup; and process CPU < 1% of
+ *         one core (ticket 83: a thread that spins never blocks)
+ *   cold start to Home < 1000 ms (less the baseline's sample, plus any of
+ *         the core's opening the sample hid: ticket 86, bench_rules.h)
  *
  * The baseline is sampled at create, before the renderer, its upload
  * context and the workers exist (3 s, 1 s short). The idle phase starts

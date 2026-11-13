@@ -155,6 +155,17 @@ void bs_core_on_fs_result(bs_core *core, uint64_t id, int err);
  * changed. Valid until the next call into the core. */
 const bs_screen_model *bs_core_model(bs_core *core);
 
+/* For `--bench` (ticket 85): rows of the Household's state written to
+ * state.db since the core opened (Watch State and Resume Points, follows,
+ * grid sort and filter, track choices; not a Catalog Sync's sightings).
+ * The bench fails a run that moved it. 0 in error mode. */
+uint64_t bs_core_household_writes(const bs_core *core);
+/* For `--bench` (ticket 85): a grid's saved sort and filter, as it opens
+ * with them; `grid` is "movies" or "series". `az`: sorted A–Z;
+ * `sort_label` "A–Z", "Recently Added", ... False in error mode (no
+ * stores). */
+bool bs_core_grid_saved(bs_core *core, const char *grid, bool *az, const char **sort_label, bool *unwatched_only);
+
 /* Clock-port monotonic ms of the next timer or animation deadline, or -1
  * for none. Opening the core schedules the startup light sync for "now",
  * so the first tick runs it. */
