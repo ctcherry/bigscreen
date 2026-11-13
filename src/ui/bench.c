@@ -552,6 +552,9 @@ static void build_script(bs_bench *b)
     for (double u = 500; u < 5000 * k + 500; u += 500)
         key_tap(b, t + u, ((int)(u / 500) & 1) ? "Right" : "Left");
     t += 5000 * k + 800;
+    /* The hidden phase ends before the window is restored (ticket 82): a
+     * frame drawn once it is visible again is not one drawn while hidden. */
+    add_step(b, t, S_PHASE, NULL, -1);
     add_step(b, t, S_RESTORE, NULL, 0);
     add_step(b, t + 100, S_END, NULL, 0);
 }
