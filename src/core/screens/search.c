@@ -115,9 +115,6 @@ static int key_move(int key, bs_action action)
     }
 }
 
-/* The result index focus moves to in a grid of RESULT_COLUMNS, or -1 at an
- * edge (never wrapping; Down into a short last row lands on its last
- * poster). Left from the first column is the caller's. */
 /* ---- The query ------------------------------------------------------------------ */
 
 static void free_hits_and_index(search_state *s)
@@ -282,8 +279,12 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
     ensure_fresh(core, s);
     bs_action action = event->action;
 
-    /* Anything but typing keeps the query and drops its selection. */
-    if (s->selected) {
+    /* Moving or choosing keeps the query and drops its selection; a press
+     * Search does nothing with (Shift alone, whose capital letter types
+     * over the selection next) leaves it (CS-3). */
+    bool acts = bs_action_is_direction(action) || action == BS_ACTION_SELECT || action == BS_ACTION_PAGE_UP ||
+                action == BS_ACTION_PAGE_DOWN;
+    if (s->selected && acts) {
         s->selected = false;
         bs_core_model_changed(core);
     }

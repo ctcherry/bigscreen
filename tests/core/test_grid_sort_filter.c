@@ -259,6 +259,26 @@ static void test_a_filter_that_leaves_nothing_says_so_and_menu_turns_it_off(void
     test_env_free(env);
 }
 
+/* CS-13: on an empty filtered grid, header focus on Sort stays on Sort
+ * through a Sort press and a reload. */
+static void test_an_empty_filtered_grid_keeps_focus_on_sort_through_a_reload(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_movies(env, four_movies, 2);
+    bs_core_mark_watched(core, "tmdb:1", true);
+    bs_core_mark_watched(core, "tmdb:2", true);
+    toggle_unwatched(core);
+    CHECK_INT(model(core)->focus.item, BS_GRID_HEADER_UNWATCHED);
+    press(core, BS_ACTION_LEFT);
+    CHECK_INT(model(core)->focus.item, BS_GRID_HEADER_SORT);
+    press(core, BS_ACTION_SELECT); /* the sort changes */
+    CHECK_INT(model(core)->focus.item, BS_GRID_HEADER_SORT);
+    bs_core_data_changed(core); /* a background sync */
+    CHECK(focus_in_header(core));
+    CHECK_INT(model(core)->focus.item, BS_GRID_HEADER_SORT);
+    test_env_free(env);
+}
+
 static void test_the_series_grid_says_every_series(void)
 {
     test_env *env = test_env_new();
@@ -527,6 +547,7 @@ int main(void)
     RUN(test_the_unwatched_filter_hides_watched_movies);
     RUN(test_the_unwatched_filter_hides_fully_watched_series_only);
     RUN(test_a_filter_that_leaves_nothing_says_so_and_menu_turns_it_off);
+    RUN(test_an_empty_filtered_grid_keeps_focus_on_sort_through_a_reload);
     RUN(test_the_series_grid_says_every_series);
     RUN(test_sort_and_filter_survive_a_restart_separately_per_grid);
     RUN(test_focus_stays_on_the_same_title_across_a_sort_change);

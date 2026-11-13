@@ -50,6 +50,7 @@ core_tests = [
   'test_follow_marks',
   'test_playback_overlay',
   'test_rail',
+  'test_screen_focus',
   'test_search',
   'test_series_page',
   'test_series_sync',

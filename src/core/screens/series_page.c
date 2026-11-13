@@ -267,7 +267,7 @@ static void initial_focus(page_state *p, const char *episode_key)
         p->row = anchor_row(p, p->tab);
         return;
     }
-    focus_episode(p, p->target >= 0 ? first_playable_after(p, p->target) : first_playable_after(p, -1));
+    focus_episode(p, first_playable_after(p, p->target >= 0 ? p->target : -1));
 }
 
 static void enter(bs_core *core, bs_screen *screen, const void *params)
@@ -301,6 +301,7 @@ static void on_data_changed(bs_core *core, bs_screen *screen)
 {
     page_state *p = screen->state;
     int season = p->tab < p->tab_count ? p->tabs[p->tab].season : -1;
+    size_t old_row = p->row;
     char *focused = NULL;
     if (p->tab < p->tab_count && p->row < p->tabs[p->tab].count)
         focused = bs_xstrdup(p->eps.items[p->tabs[p->tab].rows[p->row].first].key);
@@ -317,11 +318,17 @@ static void on_data_changed(bs_core *core, bs_screen *screen)
         p->tab = t;
         p->row = r;
     } else {
+        /* The focused row is gone: the nearest neighbour, which in the
+         * same Season is the row now at its place (clamped below); in
+         * another it is the first (CS-12). */
         p->tab = 0;
+        bool same_season = false;
         for (size_t i = 0; i < p->tab_count; i++)
-            if (p->tabs[i].season == season)
+            if (p->tabs[i].season == season) {
                 p->tab = i;
-        p->row = 0;
+                same_season = true;
+            }
+        p->row = same_season ? old_row : 0;
     }
     if (p->tab >= p->tab_count)
         p->tab = p->row = 0;
@@ -431,7 +438,7 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
         }
         if (a == BS_ACTION_SELECT && p->row < tab->count) {
             size_t ep = tab->rows[p->row].first;
-            if (playable(p, ep))
+            if (!p->gone && playable(p, ep))
                 play(core, p, ep);
             return true; /* a dimmed row takes Select and does nothing */
         }
@@ -527,7 +534,7 @@ static void add_row(const bs_core *core, const page_state *p, const row *rw, bs_
     else if (bs_format_air_date(e->air_date, date, sizeof date))
         bs_model_item_set_line(item, 2, "%s", date);
     free(status);
-    item->disabled = e->status != BS_EPISODE_PLAYABLE;
+    item->disabled = p->gone || e->status != BS_EPISODE_PLAYABLE; /* a Series that left the Library plays nothing (CS-12) */
     item->watched = watched;
     item->progress = watched ? 0 : bs_watch_progress(&e->watch, e->runtime_min);
     item->runtime_min = runtime;

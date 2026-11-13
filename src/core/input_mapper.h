@@ -86,7 +86,8 @@ void bs_input_mapper_free(bs_input_mapper *m);
 bool bs_input_mapper_lookup(const bs_input_mapper *m, const char *name, int kernel_code, bs_action *out);
 /* The keys bound to `action` now, configured ones first, each as SDL names
  * it ("Return" for "enter"; "?", "F1") or "scancode:N": up to `max` into
- * `out` (valid while the mapper lives), and their number. For the keys
+ * `out` (valid while the mapper lives; the rest are not stored), and the
+ * number bound, which may exceed `max`. For the keys
  * overlay (ticket 36). */
 size_t bs_input_mapper_keys_for(const bs_input_mapper *m, bs_action action, const char **out, size_t max);
 
@@ -108,6 +109,13 @@ void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t n
  * short release, show_help when held to BS_LONG_PRESS_MS. */
 void bs_input_mapper_on_held(bs_input_mapper *m, const char *source, bs_action action, bool down, int64_t now_ms,
                              bs_input_emit_fn emit, void *user);
+/* The window lost the keyboard: every held key is let go of. A repeating
+ * key emits its RELEASE; a select waiting for its release is dropped
+ * without firing its tap or its long-press Menu (a remote key with no
+ * SDL name, whose made-up release can't be matched, would otherwise fire
+ * the Menu 500 ms later; CS-15). The pad's held buttons are not keys and
+ * stay. */
+void bs_input_mapper_release_keys(bs_input_mapper *m, bs_input_emit_fn emit, void *user);
 /* What the last key down came to, for the log: "pressed", "waits for its
  * release (long-press)", "an OS repeat, ignored", "typed", "not bound"...
  * `*action` is set when it mapped to one. */

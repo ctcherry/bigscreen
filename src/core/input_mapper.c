@@ -62,7 +62,7 @@ static const struct {
 };
 
 /* The name to ask SDL about: the alias for it, else the name as written. */
-static const char *canonical(const char *name, char **scratch)
+static const char *canonical(const char *name)
 {
     char *norm = normalize(name);
     const char *found = name;
@@ -70,7 +70,6 @@ static const char *canonical(const char *name, char **scratch)
         if (strcmp(aliases[i].norm, norm) == 0)
             found = aliases[i].sdl;
     free(norm);
-    *scratch = NULL;
     return found;
 }
 
@@ -103,8 +102,7 @@ static char *identity(const char *key, bs_key_name_known_fn known, const char **
         }
         return bs_xasprintf("#%d", code);
     }
-    char *scratch;
-    const char *name = canonical(key, &scratch);
+    const char *name = canonical(key);
     if (!name[0] || (known && !known(name))) {
         *why = "isn't an SDL key name";
         return NULL;
@@ -188,8 +186,7 @@ static void keymap_add(keymap *k, const char *id, const char *name, bs_action ac
 /* The name a configured key is shown by: SDL's for an alias. */
 static const char *shown_name(const char *key)
 {
-    char *scratch;
-    return strncmp(key, "scancode:", 9) == 0 ? key : canonical(key, &scratch);
+    return strncmp(key, "scancode:", 9) == 0 ? key : canonical(key);
 }
 
 static void keymap_free(keymap *k)
@@ -364,27 +361,26 @@ void bs_input_mapper_free(bs_input_mapper *m)
     free(m);
 }
 
+/* The first entry, in the map's order (configured keys first, then the
+ * defaults), whose identity is the key's name or its kernel code: a
+ * "scancode:N" in [keys] beats a default bound by name to the same key
+ * (CS-8). */
 static bool lookup_id(const bs_input_mapper *m, const char *name, int kernel_code, bs_action *out)
 {
-    if (name && name[0]) {
-        char *norm = normalize(name);
-        const entry *e = keymap_find(&m->map, norm);
-        free(norm);
-        if (e) {
+    char *norm = name && name[0] ? normalize(name) : NULL;
+    char code_id[24] = "";
+    if (kernel_code > 0)
+        snprintf(code_id, sizeof code_id, "#%d", kernel_code);
+    bool found = false;
+    for (size_t i = 0; i < m->map.count && !found; i++) {
+        const entry *e = &m->map.items[i];
+        if ((norm && strcmp(e->id, norm) == 0) || (code_id[0] && strcmp(e->id, code_id) == 0)) {
             *out = e->action;
-            return true;
+            found = true;
         }
     }
-    if (kernel_code > 0) {
-        char id[24];
-        snprintf(id, sizeof id, "#%d", kernel_code);
-        const entry *e = keymap_find(&m->map, id);
-        if (e) {
-            *out = e->action;
-            return true;
-        }
-    }
-    return false;
+    free(norm);
+    return found;
 }
 
 bool bs_input_mapper_lookup(const bs_input_mapper *m, const char *name, int kernel_code, bs_action *out)
@@ -402,7 +398,7 @@ size_t bs_input_mapper_keys_for(const bs_input_mapper *m, bs_action action, cons
             out[n] = m->map.items[i].name;
         n++;
     }
-    return n < max ? n : max;
+    return n;
 }
 
 /* The Error page's way out, whatever [keys] says. */
@@ -575,7 +571,14 @@ void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t n
         /* A symbol bound by itself ("?") wins over its key's plain name
          * ("/"), except where text is typed: there it is a character. */
         const char *typed = key->typed;
-        if (typed && typed[0] && !(ctx->text_mode && one_char(typed)))
+        /* Where text is typed, a key that makes one character emits no
+         * Action at all: the text event carries it (Shift+/ is "?", not
+         * Search's "/"; CS-3). */
+        if (ctx->text_mode && typed && one_char(typed)) {
+            m->last_what = "typed";
+            return;
+        }
+        if (typed && typed[0])
             mapped = lookup_id(m, typed, 0, &action);
         if (!mapped)
             mapped = lookup_id(m, name, key->kernel_code, &action);
@@ -596,6 +599,18 @@ void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t n
     slot *s = long_press ? find_slot(m, id) : NULL;
     if (s)
         s->from_enter = is_enter(name);
+}
+
+void bs_input_mapper_release_keys(bs_input_mapper *m, bs_input_emit_fn emit, void *user)
+{
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        slot *s = &m->slots[i];
+        if (!s->used || strncmp(s->id, "held:", 5) == 0)
+            continue;
+        BS_LOG_D("keys", "%s let go of: the window lost the keyboard", s->id);
+        s->consumed = true; /* a long-press slot emits nothing now */
+        slot_up(s, emit, user);
+    }
 }
 
 void bs_input_mapper_on_held(bs_input_mapper *m, const char *source, bs_action action, bool down, int64_t now_ms,

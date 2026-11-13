@@ -225,7 +225,7 @@ bool bs_core_root_has_focus_target(const bs_core *core)
  * When the rail took focus that way and nobody has touched it since, focus
  * goes back to the content as soon as it has something (Home filling in
  * after the first sync). */
-static void rail_if_nothing_to_focus(bs_core *core)
+void bs_core_rail_if_nothing_to_focus(bs_core *core)
 {
     bool target = bs_core_root_has_focus_target(core);
     if (core->rail_auto && core->rail.focused && target) {
@@ -315,7 +315,7 @@ void bs_core_switch_section(bs_core *core, bs_screen_kind kind)
     } else {
         push_screen(core, kind, NULL);
     }
-    rail_if_nothing_to_focus(core);
+    bs_core_rail_if_nothing_to_focus(core);
 }
 
 static void notify_data_changed(bs_core *core)
@@ -327,7 +327,7 @@ static void notify_data_changed(bs_core *core)
         if (core->is_parked[k] && ops_of(&core->parked[k])->on_data_changed)
             ops_of(&core->parked[k])->on_data_changed(core, &core->parked[k]);
     core->model_dirty = true;
-    rail_if_nothing_to_focus(core);
+    bs_core_rail_if_nothing_to_focus(core);
 }
 
 /* ---- Watch State and playback --------------------------------------------- */
@@ -441,7 +441,7 @@ bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags)
         BS_LOG_I("core", "first launch: getting the library");
     } else {
         push_screen(core, BS_SCREEN_home, NULL);
-        rail_if_nothing_to_focus(core);
+        bs_core_rail_if_nothing_to_focus(core);
     }
     schedule_startup(core);
     BS_LOG_D("core", "opened with %d registered screens", (int)BS_SCREEN_KIND_COUNT);
@@ -593,11 +593,10 @@ static bool open_menu(bs_core *core)
     return true;
 }
 
-void bs_core_on_action(bs_core *core, const bs_action_event *event)
+/* Whether something took the press; a release, or a press nothing wants,
+ * is false. */
+static bool dispatch_action(bs_core *core, const bs_action_event *event)
 {
-    /* A key, the pad or the wheel: the edge scroll stops (ticket 47). */
-    if (event->phase != BS_ACTION_RELEASE)
-        bs_edge_scroll_stop(&core->edge, true);
     /* Fullscreen or a window (Windows ticket 34): the loop's to carry out,
      * on any screen, playback and the Error page included, but never while
      * text is typed (a key remapped from F would otherwise act in Search). */
@@ -611,46 +610,45 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event)
         }
         if (core->help_open && event->phase != BS_ACTION_RELEASE)
             help_touch(core);
-        return;
+        return true;
     }
     /* The keys overlay (Windows ticket 36) takes everything first, on any
      * screen. The Input Mapper keeps a show_help key that types (?) out
      * of Search's text, so here it always opens. */
     if (event->phase == BS_ACTION_RELEASE && core->help_swallowed[event->action]) {
         core->help_swallowed[event->action] = false;
-        return;
+        return false;
     }
     if (core->help_open && event->phase != BS_ACTION_RELEASE) {
         core->taken_by = "the keys overlay";
         help_on_action(core, event);
-        return;
+        return true;
     }
     if (event->action == BS_ACTION_SHOW_HELP) {
         core->taken_by = "the keys overlay";
         if (event->phase == BS_ACTION_PRESS) {
             help_set(core, true);
         }
-        return;
+        return true;
     }
     if (event->phase == BS_ACTION_RELEASE) {
         /* Only a screen that asks for releases sees them (action.h). */
         bs_screen *top = top_screen(core);
         if (top && ops_of(top)->wants_releases && ops_of(top)->on_action(core, top, event))
             core->model_dirty = true;
-        return;
+        return false;
     }
-    core->rail_auto = false; /* the Household is driving now */
     if (bs_rail_on_action_before(core, &core->rail, event)) {
         core->taken_by = "the rail";
         core->model_dirty = true;
-        return;
+        return true;
     }
     bs_screen *screen = top_screen(core);
     if (screen)
         core->taken_by = ops_of(screen)->name;
     if (screen && ops_of(screen)->on_action && ops_of(screen)->on_action(core, screen, event)) {
         core->model_dirty = true;
-        return;
+        return true;
     }
     core->taken_by = "not handled";
     /* Back goes up one level; the screen below kept its own state, so focus
@@ -658,13 +656,13 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event)
     if (event->action == BS_ACTION_BACK && core->screen_count > 1) {
         core->taken_by = "Back: up a screen";
         pop_screen(core);
-        return;
+        return true;
     }
     if (event->action == BS_ACTION_MENU && open_menu(core))
-        return;
+        return true;
     if (bs_rail_on_action_declined(core, &core->rail, event)) {
         core->model_dirty = true;
-        return;
+        return true;
     }
     /* "/" from anywhere: no screen wanted it (playback and overlays do), so
      * open the Search section; Back there comes back to this section
@@ -672,9 +670,32 @@ void bs_core_on_action(bs_core *core, const bs_action_event *event)
     if (event->action == BS_ACTION_SEARCH && !bs_core_overlay_on_top(core)) {
         bs_rail_open_search(core, &core->rail);
         core->model_dirty = true;
-        return;
+        return true;
     }
     BS_LOG_D("core", "action %s not handled", bs_action_name(event->action));
+    return false;
+}
+
+void bs_core_on_action(bs_core *core, const bs_action_event *event)
+{
+    bool was_auto = core->rail_auto;
+    if (event->phase != BS_ACTION_RELEASE)
+        core->rail_auto = false; /* the Household is driving now */
+    bool handled = dispatch_action(core, event);
+    if (event->phase == BS_ACTION_RELEASE)
+        return;
+    /* A key, the pad or the wheel that something took: the edge scroll
+     * stops (ticket 47) and the Household is driving the rail. A press
+     * nothing handles (Shift alone) does neither: it must not stop focus
+     * moving into a Home the first sync fills. */
+    if (handled)
+        bs_edge_scroll_stop(&core->edge, true);
+    else
+        core->rail_auto = was_auto;
+    /* Select on the current rail entry, Back from a page onto an empty
+     * Home, and every other press that can leave the root with nothing
+     * focused: the rail takes focus (CS-5). */
+    bs_core_rail_if_nothing_to_focus(core);
 }
 
 /* ---- Raw input -------------------------------------------------------------- */
@@ -758,6 +779,11 @@ void bs_core_on_key(bs_core *core, const bs_raw_key *key)
         log_first_key(core, key, core->first_key.state);
     else
         bs_playback_first_key_again(core->playback);
+}
+
+void bs_core_release_keys(bs_core *core)
+{
+    bs_input_mapper_release_keys(core->mapper, emit_to_core, core);
 }
 
 void bs_core_on_held_action(bs_core *core, const char *source, bs_action action, bool down)
@@ -1224,7 +1250,7 @@ static void replace_root_with_home(bs_core *core)
     ops_of(root)->enter(core, root, NULL);
     core->rail.current = BS_RAIL_HOME;
     core->model_dirty = true;
-    rail_if_nothing_to_focus(core);
+    bs_core_rail_if_nothing_to_focus(core);
 }
 
 /* After each source's first step (Radarr's Movies, Sonarr's Series list)

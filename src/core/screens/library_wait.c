@@ -100,10 +100,24 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     model->focus = (bs_focus){buttons, w->focus};
 }
 
+/* The mouse (ticket 23): one of the two buttons of the failed variant (the
+ * core checked the index; CS-14). */
+static bool on_focus(bs_core *core, bs_screen *screen, bs_section_kind kind, int section, int item)
+{
+    (void)core;
+    (void)section;
+    wait_state *w = screen->state;
+    if (kind != BS_SECTION_BUTTONS || !w->reasons.count)
+        return false;
+    w->focus = item;
+    return true;
+}
+
 const bs_screen_ops bs_screen_library_wait = {
     .name = "library_wait",
     .enter = enter,
     .leave = leave,
     .on_action = on_action,
     .build_model = build_model,
+    .on_focus = on_focus,
 };

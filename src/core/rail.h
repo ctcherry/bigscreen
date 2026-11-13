@@ -8,7 +8,8 @@
  *     rail. Right (or Select) on the rail returns to the screen's own
  *     remembered focus: the screen never saw the trip.
  *   - On the rail Up/Down move between entries and never wrap, Select opens
- *     the entry's section (a fresh root screen), Back asks "Exit
+ *     the entry's section (the root screen it left, parked with its
+ *     state), Back asks "Exit
  *     bigscreen?" (the exit_confirm screen, default No).
  *   - Search opened with "/" (Windows ticket 54) remembers the section it
  *     came from: Back on Search's root goes back to that section (its root,

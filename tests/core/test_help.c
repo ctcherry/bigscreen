@@ -416,14 +416,16 @@ static void test_it_opens_on_home_and_a_series_page(void)
     test_env *env = test_env_new();
     bs_core *core = start_with_movies(env, NULL);
     CHECK_INT(top(core), BS_SCREEN_home);
+    /* Three unwatched Movies leave Home empty: the rail holds focus (CS-5) */
+    CHECK(model(core)->rail.focused);
     press(core, QUESTION);
     CHECK(shown(core));
     CHECK_INT(top(core), BS_SCREEN_home);
-    press(core, ENTER); /* would open the focused card beneath */
+    press(core, ENTER); /* would select on the rail beneath */
     press(core, QUESTION);
     CHECK(!shown(core));
     CHECK_INT(top(core), BS_SCREEN_home);
-    CHECK(!model(core)->rail.focused);
+    CHECK(model(core)->rail.focused);
     test_env_free(env);
     test_start_section = saved;
 

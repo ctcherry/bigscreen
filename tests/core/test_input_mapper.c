@@ -219,6 +219,16 @@ static void test_scancode_matches_the_kernel_code(void)
     rig_free(r);
 }
 
+/* CS-8: a "scancode:N" is a configured key, so it beats a default bound
+ * by name to the same key (Escape is kernel code 1). */
+static void test_a_configured_scancode_beats_a_default_name_binding(void)
+{
+    rig *r = rig_new("[keys]\nstop = [\"scancode:1\"]\n");
+    CHECK_STR(maps_to(r, "Escape", 1), "stop");
+    CHECK_STR(maps_to(r, "Escape", 0), "back"); /* no code: the default by name */
+    rig_free(r);
+}
+
 static void test_unknown_action_and_unknown_key_are_skipped_with_a_warning(void)
 {
     rig *r = rig_new("[keys]\nteleport = [\"F11\"]\nsearch = [\"bogus key\", \"F3\"]\n");
@@ -494,6 +504,36 @@ static void test_a_release_without_its_key_code_lets_go_of_the_key(void)
     rig_free(r);
 }
 
+/* CS-15. A remote key with no SDL name (id "|352") can't be matched by a
+ * made-up release, so when the window loses the keyboard every held key is
+ * let go of and the long-press Menu never fires. */
+static void test_losing_the_keyboard_lets_go_of_every_held_key(void)
+{
+    rig *r = rig_new("[keys]\nselect = [\"scancode:352\"]\n");
+    key(r, "", 352, true); /* OK, its release lost */
+    run_to(r, 600);
+    char *got = dump(&r->out);
+    CHECK_STR(got, "menu:press menu:release"); /* what the loop would have done */
+    free(got);
+
+    r->out.n = 0;
+    r->now = 1000;
+    key(r, "", 352, true);
+    key(r, "Down", 108, true);
+    r->out.n = 0;
+    bs_input_mapper_release_keys(r->m, record, &r->out);
+    got = dump(&r->out);
+    CHECK_STR(got, "down:release"); /* the repeat ends; the select waiting for its release says nothing */
+    free(got);
+    r->out.n = 0;
+    run_to(r, r->now + 1000);
+    CHECK_INT(r->out.n, 0);
+    got = tap(r, "", 352); /* and the key works again */
+    CHECK_STR(got, "select:press select:release");
+    free(got);
+    rig_free(r);
+}
+
 /* A key pressed again with no release between (the release was lost): the
  * old press is let go of and this one acts, never swallowed. A held
  * select's long-press doesn't fire for the lost one. */
@@ -608,7 +648,8 @@ static void test_in_text_mode_question_mark_types_and_f1_opens_help(void)
 {
     rig *r = rig_new(NULL);
     r->ctx.text_mode = true;
-    EXPECT_TYPED(r, "/", "?", 53, "search:press search:release"); /* "?" types, the key is "/" as before */
+    EXPECT_TYPED(r, "/", "?", 53, ""); /* "?" types: the key emits no Action (CS-3) */
+    EXPECT_TAP(r, "/", 53, "search:press search:release"); /* a plain "/" still searches */
     EXPECT_TAP(r, "F1", 59, "show_help:press show_help:release");
     rig_free(r);
     r = rig_new("[keys]\nshow_help = [\"H\", \"-\", \"F2\"]\n");
@@ -630,7 +671,7 @@ static void test_show_help_can_be_remapped(void)
     const char *keys[4];
     CHECK_INT(bs_input_mapper_keys_for(r->m, BS_ACTION_SHOW_HELP, keys, 4), 1);
     CHECK_STR(keys[0], "F2");
-    CHECK_INT(bs_input_mapper_keys_for(r->m, BS_ACTION_SELECT, keys, 4), 4);
+    CHECK_INT(bs_input_mapper_keys_for(r->m, BS_ACTION_SELECT, keys, 4), 5); /* the number bound, not what fit (CS-19) */
     CHECK_STR(keys[0], "Return");
     rig_free(r);
     r = rig_new("[keys]\nback = [\"esc\", \"scancode:158\"]\n"); /* an alias shows by SDL's name */
@@ -854,6 +895,7 @@ int main(void)
     RUN(test_a_key_given_to_one_action_leaves_the_defaults_of_others);
     RUN(test_names_ignore_case_spaces_underscores_and_x11_aliases);
     RUN(test_scancode_matches_the_kernel_code);
+    RUN(test_a_configured_scancode_beats_a_default_name_binding);
     RUN(test_unknown_action_and_unknown_key_are_skipped_with_a_warning);
     RUN(test_the_same_key_under_two_actions_is_blocking_and_names_both);
     RUN(test_leaving_select_back_or_a_direction_unbound_is_blocking);
@@ -870,6 +912,7 @@ int main(void)
     RUN(test_os_repeats_are_ignored);
     RUN(test_a_release_without_its_key_code_lets_go_of_the_key);
     RUN(test_a_press_whose_release_was_lost_is_a_new_press);
+    RUN(test_losing_the_keyboard_lets_go_of_every_held_key);
     RUN(test_the_last_key_says_what_it_came_to);
     RUN(test_a_select_from_enter_is_marked);
     RUN(test_the_error_page_always_takes_enter_escape_and_the_arrows);

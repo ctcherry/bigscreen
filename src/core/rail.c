@@ -101,6 +101,9 @@ bool bs_rail_on_action_before(bs_core *core, bs_rail *rail, const bs_action_even
         return true;
     case BS_ACTION_LEFT:
         return true; /* nowhere to go, and never wraps */
+    case BS_ACTION_PAGE_UP:
+    case BS_ACTION_PAGE_DOWN:
+        return true; /* the hidden content is not paged under the rail (CS-9) */
     default:
         return false;
     }
@@ -119,6 +122,11 @@ bool bs_rail_activate(bs_core *core, bs_rail *rail, int entry)
 {
     if (confirm_on_top(core) || entry < 0 || entry >= entry_count(core))
         return false;
+    /* The rail is drawn over pages: its Notices entry is a click away
+     * while that page is open, and a second page would need a second Back
+     * (CS-11). */
+    if (entry == BS_RAIL_ENTRY_COUNT && bs_core_top_kind(core) == BS_SCREEN_notices_page)
+        return false;
     rail->focused = false;
     if (entry == BS_RAIL_ENTRY_COUNT) {
         bs_core_push_screen(core, BS_SCREEN_notices_page, NULL);
@@ -126,6 +134,7 @@ bool bs_rail_activate(bs_core *core, bs_rail *rail, int entry)
         rail->search_back = false;
         bs_rail_select(core, rail, (bs_rail_section)entry);
     }
+    bs_core_rail_if_nothing_to_focus(core); /* an empty Home keeps the rail (CS-5) */
     return true;
 }
 
