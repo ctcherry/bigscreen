@@ -115,8 +115,7 @@ static void test_outputs_as_globals_are_listed_and_a_removed_global_is_gone(void
 
     /* It comes back as a new global. */
     fc_output_add(c, "HDMI-A-2", "Sony", "TV", 1, TV, 4, 0);
-    CHECK_INT(bs_display_dispatch(d), 0); /* the global: the bind is queued */
-    CHECK_INT(bs_display_dispatch(d), 0); /* sent */
+    CHECK_INT(bs_display_dispatch(d), 0); /* the global: the bind goes out at the end of the pump */
     fc_sync(c);                           /* bound, and the device's events sent */
     CHECK_INT(bs_display_dispatch(d), 0); /* read */
     CHECK(bs_display_take_change(d, &ch) && ch.back);
@@ -331,14 +330,97 @@ static void test_a_mode_removed_below_version_26_and_named_unread_loses_the_conn
     CHECK(id > 0);
     CHECK_INT(bs_display_wait(d, id, 2000, &r), 0);
     CHECK_STR(r.reason, "no such mode");
-    /* The release queued while dispatching `removed` goes out at the next
-     * pump (design D-display-tests 2.2). */
-    CHECK_INT(bs_display_dispatch(d), 0);
+    /* The release queued while dispatching `removed` went out at the end
+     * of that pump. */
     fc_sync(c);
     CHECK_INT(fc_counts_now(c).mode_releases, 1);
     bs_display_output o;
     CHECK(bs_display_output_find(d, NULL, &o));
     CHECK_INT(o.mode_count, 3);
+    bs_display_disconnect(d);
+    fc_stop(c);
+}
+
+/* DC-15: an output that went away is released (device v21+, its modes at
+ * v26+) and freed at the next dispatch, not kept until the connection
+ * closes. */
+static void test_a_removed_output_is_released(void)
+{
+    fc *c = start(FC_KDE_REGISTRY, 26);
+    bs_display *d = connect_ok();
+    fc_sync(c);
+    CHECK_INT(fc_counts_now(c).live_devices, 1);
+    CHECK_INT(fc_counts_now(c).live_modes, 4);
+    fc_output_remove(c, 0);
+    CHECK_INT(bs_display_dispatch(d), 0); /* `removed`: gone */
+    CHECK_INT(bs_display_dispatch(d), 0); /* swept: released */
+    fc_sync(c);
+    fc_counts n = fc_counts_now(c);
+    CHECK_INT(n.device_releases, 1);
+    CHECK_INT(n.live_devices, 0);
+    CHECK_INT(n.live_modes, 0);
+    CHECK_INT(bs_display_output_count(d), 0);
+    bs_display_disconnect(d);
+    fc_stop(c);
+}
+
+/* A TV power-cycled every day for weeks: the list doesn't grow. */
+static void test_power_cycling_the_tv_does_not_grow_the_list(void)
+{
+    fc *c = start(FC_KDE_REGISTRY, 26);
+    bs_display *d = connect_ok();
+    bs_display_change ch;
+    int tv = 0; /* the fake gives each output added a new index */
+    for (int i = 0; i < 50; i++) {
+        fc_output_remove(c, tv);
+        CHECK_INT(bs_display_dispatch(d), 0);
+        tv = fc_output_add(c, "HDMI-A-2", "Sony", "TV", 1, TV, 4, 0);
+        CHECK_INT(bs_display_dispatch(d), 0);
+        while (bs_display_take_change(d, &ch)) {
+        }
+    }
+    CHECK_INT(bs_display_dispatch(d), 0);
+    fc_sync(c);
+    fc_counts n = fc_counts_now(c);
+    CHECK_INT(n.live_devices, 1);
+    CHECK_INT(n.live_modes, 4);
+    CHECK_INT(n.device_releases, 50);
+    CHECK_INT(bs_display_output_count(d), 1);
+    uint32_t id = bs_display_request_mode(d, NULL, 3840, 2160, 23976);
+    bs_display_result r;
+    CHECK_INT(bs_display_wait(d, id, 5000, &r), 1);
+    bs_display_disconnect(d);
+    fc_stop(c);
+}
+
+/* Below device version 21 there's no release: the client drops its side
+ * (the compositor keeps its objects until the connection ends), and the
+ * output coming back as a new global still works. */
+static void test_below_version_21_a_gone_output_is_dropped_locally_and_can_come_back(void)
+{
+    fc *c = start(FC_KDE_GLOBALS, 0);
+    bs_display *d = connect_ok();
+    bs_display_change ch;
+    int tv = 0;
+    for (int i = 0; i < 3; i++) {
+        fc_output_remove(c, tv);
+        CHECK_INT(bs_display_dispatch(d), 0);
+        CHECK(bs_display_take_change(d, &ch) && !ch.back);
+        CHECK_INT(bs_display_dispatch(d), 0); /* swept */
+        CHECK_INT(bs_display_output_count(d), 0);
+        tv = fc_output_add(c, "HDMI-A-2", "Sony", "TV", 1, TV, 4, 0);
+        CHECK_INT(bs_display_dispatch(d), 0); /* the global: the bind goes out */
+        fc_sync(c);
+        CHECK_INT(bs_display_dispatch(d), 0); /* the device's events */
+        CHECK(bs_display_take_change(d, &ch) && ch.back);
+        CHECK_INT(bs_display_output_count(d), 1);
+    }
+    fc_sync(c);
+    CHECK_INT(fc_counts_now(c).device_releases, 0);
+    uint32_t id = bs_display_request_mode(d, NULL, 3840, 2160, 23976);
+    bs_display_result r;
+    CHECK_INT(bs_display_wait(d, id, 5000, &r), 1);
+    CHECK_INT(fc_output_current(c, tv).refresh_mhz, 23976);
     bs_display_disconnect(d);
     fc_stop(c);
 }
@@ -516,6 +598,9 @@ int main(void)
     RUN(test_an_output_removed_mid_request_is_gone_and_comes_back_as_new);
     RUN(test_a_removed_mode_is_no_longer_offered);
     RUN(test_a_mode_removed_below_version_26_and_named_unread_loses_the_connection);
+    RUN(test_a_removed_output_is_released);
+    RUN(test_power_cycling_the_tv_does_not_grow_the_list);
+    RUN(test_below_version_21_a_gone_output_is_dropped_locally_and_can_come_back);
     RUN(test_a_lost_connection_ends_every_call_and_a_new_one_works);
     RUN(test_a_progressive_mode_is_taken_before_an_interlaced_one);
     RUN(test_below_version_24_the_first_listed_is_taken);

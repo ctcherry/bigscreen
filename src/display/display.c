@@ -181,10 +181,14 @@ static dmode *mode_of(struct wl_proxy *proxy)
 
 /* ---- Outputs -------------------------------------------------------------- */
 
-static void out_free(dout *o)
+/* Frees an output and its modes. At device v21+ (wlr head v3+) the device
+ * is released, below that its proxy is destroyed locally; its modes are
+ * released (KDE mode v26+, wlr mode v3+) only with release_modes: an output
+ * that went away does, the connection closing doesn't. */
+static void out_free(dout *o, bool release_modes)
 {
     for (size_t i = 0; i < o->mode_count; i++)
-        mode_free(o->modes[i], false);
+        mode_free(o->modes[i], release_modes);
     free(o->modes);
     if (o->proxy) {
         if (o->d->backend == BS_DISPLAY_BACKEND_KDE && o->version >= KDE_OUTPUT_DEVICE_V2_RELEASE_SINCE_VERSION)
@@ -229,8 +233,8 @@ static void out_done(dout *o)
     push_change(o->d, true, o->name);
 }
 
-/* An output that went away stays listed as gone (so its proxy can't be
- * reused by mistake) until the connection closes. */
+/* An output that went away is marked gone here, inside its dispatcher, and
+ * released and freed by the next pump (sweep_gone). */
 static void out_gone(dout *o)
 {
     if (o->gone)
@@ -472,7 +476,7 @@ void bs_display_disconnect(bs_display *d)
         req_free(d->reqs[i]);
     free(d->reqs);
     for (size_t i = 0; i < d->out_count; i++)
-        out_free(d->outs[i]);
+        out_free(d->outs[i], false);
     free(d->outs);
     free(d->results);
     if (d->kde_registry)
@@ -705,12 +709,28 @@ uint32_t bs_display_request_mode(bs_display *d, const char *output, int32_t widt
 
 int bs_display_fd(const bs_display *d) { return wl_display_get_fd(d->wl); }
 
+/* Releases and frees the outputs that went away (DC-15). Run at the start
+ * of a pump, outside every dispatcher, so it is the dispatch after the one
+ * that saw the removal. */
+static void sweep_gone(bs_display *d)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < d->out_count; i++) {
+        if (d->outs[i]->gone)
+            out_free(d->outs[i], true);
+        else
+            d->outs[kept++] = d->outs[i];
+    }
+    d->out_count = kept;
+}
+
 /* Reads and dispatches, waiting up to timeout_ms (0: not at all) for
  * something to arrive. */
 static int pump(bs_display *d, int timeout_ms)
 {
     if (d->lost)
         return -1;
+    sweep_gone(d);
     while (wl_display_prepare_read(d->wl) != 0)
         if (wl_display_dispatch_pending(d->wl) < 0)
             goto lost;
@@ -729,6 +749,9 @@ static int pump(bs_display *d, int timeout_ms)
             goto lost;
     }
     if (wl_display_dispatch_pending(d->wl) < 0)
+        goto lost;
+    /* What the dispatchers queued (a mode's release) goes out now. */
+    if (wl_display_flush(d->wl) < 0 && errno != EAGAIN)
         goto lost;
     return 0;
 lost:

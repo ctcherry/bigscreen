@@ -19,7 +19,7 @@
 #include "kde-output-management-v2-server-protocol.h"
 #include "wlr-output-management-unstable-v1-server-protocol.h"
 
-#define FC_MAX_OUTPUTS 8
+#define FC_MAX_OUTPUTS 64 /* output slots are never reused (indices stay stable), so a power-cycling test needs room */
 #define FC_MAX_MODES 16
 #define FC_MAX_APPLIES 64
 #define FC_DRM_MODE_FLAG_INTERLACE (1u << 4)
