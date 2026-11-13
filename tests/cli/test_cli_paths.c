@@ -10,7 +10,7 @@
 
 static void write_sources_config(sources_fixture *f)
 {
-    char *sections = sources_fixture_sections(f, "sonarr-key", "radarr-key");
+    char *sections = sources_fixture_sections(f, "a1b2c3d4e5f60718293a4b5c6d7e8f90", "0f9e8d7c6b5a49382716f5e4d3c2b1a0");
     cli_env_write_config(f->env, sections, 0600);
     free(sections);
 }
@@ -67,7 +67,7 @@ static void test_finds_both_root_folders(void)
     cli_result_free(&r);
 
     /* The suggested rules, pasted in, pass --check. */
-    char *sections = sources_fixture_sections(&f, "sonarr-key", "radarr-key");
+    char *sections = sources_fixture_sections(&f, "a1b2c3d4e5f60718293a4b5c6d7e8f90", "0f9e8d7c6b5a49382716f5e4d3c2b1a0");
     r = cli_run(f.env, "paths", "--share-root", f.share, NULL);
     const char *rules = strstr(r.out, "\n[[path_map]]\n");
     char *toml = bs_xasprintf("%s%s", sections, rules ? rules : "");
@@ -144,7 +144,7 @@ static void test_windows_root_folder(void)
     sources_fixture_free(&f);
 }
 
-static void test_same_path_needs_no_rule(void)
+static void test_same_path_gets_an_identity_rule(void)
 {
     sources_fixture f;
     sources_fixture_init(&f);
@@ -160,25 +160,94 @@ static void test_same_path_needs_no_rule(void)
     free(body);
     cli_result r = cli_run(f.env, "paths", "--share-root", f.share, NULL);
     CHECK_INT(r.exit_code, 0);
-    char *line = bs_xasprintf("✓ Radarr root folder %s is the same path on this machine; no rule needed.", f.movies);
+    char *line = bs_xasprintf("✓ Radarr root folder %s is the same path on this machine.\n", f.movies);
     CHECK_CONTAINS(r.out, line);
     free(line);
+    CHECK_NOT_CONTAINS(r.out, "no rule needed");
     CHECK_CONTAINS(r.out, "✓ Sonarr root folder /tv/ is ");
     CHECK_CONTAINS(r.out, "source = \"sonarr\"");
-    CHECK_NOT_CONTAINS(r.out, "source = \"radarr\"");
+    /* CF-1: Path Mapping never passes a path through, so the as-is folder
+     * gets an identity rule. */
+    char *movies = cli_display_path(f.movies);
+    char *to = toml_path(movies);
+    char *from = toml_path(f.movies); /* as the source reported it; `to` as this machine spells it */
+    char *block = bs_xasprintf("[[path_map]]\nfrom = %s\nto = %s\nsource = \"radarr\"\n", from, to);
+    CHECK_CONTAINS(r.out, block);
+    free(block);
+    free(from);
+    free(to);
+    free(movies);
     cli_result_free(&r);
+    sources_fixture_free(&f);
+}
 
-    /* Every root folder as-is: nothing to paste. */
-    body = bs_xasprintf("[{\"id\":1,\"path\":\"%s\"}]", f.tv);
+/* CF-1, the seam: `paths` on a machine where every root folder is already
+ * the same path, then `--check --files` with the rules it printed. Before
+ * the fix `paths` printed no rule and the check said "No path mapping". */
+static void test_as_is_rules_pass_the_check(void)
+{
+    sources_fixture f;
+    sources_fixture_init(&f);
+    char *body = bs_xasprintf("[{\"id\":1,\"path\":\"%s\"}]", f.tv);
     cli_source_route(f.sonarr, "/api/v3/rootfolder", 200, body);
+    free(body);
+    body = bs_xasprintf("[{\"id\":9,\"title\":\"Bluey\",\"path\":\"%s/Bluey\",\"monitored\":true,"
+                        "\"statistics\":{\"episodeFileCount\":1}}]",
+                        f.tv);
+    cli_source_route(f.sonarr, "/api/v3/series", 200, body);
     free(body);
     body = bs_xasprintf("[{\"id\":1,\"seriesId\":9,\"path\":\"%s/Bluey/Season 1/Bluey - S01E01.mkv\"}]", f.tv);
     cli_source_route(f.sonarr, "/api/v3/episodefile?seriesId=9", 200, body);
     free(body);
-    r = cli_run(f.env, "paths", "--share-root", f.share, NULL);
+    body = bs_xasprintf("[{\"id\":1,\"seriesId\":9,\"episodeFileId\":1,\"seasonNumber\":1,\"episodeNumber\":1,"
+                        "\"hasFile\":true,\"monitored\":true,\"episodeFile\":{\"id\":1,\"seriesId\":9,"
+                        "\"path\":\"%s/Bluey/Season 1/Bluey - S01E01.mkv\"}}]",
+                        f.tv);
+    cli_source_route(f.sonarr, "/api/v3/episode?seriesId=9&includeEpisodeFile=true", 200, body);
+    free(body);
+    body = bs_xasprintf("[{\"id\":1,\"path\":\"%s\"}]", f.movies);
+    cli_source_route(f.radarr, "/api/v3/rootfolder", 200, body);
+    free(body);
+    body = bs_xasprintf("[{\"id\":2,\"tmdbId\":438631,\"title\":\"Dune\",\"hasFile\":true,"
+                        "\"movieFile\":{\"path\":\"%s/Dune (2021)/Dune (2021).mkv\"}}]",
+                        f.movies);
+    cli_source_route(f.radarr, "/api/v3/movie", 200, body);
+    free(body);
+    write_sources_config(&f);
+    cli_result r = cli_run(f.env, "paths", "--share-root", f.share, NULL);
     CHECK_INT(r.exit_code, 0);
-    CHECK_NOT_CONTAINS(r.out, "[[path_map]]");
-    CHECK_NOT_CONTAINS(r.out, "Paste these rules");
+    const char *rules = strstr(r.out, "[[path_map]]\nfrom");
+    CHECK(rules != NULL);
+    if (rules) {
+        char *sections = sources_fixture_sections(&f, "a1b2c3d4e5f60718293a4b5c6d7e8f90", "0f9e8d7c6b5a49382716f5e4d3c2b1a0");
+        char *toml = bs_xasprintf("%s%s", sections, rules);
+        cli_env_write_config(f.env, toml, 0600);
+        free(toml);
+        free(sections);
+        cli_result c = cli_run(f.env, "--check", "--files", NULL);
+        CHECK_INT(c.exit_code, 0);
+        CHECK_NOT_CONTAINS(c.out, "No path mapping");
+        CHECK_NOT_CONTAINS(c.out, "has no path mapping");
+        CHECK_CONTAINS(c.out, "Every file is readable.");
+        cli_result_free(&c);
+    }
+    cli_result_free(&r);
+    sources_fixture_free(&f);
+}
+
+/* DC-17: a root folder name with a CR and an ESC sequence (from a Catalog
+ * Source) is escaped in the TOML and shown as '?' in prose. */
+static void test_control_characters_in_a_root_folder(void)
+{
+    sources_fixture f;
+    sources_fixture_init(&f);
+    write_sources_config(&f);
+    cli_source_route(f.sonarr, "/api/v3/rootfolder", 200, "[{\"id\":1,\"path\":\"/tv\\r\\u001b[31m/\"}]");
+    cli_result r = cli_run(f.env, "paths", "--share-root", f.share, NULL);
+    CHECK(strchr(r.out, '\r') == NULL);
+    CHECK(strchr(r.out, '\033') == NULL);
+    CHECK_CONTAINS(r.out, "✗ Sonarr root folder /tv??[31m/ wasn't found");
+    CHECK_CONTAINS(r.out, "#from = \"/tv\\u000D\\u001B[31m\"\n");
     cli_result_free(&r);
     sources_fixture_free(&f);
 }
@@ -211,7 +280,7 @@ static void test_source_problems_are_reported(void)
     sources_fixture f;
     sources_fixture_init(&f);
     char *nowhere = cli_unreachable_url();
-    char *toml = bs_xasprintf("[sonarr]\nurl = \"%s\"\napi_key = \"wrong\"\n[radarr]\nurl = \"%s\"\napi_key = \"r\"\n",
+    char *toml = bs_xasprintf("[sonarr]\nurl = \"%s\"\napi_key = \"ffffffffffffffffffffffffffffffff\"\n[radarr]\nurl = \"%s\"\napi_key = \"0f9e8d7c6b5a49382716f5e4d3c2b1a0\"\n",
                               cli_source_url(f.sonarr), nowhere);
     cli_env_write_config(f.env, toml, 0600);
     cli_result r = cli_run(f.env, "paths", "--share-root", f.share, NULL);
@@ -271,7 +340,9 @@ int main(void)
     RUN(test_missing_root_folder_is_marked);
     RUN(test_empty_root_folder_matches_by_name);
     RUN(test_windows_root_folder);
-    RUN(test_same_path_needs_no_rule);
+    RUN(test_same_path_gets_an_identity_rule);
+    RUN(test_as_is_rules_pass_the_check);
+    RUN(test_control_characters_in_a_root_folder);
     RUN(test_without_share_root_on_windows);
     RUN(test_source_problems_are_reported);
     RUN(test_bad_share_root_and_no_config);

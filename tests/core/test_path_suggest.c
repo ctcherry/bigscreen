@@ -366,6 +366,9 @@ static void test_host_is_ip_literal(void)
                            "192.168.1.9x", "", "localhost", "1234.1.1.1"};
     for (size_t i = 0; i < sizeof names / sizeof *names; i++)
         CHECK_AT(!bs_host_is_ip_literal(names[i]), __FILE__, __LINE__, "%s", names[i]);
+    /* CF-17: ten or more digits in a part overflowed the accumulator (UB). */
+    CHECK(!bs_host_is_ip_literal("99999999999999999999.1.1.1"));
+    CHECK(!bs_host_is_ip_literal("1.2.3.4294967297"));
     CHECK(!bs_host_is_ip_literal(NULL));
 }
 

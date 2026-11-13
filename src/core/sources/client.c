@@ -48,7 +48,7 @@ bool bs_source_reply_from_response(const bs_source_client *c, const char *path, 
                                    bs_http_response *res, bs_source_reply *out)
 {
     *out = (bs_source_reply){0};
-    const char *base = c->config->url;
+    char *base = bs_url_display(c->config->url);
     const char *detail = res->error && *res->error ? res->error : NULL;
     switch (res->outcome) {
     case BS_HTTP_OK:
@@ -84,6 +84,7 @@ bool bs_source_reply_from_response(const bs_source_client *c, const char *path, 
                           c->key));
         break;
     }
+    free(base);
     if (out->error)
         BS_LOG_W("source", "GET %s%s: %s", c->api_root, path, out->message);
     else
@@ -96,9 +97,11 @@ void bs_source_reply_bad(const bs_source_client *c, const char *path, bs_source_
     free(reply->body);
     reply->body = NULL;
     reply->body_len = 0;
+    char *base = bs_url_display(c->config->url);
     fail(reply, BS_SOURCE_BAD_REPLY,
          bs_xasprintf("%s at %s sent a reply to %s%s that bigscreen doesn't understand. Check that %s.url points at %s.",
-                      c->name, c->config->url, c->api_root, path, c->key, c->name));
+                      c->name, base, c->api_root, path, c->key, c->name));
+    free(base);
     BS_LOG_W("source", "%s", reply->message);
 }
 

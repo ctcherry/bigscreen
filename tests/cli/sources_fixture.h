@@ -22,8 +22,8 @@ typedef struct sources_fixture {
 static inline void sources_fixture_init(sources_fixture *f)
 {
     f->env = cli_env_new();
-    f->sonarr = cli_source_start(f->env, "sonarr-key");
-    f->radarr = cli_source_start(f->env, "radarr-key");
+    f->sonarr = cli_source_start(f->env, "a1b2c3d4e5f60718293a4b5c6d7e8f90");
+    f->radarr = cli_source_start(f->env, "0f9e8d7c6b5a49382716f5e4d3c2b1a0");
     cli_source_route(f->sonarr, "/api/v3/system/status", 200, "{\"appName\":\"Sonarr\",\"version\":\"4.0.20.1\"}");
     cli_source_route(f->radarr, "/api/v3/system/status", 200, "{\"appName\":\"Radarr\",\"version\":\"6.4.4.1\"}");
     cli_source_route(f->sonarr, "/api/v3/rootfolder", 200, "[{\"id\":1,\"path\":\"/tv/\",\"accessible\":true}]");

@@ -242,9 +242,12 @@ bool bs_host_is_ip_literal(const char *host)
     int parts = 0;
     for (const char *p = host; *p;) {
         int value = 0, digits = 0;
-        for (; *p >= '0' && *p <= '9'; p++, digits++)
+        for (; *p >= '0' && *p <= '9'; p++) {
+            if (++digits > 3)
+                return false; /* before the value can overflow */
             value = value * 10 + (*p - '0');
-        if (!digits || digits > 3 || value > 255)
+        }
+        if (!digits || value > 255)
             return false;
         parts++;
         if (*p == '.')

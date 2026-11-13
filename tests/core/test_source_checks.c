@@ -113,7 +113,7 @@ static void test_all_good(void)
         const fake_http_call *c = &f->env->http.calls[i];
         CHECK_CONTAINS(c->url, "/api/v3/");
         CHECK_NOT_CONTAINS(c->url, "apikey");
-        CHECK_STR(c->api_key, strstr(c->url, "sonarr") ? "sonarr-key" : "radarr-key");
+        CHECK_STR(c->api_key, strstr(c->url, "sonarr") ? "a1b2c3d4e5f60718293a4b5c6d7e8f90" : "0f9e8d7c6b5a49382716f5e4d3c2b1a0");
     }
     fixture_free(f);
 }

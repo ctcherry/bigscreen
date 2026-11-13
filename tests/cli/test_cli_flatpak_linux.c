@@ -17,8 +17,8 @@ static void test_flatpak_shows_host_names(void)
     const char *sandboxed[] = {"FLATPAK_ID=io.github.ctcherry.bigscreen", e1, e2, e3, NULL};
     const char *plain[] = {e1, e2, e3, NULL};
     free(cli_env_write(env, "home/.var/app/io.github.ctcherry.bigscreen/config/bigscreen/config.toml",
-                       "[sonarr]\nurl = \"http://127.0.0.1:9\"\napi_key = \"k\"\n"
-                       "[radarr]\nurl = \"http://127.0.0.1:9\"\napi_key = \"k\"\n",
+                       "[sonarr]\nurl = \"http://127.0.0.1:9\"\napi_key = \"a1b2c3d4e5f60718293a4b5c6d7e8f90\"\n"
+                       "[radarr]\nurl = \"http://127.0.0.1:9\"\napi_key = \"a1b2c3d4e5f60718293a4b5c6d7e8f90\"\n",
                        0600));
 
     cli_result r = cli_proc_wait(cli_spawn(env, NULL, sandboxed, "--check", NULL));

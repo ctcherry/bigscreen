@@ -13,7 +13,7 @@
 
 static void write_config(sources_fixture *f)
 {
-    char *sections = sources_fixture_sections(f, "sonarr-key", "radarr-key");
+    char *sections = sources_fixture_sections(f, "a1b2c3d4e5f60718293a4b5c6d7e8f90", "0f9e8d7c6b5a49382716f5e4d3c2b1a0");
     char *toml = bs_xasprintf("%s"
                               "[[path_map]]\nfrom = \"/tv\"\nto = \"%s\"\nsource = \"sonarr\"\n"
                               "[[path_map]]\nfrom = \"/movies\"\nto = \"%s\"\nsource = \"radarr\"\n",

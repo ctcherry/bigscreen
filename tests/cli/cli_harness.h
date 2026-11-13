@@ -16,7 +16,7 @@
  * A fake Sonarr or Radarr (fake_source.c, a thread in the test) can run
  * beside it:
  *
- *     cli_source *sonarr = cli_source_start(env, "sonarr-key");
+ *     cli_source *sonarr = cli_source_start(env, "a1b2c3d4e5f60718293a4b5c6d7e8f90");
  *     cli_source_route(sonarr, "/api/v3/rootfolder", 200, "[...]");
  *     ... a config with url = cli_source_url(sonarr) ...
  *     char *log = cli_source_requests(sonarr);  // "GET /api/v3/... key=..."

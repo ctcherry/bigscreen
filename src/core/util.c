@@ -254,3 +254,17 @@ void bs_ptr_list_clear(bs_ptr_list *list, void (*free_fn)(void *))
     free(list->items);
     *list = (bs_ptr_list){0};
 }
+
+char *bs_url_display(const char *url)
+{
+    const char *scheme_end = strstr(url, "://");
+    const char *auth = scheme_end ? scheme_end + 3 : url;
+    const char *auth_end = auth + strcspn(auth, "/?#");
+    const char *at = NULL;
+    for (const char *q = auth; q < auth_end; q++)
+        if (*q == '@')
+            at = q;
+    if (!at)
+        return bs_xstrdup(url);
+    return bs_xasprintf("%.*s%s", (int)(auth - url), url, at + 1);
+}

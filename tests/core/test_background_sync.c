@@ -173,7 +173,7 @@ static void test_a_quick_check_asks_both_sources_for_history_every_15_minutes(vo
     CHECK_STR(last_call(env, SONARR_HISTORY), SONARR_HISTORY "?date=2026-11-08T23:59:00Z");
     for (size_t i = 0; i < env->http.call_count; i++)
         if (strncmp(env->http.calls[i].url, SONARR_HISTORY, strlen(SONARR_HISTORY)) == 0)
-            CHECK_STR(env->http.calls[i].api_key, "sonarr-key");
+            CHECK_STR(env->http.calls[i].api_key, "a1b2c3d4e5f60718293a4b5c6d7e8f90");
     /* Nothing new: no sync. */
     CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 1);
     CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 1);

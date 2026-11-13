@@ -154,9 +154,33 @@ static void test_unicode_nfc(void)
         {"NFC path, NFC rule", R, "/data/Am\xC3\xA9lie/a.mkv", "/var/mnt/amelie/a.mkv"},
         {"NFD path, NFC rule", R, "/data/Am\x65\xCC\x81lie/a.mkv", "/var/mnt/amelie/a.mkv"},
         {"NFC path, NFD rule", R, "/films/Am\xC3\xA9lie/a.mkv", "/var/mnt/films-amelie/a.mkv"},
-        {"remainder becomes NFC", R, "/data/Am\xC3\xA9lie/Caf\x65\xCC\x81.mkv", "/var/mnt/amelie/Caf\xC3\xA9.mkv"},
+        /* CF-4: the file is opened by the bytes the source reported. */
+        {"remainder keeps its own bytes (NFD)", R, "/data/Am\xC3\xA9lie/Caf\x65\xCC\x81.mkv",
+         "/var/mnt/amelie/Caf\x65\xCC\x81.mkv"},
+        {"remainder keeps its own bytes (NFC)", R, "/data/Am\x65\xCC\x81lie/Caf\xC3\xA9.mkv",
+         "/var/mnt/amelie/Caf\xC3\xA9.mkv"},
         {"POSIX rule doesn't fold accented case", R, "/data/AM\xC3\x89LIE/a.mkv", NULL},
         {"Windows rule folds accented case", R, "d:\\\xC3\xA9t\xC3\xA9\\a.mkv", "/var/mnt/ete/a.mkv"},
+    };
+    RUN_CASES(rules, cases);
+}
+
+static void test_path_below_keeps_the_remainders_bytes(void)
+{
+    char *r;
+    CHECK_STR(r = bs_path_below("/data/Am\xC3\xA9lie", "/data/Am\x65\xCC\x81lie/Caf\x65\xCC\x81.mkv"),
+              "Caf\x65\xCC\x81.mkv");
+    free(r);
+}
+
+static void test_a_drive_root_target_keeps_its_slash(void)
+{
+    /* CF-11: "C:" alone is the current folder on C:, not its root. */
+    const bs_path_rule rules[] = {{.from = "/data/tv", .to = "C:/"}, {.from = "/data/m", .to = "/"}};
+    const map_case cases[] = {
+        {"the folder itself", S, "/data/tv", "C:/"},
+        {"a file below", S, "/data/tv/Show/x.mkv", "C:/Show/x.mkv"},
+        {"root target", S, "/data/m", "/"},
     };
     RUN_CASES(rules, cases);
 }
@@ -187,6 +211,8 @@ int main(void)
     RUN(test_per_source_rules);
     RUN(test_backslashes_and_windows_paths);
     RUN(test_unicode_nfc);
+    RUN(test_path_below_keeps_the_remainders_bytes);
+    RUN(test_a_drive_root_target_keeps_its_slash);
     RUN(test_no_rules_is_always_an_error);
     RUN(test_path_below);
     return test_report();

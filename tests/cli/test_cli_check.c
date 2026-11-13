@@ -10,15 +10,15 @@
  * files yet, so the non-blocking tier passes; returns their config. */
 static char *sources(cli_env *env)
 {
-    cli_source *sonarr = cli_source_start(env, "s");
-    cli_source *radarr = cli_source_start(env, "r");
+    cli_source *sonarr = cli_source_start(env, "a1b2c3d4e5f60718293a4b5c6d7e8f90");
+    cli_source *radarr = cli_source_start(env, "0f9e8d7c6b5a49382716f5e4d3c2b1a0");
     cli_source_route(sonarr, "/api/v3/system/status", 200, "{\"appName\":\"Sonarr\",\"version\":\"4.0.20\"}");
     cli_source_route(radarr, "/api/v3/system/status", 200, "{\"appName\":\"Radarr\",\"version\":\"6.4.4\"}");
     cli_source_route(sonarr, "/api/v3/rootfolder", 200, "[{\"path\":\"/data/tv\"}]");
     cli_source_route(radarr, "/api/v3/rootfolder", 200, "[{\"path\":\"/data/movies\"}]");
     cli_source_route(sonarr, "/api/v3/series", 200, "[]");
     cli_source_route(radarr, "/api/v3/movie", 200, "[]");
-    return bs_xasprintf("[sonarr]\nurl = \"%s\"\napi_key = \"s\"\n[radarr]\nurl = \"%s\"\napi_key = \"r\"\n",
+    return bs_xasprintf("[sonarr]\nurl = \"%s\"\napi_key = \"a1b2c3d4e5f60718293a4b5c6d7e8f90\"\n[radarr]\nurl = \"%s\"\napi_key = \"0f9e8d7c6b5a49382716f5e4d3c2b1a0\"\n",
                         cli_source_url(sonarr), cli_source_url(radarr));
 }
 
@@ -171,7 +171,7 @@ static void test_every_config_problem_is_listed(void)
     cli_env *env = cli_env_new();
     cli_env_write_config(env,
                          "watched_threshold = 120\nquick_check_interval = \"30s\"\nlog_level = \"loud\"\n"
-                         "[sonarr]\nurl = \"nas:8989\"\napi_key = \"s\"\n"
+                         "[sonarr]\nurl = \"nas:8989\"\napi_key = \"a1b2c3d4e5f60718293a4b5c6d7e8f90\"\n"
                          "[radarr]\nurl = \"http://nas:7878\"\n",
                          0600);
     cli_result r = cli_run(env, "--check", NULL);

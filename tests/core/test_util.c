@@ -5,6 +5,7 @@
 #include <stdlib.h>
 
 #include "../test.h"
+#include "core/duration.h"
 #include "core/timefmt.h"
 #include "core/util.h"
 
@@ -202,6 +203,38 @@ static void test_strcasestr(void)
     CHECK(bs_strcasestr("caf\xC3\xA9", "\xC3\x89") == NULL);
 }
 
+static void test_duration_parse_saturates(void)
+{
+    int64_t ms = 0;
+    CHECK(bs_duration_parse("1h30m", &ms));
+    CHECK_INT(ms, 5400000);
+    /* CF-17: about 107 parts of 1000000000d overflow an int64 ms total. */
+    char text[16 * 200 + 1] = "";
+    for (int i = 0; i < 200; i++)
+        strcat(text, "1000000000d");
+    CHECK(bs_duration_parse(text, &ms));
+    CHECK_INT(ms, INT64_MAX);
+}
+
+static void test_url_display_drops_userinfo(void)
+{
+    const char *cases[][2] = {
+        {"http://user:pw@nas:8989", "http://nas:8989"},
+        {"https://user@nas/sonarr", "https://nas/sonarr"},
+        {"http://nas:8989/sonarr", "http://nas:8989/sonarr"},
+        {"http://a:b@c@nas:8989", "http://nas:8989"},
+        {"http://nas/x@y", "http://nas/x@y"},
+        {"user:pw@nas:8989", "nas:8989"},
+        {"", ""},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        char *got = bs_url_display(cases[i][0]);
+        CHECK_AT(strcmp(got, cases[i][1]) == 0, __FILE__, __LINE__, "\"%s\" -> \"%s\", expected \"%s\"", cases[i][0],
+                 got, cases[i][1]);
+        free(got);
+    }
+}
+
 static void test_timefmt(void)
 {
     int64_t ms = 0;
@@ -212,6 +245,12 @@ static void test_timefmt(void)
     CHECK(bs_parse_iso8601_ms("1960-05-04T03:02:01Z", &ms));
     CHECK_INT(ms, -304894679000LL);
     CHECK(!bs_parse_iso8601_ms("2024-13-01T00:00:00Z", &ms));
+    /* CF-17: "%2d" takes a sign, so lower bounds need their own check. */
+    CHECK(!bs_parse_iso8601_ms("2024-03-01T-1:-2:-3Z", &ms));
+    CHECK(!bs_parse_iso8601_ms("2024-03-01T10:-2:00Z", &ms));
+    CHECK(!bs_parse_iso8601_ms("2024-03-01T10:00:-3Z", &ms));
+    CHECK(!bs_parse_iso8601_ms("2024-03-01T10:00:00+-1:00", &ms));
+    CHECK(!bs_parse_iso8601_ms("2024-03-01T10:00:00+01:-5", &ms));
 
     char buf[32];
     bs_format_iso8601(1709210096789LL, buf, sizeof buf);
@@ -242,5 +281,7 @@ int main(void)
     RUN(test_strcasecmp);
     RUN(test_strcasestr);
     RUN(test_timefmt);
+    RUN(test_duration_parse_saturates);
+    RUN(test_url_display_drops_userinfo);
     return test_report();
 }

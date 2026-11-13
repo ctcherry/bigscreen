@@ -32,6 +32,11 @@ int bs_strncasecmp(const char *a, const char *b, size_t n);
 /* The first case-insensitive match of needle in haystack, or NULL. */
 char *bs_strcasestr(const char *haystack, const char *needle);
 
+/* `url` with any userinfo ("user:password@") removed, for showing in a message
+ * or a log line. The one helper for every place a configured URL is shown.
+ * Free it. */
+char *bs_url_display(const char *url);
+
 /*
  * Paths in the core are UTF-8 with '/' separators on every OS (ADR 0012).
  * The style says how roots are spelled: posix has "/", windows has drive

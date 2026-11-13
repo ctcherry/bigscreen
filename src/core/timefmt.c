@@ -13,7 +13,7 @@ bool bs_parse_iso8601_ms(const char *text, int64_t *out)
     int year, mon, day, hour, min, sec, used = 0;
     if (sscanf(text, "%4d-%2d-%2dT%2d:%2d:%2d%n", &year, &mon, &day, &hour, &min, &sec, &used) != 6 || used != 19)
         return false;
-    if (mon < 1 || mon > 12 || day < 1 || day > 31 || hour > 23 || min > 59 || sec > 60)
+    if (mon < 1 || mon > 12 || day < 1 || day > 31 || year < 0 || hour < 0 || min < 0 || sec < 0 || hour > 23 || min > 59 || sec > 60)
         return false;
     const char *p = text + used;
     int64_t ms = 0;
@@ -36,7 +36,7 @@ bool bs_parse_iso8601_ms(const char *text, int64_t *out)
         p++;
     } else if (*p == '+' || *p == '-') {
         int oh, om, n = 0;
-        if (sscanf(p + 1, "%2d:%2d%n", &oh, &om, &n) != 2 || n != 5)
+        if (sscanf(p + 1, "%2d:%2d%n", &oh, &om, &n) != 2 || n != 5 || oh < 0 || om < 0)
             return false;
         offset_s = (oh * 3600 + om * 60) * (*p == '-' ? -1 : 1);
         p += 6;
