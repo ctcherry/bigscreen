@@ -1,6 +1,8 @@
 /* Frame pacing on Linux; see pacer.h. From prototype/wayland-frame-pacing (--pace-fc). */
 #include "ui/pacer.h"
+#include "ui/pacer_wayland.h"
 
+#include <errno.h>
 #include <math.h>
 #include <poll.h>
 #include <stdlib.h>
@@ -35,6 +37,7 @@ struct bs_pacer {
     void *pres_user;
     long presented, discarded, zero_copy, vsync, flips_logged;
     int last_zero_copy; /* -1 = none yet; for the log's on/off lines */
+    bool lost_logged;   /* the broken connection's one log line */
 };
 
 typedef struct feedback {
@@ -168,47 +171,104 @@ bool bs_pacer_set_presentation(bs_pacer *p, void (*fn)(void *user, const bs_pace
     return true;
 }
 
+/* ---- Waiting on our queue ---------------------------------------------- */
+
+static bool feedback_in(const bs_pacer *p) { return p->feedbacks == NULL; }
+static bool callback_answered(const bs_pacer *p) { return !bs_pacer_pending(p); }
+
+/* Reads and dispatches our queue's events until done(p) or the monotonic
+ * deadline (one poll when it has passed already). True when done(p).
+ * Never spins (finding UL-2): a broken connection (the compositor went
+ * away, a protocol error, a failed read or dispatch, POLLERR/POLLHUP with
+ * nothing to read) ends it at once, so the loop gets back to SDL, which
+ * sees the same break and asks to quit; the deadline is checked after
+ * every read; a signal (EINTR) only polls again. */
+static bool pump_until(bs_pacer *p, double deadline_ms, bool (*done)(const bs_pacer *))
+{
+    for (;;) {
+        if (wl_display_dispatch_queue_pending(p->display, p->queue) < 0)
+            break;
+        if (done(p))
+            return true;
+        if (wl_display_prepare_read_queue(p->display, p->queue) != 0)
+            continue; /* events came in meanwhile: dispatch them */
+        if (wl_display_flush(p->display) < 0 && errno != EAGAIN) {
+            wl_display_cancel_read(p->display);
+            break;
+        }
+        double rem = deadline_ms - bs_mono_ms();
+        struct pollfd pfd = {wl_display_get_fd(p->display), POLLIN, 0};
+        int r = poll(&pfd, 1, rem > 0 ? (int)ceil(rem) : 0);
+        if (r < 0 && errno == EINTR) {
+            wl_display_cancel_read(p->display);
+            continue;
+        }
+        if (r <= 0) {
+            wl_display_cancel_read(p->display);
+            wl_display_dispatch_queue_pending(p->display, p->queue);
+            return done(p);
+        }
+        if (!(pfd.revents & POLLIN)) { /* POLLERR, POLLHUP or POLLNVAL alone */
+            wl_display_cancel_read(p->display);
+            break;
+        }
+        if (wl_display_read_events(p->display) < 0) /* it released the read */
+            break;
+        if (bs_mono_ms() >= deadline_ms) {
+            wl_display_dispatch_queue_pending(p->display, p->queue);
+            return done(p);
+        }
+    }
+    /* The connection is broken; what came in before the break still counts. */
+    if (!p->lost_logged) {
+        p->lost_logged = true;
+        BS_LOG_W("ui", "the Wayland connection is broken (error %d): not waiting for the compositor",
+                 wl_display_get_error(p->display));
+    }
+    return done(p);
+}
+
 void bs_pacer_drain(bs_pacer *p, double ms)
 {
     if (!p->pres)
         return;
-    double end = bs_mono_ms() + ms;
-    wl_display_dispatch_queue_pending(p->display, p->queue);
-    while (p->feedbacks) {
-        double rem = end - bs_mono_ms();
-        if (rem <= 0)
-            break;
-        while (wl_display_prepare_read_queue(p->display, p->queue) != 0)
-            wl_display_dispatch_queue_pending(p->display, p->queue);
-        wl_display_flush(p->display);
-        struct pollfd pfd = {wl_display_get_fd(p->display), POLLIN, 0};
-        if (poll(&pfd, 1, (int)ceil(rem)) > 0)
-            wl_display_read_events(p->display);
-        else
-            wl_display_cancel_read(p->display);
-        wl_display_dispatch_queue_pending(p->display, p->queue);
-    }
+    pump_until(p, bs_mono_ms() + ms, feedback_in);
 }
 
 /* ---- Pacing ----------------------------------------------------------- */
 
-bs_pacer *bs_pacer_create(SDL_Window *window)
+static bs_pacer *pacer_new(void)
 {
     bs_pacer *p = bs_xcalloc(1, sizeof *p);
     const char *fl = getenv("BIGSCREEN_FRAMES_IN_FLIGHT");
     p->max_in_flight = fl && atoi(fl) >= 2 ? 2 : 1;
+    return p;
+}
+
+bs_pacer *bs_pacer_create_wayland(struct wl_display *display, struct wl_surface *surface)
+{
+    bs_pacer *p = pacer_new();
+    p->display = display;
+    p->queue = wl_display_create_queue(display);
+    p->surface = wl_proxy_create_wrapper(surface);
+    wl_proxy_set_queue((struct wl_proxy *)p->surface, p->queue);
+    p->own = true;
+    return p;
+}
+
+bs_pacer *bs_pacer_create(SDL_Window *window)
+{
+    bs_pacer *p = NULL;
     const char *driver = SDL_GetCurrentVideoDriver();
     if (driver && strcmp(driver, "wayland") == 0) {
         SDL_PropertiesID props = SDL_GetWindowProperties(window);
-        p->display = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL);
+        struct wl_display *display = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL);
         struct wl_surface *s = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
-        if (p->display && s) {
-            p->queue = wl_display_create_queue(p->display);
-            p->surface = wl_proxy_create_wrapper(s);
-            wl_proxy_set_queue((struct wl_proxy *)p->surface, p->queue);
-            p->own = true;
-        }
+        if (display && s)
+            p = bs_pacer_create_wayland(display, s);
     }
+    if (!p)
+        p = pacer_new();
     if (p->own) {
         if (!SDL_GL_SetSwapInterval(0))
             BS_LOG_W("ui", "swap interval 0 refused: %s", SDL_GetError());
@@ -306,26 +366,4 @@ void bs_pacer_before_swap(bs_pacer *p, double now_ms)
     p->count++;
 }
 
-bool bs_pacer_wait(bs_pacer *p, double deadline_ms)
-{
-    while (bs_pacer_pending(p)) {
-        while (wl_display_prepare_read_queue(p->display, p->queue) != 0)
-            wl_display_dispatch_queue_pending(p->display, p->queue);
-        if (!bs_pacer_pending(p)) {
-            wl_display_cancel_read(p->display);
-            break;
-        }
-        wl_display_flush(p->display);
-        double rem = deadline_ms - bs_mono_ms();
-        struct pollfd pfd = {wl_display_get_fd(p->display), POLLIN, 0};
-        int r = poll(&pfd, 1, rem > 0 ? (int)ceil(rem) : 0);
-        if (r > 0)
-            wl_display_read_events(p->display);
-        else
-            wl_display_cancel_read(p->display);
-        wl_display_dispatch_queue_pending(p->display, p->queue);
-        if (r <= 0 && bs_pacer_pending(p))
-            return false;
-    }
-    return true;
-}
+bool bs_pacer_wait(bs_pacer *p, double deadline_ms) { return pump_until(p, deadline_ms, callback_answered); }
