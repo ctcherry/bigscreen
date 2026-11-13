@@ -1,0 +1,620 @@
+/*
+ * The rendering files with a real GL context (UR-7): gfx.c's frame
+ * assembly, text.c's shaping and face table, textures.c's scheduling, and
+ * the glyph atlas allocator under text.c's pressure. Built only where EGL
+ * is found (Linux; never in the Windows cross build). The frames go to an
+ * offscreen pbuffer on Mesa's surfaceless platform or an EGL device
+ * (render_gl_support.c): no window opens and nothing connects to the
+ * desktop session. Exits 77 (meson: skipped) when no such context can be
+ * made. The art store serves one in-memory JPEG for every key; uploads run
+ * on the loop thread, as on Windows.
+ *
+ * The cases started as the code review's headless harnesses (review UR,
+ * work-ur/: hbtest.c, tint_t.c, text_t.c, tex_t.c, fb_t.c, atlas_t.c),
+ * turned into checks of what should happen. Where a finding is real today
+ * the case is marked `known` with its finding ID: a failure then prints
+ * "KNOWN (UR-n)" and does not fail the run, and a known case that passes
+ * prints "UNEXPECTED PASS (UR-n)" (also not a failure) so whoever fixed it
+ * notices and clears the mark.
+ *
+ * Fixing a finding: run the case alone (below), make the fix, see
+ * "UNEXPECTED PASS", set its `known` to NULL in `cases[]`, and say so in
+ * the ticket. From then on a failure fails the suite.
+ *
+ * Adding a case: write `static void case_xxx(void)` with CHECK()s from
+ * test.h (a GL context is current; draw with bs_gfx_begin / bs_gfx_end and
+ * read back with read_rgba, or make a bs_textures with new_textures()),
+ * then add {"xxx", case_xxx, NULL or "UR-n"} to `cases[]`. Keys starting
+ * "missing-" have no art file and "bad-" a file that will not decode
+ * (render_gl_support.c). Keep a case under a couple of seconds.
+ *
+ * Running: `meson test -C build test_render_gl -v`, or the binary itself
+ * with case names to run only those (`build/tests/test_render_gl tint_nothing
+ * fb_grows`). test_render_gl_stress (stress, meant for the sanitizer
+ * builds) is the review's stress_t.c.
+ */
+#include <epoxy/gl.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "../test.h"
+#include "core/log.h"
+#include "render_gl_support.h"
+#include "ui/atlas_alloc.h"
+#include "ui/face_table.h"
+#include "ui/gfx.h"
+#include "ui/grid_layout.h"
+#include "ui/renderer.h"
+#include "ui/text.h"
+#include "ui/texture_rules.h"
+#include "ui/textures.h"
+
+static double now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
+}
+
+/* ---- Helpers ---------------------------------------------------------------- */
+
+/* The framebuffer's pixels, w x h from the bottom-left corner (malloc'd). */
+static unsigned char *read_rgba(int w, int h)
+{
+    unsigned char *px = malloc((size_t)w * (size_t)h * 4);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    return px;
+}
+
+static bs_textures *new_textures(void) { return bs_textures_create("/nonexistent-art", NULL); }
+
+/* The last "text: ..." line text.c logs (at bs_text_destroy: its counts). */
+static char text_line[1024];
+static void log_sink(void *self, bs_log_level level, const char *module, const char *message)
+{
+    (void)self;
+    if (!strncmp(message, "text: ", 6))
+        snprintf(text_line, sizeof text_line, "%s", message);
+    if (level <= BS_LOG_WARN)
+        fprintf(stderr, "[%s] %s\n", module, message);
+}
+
+typedef struct text_counts {
+    long shaped, clears, faces, evicted;
+} text_counts;
+
+/* Destroys `t` and reads its exit line. */
+static text_counts text_done(bs_text *t)
+{
+    text_line[0] = 0;
+    bs_text_destroy(t);
+    text_counts c = {-1, -1, -1, -1};
+    const char *p;
+    if ((p = strstr(text_line, "text: ")))
+        sscanf(p, "text: %ld runs shaped", &c.shaped);
+    if ((p = strstr(text_line, "the atlas cleared ")))
+        sscanf(p, "the atlas cleared %ld times", &c.clears);
+    if ((p = strstr(text_line, "times; ")))
+        sscanf(p, "times; %ld font faces", &c.faces);
+    if ((p = strstr(text_line, " made, ")))
+        sscanf(p, " made, %ld least recently used dropped", &c.evicted);
+    if (c.shaped < 0)
+        fprintf(stderr, "  no counts in text.c's exit line: \"%s\"\n", text_line);
+    return c;
+}
+
+static bs_text *new_text(void)
+{
+    char *err = NULL;
+    bs_text *t = bs_text_create(rgl_font_dir(), &err);
+    CHECK_AT(t != NULL, __FILE__, __LINE__, "bs_text_create: %s", err ? err : "?");
+    free(err);
+    return t;
+}
+
+/* ---- Text: control characters and coverage (UR-1, UR-18; hbtest.c) --------- */
+
+#define TW 1920
+#define TH 1080
+
+/* `s` drawn alone at 34 px, the frame read back. */
+static unsigned char *text_pixels(bs_text *t, const char *s)
+{
+    bs_gfx_begin(TW, TH, bs_view_fit(TW, TH), BS_COLOR_BG);
+    bs_text_draw(t, BS_FONT_REGULAR, 34, 200, 300, s, BS_COLOR_TEXT);
+    bs_gfx_end();
+    return read_rgba(TW, TH);
+}
+
+/* Whether `a` and `b` draw the same pixels. */
+static bool same_drawing(bs_text *t, const char *a, const char *b)
+{
+    unsigned char *pa = text_pixels(t, a), *pb = text_pixels(t, b);
+    bool same = memcmp(pa, pb, (size_t)TW * TH * 4) == 0;
+    free(pa);
+    free(pb);
+    return same;
+}
+
+#define NOTDEF "\xf4\x8f\xbf\xbd" /* U+10FFFD: Inter has no glyph for it (it has U+E000), so .notdef (glyph 0) */
+
+static void case_text_control_chars(void)
+{
+    bs_text *t = new_text();
+    if (!t)
+        return;
+    /* What a line feed draws today: the same box as a code point Inter lacks. */
+    bool box = same_drawing(t, "A\nB", "A" NOTDEF "B");
+    fprintf(stderr, "  \"A\\nB\" draws %s\n", box ? ".notdef between the letters (a box)" : "no box");
+    CHECK_AT(same_drawing(t, "A\nB", "A B"), __FILE__, __LINE__, "\"A\\nB\" does not draw as \"A B\"");
+    CHECK_AT(same_drawing(t, "A\r\nB", "A  B"), __FILE__, __LINE__, "\"A\\r\\nB\" does not draw as \"A  B\"");
+    CHECK_AT(same_drawing(t, "A\tB", "A B"), __FILE__, __LINE__, "\"A\\tB\" does not draw as \"A B\"");
+    CHECK(fabsf(bs_text_width(t, BS_FONT_REGULAR, 34, "A\nB") - bs_text_width(t, BS_FONT_REGULAR, 34, "A B")) < 0.01f);
+    bs_text_destroy(t);
+}
+
+/* Latin text Inter has: no box. */
+static void case_text_latin(void)
+{
+    bs_text *t = new_text();
+    if (!t)
+        return;
+    CHECK(!same_drawing(t, "caf\xc3\xa9", "caf" NOTDEF));         /* é */
+    CHECK(!same_drawing(t, "A\xc2\xa0" "B", "A" NOTDEF "B"));     /* a no-break space */
+    CHECK(bs_text_width(t, BS_FONT_REGULAR, 34, "\xff\xfe") >= 0); /* bad UTF-8: drawn as something, no crash */
+    unsigned char *px = text_pixels(t, "\xff\xfe");
+    free(px);
+    bs_text_destroy(t);
+}
+
+/* Scripts Inter lacks (one font, no fallback): boxes. Needs design (UR-18);
+ * no item of batch 8 changes it. */
+static void case_text_other_scripts(void)
+{
+    bs_text *t = new_text();
+    if (!t)
+        return;
+    CHECK_AT(!same_drawing(t, "\xe6\x97\xa5\xe6\x9c\xac", NOTDEF NOTDEF), __FILE__, __LINE__,
+             "Japanese draws as two boxes");
+    CHECK_AT(!same_drawing(t, "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d", NOTDEF NOTDEF NOTDEF NOTDEF), __FILE__, __LINE__,
+             "Hebrew draws as four boxes");
+    bs_text_destroy(t);
+}
+
+/* ---- gfx: an overlay's dim over a screen that drew nothing (UR-2; tint_t.c) -- */
+
+/* A corner of a white "video" under a 0.6 dim, with or without a quad
+ * drawn under the tint first; an overlay's scrim in the middle. */
+static float tint_corner(bool content_drew)
+{
+    int W = 640, H = 360;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0, 0, W, H);
+    glClearColor(1, 1, 1, 1); /* the "video": white */
+    glClear(GL_COLOR_BUFFER_BIT);
+    bs_gfx_begin_over(W, H, bs_view_fit(W, H));
+    bs_gfx_tint tint = {.dim_rect = {0, 0, BS_CANVAS_W, BS_CANVAS_H}, .dim_alpha = 0.6f};
+    bs_gfx_set_tint(&tint);
+    if (content_drew) /* the content painter draws something small (a pill) under the tint */
+        bs_gfx_rrect((bs_rect){900, 500, 100, 40}, 10, (bs_color){0, 0, 0, 1}, (bs_color){0, 0, 0, 1});
+    /* else the content painter draws nothing (playing, controls hidden) */
+    bs_gfx_set_alpha(1);
+    bs_gfx_set_tint(NULL);
+    /* the overlay's painter: a small scrim in the middle */
+    bs_gfx_soft_rect((bs_rect){800, 400, 300, 200}, 20, 10, (bs_color){0, 0, 0, 0.85f});
+    bs_gfx_end();
+    unsigned char px[4];
+    glReadPixels(10, 10, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px); /* far from both shapes */
+    return px[0] / 255.0f;
+}
+
+static void case_tint_over_quad(void)
+{
+    float v = tint_corner(true);
+    CHECK_AT(fabsf(v - 0.40f) < 0.02f, __FILE__, __LINE__, "corner %.2f, expected 0.40", v);
+}
+
+static void case_tint_nothing(void)
+{
+    float v = tint_corner(false);
+    CHECK_AT(fabsf(v - 0.40f) < 0.02f, __FILE__, __LINE__, "corner %.2f, expected 0.40 (the dim is lost)", v);
+}
+
+/* ---- Text: the face table (UR-3; text_t.c) ---------------------------------- */
+
+static const char *titles[] = {"The Lord of the Rings: The Return of the King", "Everything Everywhere All at Once",
+    "Spider-Man: Across the Spider-Verse", "Dune: Part Two", "Oppenheimer", "The Grand Budapest Hotel",
+    "Blade Runner 2049", "Mad Max: Fury Road", "Parasite", "Interstellar", "The Shawshank Redemption", "Pulp Fiction",
+    "Inception", "The Matrix", "Whiplash", "Arrival", "Her", "Moonlight", "Get Out", "La La Land", "Knives Out"};
+static const char *overview =
+    "A meek hobbit from the Shire and eight companions set out on a journey to destroy the powerful One Ring and save "
+    "Middle-earth from the Dark Lord Sauron. Gandalf and Aragorn lead the World of Men against Sauron's army to draw "
+    "his gaze from Frodo and Sam as they approach Mount Doom with the One Ring.";
+
+/* About what Home draws (rail labels, an information area, two rows of
+ * landscape cards with titles and lines, placeholders), after `extra`
+ * other sizes ("Aa") from `first_extra` on, as a session's other screens
+ * collect them. Returns the frame's CPU ms. */
+static double home_frame(bs_text *t, int first_extra, int extra)
+{
+    int W = TW, H = TH;
+    double t0 = now_ms();
+    bs_gfx_begin(W, H, bs_view_fit(W, H), BS_COLOR_BG);
+    for (int i = first_extra; i < first_extra + extra; i++) /* 41..80 px in each weight: none of Home's */
+        bs_text_draw(t, (bs_font_weight)(i % 3), 41.0f + (float)(i / 3), 100, 100, "Aa", BS_COLOR_TEXT);
+    const char *rail[] = {"Home", "Movies", "Series", "Search"};
+    for (int i = 0; i < 4; i++)
+        bs_text_draw(t, i ? BS_FONT_MEDIUM : BS_FONT_SEMIBOLD, 36, 120, 300 + 90.0f * (float)i, rail[i], BS_COLOR_TEXT);
+    bs_text_draw_wrapped(t, BS_FONT_SEMIBOLD, 96, 300, 300, 900, 100, 2, BS_ALIGN_LEFT, titles[0], BS_COLOR_TEXT);
+    bs_text_draw(t, BS_FONT_MEDIUM, 34, 300, 380, "2003 \xc2\xb7 3 h 21 min \xc2\xb7 Adventure, Fantasy \xc2\xb7 8.5",
+                 BS_COLOR_TEXT);
+    bs_text_draw_wrapped(t, BS_FONT_REGULAR, 32, 300, 440, 900, 44, 3, BS_ALIGN_LEFT, overview, BS_COLOR_TEXT_DIM);
+    for (int row = 0; row < 2; row++) {
+        bs_text_draw(t, BS_FONT_SEMIBOLD, 40, 300, 600 + 330.0f * (float)row, row ? "Next Up" : "Continue Watching",
+                     BS_COLOR_TEXT);
+        for (int c = 0; c < 4; c++) {
+            float x = 300 + 440.0f * (float)c, y = 640 + 330.0f * (float)row;
+            bs_text_draw_wrapped(t, BS_FONT_SEMIBOLD, 35.4f, x + 20, y + 50, 260, 38, 2, BS_ALIGN_LEFT,
+                                 titles[1 + row * 4 + c], BS_COLOR_TEXT);
+            bs_text_draw_wrapped(t, BS_FONT_MEDIUM, 22.4f, x + 20, y + 214, 380, 22, 1, BS_ALIGN_LEFT,
+                                 "S2\xc2\xb7" "E5 \xc2\xb7 The One Where It Ends", BS_COLOR_TEXT);
+        }
+    }
+    for (int c = 0; c < 7; c++) {
+        bs_text_draw_wrapped(t, BS_FONT_MEDIUM, 27, 300 + 240.0f * (float)c, 1000, 190, 35, 4, BS_ALIGN_CENTER,
+                             titles[9 + c], BS_COLOR_TEXT);
+        bs_text_draw_wrapped(t, BS_FONT_REGULAR, 22, 300 + 240.0f * (float)c, 1060, 190, 28, 1, BS_ALIGN_CENTER, "2019",
+                             BS_COLOR_TEXT_DIM);
+    }
+    bs_gfx_end();
+    double cpu = now_ms() - t0;
+    glFinish();
+    return cpu;
+}
+
+/* The review's case: Home's faces and 23 other screens' sizes, steady, then
+ * a frame that asks for one more size. That frame must not clear the atlas
+ * or shape Home's strings again (it was 13 ms for a 33rd face). */
+static void face_run(bs_text *t, int extra)
+{
+    home_frame(t, 0, 0);
+    for (int i = 0; i < 20; i++)
+        home_frame(t, 0, 0);
+    for (int i = 0; i < 11; i++)
+        home_frame(t, 0, extra);
+}
+
+static void case_text_one_more_face(void)
+{
+    bs_text *a = new_text(), *b = new_text();
+    if (!a || !b)
+        return;
+    face_run(a, 23);
+    face_run(b, 23);
+    double steady = home_frame(b, 0, 23), more = home_frame(b, 0, 24);
+    text_counts ca = text_done(a), cb = text_done(b);
+    fprintf(stderr, "  frame CPU: steady %.2f ms, the frame that asks for one more face %.2f ms; "
+                    "runs shaped for it %ld; atlas cleared %ld times\n",
+            steady, more, cb.shaped - ca.shaped, cb.clears);
+    CHECK_INT(cb.clears, 0);
+    CHECK_AT(cb.shaped - ca.shaped <= 2, __FILE__, __LINE__, "the new face's frame shaped %ld runs, expected 1",
+             cb.shaped - ca.shaped);
+}
+
+/* With the face table full, a screen that drops one size and asks for a
+ * new one gives up only the least recently used face. */
+static void case_text_full_table(void)
+{
+    bs_text *probe = new_text();
+    if (!probe)
+        return;
+    home_frame(probe, 0, 0);
+    long home = text_done(probe).faces;
+    CHECK(home > 0 && home < BS_FACE_TABLE_MAX);
+    int extra = BS_FACE_TABLE_MAX - (int)home; /* the table exactly full */
+    if (home <= 0 || extra > 120) {
+        fprintf(stderr, "  BS_FACE_TABLE_MAX %d is more than this case's 120 extra sizes: widen home_frame's range\n",
+                BS_FACE_TABLE_MAX);
+        CHECK(false);
+        return;
+    }
+    bs_text *a = new_text(), *b = new_text();
+    for (int i = 0; i < 3; i++)
+        home_frame(a, 0, extra), home_frame(b, 0, extra);
+    home_frame(b, 1, extra); /* the next screen: one size gone, one new */
+    text_counts ca = text_done(a), cb = text_done(b);
+    fprintf(stderr, "  %ld faces on Home, table of %d full; the next screen's frame: %ld faces dropped, "
+                    "%ld runs shaped, atlas cleared %ld times\n",
+            home, BS_FACE_TABLE_MAX, cb.evicted, cb.shaped - ca.shaped, cb.clears);
+    CHECK_INT(cb.clears, 0);
+    CHECK_INT(cb.evicted, 1);
+    CHECK_AT(cb.shaped - ca.shaped <= 2, __FILE__, __LINE__, "the next screen's frame shaped %ld runs, expected 1",
+             cb.shaped - ca.shaped);
+}
+
+/* ---- textures.c: scheduling (UR-9, UR-4; tex_t.c) --------------------------- */
+
+static void tex_begin(bs_textures *tc, double budget)
+{
+    bs_textures_set_framebuffer(tc, 1920, 1080);
+    bs_textures_begin_frame(tc, now_ms(), budget);
+}
+
+static void tex_end(bs_textures *tc)
+{
+    bs_textures_end_frame(tc);
+    glFinish(); /* the swap */
+}
+
+/* Home: the focused row prefetches X (off screen to its right); a row below
+ * shows X. Returns the frame X first had art in, or -1. */
+static int home_duplicate(bool prefetch_first)
+{
+    bs_textures *tc = new_textures();
+    int a_at = -1, x_at = -1;
+    for (int f = 0; f < 300 && (a_at < 0 || x_at < 0); f++) {
+        tex_begin(tc, BS_UPLOAD_BUDGET_IDLE_MS);
+        if (prefetch_first) {
+            /* row 1 (drawn first): its card in view, then its prefetch window */
+            bs_textures_ask(tc, "A", BS_ART_LANDSCAPE);
+            if (bs_textures_get_card(tc, "A", BS_ART_LANDSCAPE) && a_at < 0)
+                a_at = f;
+            bs_textures_prefetch(tc, "X", BS_ART_LANDSCAPE);
+            /* row 2: X in view */
+            bs_textures_ask(tc, "X", BS_ART_LANDSCAPE);
+            if (bs_textures_get_card(tc, "X", BS_ART_LANDSCAPE) && x_at < 0)
+                x_at = f;
+        } else {
+            bs_textures_ask(tc, "X", BS_ART_LANDSCAPE);
+            if (bs_textures_get_card(tc, "X", BS_ART_LANDSCAPE) && x_at < 0)
+                x_at = f;
+            bs_textures_ask(tc, "A", BS_ART_LANDSCAPE);
+            if (bs_textures_get_card(tc, "A", BS_ART_LANDSCAPE) && a_at < 0)
+                a_at = f;
+            bs_textures_prefetch(tc, "X", BS_ART_LANDSCAPE);
+        }
+        tex_end(tc);
+        usleep(8000);
+    }
+    fprintf(stderr, "  A drawn with art from frame %d, X from frame %d (of at most 300; -1 = never)\n", a_at, x_at);
+    bs_textures_destroy(tc);
+    CHECK(a_at >= 0);
+    return x_at;
+}
+
+static void case_home_shown_first(void) { CHECK(home_duplicate(false) >= 0); }
+static void case_home_prefetched_first(void) { CHECK(home_duplicate(true) >= 0); }
+
+/* At the resident cap: a decoded prefetch whose room a visible upload took,
+ * then no more frames. The loop pumps while uploads are pending; with
+ * nothing that can progress it must stop. */
+static void case_pump_idle(void)
+{
+    bs_textures *tc = new_textures();
+    size_t a = bs_fit_texture_bytes(240, 360, true);
+    size_t cap = bs_fit_scale_cap((size_t)BS_TEXTURES_MAX_MB << 20, 1920, 1080, 2.0);
+    int K = (int)(cap / a) - 1; /* resident posters: room for one more, not two */
+    char h[32];
+    int loaded = 0, frames = 0;
+    while (loaded < K && frames < 5000) {
+        int n = K - loaded < 20 ? K - loaded : 20, ready = 0;
+        tex_begin(tc, 50.0);
+        for (int i = 0; i < n; i++) {
+            snprintf(h, sizeof h, "p%d", loaded + i);
+            ready += bs_textures_get(tc, h, BS_ART_CARD) != NULL;
+        }
+        for (int i = 0; i < 4; i++) {
+            snprintf(h, sizeof h, "p%d", i);
+            bs_textures_get(tc, h, BS_ART_CARD);
+        }
+        tex_end(tc);
+        frames++;
+        if (ready == n)
+            loaded += n;
+        else
+            usleep(2000);
+    }
+    CHECK_INT(loaded, K);
+#define VIEW()                                                                                                         \
+    for (int i = 0; i < K; i++) {                                                                                      \
+        snprintf(h, sizeof h, "p%d", i);                                                                               \
+        bs_textures_ask(tc, h, BS_ART_CARD);                                                                           \
+    }
+    /* all K stay wanted for the frames below: nothing is "old" */
+    for (int f = 0; f < 3; f++) {
+        tex_begin(tc, 3.0);
+        VIEW();
+        tex_end(tc);
+    }
+    /* frame f: everything in view is ready; a prefetch starts (there is room for one) */
+    tex_begin(tc, 3.0);
+    VIEW();
+    bs_textures_prefetch(tc, "P", BS_ART_CARD);
+    tex_end(tc);
+    /* frame f+1: a new card comes into view while P is still decoding */
+    tex_begin(tc, 3.0);
+    VIEW();
+    bs_textures_get(tc, "D", BS_ART_CARD);
+    bs_textures_prefetch(tc, "P", BS_ART_CARD);
+    tex_end(tc);
+    usleep(100000);
+    /* the frames while D uploads and fades in (0.5 s) */
+    int d_at = -1;
+    for (int f = 0; f < 30; f++) {
+        tex_begin(tc, 3.0);
+        VIEW();
+        if (bs_textures_get(tc, "D", BS_ART_CARD) && d_at < 0)
+            d_at = f;
+        bs_textures_prefetch(tc, "P", BS_ART_CARD);
+        tex_end(tc);
+        usleep(16000);
+    }
+#undef VIEW
+    /* nothing moves any more: the loop pumps while uploads are pending (loop.c), here for at most 1 s */
+    int pumps = 0;
+    double t0 = now_ms();
+    while (bs_textures_uploads_pending(tc) && now_ms() - t0 < 1000) {
+        bs_textures_pump(tc, now_ms(), BS_UPLOAD_BUDGET_IDLE_MS);
+        pumps++;
+        usleep((useconds_t)(BS_UPLOAD_PUMP_MS * 1000));
+    }
+    bool pending = bs_textures_uploads_pending(tc);
+    fprintf(stderr, "  at the cap (%d posters, %.0f MB, %d frames to load): D ready at frame %d; then idle: %d pumps in "
+                    "%.1f s, uploads still pending: %s\n",
+            K, (double)cap / 1048576.0, frames, d_at, pumps, (now_ms() - t0) / 1000, pending ? "yes" : "no");
+    CHECK(d_at >= 0);
+    CHECK_AT(!pending, __FILE__, __LINE__, "uploads still pending after 1 s of pumps (the loop wakes every %.0f ms)",
+             BS_UPLOAD_PUMP_MS);
+    bs_textures_destroy(tc);
+}
+
+/* ---- textures.c: art in flight when the framebuffer grows (UR-5; fb_t.c) ---- */
+
+static void case_fb_grows(void)
+{
+    bs_textures *tc = new_textures();
+    int w_inflight = 0, w_later = 0;
+    for (int f = 0; f < 120; f++) {
+        /* a window of 1280x720 for the first frame, then fullscreen 3840x2160 */
+        bs_textures_set_framebuffer(tc, f == 0 ? 1280 : 3840, f == 0 ? 720 : 2160);
+        bs_textures_begin_frame(tc, now_ms(), 3.0);
+        const bs_texture *t = bs_textures_get(tc, "first-frame-poster", BS_ART_CARD);
+        if (t)
+            w_inflight = t->w;
+        if (f >= 5) {
+            t = bs_textures_get(tc, "asked-after", BS_ART_CARD);
+            if (t)
+                w_later = t->w;
+        }
+        bs_textures_end_frame(tc);
+        glFinish();
+        usleep(8000);
+    }
+    fprintf(stderr, "  after 120 frames at 3840x2160: the poster whose load started at 1280x720 is %d px wide; one "
+                    "asked for later is %d px\n",
+            w_inflight, w_later);
+    CHECK(w_later > 0);
+    CHECK_INT(w_inflight, w_later);
+    bs_textures_destroy(tc);
+}
+
+/* ---- The glyph atlas when full (UR-11; atlas_t.c) --------------------------- */
+
+static void case_atlas_full(void)
+{
+    static bs_atlas_alloc a;
+    bs_atlas_alloc_init(&a, 2048, 1);
+    bs_atlas_place at;
+    /* Frame 1 fills the atlas: half with class-20 shelves, half with class-24 (glyphs 30 wide). */
+    int n20 = 0, n24 = 0;
+    for (;;) {
+        bool ok;
+        if (a.next_y < 1024)
+            ok = bs_atlas_alloc_place(&a, 30, 20, 1, false, &at), n20 += ok;
+        else
+            ok = bs_atlas_alloc_place(&a, 30, 24, 1, false, &at), n24 += ok;
+        if (!ok)
+            break;
+    }
+    while (bs_atlas_alloc_place(&a, 30, 20, 1, false, &at))
+        n20++;
+    /* Frame 5: every class-20 shelf is drawn (touched); the class-24 shelves are not. New h=20 glyphs arrive. */
+    for (int i = 0; i < a.count; i++)
+        if (a.shelves[i].h == 20)
+            bs_atlas_alloc_touch(&a, a.shelves[i].y, 5);
+    int emptied = 0, placed = 0;
+    for (int g = 0; g < 60; g++) {
+        if (!bs_atlas_alloc_place(&a, 30, 20, 5, true, &at))
+            break; /* text.c then clears the whole atlas */
+        placed++;
+        if (at.empty_y1 > at.empty_y0)
+            emptied++;
+    }
+    fprintf(stderr, "  filled with %d h20 and %d h24 glyphs; frame 5: %d of 60 new h20 glyphs placed, %d shelves "
+                    "emptied for them (a shelf holds %d)\n",
+            n20, n24, placed, emptied, 2048 / 31);
+    CHECK_INT(placed, 60);
+    CHECK_AT(emptied <= 1, __FILE__, __LINE__, "%d shelves emptied for 60 glyphs, expected 1", emptied);
+}
+
+/* ---- The cases -------------------------------------------------------------- */
+
+typedef struct gl_case {
+    const char *name;
+    void (*fn)(void);
+    const char *known; /* the finding that makes it fail today, or NULL */
+} gl_case;
+
+static const gl_case cases[] = {
+    {"text_control_chars", case_text_control_chars, "UR-1"},
+    {"text_latin", case_text_latin, NULL},
+    {"text_other_scripts", case_text_other_scripts, "UR-18"},
+    {"tint_over_quad", case_tint_over_quad, NULL},
+    {"tint_nothing", case_tint_nothing, "UR-2"},
+    {"text_one_more_face", case_text_one_more_face, NULL},
+    {"text_full_table", case_text_full_table, NULL},
+    {"atlas_full", case_atlas_full, "UR-11"},
+    {"fb_grows", case_fb_grows, "UR-5"},
+    {"home_shown_first", case_home_shown_first, NULL},
+    {"home_prefetched_first", case_home_prefetched_first, "UR-9"},
+    {"pump_idle", case_pump_idle, "UR-4"},
+};
+
+static bool chosen(int argc, char **argv, const char *name)
+{
+    if (argc < 2)
+        return true;
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], name))
+            return true;
+    return false;
+}
+
+int main(int argc, char **argv)
+{
+    rgl_clean_env();
+    rgl_upload_contexts = false; /* uploads on the loop thread: deterministic, and Windows' default */
+    const char *why = NULL;
+    if (!rgl_open(&why)) {
+        fprintf(stderr, "skipped: %s\n", why);
+        return RGL_SKIP;
+    }
+    bs_log_set_sink(log_sink, NULL);
+    char *err = NULL;
+    if (!bs_gfx_init(&err)) {
+        fprintf(stderr, "bs_gfx_init: %s\n", err ? err : "?");
+        return 1;
+    }
+    int known_failed = 0, unexpected = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        const gl_case *c = &cases[i];
+        if (!chosen(argc, argv, c->name))
+            continue;
+        test_current = c->name;
+        int before = test_failures;
+        double t0 = now_ms();
+        c->fn();
+        double ms = now_ms() - t0;
+        bool failed = test_failures != before;
+        if (c->known && failed) {
+            test_failures = before; /* expected: not counted */
+            known_failed++;
+            fprintf(stderr, "KNOWN (%s) %s (%.0f ms)\n", c->known, c->name, ms);
+        } else if (c->known) {
+            unexpected++;
+            fprintf(stderr, "UNEXPECTED PASS (%s) %s (%.0f ms): clear its known mark in cases[]\n", c->known, c->name,
+                    ms);
+        } else
+            fprintf(stderr, "%s %s (%.0f ms)\n", failed ? "FAIL" : "ok  ", c->name, ms);
+    }
+    bs_gfx_shutdown();
+    rgl_close();
+    fprintf(stderr, "%d known failures, %d known cases passed\n", known_failed, unexpected);
+    return test_report();
+}
