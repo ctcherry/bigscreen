@@ -504,6 +504,15 @@ static void case_fb_grows(void)
     bs_textures_destroy(tc);
 }
 
+/* The same with the upload thread (Linux's default): its finished uploads
+ * come back as textures. */
+static void case_fb_grows_thread(void)
+{
+    rgl_upload_contexts = true;
+    case_fb_grows();
+    rgl_upload_contexts = false;
+}
+
 /* ---- The glyph atlas when full (UR-11; atlas_t.c) --------------------------- */
 
 static void case_atlas_full(void)
@@ -560,7 +569,8 @@ static const gl_case cases[] = {
     {"text_one_more_face", case_text_one_more_face, NULL},
     {"text_full_table", case_text_full_table, NULL},
     {"atlas_full", case_atlas_full, "UR-11"},
-    {"fb_grows", case_fb_grows, "UR-5"},
+    {"fb_grows", case_fb_grows, NULL},
+    {"fb_grows_thread", case_fb_grows_thread, NULL},
     {"home_shown_first", case_home_shown_first, NULL},
     {"home_prefetched_first", case_home_prefetched_first, NULL},
     {"pump_idle", case_pump_idle, "UR-4"},

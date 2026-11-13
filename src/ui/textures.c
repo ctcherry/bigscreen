@@ -2195,6 +2195,17 @@ static void dispatch_directed(bs_textures *tc)
         }
 }
 
+/* Fitted to a framebuffer smaller than the current one (its load started
+ * before the framebuffer grew), so too small to keep (UR-5). */
+static bool fitted_too_small(const bs_textures *tc, const entry *e, int w)
+{
+    if (!tc->fit || !e->reduced || !tc->fb_w)
+        return false;
+    int min_w, min_h;
+    bs_fit_min_size(fit_kind(e->variant), e->stored_w, e->stored_h, tc->fb_w, tc->fb_h, &min_w, &min_h);
+    return min_w > w;
+}
+
 /* Finished loads, and (without the upload thread) this frame's uploads. */
 static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kind)
 {
@@ -2208,13 +2219,20 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kin
     for (entry *e = done, *next; e; e = next) {
         next = e->job_next;
         tc->queued--;
+        bool small = (e->tex.id || e->pixels.px) && fitted_too_small(tc, e, e->tex.id ? e->tex.w : e->pixels.w);
         if (e->tex.id) { /* uploaded on the upload thread */
             e->bytes = bs_fit_texture_bytes(e->tex.w, e->tex.h, e->mips);
-            became_ready(tc, e, now_ms);
             tc->resident++;
             tc->resident_bytes += e->bytes;
-            if (tc->resident_bytes > tc->resident_peak)
-                tc->resident_peak = tc->resident_bytes;
+            if (small) {
+                drop_texture(tc, e, true);
+            } else {
+                became_ready(tc, e, now_ms);
+                if (tc->resident_bytes > tc->resident_peak)
+                    tc->resident_peak = tc->resident_bytes;
+            }
+        } else if (e->pixels.px && small) {
+            free_pixels(tc, &e->pixels);
         } else if (e->pixels.px) {
             e->state = E_DECODED;
             bs_ptr_list_push(&tc->waiting, e);
@@ -2225,6 +2243,11 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kin
             e->state = e->recheck ? E_WANTED : E_MISSING;
             tc->missing += !e->recheck;
             e->asked_ms = 0;
+        }
+        if (small) { /* loads again at the current size, as set_framebuffer's */
+            e->state = E_WANTED;
+            e->gone = G_FB;
+            e->gone_frame = tc->frame;
         }
         e->recheck = false;
     }
