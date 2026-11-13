@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "core/core.h"
+#include "core/fs_errors.h"
 #include "harness_os.h"
 
 /* ---- Clock -------------------------------------------------------------- */
@@ -41,6 +42,34 @@ static int injected(const fake_fs *fs, const char *path)
             return fs->failures[i].error;
     }
     return 0;
+}
+
+static bool under(const char *path, const char *dir)
+{
+    size_t n = strlen(dir);
+    return strncmp(path, dir, n) == 0 && (path[n] == '\0' || path[n] == '/');
+}
+
+/* A synchronous call on `path`: counted against the share rule outside a
+ * probe; inside one, stat and list_subdirs count as the ladder's
+ * follow-ups (`followup`). */
+static void count_call(fake_fs *fs, const char *path, bool followup)
+{
+    if (fs->in_probe) {
+        if (followup)
+            fs->classify_followups++;
+        return;
+    }
+    for (size_t i = 0; i < fs->share_count; i++)
+        if (under(path, fs->shares[i])) {
+            fs->share_sync_calls++;
+            return;
+        }
+    for (size_t i = 0; i < fs->hung_count; i++)
+        if (under(path, fs->hung[i])) {
+            fs->share_sync_calls++;
+            return;
+        }
 }
 
 /* Where `path` is on the real disk (see fake_fs_windows). Free it. */
@@ -77,6 +106,7 @@ static int real_stat(fake_fs *fs, const char *path, bs_fs_stat *out)
 static int fs_stat(void *self, const char *path, bs_fs_stat *out)
 {
     fake_fs *fs = self;
+    count_call(fs, path, true);
     int err = real_stat(fs, path, out);
     for (size_t i = 0; !err && i < fs->readable_count; i++)
         if (strcmp(path, fs->readable[i]) == 0)
@@ -85,6 +115,7 @@ static int fs_stat(void *self, const char *path, bs_fs_stat *out)
 }
 static int fs_read_file(void *self, const char *path, char **data, size_t *len)
 {
+    count_call(self, path, false);
     DELEGATE(read_file, path, real, data, len);
 }
 static int fs_create_file(void *self, const char *path, const char *data, size_t len, unsigned mode)
@@ -93,47 +124,52 @@ static int fs_create_file(void *self, const char *path, const char *data, size_t
 }
 static int fs_make_dirs(void *self, const char *path, unsigned mode) { DELEGATE(make_dirs, path, real, mode); }
 static int fs_probe_writable_dir(void *self, const char *path) { DELEGATE(probe_writable_dir, path, real); }
-static int fs_probe_readable(void *self, const char *path) { DELEGATE(probe_readable, path, real); }
+static int fs_probe_readable(void *self, const char *path)
+{
+    count_call(self, path, false);
+    DELEGATE(probe_readable, path, real);
+}
 
 static int fs_list_subdirs(void *self, const char *path, char ***names, size_t *count)
 {
+    count_call(self, path, true);
     DELEGATE(list_subdirs, path, real, names, count);
 }
 
-/* probe_readable on the real disk, for the asynchronous probe. */
-static int real_probe(const fake_fs *fs, const char *path)
+/* The fake's probe thread: the core's ladder over this fake's members, as
+ * the paths stand now (injected failures included). */
+bs_fs_probe_result fake_fs_classify(fake_fs *fs, const char *path, const char *share_root)
 {
-    char *real = real_path(fs, path);
-    int err = fs->real->probe_readable(fs->real->self, real);
-    free(real);
-    return err;
+    fs->in_probe = true;
+    bs_fs_probe_result r = bs_fs_probe_classify(&fs->port, path, share_root);
+    fs->in_probe = false;
+    return r;
 }
 
-/* The asynchronous probe: answers inside probe_start by default; with
- * `hold` set (or no core yet) the answers wait for fake_fs_release, as the
- * paths stood (injected failures included) when they were asked. */
-static void fs_probe_start(void *self, const char *path, uint64_t id)
+/* The asynchronous probe: classified at once and answered inside
+ * probe_start by default; with `hold` set (or no core yet) the answers
+ * wait for fake_fs_release, as they were when asked. A probe on a hung
+ * path is classified at release instead. */
+static void fs_probe_start(void *self, const char *path, const char *share_root, uint64_t id)
 {
     fake_fs *fs = self;
     fs->probes = bs_xrealloc(fs->probes, (fs->probe_count + 1) * sizeof *fs->probes);
     fs->probes[fs->probe_count++] = bs_xstrdup(path);
     for (size_t i = 0; i < fs->hung_count; i++) {
-        size_t n = strlen(fs->hung[i]);
-        if (strncmp(path, fs->hung[i], n) == 0 && (path[n] == '\0' || path[n] == '/')) {
+        if (under(path, fs->hung[i])) {
             fs->held = bs_xrealloc(fs->held, (fs->held_count + 1) * sizeof *fs->held);
-            fs->held[fs->held_count++] = (fake_fs_held){.id = id, .path = bs_xstrdup(path)};
+            fs->held[fs->held_count++] = (fake_fs_held){
+                .id = id, .path = bs_xstrdup(path), .share_root = share_root ? bs_xstrdup(share_root) : NULL};
             return;
         }
     }
-    int err = injected(fs, path);
-    if (!err)
-        err = real_probe(fs, path);
+    bs_fs_probe_result r = fake_fs_classify(fs, path, share_root);
     if (fs->hold || !fs->core || !*fs->core) {
         fs->held = bs_xrealloc(fs->held, (fs->held_count + 1) * sizeof *fs->held);
-        fs->held[fs->held_count++] = (fake_fs_held){.id = id, .error = err};
+        fs->held[fs->held_count++] = (fake_fs_held){.id = id, .result = r};
         return;
     }
-    bs_core_on_fs_result(*fs->core, id, err);
+    bs_core_on_fs_result(*fs->core, id, &r);
 }
 
 size_t fake_fs_release(fake_fs *fs)
@@ -143,13 +179,12 @@ size_t fake_fs_release(fake_fs *fs)
         fake_fs_held h = fs->held[0];
         memmove(fs->held, fs->held + 1, --fs->held_count * sizeof *fs->held);
         if (h.path) {
-            h.error = injected(fs, h.path);
-            if (!h.error)
-                h.error = real_probe(fs, h.path);
+            h.result = fake_fs_classify(fs, h.path, h.share_root);
             free(h.path);
+            free(h.share_root);
         }
         if (fs->core && *fs->core)
-            bs_core_on_fs_result(*fs->core, h.id, h.error);
+            bs_core_on_fs_result(*fs->core, h.id, &h.result);
         n++;
     }
     return n;
@@ -193,6 +228,12 @@ void fake_fs_readable_by_others(fake_fs *fs, const char *path)
     fs->readable[fs->readable_count++] = bs_xstrdup(path);
 }
 
+void fake_fs_share(fake_fs *fs, const char *root)
+{
+    fs->shares = bs_xrealloc(fs->shares, (fs->share_count + 1) * sizeof *fs->shares);
+    fs->shares[fs->share_count++] = bs_xstrdup(root);
+}
+
 void fake_fs_hang(fake_fs *fs, const char *path)
 {
     fs->hung = bs_xrealloc(fs->hung, (fs->hung_count + 1) * sizeof *fs->hung);
@@ -216,14 +257,21 @@ void fake_fs_free(fake_fs *fs)
     for (size_t i = 0; i < fs->probe_count; i++)
         free(fs->probes[i]);
     free(fs->probes);
-    for (size_t i = 0; i < fs->held_count; i++)
+    for (size_t i = 0; i < fs->held_count; i++) {
         free(fs->held[i].path);
+        free(fs->held[i].share_root);
+    }
     free(fs->held);
     for (size_t i = 0; i < fs->hung_count; i++)
         free(fs->hung[i]);
     free(fs->hung);
     fs->hung = NULL;
     fs->hung_count = 0;
+    for (size_t i = 0; i < fs->share_count; i++)
+        free(fs->shares[i]);
+    free(fs->shares);
+    fs->shares = NULL;
+    fs->share_count = 0;
     free(fs->windows_root);
     fs->windows_root = NULL;
     for (size_t i = 0; i < fs->readable_count; i++)

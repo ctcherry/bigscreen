@@ -80,41 +80,6 @@ void bs_pb_fail_clear(bs_playback *p)
 
 /* ---- Failing ------------------------------------------------------------------ */
 
-/* The share root answers (as 20's background check decides it). For a
- * file that isn't there (ENOENT) that isn't enough: an unmounted share
- * often leaves its mount point behind as an empty folder, and a file
- * "missing" there is an outage, not a file problem, so it must not set
- * Unplayable marks (wayfinder 18). So for ENOENT the share counts as up
- * only if the file's own folder exists, or the root has sub-folders (a
- * real Movies or TV root does). Only asked after the probe answered, so
- * the share isn't hanging. */
-static bool share_reachable(bs_core *core, const char *root, const char *path, int err)
-{
-    const bs_fs_port *fs = bs_core_ports(core)->fs;
-    bs_fs_stat st;
-    if (!root || fs->stat(fs->self, root, &st) != 0 || !st.is_dir)
-        return false;
-    if (err != ENOENT)
-        return true;
-    if (path) {
-        char *parent = bs_path_dirname(fs->path_style, path);
-        bool there = fs->stat(fs->self, parent, &st) == 0 && st.is_dir;
-        free(parent);
-        if (there)
-            return true;
-    }
-    if (!fs->list_subdirs)
-        return true;
-    char **names = NULL;
-    size_t count = 0;
-    if (fs->list_subdirs(fs->self, root, &names, &count) != 0)
-        return false;
-    for (size_t i = 0; i < count; i++)
-        free(names[i]);
-    free(names);
-    return count > 0;
-}
-
 static void set_mark(bs_core *core, const bs_playback *p, bs_failure reason, const char *codec)
 {
     char *error = NULL;
@@ -181,33 +146,35 @@ static void fail(bs_core *core, bs_playback *p, bs_failure reason, const char *c
 
 /* ---- The start check ------------------------------------------------------------ */
 
-static void on_answer(bs_core *core, bs_playback *p, int err)
+/* The start check's answer (bs_fs_probe_classify's, from the probe thread
+ * or inline): the share's state came with it, so nothing more is asked. */
+static void on_answer(bs_core *core, bs_playback *p, const bs_fs_probe_result *r)
 {
-    if (!err) {
+    if (!r->err) {
         bs_core_notice_clear(core, "media-share");
         p->waiting = false;
         p->stall_since_ms = bs_pb_monotonic_now(core); /* now the load */
         bs_pb_load(core, p);
         return;
     }
-    bool up = share_reachable(core, p->share_root, p->path, err);
-    if (up)
+    if (r->share_up)
         bs_core_notice_clear(core, "media-share");
-    fail(core, p, bs_failure_from_errno(err, up), NULL, bs_fs_strerror(err), false);
+    fail(core, p, bs_failure_from_errno(r->err, r->share_up), NULL, bs_fs_strerror(r->err), false);
 }
 
 static void start_probe(bs_core *core, bs_playback *p)
 {
     const bs_fs_port *fs = bs_core_ports(core)->fs;
     if (!fs->probe_start) {
-        on_answer(core, p, fs->probe_readable(fs->self, p->path));
+        bs_fs_probe_result r = bs_fs_probe_classify(fs, p->path, p->share_root);
+        on_answer(core, p, &r);
         return;
     }
     uint64_t id = bs_core_next_request_id(core);
     p->probes.items = bs_xrealloc(p->probes.items, (p->probes.count + 1) * sizeof *p->probes.items);
     p->probes.items[p->probes.count++] = (struct bs_pb_probe){.id = id, .share_root = bs_xstrdup(p->share_root)};
     p->probe_id = id;
-    fs->probe_start(fs->self, p->path, id); /* the answer may come inside it */
+    fs->probe_start(fs->self, p->path, p->share_root, id); /* the answer may come inside it */
 }
 
 void bs_pb_fail_check(bs_core *core, bs_playback *p, char *path, const char *share_root)
@@ -234,7 +201,7 @@ void bs_pb_fail_check(bs_core *core, bs_playback *p, char *path, const char *sha
     start_probe(core, p);
 }
 
-bool bs_playback_on_fs_result(bs_core *core, bs_playback *p, uint64_t id, int err)
+bool bs_playback_on_fs_result(bs_core *core, bs_playback *p, uint64_t id, const bs_fs_probe_result *r)
 {
     size_t i = 0;
     while (i < p->probes.count && p->probes.items[i].id != id)
@@ -247,12 +214,12 @@ bool bs_playback_on_fs_result(bs_core *core, bs_playback *p, uint64_t id, int er
     bool starting = p->active && p->phase == BS_PLAYBACK_STARTING;
     if (starting && p->probe_id == id) {
         p->probe_id = 0;
-        on_answer(core, p, err);
+        on_answer(core, p, r);
     } else {
         char *shown = bs_core_shown_path(core, root);
-        BS_LOG_D("playback", "late start check on %s: %s", shown, err ? bs_fs_strerror(err) : "fine");
+        BS_LOG_D("playback", "late start check on %s: %s", shown, r->err ? bs_fs_strerror(r->err) : "fine");
         free(shown);
-        if (!err)
+        if (!r->err)
             bs_core_notice_clear(core, "media-share");
         if (starting && p->share_wait && p->share_root && strcmp(p->share_root, root) == 0 &&
             !probe_out_on(p, root)) {

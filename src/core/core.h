@@ -151,9 +151,9 @@ void bs_core_on_display_back(bs_core *core, const char *name);
 /* The answer to an HTTP port `start` with this id. The core reads it (and
  * may take its body, leaving NULL); the caller clears it afterwards. */
 void bs_core_on_http_response(bs_core *core, uint64_t id, bs_http_response *response);
-/* The answer to an fs port `probe_start` with this id: 0 or an errno value
- * (ticket 20). */
-void bs_core_on_fs_result(bs_core *core, uint64_t id, int err);
+/* The answer to an fs port `probe_start` with this id (ticket 20): the
+ * file's error and the share's state (ports.h). */
+void bs_core_on_fs_result(bs_core *core, uint64_t id, const bs_fs_probe_result *result);
 
 /* The read-only Screen Model (see screen_model.h), rebuilt if anything
  * changed. Valid until the next call into the core. */

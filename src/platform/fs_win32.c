@@ -251,9 +251,13 @@ static int fs_list_subdirs(void *self, const char *path, char ***names, size_t *
     return code == ERROR_NO_MORE_FILES ? 0 : bs_win32_errno(code);
 }
 
-static void fs_probe_start(void *self, const char *path, uint64_t id)
+static const bs_fs_port win32_fs;
+
+/* The start check on its own thread, over this port's members (fs_probe.c). */
+static void fs_probe_start(void *self, const char *path, const char *share_root, uint64_t id)
 {
-    bs_fs_probe_start(fs_probe_readable, path, id);
+    (void)self;
+    bs_fs_probe_start(&win32_fs, path, share_root, id);
 }
 
 static const bs_fs_port win32_fs = {

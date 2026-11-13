@@ -21,6 +21,51 @@ bool bs_fs_err_unreachable(int err)
            err == ECONNREFUSED || err == ECONNRESET || err == BS_EHOSTDOWN || err == ENOTCONN || err == BS_ESTALE;
 }
 
+bs_fs_probe_result bs_fs_probe_classify(const bs_fs_port *fs, const char *path, const char *share_root)
+{
+    bs_fs_probe_result r = {.err = fs->probe_readable(fs->self, path), .share_up = true, .root_err = -1};
+    if (!r.err)
+        return r;
+    r.share_up = false;
+    if (bs_fs_err_unreachable(r.err) || !share_root)
+        return r; /* the server can't be reached: asking it again would only wait again */
+    bs_fs_stat st;
+    r.root_err = fs->stat(fs->self, share_root, &st);
+    if (r.root_err || !st.is_dir)
+        return r;
+    if (r.err != ENOENT) {
+        r.share_up = true;
+        return r;
+    }
+    /* A file that isn't there: an unmounted share often leaves its mount
+     * point behind as an empty folder, and a file "missing" there is an
+     * outage, not a file problem (wayfinder 18). So the share counts as up
+     * only if the file's own folder exists, or the root has sub-folders (a
+     * real Movies or TV root does). */
+    if (path) {
+        char *parent = bs_path_dirname(fs->path_style, path);
+        bool there = fs->stat(fs->self, parent, &st) == 0 && st.is_dir;
+        free(parent);
+        if (there) {
+            r.share_up = true;
+            return r;
+        }
+    }
+    if (!fs->list_subdirs) {
+        r.share_up = true;
+        return r;
+    }
+    char **names = NULL;
+    size_t count = 0;
+    if (fs->list_subdirs(fs->self, share_root, &names, &count) != 0)
+        return r;
+    for (size_t i = 0; i < count; i++)
+        free(names[i]);
+    free(names);
+    r.share_up = count > 0;
+    return r;
+}
+
 static bool is_sep(char c) { return c == '/' || c == '\\'; }
 
 /* "//Vault/Public/Movies" -> server "Vault" (*server, *server_len) and

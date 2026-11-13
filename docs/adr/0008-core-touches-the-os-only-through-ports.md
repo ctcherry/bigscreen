@@ -10,3 +10,7 @@ The headless core is single-threaded and event-driven, and it never calls `time(
 ## Amendment: the ports are unchanged on other OSes
 
 The Windows port (and later macOS) adds adapters behind these same ports, such as `clock_win32.c` and `fs_win32.c`. The ports themselves stay as they are. How the tree is split per OS, and the core's UTF-8, `/`-separated path model, are in ADR 0012.
+
+## Amendment: the Media Share is only asked asynchronously while the window runs
+
+The fs port's `probe_start` takes the share root with the path and answers with the file's error and the share's state together (`bs_fs_probe_result`). The ladder that decides the state (`bs_fs_probe_classify`, `src/core/fs_errors.c`) is core code that the adapter runs on its probe thread; it touches no core state. When the file's error already says the server can't be reached, nothing more is asked. Play's start check and the background sample check use the same ladder. The core's thread makes no synchronous fs call on a Media Share path; the synchronous members remain for the config, the XDG dirs and the CLI's checks.

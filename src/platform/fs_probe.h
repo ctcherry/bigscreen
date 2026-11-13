@@ -8,8 +8,13 @@
 
 #include <stdint.h>
 
-/* Runs probe(NULL, path) on its own detached thread and queues its answer
- * under `id`. If no thread can be started, the failure is queued at once. */
-void bs_fs_probe_start(int (*probe)(void *self, const char *path), const char *path, uint64_t id);
+#include "core/ports.h"
+
+/* Runs bs_fs_probe_classify(fs, path, share_root) (core/fs_errors.h) on its
+ * own detached thread and queues the result under `id`. Both strings are
+ * copied (share_root may be NULL). If no thread can be started, queues
+ * {.err = <pthread_create's code>, .share_up = false, .root_err = -1} at
+ * once. */
+void bs_fs_probe_start(const bs_fs_port *fs, const char *path, const char *share_root, uint64_t id);
 
 #endif

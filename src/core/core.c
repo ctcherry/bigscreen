@@ -1000,13 +1000,13 @@ void bs_core_on_http_response(bs_core *core, uint64_t id, bs_http_response *resp
     BS_LOG_D("core", "HTTP answer %llu ignored: nothing is waiting for it", (unsigned long long)id);
 }
 
-void bs_core_on_fs_result(bs_core *core, uint64_t id, int err)
+void bs_core_on_fs_result(bs_core *core, uint64_t id, const bs_fs_probe_result *result)
 {
-    if (bs_playback_on_fs_result(core, core->playback, id, err)) { /* Play's start check (ticket 21) */
+    if (bs_playback_on_fs_result(core, core->playback, id, result)) { /* Play's start check (ticket 21) */
         core->model_dirty = true;
         return;
     }
-    if (bs_bg_checks_on_fs(core, core->checks, id, err))
+    if (bs_bg_checks_on_fs(core, core->checks, id, result))
         return;
     BS_LOG_D("core", "file probe answer %llu ignored: nothing is waiting for it", (unsigned long long)id);
 }

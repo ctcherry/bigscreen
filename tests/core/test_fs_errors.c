@@ -3,7 +3,9 @@
  * share the server doesn't have, a server that isn't found, permission
  * denied and a failed sign-in each say so on a UNC path, and read as
  * before on a drive or POSIX path. Plus `--check`'s [[path_map]] line
- * built from them (startup.c).
+ * built from them (startup.c). And the start check's ladder
+ * (bs_fs_probe_classify) over the fake fs: what it says of the share, and
+ * that it asks nothing more once the server can't be reached.
  */
 #include <errno.h>
 #include <stdlib.h>
@@ -13,6 +15,7 @@
 #include "core/fs_errors.h"
 #include "core/startup.h"
 #include "core/util.h"
+#include "harness.h"
 
 #define P BS_PATH_POSIX
 #define W BS_PATH_WINDOWS
@@ -240,6 +243,144 @@ static void test_the_path_map_check_says_which(void)
                "permissions on the NAS.");
 }
 
+/* ---- The start check's ladder (bs_fs_probe_classify) ---------------------------- */
+
+/* root/share/movies with one Movie folder holding a readable file. */
+typedef struct ladder {
+    test_env *env;
+    char *root; /* the share root: share/movies */
+    char *file; /* share/movies/Dune/dune.mkv, readable */
+} ladder;
+
+static ladder ladder_new(bool with_file)
+{
+    ladder l = {.env = test_env_new()};
+    l.root = bs_xstrdup(test_env_mkdir(l.env, "share/movies"));
+    if (with_file)
+        test_env_write(l.env, "share/movies/Dune/dune.mkv", "v", 0644);
+    l.file = bs_path_join(BS_PATH_POSIX, l.root, "Dune/dune.mkv");
+    return l;
+}
+
+static void ladder_free(ladder *l)
+{
+    free(l->file);
+    free(l->root);
+    test_env_free(l->env);
+}
+
+static void test_a_readable_file_asks_the_share_nothing(void)
+{
+    ladder l = ladder_new(true);
+    bs_fs_probe_result r = fake_fs_classify(&l.env->fs, l.file, l.root);
+    CHECK_INT(r.err, 0);
+    CHECK(r.share_up);
+    CHECK_INT(r.root_err, -1);
+    CHECK_INT(l.env->fs.classify_followups, 0);
+    ladder_free(&l);
+}
+
+static void test_an_unreachable_error_makes_no_further_call(void)
+{
+    static const int codes[] = {EHOSTUNREACH, ENETUNREACH, ENETDOWN, ETIMEDOUT, ECONNREFUSED,
+                                ECONNRESET,   BS_EHOSTDOWN, ENOTCONN, BS_ESTALE};
+    for (size_t i = 0; i < sizeof codes / sizeof codes[0]; i++) {
+        ladder l = ladder_new(true);
+        fake_fs_fail(&l.env->fs, l.file, codes[i]);
+        bs_fs_probe_result r = fake_fs_classify(&l.env->fs, l.file, l.root);
+        CHECK_INT(r.err, codes[i]);
+        CHECK(!r.share_up);
+        CHECK_INT(r.root_err, -1);
+        CHECK_INT(l.env->fs.classify_followups, 0);
+        ladder_free(&l);
+    }
+}
+
+static void test_a_missing_root_or_a_root_that_is_a_file_is_the_share_down(void)
+{
+    ladder l = ladder_new(true);
+    fake_fs_fail(&l.env->fs, l.root, ENOENT); /* not mounted: the root itself is gone */
+    bs_fs_probe_result r = fake_fs_classify(&l.env->fs, l.file, l.root);
+    CHECK_INT(r.err, ENOENT);
+    CHECK(!r.share_up);
+    CHECK_INT(r.root_err, ENOENT);
+    ladder_free(&l);
+
+    l = ladder_new(false);
+    const char *plain = test_env_write(l.env, "share/plain", "not a folder", 0644);
+    char *below = bs_path_join(BS_PATH_POSIX, plain, "dune.mkv");
+    r = fake_fs_classify(&l.env->fs, below, plain);
+    CHECK(r.err != 0);
+    CHECK(!r.share_up);
+    CHECK_INT(r.root_err, 0); /* it answers, but isn't a folder */
+    free(below);
+    ladder_free(&l);
+}
+
+static void test_permission_denied_with_the_root_up_is_the_file(void)
+{
+    ladder l = ladder_new(true);
+    fake_fs_fail(&l.env->fs, l.file, EACCES);
+    bs_fs_probe_result r = fake_fs_classify(&l.env->fs, l.file, l.root);
+    CHECK_INT(r.err, EACCES);
+    CHECK(r.share_up);
+    CHECK_INT(r.root_err, 0);
+    ladder_free(&l);
+}
+
+static void test_a_missing_file_in_a_folder_that_exists_is_the_file(void)
+{
+    ladder l = ladder_new(false);
+    test_env_mkdir(l.env, "share/movies/Dune");
+    bs_fs_probe_result r = fake_fs_classify(&l.env->fs, l.file, l.root);
+    CHECK_INT(r.err, ENOENT);
+    CHECK(r.share_up);
+    ladder_free(&l);
+}
+
+static void test_a_missing_file_on_an_empty_mount_point_is_the_share_down(void)
+{
+    ladder l = ladder_new(false); /* share/movies is there, but empty */
+    bs_fs_probe_result r = fake_fs_classify(&l.env->fs, l.file, l.root);
+    CHECK_INT(r.err, ENOENT);
+    CHECK(!r.share_up);
+    CHECK_INT(r.root_err, 0);
+    ladder_free(&l);
+}
+
+static void test_a_missing_file_whose_root_has_folders_is_the_file(void)
+{
+    ladder l = ladder_new(false);
+    test_env_mkdir(l.env, "share/movies/Arrival");
+    bs_fs_probe_result r = fake_fs_classify(&l.env->fs, l.file, l.root);
+    CHECK_INT(r.err, ENOENT);
+    CHECK(r.share_up);
+    ladder_free(&l);
+}
+
+static void test_no_share_root_counts_as_down(void)
+{
+    ladder l = ladder_new(false);
+    test_env_mkdir(l.env, "share/movies/Dune");
+    bs_fs_probe_result r = fake_fs_classify(&l.env->fs, l.file, NULL);
+    CHECK_INT(r.err, ENOENT);
+    CHECK(!r.share_up);
+    CHECK_INT(r.root_err, -1);
+    CHECK_INT(l.env->fs.classify_followups, 0);
+    ladder_free(&l);
+}
+
+static void test_sign_in_failure_on_the_root_is_the_share_down(void)
+{
+    ladder l = ladder_new(true);
+    fake_fs_fail(&l.env->fs, l.root, BS_FS_ESIGNIN);
+    bs_fs_probe_result r = fake_fs_classify(&l.env->fs, l.file, l.root);
+    CHECK_INT(r.err, BS_FS_ESIGNIN);
+    CHECK(!r.share_up);
+    CHECK_INT(r.root_err, BS_FS_ESIGNIN);
+    ladder_free(&l);
+}
+
 int main(void)
 {
     RUN(test_a_missing_share_names_the_share_and_server);
@@ -250,5 +391,14 @@ int main(void)
     RUN(test_a_failed_sign_in);
     RUN(test_anything_else_keeps_the_system_words);
     RUN(test_the_path_map_check_says_which);
+    RUN(test_a_readable_file_asks_the_share_nothing);
+    RUN(test_an_unreachable_error_makes_no_further_call);
+    RUN(test_a_missing_root_or_a_root_that_is_a_file_is_the_share_down);
+    RUN(test_permission_denied_with_the_root_up_is_the_file);
+    RUN(test_a_missing_file_in_a_folder_that_exists_is_the_file);
+    RUN(test_a_missing_file_on_an_empty_mount_point_is_the_share_down);
+    RUN(test_a_missing_file_whose_root_has_folders_is_the_file);
+    RUN(test_no_share_root_counts_as_down);
+    RUN(test_sign_in_failure_on_the_root_is_the_share_down);
     return test_report();
 }

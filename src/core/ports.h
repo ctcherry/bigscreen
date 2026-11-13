@@ -59,6 +59,14 @@ typedef struct bs_fs_stat {
     bool others_can_read;
 } bs_fs_stat;
 
+/* What probe_start found. Valid only during bs_core_on_fs_result. */
+typedef struct bs_fs_probe_result {
+    int err;        /* the file: 0, or an errno value or BS_FS_ESIGNIN, as probe_readable gives */
+    bool share_up;  /* err != 0: does the Media Share itself answer? Always true when err == 0 */
+    int root_err;   /* what stat said of the share root: 0 or a code; -1 = not asked
+                     * (err == 0, no root given, or err already says the server can't be reached) */
+} bs_fs_probe_result;
+
 typedef struct bs_fs_port {
     void *self;
     int (*stat)(void *self, const char *path, bs_fs_stat *out);
@@ -76,15 +84,24 @@ typedef struct bs_fs_port {
      * symlinks followed), in no particular order. *names is a malloc'd
      * array of malloc'd strings; free each, then the array. */
     int (*list_subdirs)(void *self, const char *path, char ***names, size_t *count);
-    /* Appended by ticket 20. The asynchronous probe_readable, for files on
-     * a Media Share that may hang (a stuck CIFS mount would freeze the
-     * window): returns at once, and the answer (0 or an errno value)
-     * comes back on the core's thread as
-     * bs_core_on_fs_result(core, id, err), carrying the caller's `id`. It
-     * may arrive during probe_start itself (the test fake does that), so
-     * register the id before calling. Every started probe gets exactly one
-     * answer. NULL = not supported: use probe_readable. */
-    void (*probe_start)(void *self, const char *path, uint64_t id);
+    /* The asynchronous start check, for a file on a Media Share that may
+     * hang (a stuck CIFS mount would freeze the window). Returns at once.
+     * On another thread the adapter runs
+     * bs_fs_probe_classify(port, path, share_root) (core/fs_errors.h) and
+     * the result comes back on the core's thread as
+     * bs_core_on_fs_result(core, id, &result). `share_root` is the
+     * [[path_map]] rule's `to` folder the path is under (NULL: none known;
+     * any failure then counts the share as down). Both strings are copied
+     * before probe_start returns. The answer may arrive during probe_start
+     * itself (the test fake does that), so register the id first. Every
+     * started probe gets exactly one answer, however long the share takes.
+     * After the answer the core asks that share nothing more
+     * synchronously: what it needs is in the result.
+     * An adapter that offers probe_start must let stat, probe_readable and
+     * list_subdirs be called from that thread while the core's thread
+     * calls any member.
+     * NULL = not supported: the core calls bs_fs_probe_classify itself. */
+    void (*probe_start)(void *self, const char *path, const char *share_root, uint64_t id);
     /* How this host spells paths (util.h): roots, and how a person reads
      * them. Every path the core joins, checks or shows follows it. Zero
      * (a fake that doesn't set it) is posix. */

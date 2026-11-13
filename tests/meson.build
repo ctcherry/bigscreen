@@ -102,6 +102,18 @@ test('test_osfile',
   suite: 'platform',
 )
 
+if host_system != 'windows'
+  # tests/platform/: the POSIX fs port's asynchronous start check
+  # (fs_probe.c): answered from a thread with the share's state.
+  test('test_fs_probe',
+    executable('test_fs_probe', files('platform/test_fs_probe.c', 'platform/osfile_test_os_posix.c'),
+      include_directories: src_inc,
+      dependencies: platform_dep,
+    ),
+    suite: 'platform',
+  )
+endif
+
 if host_system == 'windows'
   # tests/platform/: the Win32 fs and clock ports and their edge (UTF-16
   # paths, Win32 errors), on a real disk under Wine or on the PC.

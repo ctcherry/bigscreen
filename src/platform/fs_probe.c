@@ -11,18 +11,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/fs_errors.h"
 #include "core/util.h"
 #include "platform/platform.h"
 
 typedef struct probe_job {
-    int (*probe)(void *self, const char *path);
+    const bs_fs_port *fs;
     char *path;
+    char *share_root; /* may be NULL */
     uint64_t id;
 } probe_job;
 
 typedef struct probe_answer {
     uint64_t id;
-    int err;
+    bs_fs_probe_result result;
 } probe_answer;
 
 static pthread_mutex_t probe_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -37,14 +39,14 @@ void bs_fs_probe_set_wake(void (*wake)(void))
     pthread_mutex_unlock(&probe_lock);
 }
 
-static void answer(uint64_t id, int err)
+static void answer(uint64_t id, bs_fs_probe_result result)
 {
     pthread_mutex_lock(&probe_lock);
     if (answer_count == answer_cap) {
         answer_cap = answer_cap ? answer_cap * 2 : 8;
         answers = bs_xrealloc(answers, answer_cap * sizeof *answers);
     }
-    answers[answer_count++] = (probe_answer){id, err};
+    answers[answer_count++] = (probe_answer){id, result};
     void (*wake)(void) = probe_wake;
     pthread_mutex_unlock(&probe_lock);
     if (wake)
@@ -54,16 +56,20 @@ static void answer(uint64_t id, int err)
 static void *probe_thread(void *arg)
 {
     probe_job *job = arg;
-    answer(job->id, job->probe(NULL, job->path));
+    answer(job->id, bs_fs_probe_classify(job->fs, job->path, job->share_root));
     free(job->path);
+    free(job->share_root);
     free(job);
     return NULL;
 }
 
-void bs_fs_probe_start(int (*probe)(void *self, const char *path), const char *path, uint64_t id)
+void bs_fs_probe_start(const bs_fs_port *fs, const char *path, const char *share_root, uint64_t id)
 {
     probe_job *job = bs_xmalloc(sizeof *job);
-    *job = (probe_job){.probe = probe, .path = bs_xstrdup(path), .id = id};
+    *job = (probe_job){.fs = fs,
+                       .path = bs_xstrdup(path),
+                       .share_root = share_root ? bs_xstrdup(share_root) : NULL,
+                       .id = id};
     pthread_t thread;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -73,12 +79,13 @@ void bs_fs_probe_start(int (*probe)(void *self, const char *path), const char *p
     if (rc != 0) {
         /* Can't start a thread: answer with the failure rather than never. */
         free(job->path);
+        free(job->share_root);
         free(job);
-        answer(id, rc);
+        answer(id, (bs_fs_probe_result){.err = rc, .share_up = false, .root_err = -1});
     }
 }
 
-size_t bs_fs_probe_drain(void (*deliver)(void *ctx, uint64_t id, int err), void *ctx)
+size_t bs_fs_probe_drain(void (*deliver)(void *ctx, uint64_t id, const bs_fs_probe_result *result), void *ctx)
 {
     size_t n = 0;
     for (;;) {
@@ -90,7 +97,7 @@ size_t bs_fs_probe_drain(void (*deliver)(void *ctx, uint64_t id, int err), void 
         probe_answer a = answers[0];
         memmove(answers, answers + 1, --answer_count * sizeof *answers);
         pthread_mutex_unlock(&probe_lock);
-        deliver(ctx, a.id, a.err);
+        deliver(ctx, a.id, &a.result);
         n++;
     }
 }
