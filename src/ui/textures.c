@@ -196,6 +196,7 @@ struct bs_textures {
     double now_ms;            /* this frame's */
     size_t decoded_bytes;     /* pixels waiting for their upload (E_DECODED, and cur) */
     size_t ready_shown;       /* became ready while on screen, since the last frame or pump */
+    bool pump_blocked;        /* the last pump could do nothing; cleared by a frame (bs_fit_pump_blocked) */
     /* For the log: ms from a card coming on screen to its art being
      * ready, the peaks, decoded art dropped unwanted, and new storage. */
     double *lat;
@@ -1624,12 +1625,14 @@ static double chunk_ms(const bs_textures *tc, size_t bytes)
  * estimate fits what is left (bs_fit_may_make_storage): a poster's, about
  * 0.1 ms, after a poster's chunks. First-step-only held a first pass down
  * the Movies grid to one new texture a frame. */
-static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double budget_ms)
+static bool loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double budget_ms)
 {
+    int out = tc->frame_count;
     if (tc->frame_count)
         retire_frames(tc, now_ms, tc->cap ? RETIRE_MAX : FRAMES);
+    bool retired = tc->frame_count < out;
     if ((!tc->cur && !tc->waiting.count) || tc->frame_count == FRAMES)
-        return;
+        return retired;
     if (!ring_ready(tc)) { /* logged: the cards keep their placeholders */
         for (size_t i = 0; i < tc->waiting.count; i++) {
             entry *e = tc->waiting.items[i];
@@ -1638,7 +1641,7 @@ static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
             e->state = E_MISSING;
         }
         tc->waiting.count = 0;
-        return;
+        return true;
     }
     double t0 = bs_mono_ms();
     double base = tc->cap ? t0_frame : t0;
@@ -1722,6 +1725,7 @@ static void loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
     tc->loop_ms_total += took;
     if (took > tc->loop_ms_max)
         tc->loop_ms_max = took;
+    return retired || stepped;
 }
 
 static void *upload_main(void *arg)
@@ -2249,8 +2253,10 @@ static bool fitted_too_small(const bs_textures *tc, const entry *e, int w)
     return min_w > w;
 }
 
-/* Finished loads, and (without the upload thread) this frame's uploads. */
-static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kind)
+/* Finished loads, and (without the upload thread) this frame's uploads.
+ * True when it got anywhere: a result taken, an upload frame retired or
+ * an upload step taken (always, with the upload thread). */
+static bool take_loads(bs_textures *tc, double now_ms, double budget_ms, int kind)
 {
     double t0 = bs_mono_ms();
     tc->now_ms = now_ms;
@@ -2303,12 +2309,12 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kin
     if (tc->waiting.count)
         prune_waiting(tc);
     if (tc->gl_thread)
-        return;
+        return true;
     bool work = done || tc->frame_count || tc->cur || tc->waiting.count;
     size_t makes = tc->makes;
     if (done)
         stat_add(&tc->steps[S_HANDOFF], bs_mono_ms() - t0);
-    loop_uploads(tc, t0, now_ms, budget_ms);
+    bool progressed = loop_uploads(tc, t0, now_ms, budget_ms) || done;
     if (work) {
         double took = bs_mono_ms() - t0;
         stat_add(&tc->frames_by[kind], took);
@@ -2329,6 +2335,7 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kin
                 tc->over_max[kind] = took - budget_ms;
         }
     }
+    return progressed;
 }
 
 void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms)
@@ -2336,13 +2343,14 @@ void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms)
     if (!tc->warmed) /* the first frame: no art loaded yet */
         warm_up_storage(tc);
     take_loads(tc, now_ms, budget_ms, budget_ms < BS_UPLOAD_BUDGET_IDLE_MS ? F_ANIM : F_IDLE);
+    tc->pump_blocked = false; /* a frame moves the cap's room and storage's turn */
     tc->ready_shown = 0;
     tc->return_frames += tc->frame < tc->return_until;
 }
 
 bool bs_textures_pump(bs_textures *tc, double now_ms, double budget_ms)
 {
-    take_loads(tc, now_ms, budget_ms, F_PUMP);
+    tc->pump_blocked = bs_fit_pump_blocked(take_loads(tc, now_ms, budget_ms, F_PUMP), tc->frame_count);
     glFlush(); /* no swap follows: start the copies now */
     bool shown = tc->ready_shown > 0;
     tc->ready_shown = 0;
@@ -2506,6 +2514,6 @@ void bs_textures_end_frame(bs_textures *tc)
 
 bool bs_textures_uploads_pending(bs_textures *tc)
 {
-    return tc->waiting.count || tc->cur || tc->frame_count ||
-           __atomic_load_n(&tc->results_waiting, __ATOMIC_ACQUIRE);
+    return __atomic_load_n(&tc->results_waiting, __ATOMIC_ACQUIRE) ||
+           (!tc->pump_blocked && (tc->waiting.count || tc->cur || tc->frame_count));
 }

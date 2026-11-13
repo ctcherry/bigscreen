@@ -211,6 +211,25 @@ static void test_the_first_cards_storage_is_the_size_their_art_decodes_at(void)
         }
 }
 
+/* UL-9, UR-4: a pump that can do nothing stops the 8 ms pumping until a
+ * frame or a loader's result. */
+static void test_a_pump_that_did_nothing_with_no_fence_out_is_blocked(void)
+{
+    CHECK(bs_fit_pump_blocked(false, 0));
+}
+
+static void test_a_fence_still_out_is_not_a_block(void)
+{
+    CHECK(!bs_fit_pump_blocked(false, 1));
+    CHECK(!bs_fit_pump_blocked(false, 3));
+}
+
+static void test_progress_is_never_a_block(void)
+{
+    CHECK(!bs_fit_pump_blocked(true, 0));
+    CHECK(!bs_fit_pump_blocked(true, 2));
+}
+
 int main(void)
 {
     RUN(test_a_poster_at_1080p_decodes_at_five_eighths);
@@ -227,5 +246,8 @@ int main(void)
     RUN(test_median_ignores_the_odd_slow_one);
     RUN(test_caps_grow_with_the_framebuffer_up_to_a_limit);
     RUN(test_the_first_cards_storage_is_the_size_their_art_decodes_at);
+    RUN(test_a_pump_that_did_nothing_with_no_fence_out_is_blocked);
+    RUN(test_a_fence_still_out_is_not_a_block);
+    RUN(test_progress_is_never_a_block);
     return test_report();
 }

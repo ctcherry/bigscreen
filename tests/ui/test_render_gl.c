@@ -564,7 +564,12 @@ static void case_home_prefetched_first(void) { CHECK(home_duplicate(true) >= 0);
 
 /* At the resident cap: a decoded prefetch whose room a visible upload took,
  * then no more frames. The loop pumps while uploads are pending; with
- * nothing that can progress it must stop. */
+ * nothing that can progress it must stop (UR-4, fixed by D-loop step 4).
+ * pump_idle_card_shown checks the same run's card D, which came on screen
+ * at the cap: on this tree it never loads (found while clearing UR-4; D
+ * stays wanted, never handed to a loader, while the posters asked again
+ * are decoded and wait). */
+static int pump_idle_d_at = -2; /* -2: not run yet */
 static void case_pump_idle(void)
 {
     bs_textures *tc = new_textures();
@@ -639,10 +644,133 @@ static void case_pump_idle(void)
     fprintf(stderr, "  at the cap (%d posters, %.0f MB, %d frames to load): D ready at frame %d; then idle: %d pumps in "
                     "%.1f s, uploads still pending: %s\n",
             K, (double)cap / 1048576.0, frames, d_at, pumps, (now_ms() - t0) / 1000, pending ? "yes" : "no");
-    CHECK(d_at >= 0);
+    pump_idle_d_at = d_at;
     CHECK_AT(!pending, __FILE__, __LINE__, "uploads still pending after 1 s of pumps (the loop wakes every %.0f ms)",
              BS_UPLOAD_PUMP_MS);
     bs_textures_destroy(tc);
+}
+
+/* Backdrops resident at 1080p with room for one more, not two; a
+ * prefetched backdrop "P" starts loading (there is room), then a card
+ * coming on screen ("D") takes the room: prefetched art doesn't take the
+ * cap's last room, so P, decoded, waits (UR-4's scenario, with backdrops).
+ * `also` (or NULL) is asked on screen in the last frame too. Returns the
+ * cache; *n is how many backdrops are resident besides D. */
+static void full_frame(bs_textures *tc, int n, bool d, const char *also)
+{
+    char h[32];
+    tex_begin(tc, 3.0);
+    for (int i = 0; i < n; i++) {
+        snprintf(h, sizeof h, "backdrop%d", i);
+        bs_textures_get(tc, h, BS_ART_BACKDROP);
+    }
+    if (d)
+        bs_textures_get(tc, "D", BS_ART_BACKDROP);
+    bs_textures_prefetch(tc, "P", BS_ART_BACKDROP);
+    if (also)
+        bs_textures_get(tc, also, BS_ART_BACKDROP);
+    tex_end(tc);
+}
+
+static bs_textures *full_with_a_waiting_prefetch(int *n)
+{
+    bs_textures *tc = new_textures();
+    size_t cap = bs_fit_scale_cap((size_t)BS_TEXTURES_MAX_MB << 20, 1920, 1080, 2.0);
+    int k = (int)(cap / bs_fit_texture_bytes(BS_ART_BACKDROP_W, BS_ART_BACKDROP_H, false)) - 1;
+    char h[32];
+    int ready = 0;
+    double t0 = now_ms();
+    while (ready < k && now_ms() - t0 < 5000) {
+        tex_begin(tc, 50.0);
+        ready = 0;
+        for (int i = 0; i < k; i++) {
+            snprintf(h, sizeof h, "backdrop%d", i);
+            ready += bs_textures_get(tc, h, BS_ART_BACKDROP) != NULL;
+        }
+        tex_end(tc);
+        usleep(2000);
+    }
+    CHECK_INT(ready, k);
+    full_frame(tc, k, false, NULL); /* P starts: there is room */
+    full_frame(tc, k, true, NULL);  /* D comes on screen while P decodes */
+    usleep(100000);
+    for (int f = 0; f < 8; f++) { /* D goes up; P waits */
+        full_frame(tc, k, true, NULL);
+        usleep(16000);
+    }
+    *n = k;
+    return tc;
+}
+
+/* Pumps (as the loop does, at most `max`) until uploads stop counting as
+ * pending; how many it took, or -1. */
+static int pumps_until_idle(bs_textures *tc, int max)
+{
+    for (int i = 1; i <= max; i++) {
+        bs_textures_pump(tc, now_ms(), BS_UPLOAD_BUDGET_IDLE_MS);
+        if (!bs_textures_uploads_pending(tc))
+            return i;
+        usleep(2000);
+    }
+    return -1;
+}
+
+static void case_prefetch_over_cap_stops_the_pump_until_a_frame(void)
+{
+    int k;
+    bs_textures *tc = full_with_a_waiting_prefetch(&k);
+    /* The pump takes P's result (progress), then can do nothing more. */
+    int pumps = pumps_until_idle(tc, 10);
+    fprintf(stderr, "  %d backdrops resident; P decoded and waiting: uploads no longer pending after %d pumps\n", k,
+            pumps);
+    CHECK(pumps > 0 && pumps <= 3);
+    /* A frame: P can be looked at again, so it is pending again. */
+    tex_begin(tc, 3.0);
+    CHECK(bs_textures_uploads_pending(tc));
+    tex_end(tc);
+    /* Frames that show P: it goes up. */
+    char h[32];
+    const bs_texture *p = NULL;
+    double t0 = now_ms();
+    while (!p && now_ms() - t0 < 2000) {
+        tex_begin(tc, 3.0);
+        for (int i = 1; i < k; i++) { /* backdrop0 off screen: room for P */
+            snprintf(h, sizeof h, "backdrop%d", i);
+            bs_textures_get(tc, h, BS_ART_BACKDROP);
+        }
+        p = bs_textures_get(tc, "P", BS_ART_BACKDROP);
+        tex_end(tc);
+        usleep(4000);
+    }
+    CHECK(p != NULL);
+    bs_textures_destroy(tc);
+}
+
+static void case_a_finished_load_restarts_the_pump(void)
+{
+    int k;
+    bs_textures *tc = full_with_a_waiting_prefetch(&k);
+    rgl_hold(true);
+    full_frame(tc, k, true, "held-E"); /* a card whose read is slow comes on screen */
+    double t0 = now_ms();
+    while (rgl_held_reads() < 1 && now_ms() - t0 < 2000)
+        usleep(1000);
+    CHECK_INT(rgl_held_reads(), 1);
+    CHECK(pumps_until_idle(tc, 10) > 0); /* blocked, with E's read still out */
+    rgl_hold(false);
+    t0 = now_ms();
+    while (!bs_textures_uploads_pending(tc) && now_ms() - t0 < 2000)
+        usleep(1000);
+    CHECK(bs_textures_uploads_pending(tc)); /* its result: the pump has something to take */
+    CHECK(pumps_until_idle(tc, 10) > 0);    /* and stops again once it has */
+    bs_textures_destroy(tc);
+}
+
+static void case_pump_idle_card_shown(void)
+{
+    if (pump_idle_d_at == -2)
+        case_pump_idle();
+    CHECK(pump_idle_d_at >= 0);
 }
 
 /* ---- textures.c: art in flight when the framebuffer grows (UR-5; fb_t.c) ---- */
@@ -914,7 +1042,10 @@ static const gl_case cases[] = {
     {"pool_bytes", case_pool_bytes, NULL},
     {"home_shown_first", case_home_shown_first, NULL},
     {"home_prefetched_first", case_home_prefetched_first, NULL},
-    {"pump_idle", case_pump_idle, "UR-4"},
+    {"pump_idle", case_pump_idle, NULL},
+    {"pump_idle_card_shown", case_pump_idle_card_shown, "B11-loop-1"},
+    {"prefetch_over_cap_stops_the_pump_until_a_frame", case_prefetch_over_cap_stops_the_pump_until_a_frame, NULL},
+    {"a_finished_load_restarts_the_pump", case_a_finished_load_restarts_the_pump, NULL},
     {"art_ready_drawn_or_prefetched_asks_for_a_frame", case_art_ready_drawn_or_prefetched_asks_for_a_frame, NULL},
     {"art_ready_unknown_or_stale_asks_for_none", case_art_ready_unknown_or_stale_asks_for_none, NULL},
     {"no_file_while_made_asks_for_a_frame_when_asked", case_no_file_while_made_asks_for_a_frame_when_asked, NULL},

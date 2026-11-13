@@ -124,7 +124,9 @@ void bs_textures_begin_frame(bs_textures *tc, double now_ms, double budget_ms);
  * and drops far-off textures over the cap. */
 void bs_textures_end_frame(bs_textures *tc);
 /* Loads finished but not uploaded yet: the loop should draw again (or,
- * pumping, call bs_textures_pump). */
+ * pumping, call bs_textures_pump). After a pump that could do nothing
+ * (bs_fit_pump_blocked) only a new finished load counts, until the next
+ * frame: the loop then sleeps instead of pumping every 8 ms (UL-9). */
 bool bs_textures_uploads_pending(bs_textures *tc);
 /* Uploads go on between frames (unless BIGSCREEN_UPLOAD_PUMP=0):
  * bs_textures_pump takes finished loads and uploads under budget_ms
