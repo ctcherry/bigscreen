@@ -22,8 +22,9 @@
  *     leaves `since` where it was, unless there is none yet. Anything that
  *     may have changed a file escalates to a light sync at once; on Sonarr
  *     the Series history names are marked to be fetched by it. After a
- *     failed light sync or full sweep (or one that left Episodes out) the
- *     next scheduled check is a light sync instead: the schedule is the
+ *     failed light sync or full sweep (or one that left Episodes out, or
+ *     an empty reply held; catalog_sync.h) the next scheduled check is a
+ *     light sync instead: the schedule is the
  *     retry. A Series whose Episode fetch failed is stored with no
  *     statistics (catalog_sync.h), so that light sync, and every one after
  *     it until one succeeds, fetches it;
@@ -60,6 +61,7 @@ typedef struct source_checks {
     int64_t quick_due_ms;    /* monotonic; -1 = not until a check has ended */
     int64_t sweep_due_ms;    /* monotonic; -1 = not until a full sweep has ended */
     bool retry_light;        /* the next scheduled check is a light sync */
+    bool art_asked;          /* a good sync of this run has asked for the source's art */
     /* First launch: Radarr's Movies / Sonarr's Series list are in, or this
      * attempt failed (with its reason). */
     bool first_in;
@@ -353,23 +355,56 @@ static void finish_quick_check(bs_sync_runner *r, bs_source_kind kind, bs_http_r
 
 /* ---- Radarr: the light sync and the full sweep (one /movie call) ------------- */
 
+/* Asks for the source's art after a good sync: only when it changed
+ * something, or at the first good sync of the run (asking again is what
+ * repairs art whose download failed in an earlier run). What the sync
+ * removed is forgotten; `before` is NULL when nothing was committed (an
+ * unchanged Radarr reply), and then nothing is. */
+static void ask_for_art(bs_sync_runner *r, bs_source_kind kind, const bs_ptr_list *before, size_t changed)
+{
+    source_checks *s = &r->sources[kind];
+    if (!changed && s->art_asked)
+        return;
+    s->art_asked = true;
+    if (before) {
+        bs_ptr_list after;
+        bs_artwork_catalog_handles(r->db, &after);
+        bs_artwork_forget_gone(before, &after, r->ports->artwork);
+        bs_ptr_list_clear(&after, free);
+    }
+    if (kind == BS_RADARR)
+        bs_artwork_request_library(r->db, &r->config->radarr, r->ports->artwork);
+    else
+        bs_artwork_request_series(r->db, &r->config->sonarr, r->ports->artwork);
+}
+
 /* The sync's answer is parsed and committed here on the core's thread,
- * then the art is asked for. */
+ * then the art is asked for. A light sync whose reply both stores already
+ * hold (catalog_sync.h) skips the parse and the commit. */
 static void finish_radarr_sync(bs_sync_runner *r, bs_http_response *response)
 {
     source_checks *s = &r->sources[BS_RADARR];
     int64_t started = monotonic_now(r);
-    bs_ptr_list before;
-    bs_artwork_catalog_handles(r->db, &before);
-    bs_sync_result result;
-    bs_sync_radarr_light_apply(r->db, &r->config->radarr, response, wall_now(r), &result);
+    /* The mark comes before the parse, which takes the body. */
+    bool answered = response->outcome == BS_HTTP_OK && response->status >= 200 && response->status < 300;
+    char *mark = answered ? bs_sync_body_mark(response->body, response->body_len) : NULL;
+    size_t body_len = response->body_len;
+    bool unchanged = s->running == CHECK_LIGHT && mark && bs_sync_radarr_unchanged(r->db, mark);
+    bs_sync_result result = {0};
+    bs_ptr_list before = {0};
+    if (unchanged) {
+        result.ok = true;
+    } else {
+        bs_movie_list movies;
+        if (bs_sync_radarr_parse(&r->config->radarr, response, &movies, &result.error)) {
+            bs_artwork_catalog_handles(r->db, &before);
+            bs_sync_radarr_commit(r->db, &movies, wall_now(r), mark, &result);
+        }
+        bs_movie_list_clear(&movies);
+    }
     if (result.ok) {
         int64_t committed = monotonic_now(r);
-        bs_ptr_list after;
-        bs_artwork_catalog_handles(r->db, &after);
-        bs_artwork_forget_gone(&before, &after, r->ports->artwork);
-        bs_ptr_list_clear(&after, free);
-        bs_artwork_request_library(r->db, &r->config->radarr, r->ports->artwork);
+        ask_for_art(r, BS_RADARR, unchanged ? NULL : &before, result.changed.count);
         /* The age "Showing your library as of ..." counts from here. This
          * is the one write to catalog.db outside a sync's transaction. */
         bs_catalog_record_sync(r->db, "radarr", wall_now(r));
@@ -378,11 +413,17 @@ static void finish_radarr_sync(bs_sync_runner *r, bs_http_response *response)
         /* Nothing changed: the screens aren't reloaded. */
         if (result.changed.count)
             r->cb.data_changed(r->cb.ctx);
-        BS_LOG_I("sync", "Radarr %s: %zu Movies, %zu changed; parsed and committed in %lld ms, screens %lld ms",
-                 check_name(s->running), result.title_count, result.changed.count, (long long)(committed - started),
-                 (long long)(monotonic_now(r) - notified));
+        if (unchanged)
+            BS_LOG_I("sync", "Radarr %s: the reply is the one stored (%zu bytes); not parsed again in %lld ms",
+                     check_name(s->running), body_len, (long long)(committed - started));
+        else
+            BS_LOG_I("sync", "Radarr %s: %zu Movies, %zu changed; parsed and committed in %lld ms, screens %lld ms",
+                     check_name(s->running), result.title_count, result.changed.count,
+                     (long long)(committed - started), (long long)(monotonic_now(r) - notified));
         r->cb.source_recovered(r->cb.ctx, BS_RADARR);
         r->cb.source_synced(r->cb.ctx, BS_RADARR);
+    } else if (result.held_empty) {
+        r->cb.source_empty(r->cb.ctx, BS_RADARR);
     } else {
         const char *reason = result.error ? result.error : "Its Movies couldn't be fetched.";
         r->cb.source_problem(r->cb.ctx, BS_RADARR, reason);
@@ -391,6 +432,7 @@ static void finish_radarr_sync(bs_sync_runner *r, bs_http_response *response)
         s->first_error = bs_xstrdup(reason);
     }
     bs_ptr_list_clear(&before, free);
+    free(mark);
     bool ok = result.ok;
     bs_sync_result_clear(&result);
     check_ended(r, BS_RADARR, ok, false);
@@ -414,11 +456,7 @@ static void finish_sonarr_sync(bs_sync_runner *r)
     bs_sync_sonarr_commit(sync, r->db, wall_now(r), &result);
     if (result.ok) {
         int64_t committed = monotonic_now(r);
-        bs_ptr_list after;
-        bs_artwork_catalog_handles(r->db, &after);
-        bs_artwork_forget_gone(&before, &after, r->ports->artwork);
-        bs_ptr_list_clear(&after, free);
-        bs_artwork_request_series(r->db, &r->config->sonarr, r->ports->artwork);
+        ask_for_art(r, BS_SONARR, &before, result.changed.count);
         /* As for Radarr: the age counts from here, and a good sync clears
          * the unreachable Notice. */
         bs_catalog_record_sync(r->db, "sonarr", wall_now(r));
@@ -459,15 +497,20 @@ static void on_sonarr_series(bs_sync_runner *r, bs_http_response *response)
     source_checks *s = &r->sources[BS_SONARR];
     int64_t started = monotonic_now(r);
     char *error = NULL;
-    bs_sonarr_sync *sync =
-        bs_sync_sonarr_series_apply(r->db, &r->config->sonarr, response, s->running == CHECK_FULL, &error);
+    bool held_empty = false;
+    bs_sonarr_sync *sync = bs_sync_sonarr_series_apply(r->db, &r->config->sonarr, response, s->running == CHECK_FULL,
+                                                       &held_empty, &error);
     r->sonarr_parse_ms += monotonic_now(r) - started;
     if (!sync) {
-        const char *reason = error ? error : "Its Series couldn't be fetched.";
-        r->cb.source_problem(r->cb.ctx, BS_SONARR, reason);
-        s->first_failed = true;
-        free(s->first_error);
-        s->first_error = bs_xstrdup(reason);
+        if (held_empty) {
+            r->cb.source_empty(r->cb.ctx, BS_SONARR);
+        } else {
+            const char *reason = error ? error : "Its Series couldn't be fetched.";
+            r->cb.source_problem(r->cb.ctx, BS_SONARR, reason);
+            s->first_failed = true;
+            free(s->first_error);
+            s->first_error = bs_xstrdup(reason);
+        }
         free(error);
         check_ended(r, BS_SONARR, false, false);
         r->cb.first_step(r->cb.ctx);

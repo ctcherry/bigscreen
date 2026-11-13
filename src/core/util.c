@@ -23,6 +23,23 @@ char *bs_xstrdup(const char *s)
     return bs_xstrndup(s, SIZE_MAX);
 }
 
+uint64_t bs_hash64(const void *data, size_t len)
+{
+    const unsigned char *p = data;
+    uint64_t h = 0xcbf29ce484222325ull ^ (uint64_t)len;
+    while (len >= 8) {
+        uint64_t w;
+        memcpy(&w, p, 8);
+        h = (h ^ w) * 0x100000001b3ull;
+        h ^= h >> 29;
+        p += 8;
+        len -= 8;
+    }
+    while (len--)
+        h = (h ^ *p++) * 0x100000001b3ull;
+    return h;
+}
+
 char *bs_xstrndup(const char *s, size_t n)
 {
     if (!s)

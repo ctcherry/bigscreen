@@ -485,6 +485,32 @@ static void test_an_unchanged_radarr_sync_does_not_write_state_db(void)
     test_env_free(env);
 }
 
+/* D-sync step 9: Radarr's light sync skips a reply both stores hold the
+ * mark of. A commit that reached catalog.db only leaves state.db's mark
+ * behind, so the same reply is committed in full and Arrival comes back. */
+static void test_an_unchanged_reply_after_a_half_commit_is_committed_in_full(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {{.tmdb = 1, .title = "Alien", .file = "/m/a.mkv", .date_added = "2026-01-01T00:00:00Z"}};
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    start_and_sync(env);
+    CHECK_INT(arrival_of(env, "tmdb:1"), ms("2026-01-01T00:00:00Z"));
+    test_env_stop(env);
+    char *path = bs_dirs_state_db(&env->dirs);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "DELETE FROM movie_arrival; DELETE FROM store_info WHERE key = 'sync_mark_radarr'", NULL,
+                       NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+    free(path);
+    CHECK_INT(arrival_of(env, "tmdb:1"), NO_ROW);
+    fake_clock_advance(&env->clock, 3600000); /* within a day: a light sync */
+    start_and_sync(env);
+    CHECK_INT(fake_http_calls_to(&env->http, FAKE_RADARR_MOVIES_URL), 2);
+    CHECK_INT(arrival_of(env, "tmdb:1"), ms("2026-01-01T00:00:00Z"));
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
@@ -505,5 +531,6 @@ int main(void)
     RUN(test_a_file_that_comes_back_arrives_again);
     RUN(test_arrival_survives_losing_the_catalog);
     RUN(test_an_unchanged_radarr_sync_does_not_write_state_db);
+    RUN(test_an_unchanged_reply_after_a_half_commit_is_committed_in_full);
     return test_report();
 }

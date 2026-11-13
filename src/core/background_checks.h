@@ -39,6 +39,11 @@ typedef struct bs_bg_checks bs_bg_checks;
  * sync on record the sentence is "Can't reach Radarr. Showing your library
  * as of 2 hours ago. <reason>", else just the reason. */
 void bs_core_source_problem(bs_core *core, bs_source_kind kind, const char *reason);
+/* A source that had Titles reported none, and the reply is held
+ * (catalog_sync.h): the same Notice, unless it is already up, saying so:
+ * "Radarr says it has no Movies. Showing your library as of 2 hours ago.
+ * If it says the same at the next check, bigscreen will show none." */
+void bs_core_source_empty(bs_core *core, bs_source_kind kind);
 /* A sync worked: that Notice clears. */
 void bs_core_source_recovered(bs_core *core, bs_source_kind kind);
 

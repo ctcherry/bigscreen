@@ -38,6 +38,30 @@ void bs_core_source_problem(bs_core *core, bs_source_kind kind, const char *reas
     free(key);
 }
 
+void bs_core_source_empty(bs_core *core, bs_source_kind kind)
+{
+    char *key = bs_xasprintf("source:%s", bs_source_key(kind));
+    if (!bs_core_notice_sentence(core, key)) {
+        const char *titles = kind == BS_SONARR ? "Series" : "Movies";
+        int64_t last = 0;
+        sqlite3 *db = bs_core_library_db(core);
+        if (db && bs_catalog_last_sync(db, bs_source_key(kind), &last)) {
+            char age[48];
+            bs_format_age(bs_core_wall_ms(core) - last, age, sizeof age);
+            bs_core_notice_raise(core, key,
+                                 "%s says it has no %s. Showing your library as of %s. If it says the same at the "
+                                 "next check, bigscreen will show none.",
+                                 bs_source_name(kind), titles, age);
+        } else {
+            bs_core_notice_raise(core, key,
+                                 "%s says it has no %s. If it says the same at the next check, bigscreen will "
+                                 "show none.",
+                                 bs_source_name(kind), titles);
+        }
+    }
+    free(key);
+}
+
 void bs_core_source_recovered(bs_core *core, bs_source_kind kind)
 {
     char *key = bs_xasprintf("source:%s", bs_source_key(kind));

@@ -464,6 +464,19 @@ bool bs_catalog_set_info(sqlite3 *db, const char *key, const char *value)
     return ok;
 }
 
+static bool has_rows(sqlite3 *db, const char *sql)
+{
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK)
+        return false;
+    bool out = sqlite3_step(st) == SQLITE_ROW;
+    sqlite3_finalize(st);
+    return out;
+}
+
+bool bs_catalog_has_movies(sqlite3 *db) { return has_rows(db, "SELECT 1 FROM main.movie LIMIT 1"); }
+bool bs_catalog_has_series(sqlite3 *db) { return has_rows(db, "SELECT 1 FROM main.series LIMIT 1"); }
+
 void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths)
 {
     sqlite3_stmt *st;

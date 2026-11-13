@@ -437,6 +437,38 @@ static void test_a_restart_after_a_partial_sweep_fetches_the_failed_series_at_st
     test_env_free(env);
 }
 
+/* ---- An unchanged /movie reply (CD-7) ------------------------------------------- */
+
+static int64_t last_seen_without_file_of(test_env *env, const char *key)
+{
+    return state_int(env, "SELECT last_seen_without_file_ms FROM movie_arrival WHERE key = ?1", key);
+}
+
+/* A Movie without a file is written at every sighting, so its
+ * last_seen_without_file_ms is the one outside sign of a commit. */
+static void test_an_unchanged_movie_reply_is_not_committed_again(void)
+{
+    test_env *env = test_env_new();
+    fake_movie wanted[] = {{.id = 1, .tmdb = 601, .title = "A", .year = 2020}};
+    fake_radarr_serve_movies(&env->http, wanted, 1);
+    fake_sonarr_serve(&env->http, NULL, 0);
+    history(env, "[]", "[]");
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    int64_t t0 = env->clock.wall_ms;
+    CHECK_INT(last_seen_without_file_of(env, "tmdb:601"), t0);
+    /* A light sync on the same body: nothing parsed or committed. */
+    quick_check_with_news(env, false);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2);
+    CHECK_INT(last_seen_without_file_of(env, "tmdb:601"), t0);
+    /* A full sweep never takes the shortcut. */
+    CHECK(menu_choose(core, "Refresh catalog"));
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 3);
+    CHECK_INT(last_seen_without_file_of(env, "tmdb:601"), env->clock.wall_ms);
+    CHECK(env->clock.wall_ms > t0);
+    test_env_free(env);
+}
+
 /* ---- What history names (CD-1) ------------------------------------------------ */
 
 /* The path catalog.db has for an Episode file, or NULL. */
@@ -1016,6 +1048,124 @@ static void test_the_series_page_keeps_focus_on_the_same_episode_row(void)
     test_env_free(env);
 }
 
+/* ---- An empty reply (CD-11) -------------------------------------------------------- */
+
+#define EMPTY_MOVIES                                                                                               \
+    "Radarr says it has no Movies. Showing your library as of 15 minutes ago. If it says the same at the next "  \
+    "check, bigscreen will show none."
+
+/* The Movies grid's labels, after opening it (then Home again). */
+static void check_movies(bs_core *core, const char *expected)
+{
+    test_open_section(core, BS_RAIL_MOVIES);
+    const bs_model_section *g = grid(core);
+    if (*expected)
+        CHECK_LABELS(g, expected);
+    else
+        CHECK(!g || g->item_count == 0);
+    test_open_section(core, BS_RAIL_HOME);
+}
+
+static void test_an_empty_reply_from_a_source_that_had_movies_is_not_believed_at_once(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_home(env);
+    fake_artwork_reset(&env->artwork);
+    fake_radarr_serve_movies(&env->http, NULL, 0);
+    quick_check_with_news(env, false);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2);
+    check_movies(core, "A | B | C");
+    CHECK_STR(notice(core, "source:radarr"), EMPTY_MOVIES);
+    CHECK_INT(fake_artwork_count(&env->artwork, "forget"), 0);
+    test_env_free(env);
+}
+
+static void test_the_second_empty_reply_is_believed(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_home(env);
+    fake_radarr_serve_movies(&env->http, NULL, 0);
+    quick_check_with_news(env, false);
+    size_t asked = calls(env, RADARR_HISTORY);
+    /* The next check is the retry light sync (no history asked). */
+    advance(env, QUICK);
+    CHECK_INT(calls(env, RADARR_HISTORY), asked);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 3);
+    check_movies(core, "");
+    CHECK(notice(core, "source:radarr") == NULL);
+    CHECK(fake_artwork_has(&env->artwork, "forget radarr:1:poster:1"));
+    test_env_free(env);
+}
+
+static void test_a_good_reply_in_between_starts_the_count_again(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_home(env);
+    fake_radarr_serve_movies(&env->http, NULL, 0);
+    quick_check_with_news(env, false);
+    fake_radarr_serve_movies(&env->http, abc, 3); /* the same reply as at start-up */
+    advance(env, QUICK);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 3);
+    CHECK(notice(core, "source:radarr") == NULL);
+    fake_radarr_serve_movies(&env->http, NULL, 0);
+    quick_check_with_news(env, false);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 4);
+    check_movies(core, "A | B | C");
+    CHECK(notice(core, "source:radarr") != NULL);
+    test_env_free(env);
+}
+
+static void test_the_count_survives_a_restart(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_home(env);
+    fake_radarr_serve_movies(&env->http, NULL, 0);
+    quick_check_with_news(env, false);
+    check_movies(core, "A | B | C");
+    test_env_stop(env);
+    core = test_env_start(env);
+    bs_core_tick(core); /* the start-up light sync, on the same empty reply */
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 3);
+    check_movies(core, "");
+    CHECK(notice(core, "source:radarr") == NULL);
+    test_env_free(env);
+}
+
+static void test_a_reply_with_no_usable_records_counts_as_empty(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_home(env);
+    fake_http_respond(&env->http, FAKE_RADARR_MOVIES_URL, 200, "[{}]");
+    quick_check_with_news(env, false);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2);
+    check_movies(core, "A | B | C");
+    CHECK_STR(notice(core, "source:radarr"), EMPTY_MOVIES);
+    test_env_free(env);
+}
+
+static void test_an_empty_series_list_is_believed_the_second_time(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_home(env);
+    CHECK(home_row(core, EPISODES_ROW) != NULL);
+    fake_sonarr_serve(&env->http, NULL, 0);
+    history(env, "[]", IMPORTED);
+    advance(env, QUICK);
+    history(env, "[]", "[]");
+    CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 2);
+    CHECK(home_row(core, EPISODES_ROW) != NULL);
+    CHECK_STR(notice(core, "source:sonarr"),
+              "Sonarr says it has no Series. Showing your library as of 15 minutes ago. If it says the same at the "
+              "next check, bigscreen will show none.");
+    size_t asked = calls(env, SONARR_HISTORY);
+    advance(env, QUICK);
+    CHECK_INT(calls(env, SONARR_HISTORY), asked);
+    CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 3);
+    CHECK(home_row(core, EPISODES_ROW) == NULL);
+    CHECK(notice(core, "source:sonarr") == NULL);
+    test_env_free(env);
+}
+
 /* ---- Removal and re-adding -------------------------------------------------------- */
 
 static void test_an_open_movie_page_stays_with_no_longer_in_the_library(void)
@@ -1068,12 +1218,30 @@ static void test_a_movie_whose_file_goes_leaves_the_library_with_its_page_open(v
     test_env_free(env);
 }
 
+/* As start_home, with a second Series beside tvdb:81, so a reply that drops
+ * tvdb:81 isn't empty (an empty one is believed only the second time, CD-11). */
+static fake_series two_series[2];
+static bs_core *start_home_with_two_series(test_env *env)
+{
+    abc[0] = movie(1, "A", 2);
+    abc[1] = movie(2, "B", 3);
+    abc[2] = movie(3, "C", 4);
+    two_series[0] = series(1, 81, "Show", 2, 1);
+    two_series[1] = series(2, 82, "Other", 1, 1);
+    fake_radarr_serve_movies(&env->http, abc, 3);
+    fake_sonarr_serve(&env->http, two_series, 2);
+    history(env, "[]", "[]");
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    return core;
+}
+
 static void test_an_open_series_page_stays_with_no_longer_in_the_library(void)
 {
     test_env *env = test_env_new();
-    bs_core *core = start_home(env);
+    bs_core *core = start_home_with_two_series(env);
     CHECK(open_series(core, "tvdb:81"));
-    fake_sonarr_serve(&env->http, NULL, 0);
+    fake_sonarr_serve(&env->http, &two_series[1], 1);
     history(env, "[]", IMPORTED);
     advance(env, QUICK);
     CHECK_INT(top_kind(core), BS_SCREEN_series_page);
@@ -1115,10 +1283,10 @@ static void test_a_removed_focused_episode_row_moves_focus_to_its_neighbour(void
 static void test_the_rows_of_a_series_that_left_the_library_play_nothing(void)
 {
     test_env *env = test_env_new();
-    bs_core *core = start_home(env);
+    bs_core *core = start_home_with_two_series(env);
     CHECK(open_series(core, "tvdb:81"));
     CHECK(focus_row(core, "Season 1", "S1·E1"));
-    fake_sonarr_serve(&env->http, NULL, 0);
+    fake_sonarr_serve(&env->http, &two_series[1], 1);
     history(env, "[]", IMPORTED);
     advance(env, QUICK);
     CHECK_INT(top_kind(core), BS_SCREEN_series_page);
@@ -1280,6 +1448,7 @@ int main(void)
     RUN(test_startup_sweeps_only_when_the_last_sweep_is_older_than_the_interval);
     RUN(test_a_fetch_that_failed_in_a_full_sweep_is_asked_again_at_the_next_check);
     RUN(test_a_restart_after_a_partial_sweep_fetches_the_failed_series_at_start_up);
+    RUN(test_an_unchanged_movie_reply_is_not_committed_again);
     RUN(test_a_renamed_episode_file_has_its_new_path_after_the_next_quick_check);
     RUN(test_history_fetches_only_the_series_it_names);
     RUN(test_a_series_moved_to_another_folder_is_fetched_at_the_next_light_sync);
@@ -1305,6 +1474,12 @@ int main(void)
     RUN(test_a_removed_home_card_moves_focus_to_its_nearest_neighbour);
     RUN(test_the_movies_grid_keeps_focus_on_the_same_movie);
     RUN(test_the_series_page_keeps_focus_on_the_same_episode_row);
+    RUN(test_an_empty_reply_from_a_source_that_had_movies_is_not_believed_at_once);
+    RUN(test_the_second_empty_reply_is_believed);
+    RUN(test_a_good_reply_in_between_starts_the_count_again);
+    RUN(test_the_count_survives_a_restart);
+    RUN(test_a_reply_with_no_usable_records_counts_as_empty);
+    RUN(test_an_empty_series_list_is_believed_the_second_time);
     RUN(test_an_open_movie_page_stays_with_no_longer_in_the_library);
     RUN(test_a_movie_whose_file_goes_leaves_the_library_with_its_page_open);
     RUN(test_an_open_series_page_stays_with_no_longer_in_the_library);

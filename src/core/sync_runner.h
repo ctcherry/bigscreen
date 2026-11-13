@@ -33,6 +33,9 @@ typedef struct bs_sync_runner_callbacks {
     /* A source failed a check (one sentence), or passed one. */
     void (*source_problem)(void *ctx, bs_source_kind kind, const char *reason);
     void (*source_recovered)(void *ctx, bs_source_kind kind);
+    /* A source that had Titles reported none, and the reply is held
+     * (catalog_sync.h): the library stays until it says so again. */
+    void (*source_empty)(void *ctx, bs_source_kind kind);
     /* A sync of `kind` was stored. */
     void (*source_synced)(void *ctx, bs_source_kind kind);
     /* First launch: a source's first step came in or failed; ask

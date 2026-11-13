@@ -256,6 +256,53 @@ static void test_no_artwork_port_is_fine(void)
     test_env_free(env);
 }
 
+/* D-sync step 9: art is asked for when a sync changed something, or at the
+ * first good sync of a run (which repairs art whose download failed in an
+ * earlier run). */
+#define RADARR_HISTORY "http://radarr.test:7878/api/v3/history/since*"
+#define IMPORTED "[{\"eventType\":\"downloadFolderImported\",\"date\":\"2026-11-09T00:05:00Z\"}]"
+
+static void test_an_unchanged_sync_asks_for_no_art(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.id = 7, .tmdb = 603, .title = "The Matrix", .file = "/m/m.mkv", .poster = "1", .fanart = "2"},
+        {.id = 8, .tmdb = 949, .title = "Heat", .file = "/m/h.mkv", .poster = "4"},
+    };
+    fake_radarr_serve_movies(&env->http, movies, 2);
+    bs_core *core = start_and_sync(env);
+    CHECK_INT(fake_artwork_count(&env->artwork, "request poster"), 2);
+    fake_artwork_reset(&env->artwork);
+    /* The quick check finds news: a light sync of the same Movies. */
+    fake_http_respond(&env->http, RADARR_HISTORY, 200, IMPORTED);
+    fake_clock_advance(&env->clock, 15 * 60000);
+    bs_core_tick(core);
+    CHECK_INT(fake_http_calls_to(&env->http, FAKE_RADARR_MOVIES_URL), 2);
+    CHECK_INT(fake_artwork_count(&env->artwork, "request"), 0);
+    CHECK_INT(fake_artwork_count(&env->artwork, "forget"), 0);
+    test_env_free(env);
+}
+
+static void test_the_first_sync_of_a_run_asks_for_all_art_even_when_nothing_changed(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.id = 7, .tmdb = 603, .title = "The Matrix", .file = "/m/m.mkv", .poster = "1", .fanart = "2"},
+        {.id = 8, .tmdb = 949, .title = "Heat", .file = "/m/h.mkv", .poster = "4"},
+        {.id = 9, .tmdb = 100, .title = "Wanted"}, /* no file: not in the Library */
+    };
+    fake_radarr_serve_movies(&env->http, movies, 3);
+    start_and_sync(env);
+    fake_artwork_reset(&env->artwork);
+    start_and_sync(env); /* a restart: the same Movies */
+    CHECK_INT(fake_http_calls_to(&env->http, FAKE_RADARR_MOVIES_URL), 2);
+    CHECK_INT(fake_artwork_count(&env->artwork, "request poster"), 2);
+    CHECK_INT(fake_artwork_count(&env->artwork, "request poster radarr:7:poster:1 "), 1);
+    CHECK_INT(fake_artwork_count(&env->artwork, "request poster radarr:8:poster:4 "), 1);
+    CHECK_INT(fake_artwork_count(&env->artwork, "forget"), 0);
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
@@ -271,5 +318,7 @@ int main(void)
     RUN(test_a_failed_sync_neither_asks_nor_forgets);
     RUN(test_art_waits_for_the_sync_answer);
     RUN(test_no_artwork_port_is_fine);
+    RUN(test_an_unchanged_sync_asks_for_no_art);
+    RUN(test_the_first_sync_of_a_run_asks_for_all_art_even_when_nothing_changed);
     return test_report();
 }

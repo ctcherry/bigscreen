@@ -7,7 +7,8 @@
  * Three kinds of check (sync_runner.c schedules them):
  *   - quick check: history/since on a source; anything that may have
  *     changed a file escalates to a light sync of that source;
- *   - light sync: Radarr's /movie in one call; Sonarr's /series, then one
+ *   - light sync: Radarr's /movie in one call (not parsed again when it is
+ *     the reply already stored); Sonarr's /series, then one
  *     /episode call per Series whose statistics or folder changed or that
  *     has none stored (all of them on the first sync; a Series history
  *     named or whose last fetch failed), parsed as each answer arrives and
@@ -25,6 +26,7 @@
 #include "core/config.h"
 #include "core/ports.h"
 #include "core/sources/client.h"
+#include "core/sources/radarr_movie.h"
 #include "core/util.h"
 
 typedef struct bs_sync_result {
@@ -37,18 +39,54 @@ typedef struct bs_sync_result {
     size_t episodes_fetched;
     size_t episodes_failed;
     size_t episode_count;
+    /* Radarr only: the reply was empty and is held (see "An empty reply"
+     * below); !ok, nothing written but the note. */
+    bool held_empty;
 } bs_sync_result;
+
+/* An empty reply (code review CD-11). A source whose catalog table has
+ * Titles and that reports none (a reply that parsed and gave no usable
+ * record) is not believed the first time: catalog.db's store_info gets
+ * empty_reply_<source>, nothing else is written, and the sync fails as
+ * held. The next reply that says the same is believed, as is one after a
+ * restart (the note is in catalog.db). Every good commit removes the note,
+ * so a good non-empty sync in between starts the count again. A source
+ * that never had Titles is believed at once. */
 
 void bs_sync_result_clear(bs_sync_result *result);
 
-/* Light sync of Radarr's Movies, in two halves around the asynchronous
- * HTTP port: the request to start (its URL, malloc'd; fetch it with the
- * Radarr API key and BS_HTTP_CATALOG_TIMEOUT_MS), then its answer parsed
+/* Light sync of Radarr's Movies, around the asynchronous HTTP port: the
+ * request to start (its URL, malloc'd; fetch it with the Radarr API key and
+ * BS_HTTP_CATALOG_TIMEOUT_MS), then its answer parsed (touching no store)
  * and committed. `db` is the catalog connection with state.db attached
- * (see bs_db_attach); `now_ms` is wall-clock time. */
+ * (see bs_db_attach); `now_ms` is wall-clock time.
+ *
+ * Each commit writes the body's mark (bs_sync_body_mark) as
+ * sync_mark_radarr to both stores' store_info, inside its transaction. A
+ * light sync whose reply carries the mark both stores hold
+ * (bs_sync_radarr_unchanged) is the reply already stored: it is neither
+ * parsed nor committed. When the two stores disagree the last commit was
+ * only half saved, and the reply is committed in full to heal it (ADR
+ * 0009). A full sweep always commits. */
 char *bs_sync_radarr_light_url(const bs_source_config *radarr);
-void bs_sync_radarr_light_apply(sqlite3 *db, const bs_source_config *radarr, bs_http_response *response,
-                                int64_t now_ms, bs_sync_result *out);
+/* "<catalog migrations>:<length>:<16 hex digits>" for a reply body: a new
+ * build that adds a catalog column parses an unchanged reply again.
+ * malloc'd. */
+char *bs_sync_body_mark(const char *body, size_t len);
+/* Whether both stores hold `mark` from Radarr's last commit. When they do,
+ * the reply counts as a good sync that wrote nothing, so an empty reply
+ * held since is forgotten (the one write it makes). */
+bool bs_sync_radarr_unchanged(sqlite3 *db, const char *mark);
+/* The answer parsed. False with *error (free it) when the fetch or the
+ * parse failed. Takes the response's body. Touches no store. */
+bool bs_sync_radarr_parse(const bs_source_config *radarr, bs_http_response *response, bs_movie_list *movies,
+                          char **error);
+/* The Movies and their Arrival in one transaction, with `mark` written to
+ * both stores' store_info in it (NULL removes Radarr's mark from both). An
+ * empty list from a source that had Movies may be held instead
+ * (out->held_empty). */
+void bs_sync_radarr_commit(sqlite3 *db, const bs_movie_list *movies, int64_t now_ms, const char *mark,
+                           bs_sync_result *out);
 
 /* Light sync of Sonarr, in steps around the asynchronous HTTP port (every
  * request fetched with the Sonarr API key and BS_HTTP_CATALOG_TIMEOUT_MS):
@@ -81,9 +119,11 @@ typedef struct bs_sonarr_sync bs_sonarr_sync;
 char *bs_sync_sonarr_series_url(const bs_source_config *sonarr);
 /* `full` (a full sweep) wants every Series' Episodes, whatever their
  * statistics. On failure returns NULL and, when `error` isn't NULL, sets it
- * to the client's one-sentence reason (free it). */
+ * to the client's one-sentence reason (free it). An empty Series list from
+ * a source that had Series may be held (see "An empty reply"): NULL with
+ * *held_empty set. */
 bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config *sonarr, bs_http_response *response,
-                                            bool full, char **error);
+                                            bool full, bool *held_empty, char **error);
 size_t bs_sync_sonarr_wanted(const bs_sonarr_sync *sync);
 char *bs_sync_sonarr_episodes_url(const bs_sonarr_sync *sync, size_t i);
 void bs_sync_sonarr_episodes_apply(bs_sonarr_sync *sync, size_t i, bs_http_response *response);
