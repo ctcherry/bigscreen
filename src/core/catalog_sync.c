@@ -211,12 +211,12 @@ char *bs_sync_history_url(bs_source_kind kind, const bs_source_config *config, i
 }
 
 bool bs_sync_history_apply(bs_source_kind kind, const bs_source_config *config, bs_http_response *response,
-                           size_t *found, char **error)
+                           int64_t seen_ms, size_t *found, int64_t *newest_ms, char **error)
 {
     *error = NULL;
     bs_source_client client = client_for(kind, config);
     bs_source_reply reply;
-    bool ok = bs_source_history_from_response(&client, response, found, &reply);
+    bool ok = bs_source_history_from_response(&client, response, seen_ms, found, newest_ms, &reply);
     if (!ok)
         *error = bs_xstrdup(reply.message ? reply.message : "Its history couldn't be fetched.");
     bs_source_reply_clear(&reply);

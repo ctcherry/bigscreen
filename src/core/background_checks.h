@@ -14,7 +14,7 @@
  * -> bs_bg_checks_on_http) and the sample-file probe through the fs port's
  * `probe_start` (answers: bs_core_on_fs_result -> bs_bg_checks_on_fs).
  * Radarr's sample files come from the catalog its first good sync stored
- * (bs_bg_checks_on_synced), so /movie is not fetched twice; Sonarr's from
+ * (bs_bg_checks_on_radarr_synced), so /movie is not fetched twice; Sonarr's from
  * /series and /episodefile.
  *
  * Notice keys: "source:<sonarr|radarr>" (also used by a failed sync),

@@ -102,11 +102,14 @@ bool bs_source_root_folders_parse(const bs_source_client *client, bs_root_folder
  * The URL to start (malloc'd, fetched with BS_HTTP_TIMEOUT_MS), then its
  * answer parsed: *found is how many records may have changed the catalog
  * (imports, deletions, renames; not grabs or failed/ignored downloads,
- * which leave the files as they were). False with the sentence in `reply`
+ * which leave the files as they were), not counting a record dated at or
+ * before `seen_ms` (the newest date an earlier answer had; -1 for none).
+ * *newest_ms is the newest `date` in the answer, on the source's clock, -1
+ * when no record has one. False with the sentence in `reply`
  * when the fetch failed or the answer isn't a JSON array. */
 char *bs_source_history_url(const bs_source_client *client, int64_t since_ms);
-bool bs_source_history_from_response(const bs_source_client *client, bs_http_response *response, size_t *found,
-                                     bs_source_reply *reply);
+bool bs_source_history_from_response(const bs_source_client *client, bs_http_response *response, int64_t seen_ms,
+                                     size_t *found, int64_t *newest_ms, bs_source_reply *reply);
 
 void bs_system_status_clear(bs_system_status *status);
 void bs_root_folders_clear(bs_root_folders *folders);

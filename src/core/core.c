@@ -58,6 +58,8 @@ typedef struct source_checks {
     uint64_t request;        /* history/since, /movie or /series in flight; 0 = none */
     int64_t started_wall_ms; /* when the running check started */
     int64_t since_wall_ms;   /* the next quick check asks for history since this; -1 = none yet */
+    int64_t history_seen_ms; /* newest history date seen, on the source's clock; -1 = none yet */
+    int64_t quick_newest_ms; /* the running quick check's newest history date; -1 = none */
     int64_t quick_due_ms;    /* monotonic; -1 = not until a check has ended */
     int64_t sweep_due_ms;    /* monotonic; -1 = not until a full sweep has ended */
     bool retry_light;        /* the next scheduled check is a light sync */
@@ -914,6 +916,7 @@ static const char *check_name(check_kind kind)
 }
 
 static void start_due_check(bs_core *core, bs_source_kind kind);
+static void check_ended(bs_core *core, bs_source_kind kind, bool ok, bool partial);
 static void first_launch_progress(bs_core *core);
 
 /* At open: per source, a full sweep if the last good one is older than
@@ -924,7 +927,8 @@ static void schedule_startup(bs_core *core)
     int64_t wall = wall_now(core), mono = monotonic_now(core);
     for (int k = 0; k < 2; k++) {
         source_checks *s = &core->sources[k];
-        *s = (source_checks){.since_wall_ms = -1, .quick_due_ms = -1, .sweep_due_ms = -1};
+        *s = (source_checks){
+            .since_wall_ms = -1, .history_seen_ms = -1, .quick_newest_ms = -1, .quick_due_ms = -1, .sweep_due_ms = -1};
         int64_t last = 0;
         bool known = bs_catalog_last_full_sweep(core->catalog, source_key((bs_source_kind)k), &last);
         int64_t age = known ? wall - last : -1;
@@ -954,6 +958,8 @@ static void start_check(bs_core *core, bs_source_kind kind, check_kind check)
     if (!http || !http->start) {
         BS_LOG_W("sync", "%s %s failed; keeping the last good catalog: there is no network access", source_name(kind),
                  check_name(check));
+        s->running = check; /* so the check ends, and the schedule moves on */
+        check_ended(core, kind, false, false);
         return;
     }
     char *url;
@@ -984,10 +990,21 @@ static void check_ended(bs_core *core, bs_source_kind kind, bool ok, bool partia
     s->running = CHECK_NONE;
     s->request = 0;
     s->quick_due_ms = now + core->config->quick_check_interval_ms;
+    int64_t newest = s->quick_newest_ms;
+    s->quick_newest_ms = -1;
     if (ok) {
-        int64_t since = s->started_wall_ms - BS_HISTORY_OVERLAP_MS;
-        if (since > s->since_wall_ms)
-            s->since_wall_ms = since;
+        if (newest >= 0) {
+            /* The source's clock, not this machine's: the newest record it
+             * has dated, less the overlap. */
+            s->since_wall_ms = newest - BS_HISTORY_OVERLAP_MS;
+            if (newest > s->history_seen_ms)
+                s->history_seen_ms = newest;
+        } else if (s->history_seen_ms < 0) {
+            /* Until the source has dated something, this machine's clock. */
+            int64_t since = s->started_wall_ms - BS_HISTORY_OVERLAP_MS;
+            if (since > s->since_wall_ms)
+                s->since_wall_ms = since;
+        }
         if (ran != CHECK_QUICK)
             s->retry_light = partial;
         if (ran == CHECK_FULL) {
@@ -1016,7 +1033,10 @@ static void start_due_check(bs_core *core, bs_source_kind kind)
     check_kind check = s->next;
     if (!check && s->sweep_due_ms >= 0 && now >= s->sweep_due_ms)
         check = CHECK_FULL;
-    if (!check && s->quick_due_ms >= 0 && now >= s->quick_due_ms)
+    /* The monotonic clock stops while the machine is suspended: the wall
+     * clock says when a whole interval has gone by since the last check. */
+    if (!check && s->quick_due_ms >= 0 &&
+        (now >= s->quick_due_ms || wall_now(core) - s->started_wall_ms >= core->config->quick_check_interval_ms))
         check = s->retry_light || s->since_wall_ms < 0 ? CHECK_LIGHT : CHECK_QUICK;
     if (!check)
         return;
@@ -1045,7 +1065,10 @@ static void finish_quick_check(bs_core *core, bs_source_kind kind, bs_http_respo
 {
     size_t found = 0;
     char *error = NULL;
-    if (bs_sync_history_apply(kind, source_config(core, kind), response, &found, &error)) {
+    int64_t newest = -1;
+    if (bs_sync_history_apply(kind, source_config(core, kind), response, core->sources[kind].history_seen_ms, &found,
+                              &newest, &error)) {
+        core->sources[kind].quick_newest_ms = newest;
         BS_LOG_D("sync", "%s quick check: %zu change%s", source_name(kind), found, found == 1 ? "" : "s");
         if (found && !core->sources[kind].next)
             core->sources[kind].next = CHECK_LIGHT; /* escalates at once */

@@ -111,7 +111,7 @@ static char *stats_of(yyjson_val *series, int64_t sonarr_id)
     yyjson_arr_foreach(yyjson_obj_get(series, "seasons"), i, n, season)
     {
         yyjson_mut_val *pair = yyjson_mut_arr(doc);
-        yyjson_mut_arr_add_int(doc, pair, bs_json_int(season, "seasonNumber"));
+        yyjson_mut_arr_add_int(doc, pair, bs_json_int(season, "seasonNumber", 0, BS_JSON_NUMBER_MAX));
         yyjson_mut_arr_append(pair, yyjson_val_mut_copy(doc, yyjson_obj_get(season, "statistics")));
         yyjson_mut_arr_append(arr, pair);
     }
@@ -126,8 +126,8 @@ static char *stats_of(yyjson_val *series, int64_t sonarr_id)
 static bool read_series(yyjson_val *obj, bs_series *s)
 {
     *s = (bs_series){0};
-    s->sonarr_id = bs_json_int(obj, "id");
-    s->tvdb_id = bs_json_int(obj, "tvdbId");
+    s->sonarr_id = bs_json_int(obj, "id", 0, BS_JSON_ID_MAX);
+    s->tvdb_id = bs_json_int(obj, "tvdbId", 0, BS_JSON_ID_MAX);
     const char *title = bs_json_str(obj, "title");
     if (s->tvdb_id <= 0 || !title || !*title) {
         BS_LOG_W("sonarr", "skipping Sonarr series %lld (\"%s\"): it has no tvdbId, or no title",
@@ -140,9 +140,9 @@ static bool read_series(yyjson_val *obj, bs_series *s)
     if (!s->sort_title)
         s->sort_title = bs_xstrdup(title);
     s->alternate_titles_json = bs_json_string_array(yyjson_obj_get(obj, "alternateTitles"), "title");
-    s->year = (int)bs_json_int(obj, "year");
+    s->year = (int)bs_json_int(obj, "year", 0, BS_JSON_YEAR_MAX);
     s->overview = bs_json_dup_nonempty(obj, "overview");
-    s->runtime_min = (int)bs_json_int(obj, "runtime");
+    s->runtime_min = (int)bs_json_int(obj, "runtime", 0, BS_JSON_RUNTIME_MAX);
     s->rating = rating_of(obj);
     s->genres_json = bs_json_string_array(yyjson_obj_get(obj, "genres"), NULL);
     s->certification = bs_json_dup_nonempty(obj, "certification");
@@ -195,7 +195,7 @@ static char *episode_raw_json(yyjson_val *obj)
 
 static void add_file(bs_episode_list *list, yyjson_val *file, size_t *cap)
 {
-    int64_t id = bs_json_int(file, "id");
+    int64_t id = bs_json_int(file, "id", 0, BS_JSON_ID_MAX);
     if (id <= 0 || bs_episode_list_file(list, id))
         return;
     if (list->file_count == *cap) {
@@ -206,7 +206,7 @@ static void add_file(bs_episode_list *list, yyjson_val *file, size_t *cap)
     *f = (bs_episode_file){
         .sonarr_id = id,
         .path = bs_json_dup_nonempty(file, "path"),
-        .size = bs_json_int(file, "size"),
+        .size = bs_json_int(file, "size", 0, BS_JSON_ID_MAX),
         .date_added_ms = -1,
         .raw_json = bs_json_write(file),
     };
@@ -217,22 +217,22 @@ static void add_file(bs_episode_list *list, yyjson_val *file, size_t *cap)
 
 static bool read_episode(yyjson_val *obj, const char *series_key, bs_episode *e)
 {
-    yyjson_val *season = yyjson_obj_get(obj, "seasonNumber");
-    yyjson_val *number = yyjson_obj_get(obj, "episodeNumber");
-    if (!yyjson_is_num(season) || !yyjson_is_num(number)) {
-        BS_LOG_W("sonarr", "skipping Sonarr episode %lld of %s: it has no Season or episode number",
-                 (long long)bs_json_int(obj, "id"), series_key);
+    int64_t season, number;
+    if (!bs_json_int_in(obj, "seasonNumber", 0, BS_JSON_NUMBER_MAX, &season) ||
+        !bs_json_int_in(obj, "episodeNumber", 0, BS_JSON_NUMBER_MAX, &number)) {
+        BS_LOG_W("sonarr", "skipping Sonarr episode %lld of %s: it has no Season or episode number, or one that is not a small whole number",
+                 (long long)bs_json_int(obj, "id", 0, BS_JSON_ID_MAX), series_key);
         return false;
     }
     *e = (bs_episode){
-        .sonarr_id = bs_json_int(obj, "id"),
-        .tvdb_id = bs_json_int(obj, "tvdbId"),
-        .season = (int)yyjson_get_num(season),
-        .number = (int)yyjson_get_num(number),
+        .sonarr_id = bs_json_int(obj, "id", 0, BS_JSON_ID_MAX),
+        .tvdb_id = bs_json_int(obj, "tvdbId", 0, BS_JSON_ID_MAX),
+        .season = (int)season,
+        .number = (int)number,
         .title = bs_json_dup_nonempty(obj, "title"),
         .air_date = bs_json_dup_nonempty(obj, "airDate"),
         .air_ms = -1,
-        .runtime_min = (int)bs_json_int(obj, "runtime"),
+        .runtime_min = (int)bs_json_int(obj, "runtime", 0, BS_JSON_RUNTIME_MAX),
         .overview = bs_json_dup_nonempty(obj, "overview"),
         .monitored = bs_json_bool(obj, "monitored"),
     };
@@ -242,11 +242,35 @@ static bool read_episode(yyjson_val *obj, const char *series_key, bs_episode *e)
     int64_t ms;
     if (bs_parse_iso8601_ms(bs_json_str(obj, "airDateUtc"), &ms))
         e->air_ms = ms;
-    int64_t file_id = bs_json_int(obj, "episodeFileId");
+    int64_t file_id = bs_json_int(obj, "episodeFileId", 0, BS_JSON_ID_MAX);
     if (bs_json_bool(obj, "hasFile") && file_id > 0)
         e->file_id = file_id;
     e->raw_json = episode_raw_json(obj);
     return true;
+}
+
+/* The keys taken so far: open addressing over the Episodes already kept. */
+static size_t key_hash(const char *k)
+{
+    size_t h = 1469598103934665603ULL;
+    for (; *k; k++)
+        h = (h ^ (unsigned char)*k) * 1099511628211ULL;
+    return h;
+}
+
+/* True when `list`'s item `idx` has a key an earlier item holds (and so
+ * isn't kept); otherwise records it in `slots` (size a power of two). */
+static bool key_taken(const bs_episode_list *list, size_t *slots, size_t mask, size_t idx)
+{
+    const char *key = list->items[idx].key;
+    for (size_t h = key_hash(key) & mask;; h = (h + 1) & mask) {
+        if (!slots[h]) {
+            slots[h] = idx + 1;
+            return false;
+        }
+        if (strcmp(list->items[slots[h] - 1].key, key) == 0)
+            return true;
+    }
 }
 
 bool bs_sonarr_parse_episodes(const char *json, size_t len, const char *series_key, bs_episode_list *out,
@@ -260,18 +284,34 @@ bool bs_sonarr_parse_episodes(const char *json, size_t len, const char *series_k
     yyjson_val *root = yyjson_doc_get_root(doc);
     out->series_key = bs_xstrdup(series_key);
     out->items = bs_xcalloc(yyjson_arr_size(root) + 1, sizeof *out->items);
-    size_t file_cap = 0;
+    size_t file_cap = 0, dropped = 0;
+    size_t mask = 15;
+    while (mask < yyjson_arr_size(root) * 2)
+        mask = mask * 2 + 1;
+    size_t *slots = bs_xcalloc(mask + 1, sizeof *slots);
     size_t i, n;
     yyjson_val *obj;
     yyjson_arr_foreach(root, i, n, obj)
     {
         if (!yyjson_is_obj(obj) || !read_episode(obj, series_key, &out->items[out->count]))
             continue;
+        /* Two records with one key would be one row in the catalog, and the
+         * stored count would never match the fetched one: keep the first. */
+        if (key_taken(out, slots, mask, out->count)) {
+            episode_free(&out->items[out->count]);
+            out->items[out->count] = (bs_episode){0};
+            dropped++;
+            continue;
+        }
         bs_episode *e = &out->items[out->count++];
         yyjson_val *file = yyjson_obj_get(obj, "episodeFile");
         if (e->file_id && yyjson_is_obj(file))
             add_file(out, file, &file_cap);
     }
+    free(slots);
+    if (dropped)
+        BS_LOG_W("sonarr", "%s: %zu Episode record%s repeated an earlier one's key and %s ignored", series_key, dropped,
+                 dropped == 1 ? "" : "s", dropped == 1 ? "was" : "were");
     /* An Episode whose file wasn't included has nothing to play. */
     for (size_t k = 0; k < out->count; k++)
         if (out->items[k].file_id && !bs_episode_list_file(out, out->items[k].file_id))

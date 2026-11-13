@@ -54,6 +54,7 @@ core_tests = [
   'test_series_page',
   'test_series_sync',
   'test_source_checks',
+  'test_source_parse',
   'test_store',
   'test_track_defaults',
   'test_track_rules',
