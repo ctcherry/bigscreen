@@ -338,7 +338,9 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
         if (r == h->row)
             model->focus = (bs_focus){s, (int)h->col[r]};
     }
-    build_info(model, focused_card(h));
+    const bs_home_card *c = focused_card(h); /* h->row >= 0 here, so never NULL */
+    if (c)
+        build_info(model, c);
 }
 
 static bool has_focus_target(const bs_core *core, const bs_screen *screen)

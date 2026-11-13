@@ -61,6 +61,19 @@ static char *app_log(const fixture *f)
     return text ? text : bs_xstrdup("");
 }
 
+/* The app's pid from its "started pid=" note, or 0 (a failed check) when
+ * there is none: a changed note must never become kill(0, ...), which
+ * signals the test's whole process group. */
+static pid_t started_pid(const fixture *f)
+{
+    char *log = app_log(f);
+    const char *s = strstr(log, "started pid=");
+    long pid = s ? strtol(s + 12, NULL, 10) : 0;
+    free(log);
+    CHECK(pid > 1);
+    return pid > 1 ? (pid_t)pid : 0;
+}
+
 /* How many times the fake app started. */
 static int starts(const fixture *f)
 {
@@ -216,6 +229,9 @@ static void test_a_launch_while_the_app_is_closing_waits_then_starts(void)
     CHECK(fd >= 0 && flock(fd, LOCK_EX) == 0);
     const char *extra[] = {f.log_var, "FAKE_APP_EXIT=4", NULL};
     cli_proc *p = cli_spawn(f.env, fake_bin(), extra, NULL);
+    /* Running (not still starting up on a loaded box), then given time to
+     * start if it didn't wait. */
+    CHECK(cli_wait_for(f.app_log, "acquiring", 5000));
     usleep(300 * 1000);
     char *log = app_log(&f);
     CHECK_NOT_CONTAINS(log, "started");
@@ -238,9 +254,7 @@ static void test_with_the_parent_killed_the_app_still_answers(void)
     fixture f;
     fixture_init(&f);
     cli_proc *first = start_waiting(&f);
-    char *log = app_log(&f);
-    int child = atoi(strstr(log, "started pid=") + 12);
-    free(log);
+    pid_t child = started_pid(&f);
     cli_proc_signal(first, SIGKILL);
     cli_result r = cli_proc_wait(first);
     cli_result_free(&r);
@@ -250,8 +264,10 @@ static void test_with_the_parent_killed_the_app_still_answers(void)
     CHECK_INT(second.exit_code, 0);
     CHECK(cli_wait_for(f.app_log, "raise token=", 5000));
     cli_result_free(&second);
-    kill(child, SIGTERM);
-    CHECK(cli_wait_for(f.app_log, "term", 5000));
+    if (child > 1) {
+        kill(child, SIGTERM);
+        CHECK(cli_wait_for(f.app_log, "term", 5000));
+    }
     fixture_free(&f);
 }
 

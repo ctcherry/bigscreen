@@ -26,9 +26,17 @@ MPV_SHA=4e888424015f7146893d03c4d40e2aaf9474d8d47e761bcc6a97489008a7e425
 MPV_URL=https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261109/$MPV_FILE
 MPV_API=2.6.0
 
+# The file appears under its own name only once its sha256 matches: a
+# download goes to $f.part, and an interrupted or wrong one (left from an
+# earlier run, or failing the check now) is thrown away, not trusted later.
 fetch() { # dir file url sha
   local f=$1/$2
-  [ -f "$f" ] || curl -sSfL -o "$f" "$3"
+  if [ ! -f "$f" ]; then
+    rm -f "$f.part"
+    curl -sSfL -o "$f.part" "$3"
+    echo "$4  $f.part" | sha256sum -c --quiet - || { rm -f "$f.part"; return 1; }
+    mv -f "$f.part" "$f"
+  fi
   echo "$4  $f" | sha256sum -c --quiet -
 }
 command -v x86_64-w64-mingw32-clang >/dev/null || { echo "llvm-mingw not on PATH: run under 'mise exec'"; exit 1; }

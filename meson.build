@@ -17,10 +17,25 @@ add_project_arguments(
     '-Wstrict-prototypes',
     '-Wmissing-prototypes',
     '-Wvla',
+    '-Wformat=2',
+    '-Wundef',
+    '-Wwrite-strings',
+    '-Wnull-dereference',
     '-Wno-unused-parameter',
+    # Hardening; the Flatpak gets these from the SDK's CFLAGS too, a plain
+    # `meson setup` and the Windows build only from here (and the cross file).
+    '-fstack-protector-strong',
   ]),
   language: 'c',
 )
+# _FORTIFY_SOURCE only works with optimisation (glibc warns, and -Werror
+# fails, without it). Left alone when CFLAGS or the compiler already set a
+# level, as the Flatpak SDK does (3): redefining it would warn, and 2 would
+# be a downgrade.
+if get_option('optimization') not in ['plain', '0'] and \
+   cc.get_define('_FORTIFY_SOURCE', args: ['-O2']) == ''
+  add_project_arguments('-D_FORTIFY_SOURCE=2', language: 'c')
+endif
 
 # One branch on the host OS (ADR 0012). Linux is the reference build and uses
 # system libraries. Windows is cross-built with llvm-mingw (meson/cross/,
@@ -30,6 +45,11 @@ add_project_arguments(
 # makes. The options below apply only to those subprojects.
 host_system = host_machine.system()
 if host_system == 'windows'
+  # Control Flow Guard: compiled-in checks plus the PE load-config table.
+  # The cross file passes the same to the subprojects.
+  add_project_arguments(cc.get_supported_arguments('-mguard=cf'), language: 'c')
+  add_project_link_arguments(cc.get_supported_link_arguments('-mguard=cf'),
+                             language: 'c')
   # Their code, their warnings: our -Werror would otherwise reach them.
   wrap_options = ['werror=false']
   # zlib is only pulled in by curl and libpng; ask for it first so it gets
