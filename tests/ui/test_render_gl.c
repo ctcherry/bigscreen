@@ -53,6 +53,8 @@
 #include "ui/text.h"
 #include "ui/texture_rules.h"
 #include "ui/textures.h"
+#include "ui/textures_stats.h"
+#include "ui/upload_loop.h"
 
 static double now_ms(void)
 {
@@ -1043,6 +1045,201 @@ static void case_guards_without_switches(void)
     CHECK(counts.return_storage_ms >= 0);
 }
 
+/* ---- upload_loop.c alone: synthetic pixels, no loaders (D-textures 3b) ------- */
+
+/* A w x h RGBA image whose every byte says where it is, with its mip chain
+ * (as a loader makes it for loop uploads). */
+static bs_texture_load synthetic_load(int w, int h)
+{
+    bs_texture_load l = {.io_slot = -1};
+    l.pixels = bs_image_new(w, h, 4);
+    for (size_t i = 0; i < (size_t)w * h * 4; i++)
+        l.pixels.px[i] = (unsigned char)(i * 7 + i / 4093);
+    l.levels = bs_image_add_mips(&l.pixels);
+    l.mips = true;
+    l.bytes = bs_image_mip_offset(w, h, l.levels);
+    return l;
+}
+
+typedef struct uploader {
+    bs_texture_pool *pool;
+    bs_textures_stats *stats;
+    bs_upload_loop *u;
+} uploader;
+
+static uploader uploader_new(void)
+{
+    uploader up = {.pool = bs_texture_pool_create(), .stats = bs_textures_stats_create()};
+    up.u = bs_upload_loop_create(up.pool, up.stats);
+    return up;
+}
+
+static void uploader_free(uploader *up)
+{
+    bs_upload_loop_destroy(up->u);
+    bs_texture_pool_destroy(up->pool);
+    bs_textures_stats_destroy(up->stats);
+}
+
+/* Starts l and copies it all, max_bytes a chunk, frame after frame (each
+ * frame retired with glFinish first); returns the frames it took, -1 if it
+ * didn't finish in 1000. */
+static int upload_all(uploader *up, bs_texture_load *l, size_t max_bytes)
+{
+    double ms;
+    bool no_ring;
+    for (int f = 0; f < 1000; f++) {
+        glFinish();
+        int frames;
+        bs_upload_loop_retire(up->u, 8, &frames);
+        if (!bs_upload_loop_can_begin(up->u, &no_ring))
+            return -1;
+        bs_upload_loop_begin(up->u);
+        if (f == 0)
+            bs_upload_loop_start(up->u, l, 1, &ms);
+        bs_upload_chunk r = BS_UPLOAD_MORE;
+        bs_texture_load *done = NULL;
+        for (int k = 0; k < 4 && r == BS_UPLOAD_MORE; k++)
+            r = bs_upload_loop_chunk(up->u, max_bytes, &done);
+        bs_upload_loop_end(up->u);
+        if (r == BS_UPLOAD_LAST)
+            return f + 1;
+    }
+    return -1;
+}
+
+static void case_every_row_of_every_level_arrives(void)
+{
+    uploader up = uploader_new();
+    bs_texture_load l = synthetic_load(240, 360);
+    int frames = upload_all(&up, &l, 32 * 1024);
+    glFinish();
+    int bad_levels = 0;
+    unsigned char *back = malloc(240 * 360 * 4);
+    glBindTexture(GL_TEXTURE_2D, l.tex.id);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    for (int lv = 0; lv < l.levels; lv++) {
+        int w = 240 >> lv > 0 ? 240 >> lv : 1, h = 360 >> lv > 0 ? 360 >> lv : 1;
+        glGetTexImage(GL_TEXTURE_2D, lv, GL_RGBA, GL_UNSIGNED_BYTE, back);
+        bad_levels += memcmp(back, l.pixels.px + bs_image_mip_offset(240, 360, lv), (size_t)w * h * 4) != 0;
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    free(back);
+    fprintf(stderr, "  240x360 with %d levels, 32 KB chunks: %d frames; %d levels differ\n", l.levels, frames, bad_levels);
+    CHECK(frames > 1);
+    CHECK_INT(bad_levels, 0);
+    GLuint id = l.tex.id;
+    glDeleteTextures(1, &id);
+    bs_image_free(&l.pixels);
+    uploader_free(&up);
+}
+
+static void case_an_image_is_not_finished_before_its_fence(void)
+{
+    uploader up = uploader_new();
+    bs_texture_load l = synthetic_load(64, 64);
+    bool no_ring;
+    double ms;
+    CHECK(bs_upload_loop_can_begin(up.u, &no_ring));
+    bs_upload_loop_begin(up.u);
+    bs_upload_loop_start(up.u, &l, 1, &ms);
+    bs_texture_load *done = NULL;
+    bs_upload_chunk r = BS_UPLOAD_MORE;
+    for (int k = 0; k < 20 && r == BS_UPLOAD_MORE; k++) /* a chunk is rows of one level */
+        r = bs_upload_loop_chunk(up.u, 1 << 20, &done);
+    CHECK_INT(r, BS_UPLOAD_LAST);
+    CHECK(done == &l);
+    CHECK(!bs_upload_loop_busy(up.u));
+    bs_upload_loop_end(up.u);
+    CHECK_INT(bs_upload_loop_fences_out(up.u), 1);
+    int frames = 0;
+    /* The fence was never flushed: it can't have signalled. */
+    CHECK(bs_upload_loop_retire(up.u, 8, &frames) == NULL);
+    CHECK_INT(frames, 0);
+    glFinish();
+    CHECK(bs_upload_loop_retire(up.u, 8, &frames) == &l);
+    CHECK_INT(frames, 1);
+    CHECK(bs_upload_loop_retire(up.u, 8, &frames) == NULL); /* reported once */
+    CHECK_INT(bs_upload_loop_fences_out(up.u), 0);
+    GLuint id = l.tex.id;
+    glDeleteTextures(1, &id);
+    bs_image_free(&l.pixels);
+    uploader_free(&up);
+}
+
+static void case_the_ring_wraps_and_refuses_when_full(void)
+{
+    uploader up = uploader_new();
+    bs_texture_load l = synthetic_load(2048, 2048); /* 21 MB with its mips: more than the 16 MB ring */
+    bool no_ring;
+    double ms;
+    CHECK(bs_upload_loop_can_begin(up.u, &no_ring));
+    bs_upload_loop_begin(up.u);
+    bs_upload_loop_start(up.u, &l, 1, &ms);
+    bs_texture_load *done = NULL;
+    bs_upload_chunk r = BS_UPLOAD_MORE;
+    int chunks = 0;
+    while (r == BS_UPLOAD_MORE && chunks < 1000) {
+        r = bs_upload_loop_chunk(up.u, 256 * 1024, &done);
+        chunks += r == BS_UPLOAD_MORE;
+    }
+    CHECK_INT(r, BS_UPLOAD_RING_FULL);
+    bs_upload_loop_end(up.u);
+    fprintf(stderr, "  %d chunks of 256 KB before the ring was full\n", chunks);
+    CHECK(chunks >= 60 && chunks <= 64);
+    /* The frame retired: its space is free again, and the next chunk goes. */
+    glFinish();
+    int frames = 0;
+    bs_upload_loop_retire(up.u, 8, &frames);
+    CHECK_INT(frames, 1);
+    CHECK(bs_upload_loop_can_begin(up.u, &no_ring));
+    bs_upload_loop_begin(up.u);
+    CHECK_INT(bs_upload_loop_chunk(up.u, 256 * 1024, &done), BS_UPLOAD_MORE);
+    bs_upload_loop_end(up.u);
+    glFinish();
+    bs_upload_loop_retire(up.u, 8, &frames);
+    GLuint id = l.tex.id;
+    glDeleteTextures(1, &id);
+    bs_image_free(&l.pixels);
+    uploader_free(&up);
+}
+
+static void case_a_pooled_texture_is_taken_and_new_storage_is_reported(void)
+{
+    uploader up = uploader_new();
+    bs_texture_load a = synthetic_load(240, 360), b = synthetic_load(240, 360);
+    double ms;
+    CHECK(bs_upload_loop_has_storage(up.u));
+    CHECK(!bs_upload_loop_pooled(up.u, &a));
+    CHECK(bs_upload_loop_start(up.u, &a, 1, &ms)); /* new storage */
+    CHECK(bs_upload_loop_costs(up.u)->made_frame == 2);
+    bs_texture_pool_put(up.pool, a.tex, a.levels); /* dropped: storage kept */
+    CHECK(bs_upload_loop_pooled(up.u, &b));
+    CHECK(!bs_upload_loop_start(up.u, &b, 5, &ms)); /* took it */
+    CHECK(b.tex.id == a.tex.id);
+    CHECK(bs_upload_loop_costs(up.u)->made_frame == 2);
+    GLuint id = b.tex.id;
+    glDeleteTextures(1, &id);
+    bs_image_free(&a.pixels);
+    bs_image_free(&b.pixels);
+    uploader_free(&up);
+}
+
+static void case_premade_storage_is_what_the_first_upload_takes(void)
+{
+    uploader up = uploader_new();
+    bs_texture_load l = synthetic_load(240, 360);
+    double ms;
+    unsigned id = bs_upload_loop_premake(up.u, 240, 360, l.levels, &ms);
+    CHECK(id != 0);
+    CHECK(!bs_upload_loop_start(up.u, &l, 1, &ms));
+    CHECK(l.tex.id == id);
+    GLuint gid = l.tex.id;
+    glDeleteTextures(1, &gid);
+    bs_image_free(&l.pixels);
+    uploader_free(&up);
+}
+
 /* ---- gfx_prof.c: per-layer GPU time (D-textures stage 2b) ------------------ */
 
 static double layer_ms[BS_GFX_LAYER_COUNT];
@@ -1174,6 +1371,12 @@ static const gl_case cases[] = {
     {"art_ready_drawn_or_prefetched_asks_for_a_frame", case_art_ready_drawn_or_prefetched_asks_for_a_frame, NULL},
     {"art_ready_unknown_or_stale_asks_for_none", case_art_ready_unknown_or_stale_asks_for_none, NULL},
     {"no_file_while_made_asks_for_a_frame_when_asked", case_no_file_while_made_asks_for_a_frame_when_asked, NULL},
+    {"every_row_of_every_level_arrives", case_every_row_of_every_level_arrives, NULL},
+    {"an_image_is_not_finished_before_its_fence", case_an_image_is_not_finished_before_its_fence, NULL},
+    {"the_ring_wraps_and_refuses_when_full", case_the_ring_wraps_and_refuses_when_full, NULL},
+    {"a_pooled_texture_is_taken_and_new_storage_is_reported", case_a_pooled_texture_is_taken_and_new_storage_is_reported,
+     NULL},
+    {"premade_storage_is_what_the_first_upload_takes", case_premade_storage_is_what_the_first_upload_takes, NULL},
     {"layer_times", case_layer_times, NULL}, /* last: profiling stays on */
 };
 
