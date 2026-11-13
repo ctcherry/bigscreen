@@ -94,6 +94,15 @@ else
   osfile_test_os = files('platform/osfile_test_os_posix.c')
 endif
 
+# A saved GL program's file (src/ui/program_file.c): no GL, on every OS.
+test('test_program_file',
+  executable('test_program_file', files('ui/test_program_file.c', '../src/ui/program_file.c') + osfile_test_os,
+    include_directories: src_inc,
+    dependencies: [core_dep, osfile_dep],
+  ),
+  suite: 'ui',
+)
+
 test('test_osfile',
   executable('test_osfile', files('platform/test_osfile.c') + osfile_test_os,
     include_directories: src_inc,
@@ -517,7 +526,8 @@ test('test_display',
 # (eglTerminate), and Mesa then leaves nothing for LeakSanitizer to report.
 egl_dep = dependency('egl', required: false)
 if egl_dep.found()
-  render_gl_sources = files('ui/render_gl_support.c', '../src/ui/gfx.c', '../src/ui/gfx_prof.c', '../src/ui/icons.c', '../src/ui/text.c',
+  render_gl_sources = files('ui/render_gl_support.c', '../src/ui/gfx.c', '../src/ui/gfx_prof.c', '../src/ui/program_cache.c', '../src/ui/program_file.c',
+                            '../src/ui/icons.c', '../src/ui/text.c',
                             '../src/ui/textures.c', '../src/ui/textures_stats.c', '../src/platform/art_codec.c')
   render_gl_deps = [core_dep, ui_math_dep, platform_dep, osfile_dep, art_image_dep, art_io_dep, epoxy_dep, egl_dep,
                     harfbuzz_dep, freetype_dep, png_dep, jpeg_dep, webp_dep, threads_dep, m_dep,

@@ -12,11 +12,10 @@
 
 #include "core/log.h"
 #include "core/util.h"
-#include "osfile/osfile.h"
-#include "platform/platform.h"
 #include "ui/cold_start.h"
 #include "ui/icons.h"
 #include "ui/mono.h"
+#include "ui/program_cache.h"
 #include "ui/program_cache_rules.h"
 
 enum { MODE_RRECT = 0, MODE_GLYPH = 1, MODE_RING = 2, MODE_IMAGE = 3, MODE_SOFT = 4, MODE_MASK = 5 };
@@ -243,189 +242,25 @@ static GLuint compile(GLenum type, const char *src, char **error)
     return s;
 }
 
-/* ---- Program binaries (ticket 27) ----
- * A linked program is kept in <cache>/gl/<key>.bin and loaded with
- * glProgramBinary next time, which skips the driver's compiler. The key
- * hashes both sources with GL_VENDOR, GL_RENDERER and GL_VERSION, so a new
- * driver or GPU makes new files and never loads an old one. A binary the
- * driver refuses is compiled from source and saved again.
- * BIGSCREEN_EXP_PROGRAM_CACHE=0 turns it off.
- *
- * Files are named <set>-<key>.bin (program_cache_rules.h): <set> hashes
- * the driver strings with this build's sources (the fixed programs and
- * the base-pass sources the prewarm lists generate), so a driver update
- * or a build with changed shaders makes a new set. The idle prewarm
- * deletes the files of any other set, and the oldest beyond
- * BS_PROGRAM_CACHE_CAP. */
-
-#define PC_MAGIC 0x42505331u /* "BPS1" */
-#define PC_MAX_BYTES (8u << 20)
-
-static struct {
-    char *dir; /* NULL = off */
-    uint64_t driver;
-    uint64_t set;         /* the driver and this build's sources */
-    bool pruned;          /* program_cache_prune has run */
-    int loaded, compiled; /* this run */
-    int saved, unsaved;   /*   of the compiled: kept for next time, or not */
-    int refused;          /*   saved ones the driver wouldn't load (compiled again) */
-} PC;
-
+/* Program binaries kept across starts: program_cache.h. */
 static uint64_t sources_hash(uint64_t h);
 
-static uint64_t fnv1a(uint64_t h, const char *s)
-{
-    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++)
-        h = (h ^ *p) * 1099511628211ull;
-    return (h ^ 0xff) * 1099511628211ull; /* a separator */
-}
-
-static char *program_path(const char *vsrc, const char *fsrc)
-{
-    uint64_t key = fnv1a(fnv1a(PC.driver, vsrc), fsrc);
-    char name[48];
-    bs_program_file_name(PC.set, key, name, sizeof name);
-    return bs_xasprintf("%s/%s", PC.dir, name);
-}
-
-void bs_gfx_set_program_cache(const char *cache_dir)
-{
-    free(PC.dir);
-    PC.dir = NULL;
-    const char *exp = getenv("BIGSCREEN_EXP_PROGRAM_CACHE");
-    if (!cache_dir || (exp && strcmp(exp, "0") == 0))
-        return;
-    GLint formats = 0;
-    if (epoxy_gl_version() >= 41 || epoxy_has_gl_extension("GL_ARB_get_program_binary"))
-        glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
-    if (formats <= 0) {
-        BS_LOG_D("ui", "the driver keeps no program binaries: compiling the UI programs each start");
-        return;
-    }
-    char *dir = bs_path_join(bs_host_fs()->path_style, cache_dir, "gl");
-    if (bs_host_fs()->make_dirs(NULL, dir, 0700) != 0) {
-        free(dir);
-        return;
-    }
-    PC.dir = dir;
-    uint64_t h = 1469598103934665603ull;
-    h = fnv1a(h, (const char *)glGetString(GL_VENDOR));
-    h = fnv1a(h, (const char *)glGetString(GL_RENDERER));
-    PC.driver = fnv1a(h, (const char *)glGetString(GL_VERSION));
-    PC.set = sources_hash(PC.driver);
-    PC.pruned = false;
-}
-
-/* Deletes saved programs of another driver or build, and the oldest
- * beyond the cap (program_cache_rules.h). Once a run, while idle. */
-static void program_cache_prune(void)
-{
-    PC.pruned = true;
-    bs_osfile_entry *list = NULL;
-    size_t n = 0;
-    if (!PC.dir || bs_osfile_list_files(PC.dir, &list, &n) != 0 || n == 0)
-        return;
-    bs_program_file *files = bs_xcalloc(n, sizeof *files);
-    bool *remove = bs_xcalloc(n, sizeof *remove);
-    for (size_t i = 0; i < n; i++)
-        files[i] = (bs_program_file){.name = list[i].name, .mtime = list[i].mtime};
-    size_t stale = bs_program_cache_stale(files, n, PC.set, BS_PROGRAM_CACHE_CAP, remove);
-    size_t removed = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (!remove[i])
-            continue;
-        char *path = bs_xasprintf("%s/%s", PC.dir, list[i].name);
-        removed += bs_osfile_remove(path) == 0;
-        free(path);
-    }
-    if (stale)
-        BS_LOG_I("ui", "UI programs: deleted %zu of %zu saved ones (another driver or build, or over %d)", removed,
-                 stale, BS_PROGRAM_CACHE_CAP);
-    free(remove);
-    free(files);
-    bs_osfile_list_free(list, n);
-}
-
-/* The program from its saved binary, or 0. */
-static GLuint program_load(const char *path)
-{
-    FILE *f = bs_osfile_open_read(path);
-    if (!f)
-        return 0;
-    uint32_t head[3] = {0};
-    void *data = NULL;
-    GLuint prog = 0;
-    if (fread(head, sizeof head, 1, f) == 1 && head[0] == PC_MAGIC && head[2] > 0 && head[2] <= PC_MAX_BYTES) {
-        data = bs_xmalloc(head[2]);
-        if (fread(data, 1, head[2], f) == head[2]) {
-            prog = glCreateProgram();
-            glProgramBinary(prog, (GLenum)head[1], data, (GLsizei)head[2]);
-            GLint ok = 0;
-            glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-            if (!ok) {
-                BS_LOG_D("ui", "the driver refused a saved program; compiling it again");
-                glDeleteProgram(prog);
-                prog = 0;
-                PC.refused++;
-            }
-        }
-    }
-    free(data);
-    fclose(f);
-    return prog;
-}
-
-/* Every program link() compiles comes here, whenever it is linked: the
- * batch drawer's, the base pass's (the prewarm's and any other layer
- * list, the playback hold's included) and the premix. */
-static void program_save(GLuint prog, const char *path)
-{
-    GLint len = 0;
-    glGetProgramiv(prog, GL_PROGRAM_BINARY_LENGTH, &len);
-    bool saved = false;
-    if (len > 0 && (uint32_t)len <= PC_MAX_BYTES) {
-        void *data = bs_xmalloc((size_t)len);
-        GLsizei got = 0;
-        GLenum format = 0;
-        glGetProgramBinary(prog, len, &got, &format, data);
-        bs_osfile_replace r;
-        if (got > 0 && bs_osfile_replace_begin(&r, path, 0600) == 0) {
-            uint32_t head[3] = {PC_MAGIC, (uint32_t)format, (uint32_t)got};
-            saved = fwrite(head, sizeof head, 1, r.file) == 1 && fwrite(data, 1, (size_t)got, r.file) == (size_t)got;
-            if (saved)
-                saved = bs_osfile_replace_commit(&r, false) == 0;
-            else
-                bs_osfile_replace_abort(&r);
-        }
-        free(data);
-    }
-    if (saved)
-        PC.saved++;
-    else
-        PC.unsaved++;
-    if (!saved)
-        BS_LOG_D("ui", "a program couldn't be saved (binary %d bytes): it is compiled again next start", (int)len);
-}
+void bs_gfx_set_program_cache(const char *cache_dir) { bs_program_cache_open(cache_dir, sources_hash); }
 
 static GLuint link(const char *vsrc, const char *fsrc, char **error)
 {
-    char *path = PC.dir ? program_path(vsrc, fsrc) : NULL;
-    GLuint prog = path ? program_load(path) : 0;
-    if (prog) {
-        PC.loaded++;
-        free(path);
+    GLuint prog = bs_program_cache_load(vsrc, fsrc);
+    if (prog)
         return prog;
-    }
     GLuint vs = compile(GL_VERTEX_SHADER, vsrc, error);
     GLuint fs = vs ? compile(GL_FRAGMENT_SHADER, fsrc, error) : 0;
     if (!fs) {
         if (vs)
             glDeleteShader(vs);
-        free(path);
         return 0;
     }
     prog = glCreateProgram();
-    if (path)
+    if (bs_program_cache_on())
         glProgramParameteri(prog, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
     glAttachShader(prog, vs);
     glAttachShader(prog, fs);
@@ -437,13 +272,10 @@ static GLuint link(const char *vsrc, const char *fsrc, char **error)
     if (!ok) {
         *error = bs_xstrdup("the UI shader didn't link");
         glDeleteProgram(prog);
-        free(path);
         return 0;
     }
-    PC.compiled++;
-    if (path)
-        program_save(prog, path);
-    free(path);
+    bs_program_cache_compiled();
+    bs_program_cache_save(prog, vsrc, fsrc);
     return prog;
 }
 
@@ -510,7 +342,7 @@ bool bs_gfx_init(char **error)
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     G.alpha = 1;
     BS_LOG_I("ui", "the batch drawer's program %s in %.1f ms, its buffers in %.1f ms",
-             PC.loaded ? "loaded from its saved binary" : "compiled", linked, bs_mono_ms() - t0 - linked);
+             bs_program_cache_loaded() ? "loaded from its saved binary" : "compiled", linked, bs_mono_ms() - t0 - linked);
     bs_cold_mark(BS_COLD_SHADERS);
     return true;
 }
@@ -531,18 +363,7 @@ void bs_gfx_shutdown(void)
         glDeleteProgram(BP.p[i].prog);
     if (M.prog)
         glDeleteProgram(M.prog);
-    if (PC.dir) {
-        /* Compiled ones were first linked this run (with this driver and
-         * build), or refused; each is saved, so the next start loads it. */
-        char compiled[96] = "";
-        if (PC.compiled)
-            snprintf(compiled, sizeof compiled, " (%d saved for next time%s%s)", PC.saved,
-                     PC.unsaved ? ", the rest couldn't be" : "",
-                     PC.refused ? "; some replace saved ones the driver refused" : "");
-        BS_LOG_I("ui", "UI programs: %d from saved binaries, %d compiled%s", PC.loaded, PC.compiled, compiled);
-    }
-    free(PC.dir);
-    memset(&PC, 0, sizeof PC);
+    bs_program_cache_close();
     if (M.fbo)
         glDeleteFramebuffers(1, &M.fbo);
     if (M.tex)
@@ -777,7 +598,7 @@ static bool sig_parse(const char *sig, int *kinds, int *units, int *rects, bool 
  * change to the generator changes the set too. */
 static uint64_t sources_hash(uint64_t h)
 {
-    h = fnv1a(fnv1a(fnv1a(fnv1a(h, vs_src), fs_src), base_vs_src), premix_fs_src);
+    h = bs_program_hash(bs_program_hash(bs_program_hash(bs_program_hash(h, vs_src), fs_src), base_vs_src), premix_fs_src);
     int n_sigs = (int)(sizeof prewarm_sigs / sizeof *prewarm_sigs);
     for (int i = 0; i <= n_sigs; i++) {
         const char *sig = i < n_sigs ? prewarm_sigs[i] : "hr0vr1i0r0";
@@ -787,17 +608,15 @@ static uint64_t sources_hash(uint64_t h)
             continue;
         char src[8192];
         base_source(src, sizeof src, kinds, units, rects, lods, n, nr);
-        h = fnv1a(h, src);
+        h = bs_program_hash(h, src);
     }
     return h;
 }
 
 bool bs_gfx_prewarm(void)
 {
-    if (PC.dir && !PC.pruned) {
-        program_cache_prune();
+    if (bs_program_cache_prune_once())
         return true;
-    }
     int n_sigs = (int)(sizeof prewarm_sigs / sizeof *prewarm_sigs);
     if (!M.prog && !M.failed) {
         premix_ready();
