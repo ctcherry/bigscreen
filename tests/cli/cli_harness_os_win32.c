@@ -349,25 +349,21 @@ static HANDLE output_handle(const char *path, HANDLE *read_end)
  * meson timeout). Without it, a test that dies midway leaves its children
  * running: on the PC a fake_instance_app outlived a failed
  * test_cli_instance_win32 and kept C:\bs-tests locked. Their own
- * children join the job too. NULL when no job can be had (then children
- * are cleaned up only as before). */
+ * children join the job too (no breakaway is allowed). A test that can't
+ * have the job stops (exit 99) rather than run children that could
+ * outlive it: a warning on a test's stderr is read by no one on the PC. */
 static HANDLE children_job(void)
 {
     static HANDLE job;
-    static bool tried;
-    if (tried)
+    if (job)
         return job;
-    tried = true;
     job = CreateJobObjectW(NULL, NULL); /* not inheritable */
+    if (!job)
+        win_die("cli harness: CreateJobObjectW (the kill-on-close job)");
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (job && !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits)) {
-        CloseHandle(job);
-        job = NULL;
-    }
-    if (!job)
-        fprintf(stderr, "cli harness: no kill-on-close job (Windows error %lu); children may outlive a failed test\n",
-                GetLastError());
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits))
+        win_die("cli harness: SetInformationJobObject (kill on close)");
     return job;
 }
 
@@ -420,9 +416,12 @@ cli_os_proc *cli_os_spawn(const cli_os_spawn_args *args)
     free(attrs);
     /* Into the job before it runs a single instruction, so nothing it
      * starts can escape it. */
-    HANDLE job = children_job();
-    if (job && !AssignProcessToJobObject(job, pi.hProcess))
-        fprintf(stderr, "cli harness: can't put %s in the job (Windows error %lu)\n", args->bin, GetLastError());
+    if (!AssignProcessToJobObject(children_job(), pi.hProcess)) {
+        DWORD error = GetLastError();
+        TerminateProcess(pi.hProcess, 99); /* still suspended: it never ran */
+        SetLastError(error);
+        win_die("cli harness: AssignProcessToJobObject");
+    }
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     CloseHandle(in);

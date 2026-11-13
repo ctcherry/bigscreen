@@ -4,6 +4,11 @@
  * were written by the code before the split; a change to the numbers shows
  * here as a difference.
  *
+ * The kept copies' folder comes from $BENCH_GOLDEN_DIR (Meson sets it; in
+ * the Windows test zip, tests.json points it at the zip's fixtures/bench),
+ * and the reports are written to a new temp folder, so the test runs from
+ * the test zip on a PC as well as from the build folder.
+ *
  * BIGSCREEN_BENCH_GOLDEN_WRITE=<dir> writes this build's (normalised)
  * report there instead of comparing, to make new copies on purpose. */
 #include <math.h>
@@ -11,12 +16,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../platform/osfile_test_os.h"
 #include "../test.h"
 #include "ui/bench.h"
 #include "ui/bench_os.h"
 #include "ui/bench_report.h"
 #include "ui/bench_testing.h"
 #include "ui/cold_start.h"
+
+/* The kept copies, from $BENCH_GOLDEN_DIR, and this run's temp folder. */
+static const char *golden_dir;
+static char *out_dir;
 
 static char *slurp(const char *path)
 {
@@ -117,8 +127,8 @@ static void check_same(const char *what, const char *got, const char *want)
 static void test_the_report_of_a_fixed_run_is_unchanged(void)
 {
     char json_path[1024], text_path[1024];
-    snprintf(json_path, sizeof json_path, "%s/bench-report-test.json", BENCH_OUT_DIR);
-    snprintf(text_path, sizeof text_path, "%s/bench-report-test.txt", BENCH_OUT_DIR);
+    snprintf(json_path, sizeof json_path, "%s/bench-report-test.json", out_dir);
+    snprintf(text_path, sizeof text_path, "%s/bench-report-test.txt", out_dir);
     bs_cold_reset();
     bs_bench *b = bs_bench_fixture(json_path);
     FILE *out = fopen(text_path, "wb");
@@ -146,9 +156,9 @@ static void test_the_report_of_a_fixed_run_is_unchanged(void)
         fprintf(stderr, "wrote the report's copies to %s\n", dir);
     } else {
         char p[1024];
-        snprintf(p, sizeof p, "%s/report.txt", BENCH_GOLDEN_DIR);
+        snprintf(p, sizeof p, "%s/report.txt", golden_dir);
         char *want_text = slurp(p);
-        snprintf(p, sizeof p, "%s/report.json", BENCH_GOLDEN_DIR);
+        snprintf(p, sizeof p, "%s/report.json", golden_dir);
         char *want_json = slurp(p);
         if (want_text)
             normalise(&want_text, json_path);
@@ -389,7 +399,7 @@ static void test_a_fixed_results_struct_renders_valid_json(void)
      * animating phases that never ran; load; standby skipped. */
     CHECK(bs_bench_report_held(r) == false); /* five animating phases never ran */
     char path[1024];
-    snprintf(path, sizeof path, "%s/bench-report-fixed.json", BENCH_OUT_DIR);
+    snprintf(path, sizeof path, "%s/bench-report-fixed.json", out_dir);
     FILE *f = fopen(path, "wb");
     CHECK(f != NULL);
     if (!f) {
@@ -436,7 +446,15 @@ static void test_a_fixed_results_struct_renders_valid_json(void)
 
 int main(void)
 {
+    golden_dir = getenv("BENCH_GOLDEN_DIR");
+    if (!golden_dir || !golden_dir[0]) {
+        fprintf(stderr, "BENCH_GOLDEN_DIR is not set (meson and tests.json set it)\n");
+        return 99;
+    }
+    out_dir = osfile_test_temp_dir();
     RUN(test_the_report_of_a_fixed_run_is_unchanged);
     RUN(test_a_fixed_results_struct_renders_valid_json);
+    osfile_test_remove_dir(out_dir);
+    free(out_dir);
     return test_report();
 }

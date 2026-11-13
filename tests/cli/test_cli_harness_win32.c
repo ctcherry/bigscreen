@@ -8,6 +8,7 @@
  * pid and temp folder to <file>, and exits at once without cleaning up, as
  * a failed CHECK's exit or a crash would. Then nothing it started may still
  * be running. */
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,8 +48,23 @@ static int orphan(const char *note)
     ExitProcess(99); /* no cli_proc_free, no cli_env_free */
 }
 
-/* How many processes `parent` started are still running. */
-static int children_of(DWORD parent)
+/* Whether process `pid` is still running. A process that has ended can
+ * stay in the process list while something holds a handle to it (on a
+ * real PC, the GPU driver or the window manager tidying up after it), so
+ * the list alone doesn't say. */
+static bool still_running(DWORD pid)
+{
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+    if (!h)
+        return GetLastError() != ERROR_INVALID_PARAMETER; /* no such process: ended */
+    bool running = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+    CloseHandle(h);
+    return running;
+}
+
+/* How many processes `parent` started are still running; with `say`,
+ * names each one on stderr. */
+static int children_of(DWORD parent, bool say)
 {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE)
@@ -56,8 +72,12 @@ static int children_of(DWORD parent)
     PROCESSENTRY32W e = {.dwSize = sizeof e};
     int n = 0;
     for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e))
-        if (e.th32ParentProcessID == parent && e.th32ProcessID != parent)
+        if (e.th32ParentProcessID == parent && e.th32ProcessID != parent && still_running(e.th32ProcessID)) {
             n++;
+            if (say)
+                fprintf(stderr, "still running: %ls (pid %lu), started by pid %lu\n", e.szExeFile,
+                        (unsigned long)e.th32ProcessID, (unsigned long)parent);
+        }
     CloseHandle(snap);
     return n;
 }
@@ -83,11 +103,13 @@ static void test_a_test_that_dies_takes_its_children_with_it(void)
         CHECK(pid != 0 && root);
         int left = -1;
         for (int waited = 0; waited <= 5000; waited += 100) {
-            left = children_of((DWORD)pid);
+            left = children_of((DWORD)pid, false);
             if (left == 0)
                 break;
             Sleep(100);
         }
+        if (left != 0)
+            children_of((DWORD)pid, true);
         CHECK_INT(left, 0);
         if (root && root[1]) {
             char *end = strchr(root + 1, '\n');

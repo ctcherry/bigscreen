@@ -159,10 +159,20 @@ static void test_bigscreen_closes_on_wm_close(void)
     cli_env_free(env);
 }
 
-/* crash.exe makes bigscreen take an access violation: it ends at once
- * with the exception's code, held by no crash dialog (under Wine: no
+/* crash.exe starts a thread at address 0 in bigscreen: it ends at once
+ * with the fault's code, held by no crash dialog (under Wine: no
  * winedbg). A marker it left (as if switched) is deleted by the next
- * start's backstop. */
+ * start's backstop.
+ *
+ * Which code depends on Control Flow Guard. bigscreen.exe is built with
+ * -mguard=cf (meson/cross/windows-x86_64.ini), so on real Windows ntdll
+ * checks a new thread's start address against the CFG table before
+ * calling it; address 0 isn't a valid target, so the process is ended by
+ * a fast fail, 0xC0000409 (STATUS_STACK_BUFFER_OVERRUN), before the
+ * thread runs. Wine doesn't enforce CFG: the call is made and faults,
+ * 0xC0000005 (access violation). Either way the process ends at once
+ * without running its own code, which is all ADR 0011 needs; any other
+ * code is a failure. */
 static void test_a_crash_ends_bigscreen_at_once_and_the_next_start_clears_the_marker(void)
 {
     cli_env *env = cli_env_new();
@@ -186,7 +196,12 @@ static void test_a_crash_ends_bigscreen_at_once_and_the_next_start_clears_the_ma
     ULONGLONG t0 = GetTickCount64();
     cli_result crash = cli_proc_wait(cli_spawn(env, env_bin("CRASH_BIN"), NULL, pid, NULL));
     CHECK_INT(crash.exit_code, 0);
-    CHECK_CONTAINS(crash.out, "ended with exit code 0xC0000005");
+    unsigned long said = 0;
+    const char *ended = strstr(crash.out, "ended with exit code 0x");
+    CHECK(ended && sscanf(ended, "ended with exit code 0x%lx", &said) == 1);
+    if (said != 0xC0000005ul && said != 0xC0000409ul)
+        fprintf(stderr, "crash.exe says bigscreen ended with 0x%08lX\n", said);
+    CHECK(said == 0xC0000005ul || said == 0xC0000409ul); /* a fault, or CFG's fast fail */
     int code = 0;
     if (!cli_os_proc_wait(cli_proc_os(p), 2000, &code)) {
         /* A crash dialog holds it (under Wine, winedbg, which even a
@@ -200,7 +215,7 @@ static void test_a_crash_ends_bigscreen_at_once_and_the_next_start_clears_the_ma
     }
     cli_result_free(&crash);
     cli_result r = cli_proc_wait(p);
-    CHECK_INT(r.exit_code, (int)0xC0000005);
+    CHECK_INT(r.exit_code, (int)said); /* the code crash.exe saw */
     cli_result_free(&r);
     CHECK(GetTickCount64() - t0 < 8000); /* no dialog held it */
     CHECK_INT(at(env->log_path, "window closed"), -1);

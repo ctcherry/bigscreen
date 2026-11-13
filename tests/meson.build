@@ -311,16 +311,21 @@ test('test_mpv_lazy', test_mpv_lazy, suite: 'ui',
 # ticket 93): the text and the JSON against the copies in fixtures/bench/,
 # kept from before the report was split out of bench.c. It links the
 # window's library but opens no window and makes no GL call. Under Wine it
-# finds SDL3.dll on the PATH Wine builds from WINEPATH.
+# finds SDL3.dll on the PATH Wine builds from WINEPATH. The kept copies'
+# folder comes in $BENCH_GOLDEN_DIR, not compiled in, so the Windows test
+# zip can point it at its own fixtures/bench (ticket 31); the reports go to
+# a temp folder.
+bench_report_env = {'BENCH_GOLDEN_DIR': host_drive + (meson.current_source_dir() / 'fixtures' / 'bench')}
+if host_system == 'windows'
+  bench_report_env += {'WINEPATH': host_drive + (sdl3_dep.get_variable(pkgconfig: 'prefix') / 'bin')}
+endif
 test('test_bench_report',
-  executable('test_bench_report', files('ui/test_bench_report.c'),
+  executable('test_bench_report', files('ui/test_bench_report.c') + osfile_test_os,
     include_directories: src_inc,
     dependencies: ui_dep,
-    c_args: ['-DBENCH_GOLDEN_DIR="' + host_drive + (meson.current_source_dir() / 'fixtures' / 'bench') + '"',
-             '-DBENCH_OUT_DIR="' + host_drive + meson.current_build_dir() + '"'],
   ),
   suite: 'ui',
-  env: host_system == 'windows' ? {'WINEPATH': host_drive + (sdl3_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
+  env: bench_report_env,
 )
 
 # The audio sink (src/ui/audio_sink.h, ticket 52c): libpulse opened on
