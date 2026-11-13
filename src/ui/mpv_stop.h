@@ -13,9 +13,11 @@
  * property" means mpv had no file to stop: a stop before a just-sent
  * loadfile started, or after the file ended. Then no END_FILE ever comes
  * (checked with libmpv 2.5: loadfile then stop at once gives neither
- * START_FILE nor END_FILE). A path means a file is ending, and a hung core
- * thread never answers. (idle-active can't tell: it is true as soon as the
- * stop is handled, before the file has ended.)
+ * START_FILE nor END_FILE). A path means a file is ending. A core thread
+ * blocked in the teardown never answers; one that only waits for a hung
+ * demuxer usually does (ADR 0005's amendment, from mpv 0.42.0's source),
+ * so an answer is a sign of life, not of an end. (idle-active can't tell:
+ * it is true as soon as the stop is handled, before the file has ended.)
  *
  * A stop that hasn't ended is described by what came back from mpv's core
  * since the stop. It showed life when the latest probe answered "a file",

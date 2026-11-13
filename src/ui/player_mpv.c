@@ -35,6 +35,10 @@ enum {
 
 /* The reply id of an asynchronous loadfile. */
 #define LOAD_REPLY 100
+/* Asynchronous gets for the log, below PROBE_REPLY_BASE (probe_answer
+ * ignores them). Nothing after an mpv has started is read synchronously
+ * except at a file's first frame (ADR 0005's amendment). */
+enum { GET_CURRENT_AO = 200, GET_AUDIO_CHANNELS, GET_CACHE_STATE };
 /* A stop's file probe (mpv_stop.h): this plus the probe's number. */
 #define PROBE_REPLY_BASE 0x10000
 
@@ -95,6 +99,12 @@ struct bs_mpv_player {
      * when audio first starts (after the hold). */
     char eld[512];
     bool audio_started;
+    /* For the log, from what mpv sent by itself: hwdec-current's last
+     * value ("" until one came), audio-out-params as "<rate> Hz <channels>
+     * (<count> ch, <format>)", and current-ao's reply. */
+    char hwdec_now[32];
+    char ao_params[160];
+    char ao_name[32];
     /* Ticket 52c (BIGSCREEN_EXP_AUDIO_AFTER_HOLD): closing the audio device
      * before a mode change. The sink connects on the first load. */
     bool release_on;       /* the flag is on and a sink can be made here */
@@ -173,6 +183,40 @@ static void *get_proc_address(void *ctx, const char *name)
 {
     (void)ctx;
     return (void *)SDL_GL_GetProcAddress(name);
+}
+
+/* The cache settings mpv has, [mpv] overrides included, in one line;
+ * byte sizes in MiB (mpv gives bytes), seconds without the decimals.
+ * Once per mpv, at its start: the settings are per handle, and a fresh
+ * handle has no file, so these synchronous reads can't wait on a read
+ * blocked on the Media Share. */
+static void log_cache(bs_mpv_player *p)
+{
+    static const char *const names[] = {"cache", "demuxer-max-bytes", "demuxer-max-back-bytes", "cache-secs",
+                                        "cache-pause"};
+    char line[256] = "";
+    size_t len = 0;
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        char *v = mpv_get_property_string(p->mpv, names[i]);
+        char shown[64];
+        snprintf(shown, sizeof shown, "%s", v ? v : "?");
+        char *end = NULL;
+        if (v && strstr(names[i], "-bytes")) {
+            long long bytes = strtoll(v, &end, 10);
+            if (end != v && !*end)
+                snprintf(shown, sizeof shown, bytes % (1 << 20) ? "%lld" : "%lldMiB",
+                         bytes % (1 << 20) ? bytes : bytes >> 20);
+        } else if (v && strcmp(names[i], "cache-secs") == 0) {
+            double secs = strtod(v, &end);
+            if (end != v && !*end)
+                snprintf(shown, sizeof shown, "%.10g", secs);
+        }
+        mpv_free(v);
+        int n = snprintf(line + len, sizeof line - len, "%s%s=%s", i ? " " : "", names[i], shown);
+        if (n > 0 && (size_t)n < sizeof line - len)
+            len += (size_t)n;
+    }
+    BS_LOG_I("mpv", "cache: %s", line);
 }
 
 static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
@@ -262,38 +306,9 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
              version ? version : "?", (double)((int64_t)SDL_GetTicksNS() - t0) / 1e6,
              wl ? "Wayland" : x11 ? "X11" : win32 ? "Windows (WGL)" : "an unknown display");
     mpv_free(version);
+    p->hwdec_now[0] = 0;
+    log_cache(p);
     return true;
-}
-
-/* The cache settings mpv has, [mpv] overrides included, in one line;
- * byte sizes in MiB (mpv gives bytes), seconds without the decimals. */
-static void log_cache(bs_mpv_player *p)
-{
-    static const char *const names[] = {"cache", "demuxer-max-bytes", "demuxer-max-back-bytes", "cache-secs",
-                                        "cache-pause"};
-    char line[256] = "";
-    size_t len = 0;
-    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
-        char *v = mpv_get_property_string(p->mpv, names[i]);
-        char shown[64];
-        snprintf(shown, sizeof shown, "%s", v ? v : "?");
-        char *end = NULL;
-        if (v && strstr(names[i], "-bytes")) {
-            long long bytes = strtoll(v, &end, 10);
-            if (end != v && !*end)
-                snprintf(shown, sizeof shown, bytes % (1 << 20) ? "%lld" : "%lldMiB",
-                         bytes % (1 << 20) ? bytes : bytes >> 20);
-        } else if (v && strcmp(names[i], "cache-secs") == 0) {
-            double secs = strtod(v, &end);
-            if (end != v && !*end)
-                snprintf(shown, sizeof shown, "%.10g", secs);
-        }
-        mpv_free(v);
-        int n = snprintf(line + len, sizeof line - len, "%s%s=%s", i ? " " : "", names[i], shown);
-        if (n > 0 && (size_t)n < sizeof line - len)
-            len += (size_t)n;
-    }
-    BS_LOG_I("mpv", "cache: %s", line);
 }
 
 /* ---- Port ------------------------------------------------------------------- */
@@ -321,7 +336,6 @@ static int port_load(void *self, const bs_player_load *load)
         return -1;
     if (p->release_on && !p->sink)
         p->sink = bs_audio_sink_create(on_sink_done, p); /* connected on the first Play (ticket 52c) */
-    log_cache(p);
     bs_mpv_last_error_reset(&p->last_error);
     /* display-fps-override comes from the core once the hold is over
      * (core/playback_switch.c), at the rate the display has then. */
@@ -682,11 +696,9 @@ static int configure_for_video(bs_mpv_player *p)
     set_property(p, "vf", clip ? "format:dolbyvision=no" : "");
     set_property(p, "tone-mapping", clip ? "clip" : "auto");
     set_property(p, "gamut-mapping-mode", clip ? "clip" : "auto");
-    char *hwdec = mpv_get_property_string(p->mpv, "hwdec-current");
     BS_LOG_I("mpv", "first frame: %lldp, transfer %s, hwdec-current=%s, video-sync=%s%s", (long long)height,
-             gamma ? gamma : "?", hwdec ? hwdec : "?", uhd ? "audio" : "display-resample",
+             gamma ? gamma : "?", p->hwdec_now[0] ? p->hwdec_now : "?", uhd ? "audio" : "display-resample",
              clip ? ", HDR clipped to SDR" : "");
-    mpv_free(hwdec);
     mpv_free(gamma);
     return (int)height;
 }
@@ -853,21 +865,46 @@ static void deliver_tracks(const mpv_node *list, void (*deliver)(void *ctx, cons
 /* The audio output as mpv opened it (ticket 52): the driver, the layout
  * it sends (audio-out-params), the decoder's layout, and on Linux what
  * each HDMI sink's ELD says it has. A sink's speaker allocation or LPCM
- * channels changing between films would show here. */
-static void log_audio_out(bs_mpv_player *p)
+ * channels changing between films would show here. The layout sent comes
+ * with the AO-open event; the driver and the decoder's layout are asked
+ * for asynchronously, and the line is logged when the second answers
+ * (replies come in request order). The ELD is read now, where
+ * port_set_pause compares against it. */
+static void audio_out_opened(bs_mpv_player *p, const mpv_node *params)
 {
-    static const char *const names[] = {"current-ao", "audio-out-params/samplerate", "audio-out-params/channels",
-                                        "audio-out-params/channel-count", "audio-out-params/format",
-                                        "audio-params/channels"};
-    char *v[sizeof names / sizeof names[0]];
-    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
-        v[i] = mpv_get_property_string(p->mpv, names[i]);
+    char rate[32] = "?", channels[32] = "?", count[32] = "?", format[32] = "?";
+    if (params->format == MPV_FORMAT_NODE_MAP) {
+        for (int i = 0; i < params->u.list->num; i++) {
+            const char *k = params->u.list->keys[i];
+            const mpv_node *v = &params->u.list->values[i];
+            char *dst = strcmp(k, "samplerate") == 0      ? rate
+                        : strcmp(k, "channels") == 0      ? channels
+                        : strcmp(k, "channel-count") == 0 ? count
+                        : strcmp(k, "format") == 0        ? format
+                                                          : NULL;
+            if (!dst)
+                continue;
+            if (v->format == MPV_FORMAT_INT64)
+                snprintf(dst, sizeof rate, "%lld", (long long)v->u.int64);
+            else if (v->format == MPV_FORMAT_STRING)
+                snprintf(dst, sizeof rate, "%s", v->u.string);
+        }
+    }
+    snprintf(p->ao_params, sizeof p->ao_params, "%s Hz %s (%s ch, %s)", rate, channels, count, format);
+    snprintf(p->ao_name, sizeof p->ao_name, "?");
     if (!bs_hdmi_eld_describe(p->eld, sizeof p->eld))
         snprintf(p->eld, sizeof p->eld, "none read");
-    BS_LOG_I("mpv", "audio out: %s %s Hz %s (%s ch, %s), decoded as %s; HDMI ELD: %s", v[0] ? v[0] : "?",
-             v[1] ? v[1] : "?", v[2] ? v[2] : "?", v[3] ? v[3] : "?", v[4] ? v[4] : "?", v[5] ? v[5] : "?", p->eld);
-    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
-        mpv_free(v[i]);
+    mpv_get_property_async(p->mpv, GET_CURRENT_AO, "current-ao", MPV_FORMAT_STRING);
+    mpv_get_property_async(p->mpv, GET_AUDIO_CHANNELS, "audio-params/channels", MPV_FORMAT_STRING);
+}
+
+/* A string get's value, or "?". */
+static const char *reply_string(const mpv_event *ev)
+{
+    const mpv_event_property *prop = ev->data;
+    return ev->error >= 0 && prop && prop->format == MPV_FORMAT_STRING && *(char **)prop->data
+               ? *(char **)prop->data
+               : "?";
 }
 
 #define CACHE_LOG_NS 10000000000LL /* the demuxer cache debug line's period */
@@ -875,7 +912,8 @@ static void log_audio_out(bs_mpv_player *p)
 /* Debug level only, every 10 s of playback: how full mpv's demuxer cache is
  * (ticket 40), so a machine's memory can be split into the cache and the
  * rest. fw-bytes is what is read ahead of the position, total-bytes that
- * plus what is kept behind. */
+ * plus what is kept behind. Asked for asynchronously; logged with the
+ * reply (log_cache_reply). */
 static void log_cache_state(bs_mpv_player *p)
 {
     if (!p->current_entry || !bs_log_enabled(BS_LOG_DEBUG))
@@ -884,14 +922,20 @@ static void log_cache_state(bs_mpv_player *p)
     if (now - p->cache_log_ns < CACHE_LOG_NS)
         return;
     p->cache_log_ns = now;
-    mpv_node state;
-    if (mpv_get_property(p->mpv, "demuxer-cache-state", MPV_FORMAT_NODE, &state) < 0)
+    mpv_get_property_async(p->mpv, GET_CACHE_STATE, "demuxer-cache-state", MPV_FORMAT_NODE);
+}
+
+static void log_cache_reply(const mpv_event *ev)
+{
+    const mpv_event_property *prop = ev->data;
+    if (ev->error < 0 || !prop || prop->format != MPV_FORMAT_NODE)
         return;
+    const mpv_node *state = prop->data;
     double fw = -1, total = -1, end = -1, rd = -1;
-    if (state.format == MPV_FORMAT_NODE_MAP) {
-        for (int i = 0; i < state.u.list->num; i++) {
-            const mpv_node *v = &state.u.list->values[i];
-            const char *k = state.u.list->keys[i];
+    if (state->format == MPV_FORMAT_NODE_MAP) {
+        for (int i = 0; i < state->u.list->num; i++) {
+            const mpv_node *v = &state->u.list->values[i];
+            const char *k = state->u.list->keys[i];
             double n = v->format == MPV_FORMAT_INT64 ? (double)v->u.int64
                        : v->format == MPV_FORMAT_DOUBLE ? v->u.double_ : -1;
             if (strcmp(k, "fw-bytes") == 0)
@@ -904,7 +948,6 @@ static void log_cache_state(bs_mpv_player *p)
                 rd = n;
         }
     }
-    mpv_free_node_contents(&state);
     BS_LOG_D("mpv", "demuxer cache: %.1f MiB ahead, %.1f MiB total, ends at %.1f s (reading at %.1f s)",
              fw / 1048576.0, total / 1048576.0, end, rd);
 }
@@ -967,7 +1010,16 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             log_message(p, ev->data);
             break;
         case MPV_EVENT_GET_PROPERTY_REPLY:
-            probe_answer(p, ev);
+            if (probe_answer(p, ev))
+                break;
+            if (ev->reply_userdata == GET_CURRENT_AO) {
+                snprintf(p->ao_name, sizeof p->ao_name, "%s", reply_string(ev));
+            } else if (ev->reply_userdata == GET_AUDIO_CHANNELS) {
+                BS_LOG_I("mpv", "audio out: %s %s, decoded as %s; HDMI ELD: %s", p->ao_name, p->ao_params,
+                         reply_string(ev), p->eld);
+            } else if (ev->reply_userdata == GET_CACHE_STATE) {
+                log_cache_reply(ev);
+            }
             break;
         case MPV_EVENT_COMMAND_REPLY:
             if (ev->reply_userdata == LOAD_REPLY && ev->error < 0 && p->awaiting_start) {
@@ -1033,14 +1085,16 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
         case MPV_EVENT_PROPERTY_CHANGE: {
             mpv_event_property *prop = ev->data;
             if (ev->reply_userdata == OBS_HWDEC) {
-                if (prop->format == MPV_FORMAT_STRING)
+                if (prop->format == MPV_FORMAT_STRING) {
                     BS_LOG_I("mpv", "hwdec-current = %s", *(char **)prop->data);
+                    snprintf(p->hwdec_now, sizeof p->hwdec_now, "%s", *(char **)prop->data);
+                }
                 break;
             }
             if (ev->reply_userdata == OBS_AUDIO_OUT) {
                 p->ao_open = prop->format == MPV_FORMAT_NODE;
                 if (p->ao_open)
-                    log_audio_out(p);
+                    audio_out_opened(p, prop->data);
                 else
                     BS_LOG_D("mpv", "audio out closed");
                 release_if_quiet(p);

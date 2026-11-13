@@ -61,6 +61,14 @@ static void log_sink(void *self, bs_log_level level, const char *module, const c
     snprintf(log_text + len, sizeof log_text - len, "%s: %s\n", module, message);
 }
 
+static size_t log_lines_with(const char *needle)
+{
+    size_t n = 0;
+    for (const char *s = log_text; (s = strstr(s, needle)); s += strlen(needle))
+        n++;
+    return n;
+}
+
 /* ---- The bed ----------------------------------------------------------------- */
 
 static bs_mpv_player *player;
@@ -224,6 +232,150 @@ static void test_a_stuck_stop_is_abandoned_at_the_next_load(void)
     end();
 }
 
+/* ---- No synchronous call after the start, except at the first frame (step 9) ---- */
+
+static void test_a_load_on_a_handle_whose_stop_is_out_makes_no_synchronous_call(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    port->stop(port->self);
+    fake_mpv_core_hung(true);
+    fake_mpv_advance_ms(500);
+    CHECK_INT(load("/films/b.mkv"), 0); /* inside 2 s: the same mpv */
+    CHECK_INT(fake_mpv.creates, 1);
+    drain();
+    CHECK_INT(fake_mpv.sync_calls_while_hung, 0);
+    end();
+}
+
+static void test_the_drain_makes_no_synchronous_call_outside_a_first_frame(void)
+{
+    begin(BS_LOG_DEBUG);
+    play("/films/a.mkv", 1);
+    fake_mpv_core_hung(true);
+    fake_mpv_push_double("time-pos", 1.0);
+    fake_mpv_push_double("duration", 5400.0);
+    fake_mpv_push_double("percent-pos", 0.1);
+    fake_mpv_push_flag("pause", false);
+    fake_mpv_push_flag("demuxer-cache-idle", false);
+    fake_mpv_push_string("hwdec-current", "vaapi");
+    fake_mpv_push_audio_out(48000, "5.1", 6, "floatp");
+    fake_mpv_push_log("ffmpeg", MPV_LOG_LEVEL_WARN, "a warning\n");
+    fake_mpv_push_log("cplayer", MPV_LOG_LEVEL_DEBUG, "a debug line\n");
+    drain();
+    for (int i = 0; i < 11; i++) {
+        fake_mpv_advance_ms(1000);
+        fake_mpv_push_double("time-pos", 2.0 + i);
+        drain();
+    }
+    CHECK_INT(fake_mpv.sync_calls_while_hung, 0);
+    /* The cache line asked for asynchronously instead. */
+    CHECK_INT(fake_mpv_count(FAKE_MPV_GET, "demuxer-cache-state", 0), 1);
+    end();
+}
+
+static void test_the_cache_line_is_logged_once_per_mpv(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    port->stop(port->self);
+    fake_mpv_push_end_file(1, MPV_END_FILE_REASON_STOP, 0);
+    drain();
+    play("/films/b.mkv", 2);
+    CHECK_INT(log_lines_with("mpv: cache: "), 1);
+    /* A stop that never ends: the next load after 2 s starts a fresh mpv. */
+    port->stop(port->self);
+    fake_mpv_advance_ms(2100);
+    play("/films/c.mkv", 1);
+    CHECK_INT(fake_mpv.creates, 2);
+    CHECK_INT(log_lines_with("mpv: cache: "), 2);
+    end();
+}
+
+static void test_the_audio_out_line_waits_for_its_two_replies(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    size_t mark = fake_mpv.sent_count;
+    fake_mpv_push_audio_out(48000, "5.1", 6, "floatp");
+    drain();
+    const fake_mpv_sent *ao = fake_mpv_find(FAKE_MPV_GET, "current-ao", mark);
+    const fake_mpv_sent *ch = fake_mpv_find(FAKE_MPV_GET, "audio-params/channels", mark);
+    CHECK(ao != NULL);
+    CHECK(ch != NULL);
+    CHECK_INT(log_lines_with("audio out: "), 0);
+    if (ao && ch) {
+        fake_mpv_push_get_reply(ao->reply, "current-ao", 0, "pipewire");
+        drain();
+        CHECK_INT(log_lines_with("audio out: "), 0);
+        fake_mpv_push_get_reply(ch->reply, "audio-params/channels", 0, "5.1(side)");
+        drain();
+    }
+    CHECK_INT(log_lines_with("audio out: "), 1);
+    CHECK_CONTAINS(log_text, "audio out: pipewire 48000 Hz 5.1 (6 ch, floatp), decoded as 5.1(side); HDMI ELD: ");
+    CHECK_INT(fake_mpv_reads_of("current-ao") + fake_mpv_reads_of("audio-out-params/samplerate"), 0);
+    end();
+}
+
+static void test_the_first_frame_line_uses_the_observed_hwdec(void)
+{
+    begin(BS_LOG_INFO);
+    CHECK_INT(load("/films/a.mkv"), 0);
+    loaded_as(1);
+    fake_mpv_push_string("hwdec-current", "vaapi-copy"); /* the sync read would say "vaapi" */
+    fake_mpv_push_playback_restart();
+    drain();
+    CHECK_CONTAINS(log_text, "hwdec-current=vaapi-copy");
+    CHECK_INT(fake_mpv_reads_of("hwdec-current"), 0);
+    end();
+    /* None observed yet: "?". */
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    CHECK_CONTAINS(log_text, "hwdec-current=?");
+    end();
+}
+
+/* The synchronous reads made from the first frame on, as one string. */
+static void reads_since(size_t from, char *out, size_t size)
+{
+    out[0] = 0;
+    for (size_t i = from; i < fake_mpv.read_count; i++) {
+        size_t len = strlen(out);
+        snprintf(out + len, size - len, "%s%s", i > from ? " " : "", fake_mpv.reads[i]);
+    }
+}
+
+static void test_the_first_frame_reads_are_exactly_six(void)
+{
+    char reads[512];
+    begin(BS_LOG_INFO);
+    CHECK_INT(load("/films/a.mkv"), 0);
+    loaded_as(1);
+    drain();
+    size_t from = fake_mpv.read_count;
+    fake_mpv_push_playback_restart();
+    drain();
+    reads_since(from, reads, sizeof reads);
+    CHECK_STR(reads, "chapter-list track-list video-params/h video-params/gamma container-fps");
+    end();
+    /* No container-fps: the estimate, the sixth. */
+    begin(BS_LOG_INFO);
+    fake_mpv_set_property("container-fps", NULL);
+    fake_mpv_set_property("estimated-vf-fps", "25");
+    CHECK_INT(load("/films/a.mkv"), 0);
+    loaded_as(1);
+    drain();
+    from = fake_mpv.read_count;
+    fake_mpv_push_playback_restart();
+    drain();
+    reads_since(from, reads, sizeof reads);
+    CHECK_STR(reads, "chapter-list track-list video-params/h video-params/gamma container-fps estimated-vf-fps");
+    const got *l = find_event(BS_PLAYER_LOADED);
+    if (l)
+        CHECK_NUM(l->fps, 25, 0);
+    end();
+}
+
 int main(void)
 {
     RUN(test_a_file_loads_and_reports_its_first_frame);
@@ -231,5 +383,11 @@ int main(void)
     RUN(test_after_a_stop_nothing_of_the_file_reaches_the_core);
     RUN(test_a_refused_loadfile_is_an_end_with_an_error);
     RUN(test_a_stuck_stop_is_abandoned_at_the_next_load);
+    RUN(test_a_load_on_a_handle_whose_stop_is_out_makes_no_synchronous_call);
+    RUN(test_the_drain_makes_no_synchronous_call_outside_a_first_frame);
+    RUN(test_the_cache_line_is_logged_once_per_mpv);
+    RUN(test_the_audio_out_line_waits_for_its_two_replies);
+    RUN(test_the_first_frame_line_uses_the_observed_hwdec);
+    RUN(test_the_first_frame_reads_are_exactly_six);
     return test_report();
 }
