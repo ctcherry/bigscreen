@@ -203,6 +203,50 @@ static void test_path_below(void)
     CHECK(bs_path_below("/Media", "/media/x") == NULL);
 }
 
+static void test_ascii_and_non_ascii_parts_take_the_same_decisions(void)
+{
+    /* One rule shape, matched by an ASCII path and by paths whose parts are
+     * composed or decomposed non-ASCII: the ASCII fast path must decide what
+     * the NFC and case-folding path decides. */
+    const bs_path_rule posix[] = {
+        {.from = (char *)"/data/Cafe/Shows", .to = (char *)"/mnt/a"},
+        {.from = (char *)"/data/Caf\xC3\xA9/Shows", .to = (char *)"/mnt/b"},
+    };
+    const map_case posix_cases[] = {
+        {"ascii", R, "/data/Cafe/Shows/x.mkv", "/mnt/a/x.mkv"},
+        {"ascii, other case", R, "/data/cafe/Shows/x.mkv", NULL},
+        {"composed", R, "/data/Caf\xC3\xA9/Shows/x.mkv", "/mnt/b/x.mkv"},
+        {"decomposed", R, "/data/Cafe\xCC\x81/Shows/x.mkv", "/mnt/b/x.mkv"},
+        {"non-ASCII below an ASCII match", R, "/data/Cafe/Shows/\xC3\x89t\xC3\xA9.mkv", "/mnt/a/\xC3\x89t\xC3\xA9.mkv"},
+        {"composed, other case", R, "/data/CAF\xC3\x89/Shows/x.mkv", NULL},
+    };
+    RUN_CASES(posix, posix_cases);
+
+    const bs_path_rule win[] = {
+        {.from = (char *)"D:\\Media\\Shows", .to = (char *)"/mnt/a"},
+        {.from = (char *)"D:\\Media\\Caf\xC3\xA9", .to = (char *)"/mnt/b"},
+        {.from = (char *)"\\\\nas\\Share\\Kids", .to = (char *)"/mnt/c"},
+    };
+    const map_case win_cases[] = {
+        {"ascii", R, "D:\\Media\\Shows\\x.mkv", "/mnt/a/x.mkv"},
+        {"ascii, other case", R, "d:\\MEDIA\\shows\\x.mkv", "/mnt/a/x.mkv"},
+        {"ascii, differs", R, "D:\\Media\\Show\\x.mkv", NULL},
+        {"ascii, longer", R, "D:\\Media\\Showsx\\x.mkv", NULL},
+        {"composed", R, "D:\\Media\\Caf\xC3\xA9\\x.mkv", "/mnt/b/x.mkv"},
+        {"decomposed", R, "D:\\Media\\Cafe\xCC\x81\\x.mkv", "/mnt/b/x.mkv"},
+        {"composed, other case", R, "d:\\media\\CAF\xC3\x89\\x.mkv", "/mnt/b/x.mkv"},
+        {"decomposed, other case", R, "d:\\media\\CAFE\xCC\x81\\x.mkv", "/mnt/b/x.mkv"},
+        {"ascii only, not the accented rule", R, "D:\\Media\\Cafe\\x.mkv", NULL},
+        {"UNC ascii", R, "\\\\NAS\\share\\kids\\x.mkv", "/mnt/c/x.mkv"},
+        {"UNC with a non-ASCII file", R, "\\\\nas\\Share\\Kids\\\xC3\xA9.mkv", "/mnt/c/\xC3\xA9.mkv"},
+    };
+    RUN_CASES(win, win_cases);
+
+    CHECK(bs_path_same_folder("/a/Caf\xC3\xA9", "/a/Cafe\xCC\x81"));
+    CHECK(!bs_path_same_folder("/a/Cafe", "/a/Caf\xC3\xA9"));
+    CHECK(bs_path_same_folder("D:\\A\\b", "d:/a/B"));
+}
+
 int main(void)
 {
     RUN(test_longest_prefix_at_component_boundaries);
@@ -215,5 +259,6 @@ int main(void)
     RUN(test_a_drive_root_target_keeps_its_slash);
     RUN(test_no_rules_is_always_an_error);
     RUN(test_path_below);
+    RUN(test_ascii_and_non_ascii_parts_take_the_same_decisions);
     return test_report();
 }
