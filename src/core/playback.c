@@ -48,10 +48,12 @@ static void clear_session(bs_playback *p)
     struct bs_pb_display display = p->display;
     struct bs_pb_chain chain = p->chain;
     struct bs_pb_probes probes = p->probes;
+    struct bs_pb_presenting presenting = p->presenting; /* UL-3 */
     *p = (bs_playback){0};
     p->display = display;
     p->chain = chain;
     p->probes = probes;
+    p->presenting = presenting;
 }
 
 /* The keys Watch State is saved under: every Episode on the file (ticket
@@ -555,6 +557,7 @@ int64_t bs_playback_next_deadline_ms(const bs_playback *p)
 {
     int64_t loss = bs_pb_loss_deadline(p); /* the Display's grace, also between sessions (ticket 17) */
     loss = bs_pb_min_deadline(loss, bs_pb_switch_restore_deadline(p)); /* also between sessions (ticket 52) */
+    loss = bs_pb_min_deadline(loss, bs_pb_presenting_deadline(p));     /* not presenting, also between sessions (UL-3) */
     if (!p->active)
         return loss;
     int64_t due = p->phase == BS_PLAYBACK_PLAYING ? p->save_due_ms : -1;
@@ -572,6 +575,7 @@ int64_t bs_playback_next_deadline_ms(const bs_playback *p)
 bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 {
     bool changed = bs_pb_loss_tick(core, p, now_ms);  /* the Display's grace; may pause (ticket 17) */
+    changed |= bs_pb_presenting_tick(core, p, now_ms); /* not presenting; may pause or start (UL-3) */
     changed |= bs_pb_switch_tick(core, p, now_ms);     /* the hold ending (ticket 10) */
     changed |= bs_pb_overlay_tick(core, p, now_ms);    /* may end the session (ticket 12) */
     changed |= bs_pb_autoplay_tick(core, p, now_ms);   /* the countdown; may start the next Episode (ticket 14) */

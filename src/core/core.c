@@ -801,6 +801,18 @@ void bs_core_on_display_back(bs_core *core, const char *name)
         core->model_dirty = true;
 }
 
+void bs_core_on_not_presenting(bs_core *core, const char *why)
+{
+    if (bs_playback_on_not_presenting(core, core->playback, why ? why : "not presenting"))
+        core->model_dirty = true;
+}
+
+void bs_core_on_presenting(bs_core *core)
+{
+    if (bs_playback_on_presenting(core, core->playback))
+        core->model_dirty = true;
+}
+
 /* ---- Time ------------------------------------------------------------------- */
 
 static int64_t earliest(int64_t a, int64_t b) { return a < 0 ? b : b < 0 ? a : a < b ? a : b; }

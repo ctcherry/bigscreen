@@ -100,7 +100,7 @@ void bs_playback_play(bs_core *core, bs_playback *p, const bs_subject *subject, 
 bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_event *event);
 /* Clock monotonic ms of the earliest playback deadline (a Resume Point save,
  * the hold, overlay and burn-in timers, the Next Episode countdown, the
- * watchdog, a message or end screen, Display loss), or -1. */
+ * watchdog, a message or end screen, Display loss, not presenting), or -1. */
 int64_t bs_playback_next_deadline_ms(const bs_playback *p);
 /* Runs what is due at `now_ms`; true when the Screen Model changed. */
 bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms);
@@ -139,6 +139,26 @@ bool bs_playback_on_display_gone(bs_core *core, bs_playback *p, const char *name
 bool bs_playback_on_display_back(bs_core *core, bs_playback *p, const char *name);
 /* The Display is lost: the window counts as hidden. */
 bool bs_playback_display_lost(const bs_playback *p);
+
+/* Not presenting (playback_presenting.c, UL-3): the loop can show nothing
+ * (a stall, a hidden or minimised window, a display that is off).
+ *   - After BS_NOT_PRESENTING_GRACE_MS of it a playing film pauses, as an
+ *     ordinary pause (the Resume Point saved, the overlay up, a Next
+ *     Episode countdown held). No grace runs during a switch or a restore
+ *     in flight or its Settle; it starts once they are over.
+ *   - A file about to start while it lasts past the grace comes up paused
+ *     at its first frame; an auto-started Episode inside the grace waits
+ *     in the hold for presenting (then starts) or the grace (then comes up
+ *     paused). A file started by hand inside the grace plays.
+ *   - Presenting counts as back once it has lasted BS_PRESENTING_AGAIN_MS.
+ *     Nothing resumes by itself; a session it paused shows the overlay
+ *     undimmed. Play while still not presenting plays, and isn't paused
+ *     again until presenting has come back and stopped again.
+ *   - Independent of Display loss: it never hides the window or ends the
+ *     switch.
+ * True when the Screen Model changed. */
+bool bs_playback_on_not_presenting(bs_core *core, bs_playback *p, const char *why);
+bool bs_playback_on_presenting(bs_core *core, bs_playback *p);
 
 /* For the playback screen. */
 bool bs_playback_active(const bs_playback *p);

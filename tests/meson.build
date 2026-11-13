@@ -35,6 +35,7 @@ core_tests = [
   'test_fs_errors',
   'test_display_switch',
   'test_display_loss',
+  'test_not_presenting',
   'test_grid_sort_filter',
   'test_help',
   'test_input_mapper',

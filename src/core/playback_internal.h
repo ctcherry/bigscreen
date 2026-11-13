@@ -7,6 +7,7 @@
  *   playback_autoplay.c Episodes, Auto-play, Next Episode prompt (ticket 14)
  *   playback_failures.c failures, Unplayable, the watchdog (ticket 21)
  *   playback_loss.c     Display loss (Windows ticket 17)
+ *   playback_presenting.c  not presenting (UL-3)
  * Each ticket keeps its fields in its own block of struct bs_playback and
  * its logic in its own file, calling the shared helpers below.
  */
@@ -86,6 +87,19 @@ struct bs_playback {
     bool loss_paused;     /* paused by a loss: play runs the play-start switch again */
     bool reswitch_hold;   /* HOLD re-applies the switch (the mode was lost inside the grace) */
     bool reswitch_paused; /*   and it was paused before: it stays paused after */
+
+    /* -- Not presenting (UL-3, playback_presenting.c) -- */
+    /* Outlives sessions, as `display` does (clear_session keeps it). */
+    struct bs_pb_presenting {
+        bool stopped;        /* the loop says nothing is being shown */
+        bool grace;          /* the grace is running (never during a mode change or its Settle) */
+        bool away;           /* stopped past the grace */
+        bool back_pending;   /* the loop says it presents again; not yet for BS_PRESENTING_AGAIN_MS */
+        const char *why;     /* the loop's reason (static) */
+        int64_t stopped_since_ms, grace_due_ms, back_due_ms;
+    } presenting;
+    bool start_waits_presenting; /* HOLD: an auto-started file's first frame waits for the output */
+    bool begun;                  /* the file has started, or come up paused, once: a later start is a resume */
 
     /* -- Playback Overlay, seeking, burn-in (ticket 12) -- */
     /* Set from bs_pb_overlay_begin on; every deadline below is -1 = none. */
@@ -266,6 +280,9 @@ bool bs_pb_switch_current_mode(const bs_core *core, bs_display_mode *out);
 void bs_pb_switch_decide(bs_core *core, bs_playback *p);
 /* Holds until the Display port answers (with the safety timeout). */
 void bs_pb_switch_hold_waiting(bs_core *core, bs_playback *p);
+/* Audio and video start now (the end of the hold); for a file waiting for
+ * presenting (playback_presenting.c). */
+void bs_pb_switch_start_now(bs_core *core, bs_playback *p);
 
 /* Display loss (playback_loss.c, ticket 17): the grace, pausing, the
  * backstop on return and the switch again on play. */
@@ -283,6 +300,17 @@ void bs_pb_loss_settle_started(bs_playback *p);
 /* A re-switch hold is over: back to how it was before, paused or playing.
  * True when taken (the start's own hold isn't). */
 bool bs_pb_loss_hold_over(bs_core *core, bs_playback *p);
+/* Paused at the first frame without having played: the overlay starts and
+ * comes up, as on any pause (Display loss, not presenting). */
+void bs_pb_pause_unstarted(bs_core *core, bs_playback *p);
+
+/* Not presenting (playback_presenting.c, UL-3): the grace, the pause, the
+ * hold of an auto-started file and the one-second return. */
+int64_t bs_pb_presenting_deadline(const bs_playback *p);
+bool bs_pb_presenting_tick(bs_core *core, bs_playback *p, int64_t now_ms);
+/* What a file about to start does (from start_playing). */
+typedef enum { BS_PB_START_NOW, BS_PB_START_PAUSED, BS_PB_START_WAIT } bs_pb_start_when;
+bs_pb_start_when bs_pb_presenting_start(const bs_playback *p);
 
 /* playback_tracks.c (ticket 13). */
 /* BS_PLAYER_LOADED arrived (p->loaded is set), before the hold or the
