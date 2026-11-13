@@ -243,7 +243,14 @@ if fake_compositor_found
     dependencies: [display_dep, wayland_server_dep, threads_dep],
     compile_args: ['-DBS_HAVE_FAKE_COMPOSITOR'],
   )
-  cli_extra_deps += {'test_cli_supervisor': [fake_compositor_dep]}
+  # The real bigscreen against it (display-modes, the start-up backstop).
+  cli_tests += ['test_cli_display_linux']
+  cli_extra_deps += {'test_cli_supervisor': [fake_compositor_dep], 'test_cli_display_linux': [fake_compositor_dep]}
+elif host_system == 'linux'
+  test('test_cli_display_linux',
+    executable('test_cli_display_linux', files('platform/skip_no_fake_compositor.c')),
+    suite: 'cli',
+  )
 endif
 
 # The CLI tests see what bigscreen was built with (test_cli_logging: the
