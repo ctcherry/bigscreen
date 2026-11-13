@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "core/util.h"
+#include "platform/switches.h"
 #include "ui/accent.h"
 #include "ui/gfx.h"
 #include "ui/keys.h"
@@ -138,8 +139,7 @@ int bs_keys_viewer_run(const bs_input_mapper *mapper, const char *font_dir, char
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-    const char *windowed_env = getenv("BIGSCREEN_WINDOWED");
-    bool windowed = windowed_env && windowed_env[0] && strcmp(windowed_env, "0") != 0;
+    bool windowed = bs_switch_on("BIGSCREEN_WINDOWED");
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     int w = 1920, h = 1080;
     if (windowed) {
@@ -173,11 +173,9 @@ int bs_keys_viewer_run(const bs_input_mapper *mapper, const char *font_dir, char
     printf("bigscreen keys: press keys on the keyboard or remote. Ctrl+C or closing the window quits.\n");
     printf("code: the %s; \"scancode:N\" in [keys] means that number.\n", bs_keys_code_kind());
     fflush(stdout);
-    const char *shot = getenv("BIGSCREEN_SCREENSHOT");
-    if (shot && !shot[0])
-        shot = NULL;
-    const char *inj = getenv("BIGSCREEN_KEYS_INJECT");
-    if (inj && inj[0])
+    const char *shot = bs_switch_text("BIGSCREEN_SCREENSHOT");
+    const char *inj = bs_switch_text("BIGSCREEN_KEYS_INJECT");
+    if (inj)
         inject(inj);
     int shot_frames = 0;
 

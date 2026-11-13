@@ -26,6 +26,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "platform/switches.h"
 #include "ui/pace_rules.h"
 
 struct bs_pacer {
@@ -51,9 +52,8 @@ bs_pacer *bs_pacer_create(SDL_Window *window)
     if (!SDL_GL_SetSwapInterval(1))
         BS_LOG_W("ui", "swap interval 1 refused: %s", SDL_GetError());
     const char *driver = SDL_GetCurrentVideoDriver();
-    const char *e = getenv("BIGSCREEN_DWM_FLUSH");
     BOOL composited = FALSE;
-    p->flush = !(e && strcmp(e, "0") == 0) && SUCCEEDED(DwmIsCompositionEnabled(&composited)) && composited;
+    p->flush = bs_switch_on("BIGSCREEN_DWM_FLUSH") && SUCCEEDED(DwmIsCompositionEnabled(&composited)) && composited;
     BS_LOG_I("ui", "%s: swap interval 1%s", driver ? driver : "unknown video driver",
              p->flush ? ", then DwmFlush after each swap"
                       : e && strcmp(e, "0") == 0 ? " (DwmFlush off: BIGSCREEN_DWM_FLUSH=0)"

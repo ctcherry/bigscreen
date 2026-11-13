@@ -37,6 +37,7 @@
 #include "platform/display_port.h"
 #include "platform/instance.h"
 #include "platform/instance_win32.h"
+#include "platform/switches.h"
 #include "ui/mono.h"
 #include "ui/player_mpv.h"
 #include "ui/ui.h"
@@ -97,7 +98,7 @@ bs_app_os *bs_app_os_start(const bs_paths *paths)
      * window and GL (its Display reads took ~100 ms on winbox), and the
      * loop takes it over before the first frame. Dev: $BIGSCREEN_OUTPUT
      * names the Display to switch. */
-    os->display = bs_display_adapter_create_beside(paths->dirs.cache, getenv("BIGSCREEN_OUTPUT"));
+    os->display = bs_display_adapter_create_beside(paths->dirs.cache, bs_switch_text("BIGSCREEN_OUTPUT"));
     BS_LOG_I("app", "display and instance, ms: the window class %.1f, the raise listener %.1f, the Display "
                     "adapter %.1f",
              t1 - t0, t2 - t1, bs_mono_ms() - t2);
@@ -153,7 +154,7 @@ int bs_app_os_display_modes(const bs_paths *paths)
     bs_display_win32_list_read(&list);
     /* Until the window opens, the default is the primary Display: the one
      * it opens on. */
-    const bs_display_win32 *chosen = bs_display_win32_find(&list, getenv("BIGSCREEN_OUTPUT"));
+    const bs_display_win32 *chosen = bs_display_win32_find(&list, bs_switch_text("BIGSCREEN_OUTPUT"));
     for (size_t i = 0; i < list.count; i++) {
         const bs_display_win32 *d = &list.items[i];
         bool is_chosen = d == chosen;
@@ -185,7 +186,7 @@ int bs_app_os_display_modes(const bs_paths *paths)
     if (!list.count)
         printf("\nNo Displays listed: bigscreen plays at the current rate.\n");
     else if (!chosen)
-        printf("\nNo Display called \"%s\" (BIGSCREEN_OUTPUT).\n", getenv("BIGSCREEN_OUTPUT"));
+        printf("\nNo Display called \"%s\" (BIGSCREEN_OUTPUT).\n", bs_switch_text("BIGSCREEN_OUTPUT"));
     bs_display_win32_list_free(&list);
 
     char *marker = bs_display_marker_path(paths->dirs.cache);

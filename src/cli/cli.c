@@ -509,8 +509,8 @@ static char *find_font_dir(void)
 {
     char *candidates[4] = {0};
     int n = 0;
-    const char *env = getenv("BIGSCREEN_DATA_DIR");
-    if (env && env[0]) {
+    const char *env = bs_switch_text("BIGSCREEN_DATA_DIR");
+    if (env) {
         char *root = bs_path_internal(host_style(), env);
         candidates[n++] = bs_path_join(host_style(), root, "fonts");
         free(root);
@@ -792,7 +792,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
     char *title_font = font_dir ? bs_path_join(host_style(), font_dir, "Inter-SemiBold.ttf") : NULL;
     /* Where the art is kept (ticket 37b's trial): the files, or with
      * BIGSCREEN_EXP_ART_STORE=sqlite also art.v1.db in the cache folder. */
-    const char *store_env = getenv("BIGSCREEN_EXP_ART_STORE");
+    const char *store_env = bs_switch_text("BIGSCREEN_EXP_ART_STORE");
     bs_art_store_kind store_kind;
     if (!bs_art_store_parse(store_env, &store_kind))
         BS_LOG_W("app", "BIGSCREEN_EXP_ART_STORE=%s is not files, sqlite or pack; the art files serve", store_env);
@@ -820,8 +820,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
     /* The ports are complete before the opener starts: the core keeps them. */
     if (os)
         bs_app_os_add_ports(os, font_dir, &a.ports);
-    const char *fake = getenv("BIGSCREEN_DEV_FAKE_PLAYER");
-    g_fake_player = !g_bench && !sync_once && fake && strcmp(fake, "1") == 0;
+    g_fake_player = !g_bench && !sync_once && bs_switch_on("BIGSCREEN_DEV_FAKE_PLAYER");
     if (g_bench) /* the return phase plays with a stand-in: no libmpv, no display switch (ticket 41) */
         bs_bench_player_install(&a.ports);
     else if (g_fake_player) /* dev: the same, with made-up tracks (ticket 39) */

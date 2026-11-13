@@ -11,6 +11,7 @@
 #include "core/log.h"
 #include "core/util.h"
 #include "platform/display_port.h"
+#include "platform/switches.h"
 #include "ui/dev_aids.h"
 #include "ui/devices.h"
 #include "ui/display_follow.h"
@@ -1217,8 +1218,8 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
      * for as long as it runs, which costs power while idle (research #6).
      * Frames are paced by the swap and DwmFlush, not by timers.
      * BIGSCREEN_EXP_TIMER_RES=1 asks for it as before. */
-    const char *res = getenv("BIGSCREEN_EXP_TIMER_RES");
-    SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, res && res[0] ? res : "0");
+    const char *res = bs_switch_text("BIGSCREEN_EXP_TIMER_RES");
+    SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, res ? res : "0");
     bs_cold_set_origin(bs_mono_ms() - bs_bench_os_since_start_ms());
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         await_core(core, opt, &awaited); /* nothing left running */
@@ -1230,8 +1231,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     loop L = {.core = core, .opt = opt, .dirty = true, .prewarm = true};
     /* BIGSCREEN_EXP_LATE_PADS=0: the gamepad subsystem before the window,
      * as before O14. */
-    const char *late = getenv("BIGSCREEN_EXP_LATE_PADS");
-    L.pads_later = !late || strcmp(late, "0") != 0;
+    L.pads_later = bs_switch_on("BIGSCREEN_EXP_LATE_PADS");
     bool pads = false;
     if (!L.pads_later) {
         pads = SDL_InitSubSystem(SDL_INIT_GAMEPAD);

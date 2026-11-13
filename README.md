@@ -100,7 +100,7 @@ Before cutting a build that touches `src/ui/player_mpv.c` or the display switch 
 
 ## Environment switches
 
-Every `BIGSCREEN_*` variable the code reads (`grep -rhoE 'BIGSCREEN_[A-Z0-9_]+' src | sort -u`). "On" means on unless set to `0`; "off" means off unless set to anything but empty or `0`, except `DEV_FAKE_PLAYER` and `DEBUG_EDGE_ZONES`, which only `1` turns on. The `EXP_` ones are experiments or kill switches for default-on work; they may be renamed or dropped (ticket numbers are in `.scratch/`). Dev aids are for the dev box and tests, not for users.
+Every `BIGSCREEN_*` variable the code reads (`grep -rhoE 'BIGSCREEN_[A-Z0-9_]+' src | sort -u`). One rule reads them all (`src/platform/switches.c`, the one table of them): unset or empty is the default, `0` is off and anything else is on ("on" means on unless set to `0`, "off" means off unless set to something else); an automatic one (`UPLOAD_THREAD`, `EXP_PREFETCH`) unset or empty lets the code choose; a number or text unset or empty is not set. Every start logs one line, `environment switches: ...`, with each `BIGSCREEN_` variable set (marked `(read as on)` when spelt other than `0` or `1`) and, after `not read by this build:`, any the table doesn't have, such as a removed or misspelt one. `tools/check-switches.sh` (a Meson test on Linux) checks that nothing in `src` calls `getenv` on a `BIGSCREEN_` name outside `switches.c`, that every name read is in the table, and that the table and this one name the same set. The `EXP_` ones are experiments or kill switches for default-on work; they may be renamed or dropped (ticket numbers are in `.scratch/`). Dev aids are for the dev box and tests, not for users.
 
 | Name (`BIGSCREEN_` +) | Default | What it does | Ticket |
 |---|---|---|---|

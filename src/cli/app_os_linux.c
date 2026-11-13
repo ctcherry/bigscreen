@@ -17,6 +17,7 @@
 #include "display/marker.h"
 #include "platform/display_port.h"
 #include "platform/instance.h"
+#include "platform/switches.h"
 #include "ui/mono.h"
 #include "ui/player_mpv.h"
 
@@ -34,7 +35,7 @@ bs_app_os *bs_app_os_start(const bs_paths *paths)
      * window; without one, it opens on its own thread beside the window and
      * the loop takes it over before the first frame. Dev:
      * $BIGSCREEN_OUTPUT names the output to switch. */
-    os->display = bs_display_adapter_create_beside(paths->dirs.cache, getenv("BIGSCREEN_OUTPUT"));
+    os->display = bs_display_adapter_create_beside(paths->dirs.cache, bs_switch_text("BIGSCREEN_OUTPUT"));
     double t1 = bs_mono_ms();
     /* With the single-instance lock: second launches ask this window to
      * raise. The socket has listened since the lock was taken (in main,
@@ -91,7 +92,7 @@ int bs_app_os_display_modes(const bs_paths *paths)
         return BS_EXIT_FAILED;
     }
     printf("Output management: %s\n", bs_display_backend_label(d));
-    const char *wanted = getenv("BIGSCREEN_OUTPUT");
+    const char *wanted = bs_switch_text("BIGSCREEN_OUTPUT");
     bs_display_output chosen;
     bool have_chosen = bs_display_output_find(d, wanted, &chosen);
     char chosen_name[BS_DISPLAY_NAME_MAX] = "";

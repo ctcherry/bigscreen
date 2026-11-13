@@ -849,12 +849,11 @@ static void test_an_old_format_marker_is_still_honoured(void)
 
 static void test_the_open_goes_beside_the_window_only_without_a_marker(void)
 {
-    CHECK(bs_display_adapter_open_beside(ENOENT, NULL));
-    CHECK(bs_display_adapter_open_beside(ENOENT, "1"));
-    CHECK(!bs_display_adapter_open_beside(0, NULL));      /* a marker: put it back first */
-    CHECK(!bs_display_adapter_open_beside(EINVAL, NULL)); /* an unreadable one: the backstop deletes it first */
-    CHECK(!bs_display_adapter_open_beside(EACCES, NULL));
-    CHECK(!bs_display_adapter_open_beside(ENOENT, "0")); /* BIGSCREEN_EXP_DISPLAY_BESIDE=0: as before */
+    CHECK(bs_display_adapter_open_beside(ENOENT, true));
+    CHECK(!bs_display_adapter_open_beside(0, true));      /* a marker: put it back first */
+    CHECK(!bs_display_adapter_open_beside(EINVAL, true)); /* an unreadable one: the backstop deletes it first */
+    CHECK(!bs_display_adapter_open_beside(EACCES, true));
+    CHECK(!bs_display_adapter_open_beside(ENOENT, false)); /* BIGSCREEN_EXP_DISPLAY_BESIDE=0: as before */
 }
 
 static void wait_for(atomic_bool *flag)
