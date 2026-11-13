@@ -29,8 +29,12 @@
 /* As a shell reports a Ctrl+C on Linux (128 + SIGINT). */
 #define EXIT_INTERRUPTED 130
 
-static HANDLE app_process;
-static DWORD app_pid;
+/* Set once the app runs; read by the console's event thread. */
+static HANDLE volatile app_process;
+static DWORD volatile app_pid;
+/* A Ctrl+C or Ctrl+Break came before the app ran: it is ended as soon as
+ * it does. */
+static volatile LONG interrupted;
 
 /* The console's output code page before ours; 0 when we didn't change it.
  * Put back once, by whichever of main and the console's event thread
@@ -163,17 +167,25 @@ static BOOL CALLBACK close_window(HWND hwnd, LPARAM arg)
 /* Runs on a thread of its own that Windows starts for the event. TRUE:
  * handled, so this launcher stays and keeps waiting for the app's exit
  * (and puts the code page back as it ends). The console closing, a log off
- * or a shut down end the launcher here: the code page goes back first. */
+ * or a shut down end the launcher here: the code page goes back first.
+ * Installed first thing, so a Ctrl+C that comes before the app runs is
+ * ours too, not Windows's default (which would end the launcher with the
+ * code page still UTF-8, and leave the app running on its own): the app
+ * has no window yet, so it is ended as soon as it runs. */
 static BOOL WINAPI on_console_event(DWORD event)
 {
     if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) {
         console_restore();
         return FALSE;
     }
+    InterlockedExchange(&interrupted, 1);
+    HANDLE app = app_process;
+    if (!app)
+        return TRUE;
     close_ctx c = {.pid = app_pid};
     EnumWindows(close_window, (LPARAM)&c);
     if (!c.posted)
-        TerminateProcess(app_process, EXIT_INTERRUPTED);
+        TerminateProcess(app, EXIT_INTERRUPTED);
     return TRUE;
 }
 
@@ -242,9 +254,12 @@ static int run(void)
     CloseHandle(in);
     CloseHandle(child_ends[0]);
     CloseHandle(child_ends[1]);
-    app_process = pi.hProcess;
     app_pid = pi.dwProcessId;
-    SetConsoleCtrlHandler(on_console_event, TRUE);
+    app_process = pi.hProcess;
+    /* After app_process is set (the exchange is a full barrier): a Ctrl+C
+     * before it is seen here, one after it by the handler. */
+    if (InterlockedCompareExchange(&interrupted, 0, 0))
+        TerminateProcess(app_process, EXIT_INTERRUPTED);
 
     for (int i = 0; i < 2; i++) {
         relays[i].thread = CreateThread(NULL, 0, relay_main, &relays[i], 0, NULL);
@@ -272,6 +287,7 @@ static int run(void)
 
 int wmain(void)
 {
+    SetConsoleCtrlHandler(on_console_event, TRUE);
     console_utf8();
     int code = run();
     console_restore();

@@ -13,6 +13,7 @@
 #include <string.h>
 #include <wchar.h>
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include "../test.h"
 #include "cli_harness.h"
@@ -157,9 +158,10 @@ static void test_output_through_pipes_arrives_whole(void)
 
 /* The launcher with its stdout and stderr on `console`, our own console,
  * and the env's folders; its exit code once it ends, or -1 when it hasn't
- * within `wait_ms`. With `started`, called once it runs (then the wait). */
+ * within `wait_ms`. With `started`, called once it runs with the
+ * launcher's process ID (then the wait). */
 static int run_in_console(cli_env *env, const char *com_utf8, HANDLE console, const wchar_t *args, int wait_ms,
-                          void (*started)(void))
+                          void (*started)(DWORD))
 {
     char **vars = cli_os_base_env(env);
     size_t total = 1;
@@ -187,7 +189,7 @@ static int run_in_console(cli_env *env, const char *com_utf8, HANDLE console, co
     free(block);
     CloseHandle(pi.hThread);
     if (started)
-        started();
+        started(pi.dwProcessId);
     DWORD code = (DWORD)-1;
     if (WaitForSingleObject(pi.hProcess, (DWORD)wait_ms) == WAIT_OBJECT_0)
         GetExitCodeProcess(pi.hProcess, &code);
@@ -226,27 +228,85 @@ static bool console_shows(HANDLE console, const wchar_t *text)
     return found;
 }
 
-static BOOL CALLBACK keys_window_up(HWND hwnd, LPARAM found)
+/* The process that started process `pid`; 0 if it can't be found. */
+static DWORD parent_of(DWORD pid)
 {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+        return 0;
+    PROCESSENTRY32W e = {.dwSize = sizeof e};
+    DWORD parent = 0;
+    for (BOOL more = Process32FirstW(snap, &e); more; more = Process32NextW(snap, &e)) {
+        if (e.th32ProcessID == pid) {
+            parent = e.th32ParentProcessID;
+            break;
+        }
+    }
+    CloseHandle(snap);
+    return parent;
+}
+
+typedef struct keys_window {
+    DWORD launcher_pid;
+    bool up;
+} keys_window;
+
+/* A visible "bigscreen keys" window of the app the launcher started (not
+ * one of another bigscreen's: test_cli_keys_win32 may run alongside). */
+static BOOL CALLBACK keys_window_up(HWND hwnd, LPARAM arg)
+{
+    keys_window *k = (keys_window *)arg;
     wchar_t title[64];
-    if (IsWindowVisible(hwnd) && GetWindowTextW(hwnd, title, 64) && wcscmp(title, L"bigscreen keys") == 0) {
-        *(bool *)found = true;
+    DWORD pid = 0;
+    if (IsWindowVisible(hwnd) && GetWindowTextW(hwnd, title, 64) && wcscmp(title, L"bigscreen keys") == 0 &&
+        GetWindowThreadProcessId(hwnd, &pid) && parent_of(pid) == k->launcher_pid) {
+        k->up = true;
         return FALSE;
     }
     return TRUE;
 }
 
-/* Ctrl+C in the console once `bigscreen keys`'s window is up. */
-static void press_ctrl_c(void)
+/* Ctrl+C in the console once the window of the `bigscreen keys` this
+ * launcher started is up: by then the launcher is ready for it. Sooner, a
+ * Ctrl+C can reach it before it has its handler: it is ended by Windows's
+ * default (STATUS_CONTROL_C_EXIT), or, under Wine, the event can be lost
+ * and the app runs on. */
+static void press_ctrl_c(DWORD launcher_pid)
 {
-    bool up = false;
-    for (int i = 0; i < 300 && !up; i++) {
-        EnumWindows(keys_window_up, (LPARAM)&up);
-        if (!up)
+    keys_window k = {.launcher_pid = launcher_pid};
+    for (int i = 0; i < 300 && !k.up; i++) {
+        EnumWindows(keys_window_up, (LPARAM)&k);
+        if (!k.up)
             Sleep(50);
     }
-    CHECK(up);
+    CHECK(k.up);
     CHECK(GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0));
+}
+
+/* A visible "bigscreen keys" window of our own, on a thread that answers
+ * its messages (a window that doesn't would hold up the app's broadcasts). */
+typedef struct decoy {
+    HANDLE ready;
+    HWND hwnd;
+    DWORD thread_id;
+} decoy;
+
+static DWORD WINAPI decoy_main(void *arg)
+{
+    decoy *d = arg;
+    d->thread_id = GetCurrentThreadId();
+    d->hwnd = CreateWindowExW(0, L"STATIC", L"bigscreen keys", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 200, 100,
+                              NULL, NULL, GetModuleHandleW(NULL), NULL);
+    MSG msg;
+    PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE); /* the thread's queue, before ready */
+    SetEvent(d->ready);
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (d->hwnd)
+        DestroyWindow(d->hwnd);
+    return 0;
 }
 
 static BOOL WINAPI ignore_ctrl_c(DWORD event) { return event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT; }
@@ -280,9 +340,18 @@ static void test_a_console_shows_utf8_and_gets_its_code_page_back(void)
     CHECK_INT((int)GetConsoleOutputCP(), 437);
 
     /* Ctrl+C: the launcher closes the app's window, and still puts the
-     * code page back. */
+     * code page back. Another "bigscreen keys" window is already up (as
+     * when test_cli_keys_win32 runs alongside): the Ctrl+C waits for the
+     * window of the app this launcher started, not for any of that title. */
+    decoy d = {.ready = CreateEventW(NULL, TRUE, FALSE, NULL)};
+    HANDLE decoy_thread = CreateThread(NULL, 0, decoy_main, &d, 0, NULL);
+    CHECK(decoy_thread && WaitForSingleObject(d.ready, 10000) == WAIT_OBJECT_0 && d.hwnd);
     CHECK_INT(run_com_in_console(env, console, L"keys", 30000, press_ctrl_c), 0);
     CHECK_INT((int)GetConsoleOutputCP(), 437);
+    PostThreadMessageW(d.thread_id, WM_QUIT, 0, 0);
+    WaitForSingleObject(decoy_thread, 10000);
+    CloseHandle(decoy_thread);
+    CloseHandle(d.ready);
 
     CloseHandle(console);
     SetConsoleCtrlHandler(ignore_ctrl_c, FALSE);
