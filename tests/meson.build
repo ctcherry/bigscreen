@@ -592,7 +592,7 @@ if host_system == 'linux'
   )
 
   smoke_sh = find_program('e2e/smoke.sh')
-  foreach scenario : ['browse', 'play-stop', 'pointer-window']
+  foreach scenario : ['browse', 'play-stop', 'pointer-window', 'idle-sync']
     test('e2e_' + scenario.underscorify(), smoke_sh,
       args: [bigscreen_exe, meson.project_source_root(), scenario],
       suite: 'e2e',

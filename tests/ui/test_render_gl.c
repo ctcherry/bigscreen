@@ -569,9 +569,9 @@ static void case_home_prefetched_first(void) { CHECK(home_duplicate(true) >= 0);
  * then no more frames. The loop pumps while uploads are pending; with
  * nothing that can progress it must stop (UR-4, fixed by D-loop step 4).
  * pump_idle_card_shown checks the same run's card D, which came on screen
- * at the cap: on this tree it never loads (found while clearing UR-4; D
- * stays wanted, never handed to a loader, while the posters asked again
- * are decoded and wait). */
+ * at the cap: it never loads (UR-19, found while clearing UR-4; D stays
+ * wanted, never handed to a loader, while the posters asked again are
+ * decoded and wait). */
 static int pump_idle_d_at = -2; /* -2: not run yet */
 static void case_pump_idle(void)
 {
@@ -1167,7 +1167,7 @@ static const gl_case cases[] = {
     {"home_shown_first", case_home_shown_first, NULL},
     {"home_prefetched_first", case_home_prefetched_first, NULL},
     {"pump_idle", case_pump_idle, NULL},
-    {"pump_idle_card_shown", case_pump_idle_card_shown, "B11-loop-1"},
+    {"pump_idle_card_shown", case_pump_idle_card_shown, "UR-19"},
     {"prefetch_over_cap_stops_the_pump_until_a_frame", case_prefetch_over_cap_stops_the_pump_until_a_frame, NULL},
     {"a_finished_load_restarts_the_pump", case_a_finished_load_restarts_the_pump, NULL},
     {"art_ready_drawn_or_prefetched_asks_for_a_frame", case_art_ready_drawn_or_prefetched_asks_for_a_frame, NULL},
