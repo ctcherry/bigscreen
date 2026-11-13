@@ -240,6 +240,10 @@ struct bs_bench {
     size_t nsteps, cap, next;
     double base;
     int cur;
+    int last_phase;     /* the last phase entered, -1 none (for "stopped after ...") */
+    bool complete;      /* the script reached S_END (ticket 80) */
+    char stop_why[200]; /* why the script stopped itself, "" none */
+    char stop_note[320];
     bs_textures *tex; /* the art cache, for the per-phase art counts; NULL until the renderer exists */
     phase ph[P_COUNT];
 
@@ -368,6 +372,7 @@ static void set_phase(bs_bench *b, int idx, double now)
     b->cur = idx;
     if (idx < 0)
         return;
+    b->last_phase = idx;
     phase *p = &b->ph[idx];
     p->ran = true;
     p->t0 = now;
@@ -602,6 +607,7 @@ static void run_step(bs_bench *b, bs_core *core, const step *s, double now)
         break;
     case S_END:
         set_phase(b, -1, now);
+        b->complete = true;
         break;
     }
 }
@@ -742,6 +748,7 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
     b->base = -1;
     b->cold_ms = -1;
     b->cur = -1;
+    b->last_phase = -1;
     b->pending_input = -1;
     b->last_q = -1;
     const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
@@ -1093,7 +1100,7 @@ typedef struct bar {
     const char *note;
 } bar;
 
-#define MAX_BARS 64
+#define MAX_BARS 96
 
 static double secs(const phase *p) { return (p->t1 - p->t0) / 1000.0; }
 
@@ -1319,6 +1326,11 @@ static void capacity_report(const bs_bench *b, FILE *jf)
 
 bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, int fb_w, int fb_h)
 {
+    /* Where the script was, before the phase is closed (ticket 80). */
+    if (!b->complete)
+        bs_bench_stopped_note(b->stop_note, sizeof b->stop_note, b->cur >= 0 ? defs[b->cur].name : NULL,
+                              b->last_phase >= 0 ? defs[b->last_phase].name : NULL, b->next, b->nsteps,
+                              b->stop_why);
     set_phase(b, -1, bs_mono_ms());
     if (b->timer_queries)
         poll_queries(b);
@@ -1399,8 +1411,12 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
     for (int i = 0; i < P_COUNT; i++) {
         phase *p = &b->ph[i];
         const phase_def *d = &defs[i];
-        if (!p->ran)
+        if (!p->ran) {
+            /* Ticket 80: an animating phase every script has, never entered. */
+            if (bs_bench_absent_phase_fails(d->animating))
+                add_bar(bars, &nb, d->name, "the phase ran", NAN, NAN, "", V_FAIL, "it never started");
             continue;
+        }
         double s = secs(p);
         dv *iv = &p->sw_int;
         double i50 = pct(iv, 50), i99 = pct(iv, 99);
@@ -1781,6 +1797,8 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
     if (b->standby_s <= 0)
         add_bar(bars, &nb, "standby", "frames drawn in standby", NAN, 0, "", V_SKIP,
                 "not run: set BIGSCREEN_BENCH_STANDBY_S on the machine with the TV");
+    if (!b->complete) /* ticket 80: the phases so far may all hold; the run doesn't */
+        add_bar(bars, &nb, "run", "the script ran to its end", NAN, NAN, "", V_FAIL, b->stop_note);
 
     if (b->trace_path) {
         bs_osfile_replace trace;
@@ -1857,12 +1875,20 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
     if (jf && json_bars)
         fprintf(jf, "\n");
     printf("\n%s\n", all ? "bench: all bars held" : "bench: BARS FAILED");
-    if (jf)
-        fprintf(jf, "  ],\n  \"pass\": %s\n}\n", all ? "true" : "false");
+    bool pass = bs_bench_run_passes(all, b->complete, b->gave_up);
+    if (jf) {
+        fprintf(jf, "  ],\n  \"complete\": %s, ", b->complete ? "true" : "false");
+        if (!b->complete) {
+            fprintf(jf, "\"stopped\": ");
+            json_str(jf, b->stop_note);
+            fprintf(jf, ", ");
+        }
+        fprintf(jf, "\"pass\": %s\n}\n", pass ? "true" : "false");
+    }
     if (jf && bs_osfile_replace_commit(&json, false) == 0) {
         printf("JSON written to %s\n", b->json_path);
     } else {
         printf("couldn't write %s\n", b->json_path);
     }
-    return all && !b->gave_up;
+    return pass;
 }

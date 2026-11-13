@@ -443,8 +443,37 @@ static void test_pin_commands_pin_max_first_and_undo_min_first(void)
     CHECK_INT((int)strlen(small), 15);
 }
 
+/* Ticket 80 (US-3): a run that stops early names where, and fails. */
+static void test_a_run_that_stops_early_says_where(void)
+{
+    char note[160];
+    bs_bench_stopped_note(note, sizeof note, "home-scroll", "idle", 12, 340, NULL);
+    CHECK_STR(note, "stopped in home-scroll at step 12 of 340");
+    bs_bench_stopped_note(note, sizeof note, NULL, "home-fanart", 80, 340, "");
+    CHECK_STR(note, "stopped after home-fanart, between phases, at step 80 of 340");
+    bs_bench_stopped_note(note, sizeof note, NULL, NULL, 0, 0, NULL);
+    CHECK_STR(note, "the script never started");
+    bs_bench_stopped_note(note, sizeof note, "pages", "pages", 200, 340, "expected a Movie page");
+    CHECK_STR(note, "stopped in pages at step 200 of 340: expected a Movie page");
+    char tiny[12];
+    bs_bench_stopped_note(tiny, sizeof tiny, "pages", NULL, 1, 2, "why");
+    CHECK_INT((int)strlen(tiny), 11);
+}
+
+static void test_a_run_passes_only_when_complete(void)
+{
+    CHECK(bs_bench_run_passes(true, true, false));
+    CHECK(!bs_bench_run_passes(true, false, false)); /* stopped early: the bars held, the run didn't */
+    CHECK(!bs_bench_run_passes(false, true, false));
+    CHECK(!bs_bench_run_passes(true, true, true));
+    CHECK(bs_bench_absent_phase_fails(true));   /* an animating phase that never ran */
+    CHECK(!bs_bench_absent_phase_fails(false)); /* standby, not asked for */
+}
+
 int main(void)
 {
+    RUN(test_a_run_that_stops_early_says_where);
+    RUN(test_a_run_passes_only_when_complete);
     RUN(test_our_windows_modules_are_ours_in_any_case_or_path);
     RUN(test_unknown_modules_count_as_ours);
     RUN(test_driver_and_os_modules_are_not_ours);

@@ -358,3 +358,25 @@ int bs_bench_pin_commands(const bs_bench_gpu_clocks *c, char *out, size_t n)
     at = tee_line(out, n, at, max, c->max_path);
     return at;
 }
+
+void bs_bench_stopped_note(char *out, size_t n, const char *phase, const char *last, size_t step, size_t steps,
+                           const char *why)
+{
+    if (!n)
+        return;
+    int w;
+    if (!steps)
+        w = snprintf(out, n, "the script never started");
+    else if (phase)
+        w = snprintf(out, n, "stopped in %s at step %zu of %zu", phase, step, steps);
+    else if (last)
+        w = snprintf(out, n, "stopped after %s, between phases, at step %zu of %zu", last, step, steps);
+    else
+        w = snprintf(out, n, "stopped before the first phase at step %zu of %zu", step, steps);
+    if (why && why[0] && w > 0 && (size_t)w < n)
+        snprintf(out + w, n - (size_t)w, ": %s", why);
+}
+
+bool bs_bench_absent_phase_fails(bool animating) { return animating; }
+
+bool bs_bench_run_passes(bool bars_held, bool complete, bool gave_up) { return bars_held && complete && !gave_up; }

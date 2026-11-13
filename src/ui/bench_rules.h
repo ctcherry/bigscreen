@@ -266,4 +266,24 @@ bool bs_bench_clock_held(double p50_mhz, double pin_mhz);
  * range. Returns the length, as snprintf; "" when the clock is unknown. */
 int bs_bench_pin_commands(const bs_bench_gpu_clocks *c, char *out, size_t n);
 
+/*
+ * A run that did not reach the script's end fails (ticket 80, US-3): the
+ * loop can end early (the window closed, the session ended, SIGTERM at a
+ * wrapper's timeout, the core gone), and the phases entered so far would
+ * otherwise all hold.
+ */
+/* The failing bar's note: "stopped in home-scroll at step 12 of 340",
+ * "stopped after fanart, between phases, at step 80 of 340" (`phase` the
+ * phase it was in, or NULL between phases with `last` the one before, or
+ * NULL), "the script never started" when steps is 0. `why`, when not NULL
+ * or "", follows after ": ". */
+void bs_bench_stopped_note(char *out, size_t n, const char *phase, const char *last, size_t step, size_t steps,
+                           const char *why);
+/* A phase the run never entered: an animating one fails (every run's
+ * script has them all), the others (standby unless asked for) are absent. */
+bool bs_bench_absent_phase_fails(bool animating);
+/* The run passes: every bar held, the script reached its end, and Home
+ * showed cards. */
+bool bs_bench_run_passes(bool bars_held, bool complete, bool gave_up);
+
 #endif
