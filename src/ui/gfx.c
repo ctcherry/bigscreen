@@ -1560,7 +1560,12 @@ void bs_gfx_set_occluder(const bs_rect *r)
 void bs_gfx_set_tint(const bs_gfx_tint *t)
 {
     /* What's queued was drawn under the old tint. Nothing drawn yet: the
-     * base pass still collects, and takes the tint when it is drawn. */
+     * base pass still collects, and takes the tint when it is drawn; but
+     * if a tint is on, the base pass is drawn now, under it, so the screen
+     * beneath an overlay is dimmed even when its painter drew nothing or
+     * only base layers (UR-2). */
+    if (B.pending && T.on)
+        base_close();
     if (!B.pending)
         batch_end();
     T.on = t != NULL;

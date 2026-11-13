@@ -188,9 +188,10 @@ static void case_text_other_scripts(void)
 
 /* ---- gfx: an overlay's dim over a screen that drew nothing (UR-2; tint_t.c) -- */
 
-/* A corner of a white "video" under a 0.6 dim, with or without a quad
- * drawn under the tint first; an overlay's scrim in the middle. */
-static float tint_corner(bool content_drew)
+/* A corner of a white "video" under a 0.6 dim, with a quad drawn under
+ * the tint first (1), nothing (0), or only a base layer (2: a clear
+ * full-width band the base pass takes); an overlay's scrim in the middle. */
+static float tint_corner(int content_drew)
 {
     int W = 640, H = 360;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -201,8 +202,10 @@ static float tint_corner(bool content_drew)
     bs_gfx_begin_over(W, H, bs_view_fit(W, H));
     bs_gfx_tint tint = {.dim_rect = {0, 0, BS_CANVAS_W, BS_CANVAS_H}, .dim_alpha = 0.6f};
     bs_gfx_set_tint(&tint);
-    if (content_drew) /* the content painter draws something small (a pill) under the tint */
+    if (content_drew == 1) /* the content painter draws something small (a pill) under the tint */
         bs_gfx_rrect((bs_rect){900, 500, 100, 40}, 10, (bs_color){0, 0, 0, 1}, (bs_color){0, 0, 0, 1});
+    else if (content_drew == 2) /* only base layers (the hold's fade through black, at 0) */
+        bs_gfx_hgradient((bs_rect){0, 0, BS_CANVAS_W, 200}, (bs_color){0, 0, 0, 0}, (bs_color){0, 0, 0, 0});
     /* else the content painter draws nothing (playing, controls hidden) */
     bs_gfx_set_alpha(1);
     bs_gfx_set_tint(NULL);
@@ -216,13 +219,19 @@ static float tint_corner(bool content_drew)
 
 static void case_tint_over_quad(void)
 {
-    float v = tint_corner(true);
+    float v = tint_corner(1);
     CHECK_AT(fabsf(v - 0.40f) < 0.02f, __FILE__, __LINE__, "corner %.2f, expected 0.40", v);
 }
 
 static void case_tint_nothing(void)
 {
-    float v = tint_corner(false);
+    float v = tint_corner(0);
+    CHECK_AT(fabsf(v - 0.40f) < 0.02f, __FILE__, __LINE__, "corner %.2f, expected 0.40 (the dim is lost)", v);
+}
+
+static void case_tint_base_only(void)
+{
+    float v = tint_corner(2);
     CHECK_AT(fabsf(v - 0.40f) < 0.02f, __FILE__, __LINE__, "corner %.2f, expected 0.40 (the dim is lost)", v);
 }
 
@@ -556,7 +565,8 @@ static const gl_case cases[] = {
     {"text_latin", case_text_latin, NULL},
     {"text_other_scripts", case_text_other_scripts, "UR-18"},
     {"tint_over_quad", case_tint_over_quad, NULL},
-    {"tint_nothing", case_tint_nothing, "UR-2"},
+    {"tint_nothing", case_tint_nothing, NULL},
+    {"tint_base_only", case_tint_base_only, NULL},
     {"text_one_more_face", case_text_one_more_face, NULL},
     {"text_full_table", case_text_full_table, NULL},
     {"atlas_full", case_atlas_full, "UR-11"},
