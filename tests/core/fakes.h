@@ -210,6 +210,10 @@ typedef struct fake_artwork {
      *   "paused yes|no"
      * where role is poster, fanart or clearlogo. */
     bs_ptr_list calls;
+    /* keep_only: how many calls (kept across fake_artwork_reset), and the
+     * last call's handles (char *). */
+    size_t keep_calls;
+    bs_ptr_list kept;
 } fake_artwork;
 
 void fake_artwork_init(fake_artwork *artwork);

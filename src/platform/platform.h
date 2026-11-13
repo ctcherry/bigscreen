@@ -20,7 +20,6 @@ bool bs_host_paths(bs_paths *out);
 /* The fs and clock ports, per OS (fs_posix.c / fs_win32.c, clock_posix.c /
  * clock_win32.c); each build has one pair. */
 const bs_fs_port *bs_posix_fs(void);
-const bs_clock_port *bs_posix_clock(void);
 const bs_fs_port *bs_win32_fs(void);
 const bs_clock_port *bs_win32_clock(void);
 /* This build's pair, for shared code: the posix ports on Linux, the win32

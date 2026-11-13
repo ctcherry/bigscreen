@@ -9,6 +9,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "osfile/osfile.h"
 #include "platform/art_codec.h"
 #include "platform/art_image.h"
 #include "platform/art_io.h"
@@ -27,15 +28,11 @@ static char *shown_path(const char *path) { return bs_path_display(bs_host_fs()-
 #define FALLBACK_DIM 0.45f       /* the blurred poster is darker still */
 #define FALLBACK_BLUR 6          /* box radius at 480x270, three passes */
 #define MAX_EARLY 64             /* handles hurried before they were asked for */
+/* An original larger than this fails like a bad download (the catalog's
+ * replies may be 256 MB; a poster is about 1 MB, a large fanart PNG ten). */
+#define IMAGE_MAX_BODY (32u << 20)
 
 /* ---- Names ---------------------------------------------------------------------- */
-
-char *bs_art_variant_path(const char *art_dir, const char *handle, bs_art_variant variant)
-{
-    char key[BS_ART_KEY_MAX];
-    bs_art_key(handle, key);
-    return bs_art_key_path(art_dir, key, variant);
-}
 
 /* The variants a job makes. Returns how many. */
 static int variants_for(bs_artwork_role role, bool fallback, bs_art_variant out[2])
@@ -61,8 +58,11 @@ static int variants_for(bs_artwork_role role, bool fallback, bs_art_variant out[
 
 #define SET_BUCKETS 4096
 
+struct op;
+
 typedef struct set_node {
     char *key;
+    struct op *job; /* the jobs map's value (else NULL) */
     struct set_node *next;
 } set_node;
 
@@ -87,9 +87,18 @@ static bool set_add(name_set *set, const char *key)
             return false;
     set_node *n = bs_xmalloc(sizeof *n);
     n->key = bs_xstrdup(key);
+    n->job = NULL;
     n->next = *b;
     *b = n;
     return true;
+}
+
+static set_node *set_find(const name_set *set, const char *key)
+{
+    for (set_node *n = set->buckets[set_hash(key)]; n; n = n->next)
+        if (strcmp(n->key, key) == 0)
+            return n;
+    return NULL;
 }
 
 static void set_remove(name_set *set, const char *key)
@@ -119,7 +128,7 @@ static void set_clear(name_set *set)
 
 /* ---- Work items ------------------------------------------------------------------ */
 
-typedef enum op_kind { OP_SCAN, OP_REQUEST, OP_DECODE, OP_FORGET } op_kind;
+typedef enum op_kind { OP_SCAN, OP_REQUEST, OP_DECODE, OP_FORGET, OP_SWEEP } op_kind;
 
 typedef struct op {
     op_kind kind;
@@ -130,8 +139,10 @@ typedef struct op {
     int year;
     bool fallback;
     bool urgent; /* hurried: ahead of the rest in its queue */
+    bool remake; /* OP_REQUEST: a variant on file won't decode; its files go first */
     char *body; /* OP_DECODE: the original */
     size_t body_len;
+    name_set *keep; /* OP_SWEEP: the keys to keep */
     struct op *next;
 } op;
 
@@ -169,7 +180,7 @@ static bool hurry_in(opq *q, const char *handle)
 {
     op *prev = NULL;
     for (op *o = q->head; o; prev = o, o = o->next) {
-        if (o->kind == OP_FORGET || o->kind == OP_SCAN || strcmp(o->handle, handle) != 0)
+        if (o->kind == OP_FORGET || o->kind == OP_SCAN || o->kind == OP_SWEEP || strcmp(o->handle, handle) != 0)
             continue;
         if (o->urgent)
             return true;
@@ -207,6 +218,10 @@ static void op_free(op *o)
     free(o->api_key);
     free(o->title);
     free(o->body);
+    if (o->keep) {
+        set_clear(o->keep);
+        free(o->keep);
+    }
     free(o);
 }
 
@@ -214,6 +229,16 @@ static void free_queue(opq *q)
 {
     for (op *o; (o = pop(q));)
         op_free(o);
+}
+
+static void jobs_clear(name_set *jobs)
+{
+    for (size_t i = 0; i < SET_BUCKETS; i++)
+        for (set_node *n = jobs->buckets[i]; n; n = n->next) {
+            op_free(n->job);
+            n->job = NULL;
+        }
+    set_clear(jobs);
 }
 
 struct bs_artwork {
@@ -226,10 +251,19 @@ struct bs_artwork {
     pthread_cond_t work; /* workers wait on it */
     pthread_cond_t idle; /* bs_artwork_wait_idle waits on it */
     opq decode, requests, fetch_wait;
+    /* Originals waiting in `decode` (PL-1): no download starts while they
+     * are BS_ART_DECODE_WAIT_MAX or BS_ART_DECODE_WAIT_BYTES. */
+    size_t decode_n, decode_bytes;
     int in_flight;       /* downloads out */
     int busy;            /* items a worker is on */
+    int decoding;        /* decodes a worker is on */
     bool paused, stop;
     name_set active;       /* handles queued or in progress */
+    /* Each handle's last request, as asked (OP_REQUEST ops, never queued),
+     * so a variant on file that won't decode can be made again in this run
+     * (bs_artwork_remake); dropped by a forget. */
+    name_set jobs;         /* handle -> op * (set_node.job) */
+    name_set remade;       /* handles remade this run: once each */
     /* Handles hurried while not waiting in a queue (not asked for yet, or
      * between queues): the next request or download of one is urgent.
      * char *, oldest first, at most MAX_EARLY. */
@@ -255,11 +289,15 @@ static bool is_idle(const bs_artwork *a)
 /* Takes the downloads that may start now (under the lock); the caller
  * submits them after unlocking, since a submit may call back at once.
  * None once stopping: each download cancelled at shutdown would otherwise
- * start the next one waiting (finding XC-3). */
+ * start the next one waiting (finding XC-3). None while the originals
+ * waiting to be decoded are at their limit (PL-1): downloads finish faster
+ * than two workers decode, so they would otherwise all wait in memory; a
+ * worker taking a decode lets the next one start. */
 static op *take_fetches(bs_artwork *a)
 {
     opq out = {0};
-    while (!a->stop && !a->paused && a->in_flight < MAX_FETCHES && a->fetch_wait.head) {
+    while (!a->stop && !a->paused && a->in_flight < MAX_FETCHES && a->fetch_wait.head &&
+           a->decode_n < BS_ART_DECODE_WAIT_MAX && a->decode_bytes < BS_ART_DECODE_WAIT_BYTES) {
         push(&out, pop(&a->fetch_wait));
         a->in_flight++;
     }
@@ -273,7 +311,8 @@ static void submit_fetches(op *o)
     for (op *next; o; o = next) {
         next = o->next;
         o->next = NULL;
-        const bs_http_request request = {.url = o->url, .api_key = o->api_key, .timeout_ms = FETCH_TIMEOUT_MS};
+        const bs_http_request request = {
+            .url = o->url, .api_key = o->api_key, .timeout_ms = FETCH_TIMEOUT_MS, .max_body = IMAGE_MAX_BODY};
         if (o->art->fetch)
             o->art->fetch(o->art->fetch_ctx, &request, on_fetched, o);
         else
@@ -349,6 +388,8 @@ static void on_fetched(void *ctx, bs_http_response *response)
             push_urgent(&a->decode, o);
         else
             push(&a->decode, o);
+        a->decode_n++;
+        a->decode_bytes += o->body_len;
         o = NULL;
     }
     op *more = take_fetches(a);
@@ -454,7 +495,7 @@ static bool convert_landscape(bs_artwork *a, const op *o)
     ns[BS_ART_IO_STAT] = bs_art_io_now() - s0;
     bs_image card = {0};
     char *error = NULL;
-    bs_image_want want = {.ns = ns}; /* as bs_image_load(old, 0, 0, ...) */
+    bs_image_want want = {.ns = ns}; /* full size, timed */
     unsigned char *bytes = NULL;
     size_t len = 0;
     bool read = ok && bs_art_store_get(a->store, NULL, key, BS_ART_CARD, &bytes, &len, ns) == 0 &&
@@ -541,9 +582,18 @@ static bool have_all(bs_artwork *a, const op *o)
     return all;
 }
 
+static void remove_variants(bs_artwork *a, const char *key);
+
 /* Returns true if the op was handed on (to the download queue). */
 static bool do_request(bs_artwork *a, op *o)
 {
+    if (o->remake) {
+        /* A variant on file won't decode: every variant goes, and the job
+         * runs as on a cold cache. */
+        char key[BS_ART_KEY_MAX];
+        bs_art_key(o->handle, key);
+        remove_variants(a, key);
+    }
     if (have_all(a, o)) {
         finish(a, o->handle, false);
         return false;
@@ -579,20 +629,61 @@ static bool do_request(bs_artwork *a, op *o)
     return true;
 }
 
+/* Deletes a variant; 1 if it was there. */
+static size_t remove_one(bs_artwork *a, const char *key, bs_art_variant v)
+{
+    int err = bs_art_store_remove(a->store, key, v);
+    if (err && err != ENOENT) {
+        char *path = bs_art_key_path(a->dir, key, v);
+        char *shown = shown_path(path);
+        BS_LOG_W("artwork", "couldn't delete %s: %s", shown, strerror(err));
+        free(shown);
+        free(path);
+    }
+    return !err;
+}
+
+static void remove_variants(bs_artwork *a, const char *key)
+{
+    for (int v = 0; v < BS_ART_VARIANT_COUNT; v++)
+        remove_one(a, key, (bs_art_variant)v);
+}
+
 static void do_forget(bs_artwork *a, const op *o)
 {
     char key[BS_ART_KEY_MAX];
     bs_art_key(o->handle, key);
-    for (int v = 0; v < BS_ART_VARIANT_COUNT; v++) {
-        int err = bs_art_store_remove(a->store, key, (bs_art_variant)v);
-        if (err && err != ENOENT) {
-            char *path = bs_art_key_path(a->dir, key, (bs_art_variant)v);
-            char *shown = shown_path(path);
-            BS_LOG_W("artwork", "couldn't delete %s: %s", shown, strerror(err));
-            free(shown);
-            free(path);
-        }
+    remove_variants(a, key);
+    pthread_mutex_lock(&a->lock);
+    a->worked_since_log = true;
+    pthread_mutex_unlock(&a->lock);
+}
+
+/* PL-8: every file in the art folder whose key the catalog doesn't name
+ * goes (a forget overtaken by a download in progress, or lost at exit).
+ * Temporary files and the one-file stores' own files don't parse as
+ * variants, so they stay. */
+static void do_sweep(bs_artwork *a, const op *o)
+{
+    bs_osfile_entry *list = NULL;
+    size_t count = 0;
+    int err = bs_osfile_list_files(a->dir, &list, &count);
+    if (err) {
+        char *shown = shown_path(a->dir);
+        BS_LOG_W("artwork", "can't list %s (%s); no sweep this run", shown, strerror(err));
+        free(shown);
+        return;
     }
+    size_t removed = 0;
+    for (size_t i = 0; i < count; i++) {
+        char key[BS_ART_KEY_MAX];
+        bs_art_variant v;
+        if (bs_art_parse_name(list[i].name, key, &v) && !set_find(o->keep, key))
+            removed += remove_one(a, key, v);
+    }
+    bs_osfile_list_free(list, count);
+    if (removed)
+        BS_LOG_I("artwork", "deleted %zu cached image%s no Title names any more", removed, removed == 1 ? "" : "s");
     pthread_mutex_lock(&a->lock);
     a->worked_since_log = true;
     pthread_mutex_unlock(&a->lock);
@@ -639,8 +730,16 @@ static void *worker_main(void *arg)
          * decodes (their downloads are done; finishing them frees the
          * memory), then the rest. */
         op *o = a->requests.head && a->requests.head->urgent ? pop(&a->requests) : NULL;
-        if (!o)
-            o = pop(&a->decode);
+        /* While downloads are paused for playback, one worker decodes at
+         * a time: what is left to decode doesn't take both cores from the
+         * film starting. */
+        op *more = NULL;
+        if (!o && (!a->paused || !a->decoding) && (o = pop(&a->decode))) {
+            a->decode_n--;
+            a->decode_bytes -= o->body_len;
+            a->decoding++;
+            more = take_fetches(a); /* room for the next download (PL-1) */
+        }
         if (!o)
             o = pop(&a->requests);
         if (!o) {
@@ -661,17 +760,23 @@ static void *worker_main(void *arg)
         }
         a->busy++;
         pthread_mutex_unlock(&a->lock);
-        bool kept = false;
+        submit_fetches(more);
+        bool kept = false, decoded = o->kind == OP_DECODE;
         switch (o->kind) {
         case OP_SCAN: log_cache(a, "start"); break;
         case OP_REQUEST: kept = do_request(a, o); break;
         case OP_DECODE: do_decode(a, o); break;
         case OP_FORGET: do_forget(a, o); break;
+        case OP_SWEEP: do_sweep(a, o); break;
         }
         if (!kept)
             op_free(o);
         pthread_mutex_lock(&a->lock);
         a->busy--;
+        if (decoded) {
+            a->decoding--;
+            pthread_cond_broadcast(&a->work); /* paused: the next decode may start */
+        }
     }
     pthread_mutex_unlock(&a->lock);
     return NULL;
@@ -679,25 +784,46 @@ static void *worker_main(void *arg)
 
 /* ---- The port --------------------------------------------------------------------- */
 
+static op *request_op(bs_artwork *a, const bs_artwork_job *job)
+{
+    op *o = bs_xcalloc(1, sizeof *o);
+    *o = (op){
+        .kind = OP_REQUEST,
+        .art = a,
+        .handle = bs_xstrdup(job->handle),
+        .role = job->role,
+        .url = job->url ? bs_xstrdup(job->url) : NULL,
+        .api_key = job->api_key ? bs_xstrdup(job->api_key) : NULL,
+        .title = job->title ? bs_xstrdup(job->title) : NULL,
+        .year = job->year,
+        .fallback = job->backdrop_fallback,
+    };
+    return o;
+}
+
+static op *copy_request(const op *o)
+{
+    return request_op(o->art, &(bs_artwork_job){.handle = o->handle,
+                                                .role = o->role,
+                                                .url = o->url,
+                                                .api_key = o->api_key,
+                                                .title = o->title,
+                                                .year = o->year,
+                                                .backdrop_fallback = o->fallback});
+}
+
 static void port_request(void *self, const bs_artwork_job *job)
 {
     bs_artwork *a = self;
     if (!job->handle || (!job->url && job->role != BS_ARTWORK_TITLE_CARD))
         return;
     pthread_mutex_lock(&a->lock);
+    set_add(&a->jobs, job->handle); /* the last one asked, for bs_artwork_remake */
+    set_node *kept = set_find(&a->jobs, job->handle);
+    op_free(kept->job);
+    kept->job = request_op(a, job);
     if (set_add(&a->active, job->handle)) {
-        op *o = bs_xcalloc(1, sizeof *o);
-        *o = (op){
-            .kind = OP_REQUEST,
-            .art = a,
-            .handle = bs_xstrdup(job->handle),
-            .role = job->role,
-            .url = job->url ? bs_xstrdup(job->url) : NULL,
-            .api_key = job->api_key ? bs_xstrdup(job->api_key) : NULL,
-            .title = job->title ? bs_xstrdup(job->title) : NULL,
-            .year = job->year,
-            .fallback = job->backdrop_fallback,
-        };
+        op *o = request_op(a, job);
         if (take_early(a, job->handle))
             push_urgent(&a->requests, o);
         else
@@ -727,12 +853,57 @@ void bs_artwork_hurry(bs_artwork *a, const char *handle)
     pthread_mutex_unlock(&a->lock);
 }
 
+void bs_artwork_remake(bs_artwork *a, const char *handle)
+{
+    if (!a || !handle)
+        return;
+    pthread_mutex_lock(&a->lock);
+    set_node *job = set_find(&a->jobs, handle);
+    /* Not asked for this run (the sync hasn't run, or it was forgotten),
+     * or queued or in progress already: nothing now (the renderer asks
+     * again a second later). Made again once a run, so a variant that
+     * keeps failing can't loop. */
+    if (job && !a->stop && !set_find(&a->active, handle) && set_add(&a->remade, handle)) {
+        set_add(&a->active, handle);
+        op *o = copy_request(job->job);
+        o->remake = true;
+        push_urgent(&a->requests, o);
+        pthread_cond_signal(&a->work);
+        BS_LOG_I("artwork", "a cached image of %s won't decode; making it again", handle);
+    }
+    pthread_mutex_unlock(&a->lock);
+}
+
+static void port_keep_only(void *self, const char *const *handles, size_t count)
+{
+    bs_artwork *a = self;
+    if (!count) /* never: an empty catalog sweeps nothing */
+        return;
+    op *o = bs_xcalloc(1, sizeof *o);
+    *o = (op){.kind = OP_SWEEP, .art = a, .keep = bs_xcalloc(1, sizeof *o->keep)};
+    for (size_t i = 0; i < count; i++) {
+        char key[BS_ART_KEY_MAX];
+        bs_art_key(handles[i], key);
+        set_add(o->keep, key);
+    }
+    pthread_mutex_lock(&a->lock);
+    push(&a->requests, o); /* behind the sync's requests */
+    pthread_cond_signal(&a->work);
+    pthread_mutex_unlock(&a->lock);
+}
+
 static void port_forget(void *self, const char *handle)
 {
     bs_artwork *a = self;
     op *o = bs_xcalloc(1, sizeof *o);
     *o = (op){.kind = OP_FORGET, .art = a, .handle = bs_xstrdup(handle)};
     pthread_mutex_lock(&a->lock);
+    set_node *job = set_find(&a->jobs, handle);
+    if (job) {
+        op_free(job->job);
+        job->job = NULL;
+        set_remove(&a->jobs, handle);
+    }
     push(&a->requests, o);
     pthread_cond_signal(&a->work);
     pthread_mutex_unlock(&a->lock);
@@ -752,7 +923,8 @@ static void port_set_paused(void *self, bool paused)
 
 bs_artwork *bs_artwork_create(const bs_artwork_options *opt)
 {
-    int err = bs_host_fs()->make_dirs(NULL, opt->art_dir, 0700);
+    const bs_fs_port *fs = bs_host_fs();
+    int err = fs->make_dirs(fs->self, opt->art_dir, 0700);
     if (err) {
         char *shown = shown_path(opt->art_dir);
         BS_LOG_W("artwork", "can't create %s (%s); no art this time", shown, strerror(err));
@@ -761,7 +933,11 @@ bs_artwork *bs_artwork_create(const bs_artwork_options *opt)
     }
     bs_artwork *a = bs_xcalloc(1, sizeof *a);
     a->port = (bs_artwork_port){
-        .self = a, .request = port_request, .forget = port_forget, .set_paused = port_set_paused};
+        .self = a,
+        .request = port_request,
+        .forget = port_forget,
+        .set_paused = port_set_paused,
+        .keep_only = port_keep_only};
     a->dir = bs_xstrdup(opt->art_dir);
     a->store = opt->store;
     if (!a->store) {
@@ -812,6 +988,8 @@ void bs_artwork_destroy(bs_artwork *a)
     free_queue(&a->requests);
     free_queue(&a->fetch_wait);
     set_clear(&a->active);
+    jobs_clear(&a->jobs);
+    set_clear(&a->remade);
     bs_ptr_list_clear(&a->early, free);
     bs_ptr_list_clear(&a->ready, free);
     pthread_mutex_destroy(&a->lock);

@@ -163,6 +163,31 @@ static void test_a_requests_timeout_starts_when_it_is_sent(void)
     bs_net_shutdown();
 }
 
+/* ---- A request's own body limit (PL-1) ---------------------------------------- */
+
+/* An image download says how large a reply may be (32 MB, not the
+ * catalog's 256 MB): a larger one fails as too large. */
+static void test_a_request_may_set_a_smaller_body_limit(void)
+{
+    cli_source_set_delay_ms(source, 0);
+    char *big_url = bs_xasprintf("%s/api/v3/big", cli_source_url(source));
+    bs_http_response r = {0};
+    bs_net_get(&(bs_http_request){.url = big_url, .api_key = KEY, .timeout_ms = 10000, .max_body = 1000}, "image/*",
+               &r);
+    CHECK_INT(r.outcome, BS_HTTP_FAILED);
+    CHECK_STR(r.error, "reply too large");
+    bs_http_response_clear(&r);
+    bs_net_get(&(bs_http_request){.url = big_url, .api_key = KEY, .timeout_ms = 10000, .max_body = 5000}, "image/*",
+               &r);
+    CHECK_INT(r.outcome, BS_HTTP_OK);
+    CHECK_INT(r.body_len, 4000);
+    bs_http_response_clear(&r);
+    bs_net_get(&(bs_http_request){.url = big_url, .api_key = KEY, .timeout_ms = 10000}, "image/*", &r);
+    CHECK_INT(r.outcome, BS_HTTP_OK); /* 0: the adapter's own limit */
+    bs_http_response_clear(&r);
+    free(big_url);
+}
+
 /* Last: the final shutdown, after which nothing starts the thread again. */
 static void test_shutdown_ends_every_waiting_request_once(void)
 {
@@ -183,10 +208,16 @@ int main(void)
     env = cli_env_new();
     source = cli_source_start(env, KEY);
     cli_source_route(source, "/api/v3/x", 200, "{}");
+    char *big = bs_xmalloc(4001);
+    memset(big, 'x', 4000);
+    big[4000] = '\0';
+    cli_source_route(source, "/api/v3/big", 200, big);
+    free(big);
     url = bs_xasprintf("%s/api/v3/x", cli_source_url(source));
     RUN(test_without_a_turn_the_drain_is_unlimited);
     RUN(test_a_turn_delivers_no_more_than_its_budget);
     RUN(test_a_requests_timeout_starts_when_it_is_sent);
+    RUN(test_a_request_may_set_a_smaller_body_limit);
     RUN(test_shutdown_ends_every_waiting_request_once);
     free(url);
     cli_source_set_delay_ms(source, 0);

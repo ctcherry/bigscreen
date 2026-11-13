@@ -14,7 +14,7 @@
 #include "core/util.h"
 #include "platform/net_queue.h"
 
-#define MAX_BODY (256 * 1024 * 1024)
+#define MAX_BODY (256 * 1024 * 1024) /* unless the request says less (an image, PL-1) */
 /* At most this many requests at a time to one host: the FIFO's limit
  * (net_queue.h), and libcurl's own as a backstop. */
 #define MAX_HOST_CONNECTIONS 4
@@ -31,6 +31,7 @@ typedef struct transfer {
     struct curl_slist *headers;
     char *data;
     size_t len, cap;
+    size_t max_body;
     bool too_big;
     char errbuf[CURL_ERROR_SIZE];
     bs_net_done_fn done;
@@ -43,7 +44,7 @@ static size_t on_data(char *ptr, size_t size, size_t nmemb, void *userdata)
 {
     transfer *t = userdata;
     size_t n = size * nmemb;
-    if (t->len + n + 1 > MAX_BODY) {
+    if (t->len + n + 1 > t->max_body) {
         t->too_big = true;
         return 0;
     }
@@ -64,6 +65,7 @@ static transfer *transfer_new(const bs_http_request *req, const char *accept)
 {
     pthread_once(&global_once, global_init);
     transfer *t = bs_xcalloc(1, sizeof *t);
+    t->max_body = req->max_body && req->max_body < MAX_BODY ? req->max_body : MAX_BODY;
     t->curl = curl_easy_init();
     if (!t->curl)
         return t;

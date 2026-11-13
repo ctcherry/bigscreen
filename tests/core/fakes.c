@@ -580,14 +580,31 @@ static void artwork_paused(void *self, bool paused)
     bs_ptr_list_push(&((fake_artwork *)self)->calls, bs_xasprintf("paused %s", paused ? "yes" : "no"));
 }
 
+static void artwork_keep_only(void *self, const char *const *handles, size_t count)
+{
+    fake_artwork *a = self;
+    a->keep_calls++;
+    bs_ptr_list_clear(&a->kept, free);
+    for (size_t i = 0; i < count; i++)
+        bs_ptr_list_push(&a->kept, bs_xstrdup(handles[i]));
+}
+
 void fake_artwork_init(fake_artwork *artwork)
 {
     *artwork = (fake_artwork){
-        .port = {.self = artwork, .request = artwork_request, .forget = artwork_forget, .set_paused = artwork_paused},
+        .port = {.self = artwork,
+                 .request = artwork_request,
+                 .forget = artwork_forget,
+                 .set_paused = artwork_paused,
+                 .keep_only = artwork_keep_only},
     };
 }
 
-void fake_artwork_free(fake_artwork *artwork) { bs_ptr_list_clear(&artwork->calls, free); }
+void fake_artwork_free(fake_artwork *artwork)
+{
+    bs_ptr_list_clear(&artwork->calls, free);
+    bs_ptr_list_clear(&artwork->kept, free);
+}
 void fake_artwork_reset(fake_artwork *artwork) { bs_ptr_list_clear(&artwork->calls, free); }
 
 size_t fake_artwork_count(const fake_artwork *artwork, const char *prefix)
