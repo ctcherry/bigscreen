@@ -20,12 +20,23 @@ typedef struct split_path {
     char *buf;     /* owns the component strings */
     char root[3];
     char **parts;
-    char **norm; /* parts[i] in NFC, for matching only */
+    char **norm; /* parts[i] in NFC, for matching only; NULL when parts[i] is all ASCII (already NFC) */
     size_t count;
 } split_path;
 
+static bool is_ascii(const char *s)
+{
+    for (; *s; s++)
+        if ((unsigned char)*s >= 0x80)
+            return false;
+    return true;
+}
+
+/* NULL for an all-ASCII component: it is its own NFC form, so no call is made. */
 static char *nfc(const char *s)
 {
+    if (is_ascii(s))
+        return NULL;
     char *out = (char *)utf8proc_NFC((const utf8proc_uint8_t *)s);
     return out ? out : bs_xstrdup(s); /* invalid UTF-8: match the bytes as given */
 }
@@ -95,6 +106,18 @@ static bool same_part(const char *a, const char *b, bool fold)
 {
     if (!fold)
         return strcmp(a, b) == 0;
+    if (is_ascii(a) && is_ascii(b)) { /* case folding of ASCII is A-Z to a-z */
+        for (; *a && *b; a++, b++) {
+            unsigned char x = (unsigned char)*a, y = (unsigned char)*b;
+            if (x >= 'A' && x <= 'Z')
+                x += 'a' - 'A';
+            if (y >= 'A' && y <= 'Z')
+                y += 'a' - 'A';
+            if (x != y)
+                return false;
+        }
+        return *a == *b;
+    }
     char *fa = casefold(a), *fb = casefold(b);
     bool same = strcmp(fa, fb) == 0;
     free(fa);
@@ -109,7 +132,8 @@ static bool is_below(const split_path *from, const split_path *path)
         return false;
     bool fold = windows_style(from);
     for (size_t i = 0; i < from->count; i++)
-        if (!same_part(from->norm[i], path->norm[i], fold))
+        if (!same_part(from->norm[i] ? from->norm[i] : from->parts[i],
+                       path->norm[i] ? path->norm[i] : path->parts[i], fold))
             return false;
     return true;
 }
