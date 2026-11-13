@@ -16,14 +16,15 @@
 #include "platform/art_store.h"
 #include "ui/bench_os.h"
 #include "ui/bench_player.h"
+#include "ui/bench_report.h"
 #include "ui/bench_rules.h"
+#include "ui/bench_testing.h"
 #include "ui/cold_start.h"
 #include "ui/gfx.h"
 #include "ui/mono.h"
 #include "ui/pacer.h"
 #include "ui/textures.h"
 
-#define COLD_START_BAR_MS 1000.0
 #define COLD_START_GIVE_UP_MS 30000.0
 #define SETTLE_AFTER_HOME_MS 3000.0
 #define QUIET_BEFORE_SCRIPT_MS 6500.0 /* the model must have held still this long (the rail collapses ~5 s in) */
@@ -78,41 +79,16 @@ static void dv_push(dv *d, double x)
     d->v[d->n++] = x;
 }
 
-static int cmp_d(const void *a, const void *b)
-{
-    double x = *(const double *)a, y = *(const double *)b;
-    return x < y ? -1 : x > y;
-}
-
 /* Card art's wait over the cards that came on screen: those whose art
  * was ready count 0 ms (so fewer bare cards can't look like a slower
  * wait); bare ones that left before their art are left out. */
-static double wait_all(const dv *lat, size_t shown, size_t bare, double p)
+static double wait_all(dv *lat, size_t shown, size_t bare, double p)
 {
-    size_t zeros = shown > bare ? shown - bare : 0;
-    if (!zeros && !lat->n)
-        return NAN;
-    size_t n = zeros + lat->n, i = (size_t)ceil(p / 100.0 * (double)n);
-    i = i ? i - 1 : 0;
-    if (i < zeros)
-        return 0;
-    dv copy = {.v = bs_xcalloc(lat->n ? lat->n : 1, sizeof(double)), .n = lat->n, .cap = lat->n};
-    memcpy(copy.v, lat->v, lat->n * sizeof(double));
-    qsort(copy.v, copy.n, sizeof *copy.v, cmp_d);
-    double v = copy.v[i - zeros];
-    free(copy.v);
-    return v;
+    return bs_bench_pct_with_zeros(lat->v, lat->n, shown > bare ? shown - bare : 0, p);
 }
 
-/* Percentile by nearest rank; sorts in place. NAN when empty. */
-static double pct(dv *d, double p)
-{
-    if (!d->n)
-        return NAN;
-    qsort(d->v, d->n, sizeof *d->v, cmp_d);
-    size_t i = (size_t)ceil(p / 100.0 * (double)d->n);
-    return d->v[i ? i - 1 : 0];
-}
+/* The bench's percentile (bench_rules.h: nearest rank); sorts in place. */
+static double pct(dv *d, double p) { return bs_bench_pct(d->v, d->n, p); }
 
 #define MAX_TIDS 512
 #define TOP_THREADS 12
@@ -132,22 +108,17 @@ typedef struct phase {
     long sw_all, sw_main; /* context switches during the phase (bench_os.h says which) */
     bs_bench_os_switches snap[MAX_TIDS];
     int snap_n;
-    dv sw_int, cb_int, cpu, gpu, tot, lat;
+    bs_bench_frames fr; /* the swap-to-swap accounting (bench_rules.h) */
+    dv cb_int, cpu, gpu, tot, lat;
     dv layer[BS_GFX_LAYER_COUNT]; /* GPU ms per frame by layer (BIGSCREEN_BENCH_LAYERS) */
     dv mhz; /* the GPU's clock per frame, sampled at its swap (ticket 42) */
-    long frames, late_frames, slots, missed, cb_slots, cont_n, wakes;
+    long frames, late_frames, cb_slots, wakes;
     long sleeps; /* the loop went to sleep (and so woke again) */
     thread_wakes top[TOP_THREADS]; /* idle phases: the threads that switched most */
     int top_n;
     bool switches_known;  /* the OS gave both snapshots */
     bs_bench_split split; /* idle phases: ours against the driver's/the OS's (bench_rules.h) */
-    double cont_ms; /* sum of the back-to-back swap intervals the frame rate bar counts (bench_rules.h) */
-    double all_ms;  /* sum of every back-to-back swap interval */
-    long all_n;
-    char fps_note[96];
     long fs_frames;      /* of `frames`, drawn while the window was fullscreen (ticket 60) */
-    char cost_note[160]; /* fullscreen: the c+g95's GPU clock (information) */
-    char cap_note[160];  /* BIGSCREEN_BENCH_CAPACITY: the pinned clock's verdict */
     double wake_max_ms;
     double grace_ms; /* frames this far into the phase are not yet counted as "late" */
     /* Art (textures.h's counts): at the start, then the phase's own. */
@@ -160,7 +131,6 @@ typedef struct phase {
     size_t returns, return_frames, return_makes;
     double return_make_max_ms, return_frame_max_ms, return_storage_ms;
     bs_bench_back back; /* ticket 84: those frames' intervals, on their own */
-    char back_note[96];
 } phase;
 
 /* S_ACT: an Action tapped; S_HELD_*: one held (ticket 85: never keys).
@@ -232,14 +202,14 @@ struct bs_bench {
     bs_bench_split base_split; /* when measured here */
     double base_pause_ms;      /* the sample's time, taken off the cold start */
     double pause_from, pause_to; /* the sample, on the loop clock (ticket 86) */
-    double cold_hidden_ms;     /* the core's opening the sample hid, added back (ticket 86) */
-    char guard_what[160], guard_note[96], cursor_note[48];
-    char modules_note[512];
+    double cold_hidden_ms;     /* the opening beside the window the sample hid, added back (ticket 86) */
+    double adapter_join, adapter_done; /* the Display adapter's join and its opener's finish (ticket 86), -1 unknown */
     double cold_ms, cold_abs;
     bool gave_up;
     uint64_t seen_rev;
     double rev_changed_at;
     bool timer_queries;
+    bool no_gl; /* bs_bench_fixture: no GL objects were made */
     bool layers; /* BIGSCREEN_BENCH_LAYERS: per-layer GPU timestamps */
     int ncols;   /* layers reported: the coarse ones, or all with BIGSCREEN_BENCH_LAYERS=2 */
     dv up_t0, up_t1; /* the upload thread's batches (CPU, ms since t_create), for the trace */
@@ -933,6 +903,7 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
     b->cold_ms = -1;
     b->cur = -1;
     b->last_phase = -1;
+    b->adapter_join = b->adapter_done = -1;
     b->pending_input = -1;
     b->last_q = -1;
     const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
@@ -983,6 +954,12 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
     return b;
 }
 
+void bs_bench_set_adapter(bs_bench *b, double join_ms, double done_ms)
+{
+    b->adapter_join = join_ms;
+    b->adapter_done = done_ms;
+}
+
 void bs_bench_set_textures(bs_bench *b, bs_textures *tex)
 {
     b->tex = tex;
@@ -994,11 +971,12 @@ void bs_bench_destroy(bs_bench *b)
 {
     if (!b)
         return;
-    if (b->timer_queries)
+    if (b->timer_queries && !b->no_gl)
         for (int i = 0; i < QRING; i++)
             glDeleteQueries(1, &b->q[i].id);
     for (int i = 0; i < P_COUNT; i++) {
-        free(b->ph[i].sw_int.v);
+        bs_bench_frames_free(&b->ph[i].fr);
+        bs_bench_frames_free(&b->ph[i].back.fr);
         free(b->ph[i].cb_int.v);
         free(b->ph[i].cpu.v);
         free(b->ph[i].gpu.v);
@@ -1147,12 +1125,14 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
             /* Not the baseline's sample, but whatever of the core's opening
              * it hid (ticket 86): the core is joined right after the
              * workers stage. */
-            b->cold_hidden_ms = bs_bench_cold_hidden_ms(b->pause_from, b->pause_to, bs_cold_at_ms(BS_COLD_WORKERS),
-                                                        bs_cold_at_ms(BS_COLD_CORE));
+            const bs_bench_join joins[] = {{b->adapter_join, b->adapter_done},
+                                           {bs_cold_at_ms(BS_COLD_WORKERS), bs_cold_at_ms(BS_COLD_CORE)}};
+            b->cold_hidden_ms = bs_bench_cold_hidden_ms(b->pause_from, b->pause_to, joins, 2);
             b->cold_ms = bs_bench_os_since_start_ms() - b->base_pause_ms + b->cold_hidden_ms;
             b->cold_abs = now;
             BS_LOG_I("bench", "first Home frame with cards, %.0f ms after the process started (less the baseline's "
-                     "sample, plus %.0f ms of the core's opening it hid)", b->cold_ms, b->cold_hidden_ms);
+                     "sample, plus %.0f ms of the Display adapter's and the core's opening it hid)", b->cold_ms,
+                     b->cold_hidden_ms);
         }
     }
 
@@ -1170,26 +1150,10 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
                          (unsigned long long)model->revision);
         }
         bool continuous = b->have_prev && !b->slept;
-        b->burst = continuous ? b->burst + 1 : 1;
-        /* Missed vsyncs: swap to swap between frames that followed straight
-         * on from each other. Every frame waits for the previous one's frame
-         * callback, so 1.5 periods or more means a callback was missed. */
-        if (continuous) {
-            double d = now - b->last_swap;
-            dv_push(&p->sw_int, d);
-            double slots = floor(d / b->period_ms + 0.5);
-            if (slots < 1)
-                slots = 1;
-            p->slots += (long)slots;
-            if (d > 1.5 * b->period_ms)
-                p->missed += (long)slots - 1;
-            p->all_ms += d;
-            p->all_n++;
-            if (bs_bench_fps_counts(b->owns, b->burst)) {
-                p->cont_ms += d;
-                p->cont_n++;
-            }
-        }
+        b->burst = bs_bench_run_place(b->burst, continuous);
+        /* Slots, missed vsyncs, the frame rate's intervals (bench_rules.h). */
+        if (continuous)
+            bs_bench_frames_add(&p->fr, b->period_ms, now - b->last_swap, b->burst, b->owns);
         /* The compositor's stamps: the callback a frame starts after answers
          * the frame before it, stamped when that one reached the screen, so
          * two stamps one frame apart are the presentation interval of the two
@@ -1288,243 +1252,195 @@ void bs_bench_frame_callback(void *user, uint32_t time_ms)
     b->cb_valid = true;
 }
 
-/* ---- Report ------------------------------------------------------------- */
+/* ---- Report (bench_report.h) ------------------------------------------- */
 
-typedef enum verdict { V_PASS, V_FAIL, V_SKIP, V_INFO } verdict; /* info: reported, not judged */
-typedef struct bar {
-    const char *phase;
-    const char *what;
-    double value, limit;
-    const char *unit;
-    verdict v;
-    const char *note;
-} bar;
-
-#define MAX_BARS 96
-
-static double secs(const phase *p) { return (p->t1 - p->t0) / 1000.0; }
-
-static void add_bar(bar *bars, int *n, const char *pname, const char *what, double value, double limit,
-                    const char *unit, verdict v, const char *note)
+/* Step 1 of 3: what the run measured, as the report's results struct. */
+static void fill_results(bs_bench *b, bs_bench_results *r, const char *backend, const char *gl_renderer, int fb_w,
+                         int fb_h)
 {
-    if (*n < MAX_BARS)
-        bars[(*n)++] = (bar){pname, what, value, limit, unit, v, note};
-}
-
-/* A JSON string: quotes, backslashes and control characters escaped
- * (bench_rules.h). */
-static void json_str(FILE *f, const char *s)
-{
-    char small[256];
-    size_t need = bs_bench_json_escape(s, small, sizeof small);
-    if (need < sizeof small) {
-        fputs(small, f);
-        return;
-    }
-    char *big = bs_xmalloc(need + 1);
-    bs_bench_json_escape(s, big, need + 1);
-    fputs(big, f);
-    free(big);
-}
-
-static void json_num(FILE *f, const char *key, double v, bool last)
-{
-    if (isnan(v))
-        fprintf(f, "\"%s\": null%s", key, last ? "" : ", ");
-    else
-        fprintf(f, "\"%s\": %.3f%s", key, v, last ? "" : ", ");
-}
-
-/* "nvoglv64.dll 10.02/s (1 thread, 1 at >= 1/s); ntdll.dll 0.03/s (2 threads)" */
-static void modules_text(const bs_bench_split *s, char *out, size_t size)
-{
-    size_t used = 0;
-    out[0] = '\0';
-    for (int m = 0; m < s->module_n && used < size; m++) {
-        const bs_bench_module *mod = &s->modules[m];
-        int w = snprintf(out + used, size - used, "%s%s %.2f/s (%d thread%s", m ? "; " : "", mod->name,
-                         s->secs > 0 ? (double)mod->n / s->secs : 0, mod->threads, mod->threads == 1 ? "" : "s");
-        if (w > 0 && (size_t)w < size - used && mod->active)
-            w += snprintf(out + used + (size_t)w, size - used - (size_t)w, ", %d at >= %.0f/s", mod->active,
-                          BS_BENCH_DRIVER_ACTIVE_PER_S);
-        if (w > 0 && (size_t)w < size - used)
-            w += snprintf(out + used + (size_t)w, size - used - (size_t)w, ")");
-        used += w > 0 ? (size_t)w : 0;
-    }
-    if (!s->module_n)
-        snprintf(out, size, "none");
-}
-
-static void json_modules(FILE *f, const bs_bench_split *s)
-{
-    fprintf(f, "[");
-    for (int m = 0; m < s->module_n; m++) {
-        const bs_bench_module *mod = &s->modules[m];
-        fprintf(f, "%s{\"module\": ", m ? ", " : "");
-        json_str(f, mod->name);
-        fprintf(f, ", \"threads\": %d, \"active_threads\": %d, \"ctx_switches\": %ld, ", mod->threads, mod->active,
-                mod->n);
-        json_num(f, "per_s", s->secs > 0 ? (double)mod->n / s->secs : NAN, true);
-        fprintf(f, "}");
-    }
-    fprintf(f, "]");
-}
-
-/* The art store (ticket 37b): which one served, its first open (where
- * Defender scans it), its first queries and the one-off import; null where
- * there was none (the files). */
-static void json_art_store(FILE *f)
-{
-    bs_art_store_stats st;
-    if (!bs_art_store_read_current(&st))
-        st = (bs_art_store_stats){.open_ms = -1, .index_ms = -1, .import_ms = -1};
-    fprintf(f, "  \"art_store\": \"%s\", \"art_store_asked\": \"%s\", ", bs_art_store_names[st.kind],
-            bs_art_store_names[st.asked]);
-    json_num(f, "store_open_ms", st.open_ms < 0 ? NAN : st.open_ms, false);
-    json_num(f, "store_index_ms", st.index_ms < 0 ? NAN : st.index_ms, false);
-    json_num(f, "import_ms", st.import_ms < 0 ? NAN : st.import_ms, false);
-    fprintf(f, "\"import_done\": %s, \"store_imported\": %zu, \"store_hits\": %zu, \"store_misses\": %zu, "
-               "\"store_fell_back\": %s,\n",
-            st.import_done ? "true" : "false", st.imported, st.hits, st.misses, st.fell_back ? "true" : "false");
-}
-
-/* Art I/O timing (ticket 37): per kind and stage, count and ms. */
-static void json_art_io(FILE *f, const bs_art_io_summary *s)
-{
-    fprintf(f, "{\"files\": %zu, ", s->files[BS_ART_IO_KINDS]);
-    json_num(f, "total_ms", s->total_ms, false);
-    json_num(f, "open_read_ms", s->open_read_ms, false);
-    json_num(f, "open_read_pct", 100.0 * s->open_read_share, false);
-    json_num(f, "file_io_ms", s->file_io_ms, false);
-    json_num(f, "file_io_pct", 100.0 * s->file_io_share, false);
-    fprintf(f, "\"dropped\": %zu, \"kinds\": {", s->dropped);
-    bool first = true;
-    for (int k = 0; k <= BS_ART_IO_KINDS; k++) {
-        if (!s->files[k])
+    _Static_assert(P_COUNT == BS_BENCH_REPORT_PHASES, "the report's phases are the bench's");
+    _Static_assert(TOP_THREADS <= BS_BENCH_REPORT_THREADS, "the report keeps every thread the bench names");
+    r->backend = backend;
+    r->gl_renderer = gl_renderer;
+    r->fb_w = fb_w;
+    r->fb_h = fb_h;
+    r->hz = b->hz;
+    r->budget_ms = b->period_ms;
+    r->pacing = b->pacing;
+    r->pacing_json = b->pacing_json;
+    r->timer_queries = b->timer_queries;
+    r->owns = b->owns;
+    r->pres_on = b->pres_on;
+    r->layers = b->layers;
+    r->ncols = b->ncols;
+    r->main_tid = b->main_tid;
+    r->cold_ms = b->cold_ms;
+    r->cold_hidden_ms = b->cold_hidden_ms;
+    r->base_pause_ms = b->base_pause_ms;
+    for (int s = 0; s < BS_COLD_COUNT; s++) {
+        double ms = bs_cold_ms((bs_cold_stage)s);
+        if (ms < 0)
             continue;
-        fprintf(f, "%s\"%s\": {\"files\": %zu", first ? "" : ", ",
-                k < BS_ART_IO_KINDS ? bs_art_io_kind_names[k] : "all", s->files[k]);
-        first = false;
-        for (int st = 0; st < BS_ART_IO_STAGES; st++) {
-            const bs_art_io_cell *c = &s->cell[k][st];
-            if (!c->n)
-                continue;
-            fprintf(f, ", \"%s\": {\"n\": %zu, ", bs_art_io_stage_names[st], c->n);
-            json_num(f, "p50_ms", c->p50_ms, false);
-            json_num(f, "p95_ms", c->p95_ms, false);
-            json_num(f, "max_ms", c->max_ms, false);
-            json_num(f, "total_ms", c->total_ms, true);
-            fprintf(f, "}");
+        r->stage_name[r->stage_n] = bs_cold_name((bs_cold_stage)s);
+        r->stage_ms[r->stage_n++] = ms;
+    }
+    r->store_known = bs_art_store_read_current(&r->store);
+    r->base_from = b->base_from;
+    r->drv_base = b->drv_base;
+    r->base_split = b->base_split;
+    for (int i = 0; i < P_COUNT; i++) {
+        phase *p = &b->ph[i];
+        bs_bench_phase_result *o = &r->ph[i];
+        o->name = defs[i].name;
+        o->what = defs[i].what;
+        o->animating = defs[i].animating;
+        o->silent = defs[i].silent;
+        o->idle = defs[i].idle;
+        o->is_return = i == P_RETURN;
+        o->ran = p->ran;
+        if (!p->ran)
+            continue;
+        o->secs = (p->t1 - p->t0) / 1000.0;
+        o->frames = p->frames;
+        o->late_frames = p->late_frames;
+        o->fs_frames = p->fs_frames;
+        o->swap_intervals = (long)p->fr.iv_n;
+        o->slots = p->fr.slots;
+        o->missed = p->fr.missed;
+        o->fps_intervals = p->fr.fps_intervals;
+        o->i50 = bs_bench_pct(p->fr.iv, p->fr.iv_n, 50);
+        o->i99 = bs_bench_pct(p->fr.iv, p->fr.iv_n, 99);
+        o->missed_pct = bs_bench_frames_missed_pct(&p->fr);
+        o->fps = bs_bench_frames_fps(&p->fr, true);
+        o->fps_all = bs_bench_frames_fps(&p->fr, false);
+        o->cb_intervals = p->cb_slots;
+        o->cb50 = pct(&p->cb_int, 50);
+        o->cb99 = pct(&p->cb_int, 99);
+        o->c50 = pct(&p->cpu, 50);
+        o->c95 = pct(&p->cpu, 95);
+        o->g95 = pct(&p->gpu, 95);
+        o->t95 = pct(&p->tot, 95);
+        o->tot_n = (long)p->tot.n;
+        o->l50 = pct(&p->lat, 50);
+        o->l99 = pct(&p->lat, 99);
+        o->cpu_pct = bs_bench_cpu_pct(p->cpu1_ms - p->cpu0_ms, p->t1 - p->t0);
+        o->sw_s = o->secs > 0 ? (double)p->sw_all / o->secs : 0;
+        o->sw_all = p->sw_all;
+        o->sw_main = p->sw_main;
+        o->wakes = p->wakes;
+        o->sleeps = p->sleeps;
+        o->wake_max_ms = p->wake_max_ms;
+        o->cards_shown = p->cards_shown;
+        o->cards_bare = p->cards_bare;
+        o->card_frames_bare = p->card_frames_bare;
+        o->art_ready_n = p->art_lat.n;
+        o->rdy50 = pct(&p->art_lat, 50);
+        o->rdy95 = pct(&p->art_lat, 95);
+        o->rdymax = pct(&p->art_lat, 100);
+        o->wait95 = wait_all(&p->art_lat, p->cards_shown, p->cards_bare, 95);
+        o->wait99 = wait_all(&p->art_lat, p->cards_shown, p->cards_bare, 99);
+        o->upload_max_ms = p->upload_max_ms;
+        o->upload_max_any_ms = p->upload_max_any_ms;
+        o->returns = p->returns;
+        o->return_frames = p->return_frames;
+        o->return_makes = p->return_makes;
+        o->return_make_max_ms = p->return_make_max_ms;
+        o->return_frame_max_ms = p->return_frame_max_ms;
+        o->return_storage_ms = p->return_storage_ms;
+        o->back_frames = p->back.frames;
+        o->back_intervals = p->back.fr.intervals;
+        o->back_missed = p->back.fr.missed;
+        o->back_longest_ms = p->back.longest_ms;
+        o->io_any = p->io1 != p->io0;
+        bs_art_io_summarize_marks(p->io0, p->io1, false, &o->io);
+        o->switches_known = p->switches_known;
+        o->split = p->split;
+        o->top_n = p->top_n;
+        for (int k = 0; k < p->top_n; k++) {
+            bs_bench_thread_row *t = &o->top[k];
+            t->tid = p->top[k].tid;
+            t->n = p->top[k].n;
+            snprintf(t->name, sizeof t->name, "%s", p->top[k].who.name);
+            snprintf(t->origin, sizeof t->origin, "%s", p->top[k].who.origin);
+            t->ours = p->top[k].who.ours;
+            t->compositor = p->top[k].who.compositor;
         }
-        fprintf(f, "}");
+        if (b->pres_on)
+            bs_bench_present_summarize(b->pres, b->pres_n, i, &o->ps);
+        o->gpu_busy_per_frame = gpu_busy_per_frame(p);
+        o->gpu_mean = mean(&p->gpu);
+        o->mhz_n = (long)p->mhz.n;
+        o->mhz_mean = p->mhz.n ? mean(&p->mhz) : NAN;
+        o->mhz_p50 = pct(&p->mhz, 50);
+        o->layer_any = p->layer[0].n > 0;
+        for (int l = 0; l < b->ncols && l < BS_GFX_LAYER_COUNT; l++) {
+            o->layer_mean[l] = mean(&p->layer[l]);
+            o->layer_p95[l] = pct(&p->layer[l], 95);
+        }
     }
-    fprintf(f, "}}");
+    bs_art_io_summarize_marks(0, BS_ART_IO_MAX, true, &r->io_all); /* the whole run, the pipeline's checks at start included */
+    r->return_skipped = b->return_skipped;
+    r->player_loads = bs_bench_player_loads();
+    r->gpu_max_mhz = b->gpu_max_mhz;
+    r->capacity = b->capacity;
+    r->clocks = b->clocks;
+    r->standby_s = b->standby_s;
+    r->writes_known = b->writes_known;
+    r->writes0 = b->writes0;
+    r->writes1 = b->writes1;
+    r->complete = b->complete;
+    r->gave_up = b->gave_up;
+    r->stop_note = b->stop_note;
+    r->switches_label = bs_bench_os_switches_label;
+    r->wakeup_bar = bs_bench_os_wakeup_bar;
+    r->gpu_clock_hint = bs_bench_os_gpu_clock_hint;
 }
 
-/* The idle phase's bar on bigscreen's own threads, the driver/OS threads
- * beside it (info), and the guard against the driver baseline. */
-static void idle_wakeup_bars(bs_bench *b, const phase *p, const char *pname, bar *bars, int *nb)
+/* BIGSCREEN_BENCH_TRACE: one line per frame drawn. */
+static void write_trace(const bs_bench *b)
 {
-    double own = p->switches_known ? bs_bench_split_ours_per_s(&p->split) : NAN;
-    add_bar(bars, nb, pname, bs_bench_os_wakeup_bar, own, BS_BENCH_IDLE_WAKE_BAR_PER_S, "/s",
-            p->switches_known && own < BS_BENCH_IDLE_WAKE_BAR_PER_S ? V_PASS : V_FAIL,
-            p->switches_known ? NULL : "the OS wouldn't list the threads");
-    if (p->switches_known) {
-        modules_text(&p->split, b->modules_note, sizeof b->modules_note);
-        add_bar(bars, nb, pname, "driver/OS threads by module (reported, not judged)", NAN, NAN, "", V_INFO,
-                b->modules_note);
-        snprintf(b->cursor_note, sizeof b->cursor_note, "%.2f/s",
-                 bs_bench_split_compositor_per_s(&p->split));
-        add_bar(bars, nb, pname, "SDL's Wayland cursor thread, compositor-driven (reported, not judged)", NAN, NAN,
-                "", V_INFO, b->cursor_note);
-    }
-    bs_bench_driver idle = p->switches_known ? bs_bench_split_driver(&p->split) : (bs_bench_driver){0};
-    bs_bench_guard g = bs_bench_driver_guard(idle, b->base_from ? b->drv_base : (bs_bench_driver){0});
-    if (g == BS_BENCH_GUARD_UNKNOWN) {
-        snprintf(b->guard_what, sizeof b->guard_what, "driver threads vs baseline: %s",
-                 b->base_from ? "no idle reading" : "baseline unknown");
-        add_bar(bars, nb, pname, b->guard_what, NAN, NAN, "/s", V_SKIP,
-                b->base_from ? "the OS wouldn't list the threads"
-                             : "set BIGSCREEN_BENCH_DRIVER_BASELINE=\"threads=<n>,rate=<per s>\"");
+    bs_osfile_replace trace;
+    if (bs_osfile_replace_begin(&trace, b->trace_path, 0666) != 0)
         return;
+    FILE *tf = trace.file;
+    fprintf(tf, "phase begin_ms cpu_ms gpu_ms swap_ms interval_ms wait_from_ms wait_to_ms callback_stamp_ms\n");
+    for (size_t i = 0; i < b->trace_n; i++) {
+        const trace_rec *t = &b->trace[i];
+        fprintf(tf, "%s %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f", t->phase >= 0 ? defs[t->phase].name : "-", t->begin,
+                t->cpu, t->gpu, t->swap, t->interval, t->w0, t->w1, t->cb);
+        fprintf(tf, " draws=%ld", t->draws);
+        for (int l = 0; b->layers && l < b->ncols; l++)
+            fprintf(tf, " %s=%.2f", bs_gfx_layer_names[l], t->layer[l]);
+        if (b->layers) { /* the upload thread's batches during the frame, CPU ms (ticket 42) */
+            double up = 0;
+            for (size_t k = 0; k < b->up_t0.n; k++) {
+                double lo = b->up_t0.v[k] > t->begin ? b->up_t0.v[k] : t->begin;
+                double hi = b->up_t1.v[k] < t->swap ? b->up_t1.v[k] : t->swap;
+                up += hi > lo ? hi - lo : 0;
+            }
+            fprintf(tf, " upcpu=%.2f", up);
+        }
+        if (b->pres_on && i < b->pres_n) { /* tickets 42, 43 */
+            const bs_bench_present *r = &b->pres[i];
+            fprintf(tf, " run=%ld present=%s present_ms=%.2f msc=%llu flags=0x%x", r->run,
+                    r->state == BS_BENCH_PRESENT_SHOWN       ? "P"
+                    : r->state == BS_BENCH_PRESENT_DISCARDED ? "D"
+                                                             : "-",
+                    r->time_ms, r->msc, r->flags);
+        }
+        fprintf(tf, "\n");
     }
-    snprintf(b->guard_what, sizeof b->guard_what, "driver threads vs baseline: %d vs %d, rate %.2f vs %.2f/s",
-             idle.threads, b->drv_base.threads, idle.rate, b->drv_base.rate);
-    if (g == BS_BENCH_GUARD_MORE_THREADS)
-        snprintf(b->guard_note, sizeof b->guard_note, "more driver/OS threads waking >= %.0f/s than the baseline",
-                 BS_BENCH_DRIVER_ACTIVE_PER_S);
-    else
-        snprintf(b->guard_note, sizeof b->guard_note, "driver/OS rate over baseline x %.2f + %.1f/s",
-                 BS_BENCH_DRIVER_RATE_FACTOR, BS_BENCH_DRIVER_RATE_SLACK_PER_S);
-    add_bar(bars, nb, pname, b->guard_what, idle.rate, bs_bench_driver_rate_limit(b->drv_base.rate), "/s",
-            g == BS_BENCH_GUARD_PASS ? V_PASS : V_FAIL, g == BS_BENCH_GUARD_PASS ? NULL : b->guard_note);
-}
-
-/* BIGSCREEN_BENCH_CAPACITY (ticket 60): with the GPU clock pinned, an
- * animating phase's CPU+GPU p95 is its cost at that clock, reported (not
- * judged) against half the budget, and whether the clock held. */
-static void capacity_bar(bs_bench *b, phase *p, const char *pname, bs_bench_frame_verdict fv, bar *bars, int *nb)
-{
-    bs_bench_pin pin = bs_bench_clock_pin(&b->clocks);
-    if (!b->capacity || !fv.cost_has_gpu || (pin != BS_BENCH_PIN_TOP && pin != BS_BENCH_PIN_BELOW))
-        return;
-    const char *below = pin == BS_BENCH_PIN_BELOW ? "; pinned below the top" : "";
-    if (p->mhz.n) {
-        double p50 = pct(&p->mhz, 50);
-        snprintf(p->cap_note, sizeof p->cap_note, "%s half the budget; the clock %s (p50 %.0f MHz)%s",
-                 fv.cost_ok ? "within" : "over",
-                 bs_bench_clock_held(p50, b->clocks.min_mhz) ? "held" : "did NOT hold", p50, below);
-    } else {
-        snprintf(p->cap_note, sizeof p->cap_note, "%s half the budget; the clock wasn't sampled%s",
-                 fv.cost_ok ? "within" : "over", below);
-    }
-    static char what[96]; /* the same for every phase */
-    snprintf(what, sizeof what, "capacity: frame CPU+GPU p95 at a pinned %.0f MHz", b->clocks.min_mhz);
-    add_bar(bars, nb, pname, what, fv.cost_ms, b->period_ms / 2, "ms", V_INFO, p->cap_note);
-}
-
-/* The capacity diagnostic's section of the report: the pin, or how to pin. */
-static void capacity_report(const bs_bench *b, FILE *jf)
-{
-    if (!b->capacity)
-        return;
-    const bs_bench_gpu_clocks *c = &b->clocks;
-    bs_bench_pin pin = bs_bench_clock_pin(c);
-    printf("\ncapacity diagnostic (BIGSCREEN_BENCH_CAPACITY; ticket 60): ");
-    if (pin == BS_BENCH_PIN_UNKNOWN) {
-        printf("the GPU's clock isn't readable here, so no capacity number.\n%s", bs_bench_os_gpu_clock_hint);
-    } else if (pin == BS_BENCH_PIN_NONE) {
-        char cmds[1024];
-        bs_bench_pin_commands(c, cmds, sizeof cmds);
-        printf("the clock is the governor's (%s, limits %.0f-%.0f MHz, hardware %.0f-%.0f), so the c+g95 above is\n"
-               "at the clocks the GPU clock lines show, not a capacity number. Only root can pin it: to measure at\n"
-               "full clock, run these, run the bench again with BIGSCREEN_BENCH_CAPACITY=1, then undo:\n%s",
-               c->driver, c->min_mhz, c->max_mhz, c->floor_mhz, c->top_mhz, cmds);
-    } else {
-        char cmds[1024];
-        bs_bench_pin_commands(c, cmds, sizeof cmds);
-        const char *undo = strstr(cmds, "# undo");
-        printf("the clock is pinned at %.0f MHz (%s; the top is %.0f): each animating phase's \"capacity\" line in\n"
-               "the bars is its CPU+GPU p95 at that clock. Undo the pin when done:\n%s",
-               c->min_mhz, c->driver, c->top_mhz, undo ? undo : "");
-    }
-    if (jf) {
-        static const char *const names[] = {"unknown", "none", "top", "below_top"};
-        fprintf(jf, "  \"capacity\": {\"pin\": \"%s\", \"driver\": ", names[pin]);
-        if (c->driver)
-            json_str(jf, c->driver);
-        else
-            fprintf(jf, "null");
-        fprintf(jf, ", ");
-        json_num(jf, "min_mhz", c->known ? c->min_mhz : NAN, false);
-        json_num(jf, "max_mhz", c->known ? c->max_mhz : NAN, false);
-        json_num(jf, "floor_mhz", c->known && c->floor_mhz > 0 ? c->floor_mhz : NAN, false);
-        json_num(jf, "top_mhz", c->known ? c->top_mhz : NAN, true);
-        fprintf(jf, "},\n");
-    }
+    bs_osfile_replace_commit(&trace, false);
 }
 
 bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, int fb_w, int fb_h)
+{
+    return bs_bench_finish_to(b, backend, gl_renderer, fb_w, fb_h, stdout);
+}
+
+/* Three steps (ticket 93): fill the results, judge them into bars, write
+ * the text and the JSON from them (bench_report.c). */
+bool bs_bench_finish_to(bs_bench *b, const char *backend, const char *gl_renderer, int fb_w, int fb_h, FILE *out)
 {
     /* Where the script was, before the phase is closed (ticket 80). */
     if (!b->complete)
@@ -1534,604 +1450,159 @@ bool bs_bench_finish(bs_bench *b, const char *backend, const char *gl_renderer, 
     set_phase(b, -1, bs_mono_ms());
     if (b->timer_queries)
         poll_queries(b);
-    bar bars[MAX_BARS];
-    int nb = 0;
-    double budget = b->period_ms;
-
-    printf("\nbigscreen --bench: %s, %dx%d at %.3f Hz (vsync budget %.2f ms, half %.2f ms)\n", backend, fb_w, fb_h,
-           b->hz, budget, budget / 2);
-    printf("GL: %s; pacing: %s; timer queries: %s\n", gl_renderer, b->pacing,
-           b->timer_queries ? "on" : "unavailable");
-    {
-        /* Ticket 60: which frame bar the animating phases get. */
-        int fs_n = 0, win_n = 0;
-        for (int i = 0; i < P_COUNT; i++)
-            if (b->ph[i].ran && defs[i].animating)
-                bs_bench_phase_mode(b->ph[i].frames, b->ph[i].fs_frames) == BS_BENCH_FULLSCREEN ? fs_n++ : win_n++;
-        const char *fs_rule = "fullscreen: frames are judged by missed vsyncs (<= 1%) and the frame interval (p99 <= 1.5\n"
-                              "refresh periods); the CPU+GPU p95 is information, beside the GPU clock it ran at (the\n"
-                              "governor clocks an iGPU down when the compositor scans us out; ticket 60)";
-        const char *win_rule = "windowed: today's bar, frame CPU+GPU p95 within half the vsync budget and missed vsyncs <= 1%";
-        if (fs_n && !win_n)
-            printf("window %s\n", fs_rule);
-        else if (win_n && !fs_n)
-            printf("window %s\n", win_rule);
-        else if (fs_n)
-            printf("window: mixed, by phase (the bars say which). %s; %s\n", fs_rule, win_rule);
-        printf("\n");
-    }
-    printf("%-12s %6s %6s | %7s %7s %6s | %6s %6s %6s %6s | %6s %6s | %5s %5s %6s %4s\n", "phase", "secs", "frames",
-           "int p50", "int p99", "miss%", "cpu50", "cpu95", "gpu95", "c+g95", "lat50", "lat99", "cpu%", "sw/s",
-           "mainsw", "late");
+    bs_bench_results *r = bs_xcalloc(1, sizeof *r);
+    fill_results(b, r, backend, gl_renderer, fb_w, fb_h);
+    bs_bench_report_judge(r);
+    bs_bench_report_text(r, out);
+    if (b->trace_path)
+        write_trace(b);
     bs_osfile_replace json;
-    FILE *jf = bs_osfile_replace_begin(&json, b->json_path, 0666) == 0 ? json.file : NULL;
-    if (jf) {
-        fprintf(jf, "{\n  \"backend\": ");
-        json_str(jf, backend ? backend : "");
-        fprintf(jf, ", \"gl_renderer\": ");
-        json_str(jf, gl_renderer ? gl_renderer : "");
-        fprintf(jf, ", \"width\": %d, \"height\": %d,\n", fb_w, fb_h);
-        fprintf(jf, "  \"refresh_hz\": %.3f, \"vsync_budget_ms\": %.3f, \"pacing\": \"%s\", \"timer_queries\": %s,\n",
-                b->hz, budget, b->pacing_json, b->timer_queries ? "true" : "false");
-        if (b->cold_ms < 0)
-            fprintf(jf, "  \"cold_start_ms\": null,\n");
-        else
-            fprintf(jf, "  \"cold_start_ms\": %.1f, \"cold_start_core_hidden_ms\": %.1f,\n", b->cold_ms,
-                    b->cold_hidden_ms);
-        /* Each stage's end, ms since the process started (cold_start.h). */
-        fprintf(jf, "  \"cold_start_stages\": {");
-        bool first = true;
-        for (int s = 0; s < BS_COLD_COUNT; s++) {
-            double ms = bs_cold_ms((bs_cold_stage)s);
-            if (ms < 0)
-                continue;
-            fprintf(jf, "%s\"%s\": %.1f", first ? "" : ", ", bs_cold_name((bs_cold_stage)s), ms);
-            first = false;
-        }
-        fprintf(jf, "},\n");
-        json_art_store(jf);
-        fprintf(jf, "  \"driver_baseline\": {\"source\": ");
-        if (b->base_from)
-            json_str(jf, b->base_from);
-        else
-            fprintf(jf, "null");
-        fprintf(jf, ", \"pause_ms\": %.1f, ", b->base_pause_ms);
-        json_num(jf, "seconds", b->base_from && b->base_split.secs > 0 ? b->base_split.secs : NAN, false);
-        if (b->base_from)
-            fprintf(jf, "\"threads\": %d, ", b->drv_base.threads);
-        else
-            fprintf(jf, "\"threads\": null, ");
-        json_num(jf, "ctx_switches_per_s", b->base_from ? b->drv_base.rate : NAN, false);
-        json_num(jf, "rate_limit_per_s", b->base_from ? bs_bench_driver_rate_limit(b->drv_base.rate) : NAN, false);
-        fprintf(jf, "\"by_module\": ");
-        json_modules(jf, &b->base_split);
-        fprintf(jf, "},\n");
-        fprintf(jf, "  \"driver_rate_factor\": %.2f, \"driver_rate_slack_per_s\": %.2f, "
-                "\"driver_active_per_s\": %.2f,\n",
-                BS_BENCH_DRIVER_RATE_FACTOR, BS_BENCH_DRIVER_RATE_SLACK_PER_S, BS_BENCH_DRIVER_ACTIVE_PER_S);
-        fprintf(jf, "  \"phases\": [\n");
+    bool written = false;
+    if (bs_osfile_replace_begin(&json, b->json_path, 0666) == 0) {
+        bs_bench_report_json(r, json.file);
+        written = bs_osfile_replace_commit(&json, false) == 0;
     }
-    bool first_json = true;
-    for (int i = 0; i < P_COUNT; i++) {
-        phase *p = &b->ph[i];
-        const phase_def *d = &defs[i];
-        if (!p->ran) {
-            /* Ticket 80: an animating phase every script has, never entered. */
-            if (bs_bench_absent_phase_fails(d->animating))
-                add_bar(bars, &nb, d->name, "the phase ran", NAN, NAN, "", V_FAIL, "it never started");
-            continue;
-        }
-        double s = secs(p);
-        dv *iv = &p->sw_int;
-        double i50 = pct(iv, 50), i99 = pct(iv, 99);
-        double c50 = pct(&p->cpu, 50), c95 = pct(&p->cpu, 95);
-        double g95 = pct(&p->gpu, 95);
-        double t95 = pct(&p->tot, 95);
-        double l50 = pct(&p->lat, 50), l99 = pct(&p->lat, 99);
-        double missed_pct = p->slots ? 100.0 * (double)p->missed / (double)p->slots : 0;
-        double fps = p->cont_ms > 0 ? 1000.0 * (double)p->cont_n / p->cont_ms : 0;
-        double fps_all = p->all_ms > 0 ? 1000.0 * (double)p->all_n / p->all_ms : 0;
-        double cpu_pct = bs_bench_cpu_pct(p->cpu1_ms - p->cpu0_ms, p->t1 - p->t0);
-        double sw_s = s > 0 ? (double)p->sw_all / s : 0;
-        printf("%-12s %6.1f %6ld | %7.2f %7.2f %6.2f | %6.2f %6.2f %6.2f %6.2f | %6.1f %6.1f | %5.1f %5.1f %6ld %4ld\n",
-               d->name, s, p->frames, i50, i99, missed_pct, c50, c95, g95, t95, l50, l99, cpu_pct, sw_s, p->sw_main,
-               p->late_frames);
-
-        bs_bench_window_mode mode = bs_bench_phase_mode(p->frames, p->fs_frames);
-        bool fs = mode == BS_BENCH_FULLSCREEN;
-        int first_bar = nb;
-        if (d->animating) {
-            /* Ticket 60: windowed, the cost is the bar; fullscreen, frames on
-             * time are, and the cost is shown beside its GPU clock. */
-            bs_bench_frame_stats fst = {.period_ms = budget, .slots = p->slots, .missed = p->missed,
-                                        .interval_p99_ms = i99,
-                                        .cpu_gpu_p95_ms = b->timer_queries && p->tot.n ? t95 : NAN,
-                                        .cpu_p95_ms = p->frames ? c95 : NAN};
-            bs_bench_frame_verdict fv;
-            bs_bench_frame_bars(mode, &fst, &fv);
-            const char *cost_what = fv.cost_has_gpu ? (fs ? "frame CPU+GPU p95 (fullscreen: information)"
-                                                          : "frame CPU+GPU p95 within half the vsync budget (windowed)")
-                                                    : (fs ? "frame CPU p95, no GPU times (fullscreen: information)"
-                                                          : "frame CPU p95 within half the vsync budget (windowed; no GPU times)");
-            if (fs) {
-                double mhz_mean = p->mhz.n ? mean(&p->mhz) : NAN, mhz_p50 = pct(&p->mhz, 50);
-                if (p->mhz.n)
-                    snprintf(p->cost_note, sizeof p->cost_note,
-                             "%s half the budget at a GPU clock of %.0f/%.0f MHz mean/p50, top %.0f",
-                             fv.cost_ok ? "within" : "over", mhz_mean, mhz_p50, b->gpu_max_mhz);
-                else
-                    snprintf(p->cost_note, sizeof p->cost_note, "%s half the budget; GPU clock unknown here",
-                             fv.cost_ok ? "within" : "over");
-            }
-            add_bar(bars, &nb, d->name, cost_what, fv.cost_ms, budget / 2, "ms",
-                    fs ? V_INFO : fv.cost_ok ? V_PASS : V_FAIL, fs ? p->cost_note : NULL);
-            add_bar(bars, &nb, d->name, "missed vsyncs", fv.missed_pct, BS_BENCH_MISSED_BAR_PCT, "%",
-                    fv.missed_ok ? V_PASS : V_FAIL, p->slots ? NULL : "no continuous frames were drawn");
-            if (fv.interval_judged)
-                add_bar(bars, &nb, d->name, "frame interval p99 within 1.5 refresh periods (fullscreen)", i99,
-                        fv.interval_limit_ms, "ms", fv.interval_ok ? V_PASS : V_FAIL,
-                        p->slots ? NULL : "no continuous frames were drawn");
-            capacity_bar(b, p, d->name, fv, bars, &nb);
-            if (b->owns)
-                snprintf(p->fps_note, sizeof p->fps_note, "from each run's frame %d on; %.2f fps counting every interval",
-                         BS_BENCH_FPS_RUN_START + 2, fps_all);
-            add_bar(bars, &nb, d->name, "back-to-back frame rate within 2% of the display's", fps,
-                    b->hz * 1.02, " fps", fps <= b->hz * 1.02 ? V_PASS : V_FAIL, b->owns ? p->fps_note : NULL);
-        }
-        if (d->idle) {
-            add_bar(bars, &nb, d->name, "frames drawn", (double)p->frames, 0, "", p->frames == 0 ? V_PASS : V_FAIL,
-                    NULL);
-            idle_wakeup_bars(b, p, d->name, bars, &nb);
-            /* Ticket 83: a thread that spins never blocks, so only the CPU shows it. */
-            add_bar(bars, &nb, d->name, "process CPU, share of one core", cpu_pct, BS_BENCH_IDLE_CPU_BAR_PCT, "%",
-                    bs_bench_idle_cpu_ok(cpu_pct) ? V_PASS : V_FAIL, NULL);
-        }
-        if (d->silent)
-            add_bar(bars, &nb, d->name, "frames drawn after the grace period", (double)p->late_frames, 0, "",
-                    p->late_frames == 0 ? V_PASS : V_FAIL, NULL);
-        if (i == P_RETURN) { /* ticket 41: storage made on the frames back (loop uploads; the upload thread makes its own) */
-            add_bar(bars, &nb, d->name, "new storage on the first frames back from playback", (double)p->return_makes,
-                    0, "", !p->returns ? V_SKIP : p->return_makes == 0 ? V_PASS : V_FAIL,
-                    !p->returns ? "the playback screen never came up" : NULL);
-            /* Ticket 84: those frames on their own, not diluted by the playback screen's. */
-            bs_bench_back_verdict bv = bs_bench_back_judge(&p->back, p->returns);
-            if (!p->returns)
-                snprintf(p->back_note, sizeof p->back_note, "the playback screen never came up");
-            else if (!p->back.intervals)
-                snprintf(p->back_note, sizeof p->back_note, "none of the %ld frames back came straight after another",
-                         p->back.frames);
-            else
-                snprintf(p->back_note, sizeof p->back_note, "%ld intervals of %ld frames, the longest %.1f ms",
-                         p->back.intervals, p->back.frames, p->back.longest_ms);
-            add_bar(bars, &nb, d->name, "missed vsyncs on the first frames back from playback",
-                    bv == BS_BENCH_BACK_SKIP ? NAN : (double)p->back.missed, 0, "",
-                    bv == BS_BENCH_BACK_PASS ? V_PASS : bv == BS_BENCH_BACK_FAIL ? V_FAIL : V_SKIP, p->back_note);
-            /* Ticket 85 (US-4 C): never played, the phase drew a message
-             * screen; none of its bars is judged on that. */
-            if (bs_bench_return_skipped(p->returns))
-                for (int k = first_bar; k < nb; k++) {
-                    bars[k].v = V_SKIP;
-                    bars[k].note = "skipped: the playback screen never came up (no Movie file reachable)";
-                }
-        }
-        if (jf) {
-            fprintf(jf, "%s    {\"name\": \"%s\", \"description\": \"%s\", ", first_json ? "" : ",\n", d->name, d->what);
-            first_json = false;
-            json_num(jf, "seconds", s, false);
-            fprintf(jf, "\"frames\": %ld, \"late_frames\": %ld, ", p->frames, p->late_frames);
-            fprintf(jf, "\"window_mode\": \"%s\", \"fullscreen_frames\": %ld, ", !p->frames ? "none" : fs ? "fullscreen" : "windowed",
-                    p->fs_frames);
-            if (d->animating)
-                fprintf(jf, "\"frame_bar\": \"%s\", ", fs ? "missed_and_interval" : "cpu_gpu_p95_and_missed");
-            json_num(jf, "interval_p50_ms", i50, false);
-            json_num(jf, "interval_p99_ms", i99, false);
-            fprintf(jf, "\"interval_source\": \"%s\", \"swap_intervals\": %ld, \"vsync_slots\": %ld, \"missed_vsyncs\": %ld, ",
-                    "swap", (long)p->sw_int.n, p->slots, p->missed);
-            { dv *sw = &p->sw_int; json_num(jf, "swap_interval_p50_ms", pct(sw, 50), false); json_num(jf, "swap_interval_p99_ms", pct(sw, 99), false); }
-            json_num(jf, "missed_pct", missed_pct, false);
-            fprintf(jf, "\"callback_intervals\": %ld, \"back_to_back_fps\": %.2f, \"back_to_back_fps_all\": %.2f, "
-                        "\"fps_intervals\": %ld, \"fps_from_run_frame\": %d, ",
-                    p->cb_slots, fps, fps_all, p->cont_n, b->owns ? BS_BENCH_FPS_RUN_START + 2 : 2);
-            json_num(jf, "callback_interval_p50_ms", pct(&p->cb_int, 50), false);
-            json_num(jf, "callback_interval_p99_ms", pct(&p->cb_int, 99), false);
-            json_num(jf, "cpu_p50_ms", c50, false);
-            json_num(jf, "cpu_p95_ms", c95, false);
-            json_num(jf, "gpu_p95_ms", g95, false);
-            json_num(jf, "cpu_gpu_p95_ms", t95, false);
-            json_num(jf, "latency_p50_ms", l50, false);
-            json_num(jf, "latency_p99_ms", l99, false);
-            fprintf(jf, "\"wake_events\": %ld, ", p->wakes);
-            json_num(jf, "wake_drain_max_ms", p->wake_max_ms, false);
-            fprintf(jf, "\"ctx_switches\": %ld, \"main_thread_ctx_switches\": %ld, ", p->sw_all, p->sw_main);
-            json_num(jf, "ctx_switches_per_s", sw_s, false);
-            fprintf(jf, "\"loop_wakeups\": %ld, ", p->sleeps);
-            fprintf(jf, "\"cards_shown\": %zu, \"cards_without_art\": %zu, \"card_frames_without_art\": %zu, "
-                    "\"card_art_ready_n\": %zu, ",
-                    p->cards_shown, p->cards_bare, p->card_frames_bare, p->art_lat.n);
-            json_num(jf, "card_art_ready_p50_ms", pct(&p->art_lat, 50), false);
-            json_num(jf, "card_art_ready_p95_ms", pct(&p->art_lat, 95), false);
-            json_num(jf, "card_art_ready_max_ms", pct(&p->art_lat, 100), false);
-            json_num(jf, "card_wait_all_p95_ms", wait_all(&p->art_lat, p->cards_shown, p->cards_bare, 95), false);
-            json_num(jf, "card_wait_all_p99_ms", wait_all(&p->art_lat, p->cards_shown, p->cards_bare, 99), false);
-            json_num(jf, "upload_frame_max_ms", p->upload_max_ms, false);
-            json_num(jf, "upload_frame_max_any_ms", p->upload_max_any_ms, false);
-            fprintf(jf, "\"returns\": %zu, \"return_frames\": %zu, \"return_new_storage\": %zu, ", p->returns,
-                    p->return_frames, p->return_makes);
-            fprintf(jf, "\"back_frames\": %ld, \"back_intervals\": %ld, \"back_missed_vsyncs\": %ld, ", p->back.frames,
-                    p->back.intervals, p->back.missed);
-            json_num(jf, "back_interval_max_ms", p->back.intervals ? p->back.longest_ms : NAN, false);
-            json_num(jf, "return_new_storage_max_ms", p->return_make_max_ms, false);
-            json_num(jf, "return_upload_frame_max_ms", p->return_frame_max_ms, false);
-            json_num(jf, "return_storage_before_ms", p->return_storage_ms >= 0 ? p->return_storage_ms : NAN, false);
-            {
-                bs_art_io_summary io;
-                bs_art_io_summarize_marks(p->io0, p->io1, false, &io);
-                fprintf(jf, "\"art_io\": ");
-                json_art_io(jf, &io);
-                fprintf(jf, ", ");
-            }
-            if (d->idle) {
-                fprintf(jf, "\"ctx_switches_by_thread\": [");
-                for (int k = 0; k < p->top_n; k++) {
-                    fprintf(jf, "%s{\"tid\": %lu, \"name\": ", k ? ", " : "", p->top[k].tid);
-                    json_str(jf, p->top[k].who.name);
-                    fprintf(jf, ", \"origin\": ");
-                    json_str(jf, p->top[k].who.origin);
-                    fprintf(jf, ", \"ours\": %s, \"ctx_switches\": %ld, \"loop\": %s}",
-                            p->top[k].who.ours ? "true" : "false", p->top[k].n,
-                            p->top[k].tid == b->main_tid ? "true" : "false");
-                }
-                fprintf(jf, "], ");
-                bool known = p->switches_known;
-                fprintf(jf, "\"own_ctx_switches\": %ld, ", p->split.ours);
-                json_num(jf, "own_ctx_switches_per_s", known ? bs_bench_split_ours_per_s(&p->split) : NAN, false);
-                fprintf(jf, "\"cursor_thread_ctx_switches\": %ld, ", p->split.compositor);
-                json_num(jf, "cursor_thread_ctx_switches_per_s",
-                         known ? bs_bench_split_compositor_per_s(&p->split) : NAN, false);
-                fprintf(jf, "\"driver_ctx_switches\": %ld, ", p->split.driver);
-                json_num(jf, "driver_ctx_switches_per_s", known ? bs_bench_split_driver_per_s(&p->split) : NAN,
-                         false);
-                fprintf(jf, "\"driver_threads\": %d, \"driver_threads_by_module\": ", p->split.driver_threads);
-                json_modules(jf, &p->split);
-                fprintf(jf, ", ");
-            }
-            if (b->pres_on) {
-                bs_bench_present_sum ps;
-                bs_bench_present_summarize(b->pres, b->pres_n, i, &ps);
-                fprintf(jf, "\"presentation\": {\"presented\": %ld, \"discarded\": %ld, \"unanswered\": %ld, "
-                            "\"zero_copy\": %ld, \"vsync\": %ld, \"hw_clock\": %ld, \"hw_completion\": %ld, "
-                            "\"same_refresh\": %ld, \"runs\": %ld, \"run_start_frames\": %ld, "
-                            "\"run_start_discarded\": %ld, \"run_start_same_refresh\": %ld, ",
-                        ps.presented, ps.discarded, ps.unanswered, ps.zero_copy, ps.vsync, ps.hw_clock,
-                        ps.hw_completion, ps.same_refresh, ps.runs, ps.start_frames, ps.start_discarded,
-                        ps.start_same_refresh);
-                json_num(jf, "zero_copy_pct", ps.presented ? 100.0 * (double)ps.zero_copy / (double)ps.presented : NAN,
-                         false);
-                json_num(jf, "discarded_gpu_ms", ps.discarded_gpu_ms, false);
-                json_num(jf, "run_start_discarded_gpu_ms_per_run",
-                         ps.runs ? ps.start_discarded_gpu_ms / (double)ps.runs : NAN, false);
-                fprintf(jf, "\"msc_slots\": %ld, \"msc_missed\": %ld, ", ps.msc_slots, ps.msc_missed);
-                json_num(jf, "swap_to_present_p50_ms", ps.latency_p50_ms >= 0 ? ps.latency_p50_ms : NAN, false);
-                json_num(jf, "swap_to_present_p95_ms", ps.latency_p95_ms >= 0 ? ps.latency_p95_ms : NAN, true);
-                fprintf(jf, "}, ");
-            }
-            json_num(jf, "gpu_busy_per_frame_ms", gpu_busy_per_frame(p), false);
-            json_num(jf, "gpu_clock_mhz_mean", p->mhz.n ? mean(&p->mhz) : NAN, false);
-            json_num(jf, "gpu_clock_top_mhz", p->mhz.n ? b->gpu_max_mhz : NAN, false);
-            json_num(jf, "gpu_clock_mhz_p50", p->mhz.n ? pct(&p->mhz, 50) : NAN, false);
-            json_num(jf, "process_cpu_pct", cpu_pct, !b->layers);
-            if (b->layers) {
-                fprintf(jf, "\"gpu_layers_ms\": {");
-                for (int l = 0; l < b->ncols; l++) {
-                    dv *ld = &p->layer[l];
-                    fprintf(jf, "%s\"%s\": {", l ? ", " : "", bs_gfx_layer_names[l]);
-                    json_num(jf, "mean", mean(ld), false);
-                    json_num(jf, "p95", pct(ld, 95), true);
-                    fprintf(jf, "}");
-                }
-                fprintf(jf, "}");
-            }
-            fprintf(jf, "}");
-        }
-    }
-    if (jf) {
-        fprintf(jf, "\n  ],\n");
-        bs_art_io_summary io; /* the whole run, the pipeline's checks at start included */
-        bs_art_io_summarize_marks(0, BS_ART_IO_MAX, true, &io);
-        fprintf(jf, "  \"art_io\": ");
-        json_art_io(jf, &io);
-        fprintf(jf, ",\n");
-    }
-
-    printf("\ncolumns: int = swap-to-swap ms between back-to-back frames (the compositor's callback stamps are in the JSON);\n"
-           "miss%% = missed vsyncs over vsync slots, from swap-to-swap intervals of back-to-back frames (> 1.5 periods);\n"
-           "cpu/gpu/c+g = frame CPU, GPU (GL_TIME_ELAPSED) and their sum, ms; lat = input to swap, ms;\n"
-           "cpu%% = process CPU as a share of one core; sw/s, mainsw = %s (all threads per\n"
-           "second, main thread total); late = frames swapped 600 ms or more into the phase (standby: BIGSCREEN_BENCH_STANDBY_GRACE_S).\n",
-           bs_bench_os_switches_label);
-    printf("\ncard art per phase: shown = cards that came on screen, bare = of them without their art (bare\n"
-           "frames: card draws without it), ready = ms from on screen to its art drawn, for the bare ones (p50/p95/max,\n"
-           "count), upload max = the loop's texture work in one animating frame (any frame), ms (0 with the upload thread):\n");
-    printf("%-12s %6s %6s %7s | %7s %7s %7s %5s | %6s %6s\n", "phase", "shown", "bare", "frames", "rdy50", "rdy95",
-           "rdymax", "n", "upmax", "(any)");
-    for (int i = 0; i < P_COUNT; i++) {
-        phase *p = &b->ph[i];
-        if (!p->ran || defs[i].silent)
-            continue;
-        printf("%-12s %6zu %6zu %7zu | %7.1f %7.1f %7.1f %5zu | %6.2f %6.2f\n", defs[i].name, p->cards_shown, p->cards_bare,
-               p->card_frames_bare, pct(&p->art_lat, 50), pct(&p->art_lat, 95), pct(&p->art_lat, 100), p->art_lat.n,
-               p->upload_max_ms, p->upload_max_any_ms);
-    }
-    for (int i = 0; i < P_COUNT; i++) {
-        phase *p = &b->ph[i];
-        if (!p->ran || !p->returns)
-            continue;
-        printf("\nthe way back from playback (ticket 41), %s: %zu returns (stand-in Player loads %u), %zu frames watched; "
-               "new storage on them %zu (slowest %.2f ms), the most a frame's texture work took %.2f ms; storage made "
-               "before the first frame back: %s\n",
-               defs[i].name, p->returns, bs_bench_player_loads(), p->return_frames, p->return_makes,
-               p->return_make_max_ms, p->return_frame_max_ms, p->return_storage_ms >= 0 ? "yes" : "none");
-        if (p->return_storage_ms >= 0)
-            printf("  (the slowest of that: %.2f ms)\n", p->return_storage_ms);
-    }
-    if (b->return_skipped)
-        printf("\nthe way back from playback (ticket 41) was not measured: Play showed a message (no Movie file\n"
-               "reachable through [[path_map]]), so the rest of the return phase and all of its bars are skipped\n");
-    bs_art_store_stats store;
-    if (bs_art_store_read_current(&store) && store.asked != BS_ART_STORE_FILES)
-        printf("\nart store (ticket 37b): %s%s, first open %.1f ms, first queries %.1f ms, import %s; %zu reads from "
-               "the store, %zu from the files, %zu imported this run (open = the lookup, read = the blob read)\n",
-               bs_art_store_names[store.kind], store.fell_back ? " (corrupt: fell back to the files)" : "",
-               store.open_ms, store.index_ms,
-               store.import_ms >= 0 ? (store.import_done ? "done this run" : "partial this run")
-                                    : (store.import_done ? "done before" : "none"),
-               store.hits, store.misses, store.imported);
-    printf("\nart I/O per phase (ticket 37; loads finished in the phase): files, ms in all, open+read share,\n"
-           "p95 ms of open, read, decode and upload (the exit log's \"art io:\" lines have the rest):\n");
-    printf("%-12s %6s %8s %6s | %7s %7s %7s %7s\n", "phase", "files", "ms", "o+r%", "open95", "read95", "dec95",
-           "up95");
-    for (int i = 0; i < P_COUNT; i++) {
-        phase *p = &b->ph[i];
-        if (!p->ran || p->io1 == p->io0)
-            continue;
-        bs_art_io_summary io;
-        bs_art_io_summarize_marks(p->io0, p->io1, false, &io);
-        const bs_art_io_cell *c = io.cell[BS_ART_IO_KINDS];
-        printf("%-12s %6zu %8.1f %6.1f | %7.3f %7.3f %7.3f %7.3f\n", defs[i].name, io.files[BS_ART_IO_KINDS],
-               io.total_ms, 100.0 * io.open_read_share, c[BS_ART_IO_OPEN].p95_ms, c[BS_ART_IO_READ].p95_ms,
-               c[BS_ART_IO_DECODE].p95_ms, c[BS_ART_IO_UPLOAD].p95_ms);
-    }
-    if (b->layers) {
-        printf("\nGPU ms per frame by layer (mean/p95):\n%-12s", "phase");
-        for (int l = 0; l < b->ncols; l++)
-            printf(" %11s", bs_gfx_layer_names[l]);
-        printf("\n");
-        for (int i = 0; i < P_COUNT; i++) {
-            if (!b->ph[i].ran || !b->ph[i].layer[0].n)
-                continue;
-            printf("%-12s", defs[i].name);
-            for (int l = 0; l < b->ncols; l++) {
-                dv *d = &b->ph[i].layer[l];
-                printf(" %5.2f/%5.2f", mean(d), pct(d, 95));
-            }
-            printf("\n");
-        }
-    }
-    bool busy_known = false;
-    for (int i = 0; i < P_COUNT; i++)
-        busy_known = busy_known || (b->ph[i].ran && !isnan(gpu_busy_per_frame(&b->ph[i])));
-    if (busy_known) {
-        /* Ticket 42: a GL timer spans whatever else the GPU ran meanwhile
-         * (the compositor, preempting); the kernel's count is ours only,
-         * the upload thread's work included. */
-        printf("\nGPU busy, this process only (the kernel's per-client count, the upload thread's included),\n"
-               "ms a frame drawn, against the GL timer's mean (which also spans other processes' work):\n");
-        for (int i = 0; i < P_COUNT; i++) {
-            const phase *p = &b->ph[i];
-            if (p->ran && p->frames > 0 && !isnan(gpu_busy_per_frame(p)))
-                printf("  %-12s busy %5.2f, timer mean %5.2f\n", defs[i].name, gpu_busy_per_frame(p), mean(&p->gpu));
-        }
-    }
-    bool clock_known = false;
-    for (int i = 0; i < P_COUNT; i++)
-        clock_known = clock_known || (b->ph[i].ran && b->ph[i].mhz.n);
-    if (clock_known) {
-        /* Ticket 42: the GPU's governor clocks down when the GPU has little
-         * to do (KWin not compositing us, for one), and the same frame then
-         * takes longer: gpu ms are time, not work. */
-        printf("\nGPU clock while each frame runs (sysfs, sampled at its swap), MHz mean and p50 of a %.0f top, beside\n"
-               "the GPU ms mean/p95 (the same work takes longer at a lower clock):\n", b->gpu_max_mhz);
-        for (int i = 0; i < P_COUNT; i++) {
-            phase *p = &b->ph[i];
-            if (p->ran && p->mhz.n)
-                printf("  %-12s %5.0f / %5.0f MHz; gpu %5.2f/%5.2f\n", defs[i].name, mean(&p->mhz), pct(&p->mhz, 50),
-                       mean(&p->gpu), pct(&p->gpu, 95));
-        }
-    }
-    if (b->pres_on) {
-        /* Tickets 42 and 43: what the compositor did with each frame. */
-        printf("\npresentation feedback (the compositor's, per frame): presented or discarded (replaced before it\n"
-               "was shown); zero copy = scanned out from our buffer (no composite; KWin sets it from 6.8 on, never\n"
-               "before); vsync = presented at a vblank;\n"
-               "2-in-1 = presented in the refresh the frame before already was (an extra frame); run start = a\n"
-               "run's frames 2-%d (KWin answers their callbacks early); missed = vblanks between frames of a run\n"
-               "with no new frame, by the compositor's counter; light = swap to presented, p50/p95 ms:\n",
-               BS_BENCH_PRESENT_RUN_START_LAST);
-        for (int i = 0; i < P_COUNT; i++) {
-            const phase *p = &b->ph[i];
-            if (!p->ran || !p->frames)
-                continue;
-            bs_bench_present_sum ps;
-            bs_bench_present_summarize(b->pres, b->pres_n, i, &ps);
-            double pp = ps.presented ? 100.0 / (double)ps.presented : 0;
-            printf("  %-12s presentation: %ld presented, %ld discarded%s, zero-copy %.0f%%, vsync %.0f%%, "
-                   "hw-clock %.0f%%, hw-completion %.0f%%, 2-in-1 %ld; run start: %ld frames, %ld discarded, %ld "
-                   "2-in-1, GPU thrown away %.2f ms/run; missed %ld/%ld; light %.1f/%.1f\n",
-                   defs[i].name, ps.presented, ps.discarded, ps.unanswered ? " (some unanswered)" : "",
-                   pp * (double)ps.zero_copy, pp * (double)ps.vsync, pp * (double)ps.hw_clock,
-                   pp * (double)ps.hw_completion, ps.same_refresh, ps.start_frames, ps.start_discarded,
-                   ps.start_same_refresh, ps.runs ? ps.start_discarded_gpu_ms / (double)ps.runs : 0, ps.msc_missed,
-                   ps.msc_slots, ps.latency_p50_ms, ps.latency_p95_ms);
-        }
-    }
-    capacity_report(b, jf);
-    printf("\nwake events and the longest drain (workers into the core, on the loop thread):\n");
-    for (int i = 0; i < P_COUNT; i++)
-        if (b->ph[i].ran && b->ph[i].wakes)
-            printf("  %-12s %ld wakes, longest %.1f ms\n", defs[i].name, b->ph[i].wakes, b->ph[i].wake_max_ms);
-    for (int i = 0; i < P_COUNT; i++) {
-        const phase *p = &b->ph[i];
-        if (!p->ran || !defs[i].idle)
-            continue;
-        double s = secs(p);
-        printf("\n%s: the loop woke %ld times (%.2f/s). Threads by %s, most first:\n", defs[i].name, p->sleeps,
-               s > 0 ? (double)p->sleeps / s : 0, bs_bench_os_switches_label);
-        if (!p->top_n)
-            printf("  none\n");
-        for (int k = 0; k < p->top_n; k++)
-            printf("  %6ld  %6.2f/s  tid %-8lu %s [%s]%s\n", p->top[k].n, s > 0 ? (double)p->top[k].n / s : 0,
-                   p->top[k].tid, p->top[k].who.name, p->top[k].who.compositor ? "compositor cursor"
-                                            : p->top[k].who.ours  ? "ours"
-                                                                  : "driver/OS",
-                   p->top[k].tid == b->main_tid ? " [the loop]" : "");
-        if (p->switches_known) {
-            char mods[512];
-            modules_text(&p->split, mods, sizeof mods);
-            printf("  bigscreen's own threads %.2f/s; driver/OS threads %.2f/s, %d at >= %.0f/s: %s\n",
-                   bs_bench_split_ours_per_s(&p->split), bs_bench_split_driver_per_s(&p->split),
-                   p->split.driver_threads, BS_BENCH_DRIVER_ACTIVE_PER_S, mods);
-            printf("  SDL's Wayland cursor thread (compositor-driven, outside the bar) %.2f/s\n",
-                   bs_bench_split_compositor_per_s(&p->split));
-        }
-    }
-    printf("\ndriver baseline (one plain GL window and context, before the renderer and workers): ");
-    if (!b->base_from) {
-        printf("baseline unknown\n");
-    } else if (b->base_split.secs > 0) {
-        char mods[512];
-        modules_text(&b->base_split, mods, sizeof mods);
-        printf("%d driver/OS threads at >= %.0f/s, %.2f/s in all, over %.1f s here: %s\n", b->drv_base.threads,
-               BS_BENCH_DRIVER_ACTIVE_PER_S, b->drv_base.rate, b->base_split.secs, mods);
-    } else {
-        printf("%d driver/OS threads, %.2f/s, from %s\n", b->drv_base.threads, b->drv_base.rate, b->base_from);
-    }
-    if (b->base_from)
-        printf("  the guard fails on more such threads while idle, or a rate over baseline x %.2f + %.1f/s (%.2f/s)\n",
-               BS_BENCH_DRIVER_RATE_FACTOR, BS_BENCH_DRIVER_RATE_SLACK_PER_S,
-               bs_bench_driver_rate_limit(b->drv_base.rate));
-    printf("\ncold start to the first Home frame with cards: ");
-    if (b->cold_ms < 0)
-        printf("never reached Home with cards\n");
-    else if (b->base_pause_ms > 0)
-        printf("%.0f ms (less the %.0f ms driver baseline sample, plus the %.0f ms of the core's opening it hid)\n",
-               b->cold_ms, b->base_pause_ms, b->cold_hidden_ms);
-    else
-        printf("%.0f ms\n", b->cold_ms);
-    add_bar(bars, &nb, "load", "cold start to Home", b->cold_ms < 0 ? NAN : b->cold_ms, COLD_START_BAR_MS, "ms",
-            b->cold_ms >= 0 && b->cold_ms < COLD_START_BAR_MS ? V_PASS : V_FAIL,
-            b->cold_ms < 0 ? "Home never showed cards (sync the catalog first)" : NULL);
-    if (b->standby_s <= 0)
-        add_bar(bars, &nb, "standby", "frames drawn in standby", NAN, 0, "", V_SKIP,
-                "not run: set BIGSCREEN_BENCH_STANDBY_S on the machine with the TV");
-    if (b->writes_known) /* ticket 85: the script must not change the Household's state */
-        add_bar(bars, &nb, "run", "rows of the Household's state written to state.db", (double)(b->writes1 - b->writes0),
-                0, "", bs_bench_state_untouched(b->writes0, b->writes1) ? V_PASS : V_FAIL,
-                bs_bench_state_untouched(b->writes0, b->writes1)
-                    ? NULL
-                    : "a sort, filter, Watch State, follow or track choice was saved during the run");
-    if (!b->complete) /* ticket 80: the phases so far may all hold; the run doesn't */
-        add_bar(bars, &nb, "run", "the script ran to its end", NAN, NAN, "", V_FAIL, b->stop_note);
-
-    if (b->trace_path) {
-        bs_osfile_replace trace;
-        if (bs_osfile_replace_begin(&trace, b->trace_path, 0666) == 0) {
-            FILE *tf = trace.file;
-            fprintf(tf, "phase begin_ms cpu_ms gpu_ms swap_ms interval_ms wait_from_ms wait_to_ms callback_stamp_ms\n");
-            for (size_t i = 0; i < b->trace_n; i++) {
-                const trace_rec *t = &b->trace[i];
-                fprintf(tf, "%s %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f", t->phase >= 0 ? defs[t->phase].name : "-", t->begin,
-                        t->cpu, t->gpu, t->swap, t->interval, t->w0, t->w1, t->cb);
-                fprintf(tf, " draws=%ld", t->draws);
-                for (int l = 0; b->layers && l < b->ncols; l++)
-                    fprintf(tf, " %s=%.2f", bs_gfx_layer_names[l], t->layer[l]);
-                if (b->layers) { /* the upload thread's batches during the frame, CPU ms (ticket 42) */
-                    double up = 0;
-                    for (size_t k = 0; k < b->up_t0.n; k++) {
-                        double lo = b->up_t0.v[k] > t->begin ? b->up_t0.v[k] : t->begin;
-                        double hi = b->up_t1.v[k] < t->swap ? b->up_t1.v[k] : t->swap;
-                        up += hi > lo ? hi - lo : 0;
-                    }
-                    fprintf(tf, " upcpu=%.2f", up);
-                }
-                if (b->pres_on && i < b->pres_n) { /* tickets 42, 43 */
-                    const bs_bench_present *r = &b->pres[i];
-                    fprintf(tf, " run=%ld present=%s present_ms=%.2f msc=%llu flags=0x%x", r->run,
-                            r->state == BS_BENCH_PRESENT_SHOWN       ? "P"
-                            : r->state == BS_BENCH_PRESENT_DISCARDED ? "D"
-                                                                     : "-",
-                            r->time_ms, r->msc, r->flags);
-                }
-                fprintf(tf, "\n");
-            }
-            bs_osfile_replace_commit(&trace, false);
-        }
-    }
-    bool all = true;
-    printf("\nbars:\n");
-    if (jf)
-        fprintf(jf, "  \"bars\": [\n");
-    int json_bars = 0;
-    for (int i = 0; i < nb; i++) {
-        const bar *r = &bars[i];
-        if (r->v == V_INFO && isnan(r->value)) { /* a list, not a number */
-            printf("  info  %-12s %s: %s\n", r->phase, r->what, r->note);
-            continue;
-        }
-        /* Information with a number (ticket 60: fullscreen's CPU+GPU p95, the
-         * capacity diagnostic): shown against the limit, not judged. */
-        const char *vs = r->v == V_PASS ? "PASS" : r->v == V_FAIL ? "FAIL" : r->v == V_INFO ? "info" : "skip";
-        if (r->v == V_FAIL)
-            all = false;
-        printf("  %s  %-12s %-52s ", vs, r->phase, r->what);
-        if (isnan(r->value))
-            printf("n/a");
-        else
-            printf("%.2f%s (limit %.2f%s%s)", r->value, r->unit, r->limit, r->unit, r->v == V_INFO ? ", not judged" : "");
-        if (r->note)
-            printf("  [%s]", r->note);
-        printf("\n");
-        if (jf) {
-            fprintf(jf, "%s    {\"phase\": \"%s\", \"bar\": ", json_bars++ ? ",\n" : "", r->phase);
-            json_str(jf, r->what);
-            fprintf(jf, ", ");
-            json_num(jf, "value", r->value, false);
-            json_num(jf, "limit", r->limit, false);
-            if (r->note) {
-                fprintf(jf, "\"note\": ");
-                json_str(jf, r->note);
-                fprintf(jf, ", ");
-            }
-            fprintf(jf, "\"result\": \"%s\"}", vs);
-        }
-    }
-    if (jf && json_bars)
-        fprintf(jf, "\n");
-    printf("\n%s\n", all ? "bench: all bars held" : "bench: BARS FAILED");
-    if (jf) {
-        fprintf(jf, "  ],\n  \"complete\": %s, ", b->complete ? "true" : "false");
-        if (!b->complete) {
-            fprintf(jf, "\"stopped\": ");
-            json_str(jf, b->stop_note);
-            fprintf(jf, ", ");
-        }
-        /* What the JSON can say: the write's own outcome is known after it. */
-        fprintf(jf, "\"pass\": %s\n}\n", bs_bench_run_passes(all, b->complete, b->gave_up, true) ? "true" : "false");
-    }
-    bool written = jf && bs_osfile_replace_commit(&json, false) == 0;
     if (written)
-        printf("JSON written to %s\n", b->json_path);
+        fprintf(out, "JSON written to %s\n", b->json_path);
     else /* ticket 81: an older JSON there may say "pass" */
-        printf("couldn't write %s: the run fails (BIGSCREEN_BENCH_JSON says where it goes)\n", b->json_path);
-    bool pass = bs_bench_run_passes(all, b->complete, b->gave_up, written);
+        fprintf(out, "couldn't write %s: the run fails (BIGSCREEN_BENCH_JSON says where it goes)\n", b->json_path);
+    bool pass = bs_bench_run_passes(bs_bench_report_held(r), b->complete, b->gave_up, written);
+    free(r);
     return pass;
+}
+
+/* ---- For tests (bench_testing.h) ------------------------------------------- */
+
+/* n made-up samples between lo and lo + span, in a scrambled order. */
+static void fixture_fill(dv *d, size_t n, double lo, double span)
+{
+    for (size_t i = 0; i < n; i++)
+        dv_push(d, lo + span * (double)((i * 37 + 11) % 101) / 100.0);
+}
+
+static void fixture_frames(phase *p, double t0, double secs, long frames, double period, double late_every)
+{
+    p->ran = true;
+    p->t0 = t0;
+    p->t1 = t0 + secs * 1000.0;
+    p->cpu0_ms = 1000.0 + t0 / 10.0;
+    p->cpu1_ms = p->cpu0_ms + secs * 37.3;
+    p->gpu0_ms = 500.0;
+    p->gpu1_ms = 500.0 + (double)frames * 2.17;
+    p->frames = frames;
+    p->sw_all = frames * 3 + 7;
+    p->sw_main = frames + 3;
+    p->wakes = frames / 9 + 1;
+    p->wake_max_ms = 1.37;
+    p->sleeps = frames / 17 + 2;
+    long iv = frames > 1 ? frames - 1 : 0;
+    dv ivs = {0};
+    fixture_fill(&ivs, (size_t)iv, period * 0.93, period * 0.19);
+    if (late_every > 0 && iv > 0)
+        for (long k = 0; k < iv; k += (long)late_every)
+            ivs.v[k] = period * 2.11; /* a late frame now and then */
+    /* Every fifth interval is a run's second frame (not counted for the
+     * frame rate, with the frame callback); the rest come later in a run. */
+    for (size_t k = 0; k < ivs.n; k++)
+        bs_bench_frames_add(&p->fr, period, ivs.v[k], k % 5 == 0 ? 2 : 5, true);
+    free(ivs.v);
+    fixture_fill(&p->cb_int, (size_t)(iv / 2), period * 0.97, period * 0.07);
+    p->cb_slots = (long)p->cb_int.n;
+    fixture_fill(&p->cpu, (size_t)frames, 1.21, 3.43);
+    fixture_fill(&p->gpu, (size_t)frames, 0.83, 2.71);
+    fixture_fill(&p->tot, (size_t)frames, 2.13, 5.29);
+    fixture_fill(&p->lat, (size_t)(frames / 4), 9.7, 13.1);
+    fixture_fill(&p->mhz, (size_t)frames, 351.0, 517.0);
+    p->cards_shown = (size_t)frames / 3;
+    p->cards_bare = (size_t)frames / 11;
+    p->card_frames_bare = (size_t)frames / 7;
+    fixture_fill(&p->art_lat, p->cards_bare, 23.3, 171.7);
+    p->upload_max_ms = 1.93;
+    p->upload_max_any_ms = 4.17;
+    p->return_storage_ms = -1;
+}
+
+bs_bench *bs_bench_fixture(const char *json_path)
+{
+    bs_bench *b = bs_xcalloc(1, sizeof *b);
+    b->owns = true;
+    b->pacing = "from the frame callback";
+    b->pacing_json = "frame_callback";
+    b->hz = 59.94;
+    b->period_ms = 1000.0 / b->hz;
+    b->json_path = bs_xstrdup(json_path);
+    b->timer_queries = true;
+    b->no_gl = true;
+    b->cur = -1;
+    b->last_phase = P_HIDDEN;
+    b->last_q = -1;
+    b->main_tid = 4242;
+    b->base = 0;
+    b->complete = true;
+    b->writes_known = true;
+    b->writes0 = b->writes1 = 5;
+    b->base_from = "in-process";
+    b->base_pause_ms = 3512.3;
+    b->cold_ms = 812.7;
+    b->cold_hidden_ms = 41.3;
+    b->gpu_max_mhz = 1150;
+    bs_bench_split_init(&b->base_split, 3.0);
+    bs_bench_split_add(&b->base_split, "kwin_way:gdrv0", false, 31);
+    bs_bench_split_add(&b->base_split, "llvmpipe-0", false, 2);
+    b->drv_base = bs_bench_split_driver(&b->base_split);
+    b->capacity = true;
+    b->clocks = (bs_bench_gpu_clocks){.known = true, .driver = "i915", .min_mhz = 1150, .max_mhz = 1150,
+                                      .floor_mhz = 350, .top_mhz = 1150,
+                                      .min_path = "/sys/class/drm/card1/gt_min_freq_mhz",
+                                      .max_path = "/sys/class/drm/card1/gt_max_freq_mhz"};
+    double per = b->period_ms;
+
+    fixture_frames(&b->ph[P_LOAD], 0, 9.3, 83, per, 0);
+    fixture_frames(&b->ph[P_IDLE], 9300, 10.0, 0, per, 0);
+    phase *idle = &b->ph[P_IDLE];
+    idle->switches_known = true;
+    bs_bench_split_init(&idle->split, 10.0);
+    bs_bench_split_add(&idle->split, "bigscreen", true, 3);
+    bs_bench_split_add(&idle->split, "kwin_way:gdrv0", false, 97);
+    bs_bench_split_add(&idle->split, "kwin_way:sh0", false, 4);
+    bs_bench_split_add_compositor(&idle->split, 14);
+    idle->top[0] = (thread_wakes){.tid = 5001, .n = 97, .who = {.name = "kwin_way:gdrv0", .origin = "kwin_way:gdrv0"}};
+    idle->top[1] = (thread_wakes){.tid = 5002, .n = 14,
+                                  .who = {.name = "wl_cursor_surfa", .origin = "wl_cursor_surfa", .compositor = true}};
+    idle->top[2] = (thread_wakes){.tid = 4242, .n = 3, .who = {.name = "bigscreen", .origin = "bigscreen", .ours = true}};
+    idle->top_n = 3;
+    idle->cpu1_ms = idle->cpu0_ms + 41.7;
+    fixture_frames(&b->ph[P_HOME_SCROLL], 19300, 7.9, 431, per, 97);
+    fixture_frames(&b->ph[P_HOME_FANART], 27200, 10.6, 389, per, 0);
+    b->ph[P_HOME_FANART].fs_frames = b->ph[P_HOME_FANART].frames; /* fullscreen */
+    fixture_frames(&b->ph[P_MOVIES_GRID], 40300, 17.4, 1003, per, 211);
+    fixture_frames(&b->ph[P_FAST_SCROLL], 60200, 26.1, 1489, per, 0);
+    fixture_frames(&b->ph[P_PAGES], 86300, 19.5, 613, per, 0);
+    fixture_frames(&b->ph[P_RETURN], 105800, 31.5, 1121, per, 0);
+    phase *ret = &b->ph[P_RETURN];
+    ret->returns = 3;
+    ret->return_frames = 180;
+    ret->return_makes = 0;
+    ret->return_make_max_ms = 0;
+    ret->return_frame_max_ms = 0.71;
+    ret->return_storage_ms = 2.33;
+    for (int k = 0; k < 180; k++)
+        bs_bench_back_add(&ret->back, k % 60 == 0 ? -1 : k == 97 ? per * 2.07 : per * 1.01, per);
+    fixture_frames(&b->ph[P_HIDDEN], 137300, 5.8, 0, per, 0);
+
+    /* Presentation feedback for the first frames of home-scroll and pages. */
+    b->pres_on = true;
+    b->pres_cap = 64;
+    b->pres = bs_xcalloc(b->pres_cap, sizeof *b->pres);
+    for (int k = 0; k < 40; k++) {
+        bs_bench_present *r = &b->pres[b->pres_n++];
+        int ph = k < 24 ? P_HOME_SCROLL : P_PAGES;
+        *r = (bs_bench_present){.phase = ph, .run = k < 24 ? k + 1 : k - 23, .swap_ms = 19300 + k * per,
+                                .gpu_ms = 1.3 + 0.01 * k, .refresh_ms = per,
+                                .state = k % 9 == 4 ? BS_BENCH_PRESENT_DISCARDED : BS_BENCH_PRESENT_SHOWN,
+                                .msc = 1000 + (unsigned long long)k + (k > 30), .flags = BS_BENCH_PRESENT_VSYNC |
+                                (k % 3 ? BS_BENCH_PRESENT_ZERO_COPY : 0u)};
+        r->time_ms = r->state == BS_BENCH_PRESENT_SHOWN ? r->swap_ms + 7.3 + 0.37 * (double)(k % 7) : -1;
+    }
+    return b;
 }

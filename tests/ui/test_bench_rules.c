@@ -539,15 +539,16 @@ static void test_one_late_frame_back_fails_however_many_frames_were_fine(void)
     for (int i = 0; i < 59; i++)
         bs_bench_back_add(&b, p, p);
     CHECK_INT(b.frames, 60);
-    CHECK_INT(b.intervals, 59);
+    CHECK_INT(b.fr.intervals, 59);
     CHECK(bs_bench_back_judge(&b, 3) == BS_BENCH_BACK_PASS);
     bs_bench_back_add(&b, 2.1 * p, p);
-    CHECK_INT(b.missed, 1);
+    CHECK_INT(b.fr.missed, 1);
     CHECK(b.longest_ms == 2.1 * p);
     CHECK(bs_bench_back_judge(&b, 3) == BS_BENCH_BACK_FAIL); /* 1 of ~1,000 slots would have passed the 1% bar */
     CHECK(bs_bench_back_judge(&b, 0) == BS_BENCH_BACK_SKIP); /* the playback screen never came up */
     bs_bench_back none = {.frames = 4};
     CHECK(bs_bench_back_judge(&none, 3) == BS_BENCH_BACK_SKIP);
+    bs_bench_frames_free(&b.fr);
 }
 
 /* Ticket 85 (US-4): the script checks the Screen Model where it matters. */
@@ -702,35 +703,41 @@ static void test_state_writes_fail_and_a_return_that_never_played_is_skipped(voi
     CHECK(!bs_bench_return_skipped(3));
 }
 
+static double core_only(double from, double to, double at, double done)
+{
+    const bs_bench_join j[] = {{at, done}};
+    return bs_bench_cold_hidden_ms(from, to, j, 1);
+}
+
 /* Ticket 86 (US-5): the cold start counts the core's opening the baseline
  * sample hid. The sample runs 1000-4500 on the loop clock (3.5 s); the
  * window path reaches the core's join at 4700, so without the sample it
  * would have been there at 1200. */
 static void test_a_core_faster_than_the_window_path_adds_nothing(void)
 {
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 800) == 0);  /* done before the sample */
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 1150) == 0); /* done before the plain join */
+    CHECK(core_only(1000, 4500, 4700, 800) == 0);  /* done before the sample */
+    CHECK(core_only(1000, 4500, 4700, 1150) == 0); /* done before the plain join */
 }
 
 static void test_a_core_finishing_inside_the_pause_adds_what_the_window_would_have_waited(void)
 {
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 3000) == 1800); /* plain: join 1200, waits to 3000 */
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 4500) == 3300);
+    CHECK(core_only(1000, 4500, 4700, 3000) == 1800); /* plain: join 1200, waits to 3000 */
+    CHECK(core_only(1000, 4500, 4700, 4500) == 3300);
 }
 
 static void test_a_core_slower_than_the_window_path_adds_the_whole_pause(void)
 {
     /* The loop waited 500 ms at the join (measured); a plain launch would
      * have waited 4000. */
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 5200) == 3500);
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, 4600) == 3400);
+    CHECK(core_only(1000, 4500, 4700, 5200) == 3500);
+    CHECK(core_only(1000, 4500, 4700, 4600) == 3400);
 }
 
 static void test_no_pause_or_unknown_times_add_nothing(void)
 {
-    CHECK(bs_bench_cold_hidden_ms(0, 0, 4700, 5200) == 0); /* BIGSCREEN_BENCH_DRIVER_BASELINE: no sample */
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, -1, 3000) == 0);
-    CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, -1) == 0);
+    CHECK(core_only(0, 0, 4700, 5200) == 0); /* BIGSCREEN_BENCH_DRIVER_BASELINE: no sample */
+    CHECK(core_only(1000, 4500, -1, 3000) == 0);
+    CHECK(core_only(1000, 4500, 4700, -1) == 0);
 }
 
 /* Ticket 79b (US-20): kscreen-doctor is looked for on PATH first. */
@@ -748,8 +755,121 @@ static void test_a_command_is_found_on_path_or_not(void)
     CHECK(!bs_bench_path_has("", "x", fake_exec, "/x"));
 }
 
+/* The Display adapter's opener, joined first (bs_workers_start, at 4600),
+ * then the core (at the workers stage). */
+static void test_an_adapter_slower_than_the_core_and_the_window_path_adds_the_whole_pause(void)
+{
+    /* The adapter is done at 5500, after the core (3000) and after the
+     * window reached it (4600); the window then works 100 ms to the core's
+     * join at 5600. Without the pause it would still have waited for the
+     * adapter until 5500: all of the sample was hidden. */
+    const bs_bench_join slow[] = {{4600, 5500}, {5600, 3000}};
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, slow, 2) == 3500);
+    /* The adapter inside the pause (3000), the core earlier: the plain
+     * window reaches the adapter at 1100, waits to 3000. */
+    const bs_bench_join inside[] = {{4600, 3000}, {4700, 800}};
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, inside, 2) == 1900);
+    /* Both inside, the core later: after the adapter (3000) and 100 ms of
+     * work the plain window reaches the core at 3100, waits to 4000. */
+    const bs_bench_join both[] = {{4600, 3000}, {4700, 4000}};
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, both, 2) == 2800);
+    /* Opened on the main thread (no wait), the core as before. */
+    const bs_bench_join main_thread[] = {{4600, -1}, {4700, 3000}};
+    CHECK(bs_bench_cold_hidden_ms(1000, 4500, main_thread, 2) == core_only(1000, 4500, 4700, 3000));
+}
+
+/* Ticket 93 (US-15): the frame accounting, from synthetic interval lists.
+ * -1 marks a frame after a sleep (or the first): no interval, a new run. */
+static const double P = 1000.0 / 60;
+
+static void feed(bs_bench_frames *f, const double *frames, size_t n, bool frame_callback)
+{
+    long run = 0;
+    for (size_t i = 0; i < n; i++) {
+        bool back = frames[i] >= 0;
+        run = bs_bench_run_place(run, back);
+        if (back)
+            bs_bench_frames_add(f, P, frames[i], run, frame_callback);
+    }
+}
+
+static void test_frame_accounting_on_time_and_a_run_start(void)
+{
+    double on_time[11] = {-1};
+    for (int i = 1; i < 11; i++)
+        on_time[i] = P;
+    bs_bench_frames f = {0};
+    feed(&f, on_time, 11, true);
+    CHECK_INT(f.intervals, 10);
+    CHECK_INT(f.slots, 10);
+    CHECK_INT(f.missed, 0);
+    CHECK_INT(f.fps_intervals, 7); /* the run's frames 2-4 are its start: from the 5th on */
+    CHECK(fabs(bs_bench_frames_fps(&f, true) - 60) < 1e-9);
+    bs_bench_frames_free(&f);
+    feed(&f, on_time, 11, false); /* swap interval 1: every interval counts */
+    CHECK_INT(f.fps_intervals, 10);
+    bs_bench_frames_free(&f);
+}
+
+static void test_frame_accounting_a_late_frame_and_a_stall(void)
+{
+    const double frames[] = {-1, P, P, 2.0 * P, P, 4.3 * P, P};
+    bs_bench_frames f = {0};
+    feed(&f, frames, sizeof frames / sizeof frames[0], false);
+    CHECK_INT(f.intervals, 6);
+    CHECK_INT(f.slots, 1 + 1 + 2 + 1 + 4 + 1);
+    CHECK_INT(f.missed, 1 + 3); /* the late frame missed one, the stall three */
+    CHECK(fabs(bs_bench_frames_missed_pct(&f) - 40) < 1e-9);
+    CHECK(fabs(bs_bench_frames_fps(&f, false) - 1000.0 * 6 / (10.3 * P)) < 1e-9);
+    bs_bench_frames_free(&f);
+    CHECK_INT(bs_bench_interval_slots(0.4 * P, P), 1); /* faster than the display: still a slot */
+    CHECK_INT(bs_bench_interval_missed(1.5 * P, P), 0);
+}
+
+static void test_frame_accounting_a_sleep_between_starts_a_new_run(void)
+{
+    const double frames[] = {-1, P, P, -1, P, P, P, P};
+    bs_bench_frames f = {0};
+    feed(&f, frames, sizeof frames / sizeof frames[0], true);
+    CHECK_INT(f.intervals, 6); /* nothing across the sleep */
+    CHECK_INT(f.fps_intervals, 1); /* runs of 3 and 5 frames: only the second's 5th counts */
+    CHECK(fabs(bs_bench_pct(f.iv, f.iv_n, 99) - P) < 1e-9);
+    bs_bench_frames_free(&f);
+    CHECK_INT(bs_bench_run_place(7, true), 8);
+    CHECK_INT(bs_bench_run_place(7, false), 1);
+}
+
+static void test_the_one_percentile_is_nearest_rank(void)
+{
+    double v[] = {5, 1, 4, 2, 3};
+    CHECK(bs_bench_pct(v, 5, 50) == 3);
+    CHECK(bs_bench_pct(v, 5, 99) == 5);
+    CHECK(bs_bench_pct(v, 5, 0) == 1);
+    CHECK(isnan(bs_bench_pct(v, 0, 50)));
+    double w[] = {20, 10};
+    CHECK(bs_bench_pct_with_zeros(w, 2, 3, 50) == 0); /* three ready cards count 0 ms */
+    CHECK(bs_bench_pct_with_zeros(w, 2, 3, 99) == 20);
+    CHECK(isnan(bs_bench_pct_with_zeros(w, 0, 0, 50)));
+    /* The presentation summary's swap-to-present latency uses it too: 15
+     * presented frames 1..15 ms late, p95 is the 15th (the rounded
+     * p * (n - 1) it used before gave the 14th). */
+    bs_bench_present r[15];
+    for (int i = 0; i < 15; i++)
+        r[i] = (bs_bench_present){.phase = 0, .run = 1, .swap_ms = 100.0 * i, .state = BS_BENCH_PRESENT_SHOWN,
+                                  .time_ms = 100.0 * i + 1 + i, .refresh_ms = 16.7};
+    bs_bench_present_sum s;
+    bs_bench_present_summarize(r, 15, 0, &s);
+    CHECK(s.latency_p95_ms == 15);
+    CHECK(s.latency_p50_ms == 8);
+}
+
 int main(void)
 {
+    RUN(test_frame_accounting_on_time_and_a_run_start);
+    RUN(test_frame_accounting_a_late_frame_and_a_stall);
+    RUN(test_frame_accounting_a_sleep_between_starts_a_new_run);
+    RUN(test_the_one_percentile_is_nearest_rank);
+    RUN(test_an_adapter_slower_than_the_core_and_the_window_path_adds_the_whole_pause);
     RUN(test_a_command_is_found_on_path_or_not);
     RUN(test_a_core_faster_than_the_window_path_adds_nothing);
     RUN(test_a_core_finishing_inside_the_pause_adds_what_the_window_would_have_waited);

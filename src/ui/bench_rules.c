@@ -224,13 +224,6 @@ static int cmp_double(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-static double sorted_pct(const double *v, size_t n, double p)
-{
-    if (!n)
-        return -1;
-    size_t k = (size_t)(p / 100.0 * (double)(n - 1) + 0.5);
-    return v[k < n ? k : n - 1];
-}
 
 void bs_bench_present_summarize(const bs_bench_present *recs, size_t n, int phase, bs_bench_present_sum *out)
 {
@@ -284,9 +277,8 @@ void bs_bench_present_summarize(const bs_bench_present *recs, size_t n, int phas
         prev_i = i;
     }
     if (nlat) {
-        qsort(lat, nlat, sizeof *lat, cmp_double);
-        out->latency_p50_ms = sorted_pct(lat, nlat, 50);
-        out->latency_p95_ms = sorted_pct(lat, nlat, 95);
+        out->latency_p50_ms = bs_bench_pct(lat, nlat, 50);
+        out->latency_p95_ms = bs_bench_pct(lat, nlat, 95);
     } else {
         out->latency_p50_ms = out->latency_p95_ms = -1;
     }
@@ -403,11 +395,77 @@ double bs_bench_cpu_pct(double cpu_ms, double wall_ms) { return wall_ms > 0 ? 10
 
 bool bs_bench_idle_cpu_ok(double cpu_pct) { return cpu_pct < BS_BENCH_IDLE_CPU_BAR_PCT; }
 
+long bs_bench_interval_slots(double interval_ms, double period_ms)
+{
+    double slots = period_ms > 0 ? floor(interval_ms / period_ms + 0.5) : 1;
+    return slots < 1 ? 1 : (long)slots;
+}
+
 long bs_bench_interval_missed(double interval_ms, double period_ms)
 {
     if (!(period_ms > 0) || !(interval_ms > 1.5 * period_ms))
         return 0;
-    return (long)floor(interval_ms / period_ms + 0.5) - 1;
+    return bs_bench_interval_slots(interval_ms, period_ms) - 1;
+}
+
+long bs_bench_run_place(long before, bool back_to_back) { return back_to_back ? before + 1 : 1; }
+
+void bs_bench_frames_add(bs_bench_frames *f, double period_ms, double interval_ms, long run_place,
+                         bool frame_callback)
+{
+    if (f->iv_n == f->iv_cap) {
+        size_t cap = f->iv_cap ? f->iv_cap * 2 : 256;
+        double *iv = realloc(f->iv, cap * sizeof *iv);
+        if (!iv)
+            abort();
+        f->iv = iv;
+        f->iv_cap = cap;
+    }
+    f->iv[f->iv_n++] = interval_ms;
+    f->slots += bs_bench_interval_slots(interval_ms, period_ms);
+    f->missed += bs_bench_interval_missed(interval_ms, period_ms);
+    f->intervals_ms += interval_ms;
+    f->intervals++;
+    if (bs_bench_fps_counts(frame_callback, run_place)) {
+        f->fps_ms += interval_ms;
+        f->fps_intervals++;
+    }
+}
+
+double bs_bench_frames_fps(const bs_bench_frames *f, bool fps_only)
+{
+    double ms = fps_only ? f->fps_ms : f->intervals_ms;
+    long n = fps_only ? f->fps_intervals : f->intervals;
+    return ms > 0 ? 1000.0 * (double)n / ms : 0;
+}
+
+double bs_bench_frames_missed_pct(const bs_bench_frames *f)
+{
+    return f->slots ? 100.0 * (double)f->missed / (double)f->slots : 0;
+}
+
+void bs_bench_frames_free(bs_bench_frames *f)
+{
+    free(f->iv);
+    *f = (bs_bench_frames){0};
+}
+
+double bs_bench_pct(double *v, size_t n, double p)
+{
+    return bs_bench_pct_with_zeros(v, n, 0, p);
+}
+
+double bs_bench_pct_with_zeros(double *v, size_t n, size_t zeros, double p)
+{
+    size_t all = zeros + n;
+    if (!all)
+        return NAN;
+    size_t i = (size_t)ceil(p / 100.0 * (double)all);
+    i = i ? i - 1 : 0;
+    if (i < zeros)
+        return 0;
+    qsort(v, n, sizeof *v, cmp_double);
+    return v[i - zeros];
 }
 
 void bs_bench_back_add(bs_bench_back *b, double interval_ms, double period_ms)
@@ -415,8 +473,7 @@ void bs_bench_back_add(bs_bench_back *b, double interval_ms, double period_ms)
     b->frames++;
     if (interval_ms < 0)
         return;
-    b->intervals++;
-    b->missed += bs_bench_interval_missed(interval_ms, period_ms);
+    bs_bench_frames_add(&b->fr, period_ms, interval_ms, 0, false);
     if (interval_ms > b->longest_ms)
         b->longest_ms = interval_ms;
 }
@@ -604,21 +661,35 @@ bool bs_bench_path_has(const char *path_list, const char *name, bool (*is_exec)(
     }
 }
 
-double bs_bench_cold_hidden_ms(double pause_from, double pause_to, double join_at, double core_done_at)
+static double later(double a, double b) { return a > b ? a : b; }
+
+double bs_bench_cold_hidden_ms(double pause_from, double pause_to, const bs_bench_join *joins, size_t n)
 {
     double pause = pause_to - pause_from;
-    if (!(pause > 0) || join_at < 0 || core_done_at < 0 || join_at < pause_to)
+    if (!(pause > 0) || !n)
         return 0;
-    double plain_wait = core_done_at - (join_at - pause);
-    double measured_wait = core_done_at - join_at;
-    return (plain_wait > 0 ? plain_wait : 0) - (measured_wait > 0 ? measured_wait : 0);
+    for (size_t i = 0; i < n; i++)
+        if (joins[i].at < pause_to)
+            return 0;
+    /* Measured: the window left join i at max(at, done). Without the
+     * pause it reaches the first join `pause` earlier, and each later one
+     * after the same work as measured (at[i] - left[i - 1]). */
+    double left = later(joins[0].at, joins[0].done);
+    double plain_left = later(joins[0].at - pause, joins[0].done);
+    for (size_t i = 1; i < n; i++) {
+        double work = joins[i].at - left;
+        left = later(joins[i].at, joins[i].done);
+        plain_left = later(plain_left + (work > 0 ? work : 0), joins[i].done);
+    }
+    double hidden = plain_left - (left - pause);
+    return hidden > 0 ? hidden : 0;
 }
 
 bs_bench_back_verdict bs_bench_back_judge(const bs_bench_back *b, size_t returns)
 {
-    if (!returns || !b->intervals)
+    if (!returns || !b->fr.intervals)
         return BS_BENCH_BACK_SKIP;
-    return b->missed ? BS_BENCH_BACK_FAIL : BS_BENCH_BACK_PASS;
+    return b->fr.missed ? BS_BENCH_BACK_FAIL : BS_BENCH_BACK_PASS;
 }
 
 bool bs_bench_run_passes(bool bars_held, bool complete, bool gave_up, bool json_written)

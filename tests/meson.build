@@ -235,6 +235,22 @@ test('test_mpv_lazy', test_mpv_lazy, suite: 'ui',
   env: host_system == 'windows' ? {'WINEPATH': host_drive + (mpv_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
 )
 
+# The bench's report from a fixed, made-up run (src/ui/bench_testing.h,
+# ticket 93): the text and the JSON against the copies in fixtures/bench/,
+# kept from before the report was split out of bench.c. It links the
+# window's library but opens no window and makes no GL call. Under Wine it
+# finds SDL3.dll on the PATH Wine builds from WINEPATH.
+test('test_bench_report',
+  executable('test_bench_report', files('ui/test_bench_report.c'),
+    include_directories: src_inc,
+    dependencies: ui_dep,
+    c_args: ['-DBENCH_GOLDEN_DIR="' + host_drive + (meson.current_source_dir() / 'fixtures' / 'bench') + '"',
+             '-DBENCH_OUT_DIR="' + host_drive + meson.current_build_dir() + '"'],
+  ),
+  suite: 'ui',
+  env: host_system == 'windows' ? {'WINEPATH': host_drive + (sdl3_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
+)
+
 # The audio sink (src/ui/audio_sink.h, ticket 52c): libpulse opened on
 # first use, against no sound server so the machine's audio is untouched;
 # audio_sink_none.c on Windows and without libpulse.

@@ -91,23 +91,9 @@ bool bs_bench_idle_cpu_ok(double cpu_pct);
  * window) get their own bar: none of them missed a vsync.
  */
 /* Vsyncs missed by one swap-to-swap interval of back-to-back frames:
- * over 1.5 periods, round(interval / period) - 1; else none. */
+ * over 1.5 periods, round(interval / period) - 1; else none (the frame
+ * accounting's rule, below). */
 long bs_bench_interval_missed(double interval_ms, double period_ms);
-typedef struct bs_bench_back {
-    long frames;       /* frames in the return window */
-    long intervals;    /* of them, drawn straight on from the frame before */
-    long missed;       /* vsyncs those intervals missed */
-    double longest_ms; /* the longest of those intervals, 0 none */
-} bs_bench_back;
-/* One frame in the window; interval_ms < 0: not back to back (the loop
- * slept before it), so no interval is judged. */
-void bs_bench_back_add(bs_bench_back *b, double interval_ms, double period_ms);
-typedef enum bs_bench_back_verdict {
-    BS_BENCH_BACK_PASS,
-    BS_BENCH_BACK_FAIL, /* a vsync missed */
-    BS_BENCH_BACK_SKIP, /* the playback screen never came up, or no interval to judge */
-} bs_bench_back_verdict;
-bs_bench_back_verdict bs_bench_back_judge(const bs_bench_back *b, size_t returns);
 
 /*
  * The script is closed-loop where it matters (ticket 85, US-4): before each
@@ -151,20 +137,26 @@ bool bs_bench_state_untouched(uint64_t before, uint64_t after);
 bool bs_bench_return_skipped(size_t returns);
 
 /*
- * The cold start counts the core's opening (ticket 86, US-5; the
- * reviewer's option a). In a plain launch the core opens on its own thread
- * beside the window, and the window waits for it where it needs it (the
- * join: await_core, right after the workers stage). Under --bench the loop
- * sleeps in the driver baseline's sample meanwhile, and the sample is
- * taken off the cold start, so a core that finished during it looked free.
- * The time it would have made the window wait without the pause is added
- * back: the window would have reached the join `pause` earlier, so the
- * wait there would have been max(0, core_done - (join - pause)); less the
- * wait already measured, max(0, core_done - join). All on the loop clock.
+ * The cold start counts the opening done beside the window (ticket 86,
+ * US-5; the reviewer's option a). In a plain launch the Display adapter
+ * and the core open on their own threads while the window starts, and the
+ * window waits for each where it needs it (its join: the adapter in
+ * bs_workers_start, the core in await_core). Under --bench the loop sleeps
+ * in the driver baseline's sample meanwhile, and the sample is taken off
+ * the cold start, so work that finished during it looked free. The run is
+ * replayed without the pause: the window reaches its first join `pause`
+ * earlier, waits there until that thread is done, does its own work up to
+ * the next join as measured, and so on; what that adds over the measured
+ * path, less the pause, is added back. All on the loop clock.
  */
-/* The ms to add to the measured cold start; 0 with no pause, or with the
- * core's finish or the join unknown (< 0). */
-double bs_bench_cold_hidden_ms(double pause_from, double pause_to, double join_at, double core_done_at);
+typedef struct bs_bench_join {
+    double at;   /* the window reached it (before any wait); < 0 unknown */
+    double done; /* the thread finished; < 0: nothing to wait for (opened on the main thread, or unknown) */
+} bs_bench_join;
+/* The ms to add to the measured cold start, for joins in the order the
+ * window reached them; 0 with no pause, or with a join unknown or before
+ * the pause ended. */
+double bs_bench_cold_hidden_ms(double pause_from, double pause_to, const bs_bench_join *joins, size_t n);
 
 /* Whether `name` is in one of `path_list`'s folders (a POSIX PATH, ':'
  * between; an empty entry is the current folder), as `is_exec(path, ctx)`
@@ -173,6 +165,69 @@ double bs_bench_cold_hidden_ms(double pause_from, double pause_to, double join_a
  * background, its absence was never logged). */
 bool bs_bench_path_has(const char *path_list, const char *name, bool (*is_exec)(const char *path, void *ctx),
                        void *ctx);
+
+/*
+ * The frame accounting behind every animating bar (ticket 93, US-15), one
+ * phase's worth. Fed each swap-to-swap interval between back-to-back
+ * frames (frames that followed straight on from each other, no sleep
+ * between), with the frame's place in its run:
+ *   - vsync slots: round(interval / period), at least 1;
+ *   - missed: an interval over 1.5 periods missed slots - 1 vsyncs (every
+ *     frame waits for the one before it to reach a vsync, so 1.5 periods
+ *     or more means one was missed);
+ *   - the frame rate bar counts an interval only where
+ *     bs_bench_fps_counts says (with the frame callback, from a run's
+ *     (BS_BENCH_FPS_RUN_START + 2)th frame);
+ *   - every interval is kept, for the percentiles.
+ */
+typedef struct bs_bench_frames {
+    long slots, missed;
+    long intervals;       /* back-to-back intervals */
+    double intervals_ms;  /* their sum */
+    long fps_intervals;   /* of them, those the frame rate bar counts */
+    double fps_ms;        /* their sum */
+    double *iv;           /* every interval, in order (sorted by bs_bench_pct) */
+    size_t iv_n, iv_cap;
+} bs_bench_frames;
+/* A frame's place in its run of back-to-back frames: 1 after a sleep (or
+ * the first frame), else one more than the frame before's. */
+long bs_bench_run_place(long before, bool back_to_back);
+/* Vsync slots one interval spans: round(interval / period), at least 1. */
+long bs_bench_interval_slots(double interval_ms, double period_ms);
+/* One back-to-back interval, ending at the run's `run_place`th frame. */
+void bs_bench_frames_add(bs_bench_frames *f, double period_ms, double interval_ms, long run_place,
+                         bool frame_callback);
+/* Frames per second over the counted intervals (fps_only) or all of them;
+ * 0 with none. */
+double bs_bench_frames_fps(const bs_bench_frames *f, bool fps_only);
+double bs_bench_frames_missed_pct(const bs_bench_frames *f);
+void bs_bench_frames_free(bs_bench_frames *f);
+
+/* The percentile every bench number uses: nearest rank, the smallest value
+ * with at least p% of them at or below it (v sorted in place). NAN when
+ * n is 0. */
+double bs_bench_pct(double *v, size_t n, double p);
+/* A percentile over `zeros` values of 0 followed by v[0..n) (card art's
+ * wait over the cards shown, those ready counting 0 ms); v is sorted in
+ * place. NAN when there are none. */
+double bs_bench_pct_with_zeros(double *v, size_t n, size_t zeros, double p);
+
+/* Ticket 84's frames back from playback (above), through the same
+ * accounting as every animating phase. */
+typedef struct bs_bench_back {
+    long frames;        /* frames in the return window */
+    bs_bench_frames fr; /* the intervals of those drawn straight on from the frame before, and their misses */
+    double longest_ms;  /* the longest of those intervals, 0 none */
+} bs_bench_back;
+/* One frame in the window; interval_ms < 0: not back to back (the loop
+ * slept before it), so no interval is judged. */
+void bs_bench_back_add(bs_bench_back *b, double interval_ms, double period_ms);
+typedef enum bs_bench_back_verdict {
+    BS_BENCH_BACK_PASS,
+    BS_BENCH_BACK_FAIL, /* a vsync missed */
+    BS_BENCH_BACK_SKIP, /* the playback screen never came up, or no interval to judge */
+} bs_bench_back_verdict;
+bs_bench_back_verdict bs_bench_back_judge(const bs_bench_back *b, size_t returns);
 
 /* Driver/OS threads that woke in a window, by module (Windows) or comm
  * (Linux), most wakeups first. */

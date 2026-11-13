@@ -448,6 +448,14 @@ bs_display_adapter *bs_display_adapter_create_beside(const char *cache_dir, cons
     return a;
 }
 
+double bs_display_adapter_opened_at_ms(bs_display_adapter *a)
+{
+    if (!a)
+        return -1;
+    gate(a);
+    return a->open_end_ms > 0 ? a->open_end_ms : -1;
+}
+
 void bs_display_adapter_settle(bs_display_adapter *a)
 {
     if (a)
