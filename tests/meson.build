@@ -235,6 +235,17 @@ test_mpv_lazy = executable('test_mpv_lazy', files('ui/test_mpv_lazy.c', '../src/
   dependencies: [core_dep, mpv_dep.partial_dependency(compile_args: true, includes: true)] +
                 (host_system == 'windows' ? [] : [dependency('dl')]),
 )
+# The pad watcher thread (Linux only): pads removed while events arrive,
+# pipes for evdev nodes. Under -Db_sanitize=thread it is the UL-8 race check.
+if host_system == 'linux'
+  test_pad_watcher = executable('test_pad_watcher',
+    files('ui/test_pad_watcher.c', '../src/ui/pad_watcher_linux.c'),
+    include_directories: src_inc,
+    dependencies: [core_dep, threads_dep],
+  )
+  test('test_pad_watcher', test_pad_watcher, suite: 'ui')
+endif
+
 test('test_mpv_lazy', test_mpv_lazy, suite: 'ui',
   env: host_system == 'windows' ? {'WINEPATH': host_drive + (mpv_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
 )
