@@ -12,6 +12,7 @@
 #include <time.h>
 
 #include "core/log.h"
+#include "core/tunables.h"
 #include "core/util.h"
 #include "display/backstop.h"
 #include "display/display_os.h"
@@ -19,6 +20,11 @@
 #include "platform/platform.h"
 
 #define ANSWER_TIMEOUT_MS 3000 /* KWin answers in ~10 ms; this is for a stuck compositor */
+#define PENDING_TIMEOUT_MS 12000  /* no answer by then: decided from the Display's mode (DC-6) */
+#define PENDING_WAKE_SLACK_MS 100 /* the wake is asked for this much later, so it never comes early */
+_Static_assert(PENDING_TIMEOUT_MS > BS_DISPLAY_ANSWER_TIMEOUT_MS, "the core's hold ends first");
+
+double (*bs_display_adapter_clock_hook)(void);
 
 struct bs_display_adapter {
     bs_display_port port;
@@ -35,11 +41,20 @@ struct bs_display_adapter {
     uint32_t pending_id;
     bool pending_restore;
     bool pending_wrote_marker;
+    double pending_since_ms;        /* when it was asked (clock_ms) */
+    bs_display_os_mode pending_mode; /* the mode asked for */
     unsigned applied; /* switches and put-backs applied (ticket 34) */
     /* Settled for "closing": the lock may be gone, and a newer instance
      * may own the marker, so the marker is never touched again (ADR 0006,
      * ticket 28). */
     bool settled;
+
+    /* The connection lost (DC-6): the loop's wake, given again to a new
+     * backend; whether the one reopen is used; whether our Display was
+     * last reported gone (a new connection reports nothing as a change). */
+    void (*wake)(void);
+    bool reopened;
+    bool ours_gone;
 
     /* Opened beside the window (bs_display_adapter_create_beside): the
      * helper thread owns everything above until it is joined, once, by
@@ -58,6 +73,9 @@ static double now_ms(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
 }
+
+/* The deadline's clock: the real one, or a test's. */
+static double clock_ms(void) { return bs_display_adapter_clock_hook ? bs_display_adapter_clock_hook() : now_ms(); }
 
 /* The hand-over (bs_display_adapter_create_beside): joins the helper that
  * opened the adapter, once. Every entry point calls it first, so nothing
@@ -166,6 +184,9 @@ static bool ask(bs_display_adapter *a, const bs_display_mode *mode, bool restore
     a->pending_id = id;
     a->pending_restore = restore;
     a->pending_wrote_marker = wrote;
+    a->pending_since_ms = clock_ms();
+    a->pending_mode = pick;
+    bs_display_os_wake_after(a->os, PENDING_TIMEOUT_MS + PENDING_WAKE_SLACK_MS);
     BS_LOG_D("display", "asked %s for %dx%d@%.3f Hz (request %u%s)", info.name, mode->width, mode->height,
              mode->refresh_hz, id, wrote ? ", marker written" : "");
     return true;
@@ -194,6 +215,31 @@ static void settle_marker(bs_display_adapter *a, bool applied)
         bs_display_marker_remove(a->marker_path); /* nothing changed */
     }
     a->pending_id = 0;
+    if (a->os)
+        bs_display_os_wake_after(a->os, 0);
+}
+
+/* A request that will get no answer. What the Display reports decides it:
+ * at the mode asked for, the answer was lost and it applied; otherwise it
+ * failed. No answer never deletes a marker a switch wrote (as Settle). */
+static void resolve_pending(bs_display_adapter *a, const char *why, void (*deliver)(void *ctx, bool applied), void *ctx)
+{
+    bs_display_os_info info;
+    bool applied = a->os && bs_display_os_current_mode(a->os, wanted(a), &info) &&
+                   same_mode(&info.current, &a->pending_mode);
+    BS_LOG_W("display", "%s request %u got no answer (%s); the Display is %sat the mode asked for, so it counts as %s",
+             a->pending_restore ? "restore" : "switch", a->pending_id, why, applied ? "" : "not ",
+             applied ? "applied" : "failed");
+    if (applied) {
+        settle_marker(a, true); /* a restore deletes the marker; a switch keeps it */
+        a->applied++;
+    } else {
+        a->pending_id = 0; /* the marker stays, whoever wrote it */
+        if (a->os)
+            bs_display_os_wake_after(a->os, 0);
+    }
+    a->pending_restore = a->pending_wrote_marker = false;
+    deliver(ctx, applied);
 }
 
 /* ---- The loop's side -------------------------------------------------------- */
@@ -202,6 +248,8 @@ void bs_display_adapter_set_wake(bs_display_adapter *a, void (*wake)(void))
 {
     if (a)
         gate(a);
+    if (a)
+        a->wake = wake; /* for a new backend after a lost connection */
     if (!a || !a->os)
         return;
     if (!bs_display_os_set_wake(a->os, wake))
@@ -251,6 +299,63 @@ static bool ours(bs_display_adapter *a, const bs_display_answer *r)
     return true;
 }
 
+/* The backend's connection is gone (DC-6): open a new one, once per run,
+ * here on the loop thread (the compositor has just answered on this one,
+ * so the new one's roundtrips are quick). A request in flight is decided
+ * from the new connection, and our Display's presence is reported where it
+ * differs from what was last said. Returns how many were delivered. */
+static size_t connection_lost(bs_display_adapter *a, void (*deliver)(void *ctx, bool applied),
+                              void (*change)(void *ctx, bool back, const char *display), void *ctx)
+{
+    char why[160];
+    bs_display_os_lost_reason(a->os, why, sizeof why);
+    size_t n = 0;
+    if (a->reopened) {
+        BS_LOG_W("display", "lost the connection to the compositor's output management again (%s): no refresh-rate "
+                            "switching until bigscreen starts again",
+                 why);
+        bs_display_os_close(a->os);
+        a->os = NULL;
+        if (a->pending_id) {
+            resolve_pending(a, "the connection was lost", deliver, ctx);
+            n++;
+        }
+        return n;
+    }
+    a->reopened = true;
+    BS_LOG_W("display", "lost the connection to the compositor's output management (%s); connecting again", why);
+    bs_display_os_close(a->os); /* stops the watcher */
+    char *error = NULL;
+    a->os = bs_display_os_open(&a->answers, &error);
+    if (!a->os) {
+        BS_LOG_W("display", "%s: no refresh-rate switching until bigscreen starts again", error ? error : "?");
+        free(error);
+    } else {
+        BS_LOG_I("display", "connected again: %s", bs_display_os_label(a->os));
+        if (a->wake && !bs_display_os_set_wake(a->os, a->wake))
+            BS_LOG_E("display", "can't start the display watcher");
+    }
+    if (a->pending_id) {
+        resolve_pending(a, "the connection was lost", deliver, ctx);
+        n++;
+    }
+    /* A fresh connection reports nothing as a change: say what differs.
+     * With no connection nothing is known, and nothing is said. */
+    const char *name = wanted(a);
+    if (a->os && name) {
+        bs_display_os_info info;
+        bool present = bs_display_os_current_mode(a->os, name, &info);
+        if (a->ours_gone == present) {
+            a->ours_gone = !present;
+            if (change) {
+                change(ctx, present, name);
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
 size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx, bool applied),
                                 void (*change)(void *ctx, bool back, const char *display), void *ctx)
 {
@@ -258,8 +363,7 @@ size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx
         gate(a);
     if (!a || !a->os)
         return 0;
-    if (bs_display_os_pump(a->os, 0, 0) < 0)
-        BS_LOG_W("display", "lost the connection to the compositor's output management");
+    int rc = bs_display_os_pump(a->os, 0, 0);
     size_t n = 0;
     bs_display_answer r;
     /* Answers and the Display's going and coming back, in order. */
@@ -270,6 +374,7 @@ size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx
                 BS_LOG_D("display", "%s %s (not the switched Display)", r.display, back ? "added" : "removed");
                 continue;
             }
+            a->ours_gone = !back;
             if (change) {
                 change(ctx, back, r.display);
                 n++;
@@ -289,6 +394,12 @@ size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx
         if (r.applied)
             a->applied++;
         deliver(ctx, r.applied);
+        n++;
+    }
+    if (rc < 0)
+        n += connection_lost(a, deliver, change, ctx);
+    if (a->pending_id && clock_ms() - a->pending_since_ms >= PENDING_TIMEOUT_MS) {
+        resolve_pending(a, "in 12 s", deliver, ctx);
         n++;
     }
     return n;
@@ -353,6 +464,8 @@ static void port_forget(void *self)
     BS_LOG_I("display", "forgetting %s request %u: its answer won't be used", a->pending_restore ? "restore" : "switch",
              a->pending_id);
     a->pending_id = 0;
+    if (a->os)
+        bs_display_os_wake_after(a->os, 0);
     a->pending_restore = a->pending_wrote_marker = false;
 }
 

@@ -110,8 +110,9 @@ int bs_app_os_display_modes(const bs_paths *paths)
         printf("%s\n", is_chosen ? ": bigscreen switches this one" : "");
         for (size_t m = 0; m < o.mode_count; m++) {
             const bs_display_mode_info *mi = &o.modes[m];
-            printf("  %5d x %-5d @ %8.3f Hz%s%s\n", (int)mi->width, (int)mi->height, mi->refresh_mhz / 1000.0,
-                   (int)m == o.current ? "  current" : "", mi->preferred ? "  preferred" : "");
+            printf("  %5d x %-5d @ %8.3f Hz%s%s%s\n", (int)mi->width, (int)mi->height, mi->refresh_mhz / 1000.0,
+                   (int)m == o.current ? "  current" : "", mi->preferred ? "  preferred" : "",
+                   mi->interlaced ? "  interlaced" : "");
         }
         if (is_chosen && o.current >= 0) {
             const bs_display_mode_info *cur = &o.modes[o.current];

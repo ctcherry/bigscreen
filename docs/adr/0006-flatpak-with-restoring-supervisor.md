@@ -43,3 +43,9 @@ The forking supervisor is how Linux restores the display after a crash. Windows 
 ## Note (2026-11-12): names that have moved
 
 Two names above are stale. The Supervisor's code is no longer `src/cli/supervisor.c`; it is the Linux watcher, `src/cli/watcher_linux.c` (`bs_watcher_start`, declared in `src/cli/watcher.h`), and its test is `tests/cli/test_cli_supervisor.c` with `fake_supervised_app.c`. `bs_supervisor_closing()` is now `bs_instance_closing()` in `src/platform/instance.c` (declared in `instance.h`; commit `323e517` moved it into the instance layer), which runs the watcher's hook (`send_closing` in `watcher_linux.c`, set with `bs_instance_set_release_hook`) once the lock is let go. The behaviour described is unchanged.
+
+## Amendment: no answer, and a lost connection (code review, DC-6)
+
+The adapter gives a request 12 s, which is after the core's 10 s hold has given up. With no answer by then it reads the Display's mode: at the mode asked for, the request counts as applied; otherwise as failed. No answer never deletes a marker. If the display library's own connection is lost, the adapter closes it and opens a new one, once per run, on the loop thread; a second loss ends refresh-rate switching until the next start. The Supervisor always opens its own connection, so its restore is not affected.
+
+The restore paths now run in the test suite against a fake compositor (`tests/platform/fake_compositor.c`): the library, the backend's pump and watcher, the adapter over them, the Supervisor after a killed app, and the app's start-up backstop.

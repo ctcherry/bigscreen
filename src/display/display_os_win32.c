@@ -158,3 +158,18 @@ bool bs_display_os_set_wake(bs_display_os *os, void (*wake)(void))
     os->wake = wake;
     return true;
 }
+
+/* Every answer comes inside set_mode: no deadline to wake for. */
+void bs_display_os_wake_after(bs_display_os *os, int after_ms)
+{
+    (void)os;
+    (void)after_ms;
+}
+
+/* There is no connection to lose. */
+void bs_display_os_lost_reason(bs_display_os *os, char *out, size_t size)
+{
+    (void)os;
+    if (size)
+        out[0] = '\0';
+}

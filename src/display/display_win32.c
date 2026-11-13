@@ -390,7 +390,10 @@ bool bs_display_win32_set_mode(const bs_display_win32 *d, const bs_display_os_mo
                  (int)want->height, want->refresh_mhz / 1000.0);
         return false;
     }
-    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_BITSPERPEL;
+    /* dm is the enumerated mode, progressive (read_legacy_modes lists no
+     * interlaced one): ask for exactly it, scan type included (DC-9). */
+    dm.dmDisplayFlags &= ~(DWORD)DM_INTERLACED;
+    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_BITSPERPEL | DM_DISPLAYFLAGS;
     double ms;
     LONG rc = change_settings(device, &dm, CDS_FULLSCREEN, &ms);
     if (rc != DISP_CHANGE_SUCCESSFUL) {
