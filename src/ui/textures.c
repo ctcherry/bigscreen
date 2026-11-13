@@ -2325,7 +2325,8 @@ void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h)
     size_t dropped = 0;
     for (size_t i = 0; i < BUCKETS; i++) {
         for (entry *e = tc->buckets[i]; e; e = e->next) {
-            if (!e->reduced || (e->state != E_READY && e->state != E_DECODED))
+            /* The state first: a loader writes `reduced` while E_QUEUED (UR-12). */
+            if ((e->state != E_READY && e->state != E_DECODED) || !e->reduced)
                 continue;
             int w = e->state == E_READY ? e->tex.w : e->pixels.w, min_w, min_h;
             bs_fit_min_size(fit_kind(e->variant), e->stored_w, e->stored_h, fb_w, fb_h, &min_w, &min_h);
