@@ -45,11 +45,9 @@
 #include "core/playback.h"
 #include "core/playback_internal.h"
 #include "core/store/catalog.h"
+#include "core/tunables.h"
 #include "core/util.h"
 
-#define WAIT_SHOWN_MS 5000   /* "Waiting for the Media Share…" */
-#define WAIT_GIVE_UP_MS 60000
-#define EARLY_END_MS 10000   /* an EOF this far before the end is early */
 
 static const char *source_name(const bs_playback *p) { return p->kind == BS_SUBJECT_EPISODE ? "Sonarr" : "Radarr"; }
 
@@ -289,8 +287,8 @@ void bs_pb_fail_on_loaded(bs_core *core, bs_playback *p)
 
 static bool ended_early(const bs_playback *p)
 {
-    return p->duration_ms > 0 && p->position_ms >= 0 && p->duration_ms - p->position_ms > EARLY_END_MS &&
-           p->position_ms < p->duration_ms * 95 / 100;
+    return p->duration_ms > 0 && p->position_ms >= 0 && p->duration_ms - p->position_ms > BS_PB_EARLY_END_MS &&
+           p->position_ms < p->duration_ms * BS_PB_EARLY_END_PERCENT / 100;
 }
 
 bool bs_pb_fail_ended_early(const bs_playback *p) { return ended_early(p); }
@@ -348,7 +346,7 @@ int64_t bs_pb_fail_deadline(const bs_playback *p)
 {
     if (!watched_now(p))
         return -1;
-    return p->stall_since_ms + (p->waiting ? WAIT_GIVE_UP_MS : WAIT_SHOWN_MS);
+    return p->stall_since_ms + (p->waiting ? BS_PB_WAIT_GIVE_UP_MS : BS_PB_WAIT_SHOWN_MS);
 }
 
 bool bs_pb_fail_tick(bs_core *core, bs_playback *p, int64_t now_ms)
@@ -356,13 +354,13 @@ bool bs_pb_fail_tick(bs_core *core, bs_playback *p, int64_t now_ms)
     if (!watched_now(p))
         return false;
     int64_t stalled = now_ms - p->stall_since_ms;
-    if (stalled >= WAIT_GIVE_UP_MS) {
+    if (stalled >= BS_PB_WAIT_GIVE_UP_MS) {
         bool mid_play = p->phase == BS_PLAYBACK_PLAYING;
         BS_LOG_W("playback", "%s: the Media Share didn't answer for %lld s", p->key, (long long)(stalled / 1000));
-        fail(core, p, BS_FAILURE_SHARE_UNAVAILABLE, NULL, "no answer for 60 s", mid_play);
+        fail(core, p, BS_FAILURE_SHARE_UNAVAILABLE, NULL, "no answer for " BS_STR(BS_PB_WAIT_GIVE_UP_S) " s", mid_play);
         return true;
     }
-    if (stalled >= WAIT_SHOWN_MS && !p->waiting) {
+    if (stalled >= BS_PB_WAIT_SHOWN_MS && !p->waiting) {
         BS_LOG_I("playback", "%s: waiting for the Media Share", p->key);
         p->waiting = true;
         return true;

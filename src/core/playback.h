@@ -1,8 +1,12 @@
 /*
  * The Playback Controller (spec module 12), part of the core, over the
- * Player port. So far: Starting, Resume and Watch State (ticket 09), and
- * the Playback Overlay, seeking and burn-in (ticket 12, playback_overlay.c;
- * see bs_playback_on_input).
+ * Player port. Starting, Resume and Watch State (ticket 09, playback.c); the
+ * display mode switch and hold (ticket 10, playback_switch.c); the Playback
+ * Overlay, seeking and burn-in (ticket 12, playback_overlay.c; see
+ * bs_playback_on_input); tracks (ticket 13, playback_tracks.c); Episodes and
+ * Auto-play (ticket 14, playback_autoplay.c); failures and the hung-share
+ * watchdog (ticket 21, playback_failures.c); and Display loss (Windows
+ * ticket 17, playback_loss.c). Each is described below.
  *
  * Starting: Play on a Movie page (bs_core_play) looks up the Movie's file,
  * rewrites its path through Path Mapping, checks it opens through the fs
@@ -94,7 +98,9 @@ void bs_playback_free(bs_core *core, bs_playback *p);
 void bs_playback_play(bs_core *core, bs_playback *p, const bs_subject *subject, bool from_start);
 /* A Player event; true when the Screen Model changed. */
 bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_event *event);
-/* Clock monotonic ms of the next Resume Point save, or -1. */
+/* Clock monotonic ms of the earliest playback deadline (a Resume Point save,
+ * the hold, overlay and burn-in timers, the Next Episode countdown, the
+ * watchdog, a message or end screen, Display loss), or -1. */
 int64_t bs_playback_next_deadline_ms(const bs_playback *p);
 /* Runs what is due at `now_ms`; true when the Screen Model changed. */
 bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms);

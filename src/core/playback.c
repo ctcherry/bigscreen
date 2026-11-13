@@ -189,8 +189,6 @@ void bs_pb_mark_watched(bs_core *core, bs_playback *p, const char *why)
 
 /* ---- Starting --------------------------------------------------------------- */
 
-/* The Movie's file as Radarr reports it and its title, if it is in the
- * Library. */
 /* A start that failed before anything played: the message, until Back. */
 void bs_pb_show_failure(bs_core *core, bs_playback *p, char *message)
 {
@@ -307,7 +305,7 @@ void bs_pb_load(bs_core *core, bs_playback *p)
 
 /* ---- Running ------------------------------------------------------------------ */
 
-void bs_pb_start_saving(bs_core *core, bs_playback *p) { p->save_due_ms = bs_pb_monotonic_now(core) + SAVE_INTERVAL_MS; }
+void bs_pb_start_saving(bs_core *core, bs_playback *p) { p->save_due_ms = bs_pb_monotonic_now(core) + BS_PB_SAVE_INTERVAL_MS; }
 
 void bs_pb_set_paused(bs_core *core, bs_playback *p, bool paused)
 {
@@ -583,7 +581,7 @@ bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms)
         return changed;
     p->mark_failed = false; /* the threshold may try the mark again (PB-19) */
     bs_pb_save(core, p, "periodic");
-    p->save_due_ms = now_ms + SAVE_INTERVAL_MS;
+    p->save_due_ms = now_ms + BS_PB_SAVE_INTERVAL_MS;
     return changed;
 }
 

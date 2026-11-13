@@ -6,6 +6,10 @@
 #ifndef BS_TUNABLES_H
 #define BS_TUNABLES_H
 
+/* A number macro as text, for a sentence built from its constant. */
+#define BS_STR_(x) #x
+#define BS_STR(x) BS_STR_(x)
+
 /* Library Rules */
 #define BS_RESUME_MIN_MS (2 * 60 * 1000)          /* Resume Point needs 2 min ... */
 #define BS_RESUME_MIN_FRACTION 0.05               /* ... or 5%, whichever is smaller */
@@ -19,8 +23,21 @@
 #define BS_SEEK_STEP_MS 10000
 #define BS_BURN_IN_DIM_MS (5 * 60 * 1000)
 #define BS_BURN_IN_STOP_MS (30 * 60 * 1000)
-#define BS_SHARE_STALL_SPINNER_MS 5000
-#define BS_SHARE_STALL_STOP_MS 60000
+/* The hung-share waits (ticket 21): a start check or a load with no answer
+ * shows "Waiting for the Media Share…" after BS_PB_WAIT_SHOWN_MS and gives
+ * up as Media Share unavailable at BS_PB_WAIT_GIVE_UP_MS; the watchdog on
+ * a playing file uses the same two. The give-up is also written in seconds,
+ * because the log line names it. */
+#define BS_PB_WAIT_SHOWN_MS 5000
+#define BS_PB_WAIT_GIVE_UP_S 60
+#define BS_PB_WAIT_GIVE_UP_MS (BS_PB_WAIT_GIVE_UP_S * 1000)
+/* An end of file this far before the end, and short of this percent of the
+ * duration, is early (ticket 21): the stream was cut, not finished. */
+#define BS_PB_EARLY_END_MS 10000
+#define BS_PB_EARLY_END_PERCENT 95
+/* Resume Points are saved this often while playing (spec: "about every
+ * 10 s"). */
+#define BS_PB_SAVE_INTERVAL_MS 10000
 
 /* Display Mode Switcher (the re-lock delays are config) */
 #define BS_DISPLAY_RATE_STRICT 0.0005    /* 0.05%: tells 23.976 from 24 and 59.94 from 60 */
@@ -93,7 +110,8 @@
 
 /* Catalog Sync (ticket 17; the intervals are config) */
 #define BS_HISTORY_OVERLAP_MS 60000       /* history/since reaches 1 min before the last good check, for clock skew */
-#define BS_FIRST_LAUNCH_RETRY_MS 30000    /* "Getting your library…"'s failed variant retries this often */
+#define BS_FIRST_LAUNCH_RETRY_S 30        /* "Getting your library…"'s failed variant retries this often ... */
+#define BS_FIRST_LAUNCH_RETRY_MS (BS_FIRST_LAUNCH_RETRY_S * 1000) /* ... and says so, from the seconds */
 
 /* The stores */
 #define BS_DB_MMAP_BYTES (256 * 1024 * 1024) /* catalog.db / state.db are read through a memory map (address space, not memory) */
