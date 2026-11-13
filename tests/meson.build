@@ -76,6 +76,14 @@ endforeach
 
 # Ticket 63: the core's focus moves through the Movies grid's motion
 # (src/ui/grid_motion.c, pure): at rest the ring sits exactly on a card.
+test('test_bench_home',
+  executable('test_bench_home', files('core/test_bench_home.c'),
+    include_directories: src_inc,
+    link_with: test_support_core,
+    dependencies: [test_support_core_dep, sqlite_dep, ui_math_dep],
+  ),
+  suite: 'core',
+)
 test('test_focus_settles',
   executable('test_focus_settles', files('core/test_focus_settles.c'),
     include_directories: src_inc,

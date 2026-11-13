@@ -27,6 +27,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/action.h"
 #include "core/screen_model.h"
 
 #define BS_BENCH_IDLE_WAKE_BAR_PER_S 1.0
@@ -135,6 +136,20 @@ bool bs_bench_state_untouched(uint64_t before, uint64_t after);
  * screen showed a message): its bars are skipped, not judged on the
  * message screen's frames (ticket 85, US-4 C). */
 bool bs_bench_return_skipped(size_t returns);
+
+/* Home's phases must not depend on how long the Household's rows are
+ * (linuxbox, 2026-11-13: a Continue Watching row of a few cards). The
+ * home-scroll's held Left is let go at the row's first card: held on, its
+ * repeat went on to the rail, and the next phase's check stopped the run.
+ * True when a held Left is to be let go (or not started): focus on the
+ * first card of the focused row, or anywhere but a row (the rail, an
+ * overlay, no focus). */
+bool bs_bench_hold_left_done(const bs_screen_model *m);
+/* The home-fanart phase's moves: focus changes between and along the rows
+ * that can never reach the rail whatever the rows' lengths (no Left: a
+ * Left on a row's first card goes to the rail). */
+extern const bs_action bs_bench_fanart_moves[];
+extern const size_t bs_bench_fanart_move_count;
 
 /*
  * The cold start counts the opening done beside the window (ticket 86,

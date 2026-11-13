@@ -13,7 +13,10 @@
  * are sorted A-Z with no filter, and a run that wrote any of the
  * Household's state to state.db fails (bs_core_household_writes). When Play
  * shows a message (no Movie file reachable), the rest of the return phase
- * and its bars are skipped, and the report says so.
+ * and its bars are skipped, and the report says so. Home's phases don't
+ * depend on the rows' lengths: the home-scroll's held Left is let go at the
+ * row's first card and the fanart moves have no Left, so neither reaches
+ * the rail (ticket 160; tests/core/test_bench_home.c).
  * Phases: load (start to Home with cards, plus a settle), idle, home-scroll,
  * home-fanart (cross-fades), movies-grid, fast-scroll (Down held through
  * the Movies grid at the key repeat, then letter-strip jumps; the grid
