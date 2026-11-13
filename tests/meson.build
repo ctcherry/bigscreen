@@ -69,13 +69,17 @@ core_tests = [
   'test_util',
 ]
 
+# Core tests that do much more work than the rest get longer than meson's
+# 30 s: under the sanitizers on a busy box (Wine beside them in check.sh)
+# these two have hit it, while taking about 6 and 12 s on their own.
+core_test_timeouts = {'test_home_rules': 120, 'test_focus_settles': 120}
 foreach name : core_tests
   exe = executable(name, files('core/' + name + '.c'),
     include_directories: src_inc,
     link_with: test_support_core,
     dependencies: [test_support_core_dep, sqlite_dep],
   )
-  test(name, exe, suite: 'core')
+  test(name, exe, suite: 'core', timeout: core_test_timeouts.get(name, 30))
 endforeach
 
 # Ticket 63: the core's focus moves through the Movies grid's motion
