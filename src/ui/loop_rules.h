@@ -27,7 +27,8 @@
 
 #include "ui/pace_rules.h" /* BS_PACE_STALLED_POLL_MS */
 
-#define BS_UPLOAD_PUMP_MS 8.0 /* between pumps */
+#define BS_UPLOAD_PUMP_MS 8.0              /* between pumps */
+#define BS_LOOP_RESAMPLE_AFTER_WAIT_MS 1.0 /* a frame-callback wait at least this long: look at input again */
 
 typedef struct bs_loop_inputs {
     double now_ms;
@@ -75,5 +76,8 @@ bs_loop_decision bs_loop_decide(const bs_loop_inputs *in);
  * shown; else SLEEP until before.wake_ms, or now_ms + BS_UPLOAD_PUMP_MS if
  * that is sooner and uploads are still pending. */
 bs_loop_decision bs_loop_after_pump(bs_loop_decision before, double now_ms, bool shown, bool still_pending);
+/* UL-11: the wait for the frame callback took this long; look at input and
+ * the core's due deadline again before the frame is drawn? */
+bool bs_loop_resample_after_wait(double waited_ms);
 
 #endif

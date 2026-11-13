@@ -1074,6 +1074,26 @@ static void run(loop *L)
         }
         if (L->bench)
             bs_bench_waited(L->bench, wait_t0, bs_mono_ms());
+        if (bs_loop_resample_after_wait(bs_mono_ms() - wait_t0)) {
+            /* The wait took a while (Wayland's frame callback; nothing
+             * waits here on Windows or X11): a press or a deadline that
+             * came meanwhile goes into this frame, not the next (UL-11). */
+            poll_events(L);
+            if (L->quit)
+                break;
+            int64_t due = bs_core_next_deadline_ms(L->core);
+            tt = outer_begin(L);
+            core_enter(L);
+            if (due >= 0 && bs_mono_ms() >= (double)due)
+                bs_core_tick(L->core);
+            after_input(L);
+            core_leave(L);
+            outer_end(L, BS_SEC_TICK, tt);
+            if (L->quit)
+                break;
+            if (window_hidden(L) || bs_display_follow_hidden(&L->follow, L->display_gone))
+                continue; /* dirty stays: drawn once it can be seen */
+        }
         /* Events may have changed the model; draw the latest. */
         now = bs_mono_ms();
         model = bs_core_model(L->core);

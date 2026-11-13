@@ -155,6 +155,22 @@ static void test_after_a_pump_with_nothing_more_keeps_the_deadline(void)
     CHECK(bs_loop_after_pump((bs_loop_decision){BS_LOOP_PUMP, -1}, 1001, false, false).wake_ms == -1);
 }
 
+/* UL-11: on Wayland the loop waits for the frame callback before a frame;
+ * a press or a due tick meanwhile goes into that frame, not the next. */
+static void test_a_wait_under_a_millisecond_needs_no_second_look(void)
+{
+    CHECK(!bs_loop_resample_after_wait(0));
+    CHECK(!bs_loop_resample_after_wait(0.2));
+    CHECK(!bs_loop_resample_after_wait(0.99));
+}
+
+static void test_a_real_wait_does(void)
+{
+    CHECK(bs_loop_resample_after_wait(1.0));
+    CHECK(bs_loop_resample_after_wait(3));
+    CHECK(bs_loop_resample_after_wait(41.7)); /* a refresh at 23.976 Hz */
+}
+
 int main(void)
 {
     RUN(test_nothing_to_do_sleeps_until_an_event);
@@ -170,5 +186,7 @@ int main(void)
     RUN(test_after_a_pump_art_on_screen_draws);
     RUN(test_after_a_pump_with_more_to_do_wakes_in_8_ms);
     RUN(test_after_a_pump_with_nothing_more_keeps_the_deadline);
+    RUN(test_a_wait_under_a_millisecond_needs_no_second_look);
+    RUN(test_a_real_wait_does);
     return test_report();
 }

@@ -33,3 +33,5 @@ bs_loop_decision bs_loop_after_pump(bs_loop_decision before, double now_ms, bool
     double wake = still_pending ? bs_loop_earliest(before.wake_ms, now_ms + BS_UPLOAD_PUMP_MS) : before.wake_ms;
     return (bs_loop_decision){BS_LOOP_SLEEP, wake};
 }
+
+bool bs_loop_resample_after_wait(double waited_ms) { return waited_ms >= BS_LOOP_RESAMPLE_AFTER_WAIT_MS; }
