@@ -110,6 +110,8 @@ To turn it off again: `rm ~/.config/autostart/io.github.ctcherry.bigscreen.deskt
 
 bigscreen runs under a small supervisor. Only one copy runs at a time: starting it again (from the menu, say) brings the running window to the front instead. Before switching the TV to a film's frame rate, bigscreen writes down the old display mode. If bigscreen is killed or crashes, the supervisor puts the old mode back, and if that can't happen, the next start does.
 
+A logout or a power cut during a film is one case the supervisor can't cover: the session (or the PC) goes with it. The desktop then stays at the film's rate until bigscreen next starts, which puts the old mode back before its window opens. To get it back sooner, start bigscreen and quit it.
+
 ## Logs
 
 `~/.local/state/bigscreen/bigscreen.log`. Check it first when something looks wrong. Each launch (and `--check`) logs the build as its first line, for example `startup: bigscreen 0.1.0 (commit 9bbda32, built 2026-11-10, debugoptimized), config ...`; `bigscreen --version` prints the same. The last word is the build type: `debug` is an unoptimised developer build. The commit is the one in the bundle's `BUILD.txt` (`+dirty` means the build had uncommitted changes), so a stale install shows there.
