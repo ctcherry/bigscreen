@@ -241,7 +241,9 @@ if fake_compositor_found
     link_with: test_support_wayland,
     include_directories: include_directories('platform'),
     dependencies: [display_dep, wayland_server_dep, threads_dep],
+    compile_args: ['-DBS_HAVE_FAKE_COMPOSITOR'],
   )
+  cli_extra_deps += {'test_cli_supervisor': [fake_compositor_dep]}
 endif
 
 # The CLI tests see what bigscreen was built with (test_cli_logging: the
@@ -255,7 +257,7 @@ foreach name : cli_tests
   exe = executable(name, [files('cli/' + name + '.c'), build_info_h],
     include_directories: src_inc,
     link_with: test_support_cli,
-    dependencies: core_dep,
+    dependencies: [core_dep] + cli_extra_deps.get(name, []),
     c_args: ['-DBS_VERSION="' + meson.project_version() + '"', build_type_arg,
              '-DBS_BUILD_STAMP_EXPECTED=' + (stamp_expected ? '1' : '0')],
   )

@@ -2,8 +2,12 @@
  * hand-off, signal forwarding, the child's exit status and the leftover
  * marker. Most tests run the real Supervisor around a fake app
  * (fake_supervised_app.c, $FAKE_APP_BIN); the rest run the real bigscreen
- * beside it. There's never a compositor here: $XDG_RUNTIME_DIR is the
- * env's own folder, with no Wayland socket in it. */
+ * beside it. $XDG_RUNTIME_DIR is the env's own folder; most tests have no
+ * Wayland socket in it. The tests of the Supervisor's real restore (after
+ * test_the_waiting_app_ends_when_its_test_is_gone) start a fake compositor
+ * there (tests/platform/fake_compositor.h, a thread in this test) and give
+ * the children WAYLAND_DISPLAY=wayland-fake; nothing reaches the real
+ * compositor. Without wayland-server they are skipped. */
 #include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -14,7 +18,11 @@
 #include <unistd.h>
 
 #include "../test.h"
+#include "cli_harness_os.h"
 #include "cli_harness_posix.h"
+#ifdef BS_HAVE_FAKE_COMPOSITOR
+#include "fake_compositor.h"
+#endif
 
 static const char *fake_bin(void)
 {
@@ -608,6 +616,164 @@ static void test_the_waiting_app_ends_when_its_test_is_gone(void)
     fixture_free(&f);
 }
 
+#ifdef BS_HAVE_FAKE_COMPOSITOR
+/* ---- The Supervisor's real restore, against a fake compositor ------------------ */
+
+/* A fake compositor in the env's own runtime folder, with one output
+ * (`output`; the fake app's marker names HDMI-A-2) at 3840x2160 and 60,
+ * 59.94, 24 and 23.976 Hz, at modes[current]. Children reach it with
+ * WAYLAND_DISPLAY=wayland-fake (the harness gives them the env's
+ * XDG_RUNTIME_DIR). */
+static fc *start_compositor(const fixture *f, const char *output, int current)
+{
+    static const fc_mode tv[] = {
+        {3840, 2160, 60000, true, false},
+        {3840, 2160, 59940, false, false},
+        {3840, 2160, 24000, false, false},
+        {3840, 2160, 23976, false, false},
+    };
+    char *sock = bs_path_join(BS_PATH_POSIX, f->env->runtime_dir, "wayland-fake");
+    fc *c = fc_start(sock, &(fc_options){.shape = FC_KDE_REGISTRY});
+    fc_output_add(c, output, "Sony", "TV", 1, tv, 4, current);
+    free(sock);
+    return c;
+}
+
+static void test_a_killed_app_has_its_display_put_back(void)
+{
+    fixture f;
+    fixture_init(&f);
+    fc *c = start_compositor(&f, "HDMI-A-2", 3); /* the app left it at 23.976 */
+    const char *extra[] = {f.log_var, "WAYLAND_DISPLAY=wayland-fake", "FAKE_APP_MARKER=60000", "FAKE_APP_EXIT=kill",
+                           NULL};
+    cli_result r = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    CHECK_INT(r.exit_code, 128 + SIGKILL);
+    const char *restored = "supervisor: after the app exited: put HDMI-A-2 back to 3840x2160@60.000 Hz; marker deleted";
+    CHECK_CONTAINS(r.err, restored);
+    CHECK_CONTAINS(r.err, "the app was killed by signal 9");
+    const char *at = strstr(r.err, restored), *killed = strstr(r.err, "the app was killed by signal 9");
+    CHECK(at && killed && at < killed); /* put back before anything about the death */
+    CHECK(access(f.marker, F_OK) != 0);
+    CHECK_INT(fc_counts_now(c).applies, 1);
+    fc_apply a = fc_apply_at(c, 0);
+    CHECK_STR(a.output, "HDMI-A-2");
+    CHECK_INT(a.width, 3840);
+    CHECK_INT(a.height, 2160);
+    CHECK_INT(a.refresh_mhz, 60000);
+    CHECK_INT(fc_output_current(c, 0).refresh_mhz, 60000);
+    cli_result_free(&r);
+    fc_stop(c);
+    fixture_free(&f);
+}
+
+static void test_a_display_already_back_only_loses_its_marker(void)
+{
+    fixture f;
+    fixture_init(&f);
+    fc *c = start_compositor(&f, "HDMI-A-2", 0);
+    const char *extra[] = {f.log_var, "WAYLAND_DISPLAY=wayland-fake", "FAKE_APP_MARKER=60000", "FAKE_APP_EXIT=kill",
+                           NULL};
+    cli_result r = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    CHECK_INT(r.exit_code, 128 + SIGKILL);
+    CHECK_CONTAINS(r.err, "supervisor: after the app exited: HDMI-A-2 is already at 3840x2160@60.000 Hz; marker deleted");
+    CHECK(access(f.marker, F_OK) != 0);
+    fc_sync(c);
+    CHECK_INT(fc_counts_now(c).applies, 0);
+    cli_result_free(&r);
+    fc_stop(c);
+    fixture_free(&f);
+}
+
+static void test_a_refused_restore_keeps_the_marker(void)
+{
+    fixture f;
+    fixture_init(&f);
+    fc *c = start_compositor(&f, "HDMI-A-2", 3);
+    fc_on_apply(c, FC_FAILED, "the TV said no");
+    const char *extra[] = {f.log_var, "WAYLAND_DISPLAY=wayland-fake", "FAKE_APP_MARKER=60000", "FAKE_APP_EXIT=5",
+                           NULL};
+    cli_result r = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    CHECK_INT(r.exit_code, 5); /* still the app's */
+    CHECK_CONTAINS(r.err, "supervisor: after the app exited: putting HDMI-A-2 back to 3840x2160@60.000 Hz failed: "
+                          "the TV said no; the marker stays");
+    CHECK(access(f.marker, F_OK) == 0);
+    CHECK_INT(fc_counts_now(c).applies, 1);
+    CHECK_INT(fc_output_current(c, 0).refresh_mhz, 23976);
+    cli_result_free(&r);
+    fc_stop(c);
+    fixture_free(&f);
+}
+
+static void test_a_marker_for_another_display_stays(void)
+{
+    fixture f;
+    fixture_init(&f);
+    fc *c = start_compositor(&f, "DP-1", 3);
+    const char *extra[] = {f.log_var, "WAYLAND_DISPLAY=wayland-fake", "FAKE_APP_MARKER=60000", "FAKE_APP_EXIT=kill",
+                           NULL};
+    cli_result r = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    CHECK_INT(r.exit_code, 128 + SIGKILL);
+    CHECK_CONTAINS(r.err, "supervisor: after the app exited: the display-mode marker names HDMI-A-2, which isn't "
+                          "connected; it stays for later");
+    CHECK(access(f.marker, F_OK) == 0);
+    fc_sync(c);
+    CHECK_INT(fc_counts_now(c).applies, 0);
+    CHECK_INT(fc_counts_now(c).clients, 1); /* it did connect */
+    cli_result_free(&r);
+    fc_stop(c);
+    fixture_free(&f);
+}
+
+/* "closing" (ADR 0006's amendment): the Supervisor puts the Display back
+ * while the app still runs, and the restore at its exit is skipped (the
+ * ticket-28 rule: after a release, a new instance may own the marker). */
+static void test_closing_puts_the_display_back_while_the_app_still_runs(void)
+{
+    fixture f;
+    fixture_init(&f);
+    fc *c = start_compositor(&f, "HDMI-A-2", 3);
+    const char *extra[] = {f.log_var, "WAYLAND_DISPLAY=wayland-fake", "FAKE_APP_MARKER=60000",
+                           "FAKE_APP_CLOSE_THEN_SLEEP=3000", NULL};
+    cli_proc *p = cli_spawn(f.env, fake_bin(), extra, NULL);
+    CHECK(cli_wait_for(f.app_log, "closing sent", 5000));
+    CHECK(fc_wait_applies(c, 1, 5000));
+    int code = 0;
+    CHECK(!cli_os_proc_wait(cli_proc_os(p), 0, &code)); /* the app has not exited */
+    cli_result r = cli_proc_wait(p);
+    CHECK_INT(r.exit_code, 7);
+    CHECK_CONTAINS(r.err, "supervisor: after the app exited: put HDMI-A-2 back to 3840x2160@60.000 Hz; marker deleted");
+    CHECK_INT(fc_counts_now(c).applies, 1); /* no second restore at the exit */
+    CHECK_INT(fc_output_current(c, 0).refresh_mhz, 60000);
+    CHECK(access(f.marker, F_OK) != 0);
+    cli_result_free(&r);
+    fc_stop(c);
+    fixture_free(&f);
+}
+
+/* DC-20: after "closing", a marker a newer run writes is that run's; the
+ * released Supervisor leaves its Display alone when the old app exits. */
+static void test_a_released_supervisor_leaves_a_newer_markers_display_alone(void)
+{
+    fixture f;
+    fixture_init(&f);
+    fc *c = start_compositor(&f, "HDMI-A-2", 3);
+    const char *extra[] = {f.log_var, "WAYLAND_DISPLAY=wayland-fake", "FAKE_APP_MARKER=60000",
+                           "FAKE_APP_CLOSE_THEN_SLEEP=1000", NULL};
+    cli_proc *p = cli_spawn(f.env, fake_bin(), extra, NULL);
+    CHECK(cli_wait_for(f.app_log, "closing sent", 5000));
+    CHECK(fc_wait_applies(c, 1, 5000));
+    cli_write_file(f.marker, "version=1\noutput=HDMI-A-2\nwidth=3840\nheight=2160\nrefresh_mhz=59940\n", 0600);
+    cli_result r = cli_proc_wait(p);
+    CHECK_INT(r.exit_code, 7);
+    fc_sync(c);
+    CHECK_INT(fc_counts_now(c).applies, 1);
+    CHECK(access(f.marker, F_OK) == 0); /* the newer run's */
+    cli_result_free(&r);
+    fc_stop(c);
+    fixture_free(&f);
+}
+#endif
+
 int main(void)
 {
     RUN(test_a_second_launch_raises_the_first_and_exits_0);
@@ -630,5 +796,15 @@ int main(void)
     RUN(test_bigscreen_keeps_its_status_and_the_marker_with_no_compositor);
     RUN(test_bigscreen_with_a_dead_stderr_keeps_its_status_and_restores);
     RUN(test_the_waiting_app_ends_when_its_test_is_gone);
+#ifdef BS_HAVE_FAKE_COMPOSITOR
+    RUN(test_a_killed_app_has_its_display_put_back);
+    RUN(test_a_display_already_back_only_loses_its_marker);
+    RUN(test_a_refused_restore_keeps_the_marker);
+    RUN(test_a_marker_for_another_display_stays);
+    RUN(test_closing_puts_the_display_back_while_the_app_still_runs);
+    RUN(test_a_released_supervisor_leaves_a_newer_markers_display_alone);
+#else
+    fprintf(stderr, "skipped: the Supervisor's real restore (no wayland-server here, so no fake compositor)\n");
+#endif
     return test_report();
 }
