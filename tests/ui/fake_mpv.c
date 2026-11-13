@@ -1,6 +1,8 @@
 /* The scripted fake libmpv; see fake_mpv.h. */
 #include "fake_mpv.h"
 
+#include "osfile/mono.h"
+
 #include <SDL3/SDL.h>
 #include <mpv/render.h>
 #include <stdio.h>
@@ -576,9 +578,11 @@ void mpv_render_context_free(mpv_render_context *ctx)
     fake_mpv.render_frees++;
 }
 
-/* ---- The SDL functions player_mpv.c calls ---------------------------------- */
+/* ---- The clock player_mpv.c reads (osfile/mono.h), the test's own ------------ */
 
-Uint64 SDL_GetTicksNS(void) { return (Uint64)fake_mpv.now_ns; }
+int64_t bs_mono_ns(void) { return fake_mpv.now_ns; }
+
+/* ---- The SDL functions player_mpv.c calls ---------------------------------- */
 
 SDL_PropertiesID SDL_GetWindowProperties(SDL_Window *window)
 {

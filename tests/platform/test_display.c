@@ -1,6 +1,7 @@
 /* The display library's pure parts (src/display/): the marker's format and
- * files, what restoring finds with no compositor to ask, and picking an
- * output's mode for a rate. No compositor is needed: the live Wayland side
+ * files, and what restoring finds with no compositor to ask (picking a mode
+ * for a rate is test_display_mode_rules', on every OS). No compositor is
+ * needed: the live Wayland side
  * is checked with `bigscreen display-modes` (and on linuxbox). */
 #include <dirent.h>
 #include <errno.h>
@@ -195,43 +196,6 @@ static void test_a_marker_with_nowhere_to_restore_stays(void)
     free(dir);
 }
 
-/* ---- Picking a mode ------------------------------------------------------------- */
-
-static const bs_display_mode_info linuxbox[] = {
-    {3840, 2160, 60000, true}, {3840, 2160, 59940, false}, {3840, 2160, 50000, false}, {3840, 2160, 30000, false},
-    {3840, 2160, 29970, false}, {3840, 2160, 25000, false}, {3840, 2160, 24000, false}, {3840, 2160, 23976, false},
-    {1920, 1080, 60000, false}, {1920, 1080, 23976, false},
-};
-#define N (sizeof linuxbox / sizeof linuxbox[0])
-
-static void test_the_mode_for_each_rate_at_the_same_size(void)
-{
-    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 23976), 7);
-    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 23976024 / 1000), 7);
-    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 24000), 6);
-    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 25000), 5);
-    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 29970), 4);
-    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 50000), 2);
-    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 59940), 1);
-    CHECK_INT(bs_display_pick_mode(linuxbox, N, 3840, 2160, 60000), 0);
-    CHECK_INT(bs_display_pick_mode(linuxbox, N, 1920, 1080, 23976), 9);
-}
-
-static void test_the_nearest_mode_within_half_a_percent(void)
-{
-    /* KWin's rounding: 23.98 and 59.94 often arrive as 23976/59940, but a
-     * panel's 59.997 is near enough to 60. */
-    const bs_display_mode_info panel[] = {{3840, 2160, 59997, true}, {1920, 1080, 59963, false}};
-    CHECK_INT(bs_display_pick_mode(panel, 2, 3840, 2160, 60000), 0);
-    CHECK_INT(bs_display_pick_mode(panel, 2, 3840, 2160, 23976), -1); /* no film mode */
-    CHECK_INT(bs_display_pick_mode(panel, 2, 2560, 1440, 60000), -1); /* no such size */
-    const bs_display_mode_info no_film[] = {{3840, 2160, 60000, true}, {3840, 2160, 24000, false}};
-    CHECK_INT(bs_display_pick_mode(no_film, 2, 3840, 2160, 23976), 1); /* 0.1% off: still better than 60 */
-    CHECK_INT(bs_display_pick_mode(no_film, 2, 3840, 2160, 25000), -1);
-    const bs_display_mode_info variable[] = {{3840, 2160, 0, false}};
-    CHECK_INT(bs_display_pick_mode(variable, 1, 3840, 2160, 60000), -1);
-}
-
 int main(void)
 {
     RUN(test_the_marker_lives_in_the_cache_dir);
@@ -243,7 +207,5 @@ int main(void)
     RUN(test_restoring_with_no_marker_does_nothing);
     RUN(test_an_unreadable_marker_is_deleted);
     RUN(test_a_marker_with_nowhere_to_restore_stays);
-    RUN(test_the_mode_for_each_rate_at_the_same_size);
-    RUN(test_the_nearest_mode_within_half_a_percent);
     return test_report();
 }

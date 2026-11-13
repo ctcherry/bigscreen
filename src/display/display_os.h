@@ -12,7 +12,7 @@
  *     answering synchronously.
  *
  * Plain C over libc, like the rest of src/display/: no core headers, so the
- * supervisor can link it.
+ * Supervisor can link it.
  *
  * The Display is named as the OS names it: the Wayland output name on
  * Linux, the CCD friendly name on Windows. A NULL or "" name means the
@@ -38,15 +38,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define BS_DISPLAY_NAME_MAX 64
-
-/* A mode as the OS has it. Refresh rates are integers in mHz
- * (23976 = 23.976 Hz); 0 = not a fixed rate. */
-typedef struct bs_display_os_mode {
-    int32_t width;
-    int32_t height;
-    int32_t refresh_mhz;
-} bs_display_os_mode;
+#include "display/mode_pick.h" /* bs_display_os_mode, BS_DISPLAY_NAME_MAX */
 
 /* One Display as it is now. */
 typedef struct bs_display_os_info {
@@ -108,10 +100,12 @@ const char *bs_display_os_label(bs_display_os *os);
 bool bs_display_os_can_switch(bs_display_os *os);
 
 /* The Display called `display` (NULL/"": the default) and its mode now.
- * false when there is no such Display or it is off. */
+ * false when there is no such Display or it is off (on Linux: a disabled
+ * output, DC-19). */
 bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_display_os_info *out);
 /* The Display's mode that set_mode would set for `want`: same size, the
- * nearest rate within 0.5%. false when it has none. */
+ * nearest rate within 0.5% (bs_display_modes_pick). false when it has
+ * none. */
 bool bs_display_os_find_mode(bs_display_os *os, const char *display, const bs_display_os_mode *want,
                              bs_display_os_mode *out);
 /* Asks for `mode` (as find_mode picks it). The request id, or 0. */

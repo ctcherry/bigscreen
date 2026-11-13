@@ -19,6 +19,8 @@ int osfile_test_count_entries(const char *dir);
  * true on POSIX; false on Windows, where MoveFileExW may refuse (see
  * osfile.h). */
 bool osfile_test_replace_over_open_files(void);
+/* Sets the file's modification time to `seconds` ago. */
+bool osfile_test_make_old(const char *path, int seconds);
 /* Whether a child process would inherit the stream's handle. */
 bool osfile_test_inheritable(FILE *f);
 

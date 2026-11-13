@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include "display/mode_rules.h"
+#include "osfile/mono.h"
 
 /* What the CCD API says about one active path. */
 typedef struct ccd_path {
@@ -164,6 +165,16 @@ static void list_read(bs_display_win32_list *out, bool modes)
         for (size_t k = 0; k < n; k++)
             bs_display_modes_add(d->modes, &d->mode_count, BS_DISPLAY_WIN32_MODES_MAX, &legacy[k]);
         bs_display_modes_sort(d->modes, d->mode_count);
+        /* Each mode's index for EnumDisplaySettingsExW: the first one
+         * Windows lists at that size and rate, as a pick over its own list
+         * would find (DC-14: set_mode reads no list again). */
+        for (size_t m = 0; m < d->mode_count; m++)
+            for (size_t k = 0; k < n; k++)
+                if (legacy[k].width == d->modes[m].width && legacy[k].height == d->modes[m].height &&
+                    legacy[k].refresh_mhz == d->modes[m].refresh_mhz) {
+                    d->mode_enum[m] = indices[k];
+                    break;
+                }
 
         bs_display_os_mode listed = {.width = (int32_t)cur.dmPelsWidth,
                                      .height = (int32_t)cur.dmPelsHeight,
@@ -327,12 +338,9 @@ static void failure_reason(LONG rc, char *reason, size_t reason_size)
  * reason, for the log. */
 static LONG change_settings(const wchar_t *device, DEVMODEW *dm, DWORD flags, double *ms)
 {
-    LARGE_INTEGER freq, t0, t1;
-    QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&t0);
+    int64_t t0 = bs_mono_ns();
     LONG rc = ChangeDisplaySettingsExW(device, dm, NULL, flags, NULL);
-    QueryPerformanceCounter(&t1);
-    *ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+    *ms = (double)(bs_mono_ns() - t0) / 1e6;
     return rc;
 }
 
@@ -364,8 +372,7 @@ static void describe_now(const char *device, char *reason, size_t size)
     bs_display_win32_list_free(&list);
 }
 
-bool bs_display_win32_set_mode(const bs_display_win32 *d, const bs_display_os_mode *want, char *reason,
-                               size_t reason_size)
+bool bs_display_win32_set_mode(const bs_display_win32 *d, int pick, char *reason, size_t reason_size)
 {
     wchar_t device[CCHDEVICENAME];
     to_wide(device, CCHDEVICENAME, d->device);
@@ -374,20 +381,16 @@ bool bs_display_win32_set_mode(const bs_display_win32 *d, const bs_display_os_mo
         snprintf(reason, reason_size, "%s isn't attached any more", d->device);
         return false;
     }
-    size_t cap = BS_DISPLAY_WIN32_MODES_MAX * 4;
-    bs_display_os_mode *modes = malloc(cap * sizeof *modes);
-    DWORD *indices = malloc(cap * sizeof *indices);
-    if (!modes || !indices)
-        abort();
-    size_t n = read_legacy_modes(device, cur.dmBitsPerPel, modes, indices, cap);
-    int pick = bs_display_modes_pick(modes, n, want);
+    /* The mode by its index, checked against the list it was picked from:
+     * Windows numbers them afresh when the Display changes. */
     DEVMODEW dm = {.dmSize = sizeof dm};
-    bool found = pick >= 0 && EnumDisplaySettingsExW(device, indices[pick], &dm, 0);
-    free(indices);
-    free(modes);
+    bool found = pick >= 0 && (size_t)pick < d->mode_count &&
+                 EnumDisplaySettingsExW(device, d->mode_enum[pick], &dm, 0) &&
+                 (int32_t)dm.dmPelsWidth == d->modes[pick].width && (int32_t)dm.dmPelsHeight == d->modes[pick].height &&
+                 bs_display_legacy_mhz(dm.dmDisplayFrequency) == d->modes[pick].refresh_mhz &&
+                 dm.dmBitsPerPel == cur.dmBitsPerPel;
     if (!found) {
-        snprintf(reason, reason_size, "%s has no %dx%d mode at %.3f Hz", d->name, (int)want->width,
-                 (int)want->height, want->refresh_mhz / 1000.0);
+        snprintf(reason, reason_size, "%s no longer lists the mode picked for it", d->name);
         return false;
     }
     dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_BITSPERPEL;

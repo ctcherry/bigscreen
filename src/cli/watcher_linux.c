@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -43,6 +44,16 @@ static void forward(int sig)
         kill(child_pid, sig == SIGHUP ? SIGTERM : sig);
 }
 
+/* A pidfd for the child (Linux 5.3 and later), which turns readable when it
+ * exits, or -1. Called through syscall() so an older libc builds too. */
+static int child_pidfd(pid_t pid)
+{
+    long fd = syscall(SYS_pidfd_open, pid, 0);
+    if (fd >= 0)
+        fcntl((int)fd, F_SETFD, FD_CLOEXEC);
+    return fd >= 0 ? (int)fd : -1;
+}
+
 static void restore_leftover_mode(void)
 {
     char detail[256], *error = NULL;
@@ -55,7 +66,7 @@ static void restore_leftover_mode(void)
     if (stat(marker, &st) == 0) {
         bs_display_answers answers = {0};
         bs_display_os *os = bs_display_os_open(&answers, &error);
-        bs_display_restore r = bs_display_restore_marker(os, &answers, marker, BS_WATCHER_RESTORE_TIMEOUT_MS,
+        bs_display_restore r = bs_display_restore_marker(os, &answers, marker, BS_DISPLAY_SUPERVISOR_RESTORE_MS,
                                                          detail, sizeof detail);
         bs_instance_say(r == BS_DISPLAY_RESTORE_FAILED ? "warn" : "info", "after the app exited: %s%s%s", detail,
                         error ? "; " : "", error ? error : "");
@@ -119,16 +130,21 @@ int bs_watcher_start(void)
      * leftover mode, remove the socket and drop the lock while we still
      * hold it, so a new launch starts fresh; then carry on waiting for the
      * (maybe kernel-blocked) child. EOF without "closing" is the child
-     * having exited or crashed: nothing to do early. */
+     * having exited or crashed: nothing to do early. The child itself is
+     * waited on beside the pipe (DC-11): a process forked from the app
+     * without exec keeps the pipe's write end, and its EOF with it. */
+    int pidfd = child_pidfd(pid);
     bool released = false;
     char word[16];
     while (closing_r >= 0) {
-        struct pollfd pfd = {.fd = closing_r, .events = POLLIN};
-        if (poll(&pfd, 1, -1) < 0) {
+        struct pollfd pfd[2] = {{.fd = closing_r, .events = POLLIN}, {.fd = pidfd, .events = POLLIN}};
+        if (poll(pfd, pidfd >= 0 ? 2 : 1, -1) < 0) {
             if (errno == EINTR)
                 continue;
             break;
         }
+        if (!pfd[0].revents)
+            break; /* the child has exited without "closing" */
         ssize_t n = read(closing_r, word, sizeof word);
         if (n < 0 && errno == EINTR)
             continue;
@@ -143,6 +159,8 @@ int bs_watcher_start(void)
     if (closing_r >= 0)
         close(closing_r);
     closing_r = -1;
+    if (pidfd >= 0)
+        close(pidfd);
 
     /* Wait without reaping, so the pid can't be reused while forward()
      * may still signal it. */

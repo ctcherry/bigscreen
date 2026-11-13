@@ -59,7 +59,7 @@ typedef struct bs_art_io_rec {
 
 /* ---- Recording (any thread) ---- */
 
-/* Steady clock (CLOCK_MONOTONIC; QueryPerformanceCounter on Windows), ns. */
+/* The one monotonic clock (osfile/mono.h), ns. */
 uint64_t bs_art_io_now(void);
 /* Claims a record (the ring's next slot). Every call taking a slot of -1
  * does nothing. */

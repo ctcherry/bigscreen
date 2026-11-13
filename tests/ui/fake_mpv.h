@@ -15,7 +15,7 @@
  * test goes on). A fresh mpv_create clears the hang: that handle's core is
  * new.
  *
- * The clock (SDL_GetTicksNS) moves only when the test advances it, or when
+ * The clock (bs_mono_ns, osfile/mono.h) moves only when the test advances it, or when
  * the adapter waits on an empty queue with a timeout (the wait at quit).
  */
 #ifndef BS_TESTS_UI_FAKE_MPV_H

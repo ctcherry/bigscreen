@@ -2,9 +2,9 @@
  * The display-mode marker (ADR 0006): before every refresh-rate switch the
  * app writes the mode the display had before the first one, and deletes
  * the marker once that mode is back. Whoever finds it left over puts that
- * mode back (display/backstop.h): the supervisor after the app exits
- * (ticket 11), and the app at startup, as a backstop for when the
- * supervisor itself was killed. The same rules hold on every OS.
+ * mode back (display/backstop.h): the Supervisor after the app exits
+ * (cli/watcher.h, Linux), and the app at startup, as a backstop for when
+ * the Supervisor itself was killed. The same rules hold on every OS.
  *
  * It lives at <cache dir>/display-mode (the cache dir is
  * $XDG_CACHE_HOME/bigscreen, the same folder inside the Flatpak as on the

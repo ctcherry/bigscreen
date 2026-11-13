@@ -5,11 +5,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "compat.h"
 #include "core/log.h"
 #include "core/util.h"
+#include "osfile/mono.h"
 
 const char *const bs_art_io_kind_names[BS_ART_IO_KINDS] = {"card",     "card2", "backdrop", "fallback",
                                                            "logo",     "check", "convert"};
@@ -24,12 +24,7 @@ const char *const bs_art_io_stage_names[BS_ART_IO_STAGES] = {"stat",   "open",  
 static bs_art_io_rec recs[BS_ART_IO_MAX];
 static size_t claimed; /* records claimed so far; may pass BS_ART_IO_MAX */
 
-uint64_t bs_art_io_now(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
-}
+uint64_t bs_art_io_now(void) { return (uint64_t)bs_mono_ns(); }
 
 int bs_art_io_begin(bs_art_io_kind kind)
 {

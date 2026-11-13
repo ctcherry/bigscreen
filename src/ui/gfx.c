@@ -423,11 +423,15 @@ void bs_gfx_set_program_cache(const char *cache_dir)
     PC.pruned = false;
 }
 
-/* Deletes saved programs of another driver or build, and the oldest
- * beyond the cap (program_cache_rules.h). Once a run, while idle. */
+/* Deletes saved programs of another driver or build, the oldest beyond the
+ * cap (program_cache_rules.h), and a killed write's temp files. Once a
+ * run, while idle. */
 static void program_cache_prune(void)
 {
     PC.pruned = true;
+    size_t swept = 0; /* DC-16: as the folder's owner, a killed write's temp files */
+    if (PC.dir && bs_osfile_sweep_temps(PC.dir, BS_OSFILE_TEMP_STALE_S, &swept) == 0 && swept)
+        BS_LOG_I("ui", "UI programs: deleted %zu temp file%s a killed write left", swept, swept == 1 ? "" : "s");
     bs_osfile_entry *list = NULL;
     size_t n = 0;
     if (!PC.dir || bs_osfile_list_files(PC.dir, &list, &n) != 0 || n == 0)

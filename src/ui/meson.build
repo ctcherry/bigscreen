@@ -8,13 +8,13 @@ bigscreen_ui_math = static_library('bigscreen_ui_math',
         'face_table.c', 'grid_layout.c', 'grid_motion.c', 'hdmi_eld.c', 'hit.c', 'home_rows.c', 'icon_shape.c', 'keep_awake.c', 'list_scroll.c', 'log_repeat.c', 'model_find.c', 'mpv_cache.c', 'mpv_files.c', 'mpv_last_error.c', 'mpv_setup.c', 'mpv_stop.c', 'pace_rules.c', 'pad_poll_rules.c', 'page_layout.c', 'prefetch_rules.c', 'program_cache_rules.c', 'rail_layout.c', 'text_wrap.c', 'texture_rules.c', 'title_fit.c', 'tween.c', 'visibility.c',
         'window_mode.c'),
   include_directories: src_inc,
-  dependencies: m_dep,
+  dependencies: [m_dep, osfile_dep], # osfile: the clock cold_start.c marks by (osfile/mono.h)
 )
 
 ui_math_dep = declare_dependency(
   link_with: bigscreen_ui_math,
   include_directories: src_inc,
-  dependencies: m_dep,
+  dependencies: [m_dep, osfile_dep],
 )
 
 # The `keys` window (keys_viewer.c) and what it draws with: the batch

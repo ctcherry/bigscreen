@@ -9,21 +9,29 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "core/log.h"
+#include "core/tunables.h"
 #include "core/util.h"
 #include "display/backstop.h"
 #include "display/display_os.h"
 #include "display/marker.h"
+#include "display/timeouts.h"
+#include "osfile/mono.h"
+#include "osfile/osfile.h"
 #include "platform/platform.h"
 
-#define ANSWER_TIMEOUT_MS 3000 /* KWin answers in ~10 ms; this is for a stuck compositor */
+/* The adapter's own wait for an answer, display/timeouts.h. The core gives
+ * a switch at least as long in-session. */
+#define ANSWER_TIMEOUT_MS BS_DISPLAY_ADAPTER_ANSWER_MS
+_Static_assert(BS_DISPLAY_ANSWER_TIMEOUT_MS >= ANSWER_TIMEOUT_MS,
+               "the core's hold for a switch's answer is no shorter than the adapter's own wait");
 
 struct bs_display_adapter {
     bs_display_port port;
     bs_display_os *os; /* NULL: nothing to talk to */
     bs_display_answers answers;
+    char *cache_dir;    /* the marker's folder, swept of stale temp files at open */
     char *marker_path;
     char *shown_marker; /* marker_path as the host shows paths, for the log */
     char *output; /* NULL: the default */
@@ -51,13 +59,8 @@ struct bs_display_adapter {
     double open_end_ms;   /* when the helper finished */
 };
 
-/* Monotonic ms, for the start-up line. */
-static double now_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
-}
+/* Monotonic ms (osfile/mono.h, the loop's clock), for the start-up line. */
+static double now_ms(void) { return (double)bs_mono_ns() / 1e6; }
 
 /* The hand-over (bs_display_adapter_create_beside): joins the helper that
  * opened the adapter, once. Every entry point calls it first, so nothing
@@ -382,6 +385,7 @@ static bs_display_adapter *adapter_new(const char *cache_dir, const char *output
         .forget = port_forget,
         .backstop = port_backstop,
     };
+    a->cache_dir = bs_xstrdup(cache_dir);
     a->marker_path = bs_display_marker_path(cache_dir);
     a->shown_marker = bs_path_display(bs_host_fs()->path_style, a->marker_path);
     a->output = output && output[0] ? bs_xstrdup(output) : NULL;
@@ -390,9 +394,15 @@ static bs_display_adapter *adapter_new(const char *cache_dir, const char *output
     return a;
 }
 
-/* Connects, names the Display and runs the next-start backstop. */
+/* Connects, names the Display and runs the next-start backstop. First, as
+ * the marker folder's owner, it deletes the temp files a killed marker
+ * write left (DC-16). */
 static void adapter_open(bs_display_adapter *a)
 {
+    size_t swept = 0;
+    if (bs_osfile_sweep_temps(a->cache_dir, BS_OSFILE_TEMP_STALE_S, &swept) == 0 && swept)
+        BS_LOG_I("display", "deleted %zu temp file%s a killed write left in the cache folder", swept,
+                 swept == 1 ? "" : "s");
     char *error = NULL;
     double t0 = now_ms();
     a->os = bs_display_os_open(&a->answers, &error);
@@ -488,6 +498,7 @@ void bs_display_adapter_destroy(bs_display_adapter *a)
     bs_display_adapter_settle(a); /* joins the helper; does nothing after the quit path's settle */
     bs_display_os_close(a->os);
     pthread_mutex_destroy(&a->gate_lock);
+    free(a->cache_dir);
     free(a->marker_path);
     free(a->shown_marker);
     free(a->output);

@@ -7,6 +7,10 @@
  *   - appends "started pid=<pid>" to $FAKE_APP_LOG;
  *   - with FAKE_APP_MARKER=<refresh mHz> writes a display-mode marker for
  *     3840x2160 at that rate (FAKE_APP_MARKER=junk writes an unreadable one);
+ *   - FAKE_APP_HOLDER_MS=<ms>: first forks a process without exec that keeps
+ *     the "closing" pipe's write end (a library's helper, DC-11), appends
+ *     "holder pid=<pid>" and lives that long (or until its owner has gone),
+ *     its output on the null device;
  *   - FAKE_APP_EXIT=<n>: exits n at once; FAKE_APP_EXIT=kill: SIGKILLs itself;
  *   - FAKE_APP_CLOSE_THEN_SLEEP=<ms>: stops the raise listener, tells the
  *     Supervisor "closing", appends "closing sent", sleeps (a kernel-blocked
@@ -29,6 +33,7 @@
  * see the Supervisor's order of work on its own.
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -117,6 +122,27 @@ static bool owner_gone(pid_t owner)
     return owner > 1 && kill(owner, 0) != 0 && errno == ESRCH;
 }
 
+/* DC-11: a process forked without exec, which keeps every descriptor the
+ * app had, the "closing" pipe's write end included. */
+static void start_holder(int ms, pid_t owner)
+{
+    pid_t pid = fork();
+    if (pid != 0) {
+        if (pid > 0)
+            note("holder pid=%d", (int)pid);
+        return;
+    }
+    int null = open("/dev/null", O_RDWR);
+    if (null >= 0) {
+        dup2(null, 0);
+        dup2(null, 1);
+        dup2(null, 2);
+    }
+    for (int waited = 0; waited < ms && !owner_gone(owner); waited += 100)
+        usleep(100 * 1000);
+    _exit(0);
+}
+
 int main(void)
 {
     pid_t owner = owner_pid();
@@ -130,6 +156,9 @@ int main(void)
     const char *marker = getenv("FAKE_APP_MARKER");
     if (marker)
         write_marker(marker);
+    const char *holder = getenv("FAKE_APP_HOLDER_MS");
+    if (holder)
+        start_holder(atoi(holder), owner);
     const char *exit_with = getenv("FAKE_APP_EXIT");
     if (exit_with && strcmp(exit_with, "kill") == 0)
         raise(SIGKILL);

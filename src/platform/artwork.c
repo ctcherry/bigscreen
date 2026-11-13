@@ -689,6 +689,16 @@ static void do_sweep(bs_artwork *a, const op *o)
     pthread_mutex_unlock(&a->lock);
 }
 
+/* At start, as the art folder's owner: the temp files a killed write left
+ * (DC-16). An image being written meanwhile is far younger than the
+ * cut-off. */
+static void sweep_temps(bs_artwork *a)
+{
+    size_t swept = 0;
+    if (bs_osfile_sweep_temps(a->dir, BS_OSFILE_TEMP_STALE_S, &swept) == 0 && swept)
+        BS_LOG_I("artwork", "deleted %zu temp file%s a killed write left", swept, swept == 1 ? "" : "s");
+}
+
 static void log_cache(bs_artwork *a, const char *when)
 {
     /* Conversions since the last log: one line a burst, not one a file. */
@@ -763,7 +773,10 @@ static void *worker_main(void *arg)
         submit_fetches(more);
         bool kept = false, decoded = o->kind == OP_DECODE;
         switch (o->kind) {
-        case OP_SCAN: log_cache(a, "start"); break;
+        case OP_SCAN:
+            sweep_temps(a);
+            log_cache(a, "start");
+            break;
         case OP_REQUEST: kept = do_request(a, o); break;
         case OP_DECODE: do_decode(a, o); break;
         case OP_FORGET: do_forget(a, o); break;

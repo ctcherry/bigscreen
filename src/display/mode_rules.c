@@ -57,27 +57,6 @@ void bs_display_modes_sort(bs_display_os_mode *modes, size_t count)
         qsort(modes, count, sizeof *modes, by_size_then_rate);
 }
 
-int bs_display_modes_pick(const bs_display_os_mode *modes, size_t count, const bs_display_os_mode *want)
-{
-    int best = -1;
-    int64_t best_diff = 0;
-    for (size_t i = 0; i < count; i++) {
-        const bs_display_os_mode *m = &modes[i];
-        if (m->width != want->width || m->height != want->height || m->refresh_mhz <= 0)
-            continue;
-        int64_t diff = (int64_t)m->refresh_mhz - want->refresh_mhz;
-        if (diff < 0)
-            diff = -diff;
-        if (diff * 200 > (int64_t)want->refresh_mhz) /* more than 0.5% off */
-            continue;
-        if (best < 0 || diff < best_diff) {
-            best = (int)i;
-            best_diff = diff;
-        }
-    }
-    return best;
-}
-
 static char ascii_lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
 
 static bool equal_ignoring_case(const char *a, const char *b)

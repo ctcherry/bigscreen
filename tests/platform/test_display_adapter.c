@@ -71,8 +71,11 @@ static void fake_reset(void)
     fake = (struct fake){
         .can_switch = true,
         .name = "HDMI-A-2",
-        .current = {3840, 2160, 60000},
-        .modes = {{3840, 2160, 60000}, {3840, 2160, 59940}, {3840, 2160, 24000}, {3840, 2160, 23976}},
+        .current = {3840, 2160, 60000, false},
+        .modes = {{3840, 2160, 60000, false},
+                  {3840, 2160, 59940, false},
+                  {3840, 2160, 24000, false},
+                  {3840, 2160, 23976, false}},
         .mode_count = 4,
         .next_id = 1,
     };
@@ -537,7 +540,7 @@ static void test_destroy_after_settle_leaves_a_newer_instances_marker(void)
     /* The newer instance switches and writes its marker. */
     bs_display_marker m = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
     CHECK_INT(bs_display_marker_write(w.marker, &m), 0);
-    fake.current = (bs_display_os_mode){3840, 2160, 23976};
+    fake.current = (bs_display_os_mode){3840, 2160, 23976, false};
     bs_display_adapter_destroy(w.a);
     w.a = NULL;
     CHECK(exists(w.marker));
@@ -551,7 +554,7 @@ static void test_destroy_after_settle_leaves_a_newer_instances_marker(void)
 static void test_the_next_start_restores_a_leftover_marker(void)
 {
     fake_reset();
-    fake.current = (bs_display_os_mode){3840, 2160, 23976}; /* left switched by a crash */
+    fake.current = (bs_display_os_mode){3840, 2160, 23976, false}; /* left switched by a crash */
     world w;
     world_begin(&w);
     bs_display_marker m = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
@@ -583,19 +586,19 @@ static void test_the_backstop_over_a_fake_backend(void)
     CHECK(!exists(path));
 
     /* Switched: put back, answered at once or on the next pump. */
-    fake.current = (bs_display_os_mode){3840, 2160, 23976};
+    fake.current = (bs_display_os_mode){3840, 2160, 23976, false};
     CHECK_INT(bs_display_marker_write(path, &m), 0);
     CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_DONE);
     CHECK_CONTAINS(detail, "put HDMI-A-2 back to 3840x2160@60.000 Hz");
     CHECK(!exists(path));
     fake.sync = true;
-    fake.current = (bs_display_os_mode){3840, 2160, 23976};
+    fake.current = (bs_display_os_mode){3840, 2160, 23976, false};
     CHECK_INT(bs_display_marker_write(path, &m), 0);
     CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_DONE);
     CHECK(!exists(path));
 
     /* Refused, or no answer: the marker stays. */
-    fake.current = (bs_display_os_mode){3840, 2160, 23976};
+    fake.current = (bs_display_os_mode){3840, 2160, 23976, false};
     CHECK_INT(bs_display_marker_write(path, &m), 0);
     fake.next_fails = true;
     CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_FAILED);
@@ -801,7 +804,7 @@ static void test_the_backstop_on_return_restores_or_deletes_the_marker(void)
     /* Came back at the desktop mode ("already"). */
     CHECK(w.port->request_mode(w.port->self, &FILM));
     drain(&w);
-    fake.current = (bs_display_os_mode){3840, 2160, 60000};
+    fake.current = (bs_display_os_mode){3840, 2160, 60000, false};
     int restores = fake.restores;
     CHECK(!w.port->backstop(w.port->self, &from, &to));
     CHECK_INT(fake.restores, restores);
@@ -823,7 +826,7 @@ static void test_an_old_format_marker_is_still_honoured(void)
     char *path = bs_display_marker_path(dir);
     char detail[256];
 
-    fake.current = (bs_display_os_mode){3840, 2160, 23976};
+    fake.current = (bs_display_os_mode){3840, 2160, 23976, false};
     write_text(path, "# bigscreen: the display mode to put back (ADR 0006)\n"
                      "version=1\noutput=HDMI-A-2\nwidth=3840\nheight=2160\nrefresh_mhz=60000\n");
     CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_DONE);
@@ -831,7 +834,7 @@ static void test_an_old_format_marker_is_still_honoured(void)
     CHECK_INT(fake.current.refresh_mhz, 60000);
     CHECK(!exists(path));
 
-    fake.current = (bs_display_os_mode){3840, 2160, 23976};
+    fake.current = (bs_display_os_mode){3840, 2160, 23976, false};
     write_text(path, "version=1\nwidth=3840\nheight=2160\nrefresh_mhz=60000\n");
     CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_DONE);
     CHECK_STR(fake.last_display, ""); /* the default Display */
@@ -925,7 +928,7 @@ static void test_every_entry_point_joins_the_helper_first(void)
 static void test_with_a_marker_the_backstop_runs_before_create_beside_returns(void)
 {
     fake_reset();
-    fake.current = (bs_display_os_mode){3840, 2160, 23976}; /* left switched by a crash */
+    fake.current = (bs_display_os_mode){3840, 2160, 23976, false}; /* left switched by a crash */
     world w;
     world_begin(&w);
     bs_display_marker m = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};

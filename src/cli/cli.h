@@ -7,9 +7,16 @@
  *                                          grouped by reason; exit 1 if any
  *   bigscreen paths [--share-root <dir>]   suggest [[path_map]] rules; exit 1 if any root
  *                                          folder wasn't found or a source failed
+ *   bigscreen keys [--config <path>]       show each key press and its Action in a window
+ *   bigscreen display-modes                list the Displays and modes, and a leftover
+ *                                          marker; exit 1 with no compositor to reach
+ *   bigscreen --bench                      the scripted tour of the real window, against
+ *                                          its bars; exit 1 if a bar fails
+ *   bigscreen --sync-once                  sync the catalogs and fetch art, no window
+ *   bigscreen --version, --help
  *
- * Later tickets add `--bench` here:
- * one handler function per command, dispatched from bs_cli_main.
+ * One handler function per command, dispatched from bs_cli_main (the usage
+ * text in cli.c is the full list of options).
  *
  * Exit codes: 0 success, 1 a check or startup failed, 2 bad usage.
  */

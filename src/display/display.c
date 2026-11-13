@@ -12,8 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <wayland-client.h>
+
+#include "osfile/mono.h"
 
 #include "kde-output-device-v2-client-protocol.h"
 #include "kde-output-management-v2-client-protocol.h"
@@ -25,7 +26,7 @@ typedef struct dmode {
     struct wl_proxy *proxy;
     dout *out;
     uint32_t version;
-    bs_display_mode_info info;
+    bs_display_os_mode info;
 } dmode;
 
 struct dout {
@@ -45,7 +46,7 @@ struct dout {
     dmode *current;
     bool gone;
     bool announce; /* came after connecting: reported back at its first `done` */
-    bs_display_mode_info *snapshot;
+    bs_display_os_mode *snapshot;
 };
 
 typedef struct dreq {
@@ -558,28 +559,6 @@ bool bs_display_output_find(bs_display *d, const char *name, bs_display_output *
     return true;
 }
 
-int bs_display_pick_mode(const bs_display_mode_info *modes, size_t count, int32_t width, int32_t height,
-                         int32_t refresh_mhz)
-{
-    int best = -1;
-    int64_t best_diff = 0;
-    for (size_t i = 0; i < count; i++) {
-        const bs_display_mode_info *m = &modes[i];
-        if (m->width != width || m->height != height || m->refresh_mhz <= 0)
-            continue;
-        int64_t diff = (int64_t)m->refresh_mhz - refresh_mhz;
-        if (diff < 0)
-            diff = -diff;
-        if (diff * 200 > (int64_t)refresh_mhz) /* more than 0.5% off */
-            continue;
-        if (best < 0 || diff < best_diff || (diff == best_diff && m->preferred)) {
-            best = (int)i;
-            best_diff = diff;
-        }
-    }
-    return best;
-}
-
 /* ---- Requests ------------------------------------------------------------- */
 
 static void push_result(bs_display *d, dreq *r, bool applied)
@@ -645,7 +624,8 @@ uint32_t bs_display_request_mode(bs_display *d, const char *output, int32_t widt
         return 0;
     bs_display_output snap;
     snapshot(o, &snap);
-    int index = bs_display_pick_mode(snap.modes, snap.mode_count, width, height, refresh_mhz);
+    int index = bs_display_modes_pick(snap.modes, snap.mode_count,
+                                      &(bs_display_os_mode){.width = width, .height = height, .refresh_mhz = refresh_mhz});
     if (index < 0)
         return 0;
     dmode *mode = o->modes[index];
@@ -734,12 +714,7 @@ bool bs_display_take_result(bs_display *d, bs_display_result *out)
     return true;
 }
 
-static int64_t now_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
+static int64_t now_ms(void) { return bs_mono_ns() / 1000000; }
 
 int bs_display_wait(bs_display *d, uint32_t id, int timeout_ms, bs_display_result *out)
 {
