@@ -27,6 +27,10 @@
 #define LOADERS 2
 #define MAX_QUEUED 6 /* loads handed to the loaders at once */
 #define POOL 16      /* dropped textures kept for reuse by the next of the same size and levels */
+/* ... and their bytes, at most, at 1080p; 4x that at 4K. Outside the
+ * resident cap (UR-16): 16 backdrops would be 133 MB over it at 1080p. */
+#define POOL_CAP_1080P (24u << 20)
+#define POOL_CAP_MAX_FACTOR 4.0
 #define STALE_FRAMES 30 /* decoded art nobody asked for in this many frames is dropped before its upload */
 /* Decoded art waiting for upload, at most (bytes) at 1080p; 4x that at 4K,
  * where the art isn't fitted smaller. */
@@ -647,13 +651,30 @@ static void note_make(bs_textures *tc, const entry *e, double took)
              e->pixels.w, e->pixels.h, e->levels > 1 ? " with mips" : "", when, gone_names[e->gone], ago);
 }
 
+static size_t pool_cap(const bs_textures *tc)
+{
+    return bs_fit_scale_cap(POOL_CAP_1080P, tc->fb_w, tc->fb_h, POOL_CAP_MAX_FACTOR);
+}
+
+/* The pool's bytes over its cap with `add` more (under the lock with the
+ * upload thread). */
+static bool pool_over_with(const bs_textures *tc, size_t add)
+{
+    size_t bytes = add;
+    for (int i = 0; i < tc->pool_count; i++)
+        bytes += bs_fit_texture_bytes(tc->pool[i].w, tc->pool[i].h, tc->pool_levels[i] > 1);
+    return bytes > pool_cap(tc);
+}
+
 /* Into the pool for the next texture of its size and levels (rotating a
- * full one, else false: the caller deletes it). */
+ * full one, by count or bytes, else false: the caller deletes it). */
 static bool pool_put(bs_textures *tc, bs_texture tex, int levels)
 {
+    size_t bytes = bs_fit_texture_bytes(tex.w, tex.h, levels > 1);
     if (tc->gl_thread)
         pthread_mutex_lock(&tc->lock);
-    if (tc->pool_rotate && tc->pool_count == POOL) {
+    bool fits = bytes <= pool_cap(tc); /* in an empty pool: else the pool isn't emptied for it */
+    while (tc->pool_rotate && fits && tc->pool_count && (tc->pool_count == POOL || pool_over_with(tc, bytes))) {
         /* Full: the oldest goes (it may be a size nothing asks for now),
          * so the pool keeps the sizes in use. */
         GLuint old = tc->pool[0].id;
@@ -665,7 +686,7 @@ static bool pool_put(bs_textures *tc, bs_texture tex, int levels)
         memmove(tc->pool_fence, tc->pool_fence + 1, (size_t)tc->pool_count * sizeof tc->pool_fence[0]);
         memmove(tc->pool_levels, tc->pool_levels + 1, (size_t)tc->pool_count * sizeof tc->pool_levels[0]);
     }
-    bool pooled = tc->pool_count < POOL;
+    bool pooled = tc->pool_count < POOL && !pool_over_with(tc, bytes);
     if (pooled) {
         tc->pool_levels[tc->pool_count] = levels;
         GLsync fence = NULL;

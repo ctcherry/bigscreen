@@ -550,6 +550,65 @@ static void case_bad_file(void)
     CHECK_INT(lines, 1);
 }
 
+/* ---- textures.c: the pool and the resident cap (UR-16) ---------------------- */
+
+/* Bytes of the GL textures alive now that are w x h (any level count). */
+static size_t live_bytes_of(int w, int h, int *count)
+{
+    size_t bytes = 0;
+    *count = 0;
+    for (GLuint id = 1; id < 4096; id++) {
+        if (!glIsTexture(id))
+            continue;
+        GLint tw = 0, th = 0;
+        glBindTexture(GL_TEXTURE_2D, id);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &tw);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &th);
+        if (tw == w && th == h) {
+            bytes += (size_t)w * (size_t)h * 4;
+            (*count)++;
+        }
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return bytes;
+}
+
+/* 40 backdrops resident at 4K (a cap of 384 MB), then the framebuffer
+ * shrinks to 1080p (192 MB): the evicted go to the pool, whose storage
+ * stays on the GPU. */
+static void case_pool_bytes(void)
+{
+    bs_textures *tc = new_textures();
+    char h[32];
+    int loaded = 0;
+    for (int f = 0; f < 2000 && loaded < 40; f++) {
+        bs_textures_set_framebuffer(tc, 3840, 2160);
+        bs_textures_begin_frame(tc, now_ms(), 50.0);
+        loaded = 0;
+        for (int i = 0; i < 40; i++) {
+            snprintf(h, sizeof h, "backdrop%d", i);
+            loaded += bs_textures_get(tc, h, BS_ART_BACKDROP) != NULL;
+        }
+        tex_end(tc);
+        usleep(2000);
+    }
+    for (int f = 0; f < 3; f++) { /* nothing asked for at 1080p: evicted down to its cap */
+        tex_begin(tc, 50.0);
+        tex_end(tc);
+    }
+    int n = 0;
+    size_t bytes = live_bytes_of(BS_ART_BACKDROP_W, BS_ART_BACKDROP_H, &n);
+    size_t cap = bs_fit_scale_cap((size_t)BS_TEXTURES_MAX_MB << 20, 1920, 1080, 2.0);
+    fprintf(stderr, "  %d backdrops loaded; %d backdrop textures on the GPU, %.0f MB, against a resident cap of %.0f "
+                    "MB\n",
+            loaded, n, (double)bytes / 1048576.0, (double)cap / 1048576.0);
+    CHECK_INT(loaded, 40);
+    /* The pool may hold at most 24 MB at 1080p over the cap (textures.c's POOL_CAP_1080P). */
+    CHECK_AT(bytes <= cap + (24u << 20), __FILE__, __LINE__, "%.0f MB of backdrops on the GPU, over the cap by %.0f MB",
+             (double)bytes / 1048576.0, ((double)bytes - (double)cap) / 1048576.0);
+    bs_textures_destroy(tc);
+}
+
 /* ---- The glyph atlas when full (UR-11; atlas_t.c) --------------------------- */
 
 static void case_atlas_full(void)
@@ -609,6 +668,7 @@ static const gl_case cases[] = {
     {"fb_grows", case_fb_grows, NULL},
     {"fb_grows_thread", case_fb_grows_thread, NULL},
     {"bad_file", case_bad_file, NULL},
+    {"pool_bytes", case_pool_bytes, NULL},
     {"home_shown_first", case_home_shown_first, NULL},
     {"home_prefetched_first", case_home_prefetched_first, NULL},
     {"pump_idle", case_pump_idle, "UR-4"},
