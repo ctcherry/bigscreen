@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "../test.h"
+#include "osfile_test_os.h"
 #include "display/backstop.h"
 #include "display/display_os.h"
 #include "display/marker.h"
@@ -216,13 +217,8 @@ bool bs_display_os_set_wake(bs_display_os *os, void (*wake)(void))
 
 /* ---- Helpers ---------------------------------------------------------------- */
 
-static char *temp_dir(void)
-{
-    char tmpl[] = "/tmp/bs-display-adapter-XXXXXX";
-    char *dir = mkdtemp(tmpl);
-    CHECK(dir != NULL);
-    return strdup(dir);
-}
+/* A new temp folder, by this OS's calls (osfile_test_os.h). */
+static char *temp_dir(void) { return osfile_test_temp_dir(); }
 
 static void write_text(const char *path, const char *text)
 {
@@ -268,7 +264,7 @@ static void world_end(world *w)
 {
     bs_display_adapter_destroy(w->a);
     unlink(w->marker);
-    rmdir(w->dir);
+    osfile_test_remove_dir(w->dir);
     free(w->marker);
     free(w->dir);
 }
@@ -505,6 +501,51 @@ static void test_a_failed_restore_at_exit_keeps_the_marker(void)
     world_end(&w);
 }
 
+/* DC-1: a switch the compositor applies but never answers, then quit.
+ * No answer is not a failure: the marker stays, so the Display is put back
+ * now, or later by the Supervisor or the next start. */
+static void test_settle_keeps_the_marker_of_a_switch_that_got_no_answer(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    fake.silent = true; /* takes the request, applies it, never answers */
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK(exists(w.marker));
+    CHECK_INT(fake.current.refresh_mhz, 23976); /* the Display is switched */
+    bs_display_adapter_settle(w.a);
+    CHECK(exists(w.marker)); /* the restore at exit got no answer either */
+    CHECK_INT(fake.restores, 1);
+    world_end(&w);
+}
+
+/* XC-1: after settling for "closing" the lock is let go, and a newer
+ * instance may switch the Display and write its own marker. Destroy then
+ * leaves both alone (ADR 0006, ticket 28). */
+static void test_destroy_after_settle_leaves_a_newer_instances_marker(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    drain(&w);
+    bs_display_adapter_settle(w.a); /* closing: put back, then the lock goes */
+    CHECK_INT(fake.restores, 1);
+    CHECK(!exists(w.marker));
+    /* The newer instance switches and writes its marker. */
+    bs_display_marker m = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
+    CHECK_INT(bs_display_marker_write(w.marker, &m), 0);
+    fake.current = (bs_display_os_mode){3840, 2160, 23976};
+    bs_display_adapter_destroy(w.a);
+    w.a = NULL;
+    CHECK(exists(w.marker));
+    CHECK_INT(fake.restores, 1);
+    CHECK_INT(fake.current.refresh_mhz, 23976);
+    world_end(&w);
+}
+
 /* ---- The next-start backstop ------------------------------------------------ */
 
 static void test_the_next_start_restores_a_leftover_marker(void)
@@ -575,7 +616,7 @@ static void test_the_backstop_over_a_fake_backend(void)
 
     bs_display_marker_remove(path);
     bs_display_os_close(os);
-    rmdir(dir);
+    osfile_test_remove_dir(dir);
     free(path);
     free(dir);
 }
@@ -799,7 +840,7 @@ static void test_an_old_format_marker_is_still_honoured(void)
     CHECK(!exists(path));
 
     bs_display_os_close(os);
-    rmdir(dir);
+    osfile_test_remove_dir(dir);
     free(path);
     free(dir);
 }
@@ -924,6 +965,8 @@ int main(void)
     RUN(test_settle_waits_for_a_switch_in_flight_then_puts_the_mode_back);
     RUN(test_destroy_puts_back_a_mode_still_switched);
     RUN(test_a_failed_restore_at_exit_keeps_the_marker);
+    RUN(test_settle_keeps_the_marker_of_a_switch_that_got_no_answer);
+    RUN(test_destroy_after_settle_leaves_a_newer_instances_marker);
     RUN(test_the_next_start_restores_a_leftover_marker);
     RUN(test_the_backstop_over_a_fake_backend);
     RUN(test_an_old_format_marker_is_still_honoured);

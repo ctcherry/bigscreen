@@ -66,12 +66,14 @@ bs_display_adapter *bs_display_adapter_create_beside(const char *cache_dir, cons
  * $BIGSCREEN_EXP_DISPLAY_BESIDE ("0" opens first, as before; NULL for
  * unset). */
 bool bs_display_adapter_open_beside(int marker_err, const char *exp);
-/* The first two steps of destroy, repeatable: waits for an answer in
- * flight and puts back a mode still switched. The quit path calls it before
- * telling the Supervisor "closing" (ticket 28). */
+/* The first two steps of destroy: waits for an answer in flight and puts
+ * back a mode still switched. A switch with no answer by the timeout keeps
+ * its marker. The quit path calls it before letting go of the lock
+ * (ticket 28); it acts once, and later calls (destroy's too) leave the
+ * marker alone, since a newer instance may own it by then (ADR 0006). */
 void bs_display_adapter_settle(bs_display_adapter *a);
-/* Waits for an answer still in flight, puts back a mode still switched
- * (from the marker), and disconnects. */
+/* Settles, if nothing has yet (an early exit that never reached the quit
+ * path), then disconnects. */
 void bs_display_adapter_destroy(bs_display_adapter *a);
 const bs_display_port *bs_display_adapter_port(bs_display_adapter *a);
 

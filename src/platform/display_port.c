@@ -36,6 +36,10 @@ struct bs_display_adapter {
     bool pending_restore;
     bool pending_wrote_marker;
     unsigned applied; /* switches and put-backs applied (ticket 34) */
+    /* Settled for "closing": the lock may be gone, and a newer instance
+     * may own the marker, so the marker is never touched again (ADR 0006,
+     * ticket 28). */
+    bool settled;
 
     /* Opened beside the window (bs_display_adapter_create_beside): the
      * helper thread owns everything above until it is joined, once, by
@@ -452,13 +456,19 @@ void bs_display_adapter_settle(bs_display_adapter *a)
 {
     if (a)
         gate(a);
-    if (!a || !a->os)
+    if (!a || a->settled)
+        return;
+    a->settled = true;
+    if (!a->os)
         return;
     bs_display_os_set_wake(a->os, NULL);
     if (a->pending_id) {
         bs_display_answer r;
         int rc = bs_display_wait_answer(a->os, &a->answers, a->pending_id, ANSWER_TIMEOUT_MS, &r);
-        settle_marker(a, rc == 1);
+        if (rc < 0)
+            a->pending_id = 0; /* no answer is not a failure: the marker stays for the restore below */
+        else
+            settle_marker(a, rc == 1);
     }
     restore_leftover(a, "at exit");
 }
@@ -467,7 +477,7 @@ void bs_display_adapter_destroy(bs_display_adapter *a)
 {
     if (!a)
         return;
-    bs_display_adapter_settle(a); /* joins the helper, if it is still out */
+    bs_display_adapter_settle(a); /* joins the helper; does nothing after the quit path's settle */
     bs_display_os_close(a->os);
     pthread_mutex_destroy(&a->gate_lock);
     free(a->marker_path);
