@@ -112,8 +112,6 @@ static void test_core_reports_an_unwritable_data_dir(void)
     test_env_free(env);
 }
 
-/* The startup light sync is due at once; after it nothing is scheduled
- * (quick checks arrive with ticket 17). */
 /* Idle, the core sleeps until the next quick check (15 minutes by default,
  * ticket 17): nothing else is due. */
 static void test_core_sleeps_until_the_next_quick_check_when_idle(void)

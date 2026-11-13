@@ -1,5 +1,6 @@
 #include "core/sources/record_json.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,10 +18,24 @@ char *bs_json_dup_nonempty(yyjson_val *obj, const char *key)
     return s && *s ? bs_xstrdup(s) : NULL;
 }
 
-int64_t bs_json_int(yyjson_val *obj, const char *key)
+bool bs_json_int_in(yyjson_val *obj, const char *key, int64_t lo, int64_t hi, int64_t *out)
 {
     yyjson_val *v = yyjson_obj_get(obj, key);
-    return yyjson_is_num(v) ? (int64_t)yyjson_get_num(v) : 0;
+    if (!yyjson_is_num(v))
+        return false;
+    /* A double holds every integer up to 2^53 exactly; the range is
+     * checked before the cast, which is undefined outside int64's. */
+    double d = yyjson_get_num(v);
+    if (!(d >= (double)lo && d <= (double)hi) || d != floor(d))
+        return false;
+    *out = (int64_t)d;
+    return true;
+}
+
+int64_t bs_json_int(yyjson_val *obj, const char *key, int64_t lo, int64_t hi)
+{
+    int64_t n;
+    return bs_json_int_in(obj, key, lo, hi, &n) ? n : 0;
 }
 
 bool bs_json_bool(yyjson_val *obj, const char *key) { return yyjson_get_bool(yyjson_obj_get(obj, key)); }

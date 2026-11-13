@@ -19,16 +19,6 @@ bs_source_client bs_radarr_client(const bs_http_port *http, const bs_source_conf
     };
 }
 
-bool bs_radarr_system_status(const bs_source_client *radarr, bs_system_status *out, bs_source_reply *reply)
-{
-    return bs_source_system_status(radarr, out, reply);
-}
-
-bool bs_radarr_root_folders(const bs_source_client *radarr, bs_root_folders *out, bs_source_reply *reply)
-{
-    return bs_source_root_folders(radarr, out, reply);
-}
-
 static const char movies_path[] = "/movie";
 
 char *bs_radarr_movies_url(const bs_source_client *radarr) { return bs_source_url(radarr, movies_path); }

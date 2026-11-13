@@ -94,6 +94,10 @@
 #define BS_HISTORY_OVERLAP_MS 60000       /* history/since reaches 1 min before the last good check, for clock skew */
 #define BS_FIRST_LAUNCH_RETRY_MS 30000    /* "Getting your library…"'s failed variant retries this often */
 
+/* The stores */
+#define BS_DB_MMAP_BYTES (256 * 1024 * 1024) /* catalog.db / state.db are read through a memory map (address space, not memory) */
+#define BS_DB_BUSY_TIMEOUT_MS 2000           /* a locked store is waited for this long before the call fails */
+
 /* App Core / screens */
 #define BS_POSTER_GRID_COLUMNS 7 /* Movies and Series grids (visual reference: ~7 per row) */
 /* page_up / page_down (pad LB/RB, ticket 23): one screen of cards. The

@@ -3,6 +3,7 @@
 #include <stdlib.h>
 
 #include "core/log.h"
+#include "core/tunables.h"
 #include "core/util.h"
 
 static int exec(sqlite3 *db, const char *sql, char **error)
@@ -66,7 +67,7 @@ static int migrate(sqlite3 *db, const char *shown, const bs_migration *migration
  * space, not memory. */
 static void set_mmap(sqlite3 *db, const char *schema)
 {
-    char *sql = bs_xasprintf("PRAGMA %s.mmap_size = 268435456", schema);
+    char *sql = bs_xasprintf("PRAGMA %s.mmap_size = %d", schema, BS_DB_MMAP_BYTES);
     sqlite3_exec(db, sql, NULL, NULL, NULL);
     free(sql);
 }
@@ -82,7 +83,7 @@ sqlite3 *bs_db_open(const char *path, bs_path_style style, const bs_migration *m
         sqlite3_close(db);
         return NULL;
     }
-    sqlite3_busy_timeout(db, 2000);
+    sqlite3_busy_timeout(db, BS_DB_BUSY_TIMEOUT_MS);
     char *shown = bs_path_display(style, path);
     bool ok = exec(db, "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;", error) ==
                   SQLITE_OK &&

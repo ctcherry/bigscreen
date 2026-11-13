@@ -16,6 +16,7 @@
 #include <time.h>
 
 #include "../test.h"
+#include "core/timefmt.h"
 #include "core/tunables.h"
 #include "harness.h"
 #include "series_helpers.h"
@@ -29,7 +30,7 @@
 #define RADARR_HISTORY "http://radarr.test:7878/api/v3/history/since"
 #define SONARR_HISTORY "http://sonarr.test:8989/api/v3/history/since"
 #define IMPORTED "[{\"eventType\":\"downloadFolderImported\",\"date\":\"2026-11-09T00:05:00Z\"}]"
-#define DELETED "[{\"eventType\":\"movieFileDeleted\",\"date\":\"2026-11-09T00:05:00Z\"}]"
+#define DELETED "[{\"eventType\":\"movieFileDeleted\",\"date\":\"2026-11-09T00:20:00Z\"}]"
 #define GRABS                                                                                                      \
     "[{\"eventType\":\"grabbed\",\"date\":\"2026-11-09T00:05:00Z\"},"                                             \
     "{\"eventType\":\"downloadFailed\",\"date\":\"2026-11-09T00:06:00Z\"}]"
@@ -67,11 +68,26 @@ static void history(test_env *env, const char *radarr, const char *sonarr)
     fake_http_respond(&env->http, SONARR_HISTORY "*", 200, sonarr);
 }
 
+/* An import the sources dated a minute before the next quick check, as a
+ * history/since answer. Each is newer than the last: a record the check
+ * has seen already is not news. */
+static const char *imported_before_next_check(test_env *env)
+{
+    static char pool[16][96];
+    static size_t next;
+    char *out = pool[next++ % 16];
+    char date[32];
+    bs_format_iso8601(env->clock.wall_ms + QUICK - MIN_MS, date, sizeof date);
+    snprintf(out, 96, "[{\"eventType\":\"downloadFolderImported\",\"date\":\"%s\"}]", date);
+    return out;
+}
+
 /* The next quick check, finding news on Radarr (and on Sonarr when
  * `sonarr_news`): each escalates to a light sync of its source. */
 static void quick_check_with_news(test_env *env, bool sonarr_news)
 {
-    history(env, IMPORTED, sonarr_news ? IMPORTED : "[]");
+    const char *imported = imported_before_next_check(env);
+    history(env, imported, sonarr_news ? imported : "[]");
     advance(env, QUICK);
     history(env, "[]", "[]");
 }
@@ -211,6 +227,56 @@ static void test_grabs_and_failed_downloads_do_not_escalate(void)
     CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 1);
     /* A deletion does. */
     history(env, DELETED, "[]");
+    advance(env, QUICK);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2);
+    test_env_free(env);
+}
+
+static void test_a_due_check_with_no_http_start_ends_as_failed_and_the_schedule_moves_on(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_home(env);
+    env->http.port.start = NULL; /* a port with no network */
+    advance(env, QUICK);
+    CHECK_INT(calls(env, RADARR_HISTORY), 0);
+    /* Not due again at once: the deadline is a whole interval away. */
+    CHECK_INT(bs_core_next_deadline_ms(core), env->clock.monotonic_ms + QUICK);
+    test_env_free(env);
+}
+
+static void test_a_check_is_also_due_when_the_wall_clock_is_an_interval_past_the_last_one(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_home(env);
+    /* The machine slept for an hour: the monotonic clock didn't move. */
+    env->clock.wall_ms += HOUR_MS;
+    bs_core_tick(core);
+    CHECK_INT(calls(env, RADARR_HISTORY), 1);
+    CHECK_INT(calls(env, SONARR_HISTORY), 1);
+    /* A wall clock set backwards makes nothing due. */
+    env->clock.wall_ms -= 2 * HOUR_MS;
+    bs_core_tick(core);
+    CHECK_INT(calls(env, RADARR_HISTORY), 1);
+    test_env_free(env);
+}
+
+static void test_the_next_since_comes_from_the_sources_clock(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_home(env);
+    (void)core;
+    /* The sources' clock is ten minutes behind this machine's: an import
+     * they dated 00:07 happens at 00:17 here, after the check at 00:15. */
+    const char *import = "[{\"eventType\":\"downloadFolderImported\",\"date\":\"2026-11-09T00:07:00Z\"}]";
+    history(env, import, "[]");
+    advance(env, QUICK);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2); /* it is news: a light sync */
+    history(env, "[]", "[]");
+    advance(env, QUICK);
+    /* Less the overlap from the record's date, not from this machine's 00:15. */
+    CHECK_STR(last_call(env, RADARR_HISTORY), RADARR_HISTORY "?date=2026-11-09T00:06:00Z");
+    /* That record comes back inside the overlap: it is not news again. */
+    history(env, import, "[]");
     advance(env, QUICK);
     CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2);
     test_env_free(env);
@@ -839,6 +905,9 @@ int main(void)
     RUN(test_a_quick_check_asks_both_sources_for_history_every_15_minutes);
     RUN(test_anything_new_in_history_escalates_to_a_light_sync_of_that_source);
     RUN(test_grabs_and_failed_downloads_do_not_escalate);
+    RUN(test_a_due_check_with_no_http_start_ends_as_failed_and_the_schedule_moves_on);
+    RUN(test_a_check_is_also_due_when_the_wall_clock_is_an_interval_past_the_last_one);
+    RUN(test_the_next_since_comes_from_the_sources_clock);
     RUN(test_a_failure_is_retried_at_the_next_scheduled_check);
     RUN(test_a_full_sweep_runs_at_first_startup_and_then_daily);
     RUN(test_startup_sweeps_only_when_the_last_sweep_is_older_than_the_interval);

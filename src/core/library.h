@@ -108,14 +108,14 @@ bool bs_library_movies_query(sqlite3 *db, bs_grid_prefs prefs, bs_library_movies
  * a Title is still known to Radarr). Same shape and order. */
 bool bs_catalog_movies_az(sqlite3 *db, bs_library_movies *out);
 
-/* One Movie in the Library by outside id, with its page details. Returns
- * false (both zeroed) when it isn't in the Library (or the query failed). */
 /* The file a Library Movie plays (as Radarr reports it, before Path
  * Mapping) and its title. False when the Movie isn't in the Library. */
 bool bs_library_movie_file(sqlite3 *db, const char *key, char **path, char **title);
 /* "S1·E3 · Title" (or "S1·E3"), the Menu heading for an Episode; NULL if
  * unknown. Free it. */
 char *bs_library_episode_heading(sqlite3 *db, const char *key);
+/* One Movie in the Library by outside id, with its page details. Returns
+ * false (both zeroed) when it isn't in the Library (or the query failed). */
 bool bs_library_movie_get(sqlite3 *db, const char *key, bs_library_movie *movie, bs_library_movie_details *details);
 
 /* The Watch State of a Movie or Episode by outside id. */

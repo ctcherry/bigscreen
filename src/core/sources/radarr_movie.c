@@ -58,7 +58,7 @@ static void read_file(yyjson_val *movie, bs_movie *m)
     if (!m->has_file || !yyjson_is_obj(file))
         return;
     m->file_path = bs_json_dup_nonempty(file, "path");
-    m->file_size = bs_json_int(file, "size");
+    m->file_size = bs_json_int(file, "size", 0, BS_JSON_ID_MAX);
     int64_t ms;
     if (bs_parse_iso8601_ms(bs_json_str(file, "dateAdded"), &ms))
         m->file_date_added_ms = ms;
@@ -76,10 +76,10 @@ static char *movie_key(int64_t tmdb_id, const char *imdb_id)
 static bool read_movie(yyjson_val *movie, bs_movie *m)
 {
     *m = (bs_movie){0};
-    m->tmdb_id = bs_json_int(movie, "tmdbId");
+    m->tmdb_id = bs_json_int(movie, "tmdbId", 0, BS_JSON_ID_MAX);
     m->imdb_id = bs_json_dup_nonempty(movie, "imdbId");
     m->key = movie_key(m->tmdb_id, m->imdb_id);
-    m->radarr_id = bs_json_int(movie, "id");
+    m->radarr_id = bs_json_int(movie, "id", 0, BS_JSON_ID_MAX);
     const char *title = bs_json_str(movie, "title");
     if (!m->key || !title || !*title) {
         BS_LOG_W("radarr", "skipping Radarr movie %lld (\"%s\"): it has no tmdbId or imdbId, or no title",
@@ -93,9 +93,9 @@ static bool read_movie(yyjson_val *movie, bs_movie *m)
         m->sort_title = bs_xstrdup(title);
     m->original_title = bs_json_dup_nonempty(movie, "originalTitle");
     m->alternate_titles_json = bs_json_string_array(yyjson_obj_get(movie, "alternateTitles"), "title");
-    m->year = (int)bs_json_int(movie, "year");
+    m->year = (int)bs_json_int(movie, "year", 0, BS_JSON_YEAR_MAX);
     m->overview = bs_json_dup_nonempty(movie, "overview");
-    m->runtime_min = (int)bs_json_int(movie, "runtime");
+    m->runtime_min = (int)bs_json_int(movie, "runtime", 0, BS_JSON_RUNTIME_MAX);
     m->rating = rating_of(movie);
     m->genres_json = bs_json_string_array(yyjson_obj_get(movie, "genres"), NULL);
     m->certification = bs_json_dup_nonempty(movie, "certification");

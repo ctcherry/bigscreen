@@ -83,10 +83,12 @@ void bs_sync_sonarr_free(bs_sonarr_sync *sync);
 /* The quick check on either source, around the asynchronous HTTP port: the
  * history/since request for everything since `since_ms` (wall clock; fetch
  * it with the source's API key and BS_HTTP_TIMEOUT_MS), then its answer.
- * True with *found = how many records may have changed a file; false with
+ * True with *found = how many records may have changed a file (those dated
+ * after `seen_ms` only, -1 for all) and *newest_ms = the newest record date,
+ * on the source's clock (-1 for none); false with
  * the one-sentence reason in *error (free it). Writes nothing. */
 char *bs_sync_history_url(bs_source_kind kind, const bs_source_config *config, int64_t since_ms);
 bool bs_sync_history_apply(bs_source_kind kind, const bs_source_config *config, bs_http_response *response,
-                           size_t *found, char **error);
+                           int64_t seen_ms, size_t *found, int64_t *newest_ms, char **error);
 
 #endif

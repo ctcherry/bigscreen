@@ -208,10 +208,11 @@ static bool changes_nothing(const char *event)
     return false;
 }
 
-bool bs_source_history_from_response(const bs_source_client *c, bs_http_response *response, size_t *found,
-                                     bs_source_reply *reply)
+bool bs_source_history_from_response(const bs_source_client *c, bs_http_response *response, int64_t seen_ms,
+                                     size_t *found, int64_t *newest_ms, bs_source_reply *reply)
 {
     *found = 0;
+    *newest_ms = -1;
     if (!bs_source_reply_from_response(c, history_path, BS_HTTP_TIMEOUT_MS, response, reply))
         return false;
     yyjson_doc *doc = yyjson_read(reply->body, reply->body_len, 0);
@@ -225,7 +226,13 @@ bool bs_source_history_from_response(const bs_source_client *c, bs_http_response
     yyjson_val *v;
     yyjson_arr_foreach(root, i, max, v)
     {
-        if (!changes_nothing(yyjson_get_str(yyjson_obj_get(v, "eventType"))))
+        int64_t date;
+        bool dated = bs_parse_iso8601_ms(yyjson_get_str(yyjson_obj_get(v, "date")), &date);
+        if (dated && date > *newest_ms)
+            *newest_ms = date;
+        /* The next request reaches back past the newest record (the
+         * overlap), so one already counted comes again: it isn't news. */
+        if (!changes_nothing(yyjson_get_str(yyjson_obj_get(v, "eventType"))) && !(dated && date <= seen_ms))
             (*found)++;
     }
     yyjson_doc_free(doc);
