@@ -156,9 +156,15 @@ static const char series_upsert_sql[] =
     " year = excluded.year, overview = excluded.overview, runtime_min = excluded.runtime_min,"
     " rating = excluded.rating, genres = excluded.genres, certification = excluded.certification,"
     " network = excluded.network, status = excluded.status, monitored = excluded.monitored,"
-    " stats = excluded.stats, poster_token = excluded.poster_token, fanart_token = excluded.fanart_token,"
+    " poster_token = excluded.poster_token, fanart_token = excluded.fanart_token,"
     " clearlogo_token = excluded.clearlogo_token, raw_json = excluded.raw_json"
-    " WHERE series.raw_json IS NOT excluded.raw_json OR series.stats IS NOT excluded.stats";
+    " WHERE series.raw_json IS NOT excluded.raw_json";
+
+/* The statistics alone, kept apart from the upsert: they move when a Series
+ * is marked to be fetched (NULL) and when its Episodes are stored, and that
+ * is not a change the screens or the art can show. A real change in
+ * Sonarr's statistics is part of raw_json, so the upsert sees it. */
+static const char series_stats_sql[] = "UPDATE series SET stats = ?2 WHERE key = ?1 AND stats IS NOT ?2";
 
 static void bind_series(sqlite3_stmt *st, const bs_series *s)
 {
@@ -203,21 +209,36 @@ bool bs_catalog_replace_series(sqlite3 *db, const bs_series_list *series, bs_ptr
     free(keys);
     if (!ok)
         return false;
-    sqlite3_stmt *st;
-    if (sqlite3_prepare_v2(db, series_upsert_sql, -1, &st, NULL) != SQLITE_OK)
+    sqlite3_stmt *st = NULL, *stats = NULL;
+    if (sqlite3_prepare_v2(db, series_upsert_sql, -1, &st, NULL) != SQLITE_OK ||
+        sqlite3_prepare_v2(db, series_stats_sql, -1, &stats, NULL) != SQLITE_OK) {
+        sqlite3_finalize(st);
         return fail(db, error, "preparing the series upsert");
+    }
     for (size_t i = 0; i < series->count; i++) {
-        bind_series(st, &series->items[i]);
+        const bs_series *s = &series->items[i];
+        bind_series(st, s);
         if (sqlite3_step(st) != SQLITE_DONE) {
             sqlite3_finalize(st);
+            sqlite3_finalize(stats);
             return fail(db, error, "writing a series");
         }
         if (sqlite3_changes(db) > 0)
-            bs_ptr_list_push(changed, bs_xstrdup(series->items[i].key));
+            bs_ptr_list_push(changed, bs_xstrdup(s->key));
         sqlite3_reset(st);
         sqlite3_clear_bindings(st);
+        bs_db_bind_text(stats, 1, s->key);
+        bs_db_bind_text(stats, 2, s->stats);
+        if (sqlite3_step(stats) != SQLITE_DONE) {
+            sqlite3_finalize(st);
+            sqlite3_finalize(stats);
+            return fail(db, error, "writing a series' statistics");
+        }
+        sqlite3_reset(stats);
+        sqlite3_clear_bindings(stats);
     }
     sqlite3_finalize(st);
+    sqlite3_finalize(stats);
     return true;
 }
 
@@ -337,6 +358,25 @@ bool bs_catalog_replace_episodes(sqlite3 *db, const bs_episode_list *list, bool 
     return ok;
 }
 
+bool bs_catalog_want_series(sqlite3 *db, const int64_t *sonarr_ids, size_t count, char **error)
+{
+    *error = NULL;
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "UPDATE main.series SET stats = NULL WHERE sonarr_id = ?1 AND stats IS NOT NULL", -1,
+                           &st, NULL) != SQLITE_OK)
+        return fail(db, error, "marking series to fetch");
+    bool ok = true;
+    for (size_t i = 0; ok && i < count; i++) {
+        sqlite3_bind_int64(st, 1, sonarr_ids[i]);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+        sqlite3_reset(st);
+    }
+    if (!ok)
+        fail(db, error, "marking series to fetch");
+    sqlite3_finalize(st);
+    return ok;
+}
+
 char *bs_catalog_series_stats(sqlite3 *db, const char *key)
 {
     sqlite3_stmt *st;
@@ -396,6 +436,32 @@ bool bs_catalog_record_full_sweep(sqlite3 *db, const char *source, int64_t now_m
 bool bs_catalog_last_full_sweep(sqlite3 *db, const char *source, int64_t *ms)
 {
     return read_ms(db, "last_full_sweep_", source, ms);
+}
+
+char *bs_catalog_info(sqlite3 *db, const char *key)
+{
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "SELECT value FROM main.store_info WHERE key = ?1", -1, &st, NULL) != SQLITE_OK)
+        return NULL;
+    bs_db_bind_text(st, 1, key);
+    char *out = sqlite3_step(st) == SQLITE_ROW ? bs_db_column_dup(st, 0) : NULL;
+    sqlite3_finalize(st);
+    return out;
+}
+
+bool bs_catalog_set_info(sqlite3 *db, const char *key, const char *value)
+{
+    sqlite3_stmt *st;
+    const char *sql = value ? "INSERT OR REPLACE INTO main.store_info (key, value) VALUES (?1, ?2)"
+                            : "DELETE FROM main.store_info WHERE key = ?1";
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK)
+        return false;
+    bs_db_bind_text(st, 1, key);
+    if (value)
+        bs_db_bind_text(st, 2, value);
+    bool ok = sqlite3_step(st) == SQLITE_DONE;
+    sqlite3_finalize(st);
+    return ok;
 }
 
 void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths)

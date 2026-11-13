@@ -31,6 +31,8 @@
 #define SONARR_HISTORY "http://sonarr.test:8989/api/v3/history/since"
 #define IMPORTED "[{\"eventType\":\"downloadFolderImported\",\"date\":\"2026-11-09T00:05:00Z\"}]"
 #define DELETED "[{\"eventType\":\"movieFileDeleted\",\"date\":\"2026-11-09T00:20:00Z\"}]"
+#define NAMES_SERIES_1 "[{\"eventType\":\"downloadFolderImported\",\"seriesId\":1,\"date\":\"2026-11-09T00:05:00Z\"}]"
+#define NAMES_SERIES_2 "[{\"eventType\":\"downloadFolderImported\",\"seriesId\":2,\"date\":\"2026-11-09T00:05:00Z\"}]"
 #define GRABS                                                                                                      \
     "[{\"eventType\":\"grabbed\",\"date\":\"2026-11-09T00:05:00Z\"},"                                             \
     "{\"eventType\":\"downloadFailed\",\"date\":\"2026-11-09T00:06:00Z\"}]"
@@ -325,18 +327,25 @@ static void test_a_full_sweep_runs_at_first_startup_and_then_daily(void)
     bs_core_tick(env->core);
     CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 2);
     /* A light sync (a quick check with news) asks again only for Series
-     * whose statistics changed: none. */
-    quick_check_with_news(env, true);
+     * whose statistics changed or that history names: Series 1. */
+    char *u1 = fake_sonarr_episodes_url(1), *u2 = fake_sonarr_episodes_url(2);
+    history(env, IMPORTED, NAMES_SERIES_1);
+    advance(env, QUICK);
+    history(env, "[]", "[]");
     CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 2);
-    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 2);
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 3);
+    CHECK_INT(calls(env, u1), 2);
+    CHECK_INT(calls(env, u2), 1);
     /* 24 hours after the last sweep, every Series' Episodes again. */
     for (int i = 0; i < 94; i++)
         advance(env, QUICK);
-    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 2);
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 3);
     advance(env, QUICK);
     CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 3);
-    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 4);
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 5);
     CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 3); /* Radarr's sweep is its one /movie call */
+    free(u1);
+    free(u2);
     test_env_free(env);
 }
 
@@ -365,6 +374,234 @@ static void test_startup_sweeps_only_when_the_last_sweep_is_older_than_the_inter
     test_env_start(env);
     bs_core_tick(env->core);
     CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 6);
+    test_env_free(env);
+}
+
+/* Two Series swept at start-up; at the daily sweep Series 1's Episode
+ * fetch fails, then Sonarr serves it again. Returns Series 1's URL. */
+static fake_series swept[2];
+static char *sweep_losing_series_1(test_env *env)
+{
+    swept[0] = series(1, 81, "One", 1, 50);
+    swept[1] = series(2, 82, "Two", 1, 50);
+    fake_sonarr_serve(&env->http, swept, 2);
+    fake_radarr_serve_movies(&env->http, NULL, 0);
+    history(env, "[]", "[]");
+    test_env_start(env);
+    bs_core_tick(env->core);
+    char *u1 = fake_sonarr_episodes_url(1);
+    CHECK_INT(calls(env, u1), 1);
+    fake_http_fail(&env->http, u1, BS_HTTP_TIMEOUT);
+    for (int i = 0; i < 96; i++)
+        advance(env, QUICK);
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 4); /* the sweep asked for both */
+    CHECK_INT(calls(env, u1), 2);
+    fake_sonarr_serve(&env->http, swept, 2);
+    return u1;
+}
+
+static void test_a_fetch_that_failed_in_a_full_sweep_is_asked_again_at_the_next_check(void)
+{
+    test_env *env = test_env_new();
+    char *u1 = sweep_losing_series_1(env);
+    size_t asked = calls(env, SONARR_HISTORY);
+    /* The next check is a light sync (no history asked), and it fetches
+     * Series 1 though its statistics didn't move; Series 2 not. */
+    advance(env, QUICK);
+    CHECK_INT(calls(env, SONARR_HISTORY), asked);
+    CHECK_INT(calls(env, u1), 3);
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 5);
+    /* Then back to quick checks, and Series 1 isn't asked again. */
+    advance(env, QUICK);
+    CHECK_INT(calls(env, SONARR_HISTORY), asked + 1);
+    CHECK_INT(calls(env, u1), 3);
+    free(u1);
+    test_env_free(env);
+}
+
+static void test_a_restart_after_a_partial_sweep_fetches_the_failed_series_at_start_up(void)
+{
+    test_env *env = test_env_new();
+    char *u1 = sweep_losing_series_1(env);
+    char *u2 = fake_sonarr_episodes_url(2);
+    /* The sweep is on record (a light sync at start-up), and the Series it
+     * missed is still marked: only that one is fetched. */
+    test_env_stop(env);
+    test_env_start(env);
+    bs_core_tick(env->core);
+    CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 3);
+    CHECK_INT(calls(env, u1), 3);
+    CHECK_INT(calls(env, u2), 2);
+    free(u1);
+    free(u2);
+    test_env_free(env);
+}
+
+/* ---- What history names (CD-1) ------------------------------------------------ */
+
+/* The path catalog.db has for an Episode file, or NULL. */
+static char *file_path_of(test_env *env, long long file_id)
+{
+    sqlite3 *db = open_db(bs_dirs_catalog_db(&env->dirs), SQLITE_OPEN_READONLY);
+    char *out = NULL;
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "SELECT path FROM episode_file WHERE sonarr_id = ?1", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, file_id);
+        if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_text(st, 0))
+            out = bs_xstrdup((const char *)sqlite3_column_text(st, 0));
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    return out;
+}
+
+/* Serves `shows` from Sonarr and no Movies, and lets the start-up sweep run. */
+static void start_with(test_env *env, const fake_series *shows, size_t count)
+{
+    fake_sonarr_serve(&env->http, shows, count);
+    fake_radarr_serve_movies(&env->http, NULL, 0);
+    history(env, "[]", "[]");
+    test_env_start(env);
+    bs_core_tick(env->core);
+}
+
+/* The next quick check, with Sonarr's history answering `sonarr`. */
+static void sonarr_quick_check(test_env *env, const char *sonarr)
+{
+    history(env, "[]", sonarr);
+    advance(env, QUICK);
+    history(env, "[]", "[]");
+}
+
+static void test_a_renamed_episode_file_has_its_new_path_after_the_next_quick_check(void)
+{
+    test_env *env = test_env_new();
+    const fake_episode eps[] = {{1, 1, 8101, "Pilot", "2025-01-01T02:00:00Z", 11, NULL, 45}};
+    const char *paths[] = {"/tv/Show/S01E01 - TBA.mkv"};
+    fake_series show[] = {
+        {.id = 1, .tvdb = 81, .title = "Show", .year = 2025, .episodes = eps, .episode_count = 1, .file_paths = paths}};
+    start_with(env, show, 1);
+    char *before = file_path_of(env, 11);
+    CHECK_STR(before, "/tv/Show/S01E01 - TBA.mkv");
+    /* Sonarr renames the file: the statistics don't move. */
+    paths[0] = "/tv/Show/S01E01 - Pilot.mkv";
+    fake_sonarr_serve(&env->http, show, 1);
+    sonarr_quick_check(env,
+                       "[{\"eventType\":\"episodeFileRenamed\",\"seriesId\":1,\"date\":\"2026-11-09T00:05:00Z\"}]");
+    CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 2);
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 2);
+    char *after = file_path_of(env, 11);
+    CHECK_STR(after, "/tv/Show/S01E01 - Pilot.mkv");
+    free(before);
+    free(after);
+    test_env_free(env);
+}
+
+static void test_history_fetches_only_the_series_it_names(void)
+{
+    test_env *env = test_env_new();
+    fake_series two[] = {series(1, 81, "One", 1, 50), series(2, 82, "Two", 1, 50)};
+    start_with(env, two, 2);
+    char *u1 = fake_sonarr_episodes_url(1), *u2 = fake_sonarr_episodes_url(2);
+    sonarr_quick_check(env, NAMES_SERIES_2);
+    CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 2);
+    CHECK_INT(calls(env, u1), 1);
+    CHECK_INT(calls(env, u2), 2);
+    free(u1);
+    free(u2);
+    test_env_free(env);
+}
+
+static void test_a_series_moved_to_another_folder_is_fetched_at_the_next_light_sync(void)
+{
+    test_env *env = test_env_new();
+    const fake_episode eps[] = {{1, 1, 8101, "Pilot", "2025-01-01T02:00:00Z", 11, NULL, 45},
+                                {1, 2, 8102, "Second", "2025-01-08T02:00:00Z", 12, NULL, 45}};
+    fake_series show[] = {{.id = 1, .tvdb = 81, .title = "Show", .year = 2025, .episodes = eps, .episode_count = 2}};
+    start_with(env, show, 1);
+    char *before = file_path_of(env, 12);
+    CHECK_STR(before, "/tv/Show/S01E02.mkv");
+    /* The Series moves to another disk; history names no Series. */
+    const char *moved[] = {"/tv2/Show/S01E01.mkv", "/tv2/Show/S01E02.mkv"};
+    show[0].path = "/tv2/Show";
+    show[0].file_paths = moved;
+    fake_sonarr_serve(&env->http, show, 1);
+    sonarr_quick_check(env, IMPORTED);
+    char *u1 = fake_sonarr_episodes_url(1);
+    CHECK_INT(calls(env, u1), 2);
+    char *after = file_path_of(env, 12);
+    CHECK_STR(after, "/tv2/Show/S01E02.mkv");
+    free(u1);
+    free(before);
+    free(after);
+    test_env_free(env);
+}
+
+static void test_a_record_without_a_series_id_escalates_and_names_nothing(void)
+{
+    test_env *env = test_env_new();
+    fake_series two[] = {series(1, 81, "One", 1, 50), series(2, 82, "Two", 1, 50)};
+    start_with(env, two, 2);
+    sonarr_quick_check(env, IMPORTED);
+    CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 2);
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 2);
+    test_env_free(env);
+}
+
+static void test_a_named_series_is_still_fetched_after_a_restart(void)
+{
+    test_env *env = test_env_new();
+    fake_series two[] = {series(1, 81, "One", 1, 50), series(2, 82, "Two", 1, 50)};
+    start_with(env, two, 2);
+    char *u1 = fake_sonarr_episodes_url(1), *u2 = fake_sonarr_episodes_url(2);
+    /* History names Series 1, and the light sync it asks for fails. */
+    fake_http_fail(&env->http, FAKE_SONARR_SERIES_URL, BS_HTTP_CONNECT_FAILED);
+    sonarr_quick_check(env, NAMES_SERIES_1);
+    CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 2);
+    CHECK_INT(calls(env, u1), 1);
+    /* bigscreen is closed before the next check; the start-up light sync
+     * fetches Series 1, and only Series 1. */
+    test_env_stop(env);
+    fake_sonarr_serve(&env->http, two, 2);
+    test_env_start(env);
+    bs_core_tick(env->core);
+    CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 3);
+    CHECK_INT(calls(env, u1), 2);
+    CHECK_INT(calls(env, u2), 1);
+    free(u1);
+    free(u2);
+    test_env_free(env);
+}
+
+static void test_a_retry_light_sync_does_not_skip_history(void)
+{
+    test_env *env = test_env_new();
+    start_home(env);
+    /* The 00:15 quick checks find news; both light syncs they ask for
+     * fail. Radarr dates its record 00:07 (its clock is behind this
+     * machine's); Sonarr's record has no date, so until Sonarr dates one
+     * this machine's clock stands in. */
+    fake_http_respond(&env->http, FAKE_RADARR_MOVIES_URL, 503, "busy");
+    fake_http_fail(&env->http, FAKE_SONARR_SERIES_URL, BS_HTTP_CONNECT_FAILED);
+    history(env, "[{\"eventType\":\"downloadFolderImported\",\"date\":\"2026-11-09T00:07:00Z\"}]",
+            "[{\"eventType\":\"downloadFolderImported\"}]");
+    advance(env, QUICK);
+    history(env, "[]", "[]");
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2);
+    CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 2);
+    /* 00:30: the retry light syncs, in place of quick checks, succeed. */
+    fake_radarr_serve_movies(&env->http, abc, 3);
+    fake_sonarr_serve(&env->http, one_series, 1);
+    advance(env, QUICK);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 3);
+    CHECK_INT(calls(env, FAKE_SONARR_SERIES_URL), 3);
+    CHECK_INT(calls(env, RADARR_HISTORY), 1);
+    /* 00:45: history from the 00:15 check's window, not from the retry's
+     * 00:30: Radarr's record less a minute, and the 00:15 check less a
+     * minute for Sonarr. */
+    advance(env, QUICK);
+    CHECK_STR(last_call(env, RADARR_HISTORY), RADARR_HISTORY "?date=2026-11-09T00:06:00Z");
+    CHECK_STR(last_call(env, SONARR_HISTORY), SONARR_HISTORY "?date=2026-11-09T00:14:00Z");
     test_env_free(env);
 }
 
@@ -960,6 +1197,14 @@ int main(void)
     RUN(test_a_failure_is_retried_at_the_next_scheduled_check);
     RUN(test_a_full_sweep_runs_at_first_startup_and_then_daily);
     RUN(test_startup_sweeps_only_when_the_last_sweep_is_older_than_the_interval);
+    RUN(test_a_fetch_that_failed_in_a_full_sweep_is_asked_again_at_the_next_check);
+    RUN(test_a_restart_after_a_partial_sweep_fetches_the_failed_series_at_start_up);
+    RUN(test_a_renamed_episode_file_has_its_new_path_after_the_next_quick_check);
+    RUN(test_history_fetches_only_the_series_it_names);
+    RUN(test_a_series_moved_to_another_folder_is_fetched_at_the_next_light_sync);
+    RUN(test_a_record_without_a_series_id_escalates_and_names_nothing);
+    RUN(test_a_named_series_is_still_fetched_after_a_restart);
+    RUN(test_a_retry_light_sync_does_not_skip_history);
     RUN(test_the_intervals_come_from_the_config);
     RUN(test_refresh_catalog_on_home_runs_a_full_sweep_now);
     RUN(test_refresh_catalog_is_offered_on_an_empty_home_too);

@@ -21,17 +21,23 @@
 bool bs_catalog_replace_movies(sqlite3 *db, const bs_movie_list *movies, bs_ptr_list *changed, char **error);
 
 /* Makes the series table exactly `series`: inserts new Series, updates
- * changed ones (their record or their stats), and deletes those Sonarr no
- * longer has together with their Episodes and files. Pushes the key of
- * every inserted, changed or removed Series onto `changed`. Must run inside
- * a transaction. */
+ * changed ones, writes each one's stats (NULL marks a Series whose Episodes
+ * the next sync fetches whatever its statistics), and deletes those Sonarr
+ * no longer has together with their Episodes and files. Pushes the key of
+ * every inserted, removed or changed Series onto `changed`; a change of
+ * stats alone isn't one. Must run inside a transaction. */
 bool bs_catalog_replace_series(sqlite3 *db, const bs_series_list *series, bs_ptr_list *changed, char **error);
 /* Replaces one Series' Episodes and files with a freshly fetched list;
  * *changed says whether anything differed (an identical list is left as it
  * is). Must run inside a transaction. */
 bool bs_catalog_replace_episodes(sqlite3 *db, const bs_episode_list *episodes, bool *changed, char **error);
+/* Marks the Series with these Sonarr ids so the next sync fetches their
+ * Episodes whatever their statistics (stats = NULL). Ids the catalog
+ * doesn't have are skipped. False with *error (free it) on a write error. */
+bool bs_catalog_want_series(sqlite3 *db, const int64_t *sonarr_ids, size_t count, char **error);
 /* The stats the catalog recorded for a Series when its Episodes were last
- * fetched (malloc'd), or NULL when it has none. */
+ * fetched (malloc'd), or NULL when it has none: never fetched, or marked to
+ * be fetched again. */
 char *bs_catalog_series_stats(sqlite3 *db, const char *key);
 /* The wall-clock ms of the last good sync of a Catalog Source ("radarr",
  * "sonarr"), kept in catalog.db's store_info so "Showing your library as of
@@ -44,6 +50,11 @@ bool bs_catalog_last_sync(sqlite3 *db, const char *source, int64_t *ms);
  * full_sweep_interval. Losing it costs one early sweep. */
 bool bs_catalog_record_full_sweep(sqlite3 *db, const char *source, int64_t now_ms);
 bool bs_catalog_last_full_sweep(sqlite3 *db, const char *source, int64_t *ms);
+/* A value in catalog.db's store_info (main.store_info): malloc'd, or NULL
+ * when there is none (or on a read error). Setting NULL deletes the entry;
+ * false on a write error. */
+char *bs_catalog_info(sqlite3 *db, const char *key);
+bool bs_catalog_set_info(sqlite3 *db, const char *key, const char *value);
 /* The file_path (as Radarr reports it, char *, free each) of every Movie
  * that has a file. */
 void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths);

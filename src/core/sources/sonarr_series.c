@@ -97,9 +97,10 @@ static double rating_of(yyjson_val *series)
     return yyjson_is_num(value) && yyjson_get_num(value) > 0 ? yyjson_get_num(value) : -1;
 }
 
-/* The Sonarr id plus the statistics of the Series and of each Season: when
- * any of them moves (a file added, upgraded or removed, an Episode added),
- * the light sync re-fetches the Episodes. */
+/* The Sonarr id plus the statistics of the Series and of each Season, and
+ * the Series folder: when any of them moves (a file added, upgraded or
+ * removed, an Episode added, the Series moved to another folder), the
+ * light sync re-fetches the Episodes. */
 static char *stats_of(yyjson_val *series, int64_t sonarr_id)
 {
     char *stats = bs_json_write(yyjson_obj_get(series, "statistics"));
@@ -117,7 +118,8 @@ static char *stats_of(yyjson_val *series, int64_t sonarr_id)
     }
     char *seasons = yyjson_mut_write(doc, 0, NULL);
     yyjson_mut_doc_free(doc);
-    char *out = bs_xasprintf("%lld|%s|%s", (long long)sonarr_id, stats, seasons ? seasons : "[]");
+    const char *path = bs_json_str(series, "path");
+    char *out = bs_xasprintf("%lld|%s|%s|%s", (long long)sonarr_id, stats, seasons ? seasons : "[]", path ? path : "");
     free(seasons);
     free(stats);
     return out;

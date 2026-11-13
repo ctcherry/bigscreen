@@ -59,7 +59,6 @@ done:
 /* One Series whose Episodes are being fetched. */
 typedef struct wanted_series {
     size_t series; /* index into bs_sonarr_sync.series */
-    char *old_stats; /* what the catalog had; NULL = none */
     bool answered;
     bool ok;
     bs_episode_list episodes;
@@ -98,19 +97,22 @@ bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config 
     }
     bs_source_reply_clear(&reply);
     /* Only Series whose statistics moved since their Episodes were last
-     * fetched (every Series on the first sync, or after the cache was
-     * deleted), or every Series on a full sweep. This reads catalog.db,
-     * which only decides what to fetch; nothing written to state.db
-     * depends on it (ADR 0009). */
+     * fetched, or that have none stored (every Series on the first sync or
+     * after the cache was deleted; one whose last fetch failed), or every
+     * Series on a full sweep. This reads catalog.db, which only decides what
+     * to fetch: what is written to state.db for a fetched Series comes from
+     * state.db and the answer. A Series the catalog wrongly takes for
+     * fetched (a commit that reached catalog.db only) would miss its
+     * Arrival; the commit mark (bs_sync_stores_agree) makes the next light
+     * sync a full sweep then (ADR 0009). */
     sync->wanted = bs_xcalloc(sync->series.count + 1, sizeof *sync->wanted);
     for (size_t i = 0; i < sync->series.count; i++) {
         const bs_series *s = &sync->series.items[i];
         char *old = bs_catalog_series_stats(db, s->key);
-        if (!full && old && strcmp(old, s->stats) == 0) {
-            free(old);
-            continue;
-        }
-        sync->wanted[sync->wanted_count++] = (wanted_series){.series = i, .old_stats = old};
+        bool same = !full && old && strcmp(old, s->stats) == 0;
+        free(old);
+        if (!same)
+            sync->wanted[sync->wanted_count++] = (wanted_series){.series = i};
     }
     return sync;
 }
@@ -137,11 +139,47 @@ void bs_sync_sonarr_episodes_apply(bs_sonarr_sync *sync, size_t i, bs_http_respo
     bs_source_reply_clear(&reply);
 }
 
+/* ---- The commit mark (ADR 0009) -------------------------------------------- */
+
+static char *mark_key(const char *source) { return bs_xasprintf("sync_mark_%s", source); }
+
+bool bs_sync_stores_agree(sqlite3 *db, const char *source)
+{
+    char *key = mark_key(source);
+    char *in_catalog = bs_catalog_info(db, key), *in_state = bs_state_info(db, key);
+    bool agree = in_catalog && in_state ? strcmp(in_catalog, in_state) == 0 : !in_catalog && !in_state;
+    free(in_catalog);
+    free(in_state);
+    free(key);
+    return agree;
+}
+
+/* Inside the sync's transaction: when it changed any row since `before`
+ * (sqlite3_total_changes64), or the two stores' marks differ, both get
+ * state.db's mark + 1 (0 when absent). Worked out from state.db alone. An
+ * unchanged sync writes nothing. */
+static bool write_mark(sqlite3 *db, const char *source, sqlite3_int64 before, char **error)
+{
+    if (sqlite3_total_changes64(db) == before && bs_sync_stores_agree(db, source))
+        return true;
+    char *key = mark_key(source);
+    char *old = bs_state_info(db, key);
+    char *value = bs_xasprintf("%lld", (old ? strtoll(old, NULL, 10) : 0) + 1);
+    bool ok = bs_state_set_info(db, key, value) && bs_catalog_set_info(db, key, value);
+    if (!ok)
+        *error = bs_xasprintf("writing the %s commit mark: %s", source, sqlite3_errmsg(db));
+    free(old);
+    free(value);
+    free(key);
+    return ok;
+}
+
 void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs_sync_result *out)
 {
     *out = (bs_sync_result){.title_count = sync->series.count};
-    /* A Series whose Episodes couldn't be fetched keeps its old statistics,
-     * so the next light sync asks again. */
+    /* A Series whose Episodes couldn't be fetched is stored with no
+     * statistics, so every later sync, light or full, asks again until one
+     * gets them (and after a restart too: the mark is in catalog.db). */
     for (size_t i = 0; i < sync->wanted_count; i++) {
         wanted_series *w = &sync->wanted[i];
         if (w->ok) {
@@ -152,13 +190,13 @@ void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs
         out->episodes_failed++;
         bs_series *s = &sync->series.items[w->series];
         free(s->stats);
-        s->stats = w->old_stats;
-        w->old_stats = NULL;
+        s->stats = NULL;
     }
     /* One transaction over catalog.db and the attached state.db (ADR 0009:
      * the state.db half is worked out from state.db and the fetched data). */
     if (!bs_db_begin(db, &out->error))
         goto done;
+    sqlite3_int64 changes = sqlite3_total_changes64(db);
     bool ok = bs_catalog_replace_series(db, &sync->series, &out->changed, &out->error);
     for (size_t i = 0; ok && i < sync->wanted_count; i++) {
         const wanted_series *w = &sync->wanted[i];
@@ -173,6 +211,8 @@ void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs
         if (ok && changed)
             bs_ptr_list_push(&out->changed, bs_xstrdup(w->episodes.series_key));
     }
+    if (ok)
+        ok = write_mark(db, "sonarr", changes, &out->error);
     if (!ok || !bs_db_commit(db, &out->error)) {
         bs_db_rollback(db);
         bs_ptr_list_clear(&out->changed, free);
@@ -188,10 +228,8 @@ void bs_sync_sonarr_free(bs_sonarr_sync *sync)
 {
     if (!sync)
         return;
-    for (size_t i = 0; i < sync->wanted_count; i++) {
-        free(sync->wanted[i].old_stats);
+    for (size_t i = 0; i < sync->wanted_count; i++)
         bs_episode_list_clear(&sync->wanted[i].episodes);
-    }
     free(sync->wanted);
     bs_series_list_clear(&sync->series);
     free(sync);
@@ -211,12 +249,12 @@ char *bs_sync_history_url(bs_source_kind kind, const bs_source_config *config, i
 }
 
 bool bs_sync_history_apply(bs_source_kind kind, const bs_source_config *config, bs_http_response *response,
-                           int64_t seen_ms, size_t *found, int64_t *newest_ms, char **error)
+                           int64_t seen_ms, size_t *found, int64_t *newest_ms, bs_id_list *series_ids, char **error)
 {
     *error = NULL;
     bs_source_client client = client_for(kind, config);
     bs_source_reply reply;
-    bool ok = bs_source_history_from_response(&client, response, seen_ms, found, newest_ms, &reply);
+    bool ok = bs_source_history_from_response(&client, response, seen_ms, found, newest_ms, series_ids, &reply);
     if (!ok)
         *error = bs_xstrdup(reply.message ? reply.message : "Its history couldn't be fetched.");
     bs_source_reply_clear(&reply);

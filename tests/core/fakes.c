@@ -767,8 +767,13 @@ char *fake_sonarr_series_json(const fake_series *series, size_t count)
                     first ? "" : ",", types[t], id, types[t], t == 2 ? "png" : "jpg", tokens[t]);
             first = false;
         }
+        appendf(&json, "],\"path\":\"");
+        if (s->path)
+            appendf(&json, "%s", s->path);
+        else
+            appendf(&json, "/tv/%s", s->title);
         appendf(&json,
-                "],\"statistics\":{\"seasonCount\":%d,\"episodeFileCount\":%d,\"episodeCount\":%zu,"
+                "\",\"statistics\":{\"seasonCount\":%d,\"episodeFileCount\":%d,\"episodeCount\":%zu,"
                 "\"totalEpisodeCount\":%zu,\"sizeOnDisk\":%d,\"extra\":\"%s\"},\"seasons\":[",
                 max_season, files, s->episode_count, s->episode_count, files * 1000, s->stats ? s->stats : "");
         for (int season = 0; season <= max_season; season++) {
@@ -805,12 +810,16 @@ char *fake_sonarr_episodes_json(const fake_series *series, size_t index)
             appendf(&json, "Episode %d", e->number);
         appendf(&json, "\"%s,\"runtime\":%d,\"hasFile\":%s,\"monitored\":true,\"id\":%lld", air,
                 e->runtime ? e->runtime : 45, e->file ? "true" : "false", id * 10000 + (long long)i + 1);
-        if (e->file)
-            appendf(&json,
-                    ",\"episodeFile\":{\"id\":%lld,\"seriesId\":%lld,\"seasonNumber\":%d,"
-                    "\"path\":\"/tv/%s/S%02dE%02d.mkv\",\"size\":1000,\"dateAdded\":\"%s\"",
-                    e->file, id, e->season, s->title, e->season, e->number,
+        if (e->file) {
+            appendf(&json, ",\"episodeFile\":{\"id\":%lld,\"seriesId\":%lld,\"seasonNumber\":%d,\"path\":\"", e->file,
+                    id, e->season);
+            if (s->file_paths && s->file_paths[i])
+                appendf(&json, "%s", s->file_paths[i]);
+            else
+                appendf(&json, "/tv/%s/S%02dE%02d.mkv", s->title, e->season, e->number);
+            appendf(&json, "\",\"size\":1000,\"dateAdded\":\"%s\"",
                     e->date_added ? e->date_added : "2026-01-01T00:00:00Z");
+        }
         if (e->file && s->fps > 0)
             appendf(&json, ",\"mediaInfo\":{\"videoCodec\":\"x265\",\"videoFps\":%g}", s->fps);
         if (e->file)

@@ -5,6 +5,7 @@
 #include <yyjson.h>
 
 #include "core/log.h"
+#include "core/sources/record_json.h"
 #include "core/timefmt.h"
 #include "core/tunables.h"
 #include "core/util.h"
@@ -214,8 +215,24 @@ static bool changes_nothing(const char *event)
     return false;
 }
 
+void bs_id_list_clear(bs_id_list *list)
+{
+    free(list->items);
+    *list = (bs_id_list){0};
+}
+
+static void add_id(bs_id_list *list, int64_t id)
+{
+    for (size_t i = 0; i < list->count; i++)
+        if (list->items[i] == id)
+            return;
+    list->items = bs_xrealloc(list->items, (list->count + 1) * sizeof *list->items);
+    list->items[list->count++] = id;
+}
+
 bool bs_source_history_from_response(const bs_source_client *c, bs_http_response *response, int64_t seen_ms,
-                                     size_t *found, int64_t *newest_ms, bs_source_reply *reply)
+                                     size_t *found, int64_t *newest_ms, bs_id_list *series_ids,
+                                     bs_source_reply *reply)
 {
     *found = 0;
     *newest_ms = -1;
@@ -238,8 +255,12 @@ bool bs_source_history_from_response(const bs_source_client *c, bs_http_response
             *newest_ms = date;
         /* The next request reaches back past the newest record (the
          * overlap), so one already counted comes again: it isn't news. */
-        if (!changes_nothing(yyjson_get_str(yyjson_obj_get(v, "eventType"))) && !(dated && date <= seen_ms))
-            (*found)++;
+        if (changes_nothing(yyjson_get_str(yyjson_obj_get(v, "eventType"))) || (dated && date <= seen_ms))
+            continue;
+        (*found)++;
+        int64_t series = bs_json_int(v, "seriesId", 1, BS_JSON_ID_MAX);
+        if (series_ids && series > 0)
+            add_id(series_ids, series);
     }
     yyjson_doc_free(doc);
     free(reply->body);
