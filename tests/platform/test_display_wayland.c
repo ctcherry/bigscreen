@@ -1,7 +1,8 @@
 /* The display library (src/display/display.c) against the fake compositor
  * (fake_compositor.h): outputs and modes as KWin announces them, an apply
  * answered step by step, outputs and modes going away, the connection
- * lost, wlr, and a compositor with no output management.
+ * lost, wlr, a compositor offering both KDE's and wlr's, and one with no
+ * output management.
  *
  * Nothing here reaches the real compositor: main points WAYLAND_DISPLAY at
  * a path that doesn't exist, and every connection names the socket this
@@ -444,6 +445,28 @@ static void test_wlr_lists_applies_and_is_cancelled(void)
     fc_stop(c);
 }
 
+/* A compositor offering both KDE's and wlroots' output management: KDE is
+ * used, and its outputs are listed. The wlr manager is not bound at all, so
+ * no head of its can arrive for a proxy the library dropped (which lost the
+ * connection with no outputs; DC-8's fix, design D-display-tests 5.1). */
+static void test_a_compositor_offering_both_gets_kde_and_its_outputs(void)
+{
+    fc *c = start_with(&(fc_options){.shape = FC_KDE_REGISTRY, .also_wlr = true});
+    bs_display *d = connect_ok();
+    CHECK_INT(bs_display_backend_of(d), BS_DISPLAY_BACKEND_KDE);
+    CHECK_INT(bs_display_output_count(d), 1);
+    bs_display_output o;
+    CHECK(bs_display_output_find(d, NULL, &o));
+    CHECK_STR(o.name, "HDMI-A-2");
+    CHECK_INT(o.mode_count, 4);
+    CHECK_INT(bs_display_dispatch(d), 0);
+    uint32_t id = bs_display_request_mode(d, NULL, 3840, 2160, 23976);
+    bs_display_result r;
+    CHECK_INT(bs_display_wait(d, id, 5000, &r), 1);
+    bs_display_disconnect(d);
+    fc_stop(c);
+}
+
 static void test_no_output_management_cannot_switch(void)
 {
     fc *c = start(FC_NONE, 0);
@@ -477,6 +500,7 @@ int main(void)
     RUN(test_a_lost_connection_ends_every_call_and_a_new_one_works);
     RUN(test_two_modes_of_one_size_and_rate_take_the_first);
     RUN(test_wlr_lists_applies_and_is_cancelled);
+    RUN(test_a_compositor_offering_both_gets_kde_and_its_outputs);
     RUN(test_no_output_management_cannot_switch);
 
     rmdir(run_dir);

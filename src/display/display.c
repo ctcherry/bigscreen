@@ -66,6 +66,7 @@ struct bs_display {
     uint32_t kde_management_version;
     struct wl_proxy *kde_registry;
     struct wl_proxy *wlr_manager;
+    uint32_t wlr_name; /* the manager's registry name (0: not offered); bound only when KDE's isn't */
     uint32_t wlr_version;
     uint32_t wlr_serial;
     dout **outs;
@@ -374,9 +375,13 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
         uint32_t v = min_u32(version, (uint32_t)kde_output_device_v2_interface.version);
         struct wl_proxy *p = wl_registry_bind(registry, name, &kde_output_device_v2_interface, v);
         out_add(d, p, name, kde_device_dispatch);
-    } else if (strcmp(interface, zwlr_output_manager_v1_interface.name) == 0 && !d->wlr_manager) {
+    } else if (strcmp(interface, zwlr_output_manager_v1_interface.name) == 0 && !d->wlr_name) {
+        /* Not bound here: the manager sends its heads at bind, and if KDE's
+         * management is offered too they would arrive for a proxy dropped
+         * unread, which loses the connection. Bound in bs_display_connect
+         * once every global is in, and only without KDE's. */
+        d->wlr_name = name;
         d->wlr_version = min_u32(version, (uint32_t)zwlr_output_manager_v1_interface.version);
-        d->wlr_manager = wl_registry_bind(registry, name, &zwlr_output_manager_v1_interface, d->wlr_version);
     }
 }
 
@@ -415,16 +420,16 @@ bs_display *bs_display_connect(const char *socket, char **error)
     d->registry = wl_display_get_registry(wl);
     wl_registry_add_listener(d->registry, &registry_listener, d);
     wl_display_roundtrip(wl); /* the globals */
-    /* KDE wins over wlr if a compositor offered both. */
+    /* KDE wins over wlr if a compositor offered both: the wlr manager is
+     * then never bound. */
     if (d->kde_management) {
         d->backend = BS_DISPLAY_BACKEND_KDE;
         snprintf(d->label, sizeof d->label, "KDE (kde_output_management_v2 v%u)", d->kde_management_version);
-        if (d->wlr_manager) {
-            wl_proxy_destroy(d->wlr_manager);
-            d->wlr_manager = NULL;
-        }
-    } else if (d->wlr_manager) {
+    } else if (d->wlr_name) {
         d->backend = BS_DISPLAY_BACKEND_WLR;
+        /* Its dispatcher is attached before anything is read for it (DC-8:
+         * heads arriving before a dispatcher were lost). */
+        d->wlr_manager = wl_registry_bind(d->registry, d->wlr_name, &zwlr_output_manager_v1_interface, d->wlr_version);
         wl_proxy_add_dispatcher(d->wlr_manager, wlr_manager_dispatch, NULL, d);
         snprintf(d->label, sizeof d->label, "wlroots (zwlr_output_manager_v1 v%u, untested)", d->wlr_version);
     } else {
