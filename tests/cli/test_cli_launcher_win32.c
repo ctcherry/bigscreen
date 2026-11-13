@@ -359,6 +359,41 @@ static void test_a_console_shows_utf8_and_gets_its_code_page_back(void)
     cli_env_free(env);
 }
 
+/* A copy of bigscreen.com beside split_writer.exe as its bigscreen.exe,
+ * in the env's folder; its path (free it). */
+static char *com_with_split_writer(cli_env *env)
+{
+    const char *writer = getenv("SPLIT_WRITER_BIN");
+    if (!writer) {
+        fprintf(stderr, "SPLIT_WRITER_BIN is not set\n");
+        exit(99);
+    }
+    char *dir = cli_env_mkdir(env, "split");
+    char *com = bs_xasprintf("%s/bigscreen.com", dir), *exe = bs_xasprintf("%s/bigscreen.exe", dir);
+    if (!CopyFileA(com_path(), com, FALSE) || !CopyFileA(writer, exe, FALSE)) {
+        fprintf(stderr, "couldn't copy bigscreen.com and split_writer.exe to %s\n", dir);
+        exit(99);
+    }
+    free(exe);
+    free(dir);
+    return com;
+}
+
+/* Our own console on code page 437, on `*console`. False if it can't be
+ * had. */
+static bool open_console(HANDLE *console)
+{
+    FreeConsole();
+    if (!AllocConsole()) {
+        fprintf(stderr, "couldn't make a console (Windows error %lu)\n", GetLastError());
+        return false;
+    }
+    SECURITY_ATTRIBUTES inherit = {.nLength = sizeof inherit, .bInheritHandle = TRUE};
+    *console = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                           OPEN_EXISTING, 0, NULL);
+    return *console != INVALID_HANDLE_VALUE && SetConsoleOutputCP(437);
+}
+
 /* The app's line comes in pieces through its pipe, and a piece can end
  * inside a character: the console still shows the character whole, not as
  * two "?" (each half written on its own). Here a stand-in app always cuts
@@ -366,39 +401,51 @@ static void test_a_console_shows_utf8_and_gets_its_code_page_back(void)
  * only (ticket 29). */
 static void test_a_character_cut_between_writes_shows_whole(void)
 {
-    const char *writer = getenv("SPLIT_WRITER_BIN");
-    if (!writer) {
-        fprintf(stderr, "SPLIT_WRITER_BIN is not set\n");
-        exit(99);
-    }
     cli_env *env = cli_env_new();
-    /* bigscreen.com runs the bigscreen.exe beside it: here, the stand-in. */
-    char *dir = cli_env_mkdir(env, "split");
-    char *com = bs_xasprintf("%s/bigscreen.com", dir), *exe = bs_xasprintf("%s/bigscreen.exe", dir);
-    CHECK(CopyFileA(com_path(), com, FALSE));
-    CHECK(CopyFileA(writer, exe, FALSE));
-
-    FreeConsole();
-    if (!AllocConsole()) {
-        fprintf(stderr, "couldn't make a console (Windows error %lu)\n", GetLastError());
-        CHECK(false);
-        return;
-    }
-    SECURITY_ATTRIBUTES inherit = {.nLength = sizeof inherit, .bInheritHandle = TRUE};
-    HANDLE console = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                 &inherit, OPEN_EXISTING, 0, NULL);
-    CHECK(console != INVALID_HANDLE_VALUE);
-    CHECK(SetConsoleOutputCP(437));
-
+    char *com = com_with_split_writer(env);
+    HANDLE console;
+    CHECK(open_console(&console));
     CHECK_INT(run_in_console(env, com, console, L"x", 30000, NULL), 2);
     CHECK(console_shows(console, L"unknown option \"--café-x\"."));
     CHECK_INT((int)GetConsoleOutputCP(), 437);
-
     CloseHandle(console);
     FreeConsole();
     free(com);
-    free(exe);
-    free(dir);
+    cli_env_free(env);
+}
+
+/* Into a console, the app's UTF-8 shows right whatever the console's
+ * output code page is when it comes: here the stand-in app puts it back to
+ * 437 before its first line. On a real console the first character after
+ * the launcher's switch to UTF-8 showed as a space (ticket 29); the
+ * launcher writes UTF-16 to a console, which no code page touches. */
+static void test_console_output_does_not_depend_on_the_code_page(void)
+{
+    cli_env *env = cli_env_new();
+    char *com = com_with_split_writer(env);
+    HANDLE console;
+    CHECK(open_console(&console));
+    CHECK_INT(run_in_console(env, com, console, L"cp437", 30000, NULL), 0);
+    CHECK(console_shows(console, L"\x2713 first line"));
+    CHECK_INT((int)GetConsoleOutputCP(), 437);
+    CloseHandle(console);
+    FreeConsole();
+    free(com);
+    cli_env_free(env);
+}
+
+/* Into a file, the bytes go through exactly, UTF-8 or not, a lone lead
+ * byte at the very end included. */
+static void test_output_into_a_file_is_byte_exact(void)
+{
+    cli_env *env = cli_env_new();
+    char *com = com_with_split_writer(env);
+    cli_result via = cli_proc_wait(cli_spawn(env, com, NULL, "raw", NULL));
+    CHECK_INT(via.exit_code, 0);
+    CHECK_STR(via.err, "ok \xff\xc3\x28 end \xe2");
+    CHECK_STR(via.out, "");
+    cli_result_free(&via);
+    free(com);
     cli_env_free(env);
 }
 
@@ -410,5 +457,7 @@ int main(void)
     RUN(test_output_through_pipes_arrives_whole);
     RUN(test_a_console_shows_utf8_and_gets_its_code_page_back);
     RUN(test_a_character_cut_between_writes_shows_whole);
+    RUN(test_console_output_does_not_depend_on_the_code_page);
+    RUN(test_output_into_a_file_is_byte_exact);
     return test_report();
 }

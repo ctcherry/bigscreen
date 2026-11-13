@@ -12,10 +12,13 @@
  * windows (the app then closes as it does for Alt+F4), or, with no window
  * (a CLI command), end it with TerminateProcess.
  *
- * The app writes UTF-8. In a console, WriteFile shows bytes in the
- * console's output code page, which on a stock Windows console is 437 or
- * 850, not UTF-8: so while it runs, the launcher sets the console's output
- * code page to UTF-8, and puts the old one back before it exits, Ctrl+C
+ * The app writes UTF-8. Into a console, the launcher writes it as UTF-16
+ * with WriteConsoleW, which shows it right whatever the console's output
+ * code page (on a stock Windows console 437 or 850, not UTF-8). WriteFile
+ * of the UTF-8 bytes depends on that code page, and on a real console the
+ * first character after the switch to UTF-8 came out as a space (ticket
+ * 29). The launcher still sets the output code page to UTF-8 while it runs,
+ * for its own messages, and puts the old one back before it exits, Ctrl+C
  * included (DC-4). Into a pipe or a file the bytes go through untouched.
  *
  * Windows only, Win32 and the CRT only: no core, no SDL.
@@ -107,6 +110,23 @@ typedef struct relay {
     HANDLE thread;
 } relay;
 
+/* Writes `n` bytes of whole UTF-8 characters to `to`: as UTF-16 with
+ * WriteConsoleW when it is a console (bytes that aren't UTF-8 show as
+ * U+FFFD), else the bytes as they are. */
+static void put(HANDLE to, bool console, const unsigned char *buf, DWORD n)
+{
+    DWORD written;
+    if (!console) {
+        WriteFile(to, buf, n, &written, NULL);
+        return;
+    }
+    wchar_t wide[4096 + 3]; /* never more UTF-16 units than bytes */
+    int len = MultiByteToWideChar(CP_UTF8, 0, (const char *)buf, (int)n, wide, (int)(sizeof wide / sizeof *wide));
+    for (int at = 0; at < len; at += (int)written)
+        if (!WriteConsoleW(to, wide + at, (DWORD)(len - at), &written, NULL) || written == 0)
+            return;
+}
+
 /* How many of the `n` bytes at `buf` end on a whole UTF-8 character: all
  * of them, less a lead byte and its continuation bytes at the end when
  * the rest of that character hasn't come yet. */
@@ -128,22 +148,24 @@ static DWORD whole_utf8(const unsigned char *buf, DWORD n)
  * inside a character (the app's CRT writes a line in pieces), and a
  * console shows each half of a character written apart as a "?". The
  * tail of a cut character waits for the next read; at the end of the
- * pipe whatever is left goes out as it is. */
+ * pipe whatever is left goes out as it is. Into a console, as UTF-16
+ * (put). */
 static DWORD WINAPI relay_main(void *arg)
 {
     relay *r = arg;
     unsigned char buf[4096 + 3];
-    DWORD kept = 0, got, written;
+    DWORD kept = 0, got, mode;
     bool out = r->to && r->to != INVALID_HANDLE_VALUE;
+    bool console = out && GetConsoleMode(r->to, &mode);
     while (ReadFile(r->from, buf + kept, sizeof buf - kept, &got, NULL) && got > 0) {
         DWORD have = kept + got, whole = whole_utf8(buf, have);
         if (out && whole)
-            WriteFile(r->to, buf, whole, &written, NULL);
+            put(r->to, console, buf, whole);
         kept = have - whole;
         memmove(buf, buf + whole, kept);
     }
     if (out && kept)
-        WriteFile(r->to, buf, kept, &written, NULL);
+        put(r->to, console, buf, kept);
     return 0;
 }
 
