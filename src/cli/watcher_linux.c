@@ -45,10 +45,12 @@ static void xdg_dir(char *out, size_t size, const char *var, const char *fallbac
         snprintf(out, size, "%s/%s/bigscreen", home && home[0] == '/' ? home : "/nonexistent", fallback);
 }
 
+/* SIGHUP goes on as SIGTERM: the app handles SIGTERM and SIGINT (its
+ * closing save), not SIGHUP. */
 static void forward(int sig)
 {
     if (child_pid > 0)
-        kill(child_pid, sig);
+        kill(child_pid, sig == SIGHUP ? SIGTERM : sig);
 }
 
 static void restore_leftover_mode(void)
@@ -83,6 +85,9 @@ int bs_watcher_start(void)
     sigaddset(&block, SIGINT);
     sigaddset(&block, SIGHUP);
     sigprocmask(SIG_BLOCK, &block, &old);
+    /* An ignored SIGCHLD survives exec (a launcher can leave it so); the
+     * kernel would then reap the child and the wait below find no status. */
+    signal(SIGCHLD, SIG_DFL);
     pid_t pid = fork();
     if (pid <= 0) { /* the child, or no fork: carry on into the app unsupervised */
         if (pid < 0)
@@ -145,14 +150,18 @@ int bs_watcher_start(void)
     }
     child_pid = 0;
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    pid_t got;
+    while ((got = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {
     }
-    int rc = WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1;
-    if (WIFSIGNALED(status))
-        bs_instance_say("warn", "the app was killed by signal %d", WTERMSIG(status));
+    bool waited = got == pid;
+    int rc = !waited ? 1 : WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1;
+    /* Put the display back before writing anything: a line about the app's
+     * death goes to stderr, which may be a pipe nobody reads any more. */
     if (!released) { /* after a release, a new instance may own the marker and the socket */
         restore_leftover_mode();
         bs_instance_os_raise_endpoint_remove(); /* still under the lock, so still ours */
     }
+    if (waited && WIFSIGNALED(status))
+        bs_instance_say("warn", "the app was killed by signal %d", WTERMSIG(status));
     return rc;
 }
