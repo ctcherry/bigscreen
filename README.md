@@ -18,7 +18,7 @@ mise exec -- meson test -C build --setup e2e --suite e2e   # the headless smoke 
 Warnings are errors in the default (dev) build. For a sanitizer run:
 `mise exec -- meson setup build-asan -Db_sanitize=address,undefined`.
 
-Before a merge, run `tools/check.sh` (or `mise run check`; add `--windows` when the change can reach the Windows build): the debug and sanitizer builds and suites and the headless smoke test, each in its own folder under `~/.cache/bigscreen-check/`, with an empty HOME for the tests. It prints one line per configuration and exits non-zero on any failure.
+Before a merge, run `tools/check.sh` (or `mise run check`; add `--windows` when the change can reach the Windows build): the debug and sanitizer builds and suites, a release (-O3) build compiled with warnings as errors, and the headless smoke test, each in its own folder under `~/.cache/bigscreen-check/`, with an empty HOME for the tests. It prints one line per configuration and exits non-zero on any failure.
 
 ### Windows (cross build on the dev box)
 
