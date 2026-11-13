@@ -111,9 +111,9 @@ double bs_fit_median(const double *v, size_t n)
 
 bool bs_fit_pump_blocked(bool progressed, int fences_out) { return !progressed && fences_out == 0; }
 
-bool bs_fit_may_make_storage(bool first_step, bool later, double spent_ms, double budget_ms, double make_ms)
+bool bs_fit_may_make_storage(bool first_step, double spent_ms, double budget_ms, double make_ms)
 {
     if (first_step)
         return spent_ms < budget_ms / 4;
-    return later && spent_ms + make_ms < budget_ms;
+    return spent_ms + make_ms < budget_ms;
 }

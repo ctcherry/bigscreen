@@ -123,17 +123,15 @@ static void test_over_cap_drops_the_first_until_under(void)
 static void test_new_storage_first_step_or_when_it_fits(void)
 {
     /* First step: under a quarter of the budget spent, whatever its cost. */
-    CHECK(bs_fit_may_make_storage(true, true, 0.0, 1.0, 5.0));
-    CHECK(bs_fit_may_make_storage(true, false, 0.24, 1.0, 0.1));
-    CHECK(!bs_fit_may_make_storage(true, true, 0.25, 1.0, 0.1));
+    CHECK(bs_fit_may_make_storage(true, 0.0, 1.0, 5.0));
+    CHECK(bs_fit_may_make_storage(true, 0.24, 1.0, 0.1));
+    CHECK(!bs_fit_may_make_storage(true, 0.25, 1.0, 0.1));
     /* Later: only if its estimate fits what is left. */
-    CHECK(bs_fit_may_make_storage(false, true, 0.8, 1.0, 0.08));  /* a poster's after a poster's chunks */
-    CHECK(!bs_fit_may_make_storage(false, true, 0.8, 1.0, 0.2));
-    CHECK(!bs_fit_may_make_storage(false, true, 0.5, 1.0, 0.5));  /* exactly the budget: no */
-    CHECK(!bs_fit_may_make_storage(false, true, 0.1, 1.0, 3.0));  /* a backdrop's: never on top of chunks */
-    CHECK(!bs_fit_may_make_storage(false, true, 1.2, 1.0, 0.0));  /* over already */
-    /* Switched off (BIGSCREEN_EXP_STORAGE_LATER=0): the first step only. */
-    CHECK(!bs_fit_may_make_storage(false, false, 0.0, 1.0, 0.01));
+    CHECK(bs_fit_may_make_storage(false, 0.8, 1.0, 0.08));  /* a poster's after a poster's chunks */
+    CHECK(!bs_fit_may_make_storage(false, 0.8, 1.0, 0.2));
+    CHECK(!bs_fit_may_make_storage(false, 0.5, 1.0, 0.5));  /* exactly the budget: no */
+    CHECK(!bs_fit_may_make_storage(false, 0.1, 1.0, 3.0));  /* a backdrop's: never on top of chunks */
+    CHECK(!bs_fit_may_make_storage(false, 1.2, 1.0, 0.0));  /* over already */
 }
 
 static void test_median_ignores_the_odd_slow_one(void)

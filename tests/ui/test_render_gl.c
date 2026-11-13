@@ -79,6 +79,7 @@ static bs_textures *new_textures(void) { return bs_textures_create("/nonexistent
 static char text_line[1024];
 static atomic_int bad_lines;
 static int link_errors; /* "... didn't link" lines logged */
+static int first_cards_made; /* "storage for the first cards made" lines logged */
 static void log_sink(void *self, bs_log_level level, const char *module, const char *message)
 {
     (void)self;
@@ -88,6 +89,8 @@ static void log_sink(void *self, bs_log_level level, const char *module, const c
         snprintf(text_line, sizeof text_line, "%s", message);
     if (strstr(message, "didn't link"))
         link_errors++;
+    if (strstr(message, "storage for the first cards made"))
+        first_cards_made++;
     if (level <= BS_LOG_WARN)
         fprintf(stderr, "[%s] %s\n", module, message);
 }
@@ -977,6 +980,68 @@ static void case_pool_bytes(void)
     bs_textures_destroy(tc);
 }
 
+/* ---- textures.c: the guards that are no longer switches (ticket 154) ------- */
+
+/* With the three switches the winbox session settled set to 0 (as an
+ * old shell or a test script might still export them), the guards still
+ * run: the staging ring made in the first frame, so the first cards'
+ * storage is made after it; the covered screen's art kept across playback
+ * however far over the cap; storage for the return made before the first
+ * frame back. */
+static void case_guards_without_switches(void)
+{
+    setenv("BIGSCREEN_EXP_STORAGE_WARMUP", "0", 1);
+    setenv("BIGSCREEN_EXP_PIN_COVERED", "0", 1);
+    setenv("BIGSCREEN_EXP_RETURN_STORAGE", "0", 1);
+    bs_textures *tc = new_textures();
+    int made_before = first_cards_made;
+    tex_begin(tc, 50.0); /* the first frame: no art asked for yet */
+    tex_end(tc);
+    bs_textures_first_frame_shown(tc);
+    int first_cards = first_cards_made - made_before;
+    /* 30 backdrops on screen at 4K (a cap of 384 MB), then playback. */
+    char h[32];
+    int loaded = 0;
+    for (int f = 0; f < 2000 && loaded < 30; f++) {
+        bs_textures_set_framebuffer(tc, 3840, 2160);
+        bs_textures_begin_frame(tc, now_ms(), 50.0);
+        loaded = 0;
+        for (int i = 0; i < 30; i++) {
+            snprintf(h, sizeof h, "backdrop%d", i);
+            loaded += bs_textures_get(tc, h, BS_ART_BACKDROP) != NULL;
+        }
+        tex_end(tc);
+        usleep(2000);
+    }
+    bs_textures_cover(tc, true);
+    for (int f = 0; f < 5; f++) { /* during the film: nothing asked for, the cap 192 MB (1080p) */
+        tex_begin(tc, 50.0);
+        tex_end(tc);
+    }
+    bs_textures_cover(tc, false);
+    bs_textures_counts counts;
+    bs_textures_read_counts(tc, &counts);
+    bs_textures_set_framebuffer(tc, 3840, 2160);
+    bs_textures_begin_frame(tc, now_ms(), 50.0);
+    int kept = 0;
+    for (int i = 0; i < 30; i++) {
+        snprintf(h, sizeof h, "backdrop%d", i);
+        kept += bs_textures_get(tc, h, BS_ART_BACKDROP) != NULL;
+    }
+    tex_end(tc);
+    bs_textures_destroy(tc);
+    unsetenv("BIGSCREEN_EXP_STORAGE_WARMUP");
+    unsetenv("BIGSCREEN_EXP_PIN_COVERED");
+    unsetenv("BIGSCREEN_EXP_RETURN_STORAGE");
+    fprintf(stderr, "  with the three switches at 0: first cards' storage made %d times; %d of %d backdrops loaded, %d "
+                    "still drawn in the first frame back; return storage %.2f ms (-1 = none)\n",
+            first_cards, loaded, 30, kept, counts.return_storage_ms);
+    CHECK_INT(first_cards, 1);
+    CHECK_INT(loaded, 30);
+    CHECK_INT(kept, 30);
+    CHECK(counts.return_storage_ms >= 0);
+}
+
 /* ---- The glyph atlas when full (UR-11; atlas_t.c) --------------------------- */
 
 static void case_atlas_full(void)
@@ -1040,6 +1105,7 @@ static const gl_case cases[] = {
     {"fb_grows_thread", case_fb_grows_thread, NULL},
     {"bad_file", case_bad_file, NULL},
     {"pool_bytes", case_pool_bytes, NULL},
+    {"guards_without_switches", case_guards_without_switches, NULL},
     {"home_shown_first", case_home_shown_first, NULL},
     {"home_prefetched_first", case_home_prefetched_first, NULL},
     {"pump_idle", case_pump_idle, NULL},

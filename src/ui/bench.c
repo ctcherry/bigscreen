@@ -127,7 +127,7 @@ typedef struct phase {
     double upload_max_ms, upload_max_any_ms;
     dv art_lat; /* card art, ms from on screen to ready */
     size_t io0, io1; /* art_io marks (ticket 37): the art loads finished in the phase */
-    /* Ticket 39: the first frames after the playback screen went. */
+    /* Ticket 41: the first frames after the playback screen went. */
     size_t returns, return_frames, return_makes;
     double return_make_max_ms, return_frame_max_ms, return_storage_ms;
     bs_bench_back back; /* ticket 84: those frames' intervals, on their own */

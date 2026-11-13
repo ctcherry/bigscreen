@@ -82,13 +82,6 @@ void bs_textures_prefetch(bs_textures *tc, const char *handle, bs_art_variant va
  * art nobody wanted in the last second (and use at most half the decoded
  * cap). Otherwise a fixed margin either side. */
 bool bs_textures_directed(const bs_textures *tc);
-/* Directed, with BIGSCREEN_EXP_PREFETCH_TIERS: art about to scroll in
- * (prefetch_rules.h's near slots), loaded and uploaded after the art in
- * view and before the deeper prefetches (bs_textures_prefetch), even
- * while art on screen waits; a deep prefetch not started yet makes way
- * for it, and one loader is kept for visible and near art. Otherwise
- * bs_textures_prefetch. */
-void bs_textures_prefetch_near(bs_textures *tc, const char *handle, bs_art_variant variant);
 /* Directed: art about to be drawn this frame, asked for first in the order
  * it should load and upload (the leading edge first); bs_textures_get then
  * draws it. */
@@ -102,7 +95,7 @@ typedef struct bs_textures_counts {
     size_t cards_ready;      /* card art ready while on screen: the latency samples so far */
     double upload_max_ms;    /* the most one animating frame's texture work took on the loop, since the last read */
     double upload_max_any_ms; /* the same for any frame (idle, between frames) */
-    /* Ticket 39, the frames after the playback screen goes (the first 60
+    /* Ticket 41, the frames after the playback screen goes (the first 60
      * of each return; uploads on the loop only): */
     size_t returns, return_frames; /* returns so far, and their frames */
     size_t return_makes;           /* new storage made in them so far */
@@ -139,22 +132,20 @@ bool bs_textures_pump(bs_textures *tc, double now_ms, double budget_ms);
  * begin_frame, every frame. Art fitted to a smaller one loads again. */
 void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h);
 
-/* Ticket 39: the playback screen came up over the screens beneath (true)
+/* Ticket 41: the playback screen came up over the screens beneath (true)
  * or went (false). Up: the art the last frame showed stays on the GPU
- * until it goes (BIGSCREEN_EXP_PIN_COVERED=0: it may be evicted as
- * usual). Gone: with uploads on the loop, storage of the size of that
- * backdrop goes into the pool now, before the first frame back, so
+ * until it goes. Gone: with uploads on the loop, storage of the size of
+ * that backdrop goes into the pool now, before the first frame back, so
  * nothing on those frames waits for the driver to allocate one, and the
- * driver's first allocation since playback happens there
- * (BIGSCREEN_EXP_RETURN_STORAGE=0: not). New storage in the next frames
- * is logged with what it was for. Returns the ms it took. */
+ * driver's first allocation since playback happens there. New storage in
+ * the next frames is logged with what it was for. Returns the ms it took. */
 double bs_textures_cover(bs_textures *tc, bool covered);
 /* Ticket 57: the first frame is on screen (the loop calls it once, after
  * its swap). With uploads on the loop, storage of the size Home's first
  * poster and landscape cards are decoded at on this framebuffer, with
  * their mip chains, is made now and pooled, so their uploads take it
- * rather than make the driver's first storage of that size on a frame
- * (BIGSCREEN_EXP_FIRST_STORAGE=0: not). Logged, and so is each kind's
+ * rather than make the driver's first storage of that size on a frame.
+ * Logged, and so is each kind's
  * first upload: that storage taken, or new storage made. */
 void bs_textures_first_frame_shown(bs_textures *tc);
 /* The Artwork Pipeline (may be NULL): a texture bs_textures_get finds
