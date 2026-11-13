@@ -146,9 +146,13 @@ static void test_first_log_line_names_the_build(void)
         known = known || strcmp(BS_BUILD_TYPE, types[i]) == 0;
     CHECK(known);
     /* A real commit (or the Flatpak's copy of one), never a fallback, in a
-     * build from a git checkout. */
+     * build from a git checkout or a tree with .bigscreen-commit
+     * (BS_BUILD_STAMP_EXPECTED, tests/meson.build). A tarball has neither
+     * and builds as "unknown". */
+#if BS_BUILD_STAMP_EXPECTED
     CHECK(strcmp(BS_BUILD_COMMIT, "unknown") != 0);
     CHECK(strlen(BS_BUILD_COMMIT) >= 7);
+#endif
 
     cli_env *env = cli_env_new();
     cli_result v = cli_run(env, "--version", NULL);

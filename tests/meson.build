@@ -205,13 +205,19 @@ if host_system == 'linux'
 endif
 
 # The CLI tests see what bigscreen was built with (test_cli_logging: the
-# version, commit and build type it logs and prints with --version).
+# version, commit and build type it logs and prints with --version). A
+# stamp is expected only when meson/build-commit.sh has one to give: a git
+# checkout rooted here, or a .bigscreen-commit; a tarball builds as "unknown".
+fs = import('fs')
+stamp_expected = fs.exists(meson.project_source_root() / '.git') or \
+                 fs.exists(meson.project_source_root() / '.bigscreen-commit')
 foreach name : cli_tests
   exe = executable(name, [files('cli/' + name + '.c'), build_info_h],
     include_directories: src_inc,
     link_with: test_support_cli,
     dependencies: core_dep,
-    c_args: ['-DBS_VERSION="' + meson.project_version() + '"', build_type_arg],
+    c_args: ['-DBS_VERSION="' + meson.project_version() + '"', build_type_arg,
+             '-DBS_BUILD_STAMP_EXPECTED=' + (stamp_expected ? '1' : '0')],
   )
   test(name, exe,
     suite: 'cli',

@@ -4,7 +4,7 @@ Everything is built on the dev box. linuxbox (Bazzite) never compiles anything: 
 
 Files here:
 
-- `io.github.ctcherry.bigscreen.yml` — the manifest (runtime `org.freedesktop.Platform//26.08`). It builds utf8proc, libmpv and FFmpeg (trimmed from Flathub's `io.mpv.Mpv`), and bigscreen from the working tree. yyjson and tomlc17 come from the repo's Meson wraps.
+- `io.github.ctcherry.bigscreen.yml` — the manifest (runtime `org.freedesktop.Platform//26.08`). It builds utf8proc, libmpv and FFmpeg (trimmed from Flathub's `io.mpv.Mpv`), and bigscreen from the tracked files of the working tree. yyjson and tomlc17 come from the repo's Meson wraps.
 - `bigscreen-flatpak.sh` — the Flatpak's command. It points `XDG_STATE_HOME` at the host's `~/.local/state`, then runs `/app/bin/bigscreen` (see "Where files live").
 - `build-bundle.sh` — builds `out/bigscreen.flatpak`, `out/BUILD.txt` and `out/SHA256SUMS`.
 - `serve.sh` — serves `out/`'s `bigscreen.flatpak`, `BUILD.txt` and `SHA256SUMS` on port 8787 of every interface in the foreground, and the Windows zips with their `BUILD.txt` and `SHA256SUMS` (`packaging/windows/out/`, if built) under `/windows/`. It copies only those files into a staging folder it removes on exit, so nothing else in the folders can be reached and a directory is 404. It checks each folder's `SHA256SUMS` and refuses to start if a folder holds a `.toml`, `.log`, `.db` or `.json` file or a dotfile. `--bind ADDR` and `--port N` change where it listens; `--stage NAME=DIR` (repeatable) serves a test build's folder under `/NAME/`.
@@ -27,7 +27,7 @@ packaging/flatpak/serve.sh                    # Ctrl-C to stop; or background it
 
 ufw is active on the dev box. If linuxbox's download times out, open the port for the LAN while serving: `sudo ufw allow from <lan-subnet> to any port 8787 proto tcp`. Afterwards, `sudo ufw delete allow from <lan-subnet> to any port 8787 proto tcp`.
 
-The build state (downloads, the per-module cache, ccache, the OSTree repo) lives in `~/.cache/bigscreen-flatpak` (`BIGSCREEN_FLATPAK_STATE` overrides). The first build compiles FFmpeg, libplacebo and mpv. Later builds reuse them and only rebuild bigscreen, which takes about 30 s. The bundle captures the working tree as it is, uncommitted changes included; `BUILD.txt` records the commit, with `+dirty` when there were uncommitted changes. To start from scratch, `rm -rf ~/.cache/bigscreen-flatpak`.
+The build state (downloads, the per-module cache, ccache, the OSTree repo) lives in `~/.cache/bigscreen-flatpak` (`BIGSCREEN_FLATPAK_STATE` overrides). The first build compiles FFmpeg, libplacebo and mpv. Later builds reuse them and only rebuild bigscreen, which takes about 30 s. The bundle captures the tracked files of the working tree as they are, uncommitted changes included: the script copies the files `git ls-files` names (and `.bigscreen-commit`) into a staging folder under the build state and builds that, so no untracked file reaches the build. `BUILD.txt` records the commit, with `+dirty` when there were uncommitted changes, and the check. Before building, the script runs `tools/check.sh --debug-only` (the debug build and suite, in its own scratch folder) and refuses to build if it fails; `BIGSCREEN_BUNDLE_SKIP_CHECK=1` overrides that in an emergency, and `BUILD.txt` then says the check was skipped. To start from scratch, `rm -rf ~/.cache/bigscreen-flatpak`.
 
 To try the bundle on the dev box:
 
