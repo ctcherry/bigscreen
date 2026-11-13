@@ -77,6 +77,9 @@ void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start);
 /* The catalog or state.db changed: every screen reloads (ticks, bars,
  * buttons). */
 void bs_core_data_changed(bs_core *core);
+/* How many on_data_changed calls the core has made: the test knob for
+ * which screens a data change reloads. */
+uint64_t bs_core_reload_count(const bs_core *core);
 /* Whether the data change being notified happened while the screens under
  * the playback screen were hidden: the Playback Controller pops its screen
  * (the screen under it is shown again, on_shown) and only then notifies

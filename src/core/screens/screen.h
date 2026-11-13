@@ -13,6 +13,9 @@
  *
  * The renderer's painters follow the same pattern; the Menu's entries are
  * rows of one table (core/menu.h).
+ *
+ * A screen must not keep a pointer to its own bs_screen: the core copies it
+ * by value when it parks a section root.
  */
 #ifndef BS_SCREEN_H
 #define BS_SCREEN_H

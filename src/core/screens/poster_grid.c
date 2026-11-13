@@ -306,7 +306,7 @@ void bs_poster_grid_focus_header(bs_core *core)
     if (pg && bs_poster_grid_header_visible(pg)) {
         pg->zone = BS_GRID_ZONE_HEADER;
         pg->header_focus = BS_GRID_HEADER_SORT;
-        bs_core_data_changed(core); /* rebuilds the model */
+        bs_core_model_changed(core); /* rebuilds the model; no data changed (X-5) */
     }
 }
 

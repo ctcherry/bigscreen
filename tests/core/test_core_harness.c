@@ -6,6 +6,8 @@
 #include <stdlib.h>
 
 #include "../test.h"
+#include "core/core_internal.h"
+#include "core/screens/screen.h"
 #include "core/store/db.h"
 #include "harness.h"
 
@@ -204,6 +206,27 @@ static void test_core_sleeps_until_the_next_quick_check_when_idle(void)
     test_env_free(env);
 }
 
+/* X-6: the stack has a fixed capacity; a push past it is refused (logged)
+ * and the stack stays usable. */
+static void test_the_screen_stack_refuses_a_ninth_screen(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = test_env_start(env);
+    size_t start = bs_core_screen_depth(core);
+    CHECK_INT(start, 1);
+    bs_screen_kind root = bs_core_top_kind(core); /* "Getting your library…": nothing synced */
+    for (int i = 0; i < 9; i++)
+        bs_core_push_screen(core, BS_SCREEN_notices_page, NULL);
+    CHECK_INT(bs_core_screen_depth(core), 8);
+    CHECK_INT(bs_core_top_kind(core), BS_SCREEN_notices_page);
+    for (int i = 0; i < 7; i++)
+        bs_core_pop_screen(core);
+    CHECK_INT(bs_core_screen_depth(core), 1);
+    CHECK_INT(bs_core_top_kind(core), root);
+    CHECK(bs_core_model(core) != NULL);
+    test_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_core_starts_over_fakes_with_wal_stores);
@@ -215,5 +238,6 @@ int main(void)
     RUN(test_the_model_carries_the_accent);
     RUN(test_core_reports_an_unwritable_data_dir);
     RUN(test_core_sleeps_until_the_next_quick_check_when_idle);
+    RUN(test_the_screen_stack_refuses_a_ninth_screen);
     return test_report();
 }

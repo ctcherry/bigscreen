@@ -27,15 +27,19 @@
 #include "core/tunables.h"
 #include "core/util.h"
 
+/* The deepest real stack is four (root, page, playback, overlay); a push
+ * past this is refused (X-6). */
+#define BS_SCREEN_STACK_MAX 8
+
 struct bs_core {
     const bs_config *config;
     const bs_ports *ports;
     sqlite3 *catalog; /* catalog.db, with state.db attached as "state" */
     uint64_t household_writes; /* rows of the Household's state written (bs_core_household_writes) */
 
-    bs_screen *screens; /* the stack, bottom first */
+    bs_screen screens[BS_SCREEN_STACK_MAX]; /* the stack, bottom first */
     size_t screen_count;
-    size_t screen_cap;
+    uint64_t reloads; /* on_data_changed calls made (bs_core_reload_count) */
 
     bs_input_mapper *mapper; /* keys and held buttons -> Actions (input_mapper.c) */
     bs_pad_mapper *pad;      /* gamepad events -> intents (pad_mapper.c, device_input.c) */
@@ -230,9 +234,9 @@ void bs_core_request_quit(bs_core *core)
 
 static void push_screen(bs_core *core, bs_screen_kind kind, const void *params)
 {
-    if (core->screen_count == core->screen_cap) {
-        core->screen_cap = core->screen_cap ? core->screen_cap * 2 : 8;
-        core->screens = bs_xrealloc(core->screens, core->screen_cap * sizeof *core->screens);
+    if (core->screen_count == BS_SCREEN_STACK_MAX) {
+        BS_LOG_E("core", "screen stack full (%d): %s not opened", BS_SCREEN_STACK_MAX, bs_screen_table[kind]->name);
+        return;
     }
     bs_screen *screen = &core->screens[core->screen_count++];
     *screen = (bs_screen){.kind = kind};
@@ -295,11 +299,15 @@ void bs_core_switch_section(bs_core *core, bs_screen_kind kind)
 static void notify_data_changed(bs_core *core)
 {
     for (size_t i = 0; i < core->screen_count; i++)
-        if (ops_of(&core->screens[i])->on_data_changed)
+        if (ops_of(&core->screens[i])->on_data_changed) {
+            core->reloads++;
             ops_of(&core->screens[i])->on_data_changed(core, &core->screens[i]);
+        }
     for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
-        if (core->is_parked[k] && ops_of(&core->parked[k])->on_data_changed)
+        if (core->is_parked[k] && ops_of(&core->parked[k])->on_data_changed) {
+            core->reloads++;
             ops_of(&core->parked[k])->on_data_changed(core, &core->parked[k]);
+        }
     core->model_dirty = true;
     bs_core_rail_if_nothing_to_focus(core);
 }
@@ -354,6 +362,7 @@ void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start)
 }
 
 void bs_core_data_changed(bs_core *core) { notify_data_changed(core); }
+uint64_t bs_core_reload_count(const bs_core *core) { return core->reloads; }
 void bs_core_set_change_while_hidden(bs_core *core, bool hidden) { core->change_while_hidden = hidden; }
 bool bs_core_change_while_hidden(const bs_core *core) { return core->change_while_hidden; }
 bs_playback *bs_core_playback(const bs_core *core) { return core->playback; }
@@ -476,7 +485,6 @@ void bs_core_close(bs_core *core)
     bs_pad_mapper_free(core->pad);
     bs_notices_free(core->notices);
     bs_bg_checks_free(core->checks);
-    free(core->screens);
     bs_sync_runner_free(core->sync);
     bs_model_clear(&core->model);
     sqlite3_close(core->catalog);
