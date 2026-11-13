@@ -3,8 +3,8 @@
  * Refresh catalog), the first launch ("Getting your library…" and its
  * failed variant), focus stability across syncs (same item, else the
  * nearest; no reorder of the row focus is in), Titles removed and re-added
- * in session (an open page stays with "No longer in the Library"), sync
- * during playback, and deleting the cache.
+ * in session (an open page stays with "No longer in the Library"), syncs
+ * waiting while a film is on, and deleting the cache.
  *
  * Driven through the fake Clock, the fake Sonarr/Radarr (requests are
  * counted by URL, as the sources would see them) and Actions; checked on
@@ -1154,10 +1154,12 @@ static void test_a_removed_title_re_added_comes_back_with_its_watch_state(void)
 
 /* ---- During playback ----------------------------------------------------------------- */
 
-static void test_sync_carries_on_during_playback_while_images_wait(void)
+/* start_home with `intervals` (config lines, "" for the defaults) and a
+ * path map to the share, then Play A: the film is playing. */
+static bs_core *start_playing(test_env *env, const char *intervals)
 {
-    test_env *env = test_env_new();
-    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/movies\"\nto = \"%s\"\n", test_minimal_config, env->share_dir);
+    char *toml = bs_xasprintf("%s%s[[path_map]]\nfrom = \"/movies\"\nto = \"%s\"\n", intervals, test_minimal_config,
+                              env->share_dir);
     CHECK(test_env_load_config(env, toml)->config != NULL);
     free(toml);
     test_env_write(env, "share/x.mkv", "not really a video", 0644);
@@ -1168,21 +1170,100 @@ static void test_sync_carries_on_during_playback_while_images_wait(void)
     CHECK_INT(top_kind(core), BS_SCREEN_playback);
     bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_DURATION, .number = 5400});
     bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 1080});
+    return core;
+}
+
+static void test_a_sync_due_during_playback_waits_for_pause_or_stop(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_playing(env, "");
     fake_artwork_reset(&env->artwork);
     fake_movie more[] = {abc[0], abc[1], abc[2], movie(4, "D", 0)};
     fake_radarr_serve_movies(&env->http, more, 4);
+    size_t asked = calls(env, RADARR_HISTORY);
     quick_check_with_news(env, false);
-    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2);
+    CHECK_INT(calls(env, RADARR_HISTORY), asked + 1);
+    /* The light sync it asks for waits for the film. */
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 1);
     CHECK_INT(top_kind(core), BS_SCREEN_playback);
-    /* The new art is asked for, but the port stays paused until playback ends. */
-    CHECK(fake_artwork_count(&env->artwork, "request poster radarr:4:") == 1);
-    CHECK(!fake_artwork_has(&env->artwork, "paused no"));
+    CHECK(fake_artwork_count(&env->artwork, "request poster radarr:4:") == 0);
     press(core, BS_ACTION_BACK); /* "Stop watching?" */
     ANSWER_STOP(core);           /* stop */
+    bs_core_tick(core);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2);
+    CHECK(fake_artwork_count(&env->artwork, "request poster radarr:4:") == 1);
     CHECK(fake_artwork_has(&env->artwork, "paused no"));
     press(core, BS_ACTION_BACK);
     CHECK_INT(top_kind(core), BS_SCREEN_home);
     CHECK_LABELS(home_row(core, MOVIES_ROW), "D | A | B | C");
+    test_env_free(env);
+}
+
+static void test_pausing_lets_the_waiting_sync_start(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_playing(env, "");
+    quick_check_with_news(env, false);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 1);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    bs_core_tick(core);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 2);
+    test_env_free(env);
+}
+
+static void test_a_quick_check_still_runs_during_playback(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_playing(env, "");
+    size_t asked = calls(env, RADARR_HISTORY);
+    advance(env, QUICK);
+    CHECK_INT(calls(env, RADARR_HISTORY), asked + 1);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    test_env_free(env);
+}
+
+/* The spin the shared due check prevents: a held sync must not make the
+ * deadline "now", or the loop would tick without end through the film. */
+static void test_a_waiting_sync_does_not_keep_the_core_ticking(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_playing(env, "");
+    quick_check_with_news(env, false);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 1); /* a light sync waits */
+    CHECK(bs_core_next_deadline_ms(core) > env->clock.monotonic_ms);
+    test_env_free(env);
+}
+
+static void test_no_more_quick_checks_while_a_light_sync_waits(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_playing(env, "");
+    quick_check_with_news(env, false);
+    size_t asked = calls(env, RADARR_HISTORY), sonarr_asked = calls(env, SONARR_HISTORY);
+    for (int i = 0; i < 3; i++)
+        advance(env, QUICK);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_INT(calls(env, RADARR_HISTORY), asked);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), 1);
+    CHECK_INT(calls(env, SONARR_HISTORY), sonarr_asked + 3); /* the other source carries on */
+    test_env_free(env);
+}
+
+static void test_a_sweep_due_during_playback_runs_after_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_playing(env, "quick_check_interval = \"1m\"\nfull_sweep_interval = \"1h\"\n");
+    size_t episodes = calls(env, FAKE_SONARR_EPISODES_URL), movies = calls(env, FAKE_RADARR_MOVIES_URL);
+    for (int i = 0; i < 60; i++)
+        advance(env, MIN_MS);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), episodes);
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), movies);
+    press(core, BS_ACTION_BACK); /* "Stop watching?" */
+    ANSWER_STOP(core);           /* stop */
+    bs_core_tick(core);
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), episodes + 1); /* every Series: the one there is */
+    CHECK_INT(calls(env, FAKE_RADARR_MOVIES_URL), movies + 1);
     test_env_free(env);
 }
 
@@ -1230,6 +1311,11 @@ int main(void)
     RUN(test_a_removed_focused_episode_row_moves_focus_to_its_neighbour);
     RUN(test_the_rows_of_a_series_that_left_the_library_play_nothing);
     RUN(test_a_removed_title_re_added_comes_back_with_its_watch_state);
-    RUN(test_sync_carries_on_during_playback_while_images_wait);
+    RUN(test_a_sync_due_during_playback_waits_for_pause_or_stop);
+    RUN(test_pausing_lets_the_waiting_sync_start);
+    RUN(test_a_quick_check_still_runs_during_playback);
+    RUN(test_a_waiting_sync_does_not_keep_the_core_ticking);
+    RUN(test_no_more_quick_checks_while_a_light_sync_waits);
+    RUN(test_a_sweep_due_during_playback_runs_after_it);
     return test_report();
 }

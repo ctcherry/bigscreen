@@ -589,6 +589,12 @@ bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 
 bool bs_playback_active(const bs_playback *p) { return p->active; }
 
+bool bs_playback_holds_sync(const bs_playback *p)
+{
+    return p->active && (p->phase == BS_PLAYBACK_STARTING || p->phase == BS_PLAYBACK_HOLD ||
+                         p->phase == BS_PLAYBACK_PLAYING);
+}
+
 void bs_playback_note(bs_core *core, bs_playback *p, const char *what)
 {
     p->input_note = what;

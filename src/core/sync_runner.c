@@ -35,7 +35,12 @@
  *     Episode fetches is on record as done: the Series it missed are
  *     marked, as above, and survive a restart;
  *   - Refresh catalog: a full sweep of both now (or as soon as the check in
- *     flight ends).
+ *     flight ends);
+ *   - while a film is starting, in its hold or playing (hold_syncs), no
+ *     light sync or full sweep starts: what is due waits for the film to
+ *     pause or stop. A quick check still runs; if it finds news, the light
+ *     sync it asks for waits, and no further quick check of that source
+ *     runs until it has.
  * One check at a time per source. */
 typedef enum check_kind {
     CHECK_NONE,
@@ -67,6 +72,10 @@ struct bs_sync_runner {
     const bs_config *config;
     const bs_ports *ports;
     bs_sync_runner_callbacks cb;
+    /* The hold the last tick was given: a check that starts outside a tick
+     * (an escalation when the check before it ends, Refresh catalog) obeys
+     * it too. */
+    bool hold_syncs;
 
     /* Each Catalog Source's checks, by bs_source_kind. Request ids come from
      * the core (request_ids), unique across cores, so a late answer meant
@@ -167,6 +176,7 @@ static void start_check(bs_sync_runner *r, bs_source_kind kind, check_kind check
         BS_LOG_W("sync", "%s %s failed; keeping the last good catalog: there is no network access", bs_source_name(kind),
                  check_name(check));
         s->running = check; /* so the check ends, and the schedule moves on */
+        s->started_wall_ms = wall_now(r); /* or the wall clock says it is due again at once (due_check) */
         check_ended(r, kind, false, false);
         return;
     }
@@ -234,22 +244,38 @@ static void check_ended(bs_sync_runner *r, bs_source_kind kind, bool ok, bool pa
         start_due_check(r, kind);
 }
 
-/* Starts whatever is due on `kind` now, if it is idle. */
+/* What is due on an idle source now (section "schedules" above):
+ * a waiting escalation, Refresh catalog or first-launch retry; else a due
+ * full sweep; else, at the quick check's time, a light sync when one is
+ * owed (a retry, or no `since` yet) and a quick check otherwise. The one
+ * rule both tick and next_deadline_ms follow: if they disagreed, the
+ * deadline would say "now", the tick start nothing, and the loop spin. */
+static check_kind due_check(const bs_sync_runner *r, const source_checks *s, int64_t now)
+{
+    if (s->next)
+        return s->next;
+    if (s->sweep_due_ms >= 0 && now >= s->sweep_due_ms)
+        return CHECK_FULL;
+    /* The monotonic clock stops while the machine is suspended: the wall
+     * clock says when a whole interval has gone by since the last check. */
+    if (s->quick_due_ms >= 0 &&
+        (now >= s->quick_due_ms || wall_now(r) - s->started_wall_ms >= r->config->quick_check_interval_ms))
+        return s->retry_light || s->since_wall_ms < 0 ? CHECK_LIGHT : CHECK_QUICK;
+    return CHECK_NONE;
+}
+
+/* A film is on (`hold_syncs`): a light sync or full sweep waits, and what
+ * is due stays due. A quick check still runs. */
+static bool held(check_kind check, bool hold_syncs) { return hold_syncs && check != CHECK_QUICK; }
+
+/* Starts whatever is due on `kind` now, if it is idle and not held. */
 static void start_due_check(bs_sync_runner *r, bs_source_kind kind)
 {
     source_checks *s = &r->sources[kind];
     if (s->running)
         return;
-    int64_t now = monotonic_now(r);
-    check_kind check = s->next;
-    if (!check && s->sweep_due_ms >= 0 && now >= s->sweep_due_ms)
-        check = CHECK_FULL;
-    /* The monotonic clock stops while the machine is suspended: the wall
-     * clock says when a whole interval has gone by since the last check. */
-    if (!check && s->quick_due_ms >= 0 &&
-        (now >= s->quick_due_ms || wall_now(r) - s->started_wall_ms >= r->config->quick_check_interval_ms))
-        check = s->retry_light || s->since_wall_ms < 0 ? CHECK_LIGHT : CHECK_QUICK;
-    if (!check)
+    check_kind check = due_check(r, s, monotonic_now(r));
+    if (!check || held(check, r->hold_syncs))
         return;
     s->next = CHECK_NONE;
     start_check(r, kind, check);
@@ -257,23 +283,26 @@ static void start_due_check(bs_sync_runner *r, bs_source_kind kind)
 
 void bs_sync_runner_tick(bs_sync_runner *r, bool hold_syncs)
 {
-    (void)hold_syncs; /* not yet: every check starts when due */
+    r->hold_syncs = hold_syncs;
     for (int k = 0; k < 2; k++)
         start_due_check(r, (bs_source_kind)k);
 }
 
-/* When a check is next due on either source (now, for one waiting to
- * start). */
+/* When a check is next due on either source (now, for one that may start
+ * now). A source whose due check is held counts for nothing: it waits for
+ * the hold to end, which the core's next deadline after that sees. */
 int64_t bs_sync_runner_next_deadline_ms(const bs_sync_runner *r, bool hold_syncs)
 {
-    (void)hold_syncs;
-    int64_t next = -1;
+    int64_t now = monotonic_now(r), next = -1;
     for (int k = 0; k < 2; k++) {
         const source_checks *s = &r->sources[k];
         if (s->running)
             continue;
-        if (s->next)
-            return monotonic_now(r);
+        check_kind check = due_check(r, s, now);
+        if (check && held(check, hold_syncs))
+            continue;
+        if (check)
+            return now;
         next = earliest(next, earliest(s->quick_due_ms, s->sweep_due_ms));
     }
     return next;

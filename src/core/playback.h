@@ -142,6 +142,10 @@ bool bs_playback_display_lost(const bs_playback *p);
 
 /* For the playback screen. */
 bool bs_playback_active(const bs_playback *p);
+/* A film is starting, in the hold or playing: Catalog Sync starts no light
+ * sync or full sweep now (sync_runner.h). Paused, an end screen or a
+ * message don't hold. */
+bool bs_playback_holds_sync(const bs_playback *p);
 /* Windows ticket 56: the first key of each session is logged at debug
  * with what took it. bs_playback_first_key is true once per session, for
  * its first key down, with the session's state then in `state`, and
