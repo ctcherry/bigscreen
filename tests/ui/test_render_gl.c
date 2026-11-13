@@ -552,7 +552,7 @@ typedef struct gl_case {
 } gl_case;
 
 static const gl_case cases[] = {
-    {"text_control_chars", case_text_control_chars, "UR-1"},
+    {"text_control_chars", case_text_control_chars, NULL},
     {"text_latin", case_text_latin, NULL},
     {"text_other_scripts", case_text_other_scripts, "UR-18"},
     {"tint_over_quad", case_tint_over_quad, NULL},
