@@ -392,6 +392,22 @@ static uint32_t hash_text(uint32_t h, const char *s, int len)
     return h;
 }
 
+/* Control characters and line separators in catalog text (Sonarr's
+ * overviews have line feeds, UR-1) are shaped as spaces: Inter has no glyph
+ * for them, so each would draw a box. Only the code points change; the
+ * clusters, and so the wrap's byte offsets, stay. text_wrap.c breaks at
+ * line feeds, carriage returns and tabs as at a space. */
+static void blank_controls(hb_buffer_t *buf)
+{
+    unsigned n = 0;
+    hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buf, &n);
+    for (unsigned i = 0; i < n; i++) {
+        uint32_t c = info[i].codepoint;
+        if (c < 0x20 || c == 0x7f || c == 0x85 || c == 0x2028 || c == 0x2029)
+            info[i].codepoint = ' ';
+    }
+}
+
 /* s (len bytes) shaped with this face, from the cache or HarfBuzz. The
  * run stays valid until another `WAYS` runs of its set are used. */
 static const shaped *shape_face(bs_text *t, int face, const char *s, int len)
@@ -412,6 +428,7 @@ static const shaped *shape_face(bs_text *t, int face, const char *s, int len)
     double t0 = bs_mono_ms();
     hb_buffer_reset(t->buf);
     hb_buffer_add_utf8(t->buf, s, len, 0, len);
+    blank_controls(t->buf);
     hb_buffer_guess_segment_properties(t->buf);
     hb_shape(t->faces[face].hb, t->buf, NULL, 0);
     unsigned n = 0;

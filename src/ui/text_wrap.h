@@ -1,6 +1,6 @@
 /*
  * Line breaking for bs_text_draw_wrapped (text.c), with no fonts or GL:
- * greedy at spaces, at most max_lines lines no wider than `width`, and the
+ * greedy at spaces (and line feeds, carriage returns and tabs), at most max_lines lines no wider than `width`, and the
  * last line cut by code points and ended with "…" when the text doesn't
  * fit (or a single word is wider than a line).
  *
