@@ -4,6 +4,7 @@
  * texts, and the query surviving a visit to a Title. Windows ticket 54:
  * the field as a text field through real keys (Escape, Backspace at the OS
  * repeat, Enter to the results, "/" selecting the query). */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -817,11 +818,17 @@ static void test_the_index_follows_the_catalog(void)
     type(core, "new");
     CHECK_INT(results(core)->item_count, 0);
     rename_movie(env, "tmdb:3", "New Hope");
+    uint64_t generation = bs_core_search_index_generation(core);
     bs_core_data_changed(core, BS_CHANGE_TITLES); /* what a sync that changed something does */
+    /* The old index is used until the core has rebuilt it at idle. */
+    CHECK_INT(results(core)->item_count, 0);
+    CHECK_INT(bs_core_next_deadline_ms(core), env->clock.monotonic_ms);
+    test_settle(env);
     char *found = titles(core);
     CHECK_STR(found, "New Hope");
     free(found);
     CHECK_STR(model(core)->info.title, "New Hope");
+    CHECK_INT(bs_core_search_index_generation(core), generation + 1);
     test_env_free(env);
 }
 
@@ -863,6 +870,8 @@ static void test_letters_the_keyboard_cannot_type_fold_to_ones_it_can(void)
     rename_movie(env, "tmdb:2", "Łódź");     /* Łódź */
     rename_movie(env, "tmdb:3", "Æon Flux");                   /* Æon Flux */
     rename_movie(env, "tmdb:4", "Þór");               /* Þór */
+    bs_core_data_changed(core, BS_CHANGE_TITLES); /* as a sync would: the index is rebuilt at idle */
+    test_settle(env);
     press(core, BS_ACTION_SEARCH);
     CHECK_SEARCH(core, "folg", "Følg pengene");
     CHECK_SEARCH(core, "lodz", "Łódź");
@@ -982,6 +991,226 @@ static void test_a_brief_series_is_the_series_without_its_counted_columns(void)
     test_env_free(env);
 }
 
+
+/* ---- Step 7: the index in the core, built in slices ----------------------------- */
+
+static uint64_t generation(bs_core *core) { return bs_core_search_index_generation(core); }
+
+/* Runs `sql` with the Movie key bound as ?1 through a second connection to
+ * catalog.db, as a sync would have written it. */
+static void catalog_exec(test_env *env, const char *sql, const char *key)
+{
+    char *path = bs_dirs_catalog_db(&env->dirs);
+    sqlite3 *db;
+    if (sqlite3_open(path, &db) == SQLITE_OK) {
+        sqlite3_stmt *st;
+        if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(st, 1, key, -1, SQLITE_TRANSIENT);
+            sqlite3_step(st);
+            sqlite3_finalize(st);
+        }
+    }
+    sqlite3_close(db);
+    free(path);
+}
+
+/* The Movies' file "/m/x.mkv" is on the share, so Play starts. */
+static bs_core *start_playable(test_env *env)
+{
+    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/m\"\nto = \"%s\"\n", test_minimal_config, env->share_dir);
+    CHECK(test_env_load_config(env, toml)->config != NULL);
+    free(toml);
+    test_env_write(env, "share/x.mkv", "not really a video", 0644);
+    return start(env);
+}
+
+static void player(bs_core *core, bs_player_event_kind kind, double number)
+{
+    bs_core_on_player_event(core, &(bs_player_event){.kind = kind, .number = number});
+}
+
+/* On a Movie page with Play focused: Play, the file opens and plays. */
+static void play_from_the_page(bs_core *core)
+{
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    player(core, BS_PLAYER_DURATION, 5400);
+    player(core, BS_PLAYER_LOADED, 1080);
+    player(core, BS_PLAYER_TIME_POS, 60);
+}
+
+/* 250 Movies "Title 0" .. "Title 249": three slices. */
+#define MANY 250
+static fake_movie many[MANY];
+static char many_titles[MANY][16];
+static bs_core *start_many(test_env *env)
+{
+    for (int i = 0; i < MANY; i++) {
+        snprintf(many_titles[i], sizeof many_titles[i], "Title %d", i);
+        many[i] = (fake_movie)MV(1000 + i, .title = many_titles[i], .year = 2000);
+    }
+    fake_radarr_serve_movies(&env->http, many, MANY);
+    fake_sonarr_serve(&env->http, series, sizeof series / sizeof series[0]);
+    int section = test_start_section;
+    test_start_section = -1; /* no tick before the test's own */
+    bs_core *core = test_env_start(env);
+    test_start_section = section;
+    return core;
+}
+
+static void test_the_index_is_built_at_idle_before_search_is_opened(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    test_settle(env);
+    CHECK_INT(generation(core), 1);
+    press(core, BS_ACTION_SEARCH);
+    type(core, "star");
+    CHECK_INT(results(core)->item_count, 5);
+    CHECK_INT(generation(core), 1); /* nothing built when Search needed it */
+    test_env_free(env);
+}
+
+static void test_the_index_is_kept_across_visits_and_watch_state_changes(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_playable(env);
+    test_settle(env);
+    uint64_t built = generation(core);
+    press(core, BS_ACTION_SEARCH);
+    type(core, "lone");
+    press_n(core, BS_ACTION_RIGHT, 6); /* into the results */
+    CHECK_STR(focused_line(core), "Lone Star");
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    press(core, BS_ACTION_RIGHT);
+    CHECK_STR(focused_line(core), "Mark watched");
+    press(core, BS_ACTION_SELECT); /* a Watch State change */
+    press(core, BS_ACTION_LEFT);
+    play_from_the_page(core);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core); /* playback saves its Resume Point */
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    test_settle(env);
+    press(core, BS_ACTION_BACK);
+    CHECK_INT(top_kind(core), BS_SCREEN_search);
+    CHECK_STR(focused_line(core), "Lone Star");
+    type(core, "\b\b\b\b");
+    type(core, "star");
+    CHECK_INT(results(core)->item_count, 5);
+    CHECK_INT(generation(core), built);
+    test_env_free(env);
+}
+
+static void test_a_large_catalog_is_built_a_slice_per_tick(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_many(env);
+    CHECK_INT(generation(core), 0);
+    bs_core_tick(core); /* the startup sync, then the first 100 Titles */
+    CHECK_INT(generation(core), 0);
+    CHECK_INT(bs_core_next_deadline_ms(core), env->clock.monotonic_ms); /* tick again at once */
+    bs_core_tick(core);
+    CHECK_INT(generation(core), 0);
+    bs_core_tick(core); /* the last 50 Movies and the Series */
+    CHECK_INT(generation(core), 1);
+    CHECK(bs_core_next_deadline_ms(core) > env->clock.monotonic_ms); /* idle again */
+    press(core, BS_ACTION_SEARCH);
+    type(core, "title 24");
+    CHECK_INT(results(core)->item_count, 11); /* 24 and 240 to 249 */
+    test_env_free(env);
+}
+
+static void test_typing_before_the_index_is_ready_finishes_it_at_once(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_many(env);
+    bs_core_tick(core); /* one slice of three */
+    CHECK_INT(generation(core), 0);
+    press(core, BS_ACTION_SEARCH);
+    CHECK_INT(top_kind(core), BS_SCREEN_search);
+    type(core, "title 24");
+    CHECK_INT(results(core)->item_count, 11);
+    CHECK_STR(focused_line(core), "A");
+    CHECK_INT(generation(core), 1);
+    type(core, " ");
+    type(core, "s"); /* nothing left to build */
+    CHECK_INT(generation(core), 1);
+    CHECK(bs_core_next_deadline_ms(core) > env->clock.monotonic_ms);
+    test_env_free(env);
+}
+
+static void test_the_index_is_not_built_during_playback(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_playable(env);
+    test_settle(env);
+    uint64_t built = generation(core);
+    press(core, BS_ACTION_SEARCH);
+    type(core, "lone");
+    press_n(core, BS_ACTION_RIGHT, 6);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    play_from_the_page(core);
+    bs_core_data_changed(core, BS_CHANGE_TITLES);
+    for (int i = 0; i < 3; i++) {
+        int64_t due = bs_core_next_deadline_ms(core);
+        CHECK(due < 0 || due > env->clock.monotonic_ms); /* the loop is not asked to spin */
+        bs_core_tick(core);
+    }
+    CHECK_INT(generation(core), built);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
+    CHECK_INT(bs_core_next_deadline_ms(core), env->clock.monotonic_ms); /* the build is due now */
+    test_settle(env);
+    CHECK_INT(generation(core), built + 1);
+    test_env_free(env);
+}
+
+static void test_results_keep_the_selected_title_when_the_index_is_swapped(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "star");
+    press_n(core, BS_ACTION_RIGHT, 6);
+    press_n(core, BS_ACTION_RIGHT, 2);
+    CHECK_STR(focused_line(core), "Star Wars");
+    rename_movie(env, "tmdb:8", "Star Alpha"); /* a new hit ahead of it */
+    bs_core_data_changed(core, BS_CHANGE_TITLES);
+    test_settle(env);
+    CHECK_INT(results(core)->item_count, 6);
+    CHECK_STR(focused_line(core), "Star Wars");
+
+    /* On the keyboard the information area stays on it too. */
+    press(core, BS_ACTION_UP);
+    CHECK_STR(focused_line(core), "F"); /* the key it left */
+    CHECK_STR(model(core)->info.title, "Star Wars");
+    rename_movie(env, "tmdb:7", "Star Beta");
+    bs_core_data_changed(core, BS_CHANGE_TITLES);
+    test_settle(env);
+    CHECK_INT(results(core)->item_count, 7);
+    CHECK_STR(model(core)->info.title, "Star Wars");
+    test_env_free(env);
+}
+
+static void test_a_result_whose_title_left_the_library_does_not_open(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_in_search(env);
+    type(core, "lone");
+    press_n(core, BS_ACTION_RIGHT, 6);
+    CHECK_STR(focused_line(core), "Lone Star");
+    catalog_exec(env, "UPDATE movie SET has_file = 0 WHERE key = ?1", "tmdb:3"); /* its file went */
+    bs_core_data_changed(core, BS_CHANGE_TITLES);
+    CHECK_STR(focused_line(core), "Lone Star"); /* the old index until the swap */
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_search);
+    test_settle(env);
+    CHECK_INT(results(core)->item_count, 0);
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on Movies */
@@ -1020,5 +1249,12 @@ int main(void)
     RUN(test_an_index_built_in_pages_gives_the_same_hits);
     RUN(test_a_titles_page_lists_library_titles_in_key_order_without_gaps);
     RUN(test_a_brief_series_is_the_series_without_its_counted_columns);
+    RUN(test_the_index_is_built_at_idle_before_search_is_opened);
+    RUN(test_the_index_is_kept_across_visits_and_watch_state_changes);
+    RUN(test_a_large_catalog_is_built_a_slice_per_tick);
+    RUN(test_typing_before_the_index_is_ready_finishes_it_at_once);
+    RUN(test_the_index_is_not_built_during_playback);
+    RUN(test_results_keep_the_selected_title_when_the_index_is_swapped);
+    RUN(test_a_result_whose_title_left_the_library_does_not_open);
     return test_report();
 }
