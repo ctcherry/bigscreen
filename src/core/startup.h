@@ -4,9 +4,11 @@
  * cache, data and state (log) dirs are writable. Any failure means the
  * Error page instead of Home; `bigscreen --check` prints the same report.
  *
- * The non-blocking tier (bs_startup_run_sources) contacts both Catalog
- * Sources and appends to the same report. In the app it runs after Home
- * and raises Notices; `bigscreen --check` runs both tiers.
+ * The non-blocking tier contacts both Catalog Sources: the source check's
+ * steps (check_steps.h), run blocking by bs_startup_run_sources for
+ * `bigscreen --check`, which appends to the same report and runs both
+ * tiers. The app runs the same steps after Home and raises Notices
+ * (background_checks.h).
  */
 #ifndef BS_STARTUP_H
 #define BS_STARTUP_H
@@ -72,11 +74,13 @@ void bs_startup_add_shares(bs_startup *startup, bs_check_report *shares);
 void bs_startup_check_dirs(bs_startup *startup, const bs_fs_port *fs, const bs_paths *paths);
 bool bs_startup_ok(const bs_startup *startup);
 
-/* The non-blocking tier, for each Catalog Source: it answers
+/* The non-blocking tier, for each Catalog Source (the steps of
+ * check_steps.h, with blocking GETs and probes): it answers
  * /system/status with its key (and is the right app); every root folder
  * has a [[path_map]] rule; and one sample file per root folder exists and
  * is readable after rewriting. Needs a valid config; does nothing without
- * one. Failures are BS_CHECK_FAIL items with one sentence each. */
+ * one. Failures are BS_CHECK_FAIL items with one sentence each; the lines
+ * for a source come first, then one per root folder in its order. */
 void bs_startup_run_sources(bs_startup *startup, const bs_fs_port *fs, const bs_http_port *http);
 void bs_startup_free(bs_startup *startup);
 

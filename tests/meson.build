@@ -28,6 +28,7 @@ core_tests = [
   'test_autoplay',
   'test_background_sync',
   'test_catalog_sync',
+  'test_check_steps',
   'test_config',
   'test_core_harness',
   'test_error_page',
