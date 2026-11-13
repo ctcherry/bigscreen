@@ -37,6 +37,10 @@ bool bs_fs_err_unreachable(int err);
  * share it asks `fs` about the share itself, so only call it once the
  * path has already answered. */
 bs_fs_why_kind bs_fs_why_kind_of(const bs_fs_port *fs, const char *path, int err);
+/* bs_fs_why_kind_of without the port: `unc_share_missing` says what a stat
+ * of the UNC share itself would have (true: ENOENT). bs_fs_why_kind_of is
+ * this plus that stat. */
+bs_fs_why_kind bs_fs_why_kind_from(bs_path_style style, const char *path, int err, bool unc_share_missing);
 
 /* The phrase that follows the path in a sentence, for that kind
  * (malloc'd):
@@ -56,5 +60,11 @@ char *bs_fs_why_text(bs_path_style style, const char *path, bs_fs_why_kind kind,
  *              (Credential Manager)."
  * malloc'd. */
 char *bs_fs_why_hint(bs_path_style style, const char *path, bs_fs_why_kind kind);
+
+/* The "media-share" Notice: "The Media Share isn't available at <root>."
+ * and, when `err` on `path` says the server isn't answering or Windows
+ * couldn't sign in (UNC paths), a space and bs_fs_why_hint's sentence.
+ * `share_root` is shown through bs_path_display. malloc'd. */
+char *bs_fs_share_down_sentence(bs_path_style style, const char *share_root, const char *path, int err);
 
 #endif

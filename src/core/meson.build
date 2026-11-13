@@ -5,6 +5,7 @@ core_sources = files(
   'action.c',
   'artwork.c',
   'catalog_sync.c',
+  'check_steps.c',
   'config.c',
   'config_template.c',
   'core.c',

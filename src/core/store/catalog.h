@@ -64,6 +64,10 @@ bool bs_catalog_has_series(sqlite3 *db);
 /* The file_path (as Radarr reports it, char *, free each) of every Movie
  * that has a file. */
 void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths);
+/* One Episode file path (as Sonarr reports it; char *, free each) for each
+ * Series that has a file: its file with the lowest Sonarr id, the Series
+ * in sort-title order. For the start-up check's sample files. */
+void bs_catalog_series_sample_paths(sqlite3 *db, bs_ptr_list *paths);
 
 /* ---- Unplayable (ticket 21) ------------------------------------------------- */
 /* The one write to catalog.db outside Catalog Sync: Play's result for one

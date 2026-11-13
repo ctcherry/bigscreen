@@ -6,6 +6,8 @@
  * Screen Model, the requests made and state.db out. */
 #include "series_helpers.h"
 
+#include "core/core_internal.h"
+#include "core/store/catalog.h"
 #include "core/timefmt.h"
 
 static int64_t ms(const char *iso)
@@ -509,9 +511,37 @@ static void test_an_episode_whose_file_is_not_in_the_reply_has_nothing_to_play(v
     test_env_free(env);
 }
 
+/* The start-up check's Sonarr sample files (bs_catalog_series_sample_paths):
+ * one path per Series that has a file, its lowest file id, the Series in
+ * sort-title order. */
+static void test_one_sample_path_per_series_lowest_file_id_first(void)
+{
+    static const fake_episode files_12_and_11[] = {
+        {1, 1, 1001, "Pilot", "2025-01-10T02:00:00Z", 12, NULL, 0},
+        {1, 2, 1002, "Second", "2025-01-17T02:00:00Z", 11, NULL, 0},
+    };
+    test_env *env = test_env_new();
+    fake_series series[] = {
+        {.tvdb = 100, .title = "North of Night", .episodes = files_12_and_11, .episode_count = 2},
+        {.tvdb = 300, .title = "Nothing Yet", .episodes = no_files, .episode_count = 1},
+        {.tvdb = 200, .title = "Alpha Station", .episodes = one_file, .episode_count = 1},
+    };
+    bs_core *core = start_with_series(env, series, 3);
+    bs_ptr_list paths = {0};
+    bs_catalog_series_sample_paths(bs_core_library_db(core), &paths);
+    CHECK_INT(paths.count, 2);
+    if (paths.count == 2) {
+        CHECK_STR(paths.items[0], "/tv/Alpha Station/S01E01.mkv");
+        CHECK_STR(paths.items[1], "/tv/North of Night/S01E02.mkv"); /* file 11 */
+    }
+    bs_ptr_list_clear(&paths, free);
+    test_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_light_sync_fetches_the_series_list_then_episodes_per_series);
+    RUN(test_one_sample_path_per_series_lowest_file_id_first);
     RUN(test_the_grid_shows_only_series_with_an_episode_file);
     RUN(test_an_empty_library_says_no_series_yet);
     RUN(test_a_later_sync_refetches_only_series_whose_statistics_changed);

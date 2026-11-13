@@ -240,6 +240,64 @@ static void test_the_path_map_check_says_which(void)
                "permissions on the NAS.");
 }
 
+/* bs_fs_why_kind_from is bs_fs_why_kind_of with the share's own answer
+ * passed in: for every code and path shape they agree, given what the
+ * fake's stat of the share would say. */
+static void test_the_kind_without_the_port_agrees_with_the_kind_with_it(void)
+{
+    static const int errs[] = {ENOENT, ENOTDIR, EHOSTUNREACH, ETIMEDOUT, ENOTCONN, EACCES, EPERM, BS_FS_ESIGNIN, EIO};
+    static const struct {
+        bs_path_style style;
+        const char *path;
+    } paths[] = {
+        {W, "//Vault/NoSuchShare/Media/a.mkv"}, {W, "//Vault/Public/Media/a.mkv"}, {W, "//Vault/NoSuchShare"},
+        {W, "//Vault"}, {W, "D:/Media/a.mkv"}, {P, "/mnt/vault/a.mkv"}, {P, "//Vault/NoSuchShare/a.mkv"},
+    };
+    for (size_t p = 0; p < sizeof paths / sizeof *paths; p++) {
+        for (size_t e = 0; e < sizeof errs / sizeof *errs; e++) {
+            shape_fs fs = make_fs(paths[p].style);
+            fs.missing[0] = "//Vault/NoSuchShare";
+            fs.port.self = &fs;
+            bs_fs_why_kind with = bs_fs_why_kind_of(&fs.port, paths[p].path, errs[e]);
+            bool share_missing = strncmp(paths[p].path, "//Vault/NoSuchShare", 19) == 0;
+            bs_fs_why_kind without = bs_fs_why_kind_from(paths[p].style, paths[p].path, errs[e], share_missing);
+            CHECK_AT(with == without, __FILE__, __LINE__, "%s, error %d: %d with the port, %d without",
+                     paths[p].path, errs[e], (int)with, (int)without);
+        }
+    }
+}
+
+static void test_the_share_down_sentence_has_a_hint_only_on_unc_paths(void)
+{
+    char *s = bs_fs_share_down_sentence(W, "//Vault/Public/Movies", "//Vault/Public/Movies/a.mkv", BS_FS_ESIGNIN);
+    CHECK_STR(s, "The Media Share isn't available at \\\\Vault\\Public\\Movies. Check the credentials Windows has saved "
+                 "for Vault (Credential Manager).");
+    free(s);
+    s = bs_fs_share_down_sentence(W, "//Vault/Public/Movies", "//Vault/Public/Movies/a.mkv", EHOSTUNREACH);
+    CHECK_STR(s, "The Media Share isn't available at \\\\Vault\\Public\\Movies. Check that Vault is on and on the network.");
+    free(s);
+    /* Other codes on a UNC path: no hint. */
+    s = bs_fs_share_down_sentence(W, "//Vault/Public/Movies", "//Vault/Public/Movies/a.mkv", EIO);
+    CHECK_STR(s, "The Media Share isn't available at \\\\Vault\\Public\\Movies.");
+    free(s);
+    s = bs_fs_share_down_sentence(W, "//Vault/Public/Movies", "//Vault/Public/Movies/a.mkv", 0);
+    CHECK_STR(s, "The Media Share isn't available at \\\\Vault\\Public\\Movies.");
+    free(s);
+    /* A drive letter or a POSIX path: never a hint. */
+    s = bs_fs_share_down_sentence(W, "D:/Movies", "D:/Movies/a.mkv", EHOSTUNREACH);
+    CHECK_STR(s, "The Media Share isn't available at D:\\Movies.");
+    free(s);
+    s = bs_fs_share_down_sentence(W, "D:/Movies", "D:/Movies/a.mkv", BS_FS_ESIGNIN);
+    CHECK_STR(s, "The Media Share isn't available at D:\\Movies.");
+    free(s);
+    s = bs_fs_share_down_sentence(P, "/mnt/vault/Movies", "/mnt/vault/Movies/a.mkv", BS_FS_ESIGNIN);
+    CHECK_STR(s, "The Media Share isn't available at /mnt/vault/Movies.");
+    free(s);
+    s = bs_fs_share_down_sentence(P, "/mnt/vault/Movies", "/mnt/vault/Movies/a.mkv", EHOSTUNREACH);
+    CHECK_STR(s, "The Media Share isn't available at /mnt/vault/Movies.");
+    free(s);
+}
+
 int main(void)
 {
     RUN(test_a_missing_share_names_the_share_and_server);
@@ -250,5 +308,7 @@ int main(void)
     RUN(test_a_failed_sign_in);
     RUN(test_anything_else_keeps_the_system_words);
     RUN(test_the_path_map_check_says_which);
+    RUN(test_the_kind_without_the_port_agrees_with_the_kind_with_it);
+    RUN(test_the_share_down_sentence_has_a_hint_only_on_unc_paths);
     return test_report();
 }

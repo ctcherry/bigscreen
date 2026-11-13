@@ -490,6 +490,23 @@ void bs_catalog_movie_file_paths(sqlite3 *db, bs_ptr_list *paths)
     sqlite3_finalize(st);
 }
 
+void bs_catalog_series_sample_paths(sqlite3 *db, bs_ptr_list *paths)
+{
+    /* One search of episode_file_series per Series, no sort inside it. */
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db,
+                           "SELECT (SELECT f.path FROM episode_file f"
+                           "        WHERE f.series_key = s.key AND f.path IS NOT NULL"
+                           "        ORDER BY f.sonarr_id LIMIT 1)"
+                           " FROM series s ORDER BY s.sort_title",
+                           -1, &st, NULL) != SQLITE_OK)
+        return;
+    while (sqlite3_step(st) == SQLITE_ROW)
+        if (sqlite3_column_type(st, 0) != SQLITE_NULL)
+            bs_ptr_list_push(paths, bs_db_column_dup(st, 0));
+    sqlite3_finalize(st);
+}
+
 /* ---- Unplayable ------------------------------------------------------------------ */
 
 #define WRITES_NAME "bs_unplayable_writes"
