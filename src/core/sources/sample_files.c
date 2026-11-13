@@ -94,8 +94,11 @@ bool bs_sample_files_offer(const bs_root_folders *folders, bs_sample_files *file
     return all_found(files);
 }
 
-bool bs_sample_candidates_from_series(const bs_root_folders *folders, const char *json, size_t len,
-                                      bs_sample_candidates *out)
+/* Sonarr: the Series worth asking /episodefile about, in /series order, at
+ * most BS_SAMPLE_SERIES_TRIES per root folder. False when `json` isn't an
+ * array. */
+static bool candidates_from_series(const bs_root_folders *folders, const char *json, size_t len,
+                                   bs_sample_candidates *out)
 {
     *out = (bs_sample_candidates){0};
     yyjson_doc *doc = yyjson_read(json, len, 0);
@@ -126,7 +129,9 @@ bool bs_sample_candidates_from_series(const bs_root_folders *folders, const char
     return true;
 }
 
-bool bs_episode_files_first_path(const char *json, size_t len, char **path)
+/* The first path in an /episodefile reply (malloc'd), or NULL for none.
+ * False when `json` isn't an array. */
+static bool episode_files_first_path(const char *json, size_t len, char **path)
 {
     *path = NULL;
     yyjson_doc *doc = yyjson_read(json, len, 0);
@@ -212,13 +217,13 @@ bool bs_sample_search_answer(bs_sample_search *search, const char *body, size_t 
         return ok;
     }
     if (search->phase == 1) {
-        ok = bs_sample_candidates_from_series(search->folders, body, len, &search->candidates);
+        ok = candidates_from_series(search->folders, body, len, &search->candidates);
         search->phase = ok ? 2 : 3;
         return ok;
     }
     if (search->phase == 2 && search->next_candidate < search->candidates.count) {
         char *file = NULL;
-        ok = bs_episode_files_first_path(body, len, &file);
+        ok = episode_files_first_path(body, len, &file);
         if (file)
             bs_sample_files_offer(search->folders, &search->files, file);
         free(file);

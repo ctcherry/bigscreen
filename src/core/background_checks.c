@@ -75,9 +75,7 @@ typedef enum step {
     STEP_IDLE,
     STEP_STATUS,
     STEP_FOLDERS,
-    STEP_SERIES,    /* Sonarr: /series asked */
-    STEP_EPISODES,  /* Sonarr: /episodefile asked for the next candidate */
-    STEP_WAIT_SYNC, /* Radarr: folders known, waiting for the first good sync */
+    STEP_WAIT_SYNC, /* folders known, waiting for the source's first good sync */
     STEP_DONE,
 } step;
 
@@ -87,9 +85,7 @@ typedef struct run {
     uint64_t request; /* the HTTP request in flight; 0 = none */
     bs_root_folders folders;
     bs_sample_files samples;
-    bs_sample_candidates candidates;
-    size_t next_candidate;
-    bool synced; /* Radarr: its catalog is stored */
+    bool synced; /* its catalog is stored */
 } run;
 
 typedef struct probe {
@@ -113,8 +109,6 @@ static void run_reset(run *r)
 {
     bs_root_folders_clear(&r->folders);
     bs_sample_files_clear(&r->samples);
-    free(r->candidates.items);
-    r->candidates = (bs_sample_candidates){0};
 }
 
 static void probe_free(probe *p)
@@ -257,30 +251,21 @@ static void probe_result(bs_core *core, const probe *p, int err)
     free(key);
 }
 
-static void radarr_samples(bs_core *core, bs_bg_checks *checks, run *r)
+/* The sample files from the catalog the source's first good sync stored:
+ * Radarr's Movie files, Sonarr's lowest-numbered Episode file of each
+ * Series, both in sort-title order. */
+static void catalog_samples(bs_core *core, bs_bg_checks *checks, run *r)
 {
     bs_ptr_list paths = {0};
-    bs_catalog_movie_file_paths(bs_core_library_db(core), &paths);
+    if (r->kind == BS_RADARR)
+        bs_catalog_movie_file_paths(bs_core_library_db(core), &paths);
+    else
+        bs_catalog_series_sample_paths(bs_core_library_db(core), &paths);
     for (size_t i = 0; i < paths.count; i++)
         if (bs_sample_files_offer(&r->folders, &r->samples, paths.items[i]))
             break;
     bs_ptr_list_clear(&paths, free);
     finish_samples(core, checks, r);
-}
-
-/* Sonarr: the next candidate Series whose folder still has no sample. */
-static void ask_next_episode_file(bs_core *core, bs_bg_checks *checks, run *r)
-{
-    while (r->next_candidate < r->candidates.count &&
-           r->samples.paths[r->candidates.items[r->next_candidate].folder])
-        r->next_candidate++;
-    if (r->next_candidate >= r->candidates.count) {
-        finish_samples(core, checks, r);
-        return;
-    }
-    char *path = bs_xasprintf("/episodefile?seriesId=%lld", (long long)r->candidates.items[r->next_candidate].series_id);
-    ask(core, r, STEP_EPISODES, path);
-    free(path);
 }
 
 /* ---- Answers ------------------------------------------------------------------- */
@@ -312,23 +297,17 @@ static void root_folders(bs_core *core, bs_bg_checks *checks, run *r, const bs_s
         free(to);
     }
     bs_sample_files_init(&r->samples, r->folders.count);
-    if (r->kind == BS_SONARR) {
-        ask(core, r, STEP_SERIES, "/series");
-    } else if (r->synced) {
-        radarr_samples(core, checks, r);
-    } else {
+    if (r->synced)
+        catalog_samples(core, checks, r);
+    else
         r->step = STEP_WAIT_SYNC;
-    }
 }
 
 static void on_answer(bs_core *core, bs_bg_checks *checks, run *r, bs_http_response *response)
 {
     bs_source_client c = client_of(core, r->kind);
     step was = r->step;
-    char *path = was == STEP_EPISODES
-                     ? bs_xasprintf("/episodefile?seriesId=%lld",
-                                    (long long)r->candidates.items[r->next_candidate].series_id)
-                     : bs_xstrdup(was == STEP_SERIES ? "/series" : path_of(r));
+    char *path = bs_xstrdup(path_of(r));
     bs_source_reply reply;
     bool ok = bs_source_reply_from_response(&c, path, BS_HTTP_TIMEOUT_MS, response, &reply);
     if (ok) {
@@ -353,27 +332,6 @@ static void on_answer(bs_core *core, bs_bg_checks *checks, run *r, bs_http_respo
             if (ok)
                 root_folders(core, checks, r, &c);
             break;
-        case STEP_SERIES:
-            ok = bs_sample_candidates_from_series(&r->folders, reply.body, reply.body_len, &r->candidates);
-            if (!ok)
-                bs_source_reply_bad(&c, path, &reply);
-            else
-                ask_next_episode_file(core, checks, r);
-            break;
-        case STEP_EPISODES: {
-            char *file = NULL;
-            ok = bs_episode_files_first_path(reply.body, reply.body_len, &file);
-            if (!ok) {
-                bs_source_reply_bad(&c, path, &reply);
-            } else {
-                if (file)
-                    bs_sample_files_offer(&r->folders, &r->samples, file);
-                free(file);
-                r->next_candidate++;
-                ask_next_episode_file(core, checks, r);
-            }
-            break;
-        }
         default:
             break;
         }
@@ -434,10 +392,10 @@ bool bs_bg_checks_on_fs(bs_core *core, bs_bg_checks *checks, uint64_t id, int er
     return false;
 }
 
-void bs_bg_checks_on_radarr_synced(bs_core *core, bs_bg_checks *checks)
+void bs_bg_checks_on_synced(bs_core *core, bs_bg_checks *checks, bs_source_kind kind)
 {
-    run *r = &checks->runs[1];
+    run *r = &checks->runs[kind == BS_SONARR ? 0 : 1];
     r->synced = true;
     if (r->step == STEP_WAIT_SYNC)
-        radarr_samples(core, checks, r);
+        catalog_samples(core, checks, r);
 }

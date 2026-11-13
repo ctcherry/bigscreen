@@ -13,9 +13,11 @@
  * HTTP goes through the port's `start` (answers: bs_core_on_http_response
  * -> bs_bg_checks_on_http) and the sample-file probe through the fs port's
  * `probe_start` (answers: bs_core_on_fs_result -> bs_bg_checks_on_fs).
- * Radarr's sample files come from the catalog its first good sync stored
- * (bs_bg_checks_on_radarr_synced), so /movie is not fetched twice; Sonarr's from
- * /series and /episodefile.
+ * Each source's sample files come from the catalog its first good sync
+ * of the run stored (bs_bg_checks_on_synced): Radarr's Movie files, and
+ * Sonarr's lowest-numbered Episode file of each Series, so /movie and
+ * /series are not fetched twice. A source with no good sync in the run has
+ * no sample checked (its own Notice is up).
  *
  * Notice keys: "source:<sonarr|radarr>" (also used by a failed sync),
  * "rootfolders:<source>", "pathmap:<source>:<folder or file>",
@@ -55,7 +57,7 @@ void bs_bg_checks_start(bs_core *core, bs_bg_checks *checks);
 /* Routes an answer; true when it was the checks' own. */
 bool bs_bg_checks_on_http(bs_core *core, bs_bg_checks *checks, uint64_t id, bs_http_response *response);
 bool bs_bg_checks_on_fs(bs_core *core, bs_bg_checks *checks, uint64_t id, int err);
-/* Radarr's light sync stored the catalog: its sample file can be picked. */
-void bs_bg_checks_on_radarr_synced(bs_core *core, bs_bg_checks *checks);
+/* A sync of `kind` stored the catalog: its sample files can be picked. */
+void bs_bg_checks_on_synced(bs_core *core, bs_bg_checks *checks, bs_source_kind kind);
 
 #endif

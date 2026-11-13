@@ -172,6 +172,9 @@ static void serve_movies(test_env *env)
     fake_radarr_serve_movies(&env->http, movies, 2);
 }
 
+/* The share file of Sonarr's one Episode (the fake's default path). */
+#define BLUEY "share/TV/Bluey/S01E01.mkv"
+
 static void serve_healthy_sources(test_env *env)
 {
     fake_http *h = &env->http;
@@ -179,11 +182,12 @@ static void serve_healthy_sources(test_env *env)
     fake_http_respond(h, RADARR "/system/status", 200, "{\"appName\":\"Radarr\",\"version\":\"6.4.4.1\"}");
     fake_http_respond(h, SONARR "/rootfolder", 200, "[{\"id\":1,\"path\":\"/tv/\",\"accessible\":true}]");
     fake_http_respond(h, RADARR "/rootfolder", 200, "[{\"id\":1,\"path\":\"/movies\",\"accessible\":true}]");
-    fake_http_respond(h, SONARR "/series", 200,
-                      "[{\"id\":9,\"path\":\"/tv/Bluey\",\"statistics\":{\"episodeFileCount\":3}}]");
-    fake_http_respond(h, SONARR "/episodefile?seriesId=9", 200,
-                      "[{\"id\":1,\"path\":\"/tv/Bluey/Season 1/Bluey - S01E01.mkv\"}]");
-    test_env_write(env, "share/TV/Bluey/Season 1/Bluey - S01E01.mkv", "not really a video", 0644);
+    /* Sonarr's sample file comes from the catalog its sync stores. */
+    static const fake_episode bluey_episodes[] = {{1, 1, 5001, "The Magic Xylophone", "2018-10-01T00:00:00Z", 1, NULL, 0}};
+    static const fake_series series[] = {
+        {.id = 9, .tvdb = 300, .title = "Bluey", .year = 2018, .episodes = bluey_episodes, .episode_count = 1}};
+    fake_sonarr_serve(h, series, 1);
+    test_env_write(env, BLUEY, "not really a video", 0644);
     serve_movies(env);
 }
 
@@ -501,6 +505,72 @@ static void test_checks_wait_for_the_first_tick_and_find_nothing_wrong_when_all_
     CHECK_INT(model(core)->notices.count, 0);
     /* One sample file per root folder was opened through the async probe. */
     CHECK_INT(env->fs.probe_count, 2);
+    /* Sonarr's came from the catalog: no /episodefile, and the only /series
+     * is the sync's. */
+    size_t series_calls = 0;
+    for (size_t i = seeded; i < env->http.call_count; i++) {
+        CHECK(strstr(env->http.calls[i].url, "/episodefile") == NULL);
+        series_calls += strcmp(env->http.calls[i].url, SONARR "/series") == 0;
+    }
+    CHECK_INT(series_calls, 1);
+    test_env_free(env);
+}
+
+/* Sonarr's sample file is picked once its first good sync of the run is
+ * stored. */
+static void test_sonarrs_sample_waits_for_its_first_good_sync(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    serve_healthy_sources(env);
+    seed_catalog_then_restart(env);
+    env->run_background_checks = true;
+    env->http.hold = true;
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    /* Everything answers but Sonarr's /series. */
+    while (fake_http_release_one(&env->http, RADARR) || fake_http_release_one(&env->http, SONARR "/system") ||
+           fake_http_release_one(&env->http, SONARR "/rootfolder"))
+        ;
+    CHECK_INT(fake_http_held_to(&env->http, SONARR "/series"), 1);
+    CHECK_INT(env->fs.probe_count, 1); /* Radarr's */
+    env->http.hold = false;
+    fake_http_release(&env->http);
+    CHECK_INT(env->fs.probe_count, 2);
+    CHECK_INT(model(core)->notices.count, 0);
+    test_env_free(env);
+}
+
+static void test_a_sonarr_that_never_syncs_has_no_sample_checked(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    fake_http_respond(&env->http, SONARR "/series", 500, "oops");
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(model(core)->notices.count, 1);
+    CHECK(bs_core_notice_sentence(core, "source:sonarr") != NULL);
+    CHECK_INT(env->fs.probe_count, 1); /* Radarr's only */
+    test_env_free(env);
+}
+
+static void test_a_missing_sonarr_sample_names_the_file_from_the_catalog(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    remove_share_file(env, BLUEY);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(model(core)->notices.count, 1);
+    char *bluey = bs_path_join(BS_PATH_POSIX, env->root, BLUEY);
+    char *expected = bs_xasprintf("This file isn't on the Media Share. Check the path mapping or Sonarr. %s", bluey);
+    CHECK_STR(model(core)->notices.items[0].sentence, expected);
+    free(expected);
+    free(bluey);
     test_env_free(env);
 }
 
@@ -588,7 +658,7 @@ static void test_an_unreadable_sample_file_raises_the_permission_notice(void)
     load_config(env, NULL);
     env->run_background_checks = true;
     serve_healthy_sources(env);
-    char *bluey = bs_path_join(BS_PATH_POSIX, env->root, "share/TV/Bluey/Season 1/Bluey - S01E01.mkv");
+    char *bluey = bs_path_join(BS_PATH_POSIX, env->root, BLUEY);
     fake_fs_fail(&env->fs, bluey, EACCES);
     bs_core *core = test_env_start(env);
     bs_core_tick(core);
@@ -608,7 +678,7 @@ static void test_a_sample_that_cannot_be_read_names_the_file(void)
     load_config(env, NULL);
     env->run_background_checks = true;
     serve_healthy_sources(env);
-    char *bluey = bs_path_join(BS_PATH_POSIX, env->root, "share/TV/Bluey/Season 1/Bluey - S01E01.mkv");
+    char *bluey = bs_path_join(BS_PATH_POSIX, env->root, BLUEY);
     fake_fs_fail(&env->fs, bluey, EIO);
     bs_core *core = test_env_start(env);
     bs_core_tick(core);
@@ -706,6 +776,9 @@ int main(void)
     RUN(test_a_notice_raised_during_playback_toasts_after_it);
     RUN(test_a_toast_showing_when_playback_starts_waits_for_the_end);
     RUN(test_checks_wait_for_the_first_tick_and_find_nothing_wrong_when_all_is_well);
+    RUN(test_sonarrs_sample_waits_for_its_first_good_sync);
+    RUN(test_a_sonarr_that_never_syncs_has_no_sample_checked);
+    RUN(test_a_missing_sonarr_sample_names_the_file_from_the_catalog);
     RUN(test_checks_that_are_not_asked_for_do_not_run);
     RUN(test_an_unreachable_source_at_startup_raises_a_notice_with_the_reason);
     RUN(test_the_wrong_app_at_a_url_raises_a_notice);

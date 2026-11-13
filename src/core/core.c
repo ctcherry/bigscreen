@@ -1008,8 +1008,7 @@ static void sync_source_empty(void *ctx, bs_source_kind kind) { bs_core_source_e
 static void sync_source_synced(void *ctx, bs_source_kind kind)
 {
     bs_core *core = ctx;
-    if (kind == BS_RADARR)
-        bs_bg_checks_on_radarr_synced(core, core->checks);
+    bs_bg_checks_on_synced(core, core->checks, kind);
 }
 static void sync_first_step(void *ctx) { first_launch_progress(ctx); }
 

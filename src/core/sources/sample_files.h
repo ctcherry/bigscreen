@@ -35,9 +35,7 @@ void bs_sample_files_init(bs_sample_files *out, size_t folder_count);
  * folder has one. True once every folder has one. */
 bool bs_sample_files_offer(const bs_root_folders *folders, bs_sample_files *files, const char *path);
 
-/* Sonarr: the Series worth asking /episodefile about, in /series order, at
- * most BS_SAMPLE_SERIES_TRIES per root folder. False when `json` isn't an
- * array. */
+/* Sonarr: a Series worth asking /episodefile about (the search's own). */
 typedef struct bs_sample_candidate {
     int64_t series_id;
     size_t folder; /* index into the root folders */
@@ -46,11 +44,6 @@ typedef struct bs_sample_candidates {
     bs_sample_candidate *items;
     size_t count;
 } bs_sample_candidates;
-bool bs_sample_candidates_from_series(const bs_root_folders *folders, const char *json, size_t len,
-                                      bs_sample_candidates *out);
-/* The first path in an /episodefile reply (malloc'd), or NULL for none.
- * False when `json` isn't an array. */
-bool bs_episode_files_first_path(const char *json, size_t len, char **path);
 
 /* The search for one sample file per root folder by asking the source, in
  * steps: Radarr with one GET /movie; Sonarr with GET /series, then
