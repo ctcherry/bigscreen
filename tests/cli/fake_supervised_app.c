@@ -13,7 +13,11 @@
  *   - otherwise runs the raise listener on the Supervisor's socket, appends
  *     "raise token=<token>" for each request, and on SIGTERM or SIGINT
  *     appends "term <signal>" and exits 3 (SIGHUP has no handler, as in
- *     the app).
+ *     the app). FAKE_APP_LISTEN_DELAY_MS=<ms> waits that long before it
+ *     listens (a slow start: requests queue on the socket meanwhile);
+ *     FAKE_APP_CLOSE_ON_TERM=1 runs the closing order (bs_instance_closing)
+ *     after the signal, as the app does after its closing save, and
+ *     appends "closing on term".
  * Unlike bigscreen's main it leaves SIGPIPE at its default, so a test can
  * see the Supervisor's order of work on its own.
  */
@@ -100,6 +104,9 @@ int main(void)
     struct sigaction sa = {.sa_handler = on_term};
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
+    const char *delay = getenv("FAKE_APP_LISTEN_DELAY_MS");
+    if (delay)
+        usleep((useconds_t)atoi(delay) * 1000);
     bool listening = bs_instance_listen_start();
     bs_instance_set_wake(wake);
     note("listening %s", listening ? "yes" : "no");
@@ -121,7 +128,11 @@ int main(void)
         while (bs_instance_take(token))
             note("raise token=%s", token);
     }
-    bs_instance_listen_stop();
     note("term %d", (int)term_signal);
+    if (getenv("FAKE_APP_CLOSE_ON_TERM")) {
+        bs_instance_closing(NULL, NULL);
+        note("closing on term");
+    }
+    bs_instance_listen_stop();
     return 3;
 }
