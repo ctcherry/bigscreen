@@ -33,6 +33,7 @@
 #include "ui/cards.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
+#include "ui/home_rows.h"
 #include "ui/info_area.h"
 #include "ui/prefetch_rules.h"
 #include "ui/screens/painter.h"
@@ -252,20 +253,20 @@ static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m,
     bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, ROW_TITLE_SIZE, LEFT, title_y, s->title ? s->title : "", BS_COLOR_TEXT);
     float slide = (float)bs_tween_value(&p->scroll_x[slot_of(s)], ctx->now_ms);
     bs_row_layout row = row_layout(s, card_y);
+    bs_home_row_plan plan = bs_home_row_plan_for(&row, slide, (int)s->item_count);
+    int first = plan.first, last = plan.last;
+    if (!plan.draw_cards) {
+        /* The cards are wholly below the canvas: heading only, and their
+         * art loaded ahead of need so a move Down finds it (US-8). */
+        for (int i = first; first >= 0 && i <= last; i++)
+            want_card(ctx, &s->items[i], WANT_SOON);
+        bs_gfx_set_alpha(alpha);
+        return;
+    }
     bool directed = bs_textures_directed(ctx->textures);
-    int prefetched = 0, first = -1, last = -1;
+    int prefetched = 0;
     if (directed) {
         /* The cards in view, asked for from the leading edge. */
-        for (size_t i = 0; i < s->item_count; i++) {
-            bs_rect r = bs_row_card(&row, (int)i, slide);
-            if (r.x >= BS_CANVAS_W)
-                break;
-            if (bs_row_card_alpha(r) <= 0)
-                continue;
-            if (first < 0)
-                first = (int)i;
-            last = (int)i;
-        }
         for (int k = 0; first >= 0 && k <= last - first; k++)
             want_card(ctx, &s->items[bs_prefetch_in_view(&p->track[slot_of(s)], first, last, k)], WANT_VIEW);
     }
