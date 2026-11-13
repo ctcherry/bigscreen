@@ -30,6 +30,10 @@
 void bs_workers_start(const bs_ui_options *options);
 /* Unhooks them (the workers themselves are stopped by their owners). */
 void bs_workers_stop(const bs_ui_options *options);
+/* A loop turn begins (once per pass, with a core): the HTTP answers
+ * delivered in it are capped at BS_HTTP_ANSWERS_PER_TURN (finding X-3),
+ * and if answers wait the loop is woken so the next ones come next turn. */
+void bs_workers_turn(void);
 /* The "on wake" step. Returns true when a frame is due (always, for now:
  * a wake means something arrived). */
 bool bs_workers_on_wake(bs_core *core, bs_renderer *renderer, const bs_ui_options *options);

@@ -20,6 +20,10 @@ static struct {
     answer *head, *tail; /* finished, not yet drained */
     size_t in_flight;
     void (*wake)(void);
+    /* bs_curl_http_begin_turn: what this loop turn's drains may still
+     * deliver. Unlimited until a turn begins (the headless paths). */
+    bool limited;
+    size_t budget;
 } H = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
 
 static void http_get(void *self, const bs_http_request *req, bs_http_response *out)
@@ -69,20 +73,44 @@ void bs_curl_http_set_wake(void (*wake)(void))
     pthread_mutex_unlock(&H.lock);
 }
 
-size_t bs_curl_http_drain(void (*deliver)(void *ctx, uint64_t id, bs_http_response *response), void *ctx)
+bool bs_curl_http_begin_turn(size_t max)
 {
     pthread_mutex_lock(&H.lock);
-    answer *a = H.head;
-    H.head = H.tail = NULL;
+    H.limited = true;
+    H.budget = max;
+    bool waiting = H.head != NULL;
     pthread_mutex_unlock(&H.lock);
+    return waiting;
+}
+
+size_t bs_curl_http_drain(void (*deliver)(void *ctx, uint64_t id, bs_http_response *response), void *ctx)
+{
+    /* Take the oldest answers the turn's budget allows; the rest wait for
+     * the next turn (whose begin wakes the loop again). */
+    pthread_mutex_lock(&H.lock);
+    answer *a = H.head, *last = NULL;
     size_t n = 0;
+    for (answer *t = H.head; t && (!H.limited || n < H.budget); t = t->next) {
+        last = t;
+        n++;
+    }
+    if (last) {
+        H.head = last->next;
+        if (!H.head)
+            H.tail = NULL;
+        last->next = NULL;
+    } else {
+        a = NULL;
+    }
+    if (H.limited)
+        H.budget -= n;
+    pthread_mutex_unlock(&H.lock);
     while (a) {
         answer *next = a->next;
         deliver(ctx, a->id, &a->response);
         bs_http_response_clear(&a->response);
         free(a);
         a = next;
-        n++;
     }
     return n;
 }
@@ -103,6 +131,7 @@ void bs_curl_http_cleanup(void)
     answer *a = H.head;
     H.head = H.tail = NULL;
     H.wake = NULL;
+    H.limited = false;
     pthread_mutex_unlock(&H.lock);
     while (a) {
         answer *next = a->next;

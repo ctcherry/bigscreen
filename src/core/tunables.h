@@ -89,6 +89,7 @@
 /* Catalog Source HTTP */
 #define BS_HTTP_TIMEOUT_MS 10000
 #define BS_HTTP_CATALOG_TIMEOUT_MS 120000 /* whole-catalog fetches (/movie) can be tens of MB */
+#define BS_HTTP_ANSWERS_PER_TURN 2 /* answers delivered into the core per loop turn: a sweep's parses spread over frames */
 
 /* Catalog Sync (ticket 17; the intervals are config) */
 #define BS_HISTORY_OVERLAP_MS 60000       /* history/since reaches 1 min before the last good check, for clock skew */

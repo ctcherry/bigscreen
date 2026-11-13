@@ -15,6 +15,7 @@
 #ifndef BS_PLATFORM_HTTP_CURL_H
 #define BS_PLATFORM_HTTP_CURL_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -24,15 +25,22 @@ const bs_http_port *bs_curl_http(void);
 
 /* Called (from the network thread) whenever an answer is queued. */
 void bs_curl_http_set_wake(void (*wake)(void));
-/* Delivers each queued answer, oldest first, on the caller's thread, then
- * clears it. Returns how many. */
+/* A loop turn begins: the drains in it deliver at most `max` answers
+ * between them (finding X-3: a full sweep's Episode answers are parsed a
+ * few per frame, not all in one). Returns whether answers are waiting now.
+ * Never called (the headless paths): no limit. */
+bool bs_curl_http_begin_turn(size_t max);
+/* Delivers the queued answers, oldest first, on the caller's thread, then
+ * clears each: all of them, or after bs_curl_http_begin_turn no more than
+ * what is left of the turn's budget (the rest stay queued). Returns how
+ * many. */
 size_t bs_curl_http_drain(void (*deliver)(void *ctx, uint64_t id, bs_http_response *response), void *ctx);
 /* Blocks until an answer is queued or nothing is in flight (for headless
  * callers such as --sync-once). */
 void bs_curl_http_wait(void);
 
-/* Stops the network thread for good (a later submit is cancelled) and
- * frees undelivered answers; call once, at exit. */
+/* Stops the network thread for good (a later submit is cancelled), frees
+ * undelivered answers and lifts the per-turn limit; call once, at exit. */
 void bs_curl_http_cleanup(void);
 
 #endif
