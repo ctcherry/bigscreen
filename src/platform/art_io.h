@@ -56,8 +56,15 @@ typedef struct bs_art_io_rec {
 
 /* ---- Recording (any thread) ---- */
 
-/* Steady clock (CLOCK_MONOTONIC; QueryPerformanceCounter on Windows), ns. */
+/* Steady clock (CLOCK_MONOTONIC; QueryPerformanceCounter on Windows), ns.
+ * On Windows it moves in 100 ns ticks (winpthreads' clock over a 10 MHz
+ * QueryPerformanceFrequency), so a stage shorter than a tick (the pack's
+ * in-memory index lookup) is often timed as 0: still recorded, and its
+ * totals over many files come out right on average. */
 uint64_t bs_art_io_now(void);
+/* For tests: a clock that bs_art_io_now returns instead (NULL: the real
+ * one). Set it while no other thread is timing. */
+extern uint64_t (*bs_art_io_clock)(void);
 /* Claims a record; -1 once the buffer is full (then every call taking the
  * slot does nothing). */
 int bs_art_io_begin(bs_art_io_kind kind);
