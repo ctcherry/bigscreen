@@ -79,41 +79,16 @@ static void dv_push(dv *d, double x)
     d->v[d->n++] = x;
 }
 
-static int cmp_d(const void *a, const void *b)
-{
-    double x = *(const double *)a, y = *(const double *)b;
-    return x < y ? -1 : x > y;
-}
-
 /* Card art's wait over the cards that came on screen: those whose art
  * was ready count 0 ms (so fewer bare cards can't look like a slower
  * wait); bare ones that left before their art are left out. */
-static double wait_all(const dv *lat, size_t shown, size_t bare, double p)
+static double wait_all(dv *lat, size_t shown, size_t bare, double p)
 {
-    size_t zeros = shown > bare ? shown - bare : 0;
-    if (!zeros && !lat->n)
-        return NAN;
-    size_t n = zeros + lat->n, i = (size_t)ceil(p / 100.0 * (double)n);
-    i = i ? i - 1 : 0;
-    if (i < zeros)
-        return 0;
-    dv copy = {.v = bs_xcalloc(lat->n ? lat->n : 1, sizeof(double)), .n = lat->n, .cap = lat->n};
-    memcpy(copy.v, lat->v, lat->n * sizeof(double));
-    qsort(copy.v, copy.n, sizeof *copy.v, cmp_d);
-    double v = copy.v[i - zeros];
-    free(copy.v);
-    return v;
+    return bs_bench_pct_with_zeros(lat->v, lat->n, shown > bare ? shown - bare : 0, p);
 }
 
-/* Percentile by nearest rank; sorts in place. NAN when empty. */
-static double pct(dv *d, double p)
-{
-    if (!d->n)
-        return NAN;
-    qsort(d->v, d->n, sizeof *d->v, cmp_d);
-    size_t i = (size_t)ceil(p / 100.0 * (double)d->n);
-    return d->v[i ? i - 1 : 0];
-}
+/* The bench's percentile (bench_rules.h: nearest rank); sorts in place. */
+static double pct(dv *d, double p) { return bs_bench_pct(d->v, d->n, p); }
 
 #define MAX_TIDS 512
 #define TOP_THREADS 12
@@ -133,18 +108,16 @@ typedef struct phase {
     long sw_all, sw_main; /* context switches during the phase (bench_os.h says which) */
     bs_bench_os_switches snap[MAX_TIDS];
     int snap_n;
-    dv sw_int, cb_int, cpu, gpu, tot, lat;
+    bs_bench_frames fr; /* the swap-to-swap accounting (bench_rules.h) */
+    dv cb_int, cpu, gpu, tot, lat;
     dv layer[BS_GFX_LAYER_COUNT]; /* GPU ms per frame by layer (BIGSCREEN_BENCH_LAYERS) */
     dv mhz; /* the GPU's clock per frame, sampled at its swap (ticket 42) */
-    long frames, late_frames, slots, missed, cb_slots, cont_n, wakes;
+    long frames, late_frames, cb_slots, wakes;
     long sleeps; /* the loop went to sleep (and so woke again) */
     thread_wakes top[TOP_THREADS]; /* idle phases: the threads that switched most */
     int top_n;
     bool switches_known;  /* the OS gave both snapshots */
     bs_bench_split split; /* idle phases: ours against the driver's/the OS's (bench_rules.h) */
-    double cont_ms; /* sum of the back-to-back swap intervals the frame rate bar counts (bench_rules.h) */
-    double all_ms;  /* sum of every back-to-back swap interval */
-    long all_n;
     char fps_note[96];
     long fs_frames;      /* of `frames`, drawn while the window was fullscreen (ticket 60) */
     char cost_note[160]; /* fullscreen: the c+g95's GPU clock (information) */
@@ -1008,7 +981,8 @@ void bs_bench_destroy(bs_bench *b)
         for (int i = 0; i < QRING; i++)
             glDeleteQueries(1, &b->q[i].id);
     for (int i = 0; i < P_COUNT; i++) {
-        free(b->ph[i].sw_int.v);
+        bs_bench_frames_free(&b->ph[i].fr);
+        bs_bench_frames_free(&b->ph[i].back.fr);
         free(b->ph[i].cb_int.v);
         free(b->ph[i].cpu.v);
         free(b->ph[i].gpu.v);
@@ -1182,26 +1156,10 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
                          (unsigned long long)model->revision);
         }
         bool continuous = b->have_prev && !b->slept;
-        b->burst = continuous ? b->burst + 1 : 1;
-        /* Missed vsyncs: swap to swap between frames that followed straight
-         * on from each other. Every frame waits for the previous one's frame
-         * callback, so 1.5 periods or more means a callback was missed. */
-        if (continuous) {
-            double d = now - b->last_swap;
-            dv_push(&p->sw_int, d);
-            double slots = floor(d / b->period_ms + 0.5);
-            if (slots < 1)
-                slots = 1;
-            p->slots += (long)slots;
-            if (d > 1.5 * b->period_ms)
-                p->missed += (long)slots - 1;
-            p->all_ms += d;
-            p->all_n++;
-            if (bs_bench_fps_counts(b->owns, b->burst)) {
-                p->cont_ms += d;
-                p->cont_n++;
-            }
-        }
+        b->burst = bs_bench_run_place(b->burst, continuous);
+        /* Slots, missed vsyncs, the frame rate's intervals (bench_rules.h). */
+        if (continuous)
+            bs_bench_frames_add(&p->fr, b->period_ms, now - b->last_swap, b->burst, b->owns);
         /* The compositor's stamps: the callback a frame starts after answers
          * the frame before it, stamped when that one reached the screen, so
          * two stamps one frame apart are the presentation interval of the two
@@ -1639,15 +1597,14 @@ bool bs_bench_finish_to(bs_bench *b, const char *backend, const char *gl_rendere
             continue;
         }
         double s = secs(p);
-        dv *iv = &p->sw_int;
-        double i50 = pct(iv, 50), i99 = pct(iv, 99);
+        double i50 = bs_bench_pct(p->fr.iv, p->fr.iv_n, 50), i99 = bs_bench_pct(p->fr.iv, p->fr.iv_n, 99);
         double c50 = pct(&p->cpu, 50), c95 = pct(&p->cpu, 95);
         double g95 = pct(&p->gpu, 95);
         double t95 = pct(&p->tot, 95);
         double l50 = pct(&p->lat, 50), l99 = pct(&p->lat, 99);
-        double missed_pct = p->slots ? 100.0 * (double)p->missed / (double)p->slots : 0;
-        double fps = p->cont_ms > 0 ? 1000.0 * (double)p->cont_n / p->cont_ms : 0;
-        double fps_all = p->all_ms > 0 ? 1000.0 * (double)p->all_n / p->all_ms : 0;
+        double missed_pct = bs_bench_frames_missed_pct(&p->fr);
+        double fps = bs_bench_frames_fps(&p->fr, true);
+        double fps_all = bs_bench_frames_fps(&p->fr, false);
         double cpu_pct = bs_bench_cpu_pct(p->cpu1_ms - p->cpu0_ms, p->t1 - p->t0);
         double sw_s = s > 0 ? (double)p->sw_all / s : 0;
         fprintf(out, "%-12s %6.1f %6ld | %7.2f %7.2f %6.2f | %6.2f %6.2f %6.2f %6.2f | %6.1f %6.1f | %5.1f %5.1f %6ld %4ld\n",
@@ -1660,7 +1617,7 @@ bool bs_bench_finish_to(bs_bench *b, const char *backend, const char *gl_rendere
         if (d->animating) {
             /* Ticket 60: windowed, the cost is the bar; fullscreen, frames on
              * time are, and the cost is shown beside its GPU clock. */
-            bs_bench_frame_stats fst = {.period_ms = budget, .slots = p->slots, .missed = p->missed,
+            bs_bench_frame_stats fst = {.period_ms = budget, .slots = p->fr.slots, .missed = p->fr.missed,
                                         .interval_p99_ms = i99,
                                         .cpu_gpu_p95_ms = b->timer_queries && p->tot.n ? t95 : NAN,
                                         .cpu_p95_ms = p->frames ? c95 : NAN};
@@ -1683,11 +1640,11 @@ bool bs_bench_finish_to(bs_bench *b, const char *backend, const char *gl_rendere
             add_bar(bars, &nb, d->name, cost_what, fv.cost_ms, budget / 2, "ms",
                     fs ? V_INFO : fv.cost_ok ? V_PASS : V_FAIL, fs ? p->cost_note : NULL);
             add_bar(bars, &nb, d->name, "missed vsyncs", fv.missed_pct, BS_BENCH_MISSED_BAR_PCT, "%",
-                    fv.missed_ok ? V_PASS : V_FAIL, p->slots ? NULL : "no continuous frames were drawn");
+                    fv.missed_ok ? V_PASS : V_FAIL, p->fr.slots ? NULL : "no continuous frames were drawn");
             if (fv.interval_judged)
                 add_bar(bars, &nb, d->name, "frame interval p99 within 1.5 refresh periods (fullscreen)", i99,
                         fv.interval_limit_ms, "ms", fv.interval_ok ? V_PASS : V_FAIL,
-                        p->slots ? NULL : "no continuous frames were drawn");
+                        p->fr.slots ? NULL : "no continuous frames were drawn");
             capacity_bar(b, p, d->name, fv, bars, &nb);
             if (b->owns)
                 snprintf(p->fps_note, sizeof p->fps_note, "from each run's frame %d on; %.2f fps counting every interval",
@@ -1714,14 +1671,14 @@ bool bs_bench_finish_to(bs_bench *b, const char *backend, const char *gl_rendere
             bs_bench_back_verdict bv = bs_bench_back_judge(&p->back, p->returns);
             if (!p->returns)
                 snprintf(p->back_note, sizeof p->back_note, "the playback screen never came up");
-            else if (!p->back.intervals)
+            else if (!p->back.fr.intervals)
                 snprintf(p->back_note, sizeof p->back_note, "none of the %ld frames back came straight after another",
                          p->back.frames);
             else
                 snprintf(p->back_note, sizeof p->back_note, "%ld intervals of %ld frames, the longest %.1f ms",
-                         p->back.intervals, p->back.frames, p->back.longest_ms);
+                         p->back.fr.intervals, p->back.frames, p->back.longest_ms);
             add_bar(bars, &nb, d->name, "missed vsyncs on the first frames back from playback",
-                    bv == BS_BENCH_BACK_SKIP ? NAN : (double)p->back.missed, 0, "",
+                    bv == BS_BENCH_BACK_SKIP ? NAN : (double)p->back.fr.missed, 0, "",
                     bv == BS_BENCH_BACK_PASS ? V_PASS : bv == BS_BENCH_BACK_FAIL ? V_FAIL : V_SKIP, p->back_note);
             /* Ticket 85 (US-4 C): never played, the phase drew a message
              * screen; none of its bars is judged on that. */
@@ -1743,12 +1700,13 @@ bool bs_bench_finish_to(bs_bench *b, const char *backend, const char *gl_rendere
             json_num(jf, "interval_p50_ms", i50, false);
             json_num(jf, "interval_p99_ms", i99, false);
             fprintf(jf, "\"interval_source\": \"%s\", \"swap_intervals\": %ld, \"vsync_slots\": %ld, \"missed_vsyncs\": %ld, ",
-                    "swap", (long)p->sw_int.n, p->slots, p->missed);
-            { dv *sw = &p->sw_int; json_num(jf, "swap_interval_p50_ms", pct(sw, 50), false); json_num(jf, "swap_interval_p99_ms", pct(sw, 99), false); }
+                    "swap", (long)p->fr.iv_n, p->fr.slots, p->fr.missed);
+            json_num(jf, "swap_interval_p50_ms", i50, false);
+            json_num(jf, "swap_interval_p99_ms", i99, false);
             json_num(jf, "missed_pct", missed_pct, false);
             fprintf(jf, "\"callback_intervals\": %ld, \"back_to_back_fps\": %.2f, \"back_to_back_fps_all\": %.2f, "
                         "\"fps_intervals\": %ld, \"fps_from_run_frame\": %d, ",
-                    p->cb_slots, fps, fps_all, p->cont_n, b->owns ? BS_BENCH_FPS_RUN_START + 2 : 2);
+                    p->cb_slots, fps, fps_all, p->fr.fps_intervals, b->owns ? BS_BENCH_FPS_RUN_START + 2 : 2);
             json_num(jf, "callback_interval_p50_ms", pct(&p->cb_int, 50), false);
             json_num(jf, "callback_interval_p99_ms", pct(&p->cb_int, 99), false);
             json_num(jf, "cpu_p50_ms", c50, false);
@@ -1775,8 +1733,8 @@ bool bs_bench_finish_to(bs_bench *b, const char *backend, const char *gl_rendere
             fprintf(jf, "\"returns\": %zu, \"return_frames\": %zu, \"return_new_storage\": %zu, ", p->returns,
                     p->return_frames, p->return_makes);
             fprintf(jf, "\"back_frames\": %ld, \"back_intervals\": %ld, \"back_missed_vsyncs\": %ld, ", p->back.frames,
-                    p->back.intervals, p->back.missed);
-            json_num(jf, "back_interval_max_ms", p->back.intervals ? p->back.longest_ms : NAN, false);
+                    p->back.fr.intervals, p->back.fr.missed);
+            json_num(jf, "back_interval_max_ms", p->back.fr.intervals ? p->back.longest_ms : NAN, false);
             json_num(jf, "return_new_storage_max_ms", p->return_make_max_ms, false);
             json_num(jf, "return_upload_frame_max_ms", p->return_frame_max_ms, false);
             json_num(jf, "return_storage_before_ms", p->return_storage_ms >= 0 ? p->return_storage_ms : NAN, false);
@@ -2178,25 +2136,16 @@ static void fixture_frames(phase *p, double t0, double secs, long frames, double
     p->wake_max_ms = 1.37;
     p->sleeps = frames / 17 + 2;
     long iv = frames > 1 ? frames - 1 : 0;
-    fixture_fill(&p->sw_int, (size_t)iv, period * 0.93, period * 0.19);
+    dv ivs = {0};
+    fixture_fill(&ivs, (size_t)iv, period * 0.93, period * 0.19);
     if (late_every > 0 && iv > 0)
         for (long k = 0; k < iv; k += (long)late_every)
-            p->sw_int.v[k] = period * 2.11; /* a late frame now and then */
-    for (size_t k = 0; k < p->sw_int.n; k++) {
-        double d = p->sw_int.v[k];
-        double slots = floor(d / period + 0.5);
-        if (slots < 1)
-            slots = 1;
-        p->slots += (long)slots;
-        if (d > 1.5 * period)
-            p->missed += (long)slots - 1;
-        p->all_ms += d;
-        p->all_n++;
-        if (k % 5 != 0) {
-            p->cont_ms += d;
-            p->cont_n++;
-        }
-    }
+            ivs.v[k] = period * 2.11; /* a late frame now and then */
+    /* Every fifth interval is a run's second frame (not counted for the
+     * frame rate, with the frame callback); the rest come later in a run. */
+    for (size_t k = 0; k < ivs.n; k++)
+        bs_bench_frames_add(&p->fr, period, ivs.v[k], k % 5 == 0 ? 2 : 5, true);
+    free(ivs.v);
     fixture_fill(&p->cb_int, (size_t)(iv / 2), period * 0.97, period * 0.07);
     p->cb_slots = (long)p->cb_int.n;
     fixture_fill(&p->cpu, (size_t)frames, 1.21, 3.43);
