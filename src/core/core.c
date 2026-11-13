@@ -792,7 +792,10 @@ static int64_t checks_deadline(const bs_core *core)
 {
     if (!core->config)
         return -1; /* error mode: no stores, no syncs */
-    return core->sync ? earliest(core->first_retry_due_ms, bs_sync_runner_next_deadline_ms(core->sync, false)) : -1;
+    if (!core->sync)
+        return -1;
+    bool hold = bs_playback_holds_sync(core->playback); /* a film is on: syncs wait (sync_runner.h) */
+    return earliest(core->first_retry_due_ms, bs_sync_runner_next_deadline_ms(core->sync, hold));
 }
 
 int64_t bs_core_next_deadline_ms(const bs_core *core)
@@ -1003,7 +1006,7 @@ void bs_core_tick(bs_core *core)
     if (core->config) {
         if (core->first_retry_due_ms >= 0 && now >= core->first_retry_due_ms)
             first_launch_retry(core);
-        bs_sync_runner_tick(core->sync, false);
+        bs_sync_runner_tick(core->sync, bs_playback_holds_sync(core->playback));
     }
     if (bs_playback_tick(core, core->playback, now))
         core->model_dirty = true;
