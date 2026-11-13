@@ -1,0 +1,502 @@
+#include "core/sync_runner.h"
+
+#include <stdlib.h>
+
+#include "core/artwork.h"
+#include "core/catalog_sync.h"
+#include "core/log.h"
+#include "core/store/catalog.h"
+#include "core/tunables.h"
+#include "core/util.h"
+
+/* ---- Catalog Sync schedules (ticket 17) -------------------------------------
+ *
+ * Per source, independently:
+ *   - at startup: a full sweep if the last good one (last_full_sweep_<src>
+ *     in catalog.db) is older than full_sweep_interval or unknown, else a
+ *     light sync;
+ *   - quick check: quick_check_interval after the source's last check of
+ *     any kind ended; history/since from when the last good one started
+ *     (less BS_HISTORY_OVERLAP_MS). Anything that may have changed a file
+ *     escalates to a light sync at once. After a failed light sync or full
+ *     sweep (or one that left Episodes out) the next scheduled check is a
+ *     light sync instead: the schedule is the retry;
+ *   - full sweep: full_sweep_interval after the last good one ended; a
+ *     failed one is retried at the next scheduled check;
+ *   - Refresh catalog: a full sweep of both now (or as soon as the check in
+ *     flight ends).
+ * One check at a time per source. */
+typedef enum check_kind {
+    CHECK_NONE,
+    CHECK_QUICK,
+    CHECK_LIGHT,
+    CHECK_FULL,
+} check_kind;
+
+typedef struct source_checks {
+    check_kind running;      /* in flight; NONE = idle */
+    check_kind next;         /* to start as soon as it's idle; NONE = by the schedule */
+    uint64_t request;        /* history/since, /movie or /series in flight; 0 = none */
+    int64_t started_wall_ms; /* when the running check started */
+    int64_t since_wall_ms;   /* the next quick check asks for history since this; -1 = none yet */
+    int64_t history_seen_ms; /* newest history date seen, on the source's clock; -1 = none yet */
+    int64_t quick_newest_ms; /* the running quick check's newest history date; -1 = none */
+    int64_t quick_due_ms;    /* monotonic; -1 = not until a check has ended */
+    int64_t sweep_due_ms;    /* monotonic; -1 = not until a full sweep has ended */
+    bool retry_light;        /* the next scheduled check is a light sync */
+    /* First launch: Radarr's Movies / Sonarr's Series list are in, or this
+     * attempt failed (with its reason). */
+    bool first_in;
+    bool first_failed;
+    char *first_error;
+} source_checks;
+
+struct bs_sync_runner {
+    sqlite3 *db; /* catalog.db, with state.db attached as "state" */
+    const bs_config *config;
+    const bs_ports *ports;
+    bs_sync_runner_callbacks cb;
+
+    /* Each Catalog Source's checks, by bs_source_kind. Request ids come from
+     * the core (request_ids), unique across cores, so a late answer meant
+     * for a core closed by Try again can't match a request of the new one. */
+    source_checks sources[2];
+
+    /* Sonarr's light sync or full sweep (ticket 08): /series (its request
+     * is sources[BS_SONARR].request), then one request per Series whose
+     * Episodes are wanted, with the consecutive ids sonarr_episodes_base ..
+     * + sonarr_episodes_count - 1. */
+    bs_sonarr_sync *sonarr_sync; /* waiting for Episode answers; NULL = none */
+    uint64_t sonarr_episodes_base;
+    size_t sonarr_episodes_count;
+    size_t sonarr_episodes_answered;
+    int64_t sonarr_parse_ms; /* core-thread time spent parsing this sync's answers */
+};
+
+static int64_t monotonic_now(const bs_sync_runner *r) { return r->ports->clock->monotonic_ms(r->ports->clock->self); }
+static int64_t wall_now(const bs_sync_runner *r) { return r->ports->clock->wall_ms(r->ports->clock->self); }
+static int64_t earliest(int64_t a, int64_t b) { return a < 0 ? b : b < 0 ? a : a < b ? a : b; }
+
+static const bs_source_config *source_config(const bs_sync_runner *r, bs_source_kind kind)
+{
+    return kind == BS_SONARR ? &r->config->sonarr : &r->config->radarr;
+}
+static const char *check_name(check_kind kind)
+{
+    return kind == CHECK_QUICK ? "quick check" : kind == CHECK_FULL ? "full sweep" : "light sync";
+}
+
+static void start_due_check(bs_sync_runner *r, bs_source_kind kind);
+static void check_ended(bs_sync_runner *r, bs_source_kind kind, bool ok, bool partial);
+
+/* ---- Lifecycle -------------------------------------------------------------- */
+
+/* Per source, a full sweep if the last good one is older than
+ * full_sweep_interval (or there is none), else a light sync. They start on
+ * the first tick. */
+bs_sync_runner *bs_sync_runner_new(sqlite3 *db, const bs_config *config, const bs_ports *ports,
+                                   const bs_sync_runner_callbacks *callbacks)
+{
+    bs_sync_runner *r = bs_xcalloc(1, sizeof *r);
+    r->db = db;
+    r->config = config;
+    r->ports = ports;
+    r->cb = *callbacks;
+    int64_t wall = wall_now(r), mono = monotonic_now(r);
+    for (int k = 0; k < 2; k++) {
+        source_checks *s = &r->sources[k];
+        *s = (source_checks){
+            .since_wall_ms = -1, .history_seen_ms = -1, .quick_newest_ms = -1, .quick_due_ms = -1, .sweep_due_ms = -1};
+        int64_t last = 0;
+        bool known = bs_catalog_last_full_sweep(db, bs_source_key((bs_source_kind)k), &last);
+        int64_t age = known ? wall - last : -1;
+        if (!known || age < 0 || age >= config->full_sweep_interval_ms) {
+            s->next = CHECK_FULL;
+        } else {
+            s->next = CHECK_LIGHT;
+            s->sweep_due_ms = mono + (config->full_sweep_interval_ms - age);
+        }
+    }
+    return r;
+}
+
+void bs_sync_runner_free(bs_sync_runner *r)
+{
+    if (!r)
+        return;
+    bs_sync_sonarr_free(r->sonarr_sync);
+    for (int k = 0; k < 2; k++)
+        free(r->sources[k].first_error);
+    free(r);
+}
+
+/* ---- Starting and finishing checks ------------------------------------------ */
+
+/* Every check's request goes out the same way; the answer may come back
+ * inside start (see ports.h), so the state is set before. */
+static void http_start(bs_sync_runner *r, bs_source_kind kind, const char *url, int timeout_ms, uint64_t id)
+{
+    const bs_http_port *http = r->ports->http;
+    http->start(http->self,
+                &(bs_http_request){.url = url, .api_key = source_config(r, kind)->api_key, .timeout_ms = timeout_ms},
+                id);
+}
+
+static void start_check(bs_sync_runner *r, bs_source_kind kind, check_kind check)
+{
+    source_checks *s = &r->sources[kind];
+    const bs_http_port *http = r->ports->http;
+    if (!http || !http->start) {
+        BS_LOG_W("sync", "%s %s failed; keeping the last good catalog: there is no network access", bs_source_name(kind),
+                 check_name(check));
+        s->running = check; /* so the check ends, and the schedule moves on */
+        check_ended(r, kind, false, false);
+        return;
+    }
+    char *url;
+    int timeout = BS_HTTP_CATALOG_TIMEOUT_MS;
+    if (check == CHECK_QUICK) {
+        url = bs_sync_history_url(kind, source_config(r, kind), s->since_wall_ms);
+        timeout = BS_HTTP_TIMEOUT_MS;
+    } else if (kind == BS_RADARR) {
+        url = bs_sync_radarr_light_url(&r->config->radarr); /* a full sweep is the same one call */
+    } else {
+        url = bs_sync_sonarr_series_url(&r->config->sonarr);
+        r->sonarr_parse_ms = 0;
+    }
+    BS_LOG_D("sync", "%s: %s", bs_source_name(kind), check_name(check));
+    s->running = check;
+    s->started_wall_ms = wall_now(r);
+    s->request = r->cb.request_ids(r->cb.ctx, 1);
+    http_start(r, kind, url, timeout, s->request);
+    free(url);
+}
+
+/* A check ended (well or not): the schedule moves on from now. */
+static void check_ended(bs_sync_runner *r, bs_source_kind kind, bool ok, bool partial)
+{
+    source_checks *s = &r->sources[kind];
+    check_kind ran = s->running;
+    int64_t now = monotonic_now(r);
+    s->running = CHECK_NONE;
+    s->request = 0;
+    s->quick_due_ms = now + r->config->quick_check_interval_ms;
+    int64_t newest = s->quick_newest_ms;
+    s->quick_newest_ms = -1;
+    if (ok) {
+        if (newest >= 0) {
+            /* The source's clock, not this machine's: the newest record it
+             * has dated, less the overlap. */
+            s->since_wall_ms = newest - BS_HISTORY_OVERLAP_MS;
+            if (newest > s->history_seen_ms)
+                s->history_seen_ms = newest;
+        } else if (s->history_seen_ms < 0) {
+            /* Until the source has dated something, this machine's clock. */
+            int64_t since = s->started_wall_ms - BS_HISTORY_OVERLAP_MS;
+            if (since > s->since_wall_ms)
+                s->since_wall_ms = since;
+        }
+        if (ran != CHECK_QUICK)
+            s->retry_light = partial;
+        if (ran == CHECK_FULL) {
+            s->sweep_due_ms = now + r->config->full_sweep_interval_ms;
+            bs_catalog_record_full_sweep(r->db, bs_source_key(kind), wall_now(r));
+        }
+    } else {
+        if (ran != CHECK_QUICK)
+            s->retry_light = true;
+        if (ran == CHECK_FULL)
+            s->sweep_due_ms = s->quick_due_ms; /* retried at the next check */
+    }
+    r->cb.schedule_changed(r->cb.ctx); /* the deadline moved */
+    /* An escalation or a Refresh catalog that waited for this one. */
+    if (s->next)
+        start_due_check(r, kind);
+}
+
+/* Starts whatever is due on `kind` now, if it is idle. */
+static void start_due_check(bs_sync_runner *r, bs_source_kind kind)
+{
+    source_checks *s = &r->sources[kind];
+    if (s->running)
+        return;
+    int64_t now = monotonic_now(r);
+    check_kind check = s->next;
+    if (!check && s->sweep_due_ms >= 0 && now >= s->sweep_due_ms)
+        check = CHECK_FULL;
+    /* The monotonic clock stops while the machine is suspended: the wall
+     * clock says when a whole interval has gone by since the last check. */
+    if (!check && s->quick_due_ms >= 0 &&
+        (now >= s->quick_due_ms || wall_now(r) - s->started_wall_ms >= r->config->quick_check_interval_ms))
+        check = s->retry_light || s->since_wall_ms < 0 ? CHECK_LIGHT : CHECK_QUICK;
+    if (!check)
+        return;
+    s->next = CHECK_NONE;
+    start_check(r, kind, check);
+}
+
+void bs_sync_runner_tick(bs_sync_runner *r, bool hold_syncs)
+{
+    (void)hold_syncs; /* not yet: every check starts when due */
+    for (int k = 0; k < 2; k++)
+        start_due_check(r, (bs_source_kind)k);
+}
+
+/* When a check is next due on either source (now, for one waiting to
+ * start). */
+int64_t bs_sync_runner_next_deadline_ms(const bs_sync_runner *r, bool hold_syncs)
+{
+    (void)hold_syncs;
+    int64_t next = -1;
+    for (int k = 0; k < 2; k++) {
+        const source_checks *s = &r->sources[k];
+        if (s->running)
+            continue;
+        if (s->next)
+            return monotonic_now(r);
+        next = earliest(next, earliest(s->quick_due_ms, s->sweep_due_ms));
+    }
+    return next;
+}
+
+void bs_sync_runner_refresh(bs_sync_runner *r)
+{
+    for (int k = 0; k < 2; k++) {
+        source_checks *s = &r->sources[k];
+        if (s->running == CHECK_FULL)
+            continue;
+        s->next = CHECK_FULL;
+        start_due_check(r, (bs_source_kind)k);
+    }
+}
+
+/* ---- The quick check ---------------------------------------------------------- */
+
+static void finish_quick_check(bs_sync_runner *r, bs_source_kind kind, bs_http_response *response)
+{
+    size_t found = 0;
+    char *error = NULL;
+    int64_t newest = -1;
+    if (bs_sync_history_apply(kind, source_config(r, kind), response, r->sources[kind].history_seen_ms, &found,
+                              &newest, &error)) {
+        r->sources[kind].quick_newest_ms = newest;
+        BS_LOG_D("sync", "%s quick check: %zu change%s", bs_source_name(kind), found, found == 1 ? "" : "s");
+        if (found && !r->sources[kind].next)
+            r->sources[kind].next = CHECK_LIGHT; /* escalates at once */
+        r->cb.source_recovered(r->cb.ctx, kind);
+        check_ended(r, kind, true, false);
+    } else {
+        r->cb.source_problem(r->cb.ctx, kind, error);
+        check_ended(r, kind, false, false);
+    }
+    free(error);
+}
+
+/* ---- Radarr: the light sync and the full sweep (one /movie call) ------------- */
+
+/* The sync's answer is parsed and committed here on the core's thread,
+ * then the art is asked for. */
+static void finish_radarr_sync(bs_sync_runner *r, bs_http_response *response)
+{
+    source_checks *s = &r->sources[BS_RADARR];
+    int64_t started = monotonic_now(r);
+    bs_ptr_list before;
+    bs_artwork_catalog_handles(r->db, &before);
+    bs_sync_result result;
+    bs_sync_radarr_light_apply(r->db, &r->config->radarr, response, wall_now(r), &result);
+    if (result.ok) {
+        int64_t committed = monotonic_now(r);
+        bs_ptr_list after;
+        bs_artwork_catalog_handles(r->db, &after);
+        bs_artwork_forget_gone(&before, &after, r->ports->artwork);
+        bs_ptr_list_clear(&after, free);
+        bs_artwork_request_library(r->db, &r->config->radarr, r->ports->artwork);
+        /* The age "Showing your library as of ..." counts from here. This
+         * is the one write to catalog.db outside a sync's transaction. */
+        bs_catalog_record_sync(r->db, "radarr", wall_now(r));
+        s->first_in = true;
+        int64_t notified = monotonic_now(r);
+        /* Nothing changed: the screens aren't reloaded. */
+        if (result.changed.count)
+            r->cb.data_changed(r->cb.ctx);
+        BS_LOG_I("sync", "Radarr %s: %zu Movies, %zu changed; parsed and committed in %lld ms, screens %lld ms",
+                 check_name(s->running), result.title_count, result.changed.count, (long long)(committed - started),
+                 (long long)(monotonic_now(r) - notified));
+        r->cb.source_recovered(r->cb.ctx, BS_RADARR);
+        r->cb.source_synced(r->cb.ctx, BS_RADARR);
+    } else {
+        const char *reason = result.error ? result.error : "Its Movies couldn't be fetched.";
+        r->cb.source_problem(r->cb.ctx, BS_RADARR, reason);
+        s->first_failed = true;
+        free(s->first_error);
+        s->first_error = bs_xstrdup(reason);
+    }
+    bs_ptr_list_clear(&before, free);
+    bool ok = result.ok;
+    bs_sync_result_clear(&result);
+    check_ended(r, BS_RADARR, ok, false);
+    r->cb.first_step(r->cb.ctx);
+}
+
+/* ---- Sonarr: the light sync and the full sweep -------------------------------- */
+
+/* /series, then the Episode requests, and the last Episode answer commits
+ * the lot (catalog_sync.h has the steps). */
+static void finish_sonarr_sync(bs_sync_runner *r)
+{
+    source_checks *s = &r->sources[BS_SONARR];
+    bs_sonarr_sync *sync = r->sonarr_sync;
+    r->sonarr_sync = NULL;
+    r->sonarr_episodes_count = 0;
+    int64_t started = monotonic_now(r);
+    bs_ptr_list before;
+    bs_artwork_catalog_handles(r->db, &before);
+    bs_sync_result result;
+    bs_sync_sonarr_commit(sync, r->db, wall_now(r), &result);
+    if (result.ok) {
+        int64_t committed = monotonic_now(r);
+        bs_ptr_list after;
+        bs_artwork_catalog_handles(r->db, &after);
+        bs_artwork_forget_gone(&before, &after, r->ports->artwork);
+        bs_ptr_list_clear(&after, free);
+        bs_artwork_request_series(r->db, &r->config->sonarr, r->ports->artwork);
+        /* As for Radarr: the age counts from here, and a good sync clears
+         * the unreachable Notice. */
+        bs_catalog_record_sync(r->db, "sonarr", wall_now(r));
+        int64_t notified = monotonic_now(r);
+        if (result.changed.count)
+            r->cb.data_changed(r->cb.ctx);
+        BS_LOG_I("sync",
+                 "Sonarr %s: %zu Series, Episodes fetched for %zu (%zu failed), %zu Episodes; %zu changed;"
+                 " parsed in %lld ms, committed in %lld ms, screens %lld ms",
+                 check_name(s->running), result.title_count, result.episodes_fetched, result.episodes_failed,
+                 result.episode_count, result.changed.count, (long long)r->sonarr_parse_ms,
+                 (long long)(committed - started), (long long)(monotonic_now(r) - notified));
+        r->cb.source_recovered(r->cb.ctx, BS_SONARR);
+        r->cb.source_synced(r->cb.ctx, BS_SONARR);
+    } else {
+        const char *reason = result.error ? result.error : "Its Series couldn't be saved.";
+        r->cb.source_problem(r->cb.ctx, BS_SONARR, reason);
+        s->first_in = false;
+        s->first_failed = true;
+        free(s->first_error);
+        s->first_error = bs_xstrdup(reason);
+    }
+    bs_ptr_list_clear(&before, free);
+    bool ok = result.ok;
+    /* Series whose Episodes couldn't be fetched are asked again at the next
+     * scheduled check, not left until something else changes. */
+    bool partial = result.episodes_failed > 0;
+    bs_sync_result_clear(&result);
+    bs_sync_sonarr_free(sync);
+    check_ended(r, BS_SONARR, ok, partial);
+    r->cb.first_step(r->cb.ctx);
+}
+
+static void on_sonarr_series(bs_sync_runner *r, bs_http_response *response)
+{
+    source_checks *s = &r->sources[BS_SONARR];
+    int64_t started = monotonic_now(r);
+    char *error = NULL;
+    bs_sonarr_sync *sync =
+        bs_sync_sonarr_series_apply(r->db, &r->config->sonarr, response, s->running == CHECK_FULL, &error);
+    r->sonarr_parse_ms += monotonic_now(r) - started;
+    if (!sync) {
+        const char *reason = error ? error : "Its Series couldn't be fetched.";
+        r->cb.source_problem(r->cb.ctx, BS_SONARR, reason);
+        s->first_failed = true;
+        free(s->first_error);
+        s->first_error = bs_xstrdup(reason);
+        free(error);
+        check_ended(r, BS_SONARR, false, false);
+        r->cb.first_step(r->cb.ctx);
+        return;
+    }
+    size_t wanted = bs_sync_sonarr_wanted(sync);
+    /* Set everything up before the first start: answers may come back
+     * inside it, and the last one finishes (and frees) the sync. */
+    bs_ptr_list urls = {0};
+    for (size_t i = 0; i < wanted; i++)
+        bs_ptr_list_push(&urls, bs_sync_sonarr_episodes_url(sync, i));
+    r->sonarr_sync = sync;
+    r->sonarr_episodes_base = r->cb.request_ids(r->cb.ctx, wanted);
+    r->sonarr_episodes_count = wanted;
+    r->sonarr_episodes_answered = 0;
+    uint64_t base = r->sonarr_episodes_base;
+    /* The Series list is in: on a first launch Home can appear while the
+     * Episodes fill in. */
+    s->first_in = true;
+    if (!wanted) {
+        finish_sonarr_sync(r);
+    } else {
+        r->cb.first_step(r->cb.ctx);
+        for (size_t i = 0; i < wanted; i++)
+            http_start(r, BS_SONARR, urls.items[i], BS_HTTP_CATALOG_TIMEOUT_MS, base + i);
+    }
+    bs_ptr_list_clear(&urls, free);
+}
+
+/* Whether `id` is one of the current Sonarr sync's Episode requests. */
+static bool is_sonarr_episodes(const bs_sync_runner *r, uint64_t id)
+{
+    return r->sonarr_sync && id >= r->sonarr_episodes_base && id < r->sonarr_episodes_base + r->sonarr_episodes_count;
+}
+
+static void on_sonarr_episodes(bs_sync_runner *r, uint64_t id, bs_http_response *response)
+{
+    int64_t started = monotonic_now(r);
+    bs_sync_sonarr_episodes_apply(r->sonarr_sync, (size_t)(id - r->sonarr_episodes_base), response);
+    r->sonarr_parse_ms += monotonic_now(r) - started;
+    if (++r->sonarr_episodes_answered == r->sonarr_episodes_count)
+        finish_sonarr_sync(r);
+}
+
+bool bs_sync_runner_on_http(bs_sync_runner *r, uint64_t id, bs_http_response *response)
+{
+    if (!id)
+        return false;
+    for (int k = 0; k < 2; k++) {
+        source_checks *s = &r->sources[k];
+        if (id != s->request)
+            continue;
+        s->request = 0;
+        if (s->running == CHECK_QUICK)
+            finish_quick_check(r, (bs_source_kind)k, response);
+        else if (k == BS_RADARR)
+            finish_radarr_sync(r, response);
+        else
+            on_sonarr_series(r, response);
+        return true;
+    }
+    if (is_sonarr_episodes(r, id)) {
+        on_sonarr_episodes(r, id, response);
+        return true;
+    }
+    return false;
+}
+
+/* ---- First launch ---------------------------------------------------------------- */
+
+bs_sync_source_status bs_sync_runner_status(const bs_sync_runner *r, bs_source_kind kind)
+{
+    const source_checks *s = &r->sources[kind];
+    return (bs_sync_source_status){.running = s->running != CHECK_NONE,
+                                   .first_in = s->first_in,
+                                   .first_failed = s->first_failed,
+                                   .first_error = s->first_error};
+}
+
+/* A light sync of each source that hasn't answered (they're idle: both
+ * failed). */
+void bs_sync_runner_retry_first(bs_sync_runner *r)
+{
+    for (int k = 0; k < 2; k++) {
+        source_checks *s = &r->sources[k];
+        if (s->first_in || s->running)
+            continue;
+        s->first_failed = false;
+        if (!s->next)
+            s->next = CHECK_LIGHT;
+        start_due_check(r, (bs_source_kind)k);
+    }
+}

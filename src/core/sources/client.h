@@ -22,6 +22,11 @@ typedef enum bs_source_kind {
     BS_RADARR,
 } bs_source_kind;
 
+/* "sonarr" / "radarr" (config sections, store keys, Notice keys) and
+ * "Sonarr" / "Radarr" (for sentences). */
+const char *bs_source_key(bs_source_kind kind);
+const char *bs_source_name(bs_source_kind kind);
+
 typedef struct bs_source_client {
     const bs_http_port *http;
     bs_source_kind kind;

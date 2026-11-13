@@ -18,21 +18,18 @@
 
 /* ---- The Notice for a Catalog Source that can't be used --------------------- */
 
-static const char *source_key(bs_source_kind kind) { return kind == BS_SONARR ? "sonarr" : "radarr"; }
-static const char *source_name(bs_source_kind kind) { return kind == BS_SONARR ? "Sonarr" : "Radarr"; }
-
 void bs_core_source_problem(bs_core *core, bs_source_kind kind, const char *reason)
 {
-    char *key = bs_xasprintf("source:%s", source_key(kind));
+    char *key = bs_xasprintf("source:%s", bs_source_key(kind));
     /* Only the first failure raises it (a later one changes nothing, so a
      * retry doesn't toast again); it clears on the next good sync. */
     if (!bs_core_notice_sentence(core, key)) {
         int64_t last = 0;
         sqlite3 *db = bs_core_library_db(core);
-        if (db && bs_catalog_last_sync(db, source_key(kind), &last)) {
+        if (db && bs_catalog_last_sync(db, bs_source_key(kind), &last)) {
             char age[48];
             bs_format_age(bs_core_wall_ms(core) - last, age, sizeof age);
-            bs_core_notice_raise(core, key, "Can't reach %s. Showing your library as of %s. %s", source_name(kind), age,
+            bs_core_notice_raise(core, key, "Can't reach %s. Showing your library as of %s. %s", bs_source_name(kind), age,
                                  reason);
         } else {
             bs_core_notice_raise(core, key, "%s", reason);
@@ -43,7 +40,7 @@ void bs_core_source_problem(bs_core *core, bs_source_kind kind, const char *reas
 
 void bs_core_source_recovered(bs_core *core, bs_source_kind kind)
 {
-    char *key = bs_xasprintf("source:%s", source_key(kind));
+    char *key = bs_xasprintf("source:%s", bs_source_key(kind));
     bs_core_notice_clear(core, key);
     free(key);
 }
@@ -188,7 +185,7 @@ static void finish_samples(bs_core *core, bs_bg_checks *checks, run *r)
             continue; /* the folder has no files yet: nothing to check */
         size_t rule = 0;
         char *mapped = bs_path_map(config->path_map, config->path_map_count, scope_of(r->kind), sample, &rule);
-        char *key = bs_xasprintf("pathmap:%s:file:%s", source_key(r->kind), r->folders.items[i].path);
+        char *key = bs_xasprintf("pathmap:%s:file:%s", bs_source_key(r->kind), r->folders.items[i].path);
         if (!mapped) {
             bs_core_notice_raise(core, key, "%s file %s has no path mapping. Run bigscreen paths on this machine.",
                                  c.name, sample);
@@ -207,14 +204,14 @@ static void finish_samples(bs_core *core, bs_bg_checks *checks, run *r)
 static void probe_result(bs_core *core, const probe *p, int err)
 {
     const bs_fs_port *fs = bs_core_ports(core)->fs;
-    char *key = bs_xasprintf("sample:%s:%zu", source_key(p->kind), p->folder);
+    char *key = bs_xasprintf("sample:%s:%zu", bs_source_key(p->kind), p->folder);
     if (!err) {
         bs_core_notice_clear(core, key);
         free(key);
         return;
     }
     char *mapped = bs_core_shown_path(core, p->mapped);
-    BS_LOG_W("check", "%s sample file %s: %s", source_name(p->kind), mapped, bs_fs_strerror(err));
+    BS_LOG_W("check", "%s sample file %s: %s", bs_source_name(p->kind), mapped, bs_fs_strerror(err));
     bs_fs_stat st;
     bool share_up = p->share_root && fs->stat(fs->self, p->share_root, &st) == 0;
     if (!share_up) {
@@ -224,7 +221,7 @@ static void probe_result(bs_core *core, const probe *p, int err)
         free(root);
     } else if (err == ENOENT || err == ENOTDIR) {
         bs_core_notice_raise(core, key, "This file isn't on the Media Share. Check the path mapping or %s. %s",
-                             source_name(p->kind), mapped);
+                             bs_source_name(p->kind), mapped);
     } else if (err == EACCES || err == EPERM) {
         bs_core_notice_raise(core, key,
                              "bigscreen isn't allowed to read this file. Check its permissions on the NAS. %s",
@@ -267,7 +264,7 @@ static void ask_next_episode_file(bs_core *core, bs_bg_checks *checks, run *r)
 static void root_folders(bs_core *core, bs_bg_checks *checks, run *r, const bs_source_client *c)
 {
     const bs_config *config = bs_core_config(core);
-    char *key = bs_xasprintf("rootfolders:%s", source_key(r->kind));
+    char *key = bs_xasprintf("rootfolders:%s", bs_source_key(r->kind));
     if (!r->folders.count) {
         bs_core_notice_raise(core, key,
                              "%s has no root folders, so there is nothing to map. Add one in %s's Settings > Media Management.",
@@ -281,7 +278,7 @@ static void root_folders(bs_core *core, bs_bg_checks *checks, run *r, const bs_s
     for (size_t i = 0; i < r->folders.count; i++) {
         const char *folder = r->folders.items[i].path;
         char *to = bs_path_map(config->path_map, config->path_map_count, scope_of(r->kind), folder, NULL);
-        char *nkey = bs_xasprintf("pathmap:%s:%s", source_key(r->kind), folder);
+        char *nkey = bs_xasprintf("pathmap:%s:%s", bs_source_key(r->kind), folder);
         if (!to)
             bs_core_notice_raise(core, nkey, "%s root folder %s has no path mapping. Run bigscreen paths on this machine.",
                                  c->name, folder);
