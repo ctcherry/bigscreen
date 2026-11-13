@@ -22,9 +22,9 @@ static const char *test_current = "";
 
 #define CHECK_AT(cond, file, line, ...)                                                    \
     do {                                                                                   \
-        atomic_fetch_add(&test_checks, 1);                                                                     \
+        atomic_fetch_add(&test_checks, 1);                                                 \
         if (!(cond)) {                                                                     \
-            atomic_fetch_add(&test_failures, 1);                                                               \
+            atomic_fetch_add(&test_failures, 1);                                           \
             fprintf(stderr, "%s:%d: %s: ", file, line, test_current);                      \
             fprintf(stderr, __VA_ARGS__);                                                  \
             fputc('\n', stderr);                                                           \
@@ -63,9 +63,9 @@ static const char *test_current = "";
 #define RUN(fn)                                                                            \
     do {                                                                                   \
         test_current = #fn;                                                                \
-        int before_ = atomic_load(&test_failures);                                                       \
+        int before_ = atomic_load(&test_failures);                                         \
         fn();                                                                              \
-        fprintf(stderr, "%s %s\n", atomic_load(&test_failures) == before_ ? "ok  " : "FAIL", #fn);       \
+        fprintf(stderr, "%s %s\n", atomic_load(&test_failures) == before_ ? "ok  " : "FAIL", #fn); \
     } while (0)
 
 static inline int test_report(void)
