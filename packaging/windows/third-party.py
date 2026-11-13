@@ -142,10 +142,8 @@ def main():
             rows.append((name, version, "in libmpv-2.dll",
                          ", ".join("licenses/libmpv/%s/%s" % (name, fn) for fn in files)))
     else:
-        rows.append(("libmpv", a.mpv, "libmpv-2.dll",
-                     shipped("mpv") + ". The prebuilt archive (https://github.com/shinchiro/mpv-winbuild-cmake)"
-                     " ships no licence texts; mpv is GPLv2+ (https://github.com/mpv-player/mpv) and"
-                     " the DLL includes FFmpeg and the other libraries that recipe builds."))
+        fail("no %s: the prefix's libmpv was not built by build-libmpv.sh;"
+             " run packaging/windows/build-deps.sh" % built)
 
     # The toolchain's runtime, linked into every exe: compiler-rt (LLVM)
     # and winpthreads (mingw-w64).
