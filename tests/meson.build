@@ -366,6 +366,19 @@ foreach name : ui_tests
   test(name, exe, suite: 'ui')
 endforeach
 
+# tests/platform/: the shared Display restore policy (ADR 0011): the
+# marker rules, Settle, the answer queue and the next-start backstop, over
+# a fake Display backend in place of Wayland's or Win32's, on every OS (Windows reads the Display
+# live, so a wrong restore there undoes a switch).
+test('test_display_adapter',
+  executable('test_display_adapter', files('platform/test_display_adapter.c') + osfile_test_os,
+    include_directories: src_inc,
+    link_with: bigscreen_display_port,
+    dependencies: [core_dep, display_shared_dep, threads_dep, m_dep],
+  ),
+  suite: 'platform',
+)
+
 if host_system == 'windows'
   # tests/platform/: the Win32 Display backend's gone/back reading against
   # the real Displays (Wine's fake monitor, or the PC's).
@@ -387,18 +400,6 @@ test('test_display',
   executable('test_display', files('platform/test_display.c'),
     include_directories: src_inc,
     dependencies: display_dep,
-  ),
-  suite: 'platform',
-)
-
-# tests/platform/: the shared Display restore policy (ADR 0011): the
-# marker rules, Settle, the answer queue and the next-start backstop, over
-# a fake Display backend in place of Wayland's.
-test('test_display_adapter',
-  executable('test_display_adapter', files('platform/test_display_adapter.c'),
-    include_directories: src_inc,
-    link_with: bigscreen_display_port,
-    dependencies: [core_dep, display_shared_dep, threads_dep, m_dep],
   ),
   suite: 'platform',
 )
