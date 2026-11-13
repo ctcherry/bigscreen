@@ -556,6 +556,25 @@ else
   )
 endif
 
+# tests/platform/: the Linux Display backend (display_os_linux.c: the pump
+# and the watcher thread) and the shared next-start backstop over it, with
+# the real library, against the fake compositor. Skips (77) without
+# wayland-server.
+if fake_compositor_found
+  test('test_display_os_linux',
+    executable('test_display_os_linux', files('platform/test_display_os_linux.c'),
+      include_directories: src_inc,
+      dependencies: [display_dep, fake_compositor_dep],
+    ),
+    suite: 'platform',
+  )
+else
+  test('test_display_os_linux',
+    executable('test_display_os_linux', files('platform/skip_no_fake_compositor.c')),
+    suite: 'platform',
+  )
+endif
+
 # tests/ui/: the rendering files with a real GL context (UR-7): gfx.c,
 # text.c and textures.c on an offscreen EGL pbuffer (Mesa's surfaceless
 # platform or an EGL device: no window, nothing on the desktop session),
