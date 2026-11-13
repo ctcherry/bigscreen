@@ -255,6 +255,23 @@ test('test_mpv_lazy', test_mpv_lazy, suite: 'ui',
   env: host_system == 'windows' ? {'WINEPATH': host_drive + (mpv_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
 )
 
+# The libmpv Player adapter (src/ui/player_mpv.c) against a scripted fake
+# mpv compiled in place of mpv_lazy.c (ui/fake_mpv.c, D-loop step 8). The
+# fake also defines the four SDL functions the adapter calls, so neither
+# libmpv nor SDL is loaded and no window is opened.
+hdmi_eld_os = files(host_system == 'windows' ? '../src/ui/hdmi_eld_win32.c' : '../src/ui/hdmi_eld_linux.c')
+test('test_player_mpv',
+  executable('test_player_mpv',
+    files('ui/test_player_mpv.c', 'ui/fake_mpv.c', '../src/ui/player_mpv.c', '../src/ui/audio_sink_none.c') +
+    hdmi_eld_os,
+    include_directories: src_inc,
+    dependencies: [core_dep, ui_math_dep, epoxy_dep,
+                   sdl3_dep.partial_dependency(compile_args: true, includes: true),
+                   mpv_dep.partial_dependency(compile_args: true, includes: true)],
+  ),
+  suite: 'ui',
+)
+
 # The bench's report from a fixed, made-up run (src/ui/bench_testing.h,
 # ticket 93): the text and the JSON against the copies in fixtures/bench/,
 # kept from before the report was split out of bench.c. It links the
