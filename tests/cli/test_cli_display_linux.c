@@ -116,10 +116,34 @@ static void test_bigscreen_puts_a_leftover_mode_back_before_its_window(void)
     cli_env_free(env);
 }
 
+/* An interlaced mode (KDE device v24+) is marked as one in the list. */
+static void test_display_modes_marks_an_interlaced_mode(void)
+{
+    cli_env *env = cli_env_new();
+    char *sock = bs_path_join(BS_PATH_POSIX, env->runtime_dir, "wayland-fake");
+    fc *c = fc_start(sock, &(fc_options){.shape = FC_KDE_REGISTRY});
+    free(sock);
+    const fc_mode modes[] = {
+        {1920, 1080, 60000, true, false},
+        {1920, 1080, 50000, false, true},
+        {1920, 1080, 50000, false, false},
+    };
+    fc_output_add(c, "HDMI-A-1", "LG", "TV", 1, modes, 3, 0);
+    cli_result r = cli_proc_wait(cli_spawn(env, NULL, WITH_COMPOSITOR, "display-modes", NULL));
+    CHECK_INT(r.exit_code, 0);
+    CHECK_CONTAINS(r.out, "   1920 x 1080  @   60.000 Hz  current  preferred\n");
+    CHECK_CONTAINS(r.out, "   1920 x 1080  @   50.000 Hz  interlaced\n");
+    CHECK_CONTAINS(r.out, "   1920 x 1080  @   50.000 Hz\n");
+    cli_result_free(&r);
+    fc_stop(c);
+    cli_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_display_modes_lists_the_outputs_and_no_marker);
     RUN(test_display_modes_shows_a_leftover_marker_and_changes_nothing);
     RUN(test_bigscreen_puts_a_leftover_mode_back_before_its_window);
+    RUN(test_display_modes_marks_an_interlaced_mode);
     return test_report();
 }

@@ -8,12 +8,10 @@
  * a path that doesn't exist, and every connection names the socket this
  * test made under $TMPDIR (or /tmp).
  *
- * Two tests document today's behaviour where a review finding is real, and
- * pass: test_two_modes_of_one_size_and_rate_take_the_first (DC-9, an
- * interlaced mode listed first is the one asked for) and
- * test_a_mode_removed_below_version_26_and_named_unread_loses_the_connection
- * (DC-6's protocol error). The fixes change them (design D-display-tests,
- * steps 6 and 8). */
+ * One test documents today's behaviour where a review finding is real, and
+ * passes: test_a_mode_removed_below_version_26_and_named_unread_loses_the_connection
+ * (DC-6's protocol error). Its fix changes it (design D-display-tests,
+ * step 8). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -388,25 +386,46 @@ static void test_a_lost_connection_ends_every_call_and_a_new_one_works(void)
     fc_stop(c);
 }
 
-/* DC-9 as it is today: 1080i50 listed before 1080p50, both 1920x1080 at
- * 50 Hz; the library can't tell them apart and asks for the first, the
- * interlaced one. Step 6 of design D-display-tests changes this test into
- * test_a_progressive_mode_is_taken_before_an_interlaced_one. */
-static void test_two_modes_of_one_size_and_rate_take_the_first(void)
+/* 1080i50 listed before 1080p50, both 1920x1080 at 50 Hz (DC-9). */
+static const fc_mode I50_FIRST[] = {
+    {1920, 1080, 60000, true, false},
+    {1920, 1080, 50000, false, true},
+    {1920, 1080, 50000, false, false},
+};
+
+/* From device version 24 the cvt event's flags mark the interlaced mode,
+ * and the progressive one is asked for. */
+static void test_a_progressive_mode_is_taken_before_an_interlaced_one(void)
 {
-    fc *c = fc_start(sock, &(fc_options){.shape = FC_KDE_REGISTRY});
-    const fc_mode modes[] = {
-        {1920, 1080, 60000, true, false},
-        {1920, 1080, 50000, false, true},
-        {1920, 1080, 50000, false, false},
-    };
-    fc_output_add(c, "HDMI-A-1", "LG", "TV", 1, modes, 3, 0);
+    fc *c = fc_start(sock, &(fc_options){.shape = FC_KDE_REGISTRY, .device_version = 26});
+    fc_output_add(c, "HDMI-A-1", "LG", "TV", 1, I50_FIRST, 3, 0);
     bs_display *d = connect_ok();
+    bs_display_output o;
+    CHECK(bs_display_output_find(d, NULL, &o));
+    CHECK(o.mode_count == 3 && o.modes[1].interlaced && !o.modes[2].interlaced && !o.modes[0].interlaced);
+    uint32_t id = bs_display_request_mode(d, NULL, 1920, 1080, 50000);
+    bs_display_result r;
+    CHECK_INT(bs_display_wait(d, id, 5000, &r), 1);
+    CHECK_INT(fc_apply_at(c, 0).mode, 2);
+    CHECK(!fc_apply_at(c, 0).interlaced);
+    bs_display_disconnect(d);
+    fc_stop(c);
+}
+
+/* Below device version 24 there's no cvt event: the compositor doesn't
+ * say, and the first listed is taken, as before. */
+static void test_below_version_24_the_first_listed_is_taken(void)
+{
+    fc *c = fc_start(sock, &(fc_options){.shape = FC_KDE_REGISTRY, .device_version = 23});
+    fc_output_add(c, "HDMI-A-1", "LG", "TV", 1, I50_FIRST, 3, 0);
+    bs_display *d = connect_ok();
+    bs_display_output o;
+    CHECK(bs_display_output_find(d, NULL, &o));
+    CHECK(o.mode_count == 3 && !o.modes[1].interlaced);
     uint32_t id = bs_display_request_mode(d, NULL, 1920, 1080, 50000);
     bs_display_result r;
     CHECK_INT(bs_display_wait(d, id, 5000, &r), 1);
     CHECK_INT(fc_apply_at(c, 0).mode, 1);
-    CHECK(fc_apply_at(c, 0).interlaced);
     bs_display_disconnect(d);
     fc_stop(c);
 }
@@ -498,7 +517,8 @@ int main(void)
     RUN(test_a_removed_mode_is_no_longer_offered);
     RUN(test_a_mode_removed_below_version_26_and_named_unread_loses_the_connection);
     RUN(test_a_lost_connection_ends_every_call_and_a_new_one_works);
-    RUN(test_two_modes_of_one_size_and_rate_take_the_first);
+    RUN(test_a_progressive_mode_is_taken_before_an_interlaced_one);
+    RUN(test_below_version_24_the_first_listed_is_taken);
     RUN(test_wlr_lists_applies_and_is_cancelled);
     RUN(test_a_compositor_offering_both_gets_kde_and_its_outputs);
     RUN(test_no_output_management_cannot_switch);

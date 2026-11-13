@@ -46,6 +46,7 @@ typedef struct bs_display_mode_info {
     int32_t height;
     int32_t refresh_mhz; /* 0 = not a fixed rate */
     bool preferred;
+    bool interlaced; /* KDE device v24+ (the cvt event's flags); false where the compositor doesn't say */
 } bs_display_mode_info;
 
 /* A snapshot of one output, valid until the next call on the connection. */
@@ -80,7 +81,9 @@ bool bs_display_output_at(bs_display *d, size_t index, bs_display_output *out);
 bool bs_display_output_find(bs_display *d, const char *name, bs_display_output *out);
 
 /* Pure: the index of the mode of that size whose refresh is nearest
- * refresh_mhz, within 0.5% of it; -1 when none is. */
+ * refresh_mhz, within 0.5% of it; -1 when none is. A progressive mode wins
+ * over an interlaced one whatever their distance, so an interlaced mode is
+ * picked only when no progressive mode of that size is within 0.5%. */
 int bs_display_pick_mode(const bs_display_mode_info *modes, size_t count, int32_t width, int32_t height,
                          int32_t refresh_mhz);
 

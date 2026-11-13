@@ -19,6 +19,8 @@
 #include "kde-output-management-v2-client-protocol.h"
 #include "wlr-output-management-unstable-v1-client-protocol.h"
 
+#define BS_DRM_MODE_FLAG_INTERLACE (1u << 4) /* drm_mode.h; the cvt event's flags are DRM_MODE_FLAG_* */
+
 typedef struct dout dout;
 
 typedef struct dmode {
@@ -133,8 +135,9 @@ static void mode_drop(dmode *m)
     mode_free(m, true);
 }
 
-/* Both protocols' mode events: size, refresh, preferred, and the end of the
- * mode (KDE "removed", wlr "finished"). */
+/* Both protocols' mode events: size, refresh, preferred, KDE's cvt (v24+,
+ * whose flags say whether the mode is interlaced), and the end of the mode
+ * (KDE "removed", wlr "finished"). */
 static int mode_dispatch(const void *impl, void *target, uint32_t opcode, const struct wl_message *msg,
                          union wl_argument *args)
 {
@@ -148,6 +151,8 @@ static int mode_dispatch(const void *impl, void *target, uint32_t opcode, const 
         m->info.refresh_mhz = args[0].i;
     } else if (strcmp(msg->name, "preferred") == 0) {
         m->info.preferred = true;
+    } else if (strcmp(msg->name, "cvt") == 0) {
+        m->info.interlaced = (args[11].u & BS_DRM_MODE_FLAG_INTERLACE) != 0; /* flags, the twelfth argument */
     } else if (strcmp(msg->name, "removed") == 0 || strcmp(msg->name, "finished") == 0) {
         mode_drop(m);
     }
@@ -577,7 +582,11 @@ int bs_display_pick_mode(const bs_display_mode_info *modes, size_t count, int32_
             diff = -diff;
         if (diff * 200 > (int64_t)refresh_mhz) /* more than 0.5% off */
             continue;
-        if (best < 0 || diff < best_diff || (diff == best_diff && m->preferred)) {
+        /* A progressive mode beats an interlaced one at any distance;
+         * among modes of one kind, the nearest (then the preferred). */
+        bool best_interlaced = best >= 0 && modes[best].interlaced;
+        if (best < 0 || (best_interlaced && !m->interlaced) ||
+            (best_interlaced == m->interlaced && (diff < best_diff || (diff == best_diff && m->preferred)))) {
             best = (int)i;
             best_diff = diff;
         }
