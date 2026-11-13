@@ -733,8 +733,24 @@ static void test_no_pause_or_unknown_times_add_nothing(void)
     CHECK(bs_bench_cold_hidden_ms(1000, 4500, 4700, -1) == 0);
 }
 
+/* Ticket 79b (US-20): kscreen-doctor is looked for on PATH first. */
+static bool fake_exec(const char *path, void *ctx)
+{
+    return strcmp(path, (const char *)ctx) == 0;
+}
+
+static void test_a_command_is_found_on_path_or_not(void)
+{
+    CHECK(bs_bench_path_has("/usr/local/bin:/usr/bin", "kscreen-doctor", fake_exec, "/usr/bin/kscreen-doctor"));
+    CHECK(!bs_bench_path_has("/app/bin:/usr/bin", "kscreen-doctor", fake_exec, "/usr/local/bin/kscreen-doctor"));
+    CHECK(bs_bench_path_has("/a::/b", "x", fake_exec, "x")); /* an empty entry: the current folder */
+    CHECK(!bs_bench_path_has(NULL, "x", fake_exec, "x"));
+    CHECK(!bs_bench_path_has("", "x", fake_exec, "/x"));
+}
+
 int main(void)
 {
+    RUN(test_a_command_is_found_on_path_or_not);
     RUN(test_a_core_faster_than_the_window_path_adds_nothing);
     RUN(test_a_core_finishing_inside_the_pause_adds_what_the_window_would_have_waited);
     RUN(test_a_core_slower_than_the_window_path_adds_the_whole_pause);

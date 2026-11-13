@@ -166,6 +166,14 @@ bool bs_bench_return_skipped(size_t returns);
  * core's finish or the join unknown (< 0). */
 double bs_bench_cold_hidden_ms(double pause_from, double pause_to, double join_at, double core_done_at);
 
+/* Whether `name` is in one of `path_list`'s folders (a POSIX PATH, ':'
+ * between; an empty entry is the current folder), as `is_exec(path, ctx)`
+ * says of each candidate. The bench checks for kscreen-doctor this way
+ * before BIGSCREEN_BENCH_DPMS needs it (ticket 79b, US-20: run in the
+ * background, its absence was never logged). */
+bool bs_bench_path_has(const char *path_list, const char *name, bool (*is_exec)(const char *path, void *ctx),
+                       void *ctx);
+
 /* Driver/OS threads that woke in a window, by module (Windows) or comm
  * (Linux), most wakeups first. */
 typedef struct bs_bench_module {

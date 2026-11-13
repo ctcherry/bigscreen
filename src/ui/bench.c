@@ -1195,7 +1195,8 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
          * two stamps one frame apart are the presentation interval of the two
          * frames before. KWin's first stamps after an idle stretch are off by
          * up to 100 ms, so only the steady state (fourth frame of a run on)
-         * counts. Used for the interval columns and "faster than the display". */
+         * counts. Reported only, as the JSON's callback_interval_* (the
+         * interval columns and the frame rate bar use swap-to-swap). */
         if (b->owns && b->cb_begin_valid && b->cb_prev_valid && b->prev_continuous && b->burst >= 4) {
             double c = (double)(uint32_t)(b->cb_at_begin - b->cb_at_prev);
             dv_push(&p->cb_int, c);

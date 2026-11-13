@@ -586,6 +586,24 @@ bool bs_bench_state_untouched(uint64_t before, uint64_t after) { return after ==
 
 bool bs_bench_return_skipped(size_t returns) { return returns == 0; }
 
+bool bs_bench_path_has(const char *path_list, const char *name, bool (*is_exec)(const char *path, void *ctx),
+                       void *ctx)
+{
+    if (!path_list || !name || !name[0])
+        return false;
+    for (const char *p = path_list;;) {
+        const char *end = strchr(p, ':');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        char cand[1024];
+        int w = len ? snprintf(cand, sizeof cand, "%.*s/%s", (int)len, p, name) : snprintf(cand, sizeof cand, "%s", name);
+        if (w > 0 && (size_t)w < sizeof cand && is_exec(cand, ctx))
+            return true;
+        if (!end)
+            return false;
+        p = end + 1;
+    }
+}
+
 double bs_bench_cold_hidden_ms(double pause_from, double pause_to, double join_at, double core_done_at)
 {
     double pause = pause_to - pause_from;

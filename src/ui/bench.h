@@ -22,8 +22,8 @@
  * ticket 41), standby (only when asked for), hidden (the window is
  * minimised).
  *
- * Per phase: frame intervals (swap to swap, and between frame callbacks
- * on Wayland) p50/p99, missed vsyncs, frame CPU and GPU time (GL
+ * Per phase: frame intervals (swap to swap; on Wayland the frame
+ * callbacks' stamps are in the JSON too) p50/p99, missed vsyncs, frame CPU and GPU time (GL
  * timer queries), input-to-swap latency, idle wakeups (context switches),
  * frames drawn while hidden or in standby, process CPU, and card art: cards
  * that came on screen without their art, how long it took to be drawn
