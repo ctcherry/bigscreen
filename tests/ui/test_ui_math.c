@@ -244,14 +244,14 @@ static void test_the_pointer_finds_a_row_card_only_where_it_shows(void)
 {
     bs_model_section content[1] = {{0}};
     bs_screen_model m = {.sections = content, .section_count = 1};
-    bs_hits_begin();
+    bs_hits_begin(0);
     /* A card half under the rail's edge, and one cut by the right edge. */
     bs_hit_item(&m, &content[0], 3, bs_row_visible((bs_rect){BS_ROW_CLIP_LEFT - 90, 500, 200, 300}));
     bs_hit_item(&m, &content[0], 9, bs_row_visible((bs_rect){1800, 500, 200, 300}));
-    CHECK_INT(bs_hits_find(BS_ROW_CLIP_LEFT + 20, 600, false).item, 3);
-    CHECK_INT(bs_hits_find(BS_ROW_CLIP_LEFT - 20, 600, false).section, BS_TARGET_NONE); /* under the rail */
-    CHECK_INT(bs_hits_find(1900, 600, false).item, 9);
-    CHECK_INT(bs_hits_find(BS_CANVAS_W + 20, 600, false).section, BS_TARGET_NONE);
+    CHECK_INT(bs_hits_find(BS_ROW_CLIP_LEFT + 20, 600, false, 0).item, 3);
+    CHECK_INT(bs_hits_find(BS_ROW_CLIP_LEFT - 20, 600, false, 0).section, BS_TARGET_NONE); /* under the rail */
+    CHECK_INT(bs_hits_find(1900, 600, false, 0).item, 9);
+    CHECK_INT(bs_hits_find(BS_CANVAS_W + 20, 600, false, 0).section, BS_TARGET_NONE);
 }
 
 /* ---- The mouse on a row (Windows ticket 47) -------------------------------------- */
@@ -308,22 +308,22 @@ static void test_the_pointer_finds_an_edge_zone_over_the_card_beneath(void)
     bs_screen_model m = {.sections = content, .section_count = 1};
     m.overlay.sections = overlay;
     m.overlay.section_count = 1;
-    bs_hits_begin();
+    bs_hits_begin(0);
     bs_hit_item(&m, &content[0], 3, (bs_rect){1456, 420, 442, 236});
     bs_hit_edge(&m, &content[0], 1, 4, (bs_rect){1840, 420, 80, 236});
     bs_hit_edge(&m, &overlay[0], 1, 4, (bs_rect){1840, 0, 80, 100}); /* never the overlay's */
-    bs_pointer_edge e = bs_hits_find_edge(1880, 500, false);
+    bs_pointer_edge e = bs_hits_find_edge(1880, 500, false, 0);
     CHECK_INT(e.dir, 1);
     CHECK_INT(e.section, 0);
     CHECK_INT(e.item, 4);
     /* A click there still finds the card. */
-    CHECK_INT(bs_hits_find(1880, 500, false).item, 3);
-    CHECK_INT(bs_hits_find_edge(1800, 500, false).dir, 0); /* on the card, outside the zone */
-    CHECK_INT(bs_hits_find_edge(1900, 50, false).dir, 0);
-    CHECK_INT(bs_hits_find_edge(1900, 500, true).dir, 0); /* an overlay is up */
+    CHECK_INT(bs_hits_find(1880, 500, false, 0).item, 3);
+    CHECK_INT(bs_hits_find_edge(1800, 500, false, 0).dir, 0); /* on the card, outside the zone */
+    CHECK_INT(bs_hits_find_edge(1900, 50, false, 0).dir, 0);
+    CHECK_INT(bs_hits_find_edge(1900, 500, true, 0).dir, 0); /* an overlay is up */
     /* Something drawn over the zone (the rail's drawer) hides it. */
     bs_hit_rail(1, (bs_rect){1800, 400, 200, 300});
-    CHECK_INT(bs_hits_find_edge(1900, 500, false).dir, 0);
+    CHECK_INT(bs_hits_find_edge(1900, 500, false, 0).dir, 0);
 }
 
 /* ---- Backdrop cross-fade ---------------------------------------------------- */
@@ -509,26 +509,26 @@ static void test_the_pointer_finds_the_item_drawn_under_it(void)
     bs_screen_model m = {.sections = content, .section_count = 2};
     m.overlay.sections = overlay;
     m.overlay.section_count = 1;
-    bs_hits_begin();
+    bs_hits_begin(0);
     bs_hit_item(&m, &content[1], 4, (bs_rect){100, 100, 50, 50});
     bs_hit_rail(2, (bs_rect){0, 0, 120, 1080}); /* drawn later: wins where they overlap */
     bs_hit_item(&m, &overlay[0], 1, (bs_rect){110, 110, 10, 10});
-    bs_pointer_target t = bs_hits_find(140, 140, false);
+    bs_pointer_target t = bs_hits_find(140, 140, false, 0);
     CHECK_INT(t.section, 1);
     CHECK_INT(t.item, 4);
     CHECK(!t.overlay);
-    t = bs_hits_find(110, 120, false);
+    t = bs_hits_find(110, 120, false, 0);
     CHECK_INT(t.section, BS_TARGET_RAIL);
     CHECK_INT(t.item, 2);
-    CHECK_INT(bs_hits_find(500, 500, false).section, BS_TARGET_NONE);
+    CHECK_INT(bs_hits_find(500, 500, false, 0).section, BS_TARGET_NONE);
     /* with an overlay up only its own items count */
-    t = bs_hits_find(115, 115, true);
+    t = bs_hits_find(115, 115, true, 0);
     CHECK(t.overlay);
     CHECK_INT(t.section, 0);
     CHECK_INT(t.item, 1);
-    CHECK_INT(bs_hits_find(140, 140, true).section, BS_TARGET_NONE);
-    bs_hits_begin(); /* a new frame forgets the old rects */
-    CHECK_INT(bs_hits_find(140, 140, false).section, BS_TARGET_NONE);
+    CHECK_INT(bs_hits_find(140, 140, true, 0).section, BS_TARGET_NONE);
+    bs_hits_begin(0); /* a new frame forgets the old rects */
+    CHECK_INT(bs_hits_find(140, 140, false, 0).section, BS_TARGET_NONE);
 }
 
 /* US-7: at the end of a grid the top visible row is half under the
@@ -543,7 +543,7 @@ static void test_a_clipped_card_never_covers_the_grids_header(void)
     int count = 21; /* three rows, focus in the last */
     float scroll = bs_grid_scroll_for_focus(&g, 20, count);
     float right = g.left + 7 * g.card_w + 6 * g.gap_x;
-    bs_hits_begin();
+    bs_hits_begin(0);
     bs_rect sort = {right - 300, 128 - 42, 300, 60}; /* the header's Sort button */
     bs_hit_item(&m, &content[0], 0, sort);
     bs_rect clip = bs_scroll_clip(g.top, scroll, 0);
@@ -563,24 +563,44 @@ static void test_a_clipped_card_never_covers_the_grids_header(void)
     }
     bs_hit_clip(NULL);
     CHECK(hits > 7); /* the half-hidden top row is registered */
-    bs_pointer_target t = bs_hits_find(sort.x + 150, sort.y + 30, false);
+    bs_pointer_target t = bs_hits_find(sort.x + 150, sort.y + 30, false, 0);
     CHECK_INT(t.section, 0);
     CHECK_INT(t.item, 0);
     /* The top row is still found below the clip's edge... */
-    t = bs_hits_find(g.left + g.card_w / 2, g.top + 10, false);
+    t = bs_hits_find(g.left + g.card_w / 2, g.top + 10, false, 0);
     CHECK_INT(t.section, 1);
     CHECK_INT(t.item, first * 7);
     /* ...and nothing of it above. */
-    CHECK_INT(bs_hits_find(g.left + g.card_w / 2, g.top - 10, false).section, BS_TARGET_NONE);
+    CHECK_INT(bs_hits_find(g.left + g.card_w / 2, g.top - 10, false, 0).section, BS_TARGET_NONE);
     /* A rect wholly outside the clip is not registered at all; a new
      * frame lifts the clip. */
-    bs_hits_begin();
+    bs_hits_begin(0);
     bs_hit_clip(&clip);
     bs_hit_item(&m, &content[1], 3, (bs_rect){500, 20, 100, 100});
-    CHECK_INT(bs_hits_find(550, 50, false).section, BS_TARGET_NONE);
-    bs_hits_begin();
+    CHECK_INT(bs_hits_find(550, 50, false, 0).section, BS_TARGET_NONE);
+    bs_hits_begin(0);
     bs_hit_item(&m, &content[1], 3, (bs_rect){500, 20, 100, 100});
-    CHECK_INT(bs_hits_find(550, 50, false).item, 3);
+    CHECK_INT(bs_hits_find(550, 50, false, 0).item, 3);
+}
+
+/* US-14: the rects are indexes into the model they were drawn from; once
+ * the core has rebuilt it (a sort toggle, a Season change) a click queued
+ * behind that input finds nothing rather than another Title. */
+static void test_hits_from_an_older_model_find_nothing(void)
+{
+    bs_model_section content[1] = {{0}};
+    bs_screen_model m = {.sections = content, .section_count = 1, .revision = 41};
+    bs_hits_begin(m.revision);
+    bs_hit_item(&m, &content[0], 2, (bs_rect){100, 100, 50, 50});
+    bs_hit_edge(&m, &content[0], 1, 3, (bs_rect){1840, 100, 80, 50});
+    CHECK_INT(bs_hits_find(120, 120, false, 41).item, 2);
+    CHECK_INT(bs_hits_find_edge(1880, 120, false, 41).dir, 1);
+    CHECK_INT(bs_hits_find(120, 120, false, 42).section, BS_TARGET_NONE);
+    CHECK_INT(bs_hits_find(120, 120, false, 42).item, -1);
+    CHECK_INT(bs_hits_find_edge(1880, 120, false, 42).dir, 0);
+    bs_hits_begin(42); /* the next frame, drawn from the new model */
+    bs_hit_item(&m, &content[0], 5, (bs_rect){100, 100, 50, 50});
+    CHECK_INT(bs_hits_find(120, 120, false, 42).item, 5);
 }
 
 static void test_pixels_map_back_to_the_canvas(void)
@@ -757,6 +777,7 @@ int main(void)
     RUN(test_the_pointer_finds_an_edge_zone_over_the_card_beneath);
     RUN(test_the_pointer_finds_the_item_drawn_under_it);
     RUN(test_a_clipped_card_never_covers_the_grids_header);
+    RUN(test_hits_from_an_older_model_find_nothing);
     RUN(test_pixels_map_back_to_the_canvas);
     RUN(test_search_results_clear_the_overview_and_the_focus_ring);
     RUN(test_a_clip_grown_by_the_rings_reach_holds_its_glow);

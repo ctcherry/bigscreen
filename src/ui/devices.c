@@ -192,7 +192,8 @@ static bs_pointer_target under(bs_devices *d, bs_core *core, float wx, float wy,
         density = 1;
     float x, y;
     bs_view_to_canvas(bs_view_fit(fb_w, fb_h), wx * density, wy * density, &x, &y);
-    return bs_hits_find(x, y, bs_core_model(core)->overlay.active);
+    const bs_screen_model *m = bs_core_model(core);
+    return bs_hits_find(x, y, m->overlay.active, m->revision);
 }
 
 static void mouse(bs_core *core, bs_mouse_kind kind, bs_pointer_target t, float wx, float wy)
@@ -212,9 +213,10 @@ static void moved(bs_devices *d, bs_core *core, float wx, float wy, int fb_w, in
         density = 1;
     float x, y;
     bs_view_to_canvas(bs_view_fit(fb_w, fb_h), wx * density, wy * density, &x, &y);
-    bool overlay = bs_core_model(core)->overlay.active;
-    bs_core_on_mouse(core, &(bs_raw_mouse){.kind = BS_MOUSE_MOVED, .target = bs_hits_find(x, y, overlay),
-                                           .edge = bs_hits_find_edge(x, y, overlay)});
+    const bs_screen_model *m = bs_core_model(core);
+    bool overlay = m->overlay.active;
+    bs_core_on_mouse(core, &(bs_raw_mouse){.kind = BS_MOUSE_MOVED, .target = bs_hits_find(x, y, overlay, m->revision),
+                                           .edge = bs_hits_find_edge(x, y, overlay, m->revision)});
 }
 
 /* ---- Events --------------------------------------------------------------------------------------- */
