@@ -3,6 +3,7 @@
 
 #include <SDL3/SDL.h>
 #include <epoxy/gl.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -132,7 +133,7 @@ typedef enum entry_state {
     E_DECODED, /* pixels waiting for upload */
     E_UPLOADING, /* loop thread: its storage made, chunks going up; drawn once its fence signals */
     E_READY,   /* on the GPU */
-    E_MISSING, /* no file (yet) or unreadable; waits for art_ready */
+    E_MISSING, /* no file (yet), or a bad one (`bad`); waits for art_ready */
 } entry_state;
 
 typedef struct entry {
@@ -147,6 +148,7 @@ typedef struct entry {
     uint64_t drawn;         /* frame number + 1 a painter last asked for it to draw; 0 = never */
     uint64_t listed;        /* frame number + 1 it went on a want list; 0 = never */
     bool recheck;           /* art_ready came while queued: a miss isn't final */
+    bool bad;               /* its last load found a file that won't read or decode: logged once, never hurried */
     double hurried_ms;      /* monotonic ms it last asked the pipeline to hurry; 0 = never */
     struct entry *next;     /* bucket chain */
     struct entry *job_next; /* loader queue / results */
@@ -244,7 +246,7 @@ struct bs_textures {
     /* For the log. Evicted textures were off screen and go back to
      * E_WANTED, so they load again if asked for; missing = loads that
      * found no file (the card keeps its placeholder until art_ready). */
-    size_t evictions, missing;
+    size_t evictions, missing, bad_files; /* bad_files: loads that found a file that won't read or decode */
     /* Uploads on the upload thread (timed a batch at a time) and on the
      * loop thread (timed each), counted apart. */
     size_t thread_uploads, batches;
@@ -447,9 +449,17 @@ static void *loader_main(void *arg)
         unsigned char *bytes = NULL;
         size_t len = 0;
         /* The store's lookup and read are timed as open and read (ticket 37b). */
-        bool loaded = bs_art_store_get(tc->store, reader, key, e->variant, &bytes, &len, ns) == 0 &&
-                      bs_image_decode_as(bytes, len, &want, &e->pixels, &error);
+        int got = bs_art_store_get(tc->store, reader, key, e->variant, &bytes, &len, ns);
+        bool loaded = got == 0 && bs_image_decode_as(bytes, len, &want, &e->pixels, &error);
         free(bytes);
+        /* No file is art not made yet (the pipeline is hurried for it); a
+         * file that won't read or decode is logged, once an entry (UR-13). */
+        bool bad = !loaded && got != ENOENT;
+        if (bad && !e->bad)
+            BS_LOG_W("ui", "art: the %s of %s is on file but won't %s (%s); its placeholder stays",
+                     variant_names[e->variant], e->handle, got ? "read" : "decode",
+                     got ? strerror(got) : error ? error : "failed");
+        e->bad = bad;
         if (!loaded) {
             e->pixels = (bs_image){0};
         } else if (e->pixels.channels == 3) {
@@ -768,13 +778,14 @@ void bs_textures_destroy(bs_textures *tc)
         free(tc->steps[k].v);
     for (int k = 0; k < F_KINDS; k++)
         free(tc->frames_by[k].v);
-    if (tc->thread_uploads || tc->loop_uploads || tc->missing)
+    if (tc->thread_uploads || tc->loop_uploads || tc->missing || tc->bad_files)
         BS_LOG_I("ui",
                  "art textures: %zu evicted off screen over the %d MB cap (loaded again when wanted), "
-                 "%zu loads found no file yet (placeholder until the art is made); no upload is skipped or lost",
+                 "%zu loads found no file yet (placeholder until the art is made), %zu a file that won't read or "
+                 "decode; no upload is skipped or lost",
                  tc->evictions, (int)(bs_fit_scale_cap((size_t)BS_TEXTURES_MAX_MB << 20, tc->fb_w, tc->fb_h,
                                                        RESIDENT_CAP_MAX_FACTOR) >> 20),
-                 tc->missing);
+                 tc->missing, tc->bad_files);
     if (tc->returns)
         BS_LOG_I("ui", "art after playback: %zu returns; in their first %d frames %zu new storage (worst %.2f ms), the "
                        "worst frame's texture work %.2f ms",
@@ -858,7 +869,7 @@ const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_va
         if (e->state != E_READY && e->state != E_MISSING)
             tc->shown_waiting++;
     }
-    if (e && e->state == E_MISSING && tc->artwork) {
+    if (e && e->state == E_MISSING && !e->bad && tc->artwork) {
         /* On screen and not made yet: ahead of the off-screen art. Again
          * now and then, in case the pipeline wasn't asked for it yet or
          * its download failed and a later sync asks again. */
@@ -2241,7 +2252,8 @@ static void take_loads(bs_textures *tc, double now_ms, double budget_ms, int kin
                 tc->decoded_peak = tc->decoded_bytes;
         } else {
             e->state = e->recheck ? E_WANTED : E_MISSING;
-            tc->missing += !e->recheck;
+            tc->missing += !e->recheck && !e->bad;
+            tc->bad_files += !e->recheck && e->bad;
             e->asked_ms = 0;
         }
         if (small) { /* loads again at the current size, as set_framebuffer's */

@@ -73,11 +73,15 @@ static unsigned char *read_rgba(int w, int h)
 
 static bs_textures *new_textures(void) { return bs_textures_create("/nonexistent-art", NULL); }
 
-/* The last "text: ..." line text.c logs (at bs_text_destroy: its counts). */
+/* The last "text: ..." line text.c logs (at bs_text_destroy: its counts),
+ * and the "won't decode" lines textures.c's loaders log. */
 static char text_line[1024];
+static atomic_int bad_lines;
 static void log_sink(void *self, bs_log_level level, const char *module, const char *message)
 {
     (void)self;
+    if (strstr(message, "won't decode"))
+        atomic_fetch_add(&bad_lines, 1);
     if (!strncmp(message, "text: ", 6))
         snprintf(text_line, sizeof text_line, "%s", message);
     if (level <= BS_LOG_WARN)
@@ -513,6 +517,39 @@ static void case_fb_grows_thread(void)
     rgl_upload_contexts = false;
 }
 
+/* ---- textures.c: a file that won't decode vs no file (UR-13) ---------------- */
+
+static void case_bad_file(void)
+{
+    bs_textures *tc = new_textures();
+    bs_textures_set_artwork(tc, (bs_artwork *)tc); /* any non-NULL: the stub counts */
+    int hurried[2] = {atomic_load(&rgl_hurries[0]), atomic_load(&rgl_hurries[1])};
+    int lines = atomic_load(&bad_lines);
+    bool bad_drawn = false, missing_drawn = false;
+    double t0 = now_ms();
+    for (int f = 0; now_ms() - t0 < 1300; f++) {
+        if (f == 20) { /* the pipeline says it wrote both: they load again */
+            bs_textures_art_ready(tc, "bad-poster");
+            bs_textures_art_ready(tc, "missing-poster");
+        }
+        tex_begin(tc, BS_UPLOAD_BUDGET_IDLE_MS);
+        bad_drawn |= bs_textures_get(tc, "bad-poster", BS_ART_CARD) != NULL;
+        missing_drawn |= bs_textures_get(tc, "missing-poster", BS_ART_CARD) != NULL;
+        tex_end(tc);
+        usleep(16000);
+    }
+    bs_textures_destroy(tc);
+    int missing_n = atomic_load(&rgl_hurries[0]) - hurried[0], bad_n = atomic_load(&rgl_hurries[1]) - hurried[1];
+    lines = atomic_load(&bad_lines) - lines;
+    fprintf(stderr, "  1.3 s on screen, loaded twice: no file hurried %d times, the bad file %d times; the bad file "
+                    "logged %d times\n",
+            missing_n, bad_n, lines);
+    CHECK(!bad_drawn && !missing_drawn);
+    CHECK(missing_n >= 2); /* at once, and again a second later */
+    CHECK_INT(bad_n, 0);
+    CHECK_INT(lines, 1);
+}
+
 /* ---- The glyph atlas when full (UR-11; atlas_t.c) --------------------------- */
 
 static void case_atlas_full(void)
@@ -571,6 +608,7 @@ static const gl_case cases[] = {
     {"atlas_full", case_atlas_full, "UR-11"},
     {"fb_grows", case_fb_grows, NULL},
     {"fb_grows_thread", case_fb_grows_thread, NULL},
+    {"bad_file", case_bad_file, NULL},
     {"home_shown_first", case_home_shown_first, NULL},
     {"home_prefetched_first", case_home_prefetched_first, NULL},
     {"pump_idle", case_pump_idle, "UR-4"},
