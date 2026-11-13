@@ -444,6 +444,7 @@ ui_tests = [
   'test_list_scroll',
   'test_log_repeat',
   'test_mpv_cache',
+  'test_mpv_files',
   'test_mpv_last_error',
   'test_mpv_setup',
   'test_mpv_stop',

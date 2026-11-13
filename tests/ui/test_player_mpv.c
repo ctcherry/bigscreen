@@ -392,6 +392,107 @@ static void test_the_first_frame_reads_are_exactly_six(void)
     end();
 }
 
+/* ---- Per-file bookkeeping and per-load stops (step 11) ------------------------ */
+
+/* The reply id of the nth loadfile sent (from 0). */
+static uint64_t nth_load_reply(size_t n)
+{
+    for (size_t i = 0; i < fake_mpv.sent_count; i++)
+        if (fake_mpv.sent[i].kind == FAKE_MPV_COMMAND && strcmp(fake_mpv.sent[i].name, "loadfile") == 0 && !n--)
+            return fake_mpv.sent[i].reply;
+    CHECK(!"no such loadfile");
+    return 0;
+}
+
+/* UL-7's reproduction (BIGSCREEN_ACTIONS=select,back,select): Play, Stop
+ * and Play again before the loop reads anything mpv sent. */
+static void test_load_stop_load_before_any_event_is_read(void)
+{
+    begin(BS_LOG_INFO);
+    CHECK_INT(load("/films/a.mkv"), 0);
+    port->stop(port->self);
+    CHECK_INT(load("/films/b.mkv"), 0);
+    fake_mpv_push_command_reply(nth_load_reply(0), 0, 1);
+    fake_mpv_push_command_reply(nth_load_reply(1), 0, 2);
+    fake_mpv_push_start_file(1);
+    fake_mpv_push_double("time-pos", 7.0); /* A's */
+    fake_mpv_push_end_file(1, MPV_END_FILE_REASON_STOP, 0);
+    fake_mpv_push_start_file(2);
+    fake_mpv_push_playback_restart();
+    fake_mpv_push_double("time-pos", 0.5); /* B's */
+    drain();
+    CHECK_INT(count_of(BS_PLAYER_END_FILE), 0);
+    CHECK_INT(count_of(BS_PLAYER_LOADED), 1);
+    const got *l = find_event(BS_PLAYER_LOADED);
+    if (l)
+        CHECK_INT(l->load_id, 2);
+    CHECK_INT(count_of(BS_PLAYER_TIME_POS), 1);
+    const got *t = find_event(BS_PLAYER_TIME_POS);
+    if (t) {
+        CHECK_NUM(t->number, 0.5, 0);
+        CHECK_INT(t->load_id, 2);
+    }
+    /* B's end is the core's. */
+    fake_mpv_push_end_file(2, MPV_END_FILE_REASON_EOF, 0);
+    drain();
+    CHECK_INT(count_of(BS_PLAYER_END_FILE), 1);
+    const got *e = find_event(BS_PLAYER_END_FILE);
+    if (e)
+        CHECK_INT(e->load_id, 2);
+    end();
+}
+
+/* UL-7 scenario 2 at quit: stop A, play B, stop B; A's END_FILE comes, B's
+ * never (its read is blocked). The wait must not take A's end as B's, or
+ * mpv_terminate_destroy would block on B's read. */
+static void test_quit_with_two_stops_out_abandons_a_hung_second_file(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    port->stop(port->self);
+    CHECK_INT(load("/films/b.mkv"), 0);
+    fake_mpv_push_command_reply(load_reply(), 0, 2);
+    fake_mpv_push_start_file(2);
+    fake_mpv_push_playback_restart();
+    drain();
+    port->stop(port->self);
+    fake_mpv_push_end_file(1, MPV_END_FILE_REASON_STOP, 0); /* A's, late */
+    fake_mpv_core_hung(true);                                  /* B's read never returns */
+    bs_mpv_player_destroy(player);
+    player = NULL;
+    CHECK_INT(fake_mpv.destroys, 0);
+    CHECK_INT(fake_mpv.sync_calls_while_hung, 0);
+    CHECK_CONTAINS(log_text, "at quit");
+    end();
+}
+
+/* mpv's core quit by itself ([mpv] idle=no): the file the core waits on
+ * ends as an error, under its id, and the handle is freed. */
+static void test_mpv_quitting_by_itself_ends_the_file_the_core_waits_on(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    fake_mpv_push_shutdown();
+    drain();
+    const got *e = find_event(BS_PLAYER_END_FILE);
+    CHECK(e != NULL);
+    if (e) {
+        CHECK_INT(e->end_reason, BS_PLAYER_END_ERROR);
+        CHECK_STR(e->text, "mpv quit");
+        CHECK_INT(e->load_id, 1);
+    }
+    CHECK_INT(fake_mpv.destroys, 1);
+    /* After a stop it owes nothing. */
+    play("/films/b.mkv", 1);
+    CHECK_INT(fake_mpv.creates, 2);
+    port->stop(port->self);
+    size_t ends = count_of(BS_PLAYER_END_FILE);
+    fake_mpv_push_shutdown();
+    drain();
+    CHECK_INT(count_of(BS_PLAYER_END_FILE), ends);
+    end();
+}
+
 int main(void)
 {
     RUN(test_a_file_loads_and_reports_its_first_frame);
@@ -405,5 +506,8 @@ int main(void)
     RUN(test_the_audio_out_line_waits_for_its_two_replies);
     RUN(test_the_first_frame_line_uses_the_observed_hwdec);
     RUN(test_the_first_frame_reads_are_exactly_six);
+    RUN(test_load_stop_load_before_any_event_is_read);
+    RUN(test_quit_with_two_stops_out_abandons_a_hung_second_file);
+    RUN(test_mpv_quitting_by_itself_ends_the_file_the_core_waits_on);
     return test_report();
 }

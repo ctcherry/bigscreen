@@ -15,6 +15,7 @@
 #include "ui/hdmi_eld.h"
 #include "ui/log_repeat.h"
 #include "ui/mpv_cache.h"
+#include "ui/mpv_files.h"
 #include "ui/mpv_last_error.h"
 #include "ui/mpv_setup.h"
 #include "ui/mpv_stop.h"
@@ -33,8 +34,9 @@ enum {
     OBS_AUDIO_OUT, /* audio-out-params: the AO opened, closed or changed format (ticket 52) */
 };
 
-/* The reply id of an asynchronous loadfile. */
-#define LOAD_REPLY 100
+/* The reply id of an asynchronous loadfile: this plus the load's id
+ * (bs_player_load.id), so its reply names its load. */
+#define LOAD_REPLY_BASE 0x100000000ULL
 /* Asynchronous gets for the log, below PROBE_REPLY_BASE (probe_answer
  * ignores them). Nothing after an mpv has started is read synchronously
  * except at a file's first frame (ADR 0005's amendment). */
@@ -77,11 +79,11 @@ struct bs_mpv_player {
     atomic_bool frame_flag; /* the render-update callback fired */
     /* The [mpv] overrides' names: never overridden per file. */
     bs_mpv_names user;
-    /* The file the core is playing. */
-    bool awaiting_start;   /* loadfile sent, its start-file not seen yet */
-    int64_t current_entry; /* its playlist entry; 0 = none (stopped) */
-    bool restarted;        /* its first playback-restart was seen */
-    uint64_t load_id;      /* its bs_player_load.id: every event about it carries it */
+    /* The files loaded on this handle, by load id, and which of them the
+     * core still follows (mpv_files.h): every event about a file carries
+     * its id, and a stopped or replaced file's events go no further. */
+    bs_mpv_files files;
+    bool entry_warned; /* a loadfile reply came without its playlist entry (logged once) */
     /* Ticket 21. The last error and the last warning mpv logged since the
      * load, kept apart with when each came: an end-file's detail is a
      * recent error only (mpv_last_error.h). */
@@ -142,6 +144,7 @@ static void abandon(bs_mpv_player *p, const char *why, const bs_mpv_stop_wait_re
     p->mpv = NULL;
     p->gl = NULL;
     bs_mpv_stop_abandoned(&p->stop, now_ns(), why, wait);
+    bs_mpv_files_reset(&p->files); /* its files go with it */
     p->ao_open = false; /* the next mpv's is closed */
 }
 
@@ -347,15 +350,12 @@ static int port_load(void *self, const bs_player_load *load)
     mpv_set_property_async(p->mpv, 0, "pause", MPV_FORMAT_STRING, &pause);
     mpv_set_property_async(p->mpv, 0, "start", MPV_FORMAT_STRING, &(const char *){start});
     const char *args[] = {"loadfile", load->path, "replace", NULL};
-    int rc = mpv_command_async(p->mpv, LOAD_REPLY, args);
+    int rc = mpv_command_async(p->mpv, LOAD_REPLY_BASE + load->id, args);
     if (rc < 0) {
         BS_LOG_E("mpv", "loadfile refused: %s", mpv_error_string(rc));
         return -1;
     }
-    p->awaiting_start = true;
-    p->current_entry = 0;
-    p->restarted = false;
-    p->load_id = load->id;
+    bs_mpv_files_loaded(&p->files, load->id); /* an earlier file is let go */
     p->audio_started = false;
     return 0;
 }
@@ -367,7 +367,7 @@ static void port_set_pause(void *self, bool paused)
         return;
     const char *v = paused ? "yes" : "no";
     mpv_set_property_async(p->mpv, 0, "pause", MPV_FORMAT_STRING, &v);
-    if (!paused && !p->audio_started && p->current_entry) {
+    if (!paused && !p->audio_started && bs_mpv_files_current(&p->files)) {
         /* Audio starts (the hold is over): did the sink's ELD change since
          * the AO opened, a switch's link retrain in between? (ticket 52) */
         p->audio_started = true;
@@ -409,12 +409,13 @@ static void port_stop(void *self)
     if (!p->mpv)
         return;
     /* Nothing more of this file reaches the core. */
-    p->awaiting_start = false;
-    p->current_entry = 0;
+    uint64_t load = bs_mpv_files_stopped(&p->files);
+    if (!load && p->stop.pending_count)
+        load = p->stop.pending[p->stop.pending_count - 1].load_id; /* no new file: the last stop again */
     const char *args[] = {"stop", NULL};
     command(p, 0, args);
-    /* Until its end-file, or the probe finds no file to end: mpv_stop.h. */
-    uint64_t probe = bs_mpv_stop_sent(&p->stop, now_ns());
+    /* Until its end-file, or a probe finds no file to end: mpv_stop.h. */
+    uint64_t probe = bs_mpv_stop_sent(&p->stop, load, now_ns());
     mpv_get_property_async(p->mpv, PROBE_REPLY_BASE + probe, "path", MPV_FORMAT_STRING);
 }
 
@@ -573,7 +574,7 @@ void bs_mpv_player_attach(bs_mpv_player *p, SDL_Window *window)
 /* A stop's file probe answered: true when it ends the stop (mpv_stop.h). */
 static bool probe_answer(bs_mpv_player *p, const mpv_event *ev)
 {
-    if (ev->reply_userdata <= PROBE_REPLY_BASE)
+    if (ev->reply_userdata <= PROBE_REPLY_BASE || ev->reply_userdata >= LOAD_REPLY_BASE)
         return false;
     bool no_file = ev->error == MPV_ERROR_PROPERTY_UNAVAILABLE;
     if (!bs_mpv_stop_probe_answer(&p->stop, ev->reply_userdata - PROBE_REPLY_BASE, no_file, now_ns()))
@@ -583,11 +584,35 @@ static bool probe_answer(bs_mpv_player *p, const mpv_event *ev)
     return true;
 }
 
+/* A loadfile's reply (MPV_EVENT_COMMAND_REPLY with a load's reply id):
+ * the file's playlist entry, from the result map (client API 1.102 and
+ * later), or its refusal. Returns the load id the core must be told of a
+ * refusal under, else 0. */
+static uint64_t load_replied(bs_mpv_player *p, const mpv_event *ev)
+{
+    uint64_t id = ev->reply_userdata - LOAD_REPLY_BASE;
+    bool ok = ev->error >= 0;
+    int64_t entry = 0;
+    const mpv_event_command *cmd = ev->data;
+    if (ok && cmd && cmd->result.format == MPV_FORMAT_NODE_MAP) {
+        const mpv_node_list *l = cmd->result.u.list;
+        for (int i = 0; i < l->num; i++)
+            if (strcmp(l->keys[i], "playlist_entry_id") == 0 && l->values[i].format == MPV_FORMAT_INT64)
+                entry = l->values[i].u.int64;
+    }
+    if (ok && !entry && !p->entry_warned) {
+        p->entry_warned = true;
+        BS_LOG_W("mpv", "loadfile's reply has no playlist entry (an old libmpv?): the next file to start is taken "
+                        "as that load's");
+    }
+    return bs_mpv_files_load_reply(&p->files, id, ok, entry);
+}
+
 /* mpv's queue for the wait at quit (mpv_stop.h); mpv's log lines are
  * still logged, so a slow stop says what mpv was doing. Each event is
  * named for the tally (a property's name included), and logged once the
  * stop is BS_MPV_STOP_TRACE_NS old, so a slow teardown's sequence shows. */
-static bs_mpv_stop_event quit_next(void *self, double timeout_s, const char **name)
+static bs_mpv_stop_event quit_next(void *self, double timeout_s, const char **name, uint64_t *load_id)
 {
     bs_mpv_player *p = self;
     mpv_event *ev = mpv_wait_event(p->mpv, timeout_s);
@@ -605,8 +630,16 @@ static bs_mpv_stop_event quit_next(void *self, double timeout_s, const char **na
     if (age >= BS_MPV_STOP_TRACE_NS)
         BS_LOG_D("mpv", "at quit, %.2f s after the stop: %s", (double)age / 1e9, *name);
     switch (ev->event_id) {
-    case MPV_EVENT_END_FILE:
+    case MPV_EVENT_END_FILE: /* whose: the wait ends that load's stop only */
+        bs_mpv_files_end(&p->files, ((mpv_event_end_file *)ev->data)->playlist_entry_id, load_id);
         return BS_MPV_STOP_EV_END_FILE;
+    case MPV_EVENT_COMMAND_REPLY: /* a loadfile's entry, so its END_FILE is known */
+        if (ev->reply_userdata > LOAD_REPLY_BASE)
+            load_replied(p, ev);
+        return BS_MPV_STOP_EV_OTHER;
+    case MPV_EVENT_START_FILE:
+        bs_mpv_files_start(&p->files, ((mpv_event_start_file *)ev->data)->playlist_entry_id);
+        return BS_MPV_STOP_EV_OTHER;
     case MPV_EVENT_LOG_MESSAGE: {
         const mpv_event_log_message *m = ev->data;
         bs_mpv_stop_quit_log(&p->stop, m->prefix, m->text);
@@ -631,7 +664,7 @@ void bs_mpv_player_detach(bs_mpv_player *p)
     /* The loop's end and the Player's destroy both detach: once. */
     if (!bs_mpv_stop_detach(&p->stop))
         return;
-    if (p->mpv && (p->current_entry || p->awaiting_start))
+    if (p->mpv && bs_mpv_files_active(&p->files))
         port_stop(p);
     /* A stop still unanswered: read mpv's queue until it ends the file or
      * runs out of time (2 s observed; mpv_stop.h), else leave that mpv
@@ -663,8 +696,7 @@ void bs_mpv_player_detach(bs_mpv_player *p)
     }
     flush_repeats(p);
     p->window = NULL;
-    p->awaiting_start = false;
-    p->current_entry = 0;
+    bs_mpv_files_reset(&p->files);
     p->ao_open = false;
 }
 
@@ -921,7 +953,7 @@ static const char *reply_string(const mpv_event *ev)
  * reply (log_cache_reply). */
 static void log_cache_state(bs_mpv_player *p)
 {
-    if (!p->current_entry || !bs_log_enabled(BS_LOG_DEBUG))
+    if (!bs_mpv_files_current(&p->files) || !bs_log_enabled(BS_LOG_DEBUG))
         return;
     int64_t now = (int64_t)SDL_GetTicksNS();
     if (now - p->cache_log_ns < CACHE_LOG_NS)
@@ -970,8 +1002,8 @@ static bool mpv_quit_by_itself(bs_mpv_player *p, void (*deliver)(void *ctx, cons
 {
     BS_LOG_W("mpv", "mpv quit by itself (an [mpv] option such as idle=no?): the next Play starts a new one");
     flush_repeats(p);
-    bs_mpv_stop_end_file(&p->stop); /* a stop still out has nothing left to wait for */
-    bool tell = bs_mpv_shutdown_ends_file(p->awaiting_start, p->current_entry);
+    bs_mpv_stop_cleared(&p->stop); /* a stop still out has nothing left to wait for */
+    uint64_t tell = bs_mpv_files_owed(&p->files); /* loading or playing, no END_FILE came */
     mpv_set_wakeup_callback(p->mpv, NULL, NULL);
     if (p->gl) {
         mpv_render_context_set_update_callback(p->gl, NULL, NULL);
@@ -980,16 +1012,15 @@ static bool mpv_quit_by_itself(bs_mpv_player *p, void (*deliver)(void *ctx, cons
     }
     mpv_terminate_destroy(p->mpv);
     p->mpv = NULL;
-    p->awaiting_start = false;
-    p->current_entry = 0;
+    bs_mpv_files_reset(&p->files);
     p->ao_open = false;
     atomic_store(&p->frame_flag, false);
     if (tell)
         deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_ERROR,
                                         .text = "mpv quit",
                                         .detail = bs_mpv_last_error_detail(&p->last_error, now_ns()),
-                                        .load_id = p->load_id});
-    return tell;
+                                        .load_id = tell});
+    return tell != 0;
 }
 
 size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs_player_event *event), void *ctx)
@@ -1028,34 +1059,33 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             }
             break;
         case MPV_EVENT_COMMAND_REPLY:
-            if (ev->reply_userdata == LOAD_REPLY && ev->error < 0 && p->awaiting_start) {
-                p->awaiting_start = false;
+            if (ev->reply_userdata > LOAD_REPLY_BASE) {
+                uint64_t tell = load_replied(p, ev);
+                if (!tell)
+                    break; /* accepted, or refused for a file the core let go */
                 out = (bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_ERROR,
                                         .text = mpv_error_string(ev->error),
                                         .detail = bs_mpv_last_error_detail(&p->last_error, now_ns()),
-                                        .load_id = p->load_id};
+                                        .load_id = tell};
                 send = true;
             }
             break;
         case MPV_EVENT_START_FILE:
             p->cache_log_ns = (int64_t)SDL_GetTicksNS(); /* the first line comes 10 s in */
-            if (p->awaiting_start) {
-                p->awaiting_start = false;
-                p->current_entry = ((mpv_event_start_file *)ev->data)->playlist_entry_id;
-            }
+            bs_mpv_files_start(&p->files, ((mpv_event_start_file *)ev->data)->playlist_entry_id);
             break;
         case MPV_EVENT_END_FILE: {
             mpv_event_end_file *ef = ev->data;
-            bs_mpv_stop_end_file(&p->stop); /* mpv got past the file: not stuck */
+            uint64_t ended = 0, tell = bs_mpv_files_end(&p->files, ef->playlist_entry_id, &ended);
+            bs_mpv_stop_end_file(&p->stop, ended); /* mpv got past that file: its stop is over */
             flush_repeats(p);    /* a run's count before the file's end */
-            if (!p->current_entry || ef->playlist_entry_id != p->current_entry)
-                break; /* a file the core has already let go of */
-            p->current_entry = 0;
+            if (!tell)
+                break; /* a file the core has already let go of, or not one of ours */
             out = (bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = end_reason(ef->reason),
                                     .text = ef->reason == MPV_END_FILE_REASON_ERROR ? mpv_error_string(ef->error)
                                                                                      : NULL,
                                     .detail = bs_mpv_last_error_detail(&p->last_error, now_ns()),
-                                    .load_id = p->load_id};
+                                    .load_id = tell};
             const char *warning = bs_mpv_last_error_warning(&p->last_error);
             BS_LOG_I("mpv", "end of file: reason %d%s%s%s%s%s%s", (int)ef->reason, out.text ? ", " : "",
                      out.text ? out.text : "", out.detail ? "; last error: " : "", out.detail ? out.detail : "",
@@ -1067,29 +1097,34 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             if (mpv_quit_by_itself(p, deliver, ctx))
                 delivered++;
             continue; /* p->mpv is NULL now: the loop ends */
-        case MPV_EVENT_PLAYBACK_RESTART:
-            if (p->current_entry && !p->restarted) {
-                p->restarted = true;
+        case MPV_EVENT_PLAYBACK_RESTART: {
+            /* The first frame of the file the core waits on: the reads
+             * below are the only synchronous ones after the start (no stop
+             * is out: a file stopped is let go and never gets here; ADR
+             * 0005's amendment). */
+            uint64_t id = bs_mpv_files_first_frame(&p->files);
+            if (id) {
                 /* The chapters, read now: chapter-list's change notice can
                  * come before START_FILE, when it would be dropped. Later
                  * changes still come through the observer. */
                 mpv_node chapters;
                 if (mpv_get_property(p->mpv, "chapter-list", MPV_FORMAT_NODE, &chapters) >= 0) {
-                    deliver_chapters(&chapters, p->load_id, deliver, ctx);
+                    deliver_chapters(&chapters, id, deliver, ctx);
                     mpv_free_node_contents(&chapters);
                     delivered++;
                 }
                 mpv_node tracks;
                 if (mpv_get_property(p->mpv, "track-list", MPV_FORMAT_NODE, &tracks) >= 0) {
-                    deliver_tracks(&tracks, p->load_id, deliver, ctx); /* before LOADED: the choice is made at LOADED */
+                    deliver_tracks(&tracks, id, deliver, ctx); /* before LOADED: the choice is made at LOADED */
                     mpv_free_node_contents(&tracks);
                     delivered++;
                 }
                 out = (bs_player_event){.kind = BS_PLAYER_LOADED, .number = configure_for_video(p),
-                                        .fps = content_fps(p), .load_id = p->load_id};
+                                        .fps = content_fps(p), .load_id = id};
                 send = true;
             }
             break;
+        }
         case MPV_EVENT_PROPERTY_CHANGE: {
             mpv_event_property *prop = ev->data;
             if (ev->reply_userdata == OBS_HWDEC) {
@@ -1112,39 +1147,40 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
                 p->paused = *(int *)prop->data != 0;
                 release_if_quiet(p);
             }
-            if (!p->current_entry || prop->format == MPV_FORMAT_NONE)
+            uint64_t id = bs_mpv_files_current(&p->files); /* whose change this is */
+            if (!id || prop->format == MPV_FORMAT_NONE)
                 break;
             switch (ev->reply_userdata) {
             case OBS_TIME_POS:
                 out = (bs_player_event){.kind = BS_PLAYER_TIME_POS, .number = *(double *)prop->data,
-                                        .load_id = p->load_id};
+                                        .load_id = id};
                 break;
             case OBS_DURATION:
                 out = (bs_player_event){.kind = BS_PLAYER_DURATION, .number = *(double *)prop->data,
-                                        .load_id = p->load_id};
+                                        .load_id = id};
                 break;
             case OBS_PERCENT_POS:
                 out = (bs_player_event){.kind = BS_PLAYER_PERCENT_POS, .number = *(double *)prop->data,
-                                        .load_id = p->load_id};
+                                        .load_id = id};
                 break;
             case OBS_DISPLAY_FPS:
                 out = (bs_player_event){.kind = BS_PLAYER_DISPLAY_FPS, .number = *(double *)prop->data};
                 break;
             case OBS_PAUSE:
-                out = (bs_player_event){.kind = BS_PLAYER_PAUSE, .flag = *(int *)prop->data != 0, .load_id = p->load_id};
+                out = (bs_player_event){.kind = BS_PLAYER_PAUSE, .flag = *(int *)prop->data != 0, .load_id = id};
                 break;
             case OBS_CACHE_IDLE:
                 out = (bs_player_event){.kind = BS_PLAYER_CACHE_STATE, .flag = *(int *)prop->data != 0,
-                                        .load_id = p->load_id};
+                                        .load_id = id};
                 break;
             case OBS_CHAPTER_LIST:
                 if (prop->format == MPV_FORMAT_NODE)
-                    deliver_chapters(prop->data, p->load_id, deliver, ctx);
+                    deliver_chapters(prop->data, id, deliver, ctx);
                 delivered++;
                 continue;
             case OBS_TRACK_LIST:
                 if (prop->format == MPV_FORMAT_NODE)
-                    deliver_tracks(prop->data, p->load_id, deliver, ctx);
+                    deliver_tracks(prop->data, id, deliver, ctx);
                 delivered++;
                 continue;
             default:
