@@ -112,7 +112,7 @@ bigscreen runs under a small supervisor. Only one copy runs at a time: starting 
 
 ## Logs
 
-`~/.local/state/bigscreen/bigscreen.log`. Check it first when something looks wrong. Each launch (and `--check`) logs the build as its first line, for example `startup: bigscreen 0.1.0 (commit 9bbda32, built 2026-11-10), config ...`; `bigscreen --version` prints the same. The commit is the one in the bundle's `BUILD.txt` (`+dirty` means the build had uncommitted changes), so a stale install shows there.
+`~/.local/state/bigscreen/bigscreen.log`. Check it first when something looks wrong. Each launch (and `--check`) logs the build as its first line, for example `startup: bigscreen 0.1.0 (commit 9bbda32, built 2026-11-10, debugoptimized), config ...`; `bigscreen --version` prints the same. The last word is the build type: `debug` is an unoptimised developer build. The commit is the one in the bundle's `BUILD.txt` (`+dirty` means the build had uncommitted changes), so a stale install shows there.
 
 ## Voices muffled, or sound in the wrong speakers, after many refresh switches
 
@@ -160,7 +160,7 @@ packaging/windows/build-zip.sh     # makes packaging/windows/out/bigscreen-windo
 packaging/flatpak/serve.sh         # serves them under /windows/ on port 8787 (next to the Flatpak, if built)
 ```
 
-`build-zip.sh` builds the working tree as it is (uncommitted changes included), runs the tests under Wine, and stops if anything fails. `out/BUILD.txt` says which commit it is, with the SDL and libmpv versions. It keeps `out/pdb/<commit>/bigscreen.pdb` (the debug symbols) for each build; back those up if you want a crash on the PC to be readable later. The first run needs the dependency prefix: see "Windows (cross build on the dev box)" in the README.
+`build-zip.sh` builds the working tree as it is (uncommitted changes included), runs the tests under Wine, and stops if anything fails. The zip is an optimised build with debug information (Meson's `debugoptimized`: `-O2 -g`; the shipped exe is stripped and the symbols are in the PDB below), and `build-zip.sh` refuses to package a build folder that is not optimised, including one named in `BIGSCREEN_WINDOWS_BUILD`. `out/BUILD.txt` says which commit it is, with the build type, the compiler and the SDL and libmpv versions; `bigscreen --version` and the log's first line name the build type too. The zip's `THIRD-PARTY.txt` lists the libraries it includes, with their licences in `licenses/`. It keeps `out/pdb/<commit>/bigscreen.pdb` (the debug symbols) for each build; back those up if you want a crash on the PC to be readable later. The first run needs the dependency prefix: see "Windows (cross build on the dev box)" in the README.
 
 ### 2. Install or update (the PC, PowerShell)
 
@@ -305,4 +305,4 @@ bigscreen is a borderless fullscreen window with vsync, which Windows may presen
 
 ### Logs (Windows)
 
-`%LOCALAPPDATA%\bigscreen\bigscreen.log`. Check it first when something looks wrong: `Get-Content -Tail 50 "$env:LOCALAPPDATA\bigscreen\bigscreen.log"`. Each launch (and `--check`) logs the build as its first line (`startup: bigscreen 0.1.0 (commit 9bbda32, built 2026-11-10), config ...`), the same commit as the installed `BUILD.txt` and `bigscreen --version`.
+`%LOCALAPPDATA%\bigscreen\bigscreen.log`. Check it first when something looks wrong: `Get-Content -Tail 50 "$env:LOCALAPPDATA\bigscreen\bigscreen.log"`. Each launch (and `--check`) logs the build as its first line (`startup: bigscreen 0.1.0 (commit 9bbda32, built 2026-11-10, debugoptimized), config ...`), the same commit as the installed `BUILD.txt` and `bigscreen --version`.

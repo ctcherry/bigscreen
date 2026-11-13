@@ -10,12 +10,14 @@
 #   BUILD.txt, SHA256SUMS
 #   pdb/<commit>/bigscreen.pdb          the exe's symbols, kept per commit
 #
-# Steps: meson setup (both machine files) and compile in $BIGSCREEN_WINDOWS_BUILD
-# (default build-win), meson test under Wine, meson install into a staging
-# folder, copy in SDL3.dll and libmpv-2.dll, strip, check every PE's imports
-# with objdump, zip. Runs itself under `mise exec` (llvm-mingw). Needs the
-# dependency prefix from packaging/windows/build-deps.sh, wine, 7z and
-# python3. $BIGSCREEN_WINDOWS_OUT overrides the output folder.
+# Steps: meson setup (both machine files, --buildtype=debugoptimized) and
+# compile in $BIGSCREEN_WINDOWS_BUILD (default build-win), which must be an
+# optimised build (-O0 and -Og are refused), meson test under Wine, meson
+# install into a staging folder, copy in SDL3.dll and libmpv-2.dll, strip,
+# collect the third-party licences (licenses/, THIRD-PARTY.txt), check every
+# PE's imports with objdump, zip. Runs itself under `mise exec` (llvm-mingw).
+# Needs the dependency prefix from packaging/windows/build-deps.sh, wine, 7z
+# and python3. $BIGSCREEN_WINDOWS_OUT overrides the output folder.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -23,7 +25,7 @@ repo_root="$(cd "$here/../.." && pwd)"
 
 for arg in "$@"; do
     case "$arg" in
-        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
         *) echo "build-zip.sh: unknown argument: $arg" >&2; exit 2 ;;
     esac
 done
@@ -51,12 +53,30 @@ if [ ! -f "$prefix/prefix.ini" ]; then
 fi
 start=$(date +%s)
 
-# 1. Configure (first time) and compile.
+# 1. Configure (first time) and compile. The zip is debugoptimized: -O2
+# with -g, so the PDB has lines and types, and assert() left on as in the
+# builds the tests run on (release is -O3 with no -g and sets NDEBUG). The
+# project's default build type is debug (-O0), about twice as slow on the
+# CPU (BT-1).
 if [ ! -f "$build/build.ninja" ]; then
     meson setup "$build" "$repo_root" \
+        --buildtype=debugoptimized \
         --cross-file "$repo_root/meson/cross/windows-x86_64.ini" \
         --cross-file "$prefix/prefix.ini"
 fi
+# Never ship an unoptimised build, also not from a folder someone made by
+# hand and named in $BIGSCREEN_WINDOWS_BUILD.
+read -r buildtype optimization < <(meson introspect --buildoptions "$build" | python3 -I -c '
+import json, sys
+o = {x["name"]: x["value"] for x in json.load(sys.stdin) if x.get("subproject") is None}
+print(o["buildtype"], o["optimization"])')
+case "$optimization" in
+    0|g)
+        echo "build-zip.sh: $build is buildtype $buildtype, optimization $optimization (unoptimised);" \
+             "the zip must be optimised: meson configure --buildtype=debugoptimized $build" >&2
+        exit 1 ;;
+esac
+echo "build: $build, buildtype $buildtype, optimization $optimization"
 meson compile -C "$build"
 
 # 2. The whole suite under Wine.
@@ -87,14 +107,31 @@ rev="$("$repo_root/meson/build-commit.sh" "$repo_root")"
 pc() { PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig" pkg-config "$@"; }
 version="$(meson introspect --projectinfo "$build" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
 mpv_build="$(sed -n 's/^Description: .*(\(.*\))$/\1/p' "$prefix/lib/pkgconfig/mpv.pc")"
+compiler="$(meson introspect --compilers "$build" | python3 -I -c '
+import json, sys
+c = json.load(sys.stdin)["host"]["c"]
+print(c["full_version"].splitlines()[0])')"
 {
-    echo "app:     bigscreen $version, Windows x86-64"
-    echo "commit:  $rev"
-    echo "built:   $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(hostname)"
-    echo "SDL:     $(pc --modversion sdl3)"
-    echo "libmpv:  client API $(pc --modversion mpv), ${mpv_build:-unknown build}"
+    echo "app:       bigscreen $version, Windows x86-64"
+    echo "commit:    $rev"
+    echo "buildtype: $buildtype (optimization $optimization)"
+    echo "compiler:  $compiler"
+    echo "built:     $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(hostname)"
+    echo "SDL:       $(pc --modversion sdl3)"
+    echo "libmpv:    client API $(pc --modversion mpv), ${mpv_build:-unknown build}"
 } > "$stage/BUILD.txt"
 cp "$stage/BUILD.txt" "$product/"
+
+# The third-party notices (BT-8): every library in the zip, statically
+# linked or beside the exe, with its licence text under licenses/<name>/
+# and its version in THIRD-PARTY.txt. A subproject that yields no licence
+# file stops the build, so a new wrap is looked at on purpose.
+python3 -I "$here/third-party.py" \
+    --repo "$repo_root" --build "$build" --prefix "$prefix" --win-root "$win_root" \
+    --toolchain "$(dirname "$(dirname "$(command -v x86_64-w64-mingw32-clang)")")" \
+    --sdl "$(pc --modversion sdl3)" --epoxy "$(pc --modversion epoxy)" \
+    --mpv "${mpv_build:-unknown build}" \
+    --out "$product"
 
 # No configure_file placeholder ("@VERSION4@") left in the text we ship,
 # nor in the exe's embedded manifest: real Windows refuses to start an exe
@@ -119,7 +156,7 @@ fi
 
 # Nothing but the agreed layout goes in the zip (an install rule that adds
 # a file shows up here first).
-expected="BUILD.txt README.txt SDL3.dll bigscreen.com bigscreen.exe fonts libmpv-2.dll"
+expected="BUILD.txt README.txt SDL3.dll THIRD-PARTY.txt bigscreen.com bigscreen.exe fonts libmpv-2.dll licenses"
 got="$(cd "$product" && LC_ALL=C ls | tr '\n' ' ' | sed 's/ $//')"
 if [ "$got" != "$expected" ]; then
     echo "build-zip.sh: the product folder holds [$got], expected [$expected]" >&2

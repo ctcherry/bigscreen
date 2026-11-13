@@ -50,6 +50,12 @@ if host_system == 'windows'
   add_project_arguments(cc.get_supported_arguments('-mguard=cf'), language: 'c')
   add_project_link_arguments(cc.get_supported_link_arguments('-mguard=cf'),
                              language: 'c')
+  # Debug info as CodeView, not clang's default DWARF, so the linker's
+  # bigscreen.pdb (src/cli/meson.build) holds procedures, types and line
+  # numbers for our code, not only public symbols (BT-9). Only where -g is on.
+  if get_option('debug')
+    add_project_arguments('-gcodeview', language: 'c')
+  endif
   # Their code, their warnings: our -Werror would otherwise reach them.
   wrap_options = ['werror=false']
   # zlib is only pulled in by curl and libpng; ask for it first so it gets
