@@ -28,14 +28,22 @@ typedef void (*bs_net_done_fn)(void *ctx, bs_http_response *response);
  * "image/jpeg"). `done` is called exactly once, also when the thread shuts down
  * first (outcome BS_HTTP_FAILED, "cancelled"). A submit while it shuts down,
  * also one from inside a `done`, is only queued and cancelled after the
- * submitter returns, never inside the call, so the calls never nest. */
+ * submitter returns, never inside the call, so the calls never nest.
+ * After bs_net_shutdown_final it starts nothing: `done` is called with the
+ * cancellation on the caller's thread before it returns (one from inside
+ * a `done` after the outer one returns, so these never nest either). */
 void bs_net_submit(const bs_http_request *request, const char *accept, bs_net_done_fn done, void *ctx);
 
 /* Stops the thread, cancelling what is in flight (each `done` is called,
  * on the network thread; one submitted from another thread after the
  * thread's last look is cancelled on the caller's thread after the join).
- * Safe to call when it never started. A later submit starts it again. */
+ * Safe to call when it never started. A later submit starts it again
+ * (the Artwork Pipeline stops it while the Catalog Source may still ask). */
 void bs_net_shutdown(void);
+/* The last stop, at exit (bs_curl_http_cleanup): as bs_net_shutdown, and
+ * from then on nothing starts the thread again; a later submit is
+ * cancelled (finding PL-4). */
+void bs_net_shutdown_final(void);
 
 /* The synchronous form, on the caller's thread (the port's `get`). */
 void bs_net_get(const bs_http_request *request, const char *accept, bs_http_response *out);

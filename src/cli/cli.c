@@ -855,9 +855,9 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
      * now (this can block on a hung share), for its lines. */
     if (join_shares(&a))
         finish_shares(&a, false);
-    /* Stops the network thread first (its callbacks reach the artwork
-     * workers), then the workers, then the core they were feeding (the one
-     * Try again may have replaced). */
+    /* Stops the artwork workers, then the network thread (its callbacks
+     * reach the pipeline), then the core they were feeding (the one Try
+     * again may have replaced). */
     bs_artwork_destroy(artwork);
     bs_art_store_close(art_store); /* after the window's loaders and the workers */
     bs_core_close(a.core);
