@@ -792,6 +792,116 @@ static void test_a_mark_updates_home_and_keeps_focus_on_the_card(void)
     test_env_free(env);
 }
 
+/* ---- Back from playback (CS-1) ---------------------------------------------------- */
+
+/* The Menu on the focused card, then its entry `label`. */
+static bool menu_choose(bs_core *core, const char *label)
+{
+    press(core, BS_ACTION_MENU);
+    const bs_model_section *entries = bs_model_overlay_find_section(model(core), BS_SECTION_BUTTONS);
+    for (size_t i = 0; entries && i < entries->item_count; i++)
+        if (strcmp(entries->items[i].lines[0], label) == 0) {
+            press_n(core, BS_ACTION_DOWN, (int)i);
+            press(core, BS_ACTION_SELECT);
+            return true;
+        }
+    press(core, BS_ACTION_BACK);
+    return false;
+}
+
+/* Next Up "Alpha | Beta | Gamma", each at its Episode 2 (Episode 1 watched
+ * 1, 2 and 3 days ago), every Episode with a file to play. */
+static bs_core *start_next_up(test_env *env)
+{
+    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/tv\"\nto = \"%s\"\n[playback]\nauto_play = false\n",
+                              test_minimal_config, env->share_dir);
+    test_env_load_config(env, toml);
+    free(toml);
+    static fake_series series[3];
+    series[0] = a_series(11, "Alpha", 4, OLD);
+    series[1] = a_series(12, "Beta", 4, OLD);
+    series[2] = a_series(13, "Gamma", 4, OLD);
+    for (size_t s = 0; s < 3; s++)
+        for (int n = 1; n <= 4; n++) {
+            char *rel = bs_xasprintf("share/%s/S01E%02d.mkv", series[s].title, n);
+            test_env_write(env, rel, "not really a video", 0644);
+            free(rel);
+        }
+    start(env, NULL, 0, series, 3);
+    bs_core *core = seed_all(env, sql_of(watched_row(ep_key(11, 1), DAY), watched_row(ep_key(12, 1), 2 * DAY),
+                                         watched_row(ep_key(13, 1), 3 * DAY), NULL));
+    CHECK_ROW(core, "Next Up", "Alpha / S1·E2 · Ep 2 | Beta / S1·E2 · Ep 2 | Gamma / S1·E2 · Ep 2");
+    return core;
+}
+
+/* Plays the focused card to `to_s` of `duration_s` seconds, then
+ * Back and "Stop watching?" answered stop. */
+static void play_and_stop(test_env *env, bs_core *core, int duration_s, int to_s)
+{
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(top_kind(core), BS_SCREEN_playback);
+    fake_clock_advance(&env->clock, 60000);
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_DURATION, .number = duration_s});
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 1080});
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_TIME_POS, .number = to_s});
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_PERCENT_POS, .number = 100.0 * to_s / duration_s});
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_home);
+}
+
+static void test_back_from_watching_a_next_up_card_the_row_is_in_its_real_order(void)
+{
+    /* Home was hidden while it played (ticket 17): nothing to hold. Beta's
+     * next Episode comes first, and focus follows Beta to it. */
+    test_env *env = test_env_new();
+    bs_core *core = start_next_up(env);
+    press(core, BS_ACTION_RIGHT);
+    CHECK_STR(focused_line(core, 0), "Beta");
+    play_and_stop(env, core, 2700, 2650);
+    CHECK_ROW(core, "Next Up", "Beta / S1·E3 · Ep 3 | Alpha / S1·E2 · Ep 2 | Gamma / S1·E2 · Ep 2");
+    CHECK_STR(focused_row_title(core), "Next Up");
+    CHECK_STR(focused_line(core, 0), "Beta");
+    CHECK_STR(focused_line(core, 1), "S1·E3 · Ep 3");
+    test_env_free(env);
+}
+
+static void test_back_from_resuming_a_continue_watching_card_the_row_is_in_its_real_order(void)
+{
+    test_env *env = test_env_new();
+    char *toml = bs_xasprintf("%s[[path_map]]\nfrom = \"/movies\"\nto = \"%s\"\n", test_minimal_config, env->share_dir);
+    test_env_load_config(env, toml);
+    free(toml);
+    test_env_write(env, "share/x.mkv", "not really a video", 0644);
+    fake_movie movies[] = {a_movie(1, "A", OLD), a_movie(2, "B", OLD), a_movie(3, "C", OLD)};
+    start(env, movies, 3, NULL, 0);
+    bs_core *core = seed_all(env, sql_of(resume_row("tmdb:1", 600000, 3 * DAY), resume_row("tmdb:2", 600000, 2 * DAY),
+                                         resume_row("tmdb:3", 600000, DAY), NULL));
+    CHECK_ROW(core, "Continue Watching", "C | B | A");
+    press_n(core, BS_ACTION_RIGHT, 2);
+    CHECK_STR(focused_line(core, 0), "A");
+    play_and_stop(env, core, 3000, 900);
+    CHECK_ROW(core, "Continue Watching", "A | C | B");
+    CHECK_STR(focused_row_title(core), "Continue Watching");
+    CHECK_STR(focused_line(core, 0), "A");
+    test_env_free(env);
+}
+
+static void test_mark_watched_on_a_next_up_card_puts_the_next_episode_in_its_place(void)
+{
+    /* Home is on screen under the Menu: the row holds (ticket 17), and the
+     * Series' next Episode takes the marked card's place and focus. */
+    test_env *env = test_env_new();
+    bs_core *core = start_next_up(env);
+    press(core, BS_ACTION_RIGHT);
+    CHECK(menu_choose(core, "Mark watched"));
+    CHECK_INT(top_kind(core), BS_SCREEN_home);
+    CHECK_ROW(core, "Next Up", "Alpha / S1·E2 · Ep 2 | Beta / S1·E3 · Ep 3 | Gamma / S1·E2 · Ep 2");
+    CHECK_STR(focused_line(core, 0), "Beta");
+    CHECK_STR(focused_line(core, 1), "S1·E3 · Ep 3");
+    test_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_home_is_the_start_screen_with_focus_on_the_first_card);
@@ -819,5 +929,8 @@ int main(void)
     RUN(test_select_on_continue_watching_resumes_at_once);
     RUN(test_select_on_an_episode_card_hands_it_to_playback);
     RUN(test_a_mark_updates_home_and_keeps_focus_on_the_card);
+    RUN(test_back_from_watching_a_next_up_card_the_row_is_in_its_real_order);
+    RUN(test_back_from_resuming_a_continue_watching_card_the_row_is_in_its_real_order);
+    RUN(test_mark_watched_on_a_next_up_card_puts_the_next_episode_in_its_place);
     return test_report();
 }

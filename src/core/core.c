@@ -83,6 +83,9 @@ struct bs_core {
     bs_rail rail;
     bool rail_auto; /* the rail holds focus only because the root had nothing to focus */
     bool quit_requested;
+    /* The data change being notified happened while the screens under the
+     * playback screen were hidden (bs_core_change_while_hidden, CS-1). */
+    bool change_while_hidden;
     /* Section roots set aside by bs_core_switch_section, so a section keeps
      * its state (grid position, Search query) while bigscreen runs. */
     bs_screen parked[BS_SCREEN_KIND_COUNT];
@@ -380,6 +383,8 @@ void bs_core_play(bs_core *core, const bs_subject *subject, bool from_start)
 }
 
 void bs_core_data_changed(bs_core *core) { notify_data_changed(core); }
+void bs_core_set_change_while_hidden(bs_core *core, bool hidden) { core->change_while_hidden = hidden; }
+bool bs_core_change_while_hidden(const bs_core *core) { return core->change_while_hidden; }
 bs_playback *bs_core_playback(const bs_core *core) { return core->playback; }
 
 /* ---- Lifecycle -------------------------------------------------------------- */

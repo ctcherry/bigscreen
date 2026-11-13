@@ -335,10 +335,16 @@ void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, con
      * (ticket 14). */
     if (pop || continuing)
         bs_pb_close_overlays(core);
-    if (pop && bs_core_screen_depth(core) && bs_core_top_kind(core) == BS_SCREEN_playback)
+    bool popped = pop && bs_core_screen_depth(core) && bs_core_top_kind(core) == BS_SCREEN_playback;
+    if (popped)
         bs_core_pop_screen(core);
-    if (changed)
+    /* Notified after the pop (the Series page needs it, tickets 14 and
+     * 45), as a change made while the screens beneath were hidden (CS-1). */
+    if (changed) {
+        bs_core_set_change_while_hidden(core, popped);
         bs_core_data_changed(core);
+        bs_core_set_change_while_hidden(core, false);
+    }
 }
 
 bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_event *e)

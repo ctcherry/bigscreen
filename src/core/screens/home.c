@@ -29,13 +29,16 @@
  *
  *
  * After a sync or a mark (on_data_changed) focus stays on the same card if
- * it is still in its row, else on the nearest one (the same position). A
- * row never reorders while focus is in it (ticket 17): while Home is on
- * screen, the focused row keeps the order it had (cards that left it are
- * dropped, new ones go at its end) until focus moves to another row or
- * Home is shown again (on_shown), and only then takes its real order, with
- * focus still on the same card. Rows focus isn't in, and Home while it is
- * hidden, simply reload.
+ * it is still in its row, else on its Series' card in that row (the next
+ * Episode), else on the nearest one (the same position). A row never
+ * reorders while focus is in it (ticket 17): while Home is on screen, the
+ * focused row keeps the order it had (cards that left it are dropped, a
+ * Series' new card takes the place of its old one, other new ones go at its
+ * end) until focus moves to another row or Home is shown again (on_shown),
+ * and only then takes its real order, with focus still on the same card.
+ * Rows focus isn't in, and Home while it is hidden, simply reload; so does
+ * Home for playback's own change, notified just after playback closes
+ * (bs_core_change_while_hidden, CS-1).
  *
  * Unplayable items (21) carry the can't-play mark (item->unplayable); the
  * rules already leave them out of Continue Watching and Recently Added,
@@ -109,17 +112,35 @@ static void leave(bs_core *core, bs_screen *screen)
     screen->state = NULL;
 }
 
-/* The card keys of `row`, in order (char *, copies). */
-static void row_keys(const home_state *h, int row, bs_ptr_list *out)
+/* The card keys of `row`, in order (char *, copies); and, if `series` is
+ * not NULL, their Series keys alongside (NULL for a Movie). */
+static void row_keys(const home_state *h, int row, bs_ptr_list *out, bs_ptr_list *series)
 {
     *out = (bs_ptr_list){0};
-    for (size_t i = 0; i < row_len(h, row); i++)
-        bs_ptr_list_push(out, bs_xstrdup(h->rows.rows[row].cards[i].key));
+    if (series)
+        *series = (bs_ptr_list){0};
+    for (size_t i = 0; i < row_len(h, row); i++) {
+        const bs_home_card *c = &h->rows.rows[row].cards[i];
+        bs_ptr_list_push(out, bs_xstrdup(c->key));
+        if (series)
+            bs_ptr_list_push(series, c->series_key ? bs_xstrdup(c->series_key) : NULL);
+    }
+}
+
+static bool has_key(const bs_ptr_list *keys, const char *key)
+{
+    for (size_t k = 0; k < keys->count; k++)
+        if (strcmp(keys->items[k], key) == 0)
+            return true;
+    return false;
 }
 
 /* Puts `row`'s cards in the order of `keys` (cards without a key there keep
- * their order, after the rest). */
-static void arrange(home_state *h, int row, const bs_ptr_list *keys)
+ * their order, after the rest). With `series` (the Series key of each of
+ * `keys`, or NULL), a card whose key is new takes the place of the gone
+ * card of its Series: a Series' next Episode replaces the one marked or
+ * watched. */
+static void arrange(home_state *h, int row, const bs_ptr_list *keys, const bs_ptr_list *series)
 {
     bs_home_row *r = &h->rows.rows[row];
     if (r->count < 2)
@@ -127,13 +148,21 @@ static void arrange(home_state *h, int row, const bs_ptr_list *keys)
     bs_home_card *sorted = bs_xmalloc(r->count * sizeof *sorted);
     bool *taken = bs_xcalloc(r->count, sizeof *taken);
     size_t n = 0;
-    for (size_t k = 0; k < keys->count; k++)
-        for (size_t i = 0; i < r->count; i++)
-            if (!taken[i] && strcmp(r->cards[i].key, keys->items[k]) == 0) {
-                sorted[n++] = r->cards[i];
-                taken[i] = true;
-                break;
-            }
+    for (size_t k = 0; k < keys->count; k++) {
+        size_t found = r->count;
+        for (size_t i = 0; found == r->count && i < r->count; i++)
+            if (!taken[i] && strcmp(r->cards[i].key, keys->items[k]) == 0)
+                found = i;
+        const char *sk = series ? series->items[k] : NULL;
+        for (size_t i = 0; sk && found == r->count && i < r->count; i++)
+            if (!taken[i] && r->cards[i].series_key && strcmp(r->cards[i].series_key, sk) == 0 &&
+                !has_key(keys, r->cards[i].key))
+                found = i;
+        if (found < r->count) {
+            sorted[n++] = r->cards[found];
+            taken[found] = true;
+        }
+    }
     for (size_t i = 0; i < r->count; i++)
         if (!taken[i])
             sorted[n++] = r->cards[i];
@@ -153,7 +182,7 @@ static void release_hold(home_state *h)
         return;
     }
     char *focused = bs_xstrdup(h->rows.rows[r].cards[h->col[r]].key);
-    arrange(h, r, &h->fresh);
+    arrange(h, r, &h->fresh, NULL);
     bs_ptr_list_clear(&h->fresh, free);
     for (size_t i = 0; i < row_len(h, r); i++)
         if (strcmp(h->rows.rows[r].cards[i].key, focused) == 0)
@@ -162,15 +191,16 @@ static void release_hold(home_state *h)
 }
 
 /* After loading, while Home is on screen: the focused row keeps the order
- * it had (`shown`), and its real order waits in h->fresh. */
-static void hold_row(home_state *h, int row, const bs_ptr_list *shown)
+ * it had (`shown`, with the Series keys `shown_series`), and its real order
+ * waits in h->fresh. */
+static void hold_row(home_state *h, int row, const bs_ptr_list *shown, const bs_ptr_list *shown_series)
 {
     bs_ptr_list_clear(&h->fresh, free);
     h->held_row = -1;
     if (row < 0 || !row_len(h, row))
         return;
-    row_keys(h, row, &h->fresh);
-    arrange(h, row, shown);
+    row_keys(h, row, &h->fresh, NULL);
+    arrange(h, row, shown, shown_series);
     bool moved = false;
     for (size_t i = 0; i < h->fresh.count; i++)
         moved |= strcmp(h->rows.rows[row].cards[i].key, h->fresh.items[i]) != 0;
@@ -181,31 +211,48 @@ static void hold_row(home_state *h, int row, const bs_ptr_list *shown)
 }
 
 /* Keeps focus on the same card if it is still in the same row, else on the
- * same position in that row, else on the nearest row that has cards; and
- * holds the focused row's order while Home is on screen. */
+ * card of the same Series in that row (its next Episode), else on the same
+ * position in that row, else on the nearest row that has cards; and holds
+ * the focused row's order while Home is on screen. A change made while Home
+ * was hidden (playback's own, notified as its screen closes) doesn't hold:
+ * Home takes its real order (ticket 17). */
 static void on_data_changed(bs_core *core, bs_screen *screen)
 {
     home_state *h = screen->state;
     char *keys[BS_HOME_ROW_COUNT] = {0};
+    char *series[BS_HOME_ROW_COUNT] = {0};
     for (int r = 0; r < BS_HOME_ROW_COUNT; r++)
-        if (row_len(h, r))
-            keys[r] = bs_xstrdup(h->rows.rows[r].cards[h->col[r]].key);
+        if (row_len(h, r)) {
+            const bs_home_card *c = &h->rows.rows[r].cards[h->col[r]];
+            keys[r] = bs_xstrdup(c->key);
+            series[r] = c->series_key ? bs_xstrdup(c->series_key) : NULL;
+        }
     int old_row = h->row;
-    bool shown = bs_core_content_screen(core) == screen;
-    bs_ptr_list order = {0};
+    bool shown = bs_core_content_screen(core) == screen && !bs_core_change_while_hidden(core);
+    bs_ptr_list order = {0}, order_series = {0};
     if (shown && old_row >= 0)
-        row_keys(h, old_row, &order);
+        row_keys(h, old_row, &order, &order_series);
     load(core, h);
-    hold_row(h, shown ? old_row : -1, &order);
+    hold_row(h, shown ? old_row : -1, &order, &order_series);
     bs_ptr_list_clear(&order, free);
+    bs_ptr_list_clear(&order_series, free);
     for (int r = 0; r < BS_HOME_ROW_COUNT; r++) {
         size_t n = row_len(h, r);
         if (h->col[r] >= n)
             h->col[r] = n ? n - 1 : 0;
+        bool kept = false;
         for (size_t i = 0; keys[r] && i < n; i++)
-            if (strcmp(h->rows.rows[r].cards[i].key, keys[r]) == 0)
+            if (strcmp(h->rows.rows[r].cards[i].key, keys[r]) == 0) {
                 h->col[r] = i;
+                kept = true;
+            }
+        for (size_t i = 0; !kept && series[r] && i < n; i++)
+            if (h->rows.rows[r].cards[i].series_key && strcmp(h->rows.rows[r].cards[i].series_key, series[r]) == 0) {
+                h->col[r] = i;
+                kept = true;
+            }
         free(keys[r]);
+        free(series[r]);
     }
     if (old_row < 0 || row_len(h, old_row) == 0) {
         h->row = -1;
