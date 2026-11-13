@@ -1,0 +1,9 @@
+# src/display/: the Display Mode Switcher library
+
+Shared by every OS (ADR 0011, ADR 0012): the marker (`marker.h`, ADR 0006; it records the Display's name and the mode to put back), the answer queue, and the next-start backstop (`backstop.h`), over the backend primitives in `display_os.h` (`current_mode`, `set_mode`, `restore_desktop`, pump and wake).
+The Linux backend, `display_os_linux.c`, is Wayland over `display.c` and libwayland-client only: backend from the registry (`kde_output_management_v2`, else `zwlr_output_manager_v1`, else none), outputs and modes, mode requests with their `applied()`/`failed()`, outputs removed or added after connecting (reported as the Display gone or back, through the answer queue), and a watcher thread that wakes the loop.
+The protocol XML is vendored in `protocols/` and run through `wayland-scanner` by Meson.
+The Windows backend, `display_os_win32.c`, is over `display_win32.c` (user32 only): a Display is a `\\.\DISPLAYn` device named by its CCD friendly name ("KYREL-AVR") and resolved at each use, the one the window is on (`bs_display_win32_follow_monitor`) else the primary; it switches with `ChangeDisplaySettingsExW(CDS_FULLSCREEN)` and restores the registry mode, both answering synchronously; modes come from `EnumDisplaySettingsExW` and the current rate exactly from `QueryDisplayConfig` (read-only).
+Mirror and virtual devices (`DISPLAYV`, no CCD path, 0 Hz) are left out.
+Displays gone and back (ticket 18): the loop hands each of SDL's display events to the adapter (`bs_display_adapter_displays_changed`, a no-op on Wayland), and the backend reads its Displays again and diffs their names against the last read (`presence.c`) into the answer queue, so the drain delivers them as on Linux.
+Its pure rules (whole Hz to exact rates, the mode list, the skip rule, naming) are `mode_rules.c`, and the name diff `presence.c`, both built and tested on every OS.
