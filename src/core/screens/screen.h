@@ -5,6 +5,7 @@
  * bs_screen_<name>`. Adding a screen is: write that file, add one
  * BS_SCREEN(<name>) line to screen_list.h, and add the file to
  * src/core/meson.build. The core dispatches through bs_screen_table[].
+ * The Movies and Series grids are one table-driven screen in poster_grid.c.
  *
  * A screen reads the stores only through Library Rules (core/library.h),
  * reaching them with the accessors in core/core_internal.h, keeps its own
