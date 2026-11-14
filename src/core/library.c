@@ -608,6 +608,18 @@ bool bs_library_series_episodes(sqlite3 *db, const char *series_key, int64_t now
     return true;
 }
 
+int64_t bs_library_episodes_next_status_change(const bs_library_episodes *episodes, int64_t now_ms)
+{
+    int64_t next = -1;
+    for (size_t i = 0; i < episodes->count; i++) {
+        const bs_library_episode *e = &episodes->items[i];
+        /* episode_status: no file and an air time still ahead is Unaired until then. */
+        if (!e->file_id && e->air_ms > now_ms && (next < 0 || e->air_ms < next))
+            next = e->air_ms;
+    }
+    return next;
+}
+
 int bs_next_up_index(const bs_library_episode *eps, size_t count)
 {
     /* The furthest-along Watched regular Episode; the list is in order. */

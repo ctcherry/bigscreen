@@ -11,6 +11,7 @@
 #include <time.h>
 
 #include "core/core_internal.h"
+#include "core/tunables.h"
 #include "series_helpers.h"
 
 #define NOW 1794182400000LL /* the fake Clock's wall time, 2026-11-09T00:00:00Z */
@@ -447,6 +448,90 @@ static void test_a_not_yet_aired_or_undated_episode_leaves_the_series_out(void)
     test_env_free(env);
 }
 
+/* ---- Only time passing (Codex KS01) --------------------------------------------------- */
+
+/* Runs the Clock on by `ms` as the UI loop does (ADR 0004): it sleeps until
+ * the core's next deadline, ticks it, and nothing else. Checks the core
+ * never asks to be woken at the same moment over and over. */
+static void run_clock(test_env *env, bs_core *core, int64_t ms)
+{
+    int64_t end = env->clock.monotonic_ms + ms;
+    int same = 0;
+    for (;;) {
+        int64_t dl = bs_core_next_deadline_ms(core);
+        if (dl < 0 || dl > end)
+            break;
+        if (dl > env->clock.monotonic_ms) {
+            fake_clock_advance(&env->clock, dl - env->clock.monotonic_ms);
+            same = 0;
+        } else if (++same > 1000) {
+            CHECK(!"the core wakes at once again and again");
+            return;
+        }
+        bs_core_tick(core);
+    }
+    if (end > env->clock.monotonic_ms)
+        fake_clock_advance(&env->clock, end - env->clock.monotonic_ms);
+}
+
+static void test_the_core_wakes_when_the_grace_period_ends(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_gap(env, NULL, iso(NOW - GRACE + 5000));
+    test_settle(env);
+    CHECK(home_row(core, "Next Up") == NULL);
+    /* The first millisecond past the grace period, on the monotonic clock. */
+    CHECK_INT(bs_core_next_deadline_ms(core), env->clock.monotonic_ms + 5001);
+    run_clock(env, core, 5000);
+    CHECK(home_row(core, "Next Up") == NULL);
+    run_clock(env, core, 1);
+    CHECK_ROW(core, "Next Up", "Gap / S1·E2 missing");
+    /* Nothing more to wait for here: no wake at once. */
+    CHECK(bs_core_next_deadline_ms(core) > env->clock.monotonic_ms);
+    test_env_free(env);
+}
+
+static void test_a_missing_card_appears_with_only_the_clock_and_unchanged_syncs(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_gap(env, NULL, iso(NOW - GRACE + 60 * 60 * 1000));
+    test_settle(env);
+    CHECK(home_row(core, "Next Up") == NULL);
+    size_t asked = fake_http_calls_to(&env->http, FAKE_SONARR_URL);
+    run_clock(env, core, 60 * 60 * 1000 + 1000);
+    CHECK(fake_http_calls_to(&env->http, FAKE_SONARR_URL) > asked); /* checks ran meanwhile, and changed nothing */
+    CHECK_ROW(core, "Next Up", "Gap / S1·E2 missing");
+    test_env_free(env);
+}
+
+static void test_a_recently_added_card_leaves_when_its_window_ends(void)
+{
+    test_env *env = test_env_new();
+    fake_series series[] = {a_series(30, "Fresh", 1, iso(NOW - BS_RECENTLY_ADDED_WINDOW_DAYS * DAY + 60 * 60 * 1000))};
+    bs_core *core = start_with_series(env, series, 1);
+    test_settle(env);
+    CHECK_ROW(core, "Recently Added Episodes", "Fresh / S1·E1 · Episode 1");
+    run_clock(env, core, 60 * 60 * 1000);
+    CHECK_ROW(core, "Recently Added Episodes", "Fresh / S1·E1 · Episode 1");
+    run_clock(env, core, 1000);
+    CHECK(home_row(core, "Recently Added Episodes") == NULL);
+    test_env_free(env);
+}
+
+/* Hidden under another screen, Home goes stale at the boundary instead,
+ * and the core doesn't keep waking for it; it is right once shown. */
+static void test_home_under_another_screen_catches_up_when_shown(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_gap(env, NULL, iso(NOW - GRACE + 5000));
+    test_settle(env);
+    test_open_section(core, BS_RAIL_SERIES);
+    run_clock(env, core, 10 * 1000); /* run_clock fails on a busy wake */
+    test_open_section(core, BS_RAIL_HOME);
+    CHECK_ROW(core, "Next Up", "Gap / S1·E2 missing");
+    test_env_free(env);
+}
+
 static void test_ok_on_a_missing_card_opens_the_series_page_on_that_episode(void)
 {
     test_env *env = test_env_new();
@@ -475,5 +560,9 @@ int main(void)
     RUN(test_the_missing_grace_period_comes_from_the_config);
     RUN(test_a_not_yet_aired_or_undated_episode_leaves_the_series_out);
     RUN(test_ok_on_a_missing_card_opens_the_series_page_on_that_episode);
+    RUN(test_the_core_wakes_when_the_grace_period_ends);
+    RUN(test_a_missing_card_appears_with_only_the_clock_and_unchanged_syncs);
+    RUN(test_a_recently_added_card_leaves_when_its_window_ends);
+    RUN(test_home_under_another_screen_catches_up_when_shown);
     return test_report();
 }

@@ -72,6 +72,7 @@ typedef struct page_state {
     size_t tab;           /* the selected tab */
     size_t row;           /* the focused row in it */
     int64_t now_ms;       /* the wall time the statuses were worked out at */
+    int64_t next_change_ms; /* wall time: the next status change with only time passing; -1 = none (KS01) */
     /* Ticket 14: Play was pressed here and playback hasn't come back yet;
      * the main button's Episode when it was. */
     bool playing;
@@ -238,6 +239,7 @@ static bool load(bs_core *core, page_state *p)
     bs_library_series_details details;
     if (!bs_library_series_get(db, p->key, &series, &details)) {
         p->gone = true; /* keep showing what was last known */
+        p->next_change_ms = -1; /* and don't wake for it again */
         return false;
     }
     bs_library_series_free(&p->series);
@@ -248,6 +250,7 @@ static bool load(bs_core *core, page_state *p)
     p->now_ms = bs_core_wall_ms(core);
     bs_library_episodes_clear(&p->eps);
     bs_library_series_episodes(db, p->key, p->now_ms, &p->eps);
+    p->next_change_ms = bs_library_episodes_next_status_change(&p->eps, p->now_ms);
     build_tabs(p);
     p->target = main_target(p);
     return true;
@@ -278,6 +281,7 @@ static void enter(bs_core *core, bs_screen *screen, const void *params)
     p->key = bs_xstrdup(in->series_key);
     p->details.rating = -1;
     p->target = -1;
+    p->next_change_ms = -1;
     load(core, p);
     initial_focus(p, in->episode_key);
     screen->state = p;
@@ -644,14 +648,18 @@ static bool on_focus(bs_core *core, bs_screen *screen, bs_section_kind kind, int
     }
 }
 
+/* Codex KS01: an Unaired Episode turns Missing at its air time. */
+static int64_t next_change_ms(const bs_screen *screen) { return ((const page_state *)screen->state)->next_change_ms; }
+
 const bs_screen_ops bs_screen_series_page = {
     .name = "series_page",
     .enter = enter,
     .leave = leave,
     .on_action = on_action,
     .on_data_changed = on_data_changed,
-    .reloads_on = BS_CHANGE_WATCH | BS_CHANGE_TITLES,
+    .reloads_on = BS_CHANGE_WATCH | BS_CHANGE_TITLES | BS_CHANGE_CLOCK,
     .build_stack_entry = build_stack_entry,
     .build_model = build_model,
     .on_focus = on_focus,
+    .next_change_ms = next_change_ms,
 };

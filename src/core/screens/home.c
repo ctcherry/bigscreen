@@ -40,6 +40,10 @@
  * reloaded: the core reloads it as it is shown again, and then it takes its
  * real order (bs_core_change_while_hidden; playback's own change too, CS-1).
  *
+ * Cards also come and go with only time passing (Codex KS01): the rules
+ * give the next such wall time (bs_home_rows.next_change_ms), and the core
+ * sends BS_CHANGE_CLOCK then, which reloads Home like a sync.
+ *
  * Unplayable items (21) carry the can't-play mark (item->unplayable); the
  * rules already leave them out of Continue Watching and Recently Added,
  * and a Next Up card keeps its place with the mark.
@@ -87,7 +91,9 @@ static int first_row(const home_state *h)
     return -1;
 }
 
-/* A load that fails (logged by the query) keeps the rows Home had. */
+/* A load that fails (logged by the query) keeps the rows Home had, with
+ * no time boundary: an old one, already passed, would wake the core at
+ * once again and again. */
 static void load(bs_core *core, home_state *h)
 {
     const bs_clock_port *clock = bs_core_ports(core)->clock;
@@ -97,6 +103,8 @@ static void load(bs_core *core, home_state *h)
                           &rows)) {
         bs_home_rows_clear(&h->rows);
         h->rows = rows;
+    } else {
+        h->rows.next_change_ms = -1;
     }
     BS_LOG_D("home", "rows %zu/%zu/%zu/%zu in %lld ms", h->rows.rows[0].count, h->rows.rows[1].count,
              h->rows.rows[2].count, h->rows.rows[3].count, (long long)(clock->monotonic_ms(clock->self) - started));
@@ -424,6 +432,9 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
         build_info(model, c);
 }
 
+/* Codex KS01: when a card comes or goes with only time passing. */
+static int64_t next_change_ms(const bs_screen *screen) { return ((const home_state *)screen->state)->rows.next_change_ms; }
+
 static bool has_focus_target(const bs_core *core, const bs_screen *screen)
 {
     (void)core;
@@ -466,9 +477,10 @@ const bs_screen_ops bs_screen_home = {
     .leave = leave,
     .on_action = on_action,
     .on_data_changed = on_data_changed,
-    .reloads_on = BS_CHANGE_WATCH | BS_CHANGE_TITLES | BS_CHANGE_UNPLAYABLE,
+    .reloads_on = BS_CHANGE_WATCH | BS_CHANGE_TITLES | BS_CHANGE_UNPLAYABLE | BS_CHANGE_CLOCK,
     .build_model = build_model,
     .has_focus_target = has_focus_target,
     .on_shown = on_shown,
     .on_focus = on_focus,
+    .next_change_ms = next_change_ms,
 };

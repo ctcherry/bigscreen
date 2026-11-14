@@ -111,6 +111,12 @@ typedef struct bs_home_pick {
 typedef struct bs_home_picks {
     bs_home_pick items[BS_HOME_ROW_COUNT][BS_HOME_ROW_CAP];
     size_t count[BS_HOME_ROW_COUNT];
+    /* The earliest wall time after now_ms at which the rules could pick
+     * differently with nothing in the stores changed (Codex KS01): a
+     * Missing card's grace period ending, an Arrival leaving the Recently
+     * Added window, a last watch activity leaving the Next Up window.
+     * -1 = none. */
+    int64_t next_change_ms;
 } bs_home_picks;
 
 void bs_home_decide(const bs_home_input *in, int64_t now_ms, bs_home_picks *out);
@@ -147,6 +153,7 @@ typedef struct bs_home_row {
 typedef struct bs_home_rows {
     bs_home_row rows[BS_HOME_ROW_COUNT];
     bool library_empty; /* no Movie and no Series in the Library */
+    int64_t next_change_ms; /* bs_home_picks' (wall time); -1 = none */
 } bs_home_rows;
 
 /* Loads every row at wall time `now_ms`. Returns false (and empty rows) if

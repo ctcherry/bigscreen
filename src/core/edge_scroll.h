@@ -4,7 +4,9 @@
  * time. Entering a zone starts the dwell (BS_EDGE_DWELL_MS); once it has
  * passed, focus steps to the card coming into view every BS_EDGE_STEP_MS
  * (the renderer slides the row so it shows) until the row's end. Leaving
- * the zone, any other mouse event, a key or a pad press stops it at once.
+ * the zone, any other mouse event, a key or a pad press stops it at once,
+ * and so does a data change that reloads the content screen (Codex KS04:
+ * the zone is a section index, and the rows may have moved).
  * Behaviour on the Clock port, so it lives in the core (ADR 0010).
  *
  * It also remembers whether focus last moved by the pointer, for the

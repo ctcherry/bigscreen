@@ -241,6 +241,10 @@ void bs_library_episodes_clear(bs_library_episodes *episodes);
 /* Every Episode of a Series, by Season then episode number (Season 0
  * first, as numbered), with its status at wall time `now_ms`. */
 bool bs_library_series_episodes(sqlite3 *db, const char *series_key, int64_t now_ms, bs_library_episodes *out);
+/* The earliest wall time after `now_ms` at which one of these Episodes'
+ * status changes with only time passing (an Unaired Episode's air time,
+ * when it turns Missing); -1 = none (Codex KS01). */
+int64_t bs_library_episodes_next_status_change(const bs_library_episodes *episodes, int64_t now_ms);
 
 /* Next Up (wayfinder 04), over one Series' Episodes in that order: the
  * index of the first regular Episode after the furthest-along Watched one

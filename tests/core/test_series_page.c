@@ -140,6 +140,35 @@ static void test_missing_and_unaired_rows_are_dimmed_and_say_why(void)
     test_env_free(env);
 }
 
+/* Codex KS01: with only time passing, S2·E5 turns from "Airs 14 Nov" to
+ * Missing at its air time (2026-11-14T02:00Z), on an open page. The UI
+ * loop sleeps until the core's deadline and ticks it (ADR 0004). */
+static void test_an_unaired_row_turns_missing_at_its_air_time(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    CHECK(open_series(core, "tvdb:100"));
+    CHECK(select_tab(core, "Season 2"));
+    CHECK_STR(row(core, S(2, 5))->lines[2], "Airs 14 Nov");
+    int64_t air = 1794621600000LL; /* 2026-11-14T02:00:00Z */
+    int64_t end = env->clock.monotonic_ms + (air - env->clock.wall_ms);
+    /* Every deadline up to the air time (the syncs' checks, unchanged), then
+     * the clock just short of it: still unaired. */
+    for (int64_t dl; (dl = bs_core_next_deadline_ms(core)) >= 0 && dl < end;) {
+        if (dl > env->clock.monotonic_ms)
+            fake_clock_advance(&env->clock, dl - env->clock.monotonic_ms);
+        bs_core_tick(core);
+    }
+    CHECK_STR(row(core, S(2, 5))->lines[2], "Airs 14 Nov");
+    /* The page's air time is the next deadline. */
+    CHECK_INT(bs_core_next_deadline_ms(core), end);
+    fake_clock_advance(&env->clock, end - env->clock.monotonic_ms);
+    bs_core_tick(core);
+    CHECK_STR(row(core, S(2, 5))->lines[2], "Missing");
+    CHECK_STR(row(core, S(2, 6))->lines[2], "Not aired yet");
+    test_env_free(env);
+}
+
 /* ---- The main button ------------------------------------------------------------- */
 
 static void test_with_nothing_watched_the_main_button_plays_s1e1_and_has_focus(void)
@@ -454,6 +483,7 @@ int main(void)
     RUN(test_season_tabs_put_specials_last_and_list_that_seasons_episodes);
     RUN(test_specials_without_files_get_no_tab);
     RUN(test_missing_and_unaired_rows_are_dimmed_and_say_why);
+    RUN(test_an_unaired_row_turns_missing_at_its_air_time);
     RUN(test_with_nothing_watched_the_main_button_plays_s1e1_and_has_focus);
     RUN(test_the_main_button_follows_next_up_through_a_season_and_into_the_next);
     RUN(test_next_up_never_skips_back_and_ignores_specials);

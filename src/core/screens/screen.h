@@ -97,6 +97,13 @@ typedef struct bs_screen_ops {
      * (playback, the Error page, "Getting your library…"). See
      * bs_core_rail_present. */
     bool no_rail;
+    /* Appended by Codex KS01: the wall time (bs_core_wall_ms) at which what
+     * this screen shows would change with only time passing (a Missing
+     * card's grace period ending, an Unaired Episode's air time), as its
+     * last load worked out; -1 = none. It is after the wall time of that
+     * load. The core wakes then and sends BS_CHANGE_CLOCK, which the
+     * screen lists in reloads_on. NULL = none. */
+    int64_t (*next_change_ms)(const bs_screen *screen);
 } bs_screen_ops;
 
 /* Indexed by bs_screen_kind; NULL-terminated. */

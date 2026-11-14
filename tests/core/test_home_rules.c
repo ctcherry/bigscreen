@@ -14,6 +14,7 @@
 #include "core/home_rules.h"
 #include "core/library.h"
 #include "core/log.h"
+#include "core/tunables.h"
 #include "core/util.h"
 #include "harness_os.h"
 
@@ -289,6 +290,61 @@ static void test_series_brief_equals_series_get_without_the_three_computed_field
     sqlite3_close(db);
 }
 
+/* Codex KS01: the rules give the wall time at which they would pick
+ * differently with nothing else changed: the first millisecond past a
+ * window or the grace period, the earliest of them. */
+static void test_the_rules_give_the_wall_time_of_their_next_change(void)
+{
+    const int64_t now = 1794182400000LL, day = 24LL * 60 * 60 * 1000;
+    char k1[] = "e1", k2[] = "e2";
+    bs_library_episode eps[2] = {
+        {.key = k1, .season = 1, .number = 1, .air_ms = -1, .file_id = 1, .status = BS_EPISODE_PLAYABLE,
+         .watch = {.watched = true}},
+        {.key = k2, .season = 1, .number = 2, .air_ms = -1, .file_id = 2, .status = BS_EPISODE_PLAYABLE},
+    };
+    bs_home_times times[2] = {{.arrival_ms = -1}, {.arrival_ms = -1}};
+    bool unplayable[2] = {false, false};
+    /* Next Up through its last watch activity, 100 days ago. */
+    bs_home_series_input series = {"s", BS_FOLLOW_AUTOMATIC, now - 100 * day, eps, times, unplayable, 2};
+    bs_home_input in = {3 * day, NULL, 0, &series, 1};
+    bs_home_picks *picks = bs_xcalloc(1, sizeof *picks);
+    bs_home_decide(&in, now, picks);
+    CHECK_INT(picks->count[BS_HOME_NEXT_UP], 1);
+    CHECK(picks->next_change_ms == now - 100 * day + BS_NEXT_UP_WINDOW_DAYS * day + 1);
+
+    /* A Movie that arrived 29 days ago leaves Recently Added sooner. */
+    bs_home_movie_input movie = {"m", {0}, {.arrival_ms = now - 29 * day}, false};
+    in.movies = &movie;
+    in.movie_count = 1;
+    bs_home_decide(&in, now, picks);
+    CHECK_INT(picks->count[BS_HOME_RECENT_MOVIES], 1);
+    CHECK(picks->next_change_ms == now - 29 * day + BS_RECENTLY_ADDED_WINDOW_DAYS * day + 1);
+
+    /* Next Up without a file, aired an hour ago (no Movie): the Missing
+     * card's time, its grace period's end. */
+    in.movie_count = 0;
+    eps[1].file_id = 0;
+    eps[1].status = BS_EPISODE_MISSING;
+    eps[1].air_ms = now - 60 * 60 * 1000;
+    bs_home_decide(&in, now, picks);
+    CHECK_INT(picks->count[BS_HOME_NEXT_UP], 0);
+    CHECK(picks->next_change_ms == now - 60 * 60 * 1000 + 3 * day + 1);
+    /* Or not aired yet: the same, from its air time. */
+    eps[1].status = BS_EPISODE_UNAIRED;
+    eps[1].air_ms = now + day;
+    bs_home_decide(&in, now, picks);
+    CHECK(picks->next_change_ms == now + day + 3 * day + 1);
+
+    /* Followed, with nothing time-bound left: none. */
+    series.follow = BS_FOLLOW_FOLLOWING;
+    eps[1].file_id = 2;
+    eps[1].status = BS_EPISODE_PLAYABLE;
+    bs_home_decide(&in, now, picks);
+    CHECK_INT(picks->count[BS_HOME_NEXT_UP], 1);
+    CHECK(picks->next_change_ms == -1);
+    free(picks);
+}
+
 static void begin(void)
 {
     root = harness_os_temp_root();
@@ -314,5 +370,6 @@ int main(void)
 {
     RUN_IN_DIR(test_home_rows_equal_the_reference_gather_on_random_catalogs);
     RUN_IN_DIR(test_series_brief_equals_series_get_without_the_three_computed_fields);
+    RUN(test_the_rules_give_the_wall_time_of_their_next_change);
     return test_report();
 }
