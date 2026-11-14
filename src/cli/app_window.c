@@ -10,6 +10,7 @@
 
 #include "cli/cli.h"
 #include "core/log.h"
+#include "platform/switches.h"
 #include "ui/ui.h"
 
 /* [ui] fullscreen = false starts in a normal window (F toggles, ticket 34).
@@ -22,16 +23,15 @@
 int bs_app_window_run(bs_core *core, const bs_app_window *win, struct bs_mpv_player *player,
                       struct bs_display_adapter *display)
 {
-    const char *windowed = getenv("BIGSCREEN_WINDOWED");
-    const char *delay = getenv("BIGSCREEN_SCREENSHOT_DELAY_MS");
+    const char *delay = bs_switch_text("BIGSCREEN_SCREENSHOT_DELAY_MS");
     bs_ui_options ui = {
         .font_dir = win->font_dir,
         .cache_dir = win->cache_dir,
-        .windowed = win->windowed || (windowed && windowed[0] && strcmp(windowed, "0") != 0),
+        .windowed = win->windowed || bs_switch_on("BIGSCREEN_WINDOWED"),
         .bench = win->bench,
-        .screenshot_path = getenv("BIGSCREEN_SCREENSHOT"),
-        .actions = getenv("BIGSCREEN_ACTIONS"),
-        .screenshot_delay_ms = delay && delay[0] ? atof(delay) : -1,
+        .screenshot_path = bs_switch_text("BIGSCREEN_SCREENSHOT"),
+        .actions = bs_switch_text("BIGSCREEN_ACTIONS"),
+        .screenshot_delay_ms = delay ? atof(delay) : -1,
         .artwork = win->artwork,
         .art_dir = win->art_dir,
         .art_store = win->art_store,
@@ -43,10 +43,8 @@ int bs_app_window_run(bs_core *core, const bs_app_window *win, struct bs_mpv_pla
         .poll_core = win->poll_core,
         .core_ctx = win->core_ctx,
     };
-    if (ui.screenshot_path && !ui.screenshot_path[0])
-        ui.screenshot_path = NULL;
-    const char *size = getenv("BIGSCREEN_WINDOW_SIZE");
-    if (size && size[0]) {
+    const char *size = bs_switch_text("BIGSCREEN_WINDOW_SIZE");
+    if (size) {
         int w = 0, h = 0;
         char tail;
         if (sscanf(size, "%dx%d%c", &w, &h, &tail) == 2 && w >= 64 && h >= 64 && w <= 16384 && h <= 16384) {

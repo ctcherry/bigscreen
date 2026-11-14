@@ -86,6 +86,19 @@ static void test_an_empty_folder_is_fine(void)
     CHECK_INT(bs_program_cache_stale(NULL, 0, SET, BS_PROGRAM_CACHE_CAP, remove), 0);
 }
 
+/* The set's and a program key's hash: FNV-1a with a separator byte after
+ * each string, so how the strings are split matters; NULL is "". The
+ * values are fixed: a change would orphan every saved program. */
+static void test_the_hash_is_fixed(void)
+{
+    const uint64_t B = 1469598103934665603ull;
+    CHECK(bs_program_hash(B, "") == 0x44bd24d473ccebb4ull);
+    CHECK(bs_program_hash(B, NULL) == 0x44bd24d473ccebb4ull);
+    CHECK(bs_program_hash(B, "abc") == 0xbc583eba50b47d66ull);
+    CHECK(bs_program_hash(bs_program_hash(B, "ab"), "c") == 0x8f445394c4cd6293ull);
+    CHECK(bs_program_hash(bs_program_hash(B, "a"), "bc") == 0x33b43574e9506a95ull);
+}
+
 int main(void)
 {
     RUN(test_the_name_holds_the_set_and_the_key);
@@ -95,5 +108,6 @@ int main(void)
     RUN(test_the_oldest_beyond_the_cap_go);
     RUN(test_stale_files_do_not_count_against_the_cap);
     RUN(test_an_empty_folder_is_fine);
+    RUN(test_the_hash_is_fixed);
     return test_report();
 }

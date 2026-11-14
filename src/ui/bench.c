@@ -14,6 +14,7 @@
 #include "osfile/osfile.h"
 #include "platform/art_io.h"
 #include "platform/art_store.h"
+#include "platform/switches.h"
 #include "ui/bench_os.h"
 #include "ui/bench_player.h"
 #include "ui/bench_report.h"
@@ -127,7 +128,7 @@ typedef struct phase {
     double upload_max_ms, upload_max_any_ms;
     dv art_lat; /* card art, ms from on screen to ready */
     size_t io0, io1; /* art_io marks (ticket 37): the art loads finished in the phase */
-    /* Ticket 39: the first frames after the playback screen went. */
+    /* Ticket 41: the first frames after the playback screen went. */
     size_t returns, return_frames, return_makes;
     double return_make_max_ms, return_frame_max_ms, return_storage_ms;
     bs_bench_back back; /* ticket 84: those frames' intervals, on their own */
@@ -867,8 +868,8 @@ static void pause_ms(double ms)
  * the renderer (and its upload context) and the workers exist. */
 static void driver_baseline(bs_bench *b)
 {
-    const char *e = getenv("BIGSCREEN_BENCH_DRIVER_BASELINE");
-    if (e && e[0]) {
+    const char *e = bs_switch_text("BIGSCREEN_BENCH_DRIVER_BASELINE");
+    if (e) {
         if (bs_bench_parse_driver_baseline(e, &b->drv_base)) {
             b->base_from = "BIGSCREEN_BENCH_DRIVER_BASELINE";
             BS_LOG_I("bench", "driver baseline from BIGSCREEN_BENCH_DRIVER_BASELINE: %d threads, %.2f/s",
@@ -932,33 +933,30 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
     const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
     b->hz = dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0;
     b->period_ms = 1000.0 / b->hz;
-    const char *e = getenv("BIGSCREEN_BENCH_SHORT");
-    b->short_run = e && e[0] && strcmp(e, "0") != 0;
-    e = getenv("BIGSCREEN_BENCH_STANDBY_S");
+    b->short_run = bs_switch_on("BIGSCREEN_BENCH_SHORT");
+    const char *e = bs_switch_text("BIGSCREEN_BENCH_STANDBY_S");
     b->standby_s = e ? atoi(e) : 0;
-    e = getenv("BIGSCREEN_BENCH_DPMS");
-    b->dpms = e && e[0] && strcmp(e, "0") != 0;
-    e = getenv("BIGSCREEN_BENCH_STANDBY_GRACE_S");
-    b->standby_grace_s = e && e[0] ? atof(e) : (b->dpms ? HIDE_GRACE_MS / 1000.0 : 15.0);
-    e = getenv("BIGSCREEN_BENCH_JSON");
-    b->json_path = bs_xstrdup(e && e[0] ? e : "bigscreen-bench.json");
+    b->dpms = bs_switch_on("BIGSCREEN_BENCH_DPMS");
+    e = bs_switch_text("BIGSCREEN_BENCH_STANDBY_GRACE_S");
+    b->standby_grace_s = e ? atof(e) : (b->dpms ? HIDE_GRACE_MS / 1000.0 : 15.0);
+    e = bs_switch_text("BIGSCREEN_BENCH_JSON");
+    b->json_path = bs_xstrdup(e ? e : "bigscreen-bench.json");
 
     b->timer_queries = epoxy_gl_version() >= 33 || epoxy_has_gl_extension("GL_ARB_timer_query");
     if (b->timer_queries)
         for (int i = 0; i < QRING; i++)
             glGenQueries(1, &b->q[i].id);
-    e = getenv("BIGSCREEN_BENCH_LAYERS");
-    b->layers = b->timer_queries && e && e[0] && strcmp(e, "0") != 0;
+    e = bs_switch_text("BIGSCREEN_BENCH_LAYERS");
+    b->layers = b->timer_queries && e && strcmp(e, "0") != 0;
     if (b->layers) {
         int level = atoi(e) >= 2 ? 2 : 1;
         bs_gfx_prof_enable(level);
         b->ncols = level >= 2 ? BS_GFX_LAYER_COUNT : BS_GFX_LAYER_COARSE;
     }
-    e = getenv("BIGSCREEN_BENCH_TRACE");
-    if (e && e[0])
+    e = bs_switch_text("BIGSCREEN_BENCH_TRACE");
+    if (e)
         b->trace_path = bs_xstrdup(e);
-    e = getenv("BIGSCREEN_BENCH_CAPACITY");
-    b->capacity = e && e[0] && strcmp(e, "0") != 0;
+    b->capacity = bs_switch_on("BIGSCREEN_BENCH_CAPACITY");
     if (b->capacity) {
         bs_bench_os_gpu_clocks(&b->clocks);
         if (b->clocks.known)

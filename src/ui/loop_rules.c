@@ -1,0 +1,37 @@
+/* The loop's decision, once a pass; see loop_rules.h. */
+#include "ui/loop_rules.h"
+
+double bs_loop_earliest(double a, double b) { return a < 0 ? b : b < 0 ? a : a < b ? a : b; }
+
+/* Nothing keeps a frame from being shown. */
+static bool can_draw(const bs_loop_inputs *in) { return !in->hidden && !in->display_hidden && !in->stalled; }
+
+bool bs_loop_draws(const bs_loop_inputs *in)
+{
+    return (in->dirty || in->animations_end_ms > in->now_ms || in->every_vsync) && can_draw(in);
+}
+
+bs_loop_decision bs_loop_decide(const bs_loop_inputs *in)
+{
+    if (bs_loop_draws(in))
+        return (bs_loop_decision){BS_LOOP_DRAW, -1};
+    if (in->prewarm)
+        return (bs_loop_decision){BS_LOOP_PREWARM, -1};
+    double wake = bs_loop_earliest(in->core_ms, in->dev_ms);
+    wake = bs_loop_earliest(wake, in->bench_ms);
+    wake = bs_loop_earliest(wake, in->devices_ms);
+    wake = bs_loop_earliest(wake, in->window_check_ms);
+    if (in->stalled)
+        wake = bs_loop_earliest(wake, in->now_ms + BS_PACE_STALLED_POLL_MS);
+    return (bs_loop_decision){can_draw(in) && in->uploads_pending ? BS_LOOP_PUMP : BS_LOOP_SLEEP, wake};
+}
+
+bs_loop_decision bs_loop_after_pump(bs_loop_decision before, double now_ms, bool shown, bool still_pending)
+{
+    if (shown)
+        return (bs_loop_decision){BS_LOOP_DRAW, -1};
+    double wake = still_pending ? bs_loop_earliest(before.wake_ms, now_ms + BS_UPLOAD_PUMP_MS) : before.wake_ms;
+    return (bs_loop_decision){BS_LOOP_SLEEP, wake};
+}
+
+bool bs_loop_resample_after_wait(double waited_ms) { return waited_ms >= BS_LOOP_RESAMPLE_AFTER_WAIT_MS; }

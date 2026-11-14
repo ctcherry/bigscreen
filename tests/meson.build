@@ -114,6 +114,25 @@ else
   osfile_test_os = files('platform/osfile_test_os_posix.c')
 endif
 
+# A saved GL program's file (src/ui/program_file.c): no GL, on every OS.
+test('test_program_file',
+  executable('test_program_file', files('ui/test_program_file.c', '../src/ui/program_file.c') + osfile_test_os,
+    include_directories: src_inc,
+    dependencies: [core_dep, osfile_dep],
+  ),
+  suite: 'ui',
+)
+
+# The environment switches (src/platform/switches.c): the reading rule,
+# the table and the start-up line, on every OS.
+test('test_switches',
+  executable('test_switches', files('platform/test_switches.c'),
+    include_directories: src_inc,
+    dependencies: platform_dep,
+  ),
+  suite: 'platform',
+)
+
 test('test_osfile',
   executable('test_osfile', files('platform/test_osfile.c') + osfile_test_os,
     include_directories: src_inc,
@@ -480,7 +499,7 @@ test('test_display_presence',
 
 # tests/ui/: the renderer's pure layout and tween math, where the window
 # counts as hidden (the Display lost, minimised, the display off), fullscreen or a window (ticket 34), the
-# Windows pacer's vblank arithmetic, the art prefetch window, what Home does with a row below the screen, the title's fixed sizes and the font face table, the mpv cache options, the HDMI ELD's log line, the mpv log's repeat counter, the end-file's detail (mpv_last_error.c), a fresh mpv's [mpv] names and log level (mpv_setup.c), when the loop updates the pads (pad_poll_rules.c), when a stopped mpv counts as stuck (mpv_stop.c), what is kept awake (playback, the bench), which saved GL programs to delete, the dev aids' parsing, the accent colour's shades, the rail's bar and focus ring, the vector icons' snapping and coverage, and the bench's
+# Windows pacer's vblank arithmetic, the art prefetch window, what Home does with a row below the screen, the title's fixed sizes and the font face table, the mpv cache options, the HDMI ELD's log line, the mpv log's repeat counter, the loop's draw, prewarm, pump or sleep (loop_rules.c), which loop section held the loop (loop_slow.c), the end-file's detail (mpv_last_error.c), a fresh mpv's [mpv] names and log level (mpv_setup.c), when the loop updates the pads (pad_poll_rules.c), when a stopped mpv counts as stuck (mpv_stop.c), what is kept awake (playback, the bench), which saved GL programs to delete, the dev aids' parsing, the accent colour's shades, the rail's bar and focus ring, the vector icons' snapping and coverage, and the bench's
 # idle wakeup rules, whether the session's end waits for a call into the core to return (no SDL, GL or display), on every OS. The drawing itself is checked by screenshot
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
@@ -499,6 +518,8 @@ ui_tests = [
   'test_keep_awake',
   'test_list_scroll',
   'test_log_repeat',
+  'test_loop_rules',
+  'test_loop_slow',
   'test_mpv_cache',
   'test_mpv_last_error',
   'test_mpv_setup',
@@ -511,6 +532,7 @@ ui_tests = [
   'test_rail_layout',
   'test_text_wrap',
   'test_texture_rules',
+  'test_texture_sched',
   'test_title_fit',
   'test_ui_math',
   'test_visibility',
@@ -658,8 +680,10 @@ endif
 # (eglTerminate), and Mesa then leaves nothing for LeakSanitizer to report.
 egl_dep = dependency('egl', required: false)
 if egl_dep.found()
-  render_gl_sources = files('ui/render_gl_support.c', '../src/ui/gfx.c', '../src/ui/icons.c', '../src/ui/text.c',
-                            '../src/ui/textures.c', '../src/platform/art_codec.c')
+  render_gl_sources = files('ui/render_gl_support.c', '../src/ui/gfx.c', '../src/ui/gfx_prof.c', '../src/ui/program_cache.c', '../src/ui/program_file.c',
+                            '../src/ui/icons.c', '../src/ui/text.c',
+                            '../src/ui/textures.c', '../src/ui/textures_stats.c', '../src/ui/texture_pool.c', '../src/ui/upload_loop.c', '../src/ui/upload_thread.c',
+                            '../src/platform/art_codec.c')
   render_gl_deps = [core_dep, ui_math_dep, platform_dep, osfile_dep, art_image_dep, art_io_dep, epoxy_dep, egl_dep,
                     harfbuzz_dep, freetype_dep, png_dep, jpeg_dep, webp_dep, threads_dep, m_dep,
                     sdl3_dep.partial_dependency(compile_args: true, includes: true)]
@@ -712,6 +736,15 @@ endif
 #   meson test -C <builddir> --setup e2e --suite e2e
 # It skips (77) when kwin_wayland or another program it needs is missing.
 if host_system == 'linux'
+  # tools/check-switches.sh: every BIGSCREEN_* variable read through the
+  # one table in src/platform/switches.c, and README's table the same set
+  # (XC-16).
+  test('check_switches', find_program('bash'),
+    args: [meson.project_source_root() / 'tools' / 'check-switches.sh', meson.project_source_root()],
+    suite: 'tools',
+    timeout: 30,
+  )
+
   test('test_serve_sh', find_program('bash'),
     args: [files('tools/test_serve_sh.sh'), meson.project_source_root() / 'packaging' / 'flatpak' / 'serve.sh'],
     suite: 'tools',
@@ -737,7 +770,7 @@ if host_system == 'linux'
   endif
 
   smoke_sh = find_program('e2e/smoke.sh')
-  foreach scenario : ['browse', 'play-stop', 'pointer-window']
+  foreach scenario : ['browse', 'play-stop', 'pointer-window', 'idle-sync']
     test('e2e_' + scenario.underscorify(), smoke_sh,
       args: [bigscreen_exe, meson.project_source_root(), scenario],
       suite: 'e2e',

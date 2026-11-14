@@ -71,10 +71,10 @@ bs_display_adapter *bs_display_adapter_create(const char *cache_dir, const char 
  * Display is put back before the window opens on it. */
 bs_display_adapter *bs_display_adapter_create_beside(const char *cache_dir, const char *output);
 /* create_beside's choice: true to open on the helper thread. marker_err is
- * what reading the marker gave (ENOENT: none); exp is
- * $BIGSCREEN_EXP_DISPLAY_BESIDE ("0" opens first, as before; NULL for
- * unset). */
-bool bs_display_adapter_open_beside(int marker_err, const char *exp);
+ * what reading the marker gave (ENOENT: none); beside is
+ * BIGSCREEN_EXP_DISPLAY_BESIDE (on by default; off opens first, as
+ * before). */
+bool bs_display_adapter_open_beside(int marker_err, bool beside);
 /* The first two steps of destroy: waits for an answer in flight and puts
  * back a mode still switched. A switch with no answer by the timeout keeps
  * its marker. The quit path calls it before letting go of the lock

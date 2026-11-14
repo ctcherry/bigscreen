@@ -21,7 +21,7 @@ static int fake_load(void *self, const bs_player_load *load)
     atomic_store(&loaded_due, true);
     BS_LOG_I("bench", "the stand-in Player took a load (no file opened, no display switch)");
     if (dev)
-        bs_ui_wake();
+        bs_ui_wake(BS_WAKE_STARTUP); /* read by the poll every pass */
     return 0;
 }
 

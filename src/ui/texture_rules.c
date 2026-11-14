@@ -109,9 +109,20 @@ double bs_fit_median(const double *v, size_t n)
     return n % 2 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
 }
 
-bool bs_fit_may_make_storage(bool first_step, bool later, double spent_ms, double budget_ms, double make_ms)
+bool bs_fit_pump_blocked(bool progressed, int fences_out) { return !progressed && fences_out == 0; }
+
+bool bs_fit_may_make_storage(bool first_step, double spent_ms, double budget_ms, double make_ms)
 {
     if (first_step)
         return spent_ms < budget_ms / 4;
-    return later && spent_ms + make_ms < budget_ms;
+    return spent_ms + make_ms < budget_ms;
+}
+
+bool bs_fit_too_small(bs_fit_kind kind, int stored_w, int stored_h, bool reduced, int have_w, int fb_w, int fb_h)
+{
+    if (!reduced)
+        return false;
+    int min_w, min_h;
+    bs_fit_min_size(kind, stored_w, stored_h, fb_w, fb_h, &min_w, &min_h);
+    return min_w > have_w;
 }

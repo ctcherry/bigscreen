@@ -14,6 +14,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "platform/switches.h"
 #include "ui/mono.h"
 
 struct bs_pacer {
@@ -240,7 +241,7 @@ void bs_pacer_drain(bs_pacer *p, double ms)
 static bs_pacer *pacer_new(void)
 {
     bs_pacer *p = bs_xcalloc(1, sizeof *p);
-    const char *fl = getenv("BIGSCREEN_FRAMES_IN_FLIGHT");
+    const char *fl = bs_switch_text("BIGSCREEN_FRAMES_IN_FLIGHT");
     p->max_in_flight = fl && atoi(fl) >= 2 ? 2 : 1;
     return p;
 }
@@ -279,8 +280,7 @@ bs_pacer *bs_pacer_create(SDL_Window *window)
             BS_LOG_W("ui", "swap interval 1 refused: %s", SDL_GetError());
         BS_LOG_I("ui", "%s: swap interval 1", driver ? driver : "unknown video driver");
     }
-    const char *pe = getenv("BIGSCREEN_PRESENTATION");
-    if (pe && pe[0] && strcmp(pe, "0") != 0)
+    if (bs_switch_on("BIGSCREEN_PRESENTATION"))
         bind_presentation(p);
     return p;
 }

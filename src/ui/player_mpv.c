@@ -11,6 +11,7 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "platform/switches.h"
 #include "ui/audio_sink.h"
 #include "ui/hdmi_eld.h"
 #include "ui/log_repeat.h"
@@ -417,8 +418,8 @@ static void port_fps(void *self, double fps)
 
 static int audio_release_from_env(void)
 {
-    const char *v = getenv("BIGSCREEN_EXP_AUDIO_AFTER_HOLD");
-    if (!v || !*v)
+    const char *v = bs_switch_text("BIGSCREEN_EXP_AUDIO_AFTER_HOLD");
+    if (!v)
         return 0;
     char *end = NULL;
     long n = strtol(v, &end, 10);

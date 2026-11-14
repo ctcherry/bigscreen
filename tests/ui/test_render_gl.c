@@ -48,10 +48,13 @@
 #include "ui/face_table.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
+#include "ui/loop_rules.h"
 #include "ui/renderer.h"
 #include "ui/text.h"
 #include "ui/texture_rules.h"
 #include "ui/textures.h"
+#include "ui/textures_stats.h"
+#include "ui/upload_loop.h"
 
 static double now_ms(void)
 {
@@ -78,6 +81,7 @@ static bs_textures *new_textures(void) { return bs_textures_create("/nonexistent
 static char text_line[1024];
 static atomic_int bad_lines;
 static int link_errors; /* "... didn't link" lines logged */
+static int first_cards_made; /* "storage for the first cards made" lines logged */
 static void log_sink(void *self, bs_log_level level, const char *module, const char *message)
 {
     (void)self;
@@ -87,6 +91,8 @@ static void log_sink(void *self, bs_log_level level, const char *module, const c
         snprintf(text_line, sizeof text_line, "%s", message);
     if (strstr(message, "didn't link"))
         link_errors++;
+    if (strstr(message, "storage for the first cards made"))
+        first_cards_made++;
     if (level <= BS_LOG_WARN)
         fprintf(stderr, "[%s] %s\n", module, message);
 }
@@ -563,7 +569,13 @@ static void case_home_prefetched_first(void) { CHECK(home_duplicate(true) >= 0);
 
 /* At the resident cap: a decoded prefetch whose room a visible upload took,
  * then no more frames. The loop pumps while uploads are pending; with
- * nothing that can progress it must stop. */
+ * nothing that can progress it must stop (UR-4, fixed by D-loop step 4).
+ * pump_idle_card_shown checks the same run's card D, which came on screen
+ * at the cap: it used to never load (UR-19, found while clearing UR-4; D
+ * stayed wanted, never handed to a loader, while the posters asked again
+ * were decoded and dropped). Fixed by bs_texsched_visible_order: a card
+ * drawn without its art goes to the loaders first. */
+static int pump_idle_d_at = -2; /* -2: not run yet */
 static void case_pump_idle(void)
 {
     bs_textures *tc = new_textures();
@@ -638,10 +650,133 @@ static void case_pump_idle(void)
     fprintf(stderr, "  at the cap (%d posters, %.0f MB, %d frames to load): D ready at frame %d; then idle: %d pumps in "
                     "%.1f s, uploads still pending: %s\n",
             K, (double)cap / 1048576.0, frames, d_at, pumps, (now_ms() - t0) / 1000, pending ? "yes" : "no");
-    CHECK(d_at >= 0);
+    pump_idle_d_at = d_at;
     CHECK_AT(!pending, __FILE__, __LINE__, "uploads still pending after 1 s of pumps (the loop wakes every %.0f ms)",
              BS_UPLOAD_PUMP_MS);
     bs_textures_destroy(tc);
+}
+
+/* Backdrops resident at 1080p with room for one more, not two; a
+ * prefetched backdrop "P" starts loading (there is room), then a card
+ * coming on screen ("D") takes the room: prefetched art doesn't take the
+ * cap's last room, so P, decoded, waits (UR-4's scenario, with backdrops).
+ * `also` (or NULL) is asked on screen in the last frame too. Returns the
+ * cache; *n is how many backdrops are resident besides D. */
+static void full_frame(bs_textures *tc, int n, bool d, const char *also)
+{
+    char h[32];
+    tex_begin(tc, 3.0);
+    for (int i = 0; i < n; i++) {
+        snprintf(h, sizeof h, "backdrop%d", i);
+        bs_textures_get(tc, h, BS_ART_BACKDROP);
+    }
+    if (d)
+        bs_textures_get(tc, "D", BS_ART_BACKDROP);
+    bs_textures_prefetch(tc, "P", BS_ART_BACKDROP);
+    if (also)
+        bs_textures_get(tc, also, BS_ART_BACKDROP);
+    tex_end(tc);
+}
+
+static bs_textures *full_with_a_waiting_prefetch(int *n)
+{
+    bs_textures *tc = new_textures();
+    size_t cap = bs_fit_scale_cap((size_t)BS_TEXTURES_MAX_MB << 20, 1920, 1080, 2.0);
+    int k = (int)(cap / bs_fit_texture_bytes(BS_ART_BACKDROP_W, BS_ART_BACKDROP_H, false)) - 1;
+    char h[32];
+    int ready = 0;
+    double t0 = now_ms();
+    while (ready < k && now_ms() - t0 < 5000) {
+        tex_begin(tc, 50.0);
+        ready = 0;
+        for (int i = 0; i < k; i++) {
+            snprintf(h, sizeof h, "backdrop%d", i);
+            ready += bs_textures_get(tc, h, BS_ART_BACKDROP) != NULL;
+        }
+        tex_end(tc);
+        usleep(2000);
+    }
+    CHECK_INT(ready, k);
+    full_frame(tc, k, false, NULL); /* P starts: there is room */
+    full_frame(tc, k, true, NULL);  /* D comes on screen while P decodes */
+    usleep(100000);
+    for (int f = 0; f < 8; f++) { /* D goes up; P waits */
+        full_frame(tc, k, true, NULL);
+        usleep(16000);
+    }
+    *n = k;
+    return tc;
+}
+
+/* Pumps (as the loop does, at most `max`) until uploads stop counting as
+ * pending; how many it took, or -1. */
+static int pumps_until_idle(bs_textures *tc, int max)
+{
+    for (int i = 1; i <= max; i++) {
+        bs_textures_pump(tc, now_ms(), BS_UPLOAD_BUDGET_IDLE_MS);
+        if (!bs_textures_uploads_pending(tc))
+            return i;
+        usleep(2000);
+    }
+    return -1;
+}
+
+static void case_prefetch_over_cap_stops_the_pump_until_a_frame(void)
+{
+    int k;
+    bs_textures *tc = full_with_a_waiting_prefetch(&k);
+    /* The pump takes P's result (progress), then can do nothing more. */
+    int pumps = pumps_until_idle(tc, 10);
+    fprintf(stderr, "  %d backdrops resident; P decoded and waiting: uploads no longer pending after %d pumps\n", k,
+            pumps);
+    CHECK(pumps > 0 && pumps <= 3);
+    /* A frame: P can be looked at again, so it is pending again. */
+    tex_begin(tc, 3.0);
+    CHECK(bs_textures_uploads_pending(tc));
+    tex_end(tc);
+    /* Frames that show P: it goes up. */
+    char h[32];
+    const bs_texture *p = NULL;
+    double t0 = now_ms();
+    while (!p && now_ms() - t0 < 2000) {
+        tex_begin(tc, 3.0);
+        for (int i = 1; i < k; i++) { /* backdrop0 off screen: room for P */
+            snprintf(h, sizeof h, "backdrop%d", i);
+            bs_textures_get(tc, h, BS_ART_BACKDROP);
+        }
+        p = bs_textures_get(tc, "P", BS_ART_BACKDROP);
+        tex_end(tc);
+        usleep(4000);
+    }
+    CHECK(p != NULL);
+    bs_textures_destroy(tc);
+}
+
+static void case_a_finished_load_restarts_the_pump(void)
+{
+    int k;
+    bs_textures *tc = full_with_a_waiting_prefetch(&k);
+    rgl_hold(true);
+    full_frame(tc, k, true, "held-E"); /* a card whose read is slow comes on screen */
+    double t0 = now_ms();
+    while (rgl_held_reads() < 1 && now_ms() - t0 < 2000)
+        usleep(1000);
+    CHECK_INT(rgl_held_reads(), 1);
+    CHECK(pumps_until_idle(tc, 10) > 0); /* blocked, with E's read still out */
+    rgl_hold(false);
+    t0 = now_ms();
+    while (!bs_textures_uploads_pending(tc) && now_ms() - t0 < 2000)
+        usleep(1000);
+    CHECK(bs_textures_uploads_pending(tc)); /* its result: the pump has something to take */
+    CHECK(pumps_until_idle(tc, 10) > 0);    /* and stops again once it has */
+    bs_textures_destroy(tc);
+}
+
+static void case_pump_idle_card_shown(void)
+{
+    if (pump_idle_d_at == -2)
+        case_pump_idle();
+    CHECK(pump_idle_d_at >= 0);
 }
 
 /* ---- textures.c: art in flight when the framebuffer grows (UR-5; fb_t.c) ---- */
@@ -765,6 +900,79 @@ static void case_bad_file(void)
     CHECK_INT(lines, 1);
 }
 
+/* ---- textures.c: art that becomes ready asks for a frame (D-loop step 3) ---- */
+
+/* `n` frames that ask for `h` (drawn, or prefetched), long enough for its
+ * load to come back and find no file. */
+static void frames_asking(bs_textures *tc, const char *h, bool drawn, int n)
+{
+    for (int f = 0; f < n; f++) {
+        tex_begin(tc, BS_UPLOAD_BUDGET_IDLE_MS);
+        if (drawn)
+            bs_textures_get(tc, h, BS_ART_CARD);
+        else
+            bs_textures_prefetch(tc, h, BS_ART_CARD);
+        tex_end(tc);
+        usleep(10000);
+    }
+}
+
+static void case_art_ready_drawn_or_prefetched_asks_for_a_frame(void)
+{
+    bs_textures *tc = new_textures();
+    frames_asking(tc, "missing-drawn", true, 20);
+    CHECK(bs_textures_art_ready(tc, "missing-drawn"));
+    CHECK(!bs_textures_art_ready(tc, "missing-drawn")); /* already looked for again: nothing changed */
+    frames_asking(tc, "missing-prefetched", false, 20);
+    CHECK(bs_textures_art_ready(tc, "missing-prefetched"));
+    bs_textures_destroy(tc);
+}
+
+static void case_art_ready_unknown_or_stale_asks_for_none(void)
+{
+    bs_textures *tc = new_textures();
+    CHECK(!bs_textures_art_ready(tc, "never-asked"));
+    frames_asking(tc, "missing-stale", true, 20);
+    tex_begin(tc, BS_UPLOAD_BUDGET_IDLE_MS); /* a frame that doesn't ask for it */
+    tex_end(tc);
+    CHECK(!bs_textures_art_ready(tc, "missing-stale"));
+    CHECK(!bs_textures_art_ready(tc, "missing-stale")); /* and it changed: it is wanted again, not missing */
+    bs_textures_destroy(tc);
+}
+
+/* The load in flight when its art is made finds no file: only a frame asks
+ * for it again, so the pump says one is due. */
+static bool no_file_while_made(bool asked_last)
+{
+    bs_textures *tc = new_textures();
+    rgl_hold(true);
+    tex_begin(tc, BS_UPLOAD_BUDGET_IDLE_MS);
+    bs_textures_get(tc, "held-missing-card", BS_ART_CARD);
+    tex_end(tc); /* dispatched: its read waits */
+    double t0 = now_ms();
+    while (rgl_held_reads() < 1 && now_ms() - t0 < 2000)
+        usleep(1000);
+    CHECK_INT(rgl_held_reads(), 1);
+    CHECK(bs_textures_art_ready(tc, "held-missing-card")); /* queued, and drawn in the last frame */
+    if (!asked_last) { /* a frame that doesn't ask for it */
+        tex_begin(tc, BS_UPLOAD_BUDGET_IDLE_MS);
+        tex_end(tc);
+    }
+    rgl_hold(false);
+    t0 = now_ms();
+    while (!bs_textures_uploads_pending(tc) && now_ms() - t0 < 2000)
+        usleep(1000);
+    bool shown = bs_textures_pump(tc, now_ms(), BS_UPLOAD_BUDGET_IDLE_MS);
+    bs_textures_destroy(tc);
+    return shown;
+}
+
+static void case_no_file_while_made_asks_for_a_frame_when_asked(void)
+{
+    CHECK(no_file_while_made(true));
+    CHECK(!no_file_while_made(false));
+}
+
 /* ---- textures.c: the pool and the resident cap (UR-16) ---------------------- */
 
 /* Bytes of the GL textures alive now that are w x h (any level count). */
@@ -822,6 +1030,321 @@ static void case_pool_bytes(void)
     CHECK_AT(bytes <= cap + (24u << 20), __FILE__, __LINE__, "%.0f MB of backdrops on the GPU, over the cap by %.0f MB",
              (double)bytes / 1048576.0, ((double)bytes - (double)cap) / 1048576.0);
     bs_textures_destroy(tc);
+}
+
+/* ---- textures.c: the guards that are no longer switches (ticket 154) ------- */
+
+/* With the three switches the winbox session settled set to 0 (as an
+ * old shell or a test script might still export them), the guards still
+ * run: the staging ring made in the first frame, so the first cards'
+ * storage is made after it; the covered screen's art kept across playback
+ * however far over the cap; storage for the return made before the first
+ * frame back. */
+static void case_guards_without_switches(void)
+{
+    setenv("BIGSCREEN_EXP_STORAGE_WARMUP", "0", 1);
+    setenv("BIGSCREEN_EXP_PIN_COVERED", "0", 1);
+    setenv("BIGSCREEN_EXP_RETURN_STORAGE", "0", 1);
+    bs_textures *tc = new_textures();
+    int made_before = first_cards_made;
+    tex_begin(tc, 50.0); /* the first frame: no art asked for yet */
+    tex_end(tc);
+    bs_textures_first_frame_shown(tc);
+    int first_cards = first_cards_made - made_before;
+    /* 30 backdrops on screen at 4K (a cap of 384 MB), then playback. */
+    char h[32];
+    int loaded = 0;
+    for (int f = 0; f < 2000 && loaded < 30; f++) {
+        bs_textures_set_framebuffer(tc, 3840, 2160);
+        bs_textures_begin_frame(tc, now_ms(), 50.0);
+        loaded = 0;
+        for (int i = 0; i < 30; i++) {
+            snprintf(h, sizeof h, "backdrop%d", i);
+            loaded += bs_textures_get(tc, h, BS_ART_BACKDROP) != NULL;
+        }
+        tex_end(tc);
+        usleep(2000);
+    }
+    bs_textures_cover(tc, true);
+    for (int f = 0; f < 5; f++) { /* during the film: nothing asked for, the cap 192 MB (1080p) */
+        tex_begin(tc, 50.0);
+        tex_end(tc);
+    }
+    bs_textures_cover(tc, false);
+    bs_textures_counts counts;
+    bs_textures_read_counts(tc, &counts);
+    bs_textures_set_framebuffer(tc, 3840, 2160);
+    bs_textures_begin_frame(tc, now_ms(), 50.0);
+    int kept = 0;
+    for (int i = 0; i < 30; i++) {
+        snprintf(h, sizeof h, "backdrop%d", i);
+        kept += bs_textures_get(tc, h, BS_ART_BACKDROP) != NULL;
+    }
+    tex_end(tc);
+    bs_textures_destroy(tc);
+    unsetenv("BIGSCREEN_EXP_STORAGE_WARMUP");
+    unsetenv("BIGSCREEN_EXP_PIN_COVERED");
+    unsetenv("BIGSCREEN_EXP_RETURN_STORAGE");
+    fprintf(stderr, "  with the three switches at 0: first cards' storage made %d times; %d of %d backdrops loaded, %d "
+                    "still drawn in the first frame back; return storage %.2f ms (-1 = none)\n",
+            first_cards, loaded, 30, kept, counts.return_storage_ms);
+    CHECK_INT(first_cards, 1);
+    CHECK_INT(loaded, 30);
+    CHECK_INT(kept, 30);
+    CHECK(counts.return_storage_ms >= 0);
+}
+
+/* ---- upload_loop.c alone: synthetic pixels, no loaders (D-textures 3b) ------- */
+
+/* A w x h RGBA image whose every byte says where it is, with its mip chain
+ * (as a loader makes it for loop uploads). */
+static bs_texture_load synthetic_load(int w, int h)
+{
+    bs_texture_load l = {.io_slot = -1};
+    l.pixels = bs_image_new(w, h, 4);
+    for (size_t i = 0; i < (size_t)w * h * 4; i++)
+        l.pixels.px[i] = (unsigned char)(i * 7 + i / 4093);
+    l.levels = bs_image_add_mips(&l.pixels);
+    l.mips = true;
+    l.bytes = bs_image_mip_offset(w, h, l.levels);
+    return l;
+}
+
+typedef struct uploader {
+    bs_texture_pool *pool;
+    bs_textures_stats *stats;
+    bs_upload_loop *u;
+} uploader;
+
+static uploader uploader_new(void)
+{
+    uploader up = {.pool = bs_texture_pool_create(), .stats = bs_textures_stats_create()};
+    up.u = bs_upload_loop_create(up.pool, up.stats);
+    return up;
+}
+
+static void uploader_free(uploader *up)
+{
+    bs_upload_loop_destroy(up->u);
+    bs_texture_pool_destroy(up->pool);
+    bs_textures_stats_destroy(up->stats);
+}
+
+/* Starts l and copies it all, max_bytes a chunk, frame after frame (each
+ * frame retired with glFinish first); returns the frames it took, -1 if it
+ * didn't finish in 1000. */
+static int upload_all(uploader *up, bs_texture_load *l, size_t max_bytes)
+{
+    double ms;
+    bool no_ring;
+    for (int f = 0; f < 1000; f++) {
+        glFinish();
+        int frames;
+        bs_upload_loop_retire(up->u, 8, &frames);
+        if (!bs_upload_loop_can_begin(up->u, &no_ring))
+            return -1;
+        bs_upload_loop_begin(up->u);
+        if (f == 0)
+            bs_upload_loop_start(up->u, l, 1, &ms);
+        bs_upload_chunk r = BS_UPLOAD_MORE;
+        bs_texture_load *done = NULL;
+        for (int k = 0; k < 4 && r == BS_UPLOAD_MORE; k++)
+            r = bs_upload_loop_chunk(up->u, max_bytes, &done);
+        bs_upload_loop_end(up->u);
+        if (r == BS_UPLOAD_LAST)
+            return f + 1;
+    }
+    return -1;
+}
+
+static void case_every_row_of_every_level_arrives(void)
+{
+    uploader up = uploader_new();
+    bs_texture_load l = synthetic_load(240, 360);
+    int frames = upload_all(&up, &l, 32 * 1024);
+    glFinish();
+    int bad_levels = 0;
+    unsigned char *back = malloc(240 * 360 * 4);
+    glBindTexture(GL_TEXTURE_2D, l.tex.id);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    for (int lv = 0; lv < l.levels; lv++) {
+        int w = 240 >> lv > 0 ? 240 >> lv : 1, h = 360 >> lv > 0 ? 360 >> lv : 1;
+        glGetTexImage(GL_TEXTURE_2D, lv, GL_RGBA, GL_UNSIGNED_BYTE, back);
+        bad_levels += memcmp(back, l.pixels.px + bs_image_mip_offset(240, 360, lv), (size_t)w * h * 4) != 0;
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    free(back);
+    fprintf(stderr, "  240x360 with %d levels, 32 KB chunks: %d frames; %d levels differ\n", l.levels, frames, bad_levels);
+    CHECK(frames > 1);
+    CHECK_INT(bad_levels, 0);
+    GLuint id = l.tex.id;
+    glDeleteTextures(1, &id);
+    bs_image_free(&l.pixels);
+    uploader_free(&up);
+}
+
+static void case_an_image_is_not_finished_before_its_fence(void)
+{
+    uploader up = uploader_new();
+    bs_texture_load l = synthetic_load(64, 64);
+    bool no_ring;
+    double ms;
+    CHECK(bs_upload_loop_can_begin(up.u, &no_ring));
+    bs_upload_loop_begin(up.u);
+    bs_upload_loop_start(up.u, &l, 1, &ms);
+    bs_texture_load *done = NULL;
+    bs_upload_chunk r = BS_UPLOAD_MORE;
+    for (int k = 0; k < 20 && r == BS_UPLOAD_MORE; k++) /* a chunk is rows of one level */
+        r = bs_upload_loop_chunk(up.u, 1 << 20, &done);
+    CHECK_INT(r, BS_UPLOAD_LAST);
+    CHECK(done == &l);
+    CHECK(!bs_upload_loop_busy(up.u));
+    bs_upload_loop_end(up.u);
+    CHECK_INT(bs_upload_loop_fences_out(up.u), 1);
+    int frames = 0;
+    /* The fence was never flushed: it can't have signalled. */
+    CHECK(bs_upload_loop_retire(up.u, 8, &frames) == NULL);
+    CHECK_INT(frames, 0);
+    glFinish();
+    CHECK(bs_upload_loop_retire(up.u, 8, &frames) == &l);
+    CHECK_INT(frames, 1);
+    CHECK(bs_upload_loop_retire(up.u, 8, &frames) == NULL); /* reported once */
+    CHECK_INT(bs_upload_loop_fences_out(up.u), 0);
+    GLuint id = l.tex.id;
+    glDeleteTextures(1, &id);
+    bs_image_free(&l.pixels);
+    uploader_free(&up);
+}
+
+static void case_the_ring_wraps_and_refuses_when_full(void)
+{
+    uploader up = uploader_new();
+    bs_texture_load l = synthetic_load(2048, 2048); /* 21 MB with its mips: more than the 16 MB ring */
+    bool no_ring;
+    double ms;
+    CHECK(bs_upload_loop_can_begin(up.u, &no_ring));
+    bs_upload_loop_begin(up.u);
+    bs_upload_loop_start(up.u, &l, 1, &ms);
+    bs_texture_load *done = NULL;
+    bs_upload_chunk r = BS_UPLOAD_MORE;
+    int chunks = 0;
+    while (r == BS_UPLOAD_MORE && chunks < 1000) {
+        r = bs_upload_loop_chunk(up.u, 256 * 1024, &done);
+        chunks += r == BS_UPLOAD_MORE;
+    }
+    CHECK_INT(r, BS_UPLOAD_RING_FULL);
+    bs_upload_loop_end(up.u);
+    fprintf(stderr, "  %d chunks of 256 KB before the ring was full\n", chunks);
+    CHECK(chunks >= 60 && chunks <= 64);
+    /* The frame retired: its space is free again, and the next chunk goes. */
+    glFinish();
+    int frames = 0;
+    bs_upload_loop_retire(up.u, 8, &frames);
+    CHECK_INT(frames, 1);
+    CHECK(bs_upload_loop_can_begin(up.u, &no_ring));
+    bs_upload_loop_begin(up.u);
+    CHECK_INT(bs_upload_loop_chunk(up.u, 256 * 1024, &done), BS_UPLOAD_MORE);
+    bs_upload_loop_end(up.u);
+    glFinish();
+    bs_upload_loop_retire(up.u, 8, &frames);
+    GLuint id = l.tex.id;
+    glDeleteTextures(1, &id);
+    bs_image_free(&l.pixels);
+    uploader_free(&up);
+}
+
+static void case_a_pooled_texture_is_taken_and_new_storage_is_reported(void)
+{
+    uploader up = uploader_new();
+    bs_texture_load a = synthetic_load(240, 360), b = synthetic_load(240, 360);
+    double ms;
+    CHECK(bs_upload_loop_has_storage(up.u));
+    CHECK(!bs_upload_loop_pooled(up.u, &a));
+    CHECK(bs_upload_loop_start(up.u, &a, 1, &ms)); /* new storage */
+    CHECK(bs_upload_loop_costs(up.u)->made_frame == 2);
+    bs_texture_pool_put(up.pool, a.tex, a.levels); /* dropped: storage kept */
+    CHECK(bs_upload_loop_pooled(up.u, &b));
+    CHECK(!bs_upload_loop_start(up.u, &b, 5, &ms)); /* took it */
+    CHECK(b.tex.id == a.tex.id);
+    CHECK(bs_upload_loop_costs(up.u)->made_frame == 2);
+    GLuint id = b.tex.id;
+    glDeleteTextures(1, &id);
+    bs_image_free(&a.pixels);
+    bs_image_free(&b.pixels);
+    uploader_free(&up);
+}
+
+static void case_premade_storage_is_what_the_first_upload_takes(void)
+{
+    uploader up = uploader_new();
+    bs_texture_load l = synthetic_load(240, 360);
+    double ms;
+    unsigned id = bs_upload_loop_premake(up.u, 240, 360, l.levels, &ms);
+    CHECK(id != 0);
+    CHECK(!bs_upload_loop_start(up.u, &l, 1, &ms));
+    CHECK(l.tex.id == id);
+    GLuint gid = l.tex.id;
+    glDeleteTextures(1, &gid);
+    bs_image_free(&l.pixels);
+    uploader_free(&up);
+}
+
+/* ---- gfx_prof.c: per-layer GPU time (D-textures stage 2b) ------------------ */
+
+static double layer_ms[BS_GFX_LAYER_COUNT];
+static int layer_frames;
+
+static void layer_cb(void *ctx, int tag, const double ms[BS_GFX_LAYER_COUNT])
+{
+    (void)ctx;
+    (void)tag;
+    for (int i = 0; i < BS_GFX_LAYER_COUNT; i++)
+        layer_ms[i] += ms[i];
+    layer_frames++;
+}
+
+/* scene_t.c's frame (variant 1: the rail's drawer open), timed at level 2:
+ * the backdrop, the card art, the ring and the rail take GPU time; text,
+ * which it doesn't draw, takes none. Runs last: profiling stays on. */
+static void case_layer_times(void)
+{
+    const unsigned char grey[4] = {90, 90, 90, 255}, red[4] = {200, 30, 30, 255};
+    GLuint bd = solid_texture(grey), art = solid_texture(red);
+    bs_gfx_prof_enable(2);
+    memset(layer_ms, 0, sizeof layer_ms);
+    layer_frames = 0;
+    for (int f = 0; f < 4; f++) {
+        bs_gfx_prof_frame_begin(f);
+        bs_gfx_begin(1280, 720, bs_view_fit(1280, 720), BS_COLOR_BG);
+        bs_rect panel = {0, 0, 300, BS_CANVAS_H};
+        bs_gfx_set_occluder(&panel);
+        bs_gfx_backdrop(bd, 2, 2, 1.0f, 0.8f, 0);
+        bs_gfx_hgradient((bs_rect){0, 0, BS_CANVAS_W, BS_CANVAS_H}, (bs_color){0, 0, 0, 0.8f}, (bs_color){0, 0, 0, 0.1f});
+        bs_rect clip = {320, 560, 1600, 420};
+        bs_gfx_clip(&clip);
+        for (int i = 0; i < 6; i++)
+            bs_gfx_image((bs_rect){340 + i * 300.0f, 600, 280, 320}, 12, art, 1.0f);
+        bs_gfx_clip(NULL);
+        bs_gfx_ring((bs_rect){340, 600, 280, 320}, 12, 4, 18, (bs_color){1, 0.7f, 0.2f, 1});
+        bs_gfx_prof_layer(BS_GFX_LAYER_RAIL);
+        bs_gfx_rrect(panel, 0, (bs_color){0.1f, 0.1f, 0.12f, 1}, (bs_color){0.1f, 0.1f, 0.12f, 1});
+        bs_gfx_prof_layer(BS_GFX_LAYER_AUTO);
+        bs_gfx_end();
+        bs_gfx_prof_frame_end();
+    }
+    glFinish();
+    bs_gfx_prof_poll(layer_cb, NULL);
+    fprintf(stderr, "  %d frames timed: backdrop %.3f, card art %.3f, ring %.3f, rail %.3f, text %.3f ms\n",
+            layer_frames, layer_ms[BS_GFX_LAYER_BACKDROP], layer_ms[BS_GFX_LAYER_ART], layer_ms[BS_GFX_LAYER_RING],
+            layer_ms[BS_GFX_LAYER_RAIL], layer_ms[BS_GFX_LAYER_TEXT]);
+    CHECK_INT(layer_frames, 4);
+    CHECK(layer_ms[BS_GFX_LAYER_BACKDROP] > 0);
+    CHECK(layer_ms[BS_GFX_LAYER_ART] > 0);
+    CHECK(layer_ms[BS_GFX_LAYER_RING] > 0);
+    CHECK(layer_ms[BS_GFX_LAYER_RAIL] > 0);
+    CHECK(layer_ms[BS_GFX_LAYER_TEXT] == 0);
+    glDeleteTextures(1, &bd);
+    glDeleteTextures(1, &art);
 }
 
 /* ---- The glyph atlas when full (UR-11; atlas_t.c) --------------------------- */
@@ -889,9 +1412,23 @@ static const gl_case cases[] = {
     {"fb_grows_fenced", case_fb_grows_fenced, NULL},
     {"bad_file", case_bad_file, NULL},
     {"pool_bytes", case_pool_bytes, NULL},
+    {"guards_without_switches", case_guards_without_switches, NULL},
     {"home_shown_first", case_home_shown_first, NULL},
     {"home_prefetched_first", case_home_prefetched_first, NULL},
-    {"pump_idle", case_pump_idle, "UR-4"},
+    {"pump_idle", case_pump_idle, NULL},
+    {"pump_idle_card_shown", case_pump_idle_card_shown, NULL},
+    {"prefetch_over_cap_stops_the_pump_until_a_frame", case_prefetch_over_cap_stops_the_pump_until_a_frame, NULL},
+    {"a_finished_load_restarts_the_pump", case_a_finished_load_restarts_the_pump, NULL},
+    {"art_ready_drawn_or_prefetched_asks_for_a_frame", case_art_ready_drawn_or_prefetched_asks_for_a_frame, NULL},
+    {"art_ready_unknown_or_stale_asks_for_none", case_art_ready_unknown_or_stale_asks_for_none, NULL},
+    {"no_file_while_made_asks_for_a_frame_when_asked", case_no_file_while_made_asks_for_a_frame_when_asked, NULL},
+    {"every_row_of_every_level_arrives", case_every_row_of_every_level_arrives, NULL},
+    {"an_image_is_not_finished_before_its_fence", case_an_image_is_not_finished_before_its_fence, NULL},
+    {"the_ring_wraps_and_refuses_when_full", case_the_ring_wraps_and_refuses_when_full, NULL},
+    {"a_pooled_texture_is_taken_and_new_storage_is_reported", case_a_pooled_texture_is_taken_and_new_storage_is_reported,
+     NULL},
+    {"premade_storage_is_what_the_first_upload_takes", case_premade_storage_is_what_the_first_upload_takes, NULL},
+    {"layer_times", case_layer_times, NULL}, /* last: profiling stays on */
 };
 
 static bool chosen(int argc, char **argv, const char *name)

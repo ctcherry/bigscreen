@@ -82,30 +82,6 @@ bool bs_prefetch_drop_decoded(uint64_t frame, uint64_t last_wanted, bool shown)
     return !shown && last_wanted + BS_PREFETCH_KEEP_FRAMES < frame;
 }
 
-int bs_prefetch_near(const bs_prefetch_track *t, int first, int last, int count)
-{
-    if (count <= 0 || last < first)
-        return 0;
-    int dir = bs_prefetch_dir(t);
-    if ((dir > 0 && last >= count - 1) || (dir < 0 && first <= 0))
-        dir = -dir;
-    int room = dir > 0 ? count - 1 - last : first;
-    return room < BS_PREFETCH_NEAR_SLOTS ? (room > 0 ? room : 0) : BS_PREFETCH_NEAR_SLOTS;
-}
-
-bool bs_prefetch_deep_may_start(int deep_busy, int loaders)
-{
-    return deep_busy < (loaders > 1 ? loaders - 1 : 1);
-}
-
-int bs_prefetch_preempt(int queued, int max, int wanted, int deep_queued)
-{
-    int short_by = queued + wanted - max;
-    if (short_by <= 0)
-        return 0;
-    return short_by < deep_queued ? short_by : deep_queued;
-}
-
 bool bs_prefetch_directed(int env, int fb_w, int fb_h)
 {
     return env >= 0 ? env == 1 : (long)fb_w * fb_h <= BS_PREFETCH_AUTO_MAX_PIXELS;

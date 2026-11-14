@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "core/util.h"
+#include "platform/switches.h"
 #include "ui/accent.h"
 #include "ui/gfx.h"
 #include "ui/help_overlay.h"
@@ -62,8 +63,7 @@ bool bs_renderer_prewarm(bs_renderer *r)
 {
     if (bs_gfx_prewarm())
         return true;
-    const char *exp = getenv("BIGSCREEN_EXP_GLYPH_PREWARM");
-    return !(exp && strcmp(exp, "0") == 0) && bs_text_prewarm(r->text, 2.0);
+    return bs_switch_on("BIGSCREEN_EXP_GLYPH_PREWARM") && bs_text_prewarm(r->text, 2.0);
 }
 
 void bs_renderer_destroy(bs_renderer *r)
@@ -222,17 +222,12 @@ void bs_renderer_draw(bs_renderer *r, const bs_screen_model *model, int fb_w, in
 
 double bs_renderer_animations_end(const bs_renderer *r, double now_ms)
 {
-    double end = tweens_end(r, now_ms);
-    /* Decoded art waiting for upload keeps frames coming, unless it is
-     * pumped between frames (bs_renderer_pump_uploads). */
-    if (!bs_textures_pumping(r->textures) && bs_textures_uploads_pending(r->textures) && end < now_ms + 1)
-        end = now_ms + 1;
-    return end;
+    return tweens_end(r, now_ms);
 }
 
 bool bs_renderer_uploads_pending(const bs_renderer *r)
 {
-    return bs_textures_pumping(r->textures) && bs_textures_uploads_pending(r->textures);
+    return bs_textures_uploads_pending(r->textures);
 }
 
 bool bs_renderer_pump_uploads(bs_renderer *r, double now_ms)
@@ -242,7 +237,7 @@ bool bs_renderer_pump_uploads(bs_renderer *r, double now_ms)
 
 void bs_renderer_first_frame_shown(bs_renderer *r) { bs_textures_first_frame_shown(r->textures); }
 
-void bs_renderer_art_ready(bs_renderer *r, const char *handle) { bs_textures_art_ready(r->textures, handle); }
+bool bs_renderer_art_ready(bs_renderer *r, const char *handle) { return bs_textures_art_ready(r->textures, handle); }
 
 bs_textures *bs_renderer_textures(bs_renderer *r) { return r->textures; }
 

@@ -5,7 +5,7 @@
 #
 #   tests/e2e/smoke.sh <bigscreen binary> <source root> <scenario>
 #
-# Scenarios: browse, play-stop, pointer-window (below). Asserts that the app
+# Scenarios: browse, play-stop, pointer-window, idle-sync (below). Asserts that the app
 # exits 0, writes a PNG of the expected size, logs no `error` line and no
 # unknown action, and that no sanitizer printed anything. No picture is
 # compared. Exits 77 (skipped) when a program it needs is missing.
@@ -60,6 +60,15 @@ pointer-window)
     ACTIONS+=",back,wait:600,size:1600x900,wait:800,toggle_fullscreen,wait:1000,toggle_fullscreen,wait:1000"
     ACTIONS+=",move:300:300"
     SIZE=1600x900
+    ;;
+idle-sync)
+    # Home left alone while the launch's light sync of both sources
+    # answers, after --sync-once stored the same catalog: the answers
+    # change nothing, so they draw nothing (D-loop step 3: a wake never
+    # draws by itself). Checked on the exit line `wakes:` (below).
+    ACTIONS="wait:4000"
+    SIZE=1280x720
+    IDLE_MAX_FRAMES=40 # the first frames and their fade-ins; ~22 seen
     ;;
 custom)
     # For trying a script by hand: BS_E2E_ACTIONS and BS_E2E_SIZE.
@@ -233,6 +242,22 @@ else:
 EOF
 )
     [ "$got" = "$SIZE" ] || fail "the shot is $got, expected $SIZE"
+fi
+
+# idle-sync: HTTP answers came, and frames stayed at what Home's first
+# frames take (the exit line: "window closed after N frames", then
+# "wakes: http N, ...").
+if [ -n "${IDLE_MAX_FRAMES:-}" ]; then
+    frames=$(sed -n 's/.*window closed after \([0-9]*\) frames.*/\1/p' "$E/run.log" | tail -1)
+    wakes=$(grep -o 'wakes: .*' "$E/run.log" | tail -1)
+    http=$(printf '%s' "$wakes" | sed -n 's/^wakes: http \([0-9]*\),.*/\1/p')
+    echo "smoke: $SCENARIO: ${frames:-?} frames; $wakes"
+    if [ -z "$frames" ] || [ -z "$http" ]; then
+        fail "no frame count or wakes line in the log"
+    else
+        [ "$http" -ge 2 ] || fail "only $http HTTP wakes: the light syncs didn't answer"
+        [ "$frames" -le "$IDLE_MAX_FRAMES" ] || fail "$frames frames while idle (at most $IDLE_MAX_FRAMES)"
+    fi
 fi
 
 if [ ${#FAILS[@]} -gt 0 ]; then

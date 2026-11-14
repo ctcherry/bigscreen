@@ -38,6 +38,12 @@ extern atomic_int rgl_wakes;
 /* bs_artwork_hurry calls so far: [1] for keys starting "bad-", [0] the rest. */
 extern atomic_int rgl_hurries[2];
 
+/* The art store's reads of keys starting "held-" wait while the hold is
+ * on, then go on as for the rest of the key ("held-missing-x" has no
+ * file). rgl_held_reads counts the reads waiting now. */
+void rgl_hold(bool on);
+int rgl_held_reads(void);
+
 /* Unsets every BIGSCREEN_* variable, so a developer's experiment switches
  * don't change what the tests see. */
 void rgl_clean_env(void);
