@@ -695,21 +695,48 @@ static void test_the_loop_minimised_mid_film_pauses_it_and_restored_stays_paused
     test_env_free(env);
 }
 
+/* Whether the allocator holds freed memory back (AddressSanitizer's
+ * quarantine), so a new core never lands at the old core's address. */
+#if defined(__SANITIZE_ADDRESS__)
+#define FREED_MEMORY_HELD 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define FREED_MEMORY_HELD 1
+#endif
+#endif
+#ifndef FREED_MEMORY_HELD
+#define FREED_MEMORY_HELD 0
+#endif
+
 /* Try again while minimised (ticket 234): the old core closes before the
- * new one opens, as app_restart does, so the allocator may well hand back
- * the same address. The new core starts out presenting and is told. */
+ * new one opens, as app_restart does, so the allocator may hand back the
+ * same address. Tried again until it does (Codex R4A-2): each new core has
+ * a new id and is told, and one of them at the old core's address must
+ * come up, or an id taken from the address would go unnoticed. Without
+ * reuse (AddressSanitizer's quarantine) that part is skipped, said so. */
 static void test_a_new_core_is_told_even_at_the_old_cores_address(void)
 {
     test_env *env = test_env_new();
     start(env);
     bs_loop_told told = {0};
     CHECK_INT(loop_for(env, &told, 500, true, false), 1); /* minimised: told once */
-    const void *old = env->core;
-    test_env_start(env); /* Try again */
-    if (env->core == old)
-        fprintf(stderr, "the new core has the old core's address\n");
-    CHECK_INT(loop_pass(env, &told, true, false), BS_LOOP_TELL_NOT_PRESENTING);
-    CHECK_INT(loop_for(env, &told, 500, true, false), 0);
+    bool reused = false;
+    int tries = 0;
+    for (; tries < 64 && !reused; tries++) {
+        const void *old = env->core;
+        uint64_t old_id = bs_core_id(env->core);
+        test_env_start(env); /* Try again */
+        reused = env->core == old;
+        CHECK(bs_core_id(env->core) != old_id);
+        CHECK_INT(loop_pass(env, &told, true, false), BS_LOOP_TELL_NOT_PRESENTING);
+        CHECK_INT(loop_for(env, &told, 300, true, false), 0);
+    }
+    if (reused)
+        fprintf(stderr, "the new core had the old core's address after %d tries\n", tries);
+    else if (FREED_MEMORY_HELD)
+        fprintf(stderr, "skipped: the address isn't reused under AddressSanitizer (%d tries)\n", tries);
+    else
+        CHECK_AT(reused, __FILE__, __LINE__, "no new core had the old core's address in %d tries", tries);
     test_env_free(env);
 }
 
