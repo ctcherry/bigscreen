@@ -4,3 +4,4 @@
 /packaging/windows/out/
 /.bigscreen-commit
 /bigscreen-bench.json
+__pycache__/

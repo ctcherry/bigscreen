@@ -12,6 +12,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "cli_harness.h"
 
@@ -26,6 +27,12 @@ void cli_os_delete_tree(const char *root);
 bool cli_os_mkdir(const char *path);
 /* Sets a file's POSIX mode bits (Windows: the read-only bit at most). */
 void cli_os_chmod(const char *path, unsigned mode);
+/* fopen, remove and rename for UTF-8 paths (Windows: _wfopen, _wremove,
+ * _wrename, so a non-ASCII name means the same file under any ANSI code
+ * page, as in a temp dir under C:\Users\Zoë). */
+FILE *cli_os_fopen(const char *path, const char *mode);
+int cli_os_remove(const char *path);
+int cli_os_rename(const char *from, const char *to);
 void cli_os_sleep_ms(int ms);
 
 /* Fills in the env's folders under env->home: the XDG dirs on POSIX,

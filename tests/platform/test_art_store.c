@@ -7,6 +7,9 @@
 #include <errno.h>
 #include <png.h>
 #include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -487,39 +490,72 @@ static void test_the_first_launch_imports_the_art_folder(void)
     drop_dirs(&d);
 }
 
-/* Two loaders read while two workers write and delete. Every read is
- * the right bytes or nothing, and at the end the store and the files
- * agree. */
-#define CONC_KEYS 48
+/* Two loaders read while two workers write and delete, all four started
+ * at once from a barrier over a store seeded with every key. Every read is
+ * the right bytes or nothing, a read of a key no worker touches always
+ * finds it, reads succeed while the workers are still writing (the workers
+ * go on until each loader has seen CONC_MIN_OVERLAP of them, or give up
+ * after CONC_ROUNDS * 20), and at the end the store and the files agree. */
+#define CONC_KEYS 48   /* c-0 .. c-47: the workers write and delete these */
+#define CONC_STABLE 16 /* c-48 .. c-63: seeded, then only read */
 #define CONC_ROUNDS 300
+#define CONC_MIN_OVERLAP 50
+
+typedef struct conc_shared {
+    bs_art_store *s;
+    unsigned char *want[CONC_KEYS + CONC_STABLE];
+    size_t want_len[CONC_KEYS + CONC_STABLE];
+    atomic_int arrived;         /* the start barrier */
+    atomic_int writers_running; /* workers not yet done */
+    atomic_int readers_short;   /* loaders still under CONC_MIN_OVERLAP */
+} conc_shared;
 
 typedef struct conc {
-    bs_art_store *s;
+    conc_shared *sh;
     int id;
     int bad;
+    int overlapped; /* reads that found the bytes while a worker ran */
+    int stable_missed;
 } conc;
+
+static void conc_start(conc_shared *sh)
+{
+    atomic_fetch_add(&sh->arrived, 1);
+    while (atomic_load(&sh->arrived) < 4)
+        sched_yield();
+}
 
 static void *conc_reader(void *arg)
 {
     conc *c = arg;
-    bs_art_store_reader *r = bs_art_store_reader_open(c->s);
-    for (int i = 0; i < CONC_ROUNDS * 2; i++) {
-        int k = (i * 13 + c->id * 7) % CONC_KEYS;
+    conc_shared *sh = c->sh;
+    bs_art_store_reader *r = bs_art_store_reader_open(sh->s);
+    conc_start(sh);
+    bool counted = false;
+    for (int i = 0; i < CONC_ROUNDS * 2 || atomic_load(&sh->writers_running) > 0; i++) {
+        int k = (i * 13 + c->id * 7) % (CONC_KEYS + CONC_STABLE);
         char key[32];
         snprintf(key, sizeof key, "c-%d", k);
+        bool writing = atomic_load(&sh->writers_running) > 0;
         unsigned char *bytes = NULL;
         size_t len = 0;
-        int err = bs_art_store_get(c->s, r, key, BS_ART_CARD, &bytes, &len, NULL);
+        int err = bs_art_store_get(sh->s, r, key, BS_ART_CARD, &bytes, &len, NULL);
         if (err == 0) {
-            size_t want_len = 0;
-            unsigned char *want = encoded(BS_ART_CARD, k, &want_len);
-            c->bad += len != want_len || memcmp(bytes, want, len) != 0;
-            free(want);
+            bool right = len == sh->want_len[k] && memcmp(bytes, sh->want[k], len) == 0;
+            c->bad += !right;
+            if (right && writing && ++c->overlapped == CONC_MIN_OVERLAP && !counted) {
+                counted = true;
+                atomic_fetch_sub(&sh->readers_short, 1);
+            }
         } else if (err != ENOENT) {
             c->bad++;
         }
+        if (err != 0 && k >= CONC_KEYS)
+            c->stable_missed++;
         free(bytes);
     }
+    if (!counted)
+        atomic_fetch_sub(&sh->readers_short, 1); /* never: the check fails, but don't hold the workers */
     bs_art_store_reader_close(r);
     return NULL;
 }
@@ -527,20 +563,23 @@ static void *conc_reader(void *arg)
 static void *conc_writer(void *arg)
 {
     conc *c = arg;
-    for (int i = 0; i < CONC_ROUNDS; i++) {
+    conc_shared *sh = c->sh;
+    conc_start(sh);
+    for (int i = 0; i < CONC_ROUNDS || (atomic_load(&sh->readers_short) > 0 && i < CONC_ROUNDS * 20); i++) {
         int k = (i * 5) % (CONC_KEYS / 2) * 2 + c->id; /* each worker its own handles, as the pipeline's */
         char key[32];
         snprintf(key, sizeof key, "c-%d", k);
         if (i % 7 == 6)
-            bs_art_store_remove(c->s, key, BS_ART_CARD);
+            bs_art_store_remove(sh->s, key, BS_ART_CARD);
         else
-            c->bad += !put(c->s, key, BS_ART_CARD, k);
+            c->bad += !put(sh->s, key, BS_ART_CARD, k);
         bool have = false;
         const bs_art_variant v = BS_ART_CARD;
-        bs_art_store_have(c->s, key, &v, 1, &have);
+        bs_art_store_have(sh->s, key, &v, 1, &have);
         if (i % 40 == 39)
-            bs_art_store_idle(c->s); /* the pack compacts (its threshold is lowered for the tests) */
+            bs_art_store_idle(sh->s); /* the pack compacts (its threshold is lowered for the tests) */
     }
+    atomic_fetch_sub(&sh->writers_running, 1);
     return NULL;
 }
 
@@ -548,7 +587,17 @@ static void test_readers_and_writers_run_at_once(void)
 {
     dirs d = make_dirs();
     bs_art_store *s = open_store(&d, K, true);
-    conc c[4] = {{s, 0, 0}, {s, 1, 0}, {s, 0, 0}, {s, 1, 0}};
+    conc_shared sh = {.s = s};
+    atomic_init(&sh.arrived, 0);
+    atomic_init(&sh.writers_running, 2);
+    atomic_init(&sh.readers_short, 2);
+    for (int k = 0; k < CONC_KEYS + CONC_STABLE; k++) {
+        char key[32];
+        snprintf(key, sizeof key, "c-%d", k);
+        CHECK(put(s, key, BS_ART_CARD, k));
+        sh.want[k] = encoded(BS_ART_CARD, k, &sh.want_len[k]);
+    }
+    conc c[4] = {{&sh, 0, 0, 0, 0}, {&sh, 1, 0, 0, 0}, {&sh, 0, 0, 0, 0}, {&sh, 1, 0, 0, 0}};
     pthread_t t[4];
     for (int i = 0; i < 4; i++)
         CHECK(pthread_create(&t[i], NULL, i < 2 ? conc_reader : conc_writer, &c[i]) == 0);
@@ -556,11 +605,15 @@ static void test_readers_and_writers_run_at_once(void)
         pthread_join(t[i], NULL);
     for (int i = 0; i < 4; i++)
         CHECK_INT(c[i].bad, 0);
+    for (int i = 0; i < 2; i++) {
+        CHECK_INT(c[i].stable_missed, 0);
+        CHECK(c[i].overlapped >= CONC_MIN_OVERLAP);
+    }
     bs_art_store_wait_import(s);
     /* The store and the files agree at the end. */
     bs_art_store_reader *r = bs_art_store_reader_open(s);
     int disagree = 0;
-    for (int k = 0; k < CONC_KEYS; k++) {
+    for (int k = 0; k < CONC_KEYS + CONC_STABLE; k++) {
         char key[32];
         snprintf(key, sizeof key, "c-%d", k);
         char *path = bs_art_key_path(d.art, key, BS_ART_CARD);
@@ -568,6 +621,7 @@ static void test_readers_and_writers_run_at_once(void)
         free(path);
         bool there = holds(s, r, key, BS_ART_CARD, k);
         disagree += file != there;
+        free(sh.want[k]);
     }
     CHECK_INT(disagree, 0);
     bs_art_store_stats st;

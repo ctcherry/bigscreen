@@ -140,6 +140,33 @@ bool cli_os_mkdir(const char *path)
     return ok;
 }
 
+FILE *cli_os_fopen(const char *path, const char *mode)
+{
+    wchar_t *w = wide_path(path);
+    wchar_t *wmode = wide(mode);
+    FILE *f = _wfopen(w, wmode);
+    free(w);
+    free(wmode);
+    return f;
+}
+
+int cli_os_remove(const char *path)
+{
+    wchar_t *w = wide_path(path);
+    int r = _wremove(w);
+    free(w);
+    return r;
+}
+
+int cli_os_rename(const char *from, const char *to)
+{
+    wchar_t *wf = wide_path(from), *wt = wide_path(to);
+    int r = _wrename(wf, wt);
+    free(wf);
+    free(wt);
+    return r;
+}
+
 /* Windows has no mode bits: no owner-write bit is the read-only attribute,
  * and that is all. */
 void cli_os_chmod(const char *path, unsigned mode)
