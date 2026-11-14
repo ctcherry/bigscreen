@@ -19,12 +19,13 @@ float bs_help_rows_bottom(size_t navigation_rows, size_t playback_rows, size_t a
     return left > right ? left : right;
 }
 
-bs_help_version_place bs_help_version_place_for(float width)
+bs_help_version_place bs_help_version_place_for(float width, float footer_w)
 {
     bs_help_version_place p;
     p.x = BS_CONTENT_RIGHT - width;
-    p.baseline = BS_HELP_VERSION_Y;
+    p.baseline = BS_HELP_FOOTER_Y;
     float top = p.baseline - BS_HELP_VERSION_SIZE * BS_HELP_INK_ASCENT;
     p.rect = (bs_rect){p.x, top, width, BS_HELP_VERSION_SIZE * (BS_HELP_INK_ASCENT + BS_HELP_INK_DESCENT)};
+    p.fits = p.x - (BS_CONTENT_LEFT + footer_w) >= BS_HELP_VERSION_GAP;
     return p;
 }

@@ -107,11 +107,16 @@ void bs_help_overlay_draw(bs_text *text, const bs_screen_model *model)
     if (h->footer)
         bs_text_draw_wrapped(text, BS_FONT_REGULAR, FOOTER_SIZE, left, FOOTER_Y, width, FOOTER_SIZE * 1.3f, 1,
                              BS_ALIGN_LEFT, h->footer, BS_COLOR_TEXT_DIM);
-    /* The build line in the bottom corner, findable but not prominent
-     * (ticket 164): the core's text, only drawn here. */
+    /* The build line in the bottom corner, on the footer's baseline,
+     * findable but not prominent (ticket 164): the core's text, only drawn
+     * here, and left out rather than run into a footer stretched by a
+     * [keys] remap. */
     if (h->version) {
         float w = bs_text_width(text, BS_FONT_REGULAR, BS_HELP_VERSION_SIZE, h->version);
-        bs_help_version_place p = bs_help_version_place_for(w);
-        bs_text_draw(text, BS_FONT_REGULAR, BS_HELP_VERSION_SIZE, p.x, p.baseline, h->version, BS_COLOR_TEXT_DIM);
+        float footer_w = h->footer ? bs_text_width(text, BS_FONT_REGULAR, FOOTER_SIZE, h->footer) : 0;
+        bs_help_version_place p = bs_help_version_place_for(w, footer_w);
+        if (p.fits)
+            bs_text_draw(text, BS_FONT_REGULAR, BS_HELP_VERSION_SIZE, p.x, p.baseline, h->version,
+                         BS_COLOR_TEXT_DIM);
     }
 }

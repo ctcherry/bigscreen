@@ -856,14 +856,18 @@ static void test_a_scrolling_grid_is_clipped_where_its_first_row_rests(void)
 
 /* ---- The keys overlay's build line (ticket 164) ------------------------------ */
 
-/* The build line sits in the overlay's bottom corner at 1080p and 4K
- * (canvas scale 1 and 2): inside the canvas, between the content edges,
- * below the footer and the key rows (today's counts: 8 navigation, 7
- * playback, 2 app; test_help checks them), and at least 20 pixels tall.
- * Widths are Inter Regular's advances (assets/fonts) at the line's size:
- * today's line, the longest plausible one, and a bound that holds whatever
- * the commit or build type: 80 characters, each as wide as Inter's widest
- * letter ("W", 0.985 em). */
+/* The build line sits in the overlay's bottom right corner at 1080p and 4K
+ * (canvas scale 1 and 2): on the footer's baseline, ending at
+ * BS_CONTENT_RIGHT, inside the safe area, at least BS_HELP_VERSION_GAP
+ * clear of the footer's text, below the key rows (today's counts: 8
+ * navigation, 7 playback, 2 app; test_help checks them), and at least 20
+ * pixels tall. Widths are Inter Regular's advances (assets/fonts) at each
+ * line's size: today's footer, today's build line, and the longest line
+ * the build really produces (a two-digit version, a short commit marked
+ * "+dirty", the date, Meson's longest build type): 37.10 em, 742 canvas
+ * units at 20. Beside today's footer (29.97 em, 839 at 28) that leaves a
+ * gap of 79, 39 more than BS_HELP_VERSION_GAP asks. A footer
+ * stretched by a [keys] remap leaves no room, and the line is left out. */
 static void test_the_build_line_fits_the_keys_overlays_corner(void)
 {
     static const struct {
@@ -871,31 +875,36 @@ static void test_the_build_line_fits_the_keys_overlays_corner(void)
         float em;
     } lines[] = {
         {"bigscreen 0.1.0 (commit 5a3fe30, built 2026-11-13, debug)", 27.66f},
-        {"bigscreen 10.20.30 (commit 0123456789ab+dirty, built 2026-11-13, debugoptimized)", 40.08f},
-        {"any 80 characters", 80 * 0.99f},
+        {"bigscreen 10.20.30 (commit 0123456+dirty, built 2026-11-13, debugoptimized)", 37.10f},
     };
+    /* "Esc, ? or F1 closes this. It also closes by itself after 30 seconds." */
+    const float footer_w = 29.97f * BS_HELP_FOOTER_SIZE;
     static const struct {
         int w, h;
         float scale;
     } displays[] = {{1920, 1080, 1}, {3840, 2160, 2}};
     float rows_bottom = bs_help_rows_bottom(8, 7, 2);
     float footer_top = BS_HELP_FOOTER_Y - BS_HELP_FOOTER_SIZE * BS_HELP_INK_ASCENT;
-    float footer_bottom = BS_HELP_FOOTER_Y + BS_HELP_FOOTER_SIZE * BS_HELP_INK_DESCENT;
     CHECK(footer_top >= rows_bottom); /* the footer itself clears the rows */
     for (size_t d = 0; d < sizeof displays / sizeof displays[0]; d++) {
         bs_view v = bs_view_fit(displays[d].w, displays[d].h);
         CHECK(NEAR(v.scale, displays[d].scale));
         for (size_t i = 0; i < sizeof lines / sizeof lines[0]; i++) {
             float w = lines[i].em * BS_HELP_VERSION_SIZE;
-            bs_help_version_place p = bs_help_version_place_for(w);
+            bs_help_version_place p = bs_help_version_place_for(w, footer_w);
             bs_rect r = p.rect;
-            CHECK_AT(r.x >= BS_CONTENT_LEFT, __FILE__, __LINE__, "%s", lines[i].what);
-            CHECK(NEAR(r.x + r.w, BS_CONTENT_RIGHT)); /* the bottom right corner */
+            CHECK_AT(p.fits, __FILE__, __LINE__, "%s", lines[i].what);
+            CHECK(NEAR(p.baseline, BS_HELP_FOOTER_Y)); /* the footer's baseline */
+            CHECK(NEAR(r.x + r.w, BS_CONTENT_RIGHT));   /* the bottom right corner */
             CHECK(NEAR(p.x, r.x));
-            CHECK_AT(r.y >= footer_bottom, __FILE__, __LINE__, "%s", lines[i].what);
+            CHECK_AT(r.x - (BS_CONTENT_LEFT + footer_w) >= BS_HELP_VERSION_GAP, __FILE__, __LINE__, "%s",
+                     lines[i].what);
+            CHECK(BS_HELP_VERSION_GAP >= 40);
             CHECK(r.y >= rows_bottom);
             CHECK(p.baseline > r.y && p.baseline < r.y + r.h);
-            CHECK(r.y + r.h <= BS_CANVAS_H); /* inside the overlay's edge */
+            /* Inside the safe area. */
+            CHECK(r.x >= BS_SAFE_X && r.x + r.w <= BS_CANVAS_W - BS_SAFE_X);
+            CHECK(r.y >= BS_SAFE_Y && r.y + r.h <= BS_CANVAS_H - BS_SAFE_Y);
             /* In the window's pixels. */
             float px = r.x * v.scale + v.off_x, py = r.y * v.scale + v.off_y;
             CHECK(px >= 0 && py >= 0);
@@ -904,6 +913,8 @@ static void test_the_build_line_fits_the_keys_overlays_corner(void)
             CHECK(BS_HELP_VERSION_SIZE * v.scale >= 20);
         }
     }
+    /* A footer as wide as the row leaves no room: the line is left out. */
+    CHECK(!bs_help_version_place_for(27.66f * BS_HELP_VERSION_SIZE, BS_CONTENT_RIGHT - BS_CONTENT_LEFT).fits);
 }
 
 int main(void)

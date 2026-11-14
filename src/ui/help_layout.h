@@ -5,14 +5,14 @@
  *
  * Two columns between BS_CONTENT_LEFT and BS_CONTENT_RIGHT: navigation on
  * the left, playback then the app on the right; the footer (how it closes)
- * on one line below them, and below that, in the bottom corner, the build
- * line (ticket 164): small and dim, right-aligned at BS_CONTENT_RIGHT in
- * the bottom margin, where the rail and the letter strip also sit outside
- * the safe margin (the Household's displays don't crop).
+ * on one line below them, and on the footer's baseline, right-aligned at
+ * BS_CONTENT_RIGHT, the build line (ticket 164): small and dim, inside the
+ * safe area so a TV that overscans can't crop it.
  */
 #ifndef BS_UI_HELP_LAYOUT_H
 #define BS_UI_HELP_LAYOUT_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 #include "ui/grid_layout.h"
@@ -29,9 +29,10 @@
 #define BS_HELP_ROW_H 58.0f
 #define BS_HELP_FOOTER_SIZE 28.0f
 #define BS_HELP_FOOTER_Y (BS_CANVAS_H - BS_SAFE_Y - 30.0f)
-/* The build line: its size and baseline, 30 above the canvas's bottom. */
+/* The build line: its size, and the least clear gap between the footer's
+ * text and it. It shares the footer's baseline. */
 #define BS_HELP_VERSION_SIZE 20.0f
-#define BS_HELP_VERSION_Y (BS_CANVAS_H - 30.0f)
+#define BS_HELP_VERSION_GAP 40.0f
 /* Inter's line extent (hhea), in ems: no glyph inks above the ascent or
  * below the descent, so a line on baseline b at size s spans
  * [b - s * ASCENT, b + s * DESCENT]. */
@@ -47,13 +48,19 @@ float bs_help_app_heading_y(size_t playback_rows);
 float bs_help_rows_bottom(size_t navigation_rows, size_t playback_rows, size_t app_rows);
 
 /* Where the build line goes: a line `width` wide (bs_text_width at
- * BS_HELP_VERSION_SIZE), ending at BS_CONTENT_RIGHT, on
- * BS_HELP_VERSION_Y; `rect` is its whole line extent. */
+ * BS_HELP_VERSION_SIZE), ending at BS_CONTENT_RIGHT on the footer's
+ * baseline, beside a footer `footer_w` wide (bs_text_width at
+ * BS_HELP_FOOTER_SIZE) drawn from BS_CONTENT_LEFT. `rect` is its whole line
+ * extent; `fits` is whether at least BS_HELP_VERSION_GAP stays clear
+ * between the two. The painter leaves the line out when it doesn't (a
+ * [keys] remap long enough to stretch the footer): it never wraps it or
+ * moves the footer. */
 typedef struct bs_help_version_place {
     float x, baseline;
     bs_rect rect;
+    bool fits;
 } bs_help_version_place;
 
-bs_help_version_place bs_help_version_place_for(float width);
+bs_help_version_place bs_help_version_place_for(float width, float footer_w);
 
 #endif
