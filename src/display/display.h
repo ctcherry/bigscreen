@@ -59,6 +59,12 @@ typedef struct bs_display bs_display;
  * reads every output and mode (a few roundtrips). NULL with *error set to a
  * malloc'd sentence when there is no Wayland compositor to talk to. */
 bs_display *bs_display_connect(const char *socket, char **error);
+/* The same, giving up when the compositor hasn't answered every read
+ * within timeout_ms of the call (< 0: waits as long as it takes, as
+ * bs_display_connect does): NULL with *error set. The Supervisor's
+ * connection (Codex PX-4): a compositor that accepts the connection but
+ * answers nothing must not keep it, and the instance lock, forever. */
+bs_display *bs_display_connect_within(const char *socket, int timeout_ms, char **error);
 void bs_display_disconnect(bs_display *d);
 
 bs_display_backend bs_display_backend_of(const bs_display *d);

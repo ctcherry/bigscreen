@@ -50,6 +50,9 @@ static struct fake {
     bool reads_on_change; /* gone/back found by reading again when told (Windows, ticket 18) */
     const char *other;    /* another Display, or NULL */
     bool other_default;   /* the default is `other` (Windows: the window moved there) */
+    bool windows_ids;     /* Windows' naming (PX-3): ids are \\.\DISPLAY1 (`name`) and \\.\DISPLAY2
+                           * (`other`), names and ids match ignoring case, and a name both share
+                           * is the first's */
     int changed_calls;
     bs_display_presence present;
     /* What was asked. */
@@ -119,29 +122,50 @@ static bool exists(const char *path)
     return stat(path, &st) == 0;
 }
 
-/* The Display `display` names (NULL or "": the default), if it is there. */
-static const char *named(const char *display)
+/* The Displays as slots: 0 is `name`, 1 is `other`. */
+static const char *slot_name(int s) { return s ? fake.other : fake.name; }
+static const char *slot_id(int s)
 {
-    if (!display || !display[0])
-        return fake.other_default && fake.other ? fake.other : fake.gone ? NULL : fake.name;
-    if (!fake.gone && strcmp(display, fake.name) == 0)
-        return fake.name;
-    if (fake.other && strcmp(display, fake.other) == 0)
-        return fake.other;
-    return NULL;
+    if (!fake.windows_ids)
+        return slot_name(s);
+    return s ? "\\\\.\\DISPLAY2" : "\\\\.\\DISPLAY1";
+}
+static bool slot_there(int s) { return s ? fake.other != NULL : !fake.gone; }
+
+static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
+
+static bool same_name(const char *a, const char *b)
+{
+    if (!fake.windows_ids)
+        return strcmp(a, b) == 0;
+    for (; *a && *b; a++, b++)
+        if (lower(*a) != lower(*b))
+            return false;
+    return *a == *b;
 }
 
-static bool names_ours(const char *display) { return named(display) != NULL; }
+/* The slot `display` names (NULL or "": the default), or -1 when it isn't
+ * there. */
+static int slot_of(const char *display)
+{
+    if (!display || !display[0])
+        return fake.other_default && fake.other ? 1 : fake.gone ? -1 : 0;
+    for (int s = 0; s < 2; s++)
+        if (slot_there(s) && (same_name(display, slot_name(s)) || same_name(display, slot_id(s))))
+            return s;
+    return -1;
+}
 
-/* The Displays there now, diffed into `q` (Windows' way, presence.h). */
+static bool names_ours(const char *display) { return slot_of(display) >= 0; }
+
+/* The Displays there now, diffed into `q` by id (Windows' way, presence.h). */
 static size_t fake_read(bs_display_answers *q)
 {
     const char *names[2];
     size_t n = 0;
-    if (!fake.gone)
-        names[n++] = fake.name;
-    if (fake.other)
-        names[n++] = fake.other;
+    for (int s = 0; s < 2; s++)
+        if (slot_there(s))
+            names[n++] = slot_id(s);
     return bs_display_presence_update(&fake.present, names, n, q);
 }
 
@@ -178,8 +202,10 @@ bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_displ
 {
     if (!names_ours(display))
         return false;
+    int slot = slot_of(display);
     *out = (bs_display_os_info){.current = fake.current, .mode_count = fake.mode_count};
-    snprintf(out->name, sizeof out->name, "%s", named(display));
+    snprintf(out->id, sizeof out->id, "%s", slot_id(slot));
+    snprintf(out->name, sizeof out->name, "%s", slot_name(slot));
     snprintf(out->description, sizeof out->description, "Fake TV");
     return true;
 }
@@ -573,6 +599,33 @@ static void test_settle_keeps_the_marker_of_a_switch_that_got_no_answer(void)
     world_end(&w);
 }
 
+/* Codex PX-5: a switch the compositor holds (no answer, no new mode yet),
+ * then quit. The Display still reports the desktop mode, but that is the
+ * last mode heard of, not proof: the switch may still apply. The marker
+ * stays, and nothing is asked. */
+static void test_settle_keeps_the_marker_when_a_switch_got_no_answer_and_no_mode(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    fake.drop = true; /* takes the request, says nothing, applies nothing yet */
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK(exists(w.marker));
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+    watch_log("a switch got no answer; the marker stays");
+    bs_display_adapter_settle(w.a);
+    CHECK(exists(w.marker));
+    CHECK_INT(log_seen, 1);
+    CHECK_INT(fake.restores, 0);
+    /* The held switch applies after all: the marker still puts it back. */
+    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    bs_display_marker m = {0};
+    CHECK_INT(bs_display_marker_read(w.marker, &m), 0);
+    CHECK_INT(m.refresh_mhz, 60000);
+    world_end(&w);
+}
+
 /* XC-1: after settling for "closing" the lock is let go, and a newer
  * instance may switch the Display and write its own marker. Destroy then
  * leaves both alone (ADR 0006, ticket 28). */
@@ -799,6 +852,119 @@ static void test_follow_default_adopts_the_windows_display_only_while_nothing_is
     hotplug(false, "DELL U2720Q");
     CHECK_INT((int)drain(&w), 1);
     CHECK_STR(w.changes, "-DELL U2720Q");
+    world_end(&w);
+}
+
+/* Codex PX-3 (Windows): two Displays with one friendly name (two TVs of a
+ * model), the window on the second. The adapter keeps the Display by its
+ * id (the device), so the switch, the marker, the restore and the gone and
+ * back all go to the second; the friendly name is what the log and the
+ * marker's text say. */
+static void test_two_displays_with_one_name_keep_to_the_one_found(void)
+{
+    fake_reset();
+    fake.windows_ids = true;
+    fake.name = "SONY TV";
+    fake.other = "SONY TV";
+    fake.other_default = true; /* the window is on the second */
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_STR(fake.last_display, "\\\\.\\DISPLAY2");
+    bs_display_marker m = {0};
+    CHECK_INT(bs_display_marker_read(w.marker, &m), 0);
+    CHECK_STR(m.display, "SONY TV");
+    CHECK_STR(m.device, "\\\\.\\DISPLAY2");
+    CHECK_INT((int)drain(&w), 1);
+    fake.other_default = false; /* the default moves; the switched one stays ours */
+    CHECK(w.port->restore_mode(w.port->self, &DESKTOP));
+    CHECK_STR(fake.last_display, "\\\\.\\DISPLAY2");
+    CHECK_INT((int)drain(&w), 1);
+    CHECK(!exists(w.marker));
+    hotplug(false, "\\\\.\\DISPLAY1"); /* the other TV, of the same name */
+    hotplug(false, "\\\\.\\DISPLAY2");
+    hotplug(true, "\\\\.\\DISPLAY2");
+    CHECK_INT((int)drain(&w), 2);
+    CHECK_STR(w.changes, "-SONY TV+SONY TV");
+    world_end(&w);
+}
+
+/* Codex PX-3: BIGSCREEN_OUTPUT names the Display in another case, or by
+ * its device. The backend matches either; the gone and back it reports
+ * (by id) still count as ours, so a Display lost pauses playback. */
+static void test_an_output_given_in_another_case_or_by_device_gets_its_gone_and_back(void)
+{
+    const char *aliases[] = {"kyrel-avr", "\\\\.\\display1"};
+    for (int i = 0; i < 2; i++) {
+        fake_reset();
+        fake.windows_ids = true;
+        fake.sync = true;
+        fake.reads_on_change = true;
+        fake.name = "KYREL-AVR";
+        world w;
+        world_begin(&w);
+        w.a = bs_display_adapter_create(w.dir, aliases[i]);
+        w.port = bs_display_adapter_port(w.a);
+        CHECK(w.port->request_mode(w.port->self, &FILM));
+        CHECK_STR(fake.last_display, "\\\\.\\DISPLAY1");
+        fake.gone = true;
+        bs_display_adapter_displays_changed(w.a);
+        fake.gone = false;
+        bs_display_adapter_displays_changed(w.a);
+        CHECK_INT((int)drain(&w), 3);
+        CHECK_STR(w.changes, "-KYREL-AVR+KYREL-AVR");
+        world_end(&w);
+    }
+}
+
+/* Codex PX-3: a marker names its Display by device as well as by name; one
+ * written before (the name alone) is read by the name: with two Displays
+ * of that name, the first Windows lists (restoring a Display that wasn't
+ * switched puts it at its own desktop mode, which it already has). */
+static void test_the_backstop_finds_a_markers_display_by_device_else_by_name(void)
+{
+    fake_reset();
+    fake.windows_ids = true;
+    fake.name = "SONY TV";
+    fake.other = "SONY TV";
+    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    world w;
+    world_begin(&w);
+    bs_display_marker m = {.display = "SONY TV", .device = "\\\\.\\DISPLAY2", .width = 3840, .height = 2160,
+                           .refresh_mhz = 60000};
+    CHECK_INT(bs_display_marker_write(w.marker, &m), 0);
+    world_create(&w); /* the start-up backstop */
+    CHECK_INT(fake.restores, 1);
+    CHECK_STR(fake.last_display, "\\\\.\\DISPLAY2");
+    CHECK(!exists(w.marker));
+    world_end(&w);
+
+    fake_reset();
+    fake.windows_ids = true;
+    fake.name = "SONY TV";
+    fake.other = "SONY TV";
+    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    world_begin(&w);
+    write_text(w.marker, "version=1\ndisplay=sony tv\nwidth=3840\nheight=2160\nrefresh_mhz=60000\n");
+    world_create(&w);
+    CHECK_INT(fake.restores, 1);
+    CHECK_STR(fake.last_display, "sony tv");
+    CHECK(!exists(w.marker));
+    world_end(&w);
+
+    /* A device gone since (renumbered after a restart): the name. */
+    fake_reset();
+    fake.windows_ids = true;
+    fake.name = "SONY TV";
+    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    world_begin(&w);
+    bs_display_marker moved = {.display = "SONY TV", .device = "\\\\.\\DISPLAY7", .width = 3840, .height = 2160,
+                               .refresh_mhz = 60000};
+    CHECK_INT(bs_display_marker_write(w.marker, &moved), 0);
+    world_create(&w);
+    CHECK_INT(fake.restores, 1);
+    CHECK_STR(fake.last_display, "SONY TV");
     world_end(&w);
 }
 
@@ -1290,6 +1456,7 @@ int main(void)
     RUN(test_destroy_puts_back_a_mode_still_switched);
     RUN(test_a_failed_restore_at_exit_keeps_the_marker);
     RUN(test_settle_keeps_the_marker_of_a_switch_that_got_no_answer);
+    RUN(test_settle_keeps_the_marker_when_a_switch_got_no_answer_and_no_mode);
     RUN(test_destroy_after_settle_leaves_a_newer_instances_marker);
     RUN(test_the_next_start_restores_a_leftover_marker);
     RUN(test_the_backstop_over_a_fake_backend);
@@ -1301,6 +1468,9 @@ int main(void)
     RUN(test_displays_changed_reads_again_and_drains_gone_and_back);
     RUN(test_follow_default_adopts_the_windows_display_only_while_nothing_is_switched);
     RUN(test_follow_default_keeps_a_gone_display_and_an_output);
+    RUN(test_two_displays_with_one_name_keep_to_the_one_found);
+    RUN(test_an_output_given_in_another_case_or_by_device_gets_its_gone_and_back);
+    RUN(test_the_backstop_finds_a_markers_display_by_device_else_by_name);
     RUN(test_the_open_goes_beside_the_window_only_without_a_marker);
     RUN(test_without_a_marker_the_open_runs_on_a_helper_and_the_first_use_joins_it);
     RUN(test_every_entry_point_joins_the_helper_first);

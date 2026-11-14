@@ -17,6 +17,7 @@
 #include "display/backstop.h"
 #include "display/display_os.h"
 #include "display/marker.h"
+#include "osfile/mono.h"
 #include "platform/instance.h"
 
 static volatile sig_atomic_t child_pid;
@@ -64,10 +65,16 @@ static void restore_leftover_mode(void)
     bs_paths_free(&paths);
     struct stat st;
     if (stat(marker, &st) == 0) {
+        /* One deadline for connecting and the restore (Codex PX-4): a
+         * compositor that accepts the connection and answers nothing ends
+         * the wait with the marker kept, so the lock is let go in time
+         * (BS_DISPLAY_CLOSING_HOLD_MS counts this wait once). */
+        int64_t start = bs_mono_ns();
         bs_display_answers answers = {0};
-        bs_display_os *os = bs_display_os_open(&answers, &error);
-        bs_display_restore r = bs_display_restore_marker(os, &answers, marker, BS_DISPLAY_SUPERVISOR_RESTORE_MS,
-                                                         detail, sizeof detail);
+        bs_display_os *os = bs_display_os_open_within(&answers, BS_DISPLAY_SUPERVISOR_RESTORE_MS, &error);
+        int64_t left = BS_DISPLAY_SUPERVISOR_RESTORE_MS - (bs_mono_ns() - start) / 1000000;
+        bs_display_restore r = bs_display_restore_marker(os, &answers, marker, left > 0 ? (int)left : 0, detail,
+                                                         sizeof detail);
         bs_instance_say(r == BS_DISPLAY_RESTORE_FAILED ? "warn" : "info", "after the app exited: %s%s%s", detail,
                         error ? "; " : "", error ? error : "");
         bs_display_os_close(os);

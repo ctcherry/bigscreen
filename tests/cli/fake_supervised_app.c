@@ -17,6 +17,9 @@
  *     exit) and exits 7; with FAKE_APP_PUT_BACK_MS=<ms> its closing order
  *     first "puts the Display back" for that long, appending "putting back"
  *     before and "put back" after (a slow restore, PL-11);
+ *   - FAKE_APP_CLOSE_THEN_WAIT=<path>: the same, but instead of sleeping it
+ *     waits for <path> to exist (the test's release, R2N-3), at most 10 s
+ *     or until its owner has gone, then exits 7;
  *   - otherwise runs the raise listener on the Supervisor's socket, appends
  *     "raise token=<token>" for each request, and on SIGTERM or SIGINT
  *     appends "term <signal>" and exits 3 (SIGHUP has no handler, as in
@@ -177,10 +180,15 @@ int main(void)
     bs_instance_set_wake(wake);
     note("listening %s", listening ? "yes" : "no");
     const char *slow = getenv("FAKE_APP_CLOSE_THEN_SLEEP");
-    if (slow) {
+    const char *release = getenv("FAKE_APP_CLOSE_THEN_WAIT");
+    if (slow || release) {
         bs_instance_closing(getenv("FAKE_APP_PUT_BACK_MS") ? put_back : NULL, NULL);
         note("closing sent");
-        usleep((useconds_t)atoi(slow) * 1000);
+        if (slow)
+            usleep((useconds_t)atoi(slow) * 1000);
+        for (int waited = 0; release && waited < 10000 && access(release, F_OK) != 0 && !owner_gone(owner);
+             waited += 10)
+            usleep(10 * 1000);
         return 7;
     }
     while (!term_signal) {

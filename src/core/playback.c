@@ -500,6 +500,7 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
     case BS_PLAYER_TIME_POS: {
         int64_t old_s = p->position_ms / 1000, old_ms = p->position_ms;
         p->position_ms = bs_pb_ms_of_s(e->number);
+        bs_pb_overlay_on_position(p); /* a seek it reached is over (Codex KP-7) */
         if (p->phase == BS_PLAYBACK_PLAYING)
             p->played = true;
         /* The hung-share watchdog sees it move (ticket 21). */
@@ -602,6 +603,28 @@ bool bs_playback_holds_sync(const bs_playback *p)
 {
     return p->active && (p->phase == BS_PLAYBACK_STARTING || p->phase == BS_PLAYBACK_HOLD ||
                          p->phase == BS_PLAYBACK_PLAYING);
+}
+
+static bool rebind_key(sqlite3 *db, char **key)
+{
+    char *now = *key ? bs_library_episode_key_now(db, *key) : NULL;
+    if (!now)
+        return false;
+    BS_LOG_I("playback", "%s is now %s", *key, now);
+    free(*key);
+    *key = now;
+    return true;
+}
+
+void bs_playback_on_titles_changed(bs_core *core, bs_playback *p)
+{
+    if (!p->active || p->kind != BS_SUBJECT_EPISODE)
+        return;
+    sqlite3 *db = bs_core_library_db(core);
+    rebind_key(db, &p->key);
+    for (size_t i = 0; i < p->covered.count; i++)
+        rebind_key(db, (char **)&p->covered.items[i]);
+    rebind_key(db, &p->next.key);
 }
 
 void bs_playback_note(bs_core *core, bs_playback *p, const char *what)

@@ -385,6 +385,8 @@ endif
 fs = import('fs')
 stamp_expected = fs.exists(meson.project_source_root() / '.git') or \
                  fs.exists(meson.project_source_root() / '.bigscreen-commit')
+# test_cli_supervisor waits out the Supervisor's 10 s deadline once (PX-4).
+cli_test_timeouts = {'test_cli_supervisor': 60}
 foreach name : cli_tests
   exe = executable(name, [files('cli/' + name + '.c'), build_info_h],
     include_directories: src_inc,
@@ -397,6 +399,7 @@ foreach name : cli_tests
     suite: 'cli',
     depends: cli_depends,
     env: cli_env,
+    timeout: cli_test_timeouts.get(name, 30),
   )
 endforeach
 

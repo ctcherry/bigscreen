@@ -91,6 +91,8 @@ struct fc {
     pthread_mutex_t lock;
     pthread_cond_t changed;
     fc_call *calls, **calls_tail;
+    fc_call pause_call; /* fc_pause's, not waited for */
+    bool paused, holding;
     fc_counts counts;
     fc_apply applies[FC_MAX_APPLIES];
 };
@@ -595,6 +597,45 @@ static void fc_run(fc *c, void (*fn)(fc *c, void *arg), void *arg)
         die("write to the call fd");
     pthread_mutex_lock(&c->lock);
     while (!call.done)
+        pthread_cond_wait(&c->changed, &c->lock);
+    pthread_mutex_unlock(&c->lock);
+}
+
+static void do_hold(fc *c, void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&c->lock);
+    c->holding = true;
+    pthread_cond_broadcast(&c->changed);
+    while (c->paused)
+        pthread_cond_wait(&c->changed, &c->lock);
+    c->holding = false;
+    pthread_mutex_unlock(&c->lock);
+}
+
+void fc_pause(fc *c)
+{
+    pthread_mutex_lock(&c->lock);
+    c->paused = true;
+    c->pause_call = (fc_call){.fn = do_hold};
+    *c->calls_tail = &c->pause_call;
+    c->calls_tail = &c->pause_call.next;
+    pthread_mutex_unlock(&c->lock);
+    uint64_t one = 1;
+    if (write(c->call_fd, &one, sizeof one) != sizeof one)
+        die("write to the call fd");
+    pthread_mutex_lock(&c->lock);
+    while (!c->holding)
+        pthread_cond_wait(&c->changed, &c->lock);
+    pthread_mutex_unlock(&c->lock);
+}
+
+void fc_resume(fc *c)
+{
+    pthread_mutex_lock(&c->lock);
+    c->paused = false;
+    pthread_cond_broadcast(&c->changed);
+    while (!c->pause_call.done)
         pthread_cond_wait(&c->changed, &c->lock);
     pthread_mutex_unlock(&c->lock);
 }

@@ -334,6 +334,8 @@ void bs_pb_overlay_paused_changed(bs_core *core, bs_playback *p);
 void bs_pb_overlay_drop_keys(bs_core *core, bs_playback *p);
 /* BS_PLAYER_CHAPTER_LIST; true when the model changed. */
 bool bs_pb_overlay_set_chapters(bs_playback *p, const bs_player_event *e);
+/* A new time-pos is stored: a seek it has reached is over (Codex KP-7). */
+void bs_pb_overlay_on_position(bs_playback *p);
 /* Frees what the overlay holds (from clear_session). */
 void bs_pb_overlay_free(bs_playback *p);
 int64_t bs_pb_overlay_next_deadline_ms(const bs_playback *p);

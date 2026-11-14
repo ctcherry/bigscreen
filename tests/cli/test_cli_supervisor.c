@@ -852,6 +852,31 @@ static void test_a_marker_for_another_display_stays(void)
     fixture_free(&f);
 }
 
+/* Codex PX-4: a wedged compositor (it accepts the connection, then answers
+ * nothing) ends the Supervisor's wait at its deadline, with the marker
+ * kept for the next start; the Supervisor no longer waits for ever while
+ * it holds the lock. */
+static void test_a_wedged_compositor_ends_the_restore_at_its_deadline_and_the_marker_stays(void)
+{
+    fixture f;
+    fixture_init(&f);
+    fc *c = start_compositor(&f, "HDMI-A-2", 3);
+    fc_pause(c);
+    const char *extra[] = {f.log_var, "WAYLAND_DISPLAY=wayland-fake", "FAKE_APP_MARKER=60000", "FAKE_APP_EXIT=kill",
+                           NULL};
+    cli_result r = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    CHECK_INT(r.exit_code, 128 + SIGKILL); /* -1: the harness ended a Supervisor still waiting */
+    CHECK_CONTAINS(r.err, "supervisor: after the app exited: the display-mode marker names HDMI-A-2, which isn't "
+                          "connected; it stays for later; the Wayland compositor didn't answer within 10000 ms");
+    CHECK(access(f.marker, F_OK) == 0);
+    fc_resume(c);
+    fc_sync(c);
+    CHECK_INT(fc_counts_now(c).applies, 0);
+    cli_result_free(&r);
+    fc_stop(c);
+    fixture_free(&f);
+}
+
 /* "closing" (ADR 0006's amendment): the Supervisor puts the Display back
  * while the app still runs, and the restore at its exit is skipped (the
  * ticket-28 rule: after a release, a new instance may own the marker). */
@@ -879,14 +904,18 @@ static void test_closing_puts_the_display_back_while_the_app_still_runs(void)
 }
 
 /* DC-20: after "closing", a marker a newer run writes is that run's; the
- * released Supervisor leaves its Display alone when the old app exits. */
+ * released Supervisor leaves its Display alone when the old app exits. The
+ * old app waits for the test's release, so the newer marker is written
+ * while it still runs (R2N-3): a Supervisor that restored at the exit
+ * anyway would find that marker and put the Display back. */
 static void test_a_released_supervisor_leaves_a_newer_markers_display_alone(void)
 {
     fixture f;
     fixture_init(&f);
     fc *c = start_compositor(&f, "HDMI-A-2", 3);
-    const char *extra[] = {f.log_var, "WAYLAND_DISPLAY=wayland-fake", "FAKE_APP_MARKER=60000",
-                           "FAKE_APP_CLOSE_THEN_SLEEP=1000", NULL};
+    char *release = bs_path_join(BS_PATH_POSIX, f.env->root, "release");
+    char *release_var = bs_xasprintf("FAKE_APP_CLOSE_THEN_WAIT=%s", release);
+    const char *extra[] = {f.log_var, "WAYLAND_DISPLAY=wayland-fake", "FAKE_APP_MARKER=60000", release_var, NULL};
     cli_proc *p = cli_spawn(f.env, fake_bin(), extra, NULL);
     CHECK(cli_wait_for(f.app_log, "closing sent", 5000));
     CHECK(fc_wait_applies(c, 1, 5000));
@@ -898,6 +927,9 @@ static void test_a_released_supervisor_leaves_a_newer_markers_display_alone(void
         cli_os_sleep_ms(10);
     CHECK(access(f.marker, F_OK) != 0);
     cli_write_file(f.marker, "version=1\noutput=HDMI-A-2\nwidth=3840\nheight=2160\nrefresh_mhz=59940\n", 0600);
+    int code = 0;
+    CHECK(!cli_os_proc_wait(cli_proc_os(p), 0, &code)); /* the old app still runs */
+    cli_write_file(release, "", 0600);
     cli_result r = cli_proc_wait(p);
     CHECK_INT(r.exit_code, 7);
     fc_sync(c);
@@ -905,6 +937,8 @@ static void test_a_released_supervisor_leaves_a_newer_markers_display_alone(void
     CHECK(access(f.marker, F_OK) == 0); /* the newer run's */
     cli_result_free(&r);
     fc_stop(c);
+    free(release_var);
+    free(release);
     fixture_free(&f);
 }
 #endif
@@ -939,6 +973,7 @@ int main(void)
     RUN(test_a_display_already_back_only_loses_its_marker);
     RUN(test_a_refused_restore_keeps_the_marker);
     RUN(test_a_marker_for_another_display_stays);
+    RUN(test_a_wedged_compositor_ends_the_restore_at_its_deadline_and_the_marker_stays);
     RUN(test_closing_puts_the_display_back_while_the_app_still_runs);
     RUN(test_a_released_supervisor_leaves_a_newer_markers_display_alone);
 #else

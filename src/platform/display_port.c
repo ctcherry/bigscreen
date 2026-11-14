@@ -41,8 +41,11 @@ struct bs_display_adapter {
     char *marker_path;
     char *shown_marker; /* marker_path as the host shows paths, for the log */
     char *output; /* NULL: the default */
-    /* The Display's name once found (ticket 17): it is the one switched,
-     * and the one whose going and coming back counts. "" = not found yet. */
+    /* The Display once found (ticket 17): it is the one switched, and the
+     * one whose going and coming back counts. Kept by its id, which is
+     * unique (display_os.h, Codex PX-3); its name is for the log. "" = not
+     * found yet. */
+    char id[BS_DISPLAY_NAME_MAX];
     char name[BS_DISPLAY_NAME_MAX];
 
     /* The request in flight (the core keeps at most one). */
@@ -102,9 +105,17 @@ static void gate(bs_display_adapter *a)
 
 static int32_t to_mhz(double hz) { return (int32_t)lround(hz * 1000.0); }
 
-/* The Display's name to look up: `output`, else the one found before,
- * else NULL (the default). */
-static const char *wanted(const bs_display_adapter *a) { return a->output ? a->output : a->name[0] ? a->name : NULL; }
+/* The Display to look up: the one found before (by id), else `output`,
+ * else NULL (the default). `output` is resolved once: it may be an alias
+ * of the id (Windows: the friendly name, in any case). */
+static const char *wanted(const bs_display_adapter *a) { return a->id[0] ? a->id : a->output; }
+
+/* The Display found is ours from now on. */
+static void adopt(bs_display_adapter *a, const bs_display_os_info *info)
+{
+    snprintf(a->id, sizeof a->id, "%s", info->id);
+    snprintf(a->name, sizeof a->name, "%s", info->name[0] ? info->name : info->id);
+}
 
 /* The Display to switch, when it is on and can be switched. */
 static bool find_display(bs_display_adapter *a, bs_display_os_info *out)
@@ -112,8 +123,8 @@ static bool find_display(bs_display_adapter *a, bs_display_os_info *out)
     if (!a->os || !bs_display_os_can_switch(a->os) || !bs_display_os_current_mode(a->os, wanted(a), out) ||
         out->current.width <= 0)
         return false;
-    if (!a->name[0])
-        snprintf(a->name, sizeof a->name, "%s", out->name);
+    if (!a->id[0])
+        adopt(a, out);
     return true;
 }
 
@@ -143,7 +154,7 @@ static bool ask(bs_display_adapter *a, const bs_display_mode *mode, bool restore
     if (a->pending_id || !find_display(a, &info))
         return false;
     bool wrote = false;
-    const char *display = info.name[0] ? info.name : a->output;
+    const char *display = info.id[0] ? info.id : a->output;
     bs_display_os_mode want = {.width = mode->width, .height = mode->height, .refresh_mhz = to_mhz(mode->refresh_hz)};
     bs_display_os_mode pick;
     if (!bs_display_os_find_mode(a->os, display, &want, &pick)) {
@@ -166,6 +177,8 @@ static bool ask(bs_display_adapter *a, const bs_display_mode *mode, bool restore
             bs_display_marker m = {
                 .width = info.current.width, .height = info.current.height, .refresh_mhz = info.current.refresh_mhz};
             snprintf(m.display, sizeof m.display, "%s", info.name);
+            if (strcmp(info.id, info.name) != 0)
+                snprintf(m.device, sizeof m.device, "%s", info.id); /* the id, where the name isn't one */
             int werr = bs_display_marker_write(a->marker_path, &m);
             if (werr) {
                 BS_LOG_E("display", "can't write the display-mode marker %s (%s), so the display isn't switched",
@@ -274,31 +287,39 @@ void bs_display_adapter_follow_default(bs_display_adapter *a)
     if (!a || !a->os || a->output || a->pending_id || !bs_display_os_can_switch(a->os))
         return;
     bs_display_os_info info;
-    if (a->name[0] && !bs_display_os_current_mode(a->os, a->name, &info))
+    if (a->id[0] && !bs_display_os_current_mode(a->os, a->id, &info))
         return; /* ours is gone: it stays ours until it is back */
     bs_display_marker m;
     if (bs_display_marker_read(a->marker_path, &m) != ENOENT) {
         BS_LOG_D("display", "keeping %s: it is switched", a->name[0] ? a->name : "the Display");
         return; /* switched (or an unreadable marker): restore that one first */
     }
-    if (!bs_display_os_current_mode(a->os, NULL, &info) || info.current.width <= 0 || !info.name[0] ||
-        strcmp(info.name, a->name) == 0)
+    if (!bs_display_os_current_mode(a->os, NULL, &info) || info.current.width <= 0 || !info.id[0] ||
+        strcmp(info.id, a->id) == 0)
         return;
     BS_LOG_I("display", "switching %s (%s) from now on, not %s", info.name, info.description,
              a->name[0] ? a->name : "none");
-    snprintf(a->name, sizeof a->name, "%s", info.name);
+    adopt(a, &info);
 }
 
-/* Whether a gone/back event is about our Display. Before one was found, a
- * Display coming back (with no `output` set) becomes ours. */
+/* Whether a gone/back event (by id) is about our Display. Before one was
+ * found, a Display coming back becomes ours if it is `output`'s, or with
+ * no `output`, any. */
 static bool ours(bs_display_adapter *a, const bs_display_answer *r)
 {
-    const char *want = wanted(a);
-    if (want)
-        return strcmp(want, r->display) == 0;
+    if (a->id[0])
+        return strcmp(a->id, r->display) == 0;
     if (r->kind != BS_DISPLAY_ANSWER_BACK || !r->display[0])
         return false;
-    snprintf(a->name, sizeof a->name, "%s", r->display);
+    bs_display_os_info info;
+    bool found = bs_display_os_current_mode(a->os, a->output ? a->output : r->display, &info);
+    if (a->output && (!found || strcmp(info.id, r->display) != 0))
+        return false;
+    if (!found || strcmp(info.id, r->display) != 0) {
+        info = (bs_display_os_info){0}; /* listed by id alone (an output off) */
+        snprintf(info.id, sizeof info.id, "%s", r->display);
+    }
+    adopt(a, &info);
     return true;
 }
 
@@ -344,14 +365,14 @@ static size_t connection_lost(bs_display_adapter *a, void (*deliver)(void *ctx, 
     }
     /* A fresh connection reports nothing as a change: say what differs.
      * With no connection nothing is known, and nothing is said. */
-    const char *name = wanted(a);
-    if (a->os && name) {
+    const char *display = wanted(a);
+    if (a->os && display) {
         bs_display_os_info info;
-        bool present = bs_display_os_current_mode(a->os, name, &info);
+        bool present = bs_display_os_current_mode(a->os, display, &info);
         if (a->ours_gone == present) {
             a->ours_gone = !present;
             if (change) {
-                change(ctx, present, name);
+                change(ctx, present, a->name[0] ? a->name : display);
                 n++;
             }
         }
@@ -379,7 +400,7 @@ size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx
             }
             a->ours_gone = !back;
             if (change) {
-                change(ctx, back, r.display);
+                change(ctx, back, a->name);
                 n++;
             }
             continue;
@@ -416,7 +437,7 @@ static void log_displays(bs_display_adapter *a)
     bs_display_os_info info;
     if (bs_display_os_current_mode(a->os, a->output, &info) && info.current.width > 0) {
         if (bs_display_os_can_switch(a->os))
-            snprintf(a->name, sizeof a->name, "%s", info.name); /* ours from now on (ticket 17) */
+            adopt(a, &info); /* ours from now on (ticket 17) */
         char modes[32] = "";
         if (info.mode_count)
             snprintf(modes, sizeof modes, ", %zu modes", info.mode_count);
@@ -430,7 +451,7 @@ static void log_displays(bs_display_adapter *a)
 
 /* The backstop: a marker left by a run that didn't get to restore (or by
  * a Display that went away while switched, ticket 17). */
-static bs_display_restore restore_leftover(bs_display_adapter *a, const char *when)
+static bs_display_restore restore_leftover_as(bs_display_adapter *a, const char *when, bool unsure)
 {
     char detail[256];
     bs_display_marker leftover;
@@ -444,7 +465,10 @@ static bs_display_restore restore_leftover(bs_display_adapter *a, const char *wh
         return BS_DISPLAY_RESTORE_NONE;
     }
     bs_display_restore r =
-        bs_display_restore_marker(a->os, &a->answers, a->marker_path, ANSWER_TIMEOUT_MS, detail, sizeof detail);
+        unsure ? bs_display_restore_marker_unsure(a->os, &a->answers, a->marker_path, ANSWER_TIMEOUT_MS, detail,
+                                                  sizeof detail)
+               : bs_display_restore_marker(a->os, &a->answers, a->marker_path, ANSWER_TIMEOUT_MS, detail,
+                                           sizeof detail);
     if (r == BS_DISPLAY_RESTORE_NONE)
         return r;
     if (r == BS_DISPLAY_RESTORE_FAILED)
@@ -452,6 +476,11 @@ static bs_display_restore restore_leftover(bs_display_adapter *a, const char *wh
     else
         BS_LOG_I("display", "%s: %s", when, detail);
     return r;
+}
+
+static bs_display_restore restore_leftover(bs_display_adapter *a, const char *when)
+{
+    return restore_leftover_as(a, when, false);
 }
 
 /* ---- Display loss (ticket 17) ---------------------------------------------------- */
@@ -593,15 +622,20 @@ void bs_display_adapter_settle(bs_display_adapter *a)
     if (!a->os)
         return;
     bs_display_os_set_wake(a->os, NULL);
+    bool unanswered = false;
     if (a->pending_id) {
         bs_display_answer r;
         int rc = bs_display_wait_answer(a->os, &a->answers, a->pending_id, ANSWER_TIMEOUT_MS, &r);
+        /* No answer is not a failure: the marker stays for the restore
+         * below. Nor is the mode the Display reports then the last word
+         * (PX-5): a switch the compositor holds may apply after it. */
+        unanswered = rc < 0 && !a->pending_restore;
         if (rc < 0)
-            a->pending_id = 0; /* no answer is not a failure: the marker stays for the restore below */
+            a->pending_id = 0;
         else
             settle_marker(a, rc == 1);
     }
-    restore_leftover(a, "at exit");
+    restore_leftover_as(a, "at exit", unanswered);
 }
 
 void bs_display_adapter_destroy(bs_display_adapter *a)

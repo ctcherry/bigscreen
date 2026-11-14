@@ -20,15 +20,18 @@ char *bs_display_marker_path(const char *cache_dir)
 
 char *bs_display_marker_format(const bs_display_marker *m)
 {
-    char buf[512];
+    char buf[512], device[BS_DISPLAY_NAME_MAX + 8] = "";
+    if (m->device[0])
+        snprintf(device, sizeof device, "device=%s\n", m->device);
     int n = snprintf(buf, sizeof buf,
                      "# bigscreen: the display mode to put back (ADR 0006)\n"
                      "version=1\n"
                      "display=%s\n"
+                     "%s"
                      "width=%d\n"
                      "height=%d\n"
                      "refresh_mhz=%d\n",
-                     m->display, (int)m->width, (int)m->height, (int)m->refresh_mhz);
+                     m->display, device, (int)m->width, (int)m->height, (int)m->refresh_mhz);
     char *out = malloc((size_t)n + 1);
     if (!out)
         abort();
@@ -80,6 +83,10 @@ int bs_display_marker_parse(const char *text, bs_display_marker *out)
                 return EINVAL;
             snprintf(out->display, sizeof out->display, "%s", value);
             named = strcmp(key, "display") == 0;
+        } else if (strcmp(key, "device") == 0) {
+            if (strlen(value) >= sizeof out->device)
+                return EINVAL;
+            snprintf(out->device, sizeof out->device, "%s", value);
         } else if (strcmp(key, "width") == 0) {
             if (!(width = parse_int(value, &out->width)))
                 return EINVAL;

@@ -410,7 +410,47 @@ static const struct wl_registry_listener registry_listener = {
 
 /* ---- Connecting ----------------------------------------------------------- */
 
-bs_display *bs_display_connect(const char *socket, char **error)
+static int pump(bs_display *d, int timeout_ms);
+static int64_t now_ms(void);
+
+static void sync_done(void *data, struct wl_callback *cb, uint32_t serial)
+{
+    (void)cb;
+    (void)serial;
+    *(bool *)data = true;
+}
+
+static const struct wl_callback_listener sync_listener = {.done = sync_done};
+
+/* wl_display_roundtrip with a deadline (monotonic ms; < 0: none): a sync
+ * and the bounded pump bs_display_wait uses. 0 when answered, 1 past the
+ * deadline, -1 when the connection is lost. */
+static int roundtrip_until(bs_display *d, int64_t deadline)
+{
+    if (deadline < 0)
+        return wl_display_roundtrip(d->wl) < 0 ? -1 : 0;
+    bool done = false;
+    struct wl_callback *cb = wl_display_sync(d->wl);
+    wl_callback_add_listener(cb, &sync_listener, &done);
+    int rc = 0;
+    while (!done) {
+        int64_t left = deadline - now_ms();
+        if (left <= 0) {
+            rc = 1;
+            break;
+        }
+        if (pump(d, (int)left) < 0) {
+            rc = -1;
+            break;
+        }
+    }
+    wl_callback_destroy(cb);
+    return rc;
+}
+
+bs_display *bs_display_connect(const char *socket, char **error) { return bs_display_connect_within(socket, -1, error); }
+
+bs_display *bs_display_connect_within(const char *socket, int timeout_ms, char **error)
 {
     *error = NULL;
     struct wl_display *wl = wl_display_connect(socket);
@@ -429,7 +469,8 @@ bs_display *bs_display_connect(const char *socket, char **error)
     d->next_id = 1;
     d->registry = wl_display_get_registry(wl);
     wl_registry_add_listener(d->registry, &registry_listener, d);
-    wl_display_roundtrip(wl); /* the globals */
+    int64_t deadline = timeout_ms < 0 ? -1 : now_ms() + timeout_ms;
+    int rc = roundtrip_until(d, deadline); /* the globals */
     /* KDE wins over wlr if a compositor offered both: the wlr manager is
      * then never bound. */
     if (d->kde_management) {
@@ -448,9 +489,17 @@ bs_display *bs_display_connect(const char *socket, char **error)
     }
     /* The outputs, then their modes and properties (objects announced in
      * one roundtrip send their own events in the next). */
-    for (int i = 0; i < 3; i++)
-        if (wl_display_roundtrip(wl) < 0)
-            d->lost = true;
+    for (int i = 0; i < 3 && rc == 0; i++)
+        rc = roundtrip_until(d, deadline);
+    if (rc > 0) {
+        bs_display_disconnect(d);
+        char buf[160];
+        snprintf(buf, sizeof buf, "the Wayland compositor didn't answer within %d ms", timeout_ms);
+        *error = strdup(buf);
+        return NULL;
+    }
+    if (rc < 0)
+        d->lost = true;
     d->ready = true;
     return d;
 }
@@ -627,8 +676,6 @@ static dreq *req_new(bs_display *d, struct wl_proxy *config)
     d->reqs[d->req_count++] = r;
     return r;
 }
-
-static int pump(bs_display *d, int timeout_ms);
 
 uint32_t bs_display_request_mode(bs_display *d, const char *output, int32_t width, int32_t height,
                                  int32_t refresh_mhz)

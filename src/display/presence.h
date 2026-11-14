@@ -2,13 +2,13 @@
  * Which Displays are there (ticket 18, Display loss on Windows): a
  * backend that is told "the Displays changed" rather than what changed
  * (Windows: SDL's display events, handed over by the loop) reads its
- * Displays again and diffs the names against the last read. Each name no
+ * Displays again and diffs their ids against the last read. Each id no
  * longer there is a Display gone, each new one a Display back, pushed into
  * the answer queue (display_os.h) for the drain to deliver.
  *
- * Names are the backend's own (the CCD friendly name on Windows, else the
- * device), compared exactly. Two Displays with the same name count as one:
- * it is gone only once neither is there.
+ * The ids are the backend's own (display_os.h: the device on Windows, so
+ * two Displays with one friendly name stay two, Codex PX-3), compared
+ * exactly. An id given twice counts once.
  *
  * Pure: no OS calls, so tests run it on every OS.
  */

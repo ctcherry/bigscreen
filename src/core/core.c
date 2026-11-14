@@ -343,6 +343,8 @@ void bs_core_switch_section(bs_core *core, bs_screen_kind kind)
  * only when it is on screen; a hidden one goes stale (ADR 0013). */
 static void notify_data_changed(bs_core *core, unsigned changes)
 {
+    if (changes & BS_CHANGE_TITLES)
+        bs_playback_on_titles_changed(core, core->playback); /* Codex KD-02 */
     /* The content screen is the topmost one that isn't an overlay (as in
      * bs_core_model). It and an overlay above it are on screen: exact now. */
     size_t content = core->screen_count;
