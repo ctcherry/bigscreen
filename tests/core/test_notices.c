@@ -777,6 +777,69 @@ static void test_the_sample_probe_is_asynchronous(void)
     test_env_free(env);
 }
 
+/* A Windows host whose Media Share is \\Vault\Public: the start-up check
+ * runs with both sources' samples there, and `error` on the Movies share.
+ * Returns the media-share Notice's sentence (the env's; NULL: none). */
+static const char *unc_share_notice(test_env *env, int error)
+{
+    fake_fs_windows(&env->fs, test_env_mkdir(env, "drives"));
+    char *toml = bs_xasprintf("%s"
+                              "[[path_map]]\nfrom = \"/tv\"\nto = '\\\\Vault\\Public\\TV'\nsource = \"sonarr\"\n"
+                              "[[path_map]]\nfrom = \"/movies\"\nto = '\\\\Vault\\Public\\Movies'\nsource = \"radarr\"\n",
+                              test_minimal_config);
+    CHECK(test_env_load_config(env, toml)->config != NULL);
+    free(toml);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    test_env_write(env, "drives/UNC/Vault/Public/TV/Bluey/S01E01.mkv", "not really a video", 0644);
+    test_env_write(env, "drives/UNC/Vault/Public/Movies/Dune (2021)/Dune.mkv", "not really a video", 0644);
+    test_env_write(env, "drives/UNC/Vault/Public/Movies/Alien/Alien.mkv", "not really a video", 0644);
+    fake_fs_fail(&env->fs, "//Vault/Public/Movies", error);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(env->fs.probe_count, 2);
+    CHECK_INT(model(core)->notices.count, 1);
+    return bs_core_notice_sentence(core, "media-share");
+}
+
+/* Windows couldn't sign in to the share's server: the Notice says what to
+ * do, in --check's words (batch 16 answer 5). */
+static void test_a_sign_in_failure_on_the_share_says_how_to_fix_it(void)
+{
+    test_env *env = test_env_new();
+    CHECK_STR(unc_share_notice(env, BS_FS_ESIGNIN),
+              "The Media Share isn't available at \\\\Vault\\Public\\Movies. Check the credentials Windows has saved "
+              "for Vault (Credential Manager).");
+    test_env_free(env);
+}
+
+static void test_a_share_server_that_does_not_answer_says_so(void)
+{
+    test_env *env = test_env_new();
+    CHECK_STR(unc_share_notice(env, EHOSTUNREACH),
+              "The Media Share isn't available at \\\\Vault\\Public\\Movies. Check that Vault is on and on the network.");
+    test_env_free(env);
+}
+
+/* An HTTP port with no asynchronous `start` (as `bigscreen --check`'s):
+ * the app makes no checks, raises nothing and doesn't crash. */
+static void test_the_checks_end_quietly_without_an_asynchronous_http_port(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    serve_healthy_sources(env);
+    seed_catalog_then_restart(env);
+    env->run_background_checks = true;
+    env->http.port.start = NULL;
+    size_t seeded = env->http.call_count;
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(env->http.call_count, seeded);
+    CHECK_INT(env->fs.probe_count, 0);
+    CHECK_INT(model(core)->notices.count, 0);
+    test_env_free(env);
+}
+
 /* Coverage pass (2026-11-12), Windows ticket 36: the keys overlay opens
  * over the Notices page too, and Esc closes it without leaving the page. */
 static void test_the_keys_overlay_opens_over_the_notices_page(void)
@@ -840,5 +903,8 @@ int main(void)
     RUN(test_a_failed_sample_on_a_dead_share_raises_media_share_without_a_second_call);
     RUN(test_a_missing_sample_on_an_empty_mount_point_is_the_share);
     RUN(test_the_sample_probe_is_asynchronous);
+    RUN(test_a_sign_in_failure_on_the_share_says_how_to_fix_it);
+    RUN(test_a_share_server_that_does_not_answer_says_so);
+    RUN(test_the_checks_end_quietly_without_an_asynchronous_http_port);
     return test_report();
 }
