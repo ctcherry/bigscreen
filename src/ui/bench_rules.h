@@ -272,15 +272,31 @@ double bs_bench_pct(double *v, size_t n, double p);
 double bs_bench_pct_with_zeros(double *v, size_t n, size_t zeros, double p);
 
 /* Ticket 84's frames back from playback (above), through the same
- * accounting as every animating phase. */
+ * accounting as every animating phase.
+ *
+ * A run's start with the frame callback (ticket 167): a run's first two
+ * intervals (ending at its 2nd and 3rd frames) are judged as one span,
+ * missed = max(0, slots(i2 + i3) - 2). KWin answers a run's first callback
+ * at once with an old stamp (linuxbox: frame 2 swapped 6.5 ms after frame
+ * 1, then frame 3 waited 27 ms), which the per-interval rule counted as a
+ * miss though nothing stalled; a real stall at the start (a span of 2.5
+ * periods or more) still counts. Later intervals, and every interval
+ * without the frame callback (swap interval 1: Windows, X11), are judged
+ * one by one as before. */
 typedef struct bs_bench_back {
     long frames;        /* frames in the return window */
     bs_bench_frames fr; /* the intervals of those drawn straight on from the frame before, and their misses */
     double longest_ms;  /* the longest of those intervals, 0 none */
+    bool pending;       /* a run's first interval, waiting for its second (ticket 167) */
+    double pending_ms, pending_period_ms;
 } bs_bench_back;
-/* One frame in the window; interval_ms < 0: not back to back (the loop
+/* One frame in the window, the `run_place`th of its run of back-to-back
+ * frames (bs_bench_run_place); interval_ms < 0: not back to back (the loop
  * slept before it), so no interval is judged. */
-void bs_bench_back_add(bs_bench_back *b, double interval_ms, double period_ms);
+void bs_bench_back_add(bs_bench_back *b, double interval_ms, double period_ms, long run_place, bool frame_callback);
+/* The window's end: a run's first interval still waiting for its second is
+ * judged on its own. Call before reading b->fr. */
+void bs_bench_back_end(bs_bench_back *b);
 typedef enum bs_bench_back_verdict {
     BS_BENCH_BACK_PASS,
     BS_BENCH_BACK_FAIL, /* a vsync missed */

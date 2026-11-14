@@ -531,17 +531,85 @@ static void test_an_interval_misses_vsyncs_past_one_and_a_half_periods(void)
     CHECK_INT(bs_bench_interval_missed(50, 0), 0);
 }
 
+/* A run of frames back: a sleep, then `n` intervals (run places 2..). */
+static bs_bench_back back_run(const double *iv, int n, bool frame_callback)
+{
+    double p = 1000.0 / 60;
+    bs_bench_back b = {0};
+    bs_bench_back_add(&b, -1, p, 1, frame_callback);
+    for (int i = 0; i < n; i++)
+        bs_bench_back_add(&b, iv[i], p, i + 2, frame_callback);
+    bs_bench_back_end(&b);
+    return b;
+}
+
+/* Ticket 167: with the frame callback, a run's first two intervals are one
+ * span (linuxbox's KWin: frame 2 answered 6.5 ms after frame 1, frame 3
+ * 27 ms later); a stall at the start, or later in the run, still fails. */
+static void test_a_runs_start_is_judged_as_one_span_with_the_frame_callback(void)
+{
+    double p = 1000.0 / 60;
+    double linuxbox[] = {6.5, 27, p, p, p, p};
+    bs_bench_back b = back_run(linuxbox, 6, true);
+    CHECK_INT(b.fr.intervals, 6);
+    CHECK_INT(b.fr.missed, 0);
+    CHECK_INT(b.fr.slots, 6); /* the span's 2, then 4 */
+    CHECK(b.longest_ms == 27);
+    CHECK(bs_bench_back_judge(&b, 3) == BS_BENCH_BACK_PASS);
+    bs_bench_frames_free(&b.fr);
+
+    double stall[] = {6.5, 45, p, p};
+    b = back_run(stall, 4, true);
+    CHECK_INT(b.fr.missed, 1); /* 51.5 ms: 3 slots */
+    CHECK(bs_bench_back_judge(&b, 3) == BS_BENCH_BACK_FAIL);
+    bs_bench_frames_free(&b.fr);
+
+    double stall2[] = {16.7, 50, p};
+    b = back_run(stall2, 3, true);
+    CHECK_INT(b.fr.missed, 2); /* 66.7 ms: 4 slots */
+    CHECK(bs_bench_back_judge(&b, 3) == BS_BENCH_BACK_FAIL);
+    bs_bench_frames_free(&b.fr);
+
+    double late[] = {6.5, 27, p, 2.1 * p, p};
+    b = back_run(late, 5, true);
+    CHECK_INT(b.fr.missed, 1); /* the late frame at run place 5 */
+    CHECK(bs_bench_back_judge(&b, 3) == BS_BENCH_BACK_FAIL);
+    bs_bench_frames_free(&b.fr);
+
+    /* A run of one interval: judged on its own at the window's end. */
+    double one[] = {2.1 * p};
+    b = back_run(one, 1, true);
+    CHECK_INT(b.fr.intervals, 1);
+    CHECK_INT(b.fr.missed, 1);
+    bs_bench_frames_free(&b.fr);
+
+    /* A sleep between the run's 2nd and 3rd frames: the 2nd's interval on its own. */
+    b = (bs_bench_back){0};
+    bs_bench_back_add(&b, -1, p, 1, true);
+    bs_bench_back_add(&b, 2.1 * p, p, 2, true);
+    bs_bench_back_add(&b, -1, p, 1, true);
+    CHECK_INT(b.fr.intervals, 1);
+    CHECK_INT(b.fr.missed, 1);
+    bs_bench_frames_free(&b.fr);
+
+    /* Without the frame callback (swap interval 1): every interval on its own, as before. */
+    b = back_run(linuxbox, 6, false);
+    CHECK_INT(b.fr.missed, 1); /* 27 ms > 1.5 periods */
+    CHECK(bs_bench_back_judge(&b, 3) == BS_BENCH_BACK_FAIL);
+    bs_bench_frames_free(&b.fr);
+}
+
 static void test_one_late_frame_back_fails_however_many_frames_were_fine(void)
 {
     double p = 1000.0 / 60;
     bs_bench_back b = {0};
-    bs_bench_back_add(&b, -1, p); /* after a sleep: not judged */
+    bs_bench_back_add(&b, -1, p, 1, false); /* after a sleep: not judged */
     for (int i = 0; i < 59; i++)
-        bs_bench_back_add(&b, p, p);
+        bs_bench_back_add(&b, p, p, i + 2, false);
     CHECK_INT(b.frames, 60);
     CHECK_INT(b.fr.intervals, 59);
     CHECK(bs_bench_back_judge(&b, 3) == BS_BENCH_BACK_PASS);
-    bs_bench_back_add(&b, 2.1 * p, p);
+    bs_bench_back_add(&b, 2.1 * p, p, 61, false);
     CHECK_INT(b.fr.missed, 1);
     CHECK(b.longest_ms == 2.1 * p);
     CHECK(bs_bench_back_judge(&b, 3) == BS_BENCH_BACK_FAIL); /* 1 of ~1,000 slots would have passed the 1% bar */
@@ -938,6 +1006,7 @@ int main(void)
     RUN(test_state_writes_fail_and_a_return_that_never_played_is_skipped);
     RUN(test_an_interval_misses_vsyncs_past_one_and_a_half_periods);
     RUN(test_one_late_frame_back_fails_however_many_frames_were_fine);
+    RUN(test_a_runs_start_is_judged_as_one_span_with_the_frame_callback);
     RUN(test_threads_that_start_or_end_count_as_wakeups);
     RUN(test_idle_process_cpu_is_judged_under_one_percent);
     RUN(test_json_strings_are_escaped);
