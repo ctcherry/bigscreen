@@ -792,7 +792,7 @@ static void test_a_turn_to_write_and_the_write_are_one_step(void)
         events[i] = CreateEventA(NULL, TRUE, FALSE, name);
         CHECK(events[i] != NULL);
     }
-    char *var = bs_xasprintf("BIGSCREEN_TEST_RELAY_EVENTS=%s", prefix);
+    char *var = bs_xasprintf("BSTEST_RELAY_EVENTS=%s", prefix);
     run_extra_var = var;
     cli_env *env = cli_env_new();
     char *com = launcher_with_split_writer(env, race);

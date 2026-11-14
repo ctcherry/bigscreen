@@ -139,7 +139,7 @@ static CONDITION_VARIABLE line_ended;
 
 /* Tests only (launcher_race.com, built with RELAY_TEST_EVENTS; never in
  * bigscreen.com): named events, "<prefix>-<out|err>-<milestone>" with the
- * prefix from BIGSCREEN_TEST_RELAY_EVENTS, by which test_cli_launcher_win32
+ * prefix from BSTEST_RELAY_EVENTS, by which test_cli_launcher_win32
  * puts the two shared relays in the order that once cut a line (Codex
  * R3L-4 and R4B-2, tickets 230 and 239), without timing:
  *
@@ -157,7 +157,7 @@ static CONDITION_VARIABLE line_ended;
 static HANDLE test_event(const relay *r, const char *milestone)
 {
     wchar_t prefix[128], name[192];
-    DWORD n = GetEnvironmentVariableW(L"BIGSCREEN_TEST_RELAY_EVENTS", prefix, 128);
+    DWORD n = GetEnvironmentVariableW(L"BSTEST_RELAY_EVENTS", prefix, 128);
     if (n == 0 || n >= 128)
         return NULL;
     swprintf(name, 192, L"%ls-%hs-%hs", prefix, r->name, milestone);
