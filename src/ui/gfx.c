@@ -565,8 +565,9 @@ static const base_prog *base_program(const char *sig, const int *kinds, const in
  * that line. */
 static const char *const prewarm_sigs[] = {
     /* Browse: the backdrop alone, a cross-fade, the tint alone, the
-     * stand-in and fades to or from it. */
-    "i0r0", "i0r0i1r0", "", "b0r0", "i0r0b1r1", "b0r0i1r1",
+     * stand-in and fades to or from it, or from one stand-in to the next
+     * (Codex R3P-3). */
+    "i0r0", "i0r0i1r0", "", "b0r0", "i0r0b1r1", "b0r0i1r1", "b0r0b1r0",
     /* The Series page's first frames, Search with typed text. */
     "vr0", "i0r0vr1", "i0r0hr1",
     /* Playback: the overlay's scrim, its controls, the hold over the
@@ -574,6 +575,16 @@ static const char *const prewarm_sigs[] = {
      * the art arrives, so each order it can take: with both, one or none
      * of the leading gradients ("i0r0hr1" above is the last). */
     "hr0", "vr0vr1", "hr0hr0", "hr0hr0i0r1hr0", "hr0i0r1hr0",
+    /* The Series page and Search over the stand-in, and their cross-fade
+     * to the fanart: the fanart slower than BS_BACKDROP_STANDIN_DELAY_MS
+     * (Codex R3P-3). */
+    "b0r0vr1", "b0r0i1r1vr2", "b0r0hr1", "b0r0i1r1hr2",
+    /* The hold over the stand-in, its cross-fade to the fanart, and both
+     * (or the hold with neither yet) in the fade through black as
+     * playback starts (Codex R3P-3). */
+    "hr0b0r1hr0", "hr0b0r1i1r2hr0", "hr0hr0b0r1hr0", "hr0hr0b0r1i1r2hr0", "hr0hr0hr0",
+    /* The overlay's controls opened during that fade (Codex R3P-3). */
+    "hr0vr1vr2",
 };
 
 static bool in_prewarm(const char *sig)

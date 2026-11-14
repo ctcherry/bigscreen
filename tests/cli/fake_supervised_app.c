@@ -32,6 +32,10 @@
  *     process in FAKE_APP_OWNER, by default the one that started the
  *     Supervisor (the test). A test that times out, crashes or fails before
  *     signalling it then leaves nothing running.
+ * FAKE_APP_POINTER_PAIR=1 instead only compares two pointers into
+ * different heap blocks with < and exits 0, or exits 2 when it was built
+ * without -fsanitize=pointer-compare (test_cli_harness_linux: ASan with
+ * detect_invalid_pointer_pairs stops it, Codex R3U-2).
  * Unlike bigscreen's main it leaves SIGPIPE at its default, so a test can
  * see the Supervisor's order of work on its own.
  */
@@ -146,8 +150,28 @@ static void start_holder(int ms, pid_t owner)
     _exit(0);
 }
 
+/* An invalid pointer pair, as ASan's pointer-compare sees it: < between
+ * two heap blocks. 0 when nothing stopped it; 2 when built without the
+ * check, so there was nothing to stop it. */
+static int compare_a_pointer_pair(void)
+{
+#ifdef BS_TEST_POINTER_COMPARE
+    char *a = malloc(16), *b = malloc(16);
+    char *volatile pa = a, *volatile pb = b;
+    volatile int below = pa < pb;
+    printf("compared: %s\n", below ? "below" : "above");
+    free(a);
+    free(b);
+    return 0;
+#else
+    return 2;
+#endif
+}
+
 int main(void)
 {
+    if (getenv("FAKE_APP_POINTER_PAIR"))
+        return compare_a_pointer_pair();
     pid_t owner = owner_pid();
     note("acquiring");
     int rc = bs_instance_acquire();

@@ -335,10 +335,15 @@ endif
 # app (fake_supervised_app.c), for test_cli_supervisor. `display-modes`
 # with no compositor to reach (test_cli_display_modes_linux).
 if host_system == 'linux'
-  cli_tests += ['test_cli_flatpak_linux', 'test_cli_supervisor', 'test_cli_display_modes_linux']
+  cli_tests += ['test_cli_flatpak_linux', 'test_cli_supervisor', 'test_cli_display_modes_linux',
+                'test_cli_harness_linux']
+  # Built with check.sh's asan stage's pointer-compare, it also makes an
+  # invalid pointer pair on request (test_cli_harness_linux, Codex R3U-2).
+  fake_app_args = get_option('c_args').contains('-fsanitize=pointer-compare') ? ['-DBS_TEST_POINTER_COMPARE'] : []
   fake_supervised_app = executable('fake_supervised_app', files('cli/fake_supervised_app.c'),
     include_directories: src_inc,
     dependencies: [watcher_dep, instance_dep],
+    c_args: fake_app_args,
   )
   cli_depends += [fake_supervised_app]
   cli_env += {'FAKE_APP_BIN': fake_supervised_app.full_path()}

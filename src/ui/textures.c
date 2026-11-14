@@ -115,6 +115,7 @@ struct bs_textures {
     size_t decoded_bytes;     /* pixels waiting for their upload (E_DECODED, and cur) */
     size_t ready_shown;       /* became ready (or came back unfinished) while on screen, since the last frame or pump */
     bool pump_blocked;        /* the last pump could do nothing; cleared by a frame (bs_fit_pump_blocked) */
+    bool visible_starved;     /* the last frame left art it drew E_WANTED, the loader places full (Codex R3U-1) */
     bs_textures_stats *stats;  /* for the exit log and --bench (textures_stats.h) */
     bool directed;                /* direction-aware prefetch, now */
     int prefetch_env;             /* BIGSCREEN_EXP_PREFETCH: 1 on, 0 off, -1 unset (by framebuffer) */
@@ -1274,6 +1275,15 @@ static bool take_loads(bs_textures *tc, double now_ms, double budget_ms, bs_tfra
         }
         e->recheck = false;
     }
+    /* Any completion freed a loader place. When the last frame left art
+     * it drew waiting for one, only a frame dispatches it, so the pump asks
+     * for one frame, whatever the completion was for. That frame sets the
+     * flag again only if art still waits: bounded by completions, no spin
+     * (Codex R3U-1; ADR 4). */
+    if (done && tc->visible_starved) {
+        tc->ready_shown++;
+        tc->visible_starved = false;
+    }
     if (tc->waiting.count)
         prune_waiting(tc);
     if (tc->up_thread)
@@ -1444,6 +1454,9 @@ void bs_textures_end_frame(bs_textures *tc)
         if (tc->decoded_bytes < decoded_cap(tc))
             dispatch(tc, &tc->want_soon, NULL);
     }
+    tc->visible_starved = false;
+    for (size_t i = 0; i < tc->want_now.count && !tc->visible_starved; i++)
+        tc->visible_starved = ((entry *)tc->want_now.items[i])->state == E_WANTED;
     tc->asks = 0;
     tc->shown_waiting = 0;
     bs_ptr_list_clear(&tc->want_now, NULL);
