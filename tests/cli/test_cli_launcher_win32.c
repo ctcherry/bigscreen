@@ -360,9 +360,10 @@ static void test_a_console_shows_utf8_and_its_code_page_never_changes(void)
     cli_env_free(env);
 }
 
-/* A copy of bigscreen.com beside split_writer.exe as its bigscreen.exe,
- * in the env's folder; its path (free it). */
-static char *com_with_split_writer(cli_env *env)
+/* A copy of the launcher `launcher` as bigscreen.com beside
+ * split_writer.exe as its bigscreen.exe, in the env's folder; its path
+ * (free it). */
+static char *launcher_with_split_writer(cli_env *env, const char *launcher)
 {
     const char *writer = getenv("SPLIT_WRITER_BIN");
     if (!writer) {
@@ -371,7 +372,7 @@ static char *com_with_split_writer(cli_env *env)
     }
     char *dir = cli_env_mkdir(env, "split");
     char *com = bs_xasprintf("%s/bigscreen.com", dir), *exe = bs_xasprintf("%s/bigscreen.exe", dir);
-    if (!CopyFileA(com_path(), com, FALSE) || !CopyFileA(writer, exe, FALSE)) {
+    if (!CopyFileA(launcher, com, FALSE) || !CopyFileA(writer, exe, FALSE)) {
         fprintf(stderr, "couldn't copy bigscreen.com and split_writer.exe to %s\n", dir);
         exit(99);
     }
@@ -379,6 +380,8 @@ static char *com_with_split_writer(cli_env *env)
     free(dir);
     return com;
 }
+
+static char *com_with_split_writer(cli_env *env) { return launcher_with_split_writer(env, com_path()); }
 
 /* Our own console on code page 437, on `*console`. False if it can't be
  * had. */
@@ -750,6 +753,40 @@ static void test_a_line_the_app_stops_in_stays_whole(void)
     cli_env_free(env);
 }
 
+/* A stdout line's start goes out after its hold while a stderr line comes:
+ * the stderr line still waits for the stdout line's end. The check that
+ * the other stream's line is open and the write after it are one locked
+ * step: launcher_gap.com (bigscreen.com with a 200 ms stop between the two)
+ * shows it. With the check and the write apart, stdout's turn came, then
+ * stderr's (stdout hadn't written yet), and stderr wrote its line into the
+ * middle of stdout's: "first half a stderr line\nsecond half\n" (Codex
+ * R3L-4, ticket 230). */
+static void test_a_turn_to_write_and_the_write_are_one_step(void)
+{
+    const char *gap = getenv("LAUNCHER_GAP_BIN");
+    if (!gap) {
+        fprintf(stderr, "LAUNCHER_GAP_BIN is not set\n");
+        exit(99);
+    }
+    cli_env *env = cli_env_new();
+    char *com = launcher_with_split_writer(env, gap);
+    char *path = bs_xasprintf("%s/race.txt", env->root);
+    HANDLE out, err;
+    open_one_file_twice(path, &out, &err);
+    CHECK_INT(run_with(env, com, out, err, L"race", 30000, NULL), 0);
+    CloseHandle(out);
+    CloseHandle(err);
+    char *text = cli_read_file(path);
+    CHECK(text && (strcmp(text, "first half second half\na stderr line\n") == 0 ||
+                   strcmp(text, "a stderr line\nfirst half second half\n") == 0));
+    if (text && !strstr(text, "first half second half\n"))
+        fprintf(stderr, "the file holds: \"%s\"\n", text);
+    free(text);
+    free(path);
+    free(com);
+    cli_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_stdout_and_exit_0_pass_through);
@@ -766,5 +803,6 @@ int main(void)
     RUN(test_stdout_and_stderr_lines_stay_whole_in_one_file);
     RUN(test_a_prompt_without_a_newline_shows_at_once);
     RUN(test_a_line_the_app_stops_in_stays_whole);
+    RUN(test_a_turn_to_write_and_the_write_are_one_step);
     return test_report();
 }
