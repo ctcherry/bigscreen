@@ -380,6 +380,37 @@ static void test_an_open_menu_follows_the_carry_over(void)
     test_env_free(env);
 }
 
+/* Codex R3C-2: a sync whose only change is a carry-over merge (a Watched
+ * row left under the fallback key next to the tvdb key's row, as R3C-1
+ * left them or a state.db from before ticket 189) still reloads what is on
+ * screen: the Series page shows the Episode Watched at once. */
+static void test_a_carry_over_merge_alone_reloads_the_screens(void)
+{
+    test_env *env = test_env_new();
+    fake_series series[] = {{.tvdb = 100, .title = "North of Night", .episodes = two_files, .episode_count = 2}};
+    start_with_series(env, series, 1);
+    bs_core *core = restart_with_state(env,
+                                       "INSERT INTO watch_state (key, watched, resume_ms, duration_ms, last_played_ms,"
+                                       " watched_at_ms) VALUES ('tvdb:100:ep:1001', 0, 300000, 2700000, 1000, NULL),"
+                                       " ('tvdb:100:s01e01', 1, NULL, 2700000, 5000, 5000)",
+                                       NULL);
+    bs_core_tick(core);
+    CHECK(open_series(core, "tvdb:100"));
+    CHECK(select_tab(core, "Season 1"));
+    const bs_model_item *r = row(core, "S1·E1");
+    CHECK(r && !r->watched);
+
+    fake_clock_advance(&env->clock, 25LL * 3600 * 1000); /* the daily full sweep: the same answers */
+    bs_core_tick(core);
+    CHECK_INT(watched_of(env, "tvdb:100:ep:1001"), 1);
+    CHECK_INT(watched_of(env, "tvdb:100:s01e01"), NO_ROW);
+    CHECK_INT(top_kind(core), BS_SCREEN_series_page);
+    r = row(core, "S1·E1");
+    CHECK(r && r->watched);
+    CHECK_STR(main_label(core), "Play S1·E2");
+    test_env_free(env);
+}
+
 /* ---- Artwork ------------------------------------------------------------------- */
 
 static void test_series_art_is_asked_for_through_sonarr(void)
@@ -678,6 +709,7 @@ int main(void)
     RUN(test_an_episode_key_falls_back_and_carries_over_when_a_tvdb_id_arrives);
     RUN(test_a_carry_over_onto_an_existing_row_merges_the_two);
     RUN(test_an_open_menu_follows_the_carry_over);
+    RUN(test_a_carry_over_merge_alone_reloads_the_screens);
     RUN(test_series_art_is_asked_for_through_sonarr);
     RUN(test_one_sources_sync_never_forgets_the_others_art);
     RUN(test_a_sync_whose_state_half_was_lost_heals_at_the_next_sync);

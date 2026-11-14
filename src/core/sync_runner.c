@@ -565,7 +565,7 @@ static void finish_sonarr_sync(bs_sync_runner *r)
         if (whole)
             bs_catalog_record_sync(r->db, "sonarr", wall_now(r));
         int64_t notified = monotonic_now(r);
-        if (result.changed.count || result.repaired)
+        if (result.changed.count || result.repaired || result.watch_moved)
             r->cb.data_changed(r->cb.ctx);
         BS_LOG_I("sync",
                  "Sonarr %s: %zu Series, Episodes fetched for %zu (%zu failed), %zu Episodes; %zu changed;"
