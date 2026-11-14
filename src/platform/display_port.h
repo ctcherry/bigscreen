@@ -97,7 +97,9 @@ const bs_display_port *bs_display_adapter_port(bs_display_adapter *a);
 void bs_display_adapter_set_wake(bs_display_adapter *a, void (*wake)(void));
 /* The loop saw one of SDL's display events (ticket 18): the backend reads
  * its Displays again where it can't watch them itself (Windows), and
- * queues any gone or back for the drain. NULL is fine. */
+ * queues any gone or back for the drain. The adapter reads its Display's
+ * mode too, and wakes the loop when it changed under us (ticket 241, the
+ * drain's `moved`). NULL is fine. */
 void bs_display_adapter_displays_changed(bs_display_adapter *a);
 /* The backend's default Display may have changed (Windows: the window is
  * on another one, ui/display_target.h): makes it the adapter's Display,
@@ -112,9 +114,17 @@ void bs_display_adapter_follow_default(bs_display_adapter *a);
 unsigned bs_display_adapter_applied(const bs_display_adapter *a);
 /* Reads what arrived and delivers each answer (applied or failed), in the
  * order asked, and the Display going and coming back (`change`, may be
- * NULL), in order with them. Returns how many were delivered. */
+ * NULL), in order with them. Then (ticket 241) `moved` (may be NULL): the
+ * Display stayed but its mode is not the one last seen, and no request of
+ * ours was in flight (ours are answered, and their answers update the mode
+ * seen; a Display that comes back only has its mode remembered). On
+ * Wayland the pump reads the outputs' modes; on Windows
+ * bs_display_adapter_displays_changed reads them and wakes the loop.
+ * Returns how many were delivered. */
 size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx, bool applied),
-                                void (*change)(void *ctx, bool back, const char *display), void *ctx);
+                                void (*change)(void *ctx, bool back, const char *display),
+                                void (*moved)(void *ctx, const char *display, const bs_display_mode *mode),
+                                void *ctx);
 
 /* Tests: the adapter's clock for the deadline on a request in flight,
  * monotonic ms. NULL = the real one. */

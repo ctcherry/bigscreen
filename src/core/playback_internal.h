@@ -88,6 +88,9 @@ struct bs_playback {
     bool loss_paused;     /* paused by a loss: play runs the play-start switch again */
     bool reswitch_hold;   /* HOLD re-applies the switch (the mode was lost inside the grace) */
     bool reswitch_paused; /*   and it was paused before: it stays paused after */
+    /* Ticket 241: the mode changed under us. Per file (clear_session). */
+    bool mode_check_due;  /* a change came during a request or its Settle: checked once Settle is over */
+    int mode_reswitches;  /* re-switches it asked for (BS_DISPLAY_MODE_RESWITCH_MAX) */
 
     /* -- Not presenting (UL-3, playback_presenting.c) -- */
     /* Outlives sessions, as `display` does (clear_session keeps it). */

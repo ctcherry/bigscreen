@@ -596,6 +596,12 @@ void fake_display_back(fake_display *display, bs_core *core, const bs_display_mo
     bs_core_on_display_back(core, display->name);
 }
 
+void fake_display_mode_changed(fake_display *display, bs_core *core, const bs_display_mode *mode)
+{
+    display->current = *mode;
+    bs_core_on_display_mode_changed(core, display->name, mode);
+}
+
 /* ---- Artwork Pipeline ----------------------------------------------------------- */
 
 static const char *role_name(bs_artwork_role role)

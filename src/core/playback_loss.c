@@ -56,9 +56,10 @@ void bs_pb_pause_unstarted(bs_core *core, bs_playback *p)
 
 /* ---- Coming back inside the grace ------------------------------------------- */
 
-/* The Display came back before it counted as gone. If it lost the mode we
- * switched it to, ask for it again and hold for Settle. */
-static bool check_mode(bs_core *core, bs_playback *p)
+/* The Display came back before it counted as gone, or its mode changed
+ * under us (`under_us`, ticket 241). If it lost the mode we switched it to,
+ * ask for it again and hold for Settle. */
+static bool check_mode(bs_core *core, bs_playback *p, bool under_us)
 {
     struct bs_pb_display *d = &p->display;
     if (!d->switched || d->pending != BS_PB_DISPLAY_IDLE || !p->active)
@@ -69,14 +70,16 @@ static bool check_mode(bs_core *core, bs_playback *p)
     if (!bs_pb_switch_current_mode(core, &cur) || same_mode(&cur, &d->to))
         return false;
     const bs_display_port *port = display_port(core);
+    const char *how = under_us ? "is at" : "came back at";
+    const char *why = under_us ? " (the mode changed under us)" : "";
     if (!port->request_mode) {
-        BS_LOG_W("display", "%s came back at %.3f Hz, not %.3f Hz, and the switch couldn't be asked for again",
-                 d->name, cur.refresh_hz, d->to.refresh_hz);
+        BS_LOG_W("display", "%s %s %.3f Hz, not %.3f Hz%s, and the switch couldn't be asked for again", d->name, how,
+                 cur.refresh_hz, d->to.refresh_hz, why);
         return false;
     }
     /* Logged before asking, as the first switch is (playback_switch.c). */
-    BS_LOG_I("display", "%s came back at %.3f Hz, not %.3f Hz: switching again", d->name, cur.refresh_hz,
-             d->to.refresh_hz);
+    BS_LOG_I("display", "%s %s %.3f Hz, not %.3f Hz%s: switching again", d->name, how, cur.refresh_hz,
+             d->to.refresh_hz, why);
     d->asked_ms = bs_pb_monotonic_now(core);
     if (!port->request_mode(port->self, &d->to)) {
         BS_LOG_W("display", "%s: the switch to %.3f Hz couldn't be asked for again", d->name, d->to.refresh_hz);
@@ -146,6 +149,7 @@ static void lose(bs_core *core, bs_playback *p, int64_t now)
         BS_LOG_I("display", "forgetting the switch to %.3f Hz; the marker stays", d->to.refresh_hz);
     d->switched = false;
     d->settled_ms = 0;
+    p->mode_check_due = false; /* nothing of ours is switched now */
     if (!in_session(p))
         return; /* away from playback: only the window hides */
     p->loss_paused = true;
@@ -217,7 +221,7 @@ bool bs_playback_on_display_back(bs_core *core, bs_playback *p, const char *name
     if (!d->switched && d->pending == BS_PB_DISPLAY_IDLE)
         backstop(core, p, now);
     else
-        changed = check_mode(core, p);
+        changed = check_mode(core, p, false);
     if (!was_lost)
         return changed;
     if (p->active && p->phase == BS_PLAYBACK_PAUSED)
@@ -227,9 +231,74 @@ bool bs_playback_on_display_back(bs_core *core, bs_playback *p, const char *name
 
 bool bs_playback_display_lost(const bs_playback *p) { return p->display.lost; }
 
+/* ---- The mode changed under us (ticket 241) ------------------------------------ */
+
+/* Whether a change of mode is ours to answer: a switch of ours in force, a
+ * file playing, paused or held, and the Display there. */
+static bool mode_watched(const bs_playback *p)
+{
+    const struct bs_pb_display *d = &p->display;
+    return d->switched && !d->absent && !d->lost && in_session(p);
+}
+
+/* The check, with no request in flight and Settle over: at another mode
+ * than ours, switch again (check_mode's hold), at most
+ * BS_DISPLAY_MODE_RESWITCH_MAX times per file. */
+static bool mode_check(bs_core *core, bs_playback *p)
+{
+    struct bs_pb_display *d = &p->display;
+    if (!mode_watched(p))
+        return false;
+    bs_display_mode cur;
+    if (!bs_pb_switch_current_mode(core, &cur))
+        return false;
+    if (same_mode(&cur, &d->to)) {
+        BS_LOG_I("display", "%s is at %.3f Hz, the rate we set: nothing to do", d->name, cur.refresh_hz);
+        return false;
+    }
+    if (p->mode_reswitches >= BS_DISPLAY_MODE_RESWITCH_MAX) {
+        BS_LOG_W("display", "%s is at %.3f Hz, not %.3f Hz (the mode changed under us), after %d switches again "
+                 "for this file: it stays as the system set it, and mpv paces to %.3f Hz",
+                 d->name, cur.refresh_hz, d->to.refresh_hz, p->mode_reswitches, cur.refresh_hz);
+        const bs_player_port *player = bs_core_ports(core)->player;
+        if (player->set_display_fps_override)
+            player->set_display_fps_override(player->self, cur.refresh_hz);
+        return false;
+    }
+    if (!check_mode(core, p, true))
+        return false;
+    p->mode_reswitches++;
+    return true;
+}
+
+bool bs_playback_on_display_mode_changed(bs_core *core, bs_playback *p, const char *name,
+                                         const bs_display_mode *mode)
+{
+    struct bs_pb_display *d = &p->display;
+    int64_t now = bs_pb_monotonic_now(core);
+    BS_LOG_I("display", "Display mode changed: %s is at %dx%d@%.3f Hz at %lld ms", name, mode->width, mode->height,
+             mode->refresh_hz, (long long)now);
+    if (name[0])
+        snprintf(d->name, sizeof d->name, "%s", name);
+    if (!mode_watched(p)) {
+        BS_LOG_D("display", "no switch of ours in force during playback: left as it is");
+        return false;
+    }
+    if (settling(p, now)) {
+        /* Our own change, or the TV/AVR re-locking after it: look again
+         * once Settle is over (bs_pb_loss_deadline). */
+        if (!p->mode_check_due)
+            BS_LOG_I("display", "a request or its Settle hold is under way: the mode is checked once it is over");
+        p->mode_check_due = true;
+        return false;
+    }
+    p->mode_check_due = false;
+    return mode_check(core, p);
+}
+
 /* ---- The grace ------------------------------------------------------------------- */
 
-int64_t bs_pb_loss_deadline(const bs_playback *p)
+static int64_t grace_deadline(const bs_playback *p)
 {
     const struct bs_pb_display *d = &p->display;
     if (!d->absent || d->lost)
@@ -238,6 +307,26 @@ int64_t bs_pb_loss_deadline(const bs_playback *p)
         return d->grace_due_ms;
     /* Ignored during a switch: the grace starts once its Settle is over. */
     return d->pending == BS_PB_DISPLAY_IDLE ? d->settled_ms : -1;
+}
+
+int64_t bs_pb_loss_deadline(const bs_playback *p)
+{
+    int64_t due = grace_deadline(p);
+    /* A change of mode put off (ticket 241): once the answer is in and
+     * Settle is over. */
+    if (p->mode_check_due && p->display.pending == BS_PB_DISPLAY_IDLE)
+        due = bs_pb_min_deadline(due, p->display.settled_ms);
+    return due;
+}
+
+/* A change of mode put off until Settle was over (ticket 241). */
+static bool mode_check_tick(bs_core *core, bs_playback *p, int64_t now_ms)
+{
+    if (!p->mode_check_due || settling(p, now_ms))
+        return false;
+    p->mode_check_due = false;
+    BS_LOG_I("display", "Settle is over: checking the mode that changed during it");
+    return mode_check(core, p);
 }
 
 void bs_pb_loss_settle_started(bs_playback *p)
@@ -254,6 +343,8 @@ void bs_pb_loss_settle_started(bs_playback *p)
 bool bs_pb_loss_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 {
     struct bs_pb_display *d = &p->display;
+    if (mode_check_tick(core, p, now_ms))
+        return true; /* the Display is there (mode_watched): no grace runs */
     if (!d->absent || d->lost)
         return false;
     if (!d->grace) {

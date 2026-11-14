@@ -78,6 +78,11 @@ static void deliver_display_change(void *ctx, bool back, const char *display)
         bs_core_on_display_gone(ctx, display);
 }
 
+static void deliver_display_moved(void *ctx, const char *display, const bs_display_mode *mode)
+{
+    bs_core_on_display_mode_changed(ctx, display, mode);
+}
+
 void bs_workers_turn(void)
 {
     if (bs_curl_http_begin_turn(BS_HTTP_ANSWERS_PER_TURN))
@@ -108,7 +113,8 @@ bool bs_workers_drain(bs_core *core, bs_renderer *renderer, const bs_ui_options 
         return false;
     case BS_WAKE_DISPLAY:
         if (opt->display)
-            bs_display_adapter_drain(opt->display, deliver_display, deliver_display_change, core);
+            bs_display_adapter_drain(opt->display, deliver_display, deliver_display_change, deliver_display_moved,
+                                     core);
         return false;
     default:
         return false;

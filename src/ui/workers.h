@@ -11,7 +11,8 @@
  *   - the Display port's watcher (platform/display_port.h): the
  *     compositor's applied()/failed() go into the core with
  *     bs_core_on_display_result, and the Display going and coming back
- *     with bs_core_on_display_gone/back (ticket 17);
+ *     with bs_core_on_display_gone/back (ticket 17), and its mode changed
+ *     under us with bs_core_on_display_mode_changed (ticket 241);
  *   - the single instance's raise listener (platform/instance.h): a second
  *     launch's request, which the loop takes itself (raise.h);
  *   - the texture loaders (textures.h) wake the loop themselves; their

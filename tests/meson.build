@@ -757,7 +757,7 @@ if host_system == 'windows'
   test('test_display_switch_win32',
     executable('test_display_switch_win32', files('platform/test_display_switch_win32.c') + osfile_test_os,
       include_directories: src_inc,
-      dependencies: display_dep,
+      dependencies: display_port_dep,
     ),
     is_parallel: false,
     suite: 'platform',

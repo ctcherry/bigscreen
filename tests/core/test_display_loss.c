@@ -8,7 +8,9 @@
  *   - removals during a switch, a restore or Settle are ignored;
  *   - the 2 s grace, with a re-switch if the mode was lost inside it;
  *   - loss away from playback only hides the window;
- *   - late answers are ignored. */
+ *   - late answers are ignored;
+ *   - the mode changed under us, with the Display there all along (ticket
+ *     241): switched again with the same hold, after Settle, at most twice. */
 #include <sqlite3.h>
 #include <stdlib.h>
 #include <string.h>
@@ -585,6 +587,165 @@ static void test_gone_and_back_log_the_name_and_the_time_in_ms(void)
     test_env_free(env);
 }
 
+/* ---- The mode changed under us (ticket 241) ---------------------------------------- */
+
+static void mode_changed(test_env *env, const bs_display_mode *mode)
+{
+    fake_display_mode_changed(&env->display, env->core, mode);
+}
+
+static bool at_film_rate(test_env *env)
+{
+    double hz = env->display.current.refresh_hz;
+    return hz > FILM_MODE.refresh_hz - 0.001 && hz < FILM_MODE.refresh_hz + 0.001;
+}
+
+/* The rc.3 film: the TV went off behind the AVR and came back on, and
+ * Windows put the output back to 60 Hz with the Display present all along.
+ * The switch is asked again, playback holds paused for the answer and
+ * Settle, then plays on at the film rate. */
+static void test_a_mode_changed_under_us_switches_again_and_holds(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    log_buf[0] = 0;
+    bs_log_set_sink(capture, NULL);
+    mode_changed(env, &DESKTOP);
+    bs_log_set_sink(NULL, NULL);
+    CHECK_CONTAINS(log_buf, "HDMI-A-1 is at 60.000 Hz, not 23.976 Hz (the mode changed under us): switching again");
+    CHECK_INT(calls(env, "switch"), 2);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_STR(fake_player_last(&env->player, "pause"), "pause yes");
+    advance(env, 3000);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD); /* waiting for the answer */
+    answer(env, true);
+    advance(env, 5400);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD); /* Settle */
+    advance(env, 100);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "pause"), "pause no");
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 23.976");
+    CHECK(at_film_rate(env));
+    CHECK_INT(calls(env, "switch"), 2); /* one re-switch for one change */
+    test_env_free(env);
+}
+
+static void test_a_mode_change_to_the_rate_we_set_does_nothing(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    mode_changed(env, &FILM_MODE);
+    advance(env, 10000);
+    CHECK_INT(calls(env, ""), 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(player(env, "pause yes"), 0);
+    test_env_free(env);
+}
+
+/* Windows re-detecting the Display while it re-locks after our own switch:
+ * the check waits for Settle to be over, then switches again. */
+static void test_a_mode_change_during_settle_is_checked_once_settle_is_over(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    play(core);
+    loaded(core, FILM);
+    answer(env, true);
+    advance(env, 2000);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD); /* Settle after the play-start switch */
+    mode_changed(env, &DESKTOP);
+    CHECK_INT(calls(env, "switch"), 1);
+    advance(env, 3400);
+    CHECK_INT(calls(env, "switch"), 1); /* still settling */
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 100);
+    CHECK_INT(calls(env, "switch"), 2);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(player(env, "pause no"), 0); /* nothing started on the wrong rate */
+    answer(env, true);
+    advance(env, 5400);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 100);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(player(env, "pause no"), 1);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 23.976");
+    CHECK(at_film_rate(env));
+    test_env_free(env);
+}
+
+/* Never fight the system: two re-switches per file, then the mode stays
+ * and mpv is told the rate it really runs at. */
+static void test_a_third_change_leaves_the_mode_and_tells_mpv(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    for (int i = 0; i < 2; i++) {
+        mode_changed(env, &DESKTOP);
+        CHECK_INT(calls(env, "switch"), (size_t)(2 + i));
+        answer(env, true);
+        advance(env, 5500);
+        CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    }
+    log_buf[0] = 0;
+    bs_log_set_sink(capture, NULL);
+    mode_changed(env, &DESKTOP);
+    bs_log_set_sink(NULL, NULL);
+    CHECK_INT(calls(env, "switch"), 3);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 60");
+    CHECK_CONTAINS(log_buf, "it stays as the system set it");
+    /* The end of the session still puts the desktop mode back. */
+    press(core, BS_ACTION_STOP);
+    ANSWER_STOP(core);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
+/* No switch of ours in force: a mode change is the Household's or the
+ * system's, and left alone. */
+static void test_a_mode_change_with_no_switch_does_nothing(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    play(core);
+    loaded(core, 60.0); /* matches: no switch */
+    advance(env, 100);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    mode_changed(env, &FILM_MODE);
+    advance(env, 10000);
+    CHECK_INT(calls(env, ""), 0);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    /* Nor between films. */
+    press(core, BS_ACTION_STOP);
+    ANSWER_STOP(core);
+    mode_changed(env, &DESKTOP);
+    advance(env, 10000);
+    CHECK_INT(calls(env, ""), 0);
+    test_env_free(env);
+}
+
+static void test_a_mode_change_while_paused_stays_paused_after_the_hold(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    mode_changed(env, &DESKTOP);
+    CHECK_INT(calls(env, "switch"), 2);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK_INT(player(env, "pause no"), 1); /* only the first start */
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* these tests start on Movies */
@@ -608,5 +769,11 @@ int main(void)
     RUN(test_a_film_started_while_the_display_is_lost_waits_paused);
     RUN(test_late_answers_are_ignored_and_playback_stays_paused);
     RUN(test_gone_and_back_log_the_name_and_the_time_in_ms);
+    RUN(test_a_mode_changed_under_us_switches_again_and_holds);
+    RUN(test_a_mode_change_to_the_rate_we_set_does_nothing);
+    RUN(test_a_mode_change_during_settle_is_checked_once_settle_is_over);
+    RUN(test_a_third_change_leaves_the_mode_and_tells_mpv);
+    RUN(test_a_mode_change_with_no_switch_does_nothing);
+    RUN(test_a_mode_change_while_paused_stays_paused_after_the_hold);
     return test_report();
 }

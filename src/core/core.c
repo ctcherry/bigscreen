@@ -955,6 +955,12 @@ void bs_core_on_display_back(bs_core *core, const char *name)
         core->model_dirty = true;
 }
 
+void bs_core_on_display_mode_changed(bs_core *core, const char *name, const bs_display_mode *mode)
+{
+    if (mode && bs_playback_on_display_mode_changed(core, core->playback, name ? name : "", mode))
+        core->model_dirty = true;
+}
+
 /* ---- The Search Index -------------------------------------------------------- */
 
 /* A build to start or carry on, and nothing holds it back: a film starting,
