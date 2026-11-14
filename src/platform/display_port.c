@@ -57,7 +57,10 @@ struct bs_display_adapter {
     /* A switch left without an answer (timed out, forgotten or lost with
      * the connection) and the Display not at its mode: the compositor may
      * still apply it, so the mode it reports is not the last word until a
-     * later answer comes (Codex R3L-3). Settle keeps the marker then. */
+     * later request is answered "applied" by the compositor itself (Codex
+     * R3L-3). Not by an inference from the mode, nor by a failure (R4B-1).
+     * Until then no restore deletes the marker on the mode it reports:
+     * not one inferred applied, not the Display-back backstop, not Settle. */
     bool switch_unsure;
     unsigned applied; /* switches and put-backs applied (ticket 34) */
     /* Settled for "closing": the lock may be gone, and a newer instance
@@ -225,17 +228,26 @@ static bool port_restore_mode(void *self, const bs_display_mode *mode)
     return ask(self, mode, true);
 }
 
-/* The marker after the answer to the request in flight. */
-static void settle_marker(bs_display_adapter *a, bool applied)
+/* The marker after the request in flight is decided: `answered`, by the
+ * compositor's own answer; otherwise inferred from the mode it reports. */
+static void settle_marker(bs_display_adapter *a, bool applied, bool answered)
 {
     if (applied && a->pending_restore) {
-        int err = bs_display_marker_remove(a->marker_path);
-        if (err)
-            BS_LOG_W("display", "can't delete the display-mode marker %s: %s", a->shown_marker, strerror(err));
+        if (a->switch_unsure && !answered) {
+            /* The mode it reports is the one asked for, but an earlier
+             * switch got no answer and may still apply (R4B-1). */
+            BS_LOG_W("display", "an earlier switch got no answer, so the display-mode marker %s stays",
+                     a->shown_marker);
+        } else {
+            int err = bs_display_marker_remove(a->marker_path);
+            if (err)
+                BS_LOG_W("display", "can't delete the display-mode marker %s: %s", a->shown_marker, strerror(err));
+        }
     } else if (!applied && !a->pending_restore && a->pending_wrote_marker) {
         bs_display_marker_remove(a->marker_path); /* nothing changed */
     }
-    a->switch_unsure = false; /* the compositor answered */
+    if (applied && answered)
+        a->switch_unsure = false; /* the compositor applied a later request: the earlier one is behind it */
     a->pending_id = 0;
     if (a->os)
         bs_display_os_wake_after(a->os, 0);
@@ -253,7 +265,7 @@ static void resolve_pending(bs_display_adapter *a, const char *why, void (*deliv
              a->pending_restore ? "restore" : "switch", a->pending_id, why, applied ? "" : "not ",
              applied ? "applied" : "failed");
     if (applied) {
-        settle_marker(a, true); /* a restore deletes the marker; a switch keeps it */
+        settle_marker(a, true, false); /* a restore deletes the marker (unless switch_unsure); a switch keeps it */
         a->applied++;
     } else {
         if (!a->pending_restore)
@@ -422,7 +434,7 @@ size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx
         }
         BS_LOG_I("display", "%s %s%s%s", a->pending_restore ? "restore" : "switch", r.applied ? "applied" : "failed",
                  r.reason[0] ? ": " : "", r.reason);
-        settle_marker(a, r.applied);
+        settle_marker(a, r.applied, true);
         if (r.applied)
             a->applied++;
         deliver(ctx, r.applied);
@@ -519,7 +531,12 @@ static bool port_backstop(void *self, bs_display_mode *from, bs_display_mode *to
     bool known = find_display(a, &info);
     bs_display_marker m;
     bool marked = bs_display_marker_read(a->marker_path, &m) == 0;
-    if (restore_leftover(a, "the Display is back") != BS_DISPLAY_RESTORE_DONE || !known || !marked)
+    /* An earlier switch with no answer: the mode it reports doesn't delete
+     * the marker here either (R4B-1). */
+    bs_display_restore r = restore_leftover_as(a, "the Display is back", a->switch_unsure);
+    if (r == BS_DISPLAY_RESTORE_DONE)
+        a->switch_unsure = false; /* the compositor answered the put-back "applied" */
+    if (r != BS_DISPLAY_RESTORE_DONE || !known || !marked)
         return false;
     *from = (bs_display_mode){info.current.width, info.current.height, info.current.refresh_mhz / 1000.0};
     *to = (bs_display_mode){m.width, m.height, m.refresh_mhz / 1000.0};
@@ -643,7 +660,7 @@ void bs_display_adapter_settle(bs_display_adapter *a)
         if (rc < 0)
             a->pending_id = 0;
         else
-            settle_marker(a, rc == 1);
+            settle_marker(a, rc == 1, true);
     }
     /* An earlier switch that left unanswered counts the same (R3L-3). */
     restore_leftover_as(a, "at exit", unanswered || a->switch_unsure);
