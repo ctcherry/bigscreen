@@ -134,8 +134,10 @@ bool bs_bench_grid_refuses(const char *grid, bool az, const char *sort_label, bo
 bool bs_bench_state_untouched(uint64_t before, uint64_t after);
 /* The return phase never played (no Movie file reachable, so the playback
  * screen showed a message): its bars are skipped, not judged on the
- * message screen's frames (ticket 85, US-4 C). */
-bool bs_bench_return_skipped(size_t returns);
+ * message screen's frames (ticket 85, US-4 C). script_skipped: the script
+ * saw the message and skipped the phase, which a return counted when the
+ * message screen went away does not undo (Codex R2L-2). */
+bool bs_bench_return_skipped(size_t returns, bool script_skipped);
 
 /* Home's phases must not depend on how long the Household's rows are
  * (linuxbox, 2026-11-13: a Continue Watching row of a few cards). The

@@ -754,8 +754,9 @@ static void test_state_writes_fail_and_a_return_that_never_played_is_skipped(voi
 {
     CHECK(bs_bench_state_untouched(7, 7));
     CHECK(!bs_bench_state_untouched(7, 8));
-    CHECK(bs_bench_return_skipped(0));
-    CHECK(!bs_bench_return_skipped(3));
+    CHECK(bs_bench_return_skipped(0, false));
+    CHECK(!bs_bench_return_skipped(3, false));
+    CHECK(bs_bench_return_skipped(3, true)); /* Codex R2L-2: the script skipped it */
 }
 
 static double core_only(double from, double to, double at, double done)
