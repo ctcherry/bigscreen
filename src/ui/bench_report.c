@@ -161,14 +161,15 @@ static void phase_bars(bs_bench_results *r, bs_bench_phase_result *p)
         add_bar(r, p->name, "frames drawn after the grace period", (double)p->late_frames, 0, "",
                 p->late_frames == 0 ? BS_BENCH_BAR_PASS : BS_BENCH_BAR_FAIL, NULL);
     if (p->is_return) { /* ticket 41: storage made on the frames back (loop uploads; the upload thread makes its own) */
+        bool skipped = bs_bench_return_skipped(p->returns, r->return_skipped);
         add_bar(r, p->name, "new storage on the first frames back from playback", (double)p->return_makes, 0, "",
-                !p->returns ? BS_BENCH_BAR_SKIP : p->return_makes == 0 ? BS_BENCH_BAR_PASS : BS_BENCH_BAR_FAIL,
-                !p->returns ? "the playback screen never came up" : NULL);
+                skipped ? BS_BENCH_BAR_SKIP : p->return_makes == 0 ? BS_BENCH_BAR_PASS : BS_BENCH_BAR_FAIL,
+                skipped ? "the playback screen never came up" : NULL);
         /* Ticket 84: those frames on their own, not diluted by the playback screen's. */
         bs_bench_back back = {.frames = p->back_frames,
                               .fr = {.intervals = p->back_intervals, .missed = p->back_missed}};
-        bs_bench_back_verdict bv = bs_bench_back_judge(&back, p->returns);
-        if (!p->returns)
+        bs_bench_back_verdict bv = bs_bench_back_judge(&back, skipped ? 0 : p->returns);
+        if (skipped)
             snprintf(p->back_note, sizeof p->back_note, "the playback screen never came up");
         else if (!p->back_intervals)
             snprintf(p->back_note, sizeof p->back_note, "none of the %ld frames back came straight after another",
@@ -184,7 +185,7 @@ static void phase_bars(bs_bench_results *r, bs_bench_phase_result *p)
                 p->back_note);
         /* Ticket 85 (US-4 C): never played, the phase drew a message
          * screen; none of its bars is judged on that. */
-        if (bs_bench_return_skipped(p->returns))
+        if (skipped)
             for (int k = first_bar; k < r->nb; k++) {
                 r->bars[k].v = BS_BENCH_BAR_SKIP;
                 r->bars[k].note = "skipped: the playback screen never came up (no Movie file reachable)";
@@ -315,7 +316,7 @@ void bs_bench_report_text(const bs_bench_results *r, FILE *out)
     }
     for (int i = 0; i < n; i++) {
         const bs_bench_phase_result *p = &ph[i];
-        if (!p->ran || !p->returns)
+        if (!p->ran || bs_bench_return_skipped(p->returns, p->is_return && r->return_skipped))
             continue;
         fprintf(out, "\nthe way back from playback (ticket 41), %s: %zu returns (stand-in Player loads %u), %zu frames watched; "
                      "new storage on them %zu (slowest %.2f ms), the most a frame's texture work took %.2f ms; storage made "

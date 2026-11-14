@@ -85,7 +85,22 @@ bool bs_instance_listen_start(void) { return bs_instance_os_raise_listen_start(o
 
 void bs_instance_listen_stop(void) { bs_instance_os_raise_listen_stop(); }
 
-void bs_instance_set_wake(void (*wake)(void)) { atomic_store(&wake_fn, wake); }
+/* A request that came before the wake was set (the listener starts before
+ * the loop's workers) wakes the loop now, which takes it on that raise
+ * wake. A request racing this may wake twice; the second take finds
+ * nothing. */
+void bs_instance_set_wake(void (*wake)(void))
+{
+    atomic_store(&wake_fn, wake);
+    if (!wake)
+        return;
+    while (atomic_flag_test_and_set_explicit(&request_busy, memory_order_acquire)) {
+    }
+    bool pending = request_pending;
+    atomic_flag_clear_explicit(&request_busy, memory_order_release);
+    if (pending)
+        wake();
+}
 
 bool bs_instance_take(char token[BS_INSTANCE_TOKEN_MAX])
 {
