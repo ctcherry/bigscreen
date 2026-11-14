@@ -7,13 +7,16 @@
 #include "core/screen_model.h"
 #include "ui/gfx.h"
 #include "ui/screens/painter.h"
+#include "ui/texture_rules.h"
 
 #define BS_CARD_RADIUS 12.0f
 
 /* A 2:3 poster card: the title placeholder until the poster is on the GPU,
- * then the poster fading in over it, then the watch marks. Returns when its
+ * then the poster fading in over it, then the watch marks. Its art is
+ * decoded for `fit`'s box (BS_FIT_CARD for the grids and Home,
+ * BS_FIT_SEARCH_CARD for Search's results; art_boxes.h). Returns when its
  * fade ends (monotonic ms), or -1 when nothing is fading. */
-double bs_card_draw_poster(bs_paint_ctx *ctx, const bs_model_item *item, bs_rect r);
+double bs_card_draw_poster(bs_paint_ctx *ctx, const bs_model_item *item, bs_rect r, bs_fit_kind fit);
 /* A landscape card (Home's Continue Watching, Next Up and Recently Added
  * Episodes; visual reference home-A-cinematic): the fanart's card variant,
  * else the poster's blurred backdrop variant, fading in over a dark

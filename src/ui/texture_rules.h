@@ -3,9 +3,10 @@
  * can check them:
  *
  *   - the size art is decoded at for the framebuffer it is drawn on: at a
- *     1080p framebuffer a poster card is drawn at most 250x375, so a 480x720
- *     file needs only five eighths of it (libjpeg scales while decoding, by 1/8
- *     steps); at 4K the full size;
+ *     1080p framebuffer a grid or Home poster is drawn at most 224x336, so
+ *     a 480x720 file needs only half of it (libjpeg scales while decoding,
+ *     by 1/8 steps), and one of Search's 250x375 results five eighths; at
+ *     4K the full size;
  *   - which art needs a mip chain (a full-size backdrop is never drawn
  *     smaller than about 1:1);
  *   - dropping decoded art that is no longer wanted before it is uploaded,
@@ -24,22 +25,27 @@
 /* What a variant file is drawn as. A card file is a poster (taller than
  * wide) or a landscape fanart card; the backdrop file is full screen (the
  * 960x540 poster fallback is also a landscape card's art); a logo is
- * fitted inside a box. */
+ * fitted inside a box. A card file drawn as one of Search's results is
+ * BS_FIT_SEARCH_CARD: its posters are larger than the grids' (UR-15), so
+ * textures.c keeps it apart from the same handle's BS_FIT_CARD entry. */
 typedef enum bs_fit_kind {
     BS_FIT_CARD,
     BS_FIT_BACKDROP,
     BS_FIT_LOGO,
+    BS_FIT_SEARCH_CARD,
 } bs_fit_kind;
 
-/* The largest each is drawn on the 1920x1080 canvas (the search results'
- * poster, Home's landscape card, the playback hold's logo box). The poster
- * box is the larger of the painters' poster boxes in art_boxes.h, so it
- * can't fall behind a painter again (UR-15: it was 224x336 while Search
- * drew 250x375); the grids' posters, computed from their columns, are
- * held to it by tests/ui/test_art_boxes.c, as are the other boxes. */
-#define BS_FIT_MAX_(a, b) ((a) > (b) ? (a) : (b))
-#define BS_FIT_POSTER_W BS_FIT_MAX_(BS_ART_BOX_HOME_POSTER_W, BS_ART_BOX_SEARCH_POSTER_W)
-#define BS_FIT_POSTER_H BS_FIT_MAX_(BS_ART_BOX_HOME_POSTER_H, BS_ART_BOX_SEARCH_POSTER_H)
+/* The largest each is drawn on the 1920x1080 canvas, from art_boxes.h:
+ * the grids' and Home's posters (BS_FIT_CARD), Search's results' posters
+ * (BS_FIT_SEARCH_CARD), Home's landscape card, the playback hold's logo
+ * box. Each painter's box is held to its own fit box by
+ * tests/ui/test_art_boxes.c. Only Search's few results pay for its larger
+ * box (300x450 for a 480x720 poster at 1080p); the grids' posters decode
+ * at 240x360, as before UR-15. */
+#define BS_FIT_POSTER_W BS_ART_BOX_GRID_POSTER_W
+#define BS_FIT_POSTER_H BS_ART_BOX_GRID_POSTER_H
+#define BS_FIT_SEARCH_POSTER_W BS_ART_BOX_SEARCH_POSTER_W
+#define BS_FIT_SEARCH_POSTER_H BS_ART_BOX_SEARCH_POSTER_H
 #define BS_FIT_LANDSCAPE_W 420.0f
 #define BS_FIT_LANDSCAPE_H 236.0f
 #define BS_FIT_LOGO_W 760.0f
