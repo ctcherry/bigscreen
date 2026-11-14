@@ -29,6 +29,7 @@
 #define FAKE_MPV_SENT 256
 #define FAKE_MPV_TEXT 160
 #define FAKE_MPV_READS 64
+#define FAKE_MPV_OPTIONS 64
 #define FAKE_MPV_START_NS 1000000000000LL /* the clock at reset: 1000 s */
 
 typedef enum fake_mpv_sent_kind {
@@ -56,6 +57,12 @@ typedef struct fake_mpv_state {
     /* The synchronous property reads (mpv_get_property, _string), in order. */
     char reads[FAKE_MPV_READS][64];
     size_t read_count;
+    /* The options set before mpv_initialize (mpv_set_option_string), in order. */
+    struct {
+        char name[64];
+        char value[FAKE_MPV_TEXT];
+    } options[FAKE_MPV_OPTIONS];
+    size_t option_count;
     fake_mpv_sent sent[FAKE_MPV_SENT];
     size_t sent_count;
     int64_t now_ns;
@@ -98,6 +105,9 @@ size_t fake_mpv_queued(void); /* events not yet read from the newest handle */
  * match; NULL if none. Counted from `from` (an index into sent). */
 const fake_mpv_sent *fake_mpv_find(fake_mpv_sent_kind kind, const char *name, size_t from);
 size_t fake_mpv_count(fake_mpv_sent_kind kind, const char *name, size_t from);
+/* The value the latest mpv_set_option_string of `name` gave (the one mpv
+ * keeps); NULL if it was never set. */
+const char *fake_mpv_option(const char *name);
 /* How many synchronous reads of `name` were made. */
 size_t fake_mpv_reads_of(const char *name);
 

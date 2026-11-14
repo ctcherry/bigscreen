@@ -10,7 +10,9 @@
  *     amendment), given by app_os_*.c: vaapi on Linux, with
  *     MPV_RENDER_PARAM_WL_DISPLAY (X11_DISPLAY under X11) so VA-API decodes
  *     zero-copy; exactly d3d11va-copy on Windows (no display parameter);
- *     mpv falls back to software decoding by itself;
+ *     mpv falls back to software decoding by itself; gpu-hwdec-interop
+ *     names only the interop that hwdec needs (vaapi, or none for a copy
+ *     mode), so the render context doesn't load every one (ticket 227);
  *   - SRT (and other unstyled text subtitles) in Inter with a soft shadow,
  *     from the shipped font dir; ASS and PGS keep their own look;
  *   - then the config's [mpv] overrides (the load's options), applied last.

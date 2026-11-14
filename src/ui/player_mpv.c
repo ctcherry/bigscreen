@@ -250,6 +250,11 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
         set_option(p, defaults[i].name, defaults[i].value ? defaults[i].value : p->hwdec, "default");
     if (p->font_dir)
         set_option(p, "sub-fonts-dir", p->font_dir, "default");
+    /* Only the interop the hwdec needs, so the render context doesn't load
+     * every one mpv has (ticket 227); see mpv_setup.h. */
+    const char *interop = bs_mpv_hwdec_interop(p->hwdec, load->options, load->option_count);
+    if (interop)
+        set_option(p, "gpu-hwdec-interop", interop, "default");
     /* The read-ahead cache ([playback] cache_mb, ticket 30), before [mpv]
      * so an [mpv] cache option still wins. */
     bs_mpv_cache cache;
@@ -293,7 +298,9 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
          wl ? wl : x11},
         {MPV_RENDER_PARAM_INVALID, NULL},
     };
+    int64_t t_render = bs_mono_ns();
     rc = mpv_render_context_create(&p->gl, p->mpv, params);
+    t_render = bs_mono_ns() - t_render;
     if (rc < 0) {
         BS_LOG_E("mpv", "mpv_render_context_create failed: %s", mpv_error_string(rc));
         mpv_terminate_destroy(p->mpv);
@@ -316,8 +323,13 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
     mpv_observe_property(p->mpv, OBS_AUDIO_OUT, "audio-out-params", MPV_FORMAT_NODE);
     char *version = mpv_get_property_string(p->mpv, "mpv-version");
     unsigned long api = mpv_client_api_version();
-    BS_LOG_I("mpv", "libmpv %lu.%lu (%s) started in %.1f ms, render API on %s", api >> 16, api & 0xffff,
-             version ? version : "?", (double)(bs_mono_ns() - t0) / 1e6,
+    const char *interop_shown = interop                                               ? interop
+                                : bs_mpv_names_has(&p->user, "gpu-hwdec-interop") ? "[mpv]"
+                                                                                  : "auto";
+    BS_LOG_I("mpv", "libmpv %lu.%lu (%s) started in %.1f ms (render context %.1f ms, gpu-hwdec-interop=%s), "
+             "render API on %s",
+             api >> 16, api & 0xffff, version ? version : "?", (double)(bs_mono_ns() - t0) / 1e6,
+             (double)t_render / 1e6, interop_shown,
              wl ? "Wayland" : x11 ? "X11" : win32 ? "Windows (WGL)" : "an unknown display");
     mpv_free(version);
     p->hwdec_now[0] = 0;

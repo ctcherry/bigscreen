@@ -45,10 +45,46 @@ static void test_the_log_level_asked_of_mpv(void)
     CHECK_STR(bs_mpv_log_request(true), "v");
 }
 
+/* Only the interop the hwdec needs (ticket 227): with mpv's default the
+ * render context loads every one it was built with. */
+static void test_the_interop_follows_the_platforms_hwdec(void)
+{
+    CHECK_STR(bs_mpv_hwdec_interop("vaapi", NULL, 0), "vaapi");          /* Linux: zero-copy */
+    CHECK_STR(bs_mpv_hwdec_interop("d3d11va-copy", NULL, 0), "no");      /* Windows: a copy mode */
+    CHECK(bs_mpv_hwdec_interop("auto", NULL, 0) == NULL);                /* mpv's default */
+    CHECK(bs_mpv_hwdec_interop(NULL, NULL, 0) == NULL);
+}
+
+static void test_an_mpv_hwdec_picks_the_interop(void)
+{
+    static const bs_player_option no[] = {{"hwdec", "no"}};
+    static const bs_player_option copy[] = {{"vd-lavc-threads", "4"}, {"hwdec", "vaapi-copy"}};
+    static const bs_player_option nvdec[] = {{"hwdec", "nvdec"}};
+    static const bs_player_option safe[] = {{"hwdec", "auto-safe"}};
+    static const bs_player_option list[] = {{"hwdec", "vaapi,nvdec-copy"}};
+    static const bs_player_option twice[] = {{"hwdec", "nvdec"}, {"hwdec", "vaapi"}};
+    CHECK_STR(bs_mpv_hwdec_interop("vaapi", no, 1), "no");
+    CHECK_STR(bs_mpv_hwdec_interop("vaapi", copy, 2), "no");
+    CHECK(bs_mpv_hwdec_interop("vaapi", nvdec, 1) == NULL); /* needs cuda's: mpv's default */
+    CHECK(bs_mpv_hwdec_interop("d3d11va-copy", safe, 1) == NULL);
+    CHECK(bs_mpv_hwdec_interop("vaapi", list, 1) == NULL);
+    CHECK_STR(bs_mpv_hwdec_interop("d3d11va-copy", twice, 2), "vaapi"); /* the last, as mpv takes it */
+}
+
+static void test_an_mpv_interop_wins(void)
+{
+    static const bs_player_option own[] = {{"hwdec", "no"}, {"gpu-hwdec-interop", "all"}};
+    CHECK(bs_mpv_hwdec_interop("vaapi", own, 2) == NULL); /* the [mpv] one, set after, is the only one */
+    CHECK(bs_mpv_hwdec_interop("d3d11va-copy", own + 1, 1) == NULL);
+}
+
 int main(void)
 {
     RUN(test_the_names_dont_grow_across_fresh_starts);
     RUN(test_no_options_leaves_no_names);
     RUN(test_the_log_level_asked_of_mpv);
+    RUN(test_the_interop_follows_the_platforms_hwdec);
+    RUN(test_an_mpv_hwdec_picks_the_interop);
+    RUN(test_an_mpv_interop_wins);
     return test_report();
 }

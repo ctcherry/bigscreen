@@ -432,9 +432,21 @@ void mpv_terminate_destroy(mpv_handle *ctx)
 int mpv_set_option_string(mpv_handle *ctx, const char *name, const char *data)
 {
     (void)ctx;
-    (void)data;
     sync_call(name, false);
+    if (fake_mpv.option_count < FAKE_MPV_OPTIONS) {
+        snprintf(fake_mpv.options[fake_mpv.option_count].name, sizeof fake_mpv.options[0].name, "%s", name);
+        snprintf(fake_mpv.options[fake_mpv.option_count].value, sizeof fake_mpv.options[0].value, "%s", data);
+        fake_mpv.option_count++;
+    }
     return 0;
+}
+
+const char *fake_mpv_option(const char *name)
+{
+    for (size_t i = fake_mpv.option_count; i-- > 0;)
+        if (strcmp(fake_mpv.options[i].name, name) == 0)
+            return fake_mpv.options[i].value;
+    return NULL;
 }
 
 int mpv_command_async(mpv_handle *ctx, uint64_t reply_userdata, const char **args)

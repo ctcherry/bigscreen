@@ -78,7 +78,7 @@ static const bs_player_port *port;
 static int window_stand_in;
 static uint64_t next_load_id;
 
-static void begin(bs_log_level level)
+static void begin_with(bs_log_level level, const char *hwdec)
 {
     fake_mpv_reset();
     event_count = 0;
@@ -91,10 +91,12 @@ static void begin(bs_log_level level)
     fake_mpv_set_property("container-fps", "23.976");
     fake_mpv_set_property("hwdec-current", "vaapi");
     fake_mpv_set_property("mpv-version", "mpv 0.42.0");
-    player = bs_mpv_player_create(NULL, "auto");
+    player = bs_mpv_player_create(NULL, hwdec);
     port = bs_mpv_player_port(player);
     bs_mpv_player_attach(player, (SDL_Window *)&window_stand_in);
 }
+
+static void begin(bs_log_level level) { begin_with(level, "auto"); }
 
 static void end(void)
 {
@@ -352,6 +354,47 @@ static void test_the_audio_out_line_waits_for_its_two_replies(void)
     end();
 }
 
+/* The render context loads only the interop the platform's hwdec needs
+ * (ticket 227): vaapi on Linux, none for Windows' d3d11va-copy; [mpv]'s
+ * gpu-hwdec-interop still wins, and an [mpv] hwdec picks its own. */
+static void test_the_interop_follows_the_hwdec(void)
+{
+    begin_with(BS_LOG_INFO, "vaapi");
+    CHECK_INT(load("/films/a.mkv"), 0);
+    CHECK(fake_mpv_option("gpu-hwdec-interop") != NULL);
+    if (fake_mpv_option("gpu-hwdec-interop"))
+        CHECK_STR(fake_mpv_option("gpu-hwdec-interop"), "vaapi");
+    CHECK_CONTAINS(log_text, "gpu-hwdec-interop=vaapi)");
+    end();
+
+    begin_with(BS_LOG_INFO, "d3d11va-copy");
+    CHECK_INT(load("/films/a.mkv"), 0);
+    CHECK(fake_mpv_option("gpu-hwdec-interop") != NULL);
+    if (fake_mpv_option("gpu-hwdec-interop"))
+        CHECK_STR(fake_mpv_option("gpu-hwdec-interop"), "no");
+    end();
+
+    static const bs_player_option own[] = {{"gpu-hwdec-interop", "all"}};
+    begin_with(BS_LOG_INFO, "vaapi");
+    CHECK_INT(port->load(port->self, &(bs_player_load){.path = "/films/a.mkv", .paused = true, .id = ++next_load_id,
+                                                       .options = own, .option_count = 1}),
+              0);
+    CHECK(fake_mpv_option("gpu-hwdec-interop") != NULL);
+    if (fake_mpv_option("gpu-hwdec-interop"))
+        CHECK_STR(fake_mpv_option("gpu-hwdec-interop"), "all");
+    CHECK_CONTAINS(log_text, "gpu-hwdec-interop=[mpv])");
+    end();
+
+    static const bs_player_option nvdec[] = {{"hwdec", "nvdec"}};
+    begin_with(BS_LOG_INFO, "vaapi");
+    CHECK_INT(port->load(port->self, &(bs_player_load){.path = "/films/a.mkv", .paused = true, .id = ++next_load_id,
+                                                       .options = nvdec, .option_count = 1}),
+              0);
+    CHECK(fake_mpv_option("gpu-hwdec-interop") == NULL); /* mpv's default: every interop, cuda's included */
+    CHECK_CONTAINS(log_text, "gpu-hwdec-interop=auto)");
+    end();
+}
+
 static void test_the_first_frame_line_uses_the_observed_hwdec(void)
 {
     begin(BS_LOG_INFO);
@@ -548,6 +591,7 @@ int main(void)
     RUN(test_the_drain_makes_no_synchronous_call_outside_a_first_frame);
     RUN(test_the_cache_line_is_logged_once_per_mpv);
     RUN(test_the_audio_out_line_waits_for_its_two_replies);
+    RUN(test_the_interop_follows_the_hwdec);
     RUN(test_the_first_frame_line_uses_the_observed_hwdec);
     RUN(test_the_first_frame_reads_are_exactly_six);
     RUN(test_load_stop_load_before_any_event_is_read);
