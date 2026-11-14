@@ -85,6 +85,11 @@ void bs_core_release_keys(bs_core *core);
  * PRESS now, REPEAT while held, RELEASE on up. `source` identifies the
  * button ("pad0:dpad_up"). Not for pad A, which sends a PRESS Action. */
 void bs_core_on_held_action(bs_core *core, const char *source, bs_action action, bool down);
+/* A held Action going down that its sender lets go of by watching the
+ * model between ticks (the bench's guarded holds, ticket 235): at most one
+ * REPEAT a tick (bs_input_mapper_on_held_watched). Let go with
+ * bs_core_on_held_action(..., false). */
+void bs_core_on_held_action_watched(bs_core *core, const char *source, bs_action action);
 
 /* Ticket 23. A gamepad event (pad_mapper.h has the fixed layout): held
  * buttons and the left stick go through the Input Mapper's repeat, A, B, Y,

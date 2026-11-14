@@ -913,6 +913,11 @@ void bs_core_on_held_action(bs_core *core, const char *source, bs_action action,
     bs_input_mapper_on_held(core->mapper, source, action, down, monotonic_now(core), emit_to_core, core);
 }
 
+void bs_core_on_held_action_watched(bs_core *core, const char *source, bs_action action)
+{
+    bs_input_mapper_on_held_watched(core->mapper, source, action, monotonic_now(core), emit_to_core, core);
+}
+
 void bs_core_on_text(bs_core *core, const char *utf8)
 {
     const bs_screen *content = bs_core_content_screen(core);

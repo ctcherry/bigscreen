@@ -93,6 +93,8 @@ typedef struct run {
     bool in_scroll;   /* home-scroll is running */
     int scroll_moves; /* focus changes during it */
     bs_focus last;
+    bool hitch_at_card1; /* the loop hitches 400 ms once focus reaches the row's second card in the Left hold */
+    bool hitched;
 } run;
 
 static void watch(run *r)
@@ -118,6 +120,20 @@ static void pass(run *r, int64_t ms)
         if (dl >= 0 && r->env->clock.monotonic_ms >= dl)
             bs_core_tick(r->core);
         watch(r);
+        const bs_screen_model *m = bs_core_model(r->core);
+        if (r->hitch_at_card1 && !r->hitched && r->hold_in_row && !m->rail.focused && m->focus.item == 1) {
+            /* A 400 ms frame, then the loop's next pass: the bench's poll,
+             * then the core's tick, where the Input Mapper catches up on
+             * the repeats it missed (ticket 235). */
+            r->hitched = true;
+            fake_clock_advance(&r->env->clock, 400);
+            if (bs_bench_hold_left_done(bs_core_model(r->core))) {
+                bs_core_on_held_action(r->core, "bench", BS_ACTION_LEFT, false);
+                r->hold_in_row = false;
+            }
+            bs_core_tick(r->core);
+            watch(r);
+        }
     }
 }
 
@@ -178,9 +194,11 @@ static outcome home_phases(run *r, script sc)
         pass(r, 2600);
         bs_core_on_held_action(r->core, "bench", BS_ACTION_RIGHT, false);
         pass(r, 600);
-        if (old || !bs_bench_hold_left_done(bs_core_model(r->core))) {
+        if (old) {
             bs_core_on_held_action(r->core, "bench", BS_ACTION_LEFT, true);
-            r->hold_in_row = !old;
+        } else if (!bs_bench_hold_left_done(bs_core_model(r->core))) {
+            bs_core_on_held_action_watched(r->core, "bench", BS_ACTION_LEFT); /* as bench.c's S_HELD_GUARDED */
+            r->hold_in_row = true;
         }
         pass(r, 1600);
         r->hold_in_row = false;
@@ -300,11 +318,27 @@ static void test_home_phases_stay_off_the_rail_whatever_the_rows(void)
             }
 }
 
+/* Ticket 235: the loop hitches for 400 ms just as the guarded Left hold
+ * reaches the row's second card. The next tick's catch-up repeats must not
+ * carry focus past the first card on to the rail. */
+static void test_a_hitch_at_the_second_card_does_not_carry_the_left_hold_to_the_rail(void)
+{
+    test_env *env = test_env_new();
+    run r = {.env = env, .core = home_like(env, 12, 5, true), .hitch_at_card1 = true};
+    outcome o = home_phases(&r, SCRIPT_NOW);
+    CHECK(!o.skipped);
+    CHECK(r.hitched);
+    CHECK(!r.reached_rail);
+    CHECK(o.before_fanart);
+    test_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_the_old_script_reached_the_rail_on_a_short_row);
     RUN(test_home_scroll_scrolls_a_row_when_the_first_has_one_card);
     RUN(test_home_scroll_is_skipped_without_a_long_row);
     RUN(test_home_phases_stay_off_the_rail_whatever_the_rows);
+    RUN(test_a_hitch_at_the_second_card_does_not_carry_the_left_hold_to_the_rail);
     return test_report();
 }
