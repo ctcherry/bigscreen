@@ -37,9 +37,13 @@ static bs_display_restore restore_marker(bs_display_os *os, bs_display_answers *
     }
     /* A marker from before the Display's name was recorded names none:
      * it is the default Display's. */
-    const char *name = m.display[0] ? m.display : "the default output";
+    const char *name = m.display[0] ? m.display : m.device[0] ? m.device : "the default output";
+    /* By its id, else by its name (marker.h, Codex PX-3). */
     bs_display_os_info info;
-    if (!os || !bs_display_os_current_mode(os, m.display, &info)) {
+    const char *display = m.device;
+    if (os && (!display[0] || !bs_display_os_current_mode(os, display, &info)))
+        display = m.display;
+    if (!os || !bs_display_os_current_mode(os, display, &info)) {
         snprintf(detail, detail_size, "the display-mode marker names %s, which isn't connected; it stays for later",
                  name);
         return BS_DISPLAY_RESTORE_FAILED;
@@ -57,7 +61,7 @@ static bs_display_restore restore_marker(bs_display_os *os, bs_display_answers *
                  (int)m.height, m.refresh_mhz / 1000.0);
         return BS_DISPLAY_RESTORE_ALREADY;
     }
-    uint32_t id = bs_display_os_restore_desktop(os, m.display, &old);
+    uint32_t id = bs_display_os_restore_desktop(os, display, &old);
     if (!id) {
         snprintf(detail, detail_size, "can't put %s back to %dx%d@%.3f Hz (no such mode, or the compositor can't "
                  "switch); the marker stays", name, (int)m.width, (int)m.height, m.refresh_mhz / 1000.0);

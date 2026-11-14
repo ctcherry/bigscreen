@@ -228,10 +228,13 @@ static const bs_display_win32 *find_device(const bs_display_win32_list *list, co
 const bs_display_win32 *bs_display_win32_find(const bs_display_win32_list *list, const char *name)
 {
     if (name && name[0]) {
-        for (size_t i = 0; i < list->count; i++)
-            if (bs_display_device_matches(name, list->items[i].name, list->items[i].device))
-                return &list->items[i];
-        return NULL;
+        /* The device first: it is unique, and a friendly name another
+         * Display has must not shadow it. */
+        const bs_display_win32 *d = find_device(list, name);
+        for (size_t i = 0; !d && i < list->count; i++)
+            if (bs_display_device_matches(name, list->items[i].name, ""))
+                d = &list->items[i];
+        return d;
     }
     char device[32];
     const bs_display_win32 *d = NULL;

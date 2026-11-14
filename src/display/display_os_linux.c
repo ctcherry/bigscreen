@@ -97,6 +97,7 @@ bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_displ
     if (!bs_display_output_find(os->d, display, &o) || !o.enabled || o.current < 0)
         return false;
     *out = (bs_display_os_info){.mode_count = o.mode_count};
+    snprintf(out->id, sizeof out->id, "%s", o.name); /* the output name is both */
     snprintf(out->name, sizeof out->name, "%s", o.name);
     snprintf(out->description, sizeof out->description, "%s", o.description);
     const bs_display_os_mode *m = &o.modes[o.current];

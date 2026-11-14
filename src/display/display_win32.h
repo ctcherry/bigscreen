@@ -4,10 +4,10 @@
  * Windows counterpart of display.h, with no core headers, under the
  * Display backend (display_os_win32.c) and `display-modes`.
  *
- *   - A Display is a device attached to the desktop (\\.\DISPLAYn), named
- *     by its monitor's CCD friendly name ("KYREL-AVR", the string
- *     SDL_GetDisplayName returns) and resolved to its device at each use,
- *     since the numbers move across reboots and hotplug. Mirror and
+ *   - A Display is a device attached to the desktop (\\.\DISPLAYn), its
+ *     id for the backend (display_os.h), named for people by its monitor's
+ *     CCD friendly name ("KYREL-AVR", the string SDL_GetDisplayName
+ *     returns), which two TVs of one model share (Codex PX-3). Mirror and
  *     virtual devices are left out (mode_rules.h).
  *   - Modes come from EnumDisplaySettingsExW at whole Hz, read as exact
  *     rates (mode_rules.h); the current mode's rate is the exact one
@@ -59,8 +59,9 @@ void bs_display_win32_list_read(bs_display_win32_list *out);
 void bs_display_win32_list_read_names(bs_display_win32_list *out);
 void bs_display_win32_list_free(bs_display_win32_list *list);
 
-/* The Display called `name` (its friendly name or its device), or with
- * NULL or "" the default: the one the window is on (as last told with
+/* The Display called `name` (its device, or its friendly name, ignoring
+ * ASCII case; a friendly name several share names the first listed), or
+ * with NULL or "" the default: the one the window is on (as last told with
  * bs_display_win32_follow_monitor), else the primary, else the first.
  * NULL when there is no such Display. */
 const bs_display_win32 *bs_display_win32_find(const bs_display_win32_list *list, const char *name);

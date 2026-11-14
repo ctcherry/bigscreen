@@ -1,11 +1,12 @@
 /*
  * The Display backend on Windows (display_os.h), over display_win32.h. A
- * Display is named by its CCD friendly name and resolved to its
- * \\.\DISPLAYn device at every call. Switch and restore are synchronous:
+ * Display's id is its \\.\DISPLAYn device, its name the CCD friendly name
+ * (Codex PX-3: two TVs of one model share it); either is resolved at every
+ * call. Switch and restore are synchronous:
  * the answer goes into the queue before the call returns, and the wake
  * (if any) tells the loop to drain it. There is no watcher thread: the
  * Displays going and coming back (ticket 18) are read again when the loop
- * hands over one of SDL's display events, and diffed by name against the
+ * hands over one of SDL's display events, and diffed by id against the
  * last read (presence.h).
  *
  * Every read of the Displays is a QueryDisplayConfig and an
@@ -41,8 +42,8 @@ static void forget_found(bs_display_os *os)
     os->found_display = NULL;
 }
 
-/* Reads the Displays' names into `present`, queueing what changed when
- * `q` is set. How many changed. */
+/* Reads the Displays' ids into `present`, queueing what changed when `q`
+ * is set. How many changed. */
 static size_t read_present(bs_display_os *os, bs_display_answers *q)
 {
     bs_display_win32_list list;
@@ -50,7 +51,7 @@ static size_t read_present(bs_display_os *os, bs_display_answers *q)
     const char *names[BS_DISPLAY_PRESENCE_MAX];
     size_t n = 0;
     for (size_t i = 0; i < list.count && n < BS_DISPLAY_PRESENCE_MAX; i++)
-        names[n++] = list.items[i].name;
+        names[n++] = list.items[i].device;
     size_t changed = bs_display_presence_update(&os->present, names, n, q);
     bs_display_win32_list_free(&list);
     return changed;
@@ -108,6 +109,7 @@ bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_displ
     const bs_display_win32 *d = bs_display_win32_find(&list, display);
     if (d) {
         *out = (bs_display_os_info){.current = d->current}; /* modes not read: mode_count 0 */
+        snprintf(out->id, sizeof out->id, "%s", d->device);
         snprintf(out->name, sizeof out->name, "%s", d->name);
         snprintf(out->description, sizeof out->description, "%s on %s", d->device, d->adapter);
     }

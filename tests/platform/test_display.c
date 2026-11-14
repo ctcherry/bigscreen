@@ -115,6 +115,30 @@ static void test_an_old_format_marker_still_parses(void)
     CHECK_STR(m.display, "KYREL-AVR");
 }
 
+/* Codex PX-3: where the Display's id isn't its name (Windows' device), a
+ * `device=` line carries it; a marker without one (Linux, or written
+ * before) reads with an empty device. */
+static void test_a_marker_carries_the_device_where_the_name_is_not_the_id(void)
+{
+    bs_display_marker m = {.display = "SONY TV", .device = "\\\\.\\DISPLAY2", .width = 3840, .height = 2160,
+                           .refresh_mhz = 60000};
+    char *text = bs_display_marker_format(&m);
+    CHECK_CONTAINS(text, "display=SONY TV\ndevice=\\\\.\\DISPLAY2\n");
+    bs_display_marker back;
+    CHECK_INT(bs_display_marker_parse(text, &back), 0);
+    CHECK_STR(back.display, "SONY TV");
+    CHECK_STR(back.device, "\\\\.\\DISPLAY2");
+    free(text);
+    m = (bs_display_marker){.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
+    text = bs_display_marker_format(&m);
+    CHECK_NOT_CONTAINS(text, "device=");
+    free(text);
+    CHECK_INT(bs_display_marker_parse("version=1\ndisplay=SONY TV\nwidth=3840\nheight=2160\nrefresh_mhz=60000\n",
+                                      &back),
+              0);
+    CHECK_STR(back.device, "");
+}
+
 static void test_a_broken_marker_is_rejected(void)
 {
     bs_display_marker m;
@@ -202,6 +226,7 @@ int main(void)
     RUN(test_the_marker_round_trips_as_key_value_lines);
     RUN(test_a_marker_parse_ignores_comments_unknown_keys_and_crlf);
     RUN(test_an_old_format_marker_still_parses);
+    RUN(test_a_marker_carries_the_device_where_the_name_is_not_the_id);
     RUN(test_a_broken_marker_is_rejected);
     RUN(test_writing_reading_and_removing_the_marker_file);
     RUN(test_restoring_with_no_marker_does_nothing);

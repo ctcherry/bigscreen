@@ -14,13 +14,19 @@
  * Plain C over libc, like the rest of src/display/: no core headers, so the
  * Supervisor can link it.
  *
- * The Display is named as the OS names it: the Wayland output name on
- * Linux, the CCD friendly name on Windows. A NULL or "" name means the
- * default Display (on Linux: the only enabled output, else the primary; on
- * Windows: the one the window is on, else the primary).
+ * A Display has an id, unique among those attached, and a name for people
+ * (Codex PX-3): on Linux both are the Wayland output name ("HDMI-A-2"); on
+ * Windows the id is the device ("\\.\DISPLAY2") and the name the CCD
+ * friendly name ("KYREL-AVR"), which two TVs of one model share. Every
+ * call that takes a `display` takes either; on Windows ignoring ASCII
+ * case, and a name several Displays share names the first Windows lists.
+ * So a caller looks a Display up once and keeps to its id. A NULL or ""
+ * `display` means the default Display (on Linux: the only enabled output,
+ * else the primary; on Windows: the one the window is on, else the
+ * primary).
  *
  * Displays coming and going (ticket 17) are pushed into the same queue as
- * GONE/BACK entries, by name: by the pump on Wayland (an output removed or
+ * GONE/BACK entries, by id: by the pump on Wayland (an output removed or
  * added), and on Windows by bs_display_os_displays_changed, which the loop
  * calls on SDL's display events (ticket 18).
  *
@@ -42,7 +48,8 @@
 
 /* One Display as it is now. */
 typedef struct bs_display_os_info {
-    char name[BS_DISPLAY_NAME_MAX]; /* "" if the OS gives none */
+    char id[BS_DISPLAY_NAME_MAX];   /* unique among the Displays attached (above) */
+    char name[BS_DISPLAY_NAME_MAX]; /* for people: the log and the marker; "" if the OS gives none */
     char description[128];          /* make and model, for the log */
     bs_display_os_mode current;
     size_t mode_count;              /* 0 when the backend didn't list them (Windows) */
@@ -51,12 +58,12 @@ typedef struct bs_display_os_info {
 /* ---- The answer queue (shared, answers.c) ------------------------------------ */
 
 /* One entry of the queue: an answer to a set_mode or restore_desktop, or
- * (ticket 17, Display loss) a Display gone or back, by name, so the loop's
+ * (ticket 17, Display loss) a Display gone or back, by id, so the loop's
  * drain delivers both in the order they happened. */
 typedef enum bs_display_answer_kind {
     BS_DISPLAY_ANSWER_RESULT, /* id, applied, reason */
-    BS_DISPLAY_ANSWER_GONE,   /* display: removed */
-    BS_DISPLAY_ANSWER_BACK,   /* display: added */
+    BS_DISPLAY_ANSWER_GONE,   /* display (its id): removed */
+    BS_DISPLAY_ANSWER_BACK,   /* display (its id): added */
 } bs_display_answer_kind;
 
 typedef struct bs_display_answer {
@@ -127,7 +134,7 @@ int bs_display_os_pump(bs_display_os *os, uint32_t wait_id, int timeout_ms);
 
 /* The Displays may have changed (the loop saw one of SDL's display
  * events): a backend that can't watch them itself reads them again and
- * queues each Display gone or back by name (presence.h), then wakes the
+ * queues each Display gone or back by id (presence.h), then wakes the
  * loop. A no-op where the pump already reports them (Wayland). */
 void bs_display_os_displays_changed(bs_display_os *os);
 
