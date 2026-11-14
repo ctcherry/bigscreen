@@ -151,6 +151,33 @@ bool bs_bench_hold_left_done(const bs_screen_model *m);
 extern const bs_action bs_bench_fanart_moves[];
 extern const size_t bs_bench_fanart_move_count;
 
+/* The row home-scroll runs on (ticket 161; winbox, 2026-11-13: a
+ * Continue Watching row of one card, where its taps and holds moved
+ * nothing and the phase drew no frames to judge). Before the phase, the
+ * script moves focus Down to the first Home row with at least
+ * BS_BENCH_SCROLL_ROW_MIN cards; with none, the phase is skipped.
+ *
+ * Why 12: the phase is 6 Right taps (to the 7th card), Right held 2.6 s,
+ * then Left held 1.6 s, at the Input Mapper's repeat (400 ms, then 8/s:
+ * a hold of t ms moves 1 + (t - 400) / 125 + 1 cards, so the Left hold
+ * moves 11). On 12 cards the Right hold's press and repeat take focus
+ * from the 7th card to the 12th (4 of its moves are the repeat's), and
+ * the Left hold then runs its whole 1.6 s along the row, its last repeat
+ * landing on the first card; on any shorter row it is let go early. 12
+ * cards are also three screens of landscape cards (4 fit across) and a
+ * screen and a half of posters (8 fit), so the slides bring new cards in
+ * throughout. Longer rows (up to BS_HOME_ROW_CAP, 20) give the Right
+ * hold's repeat more to do. */
+#define BS_BENCH_SCROLL_ROW_MIN 12
+/* The first section (in the model's order) that is a row of at least
+ * BS_BENCH_SCROLL_ROW_MIN cards: its index, or -1 for none. */
+int bs_bench_scroll_row(const bs_screen_model *m);
+/* Downs that take focus from the row it is on to section `row`: 0 already
+ * there; -1 when `row` is -1, focus isn't on a row of the content (the
+ * rail, an overlay, no focus) or `row` is above it (the script never goes
+ * Up to it). */
+int bs_bench_downs_to_row(const bs_screen_model *m, int row);
+
 /*
  * The cold start counts the opening done beside the window (ticket 86,
  * US-5; the reviewer's option a). In a plain launch the Display adapter

@@ -52,6 +52,9 @@ typedef struct bs_bench_phase_result {
     const char *name, *what;
     bool animating, silent, idle, is_return;
     bool ran;
+    /* Never entered on purpose, why (ticket 161: home-scroll with no Home
+     * row long enough to scroll): a skip bar, not a failure. NULL none. */
+    const char *skipped;
     double secs;
     long frames, late_frames, fs_frames;
     /* Frames: swap to swap of back-to-back frames (bs_bench_frames). */

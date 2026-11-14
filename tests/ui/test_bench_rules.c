@@ -591,6 +591,61 @@ static bs_screen_model a_grid(bool strip)
     return m;
 }
 
+/* Home with rows of these lengths (up to 3), focus on the first row's
+ * first card. */
+static bs_screen_model a_home(int a, int b, int c)
+{
+    bs_screen_model m = a_model(BS_SCREEN_home);
+    int len[3] = {a, b, c};
+    for (int i = 0; i < 3; i++) {
+        t_sections[i].kind = BS_SECTION_ROW;
+        t_sections[i].item_count = (size_t)len[i];
+        if (len[i])
+            m.section_count = (size_t)i + 1;
+    }
+    m.focus = (bs_focus){0, 0};
+    return m;
+}
+
+/* Ticket 161: home-scroll runs on the first row long enough to scroll
+ * (winbox: Continue Watching had one card), Down from where focus is. */
+static void test_home_scroll_takes_the_first_row_long_enough(void)
+{
+    bs_screen_model m = a_home(1, 15, 20);
+    CHECK_INT(bs_bench_scroll_row(&m), 1);
+    CHECK_INT(bs_bench_downs_to_row(&m, 1), 1);
+    m = a_home(BS_BENCH_SCROLL_ROW_MIN, 20, 0);
+    CHECK_INT(bs_bench_scroll_row(&m), 0); /* the first, not the longest */
+    CHECK_INT(bs_bench_downs_to_row(&m, 0), 0);
+    m = a_home(1, BS_BENCH_SCROLL_ROW_MIN - 1, 3);
+    CHECK_INT(bs_bench_scroll_row(&m), -1); /* none: the phase is skipped */
+    CHECK_INT(bs_bench_downs_to_row(&m, -1), -1);
+    m = a_home(3, 2, BS_BENCH_SCROLL_ROW_MIN);
+    CHECK_INT(bs_bench_scroll_row(&m), 2);
+    CHECK_INT(bs_bench_downs_to_row(&m, 2), 2);
+    m.focus = (bs_focus){1, 1};
+    CHECK_INT(bs_bench_downs_to_row(&m, 2), 1);
+    m.focus = (bs_focus){2, 0};
+    CHECK_INT(bs_bench_downs_to_row(&m, 1), -1); /* above focus: never Up */
+    /* Only rows count: a grid of 28 isn't one. */
+    m = a_home(1, 1, 1);
+    t_sections[1].kind = BS_SECTION_GRID;
+    t_sections[1].item_count = 28;
+    CHECK_INT(bs_bench_scroll_row(&m), -1);
+    /* Focus not on a row: no Downs to send. */
+    m = a_home(1, 15, 0);
+    m.rail.focused = true;
+    CHECK_INT(bs_bench_downs_to_row(&m, 1), -1);
+    m = a_home(1, 15, 0);
+    m.focus = (bs_focus){-1, -1};
+    CHECK_INT(bs_bench_downs_to_row(&m, 1), -1);
+    m = a_home(1, 15, 0);
+    m.overlay.active = true;
+    CHECK_INT(bs_bench_downs_to_row(&m, 1), -1);
+    m = a_home(0, 0, 0);
+    CHECK_INT(bs_bench_scroll_row(&m), -1);
+}
+
 static void test_the_grid_check_wants_a_movie_focused_with_the_strip_there(void)
 {
     char saw[160];
@@ -909,6 +964,7 @@ int main(void)
     RUN(test_windowed_keeps_the_cost_bar);
     RUN(test_fullscreen_judges_misses_and_the_interval_not_the_cost);
     RUN(test_the_clock_pin);
+    RUN(test_home_scroll_takes_the_first_row_long_enough);
     RUN(test_pin_commands_pin_max_first_and_undo_min_first);
     return test_report();
 }

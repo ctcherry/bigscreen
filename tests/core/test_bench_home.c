@@ -6,7 +6,10 @@
  * 15 (ticket 85's check; the open-loop script had measured the rail
  * without noticing). The script now lets the hold go at the first card and
  * its fanart moves have no Left (bench_rules.h); these drive the core with
- * the same Actions, timings and repeat, polling the way the loop does. */
+ * the same Actions, timings and repeat, polling the way the loop does.
+ * Ticket 161 (winbox: Continue Watching of one card): home-scroll now
+ * goes Down to the first row long enough to scroll (bs_bench_scroll_row),
+ * or is skipped when there is none. */
 #include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,13 +49,13 @@ static fake_series a_series(long long tvdb, const char *title, int count, const 
                          .episode_count = (size_t)count};
 }
 
-/* A Home with `cw` Movies in Continue Watching, five Recently Added Movies
- * and, when `episodes`, two Recently Added Episodes. */
-static bs_core *home_like(test_env *env, int cw, bool episodes)
+/* A Home with `cw` Movies in Continue Watching, `recent` Recently Added
+ * Movies and, when `episodes`, two Recently Added Episodes. */
+static bs_core *home_like(test_env *env, int cw, int recent, bool episodes)
 {
     static char names[40][16];
     fake_movie movies[40];
-    int n = cw + 5;
+    int n = cw + recent;
     for (int i = 0; i < n; i++) {
         snprintf(names[i], sizeof names[i], "M%02d", i);
         movies[i] = (fake_movie){.tmdb = 100 + i, .title = names[i], .year = 2020, .file = "/movies/x.mkv",
@@ -87,7 +90,19 @@ typedef struct run {
     bs_core *core;
     bool hold_in_row;
     bool reached_rail;
+    bool in_scroll;   /* home-scroll is running */
+    int scroll_moves; /* focus changes during it */
+    bs_focus last;
 } run;
+
+static void watch(run *r)
+{
+    const bs_screen_model *m = bs_core_model(r->core);
+    r->reached_rail |= m->rail.focused;
+    if (r->in_scroll && (m->focus.section != r->last.section || m->focus.item != r->last.item))
+        r->scroll_moves++;
+    r->last = m->focus;
+}
 
 /* Time passes; the core's deadlines run (the Input Mapper's repeat) and,
  * every POLL_MS, the bench's poll lets a guarded hold go. */
@@ -102,7 +117,7 @@ static void pass(run *r, int64_t ms)
         int64_t dl = bs_core_next_deadline_ms(r->core);
         if (dl >= 0 && r->env->clock.monotonic_ms >= dl)
             bs_core_tick(r->core);
-        r->reached_rail |= bs_core_model(r->core)->rail.focused;
+        watch(r);
     }
 }
 
@@ -110,7 +125,7 @@ static void tap(run *r, bs_action a)
 {
     bs_core_on_action(r->core, &(bs_action_event){.action = a, .phase = BS_ACTION_PRESS});
     bs_core_on_action(r->core, &(bs_action_event){.action = a, .phase = BS_ACTION_RELEASE});
-    r->reached_rail |= bs_core_model(r->core)->rail.focused;
+    watch(r);
 }
 
 static bool is_home(run *r, char *saw, size_t n)
@@ -118,30 +133,63 @@ static bool is_home(run *r, char *saw, size_t n)
     return bs_bench_expect_check(bs_core_model(r->core), BS_BENCH_EXPECT_HOME, saw, n);
 }
 
-/* build_script's home-scroll and home-fanart, at k = 1. `old` runs the
- * script as it was (Left held for its full time, Lefts among the fanart
- * moves). Returns whether the check before home-fanart held. */
-static bool home_phases(run *r, bool old)
+typedef enum script {
+    SCRIPT_BEFORE_160, /* Left held its full time, Lefts among the fanart moves */
+    SCRIPT_BEFORE_161, /* home-scroll on whatever row focus starts on */
+    SCRIPT_NOW,        /* Down to the first row long enough (bs_bench_scroll_row), else skipped */
+} script;
+
+/* What home_phases saw. */
+typedef struct outcome {
+    bool before_fanart; /* the check before home-fanart held */
+    bool skipped;       /* home-scroll skipped: no row long enough */
+    int row;            /* the row home-scroll ran on */
+    size_t row_cards;
+} outcome;
+
+/* build_script's home-scroll and home-fanart, at k = 1, as `sc` had them. */
+static outcome home_phases(run *r, script sc)
 {
-    for (int i = 0; i < 6; i++) {
-        tap(r, BS_ACTION_RIGHT);
-        pass(r, 300);
+    outcome o = {.row = 0};
+    bool old = sc == SCRIPT_BEFORE_160;
+    if (sc == SCRIPT_NOW) {
+        const bs_screen_model *m = bs_core_model(r->core);
+        o.row = bs_bench_scroll_row(m);
+        o.skipped = o.row < 0;
+        if (!o.skipped) {
+            int downs = bs_bench_downs_to_row(m, o.row);
+            CHECK(downs >= 0);
+            for (int i = 0; i < downs; i++)
+                tap(r, BS_ACTION_DOWN);
+            CHECK_INT(bs_bench_downs_to_row(bs_core_model(r->core), o.row), 0);
+        }
+        pass(r, 1000);
     }
-    pass(r, 400);
-    bs_core_on_held_action(r->core, "bench", BS_ACTION_RIGHT, true);
-    pass(r, 2600);
-    bs_core_on_held_action(r->core, "bench", BS_ACTION_RIGHT, false);
-    pass(r, 600);
-    if (old || !bs_bench_hold_left_done(bs_core_model(r->core))) {
-        bs_core_on_held_action(r->core, "bench", BS_ACTION_LEFT, true);
-        r->hold_in_row = !old;
+    if (!o.skipped) {
+        o.row_cards = bs_core_model(r->core)->sections[o.row].item_count;
+        r->in_scroll = true;
+        r->last = bs_core_model(r->core)->focus;
+        for (int i = 0; i < 6; i++) {
+            tap(r, BS_ACTION_RIGHT);
+            pass(r, 300);
+        }
+        pass(r, 400);
+        bs_core_on_held_action(r->core, "bench", BS_ACTION_RIGHT, true);
+        pass(r, 2600);
+        bs_core_on_held_action(r->core, "bench", BS_ACTION_RIGHT, false);
+        pass(r, 600);
+        if (old || !bs_bench_hold_left_done(bs_core_model(r->core))) {
+            bs_core_on_held_action(r->core, "bench", BS_ACTION_LEFT, true);
+            r->hold_in_row = !old;
+        }
+        pass(r, 1600);
+        r->hold_in_row = false;
+        bs_core_on_held_action(r->core, "bench", BS_ACTION_LEFT, false);
+        r->in_scroll = false;
+        pass(r, 600);
     }
-    pass(r, 1600);
-    r->hold_in_row = false;
-    bs_core_on_held_action(r->core, "bench", BS_ACTION_LEFT, false);
-    pass(r, 600);
     char saw[160];
-    bool before_fanart = is_home(r, saw, sizeof saw);
+    o.before_fanart = is_home(r, saw, sizeof saw);
     static const bs_action old_fan[] = {BS_ACTION_DOWN, BS_ACTION_RIGHT, BS_ACTION_RIGHT, BS_ACTION_UP,
                                         BS_ACTION_RIGHT, BS_ACTION_DOWN,  BS_ACTION_LEFT,  BS_ACTION_DOWN,
                                         BS_ACTION_LEFT,  BS_ACTION_UP,    BS_ACTION_UP};
@@ -151,49 +199,112 @@ static bool home_phases(run *r, bool old)
         tap(r, fan[i]);
         pass(r, 900);
     }
-    return before_fanart;
+    return o;
 }
 
-/* The script as it was, on linuxbox's shape: the hold reaches the rail. */
+/* The script before ticket 160, on linuxbox's shape: the hold reaches the
+ * rail. */
 static void test_the_old_script_reached_the_rail_on_a_short_row(void)
 {
     test_env *env = test_env_new();
-    run r = {.env = env, .core = home_like(env, 3, true)};
-    CHECK(!home_phases(&r, true));
+    run r = {.env = env, .core = home_like(env, 3, 5, true)};
+    CHECK(!home_phases(&r, SCRIPT_BEFORE_160).before_fanart);
     CHECK(r.reached_rail);
     test_env_free(env);
 }
 
-/* Now: on every row length up to the cap, with and without the Episodes
- * row, the check before home-fanart holds, focus never reaches the rail in
- * either phase, and the way to Movies still finds the rail's Movies. */
+/* Ticket 161, winbox's shape: Continue Watching of one card first. The
+ * script before ran home-scroll there and moved nothing (no frames to
+ * judge); now it goes Down to Recently Added Movies and scrolls it. */
+static void test_home_scroll_scrolls_a_row_when_the_first_has_one_card(void)
+{
+    for (int sc = SCRIPT_BEFORE_161; sc <= SCRIPT_NOW; sc++) {
+        test_env *env = test_env_new();
+        run r = {.env = env, .core = home_like(env, 1, 15, true)};
+        outcome o = home_phases(&r, (script)sc);
+        CHECK(o.before_fanart);
+        CHECK(!r.reached_rail);
+        if (sc == SCRIPT_BEFORE_161) {
+            CHECK_INT(r.scroll_moves, 0); /* winbox: "no continuous frames were drawn" */
+        } else {
+            CHECK(!o.skipped);
+            CHECK_INT((int)o.row_cards, 15);
+            CHECK(o.row > 0);
+            /* 6 taps, the Right hold to the 15th card (8), the Left hold's 11. */
+            CHECK_INT(r.scroll_moves, 6 + 8 + 11);
+        }
+        test_env_free(env);
+    }
+}
+
+/* No Home row long enough: home-scroll is skipped, home-fanart runs from
+ * where focus is and the way to Movies still finds the rail's Movies. */
+static void test_home_scroll_is_skipped_without_a_long_row(void)
+{
+    test_env *env = test_env_new();
+    run r = {.env = env, .core = home_like(env, 1, BS_BENCH_SCROLL_ROW_MIN - 1, true)};
+    outcome o = home_phases(&r, SCRIPT_NOW);
+    CHECK(o.skipped);
+    CHECK_INT(r.scroll_moves, 0);
+    CHECK(o.before_fanart);
+    CHECK(!r.reached_rail);
+    for (int k = 0; k < 40; k++)
+        tap(&r, BS_ACTION_LEFT);
+    tap(&r, BS_ACTION_DOWN);
+    char saw[160];
+    CHECK(bs_bench_expect_check(bs_core_model(r.core), BS_BENCH_EXPECT_RAIL_MOVIES, saw, sizeof saw));
+    test_env_free(env);
+}
+
+/* On every Continue Watching length up to the cap, with a short and a long
+ * Recently Added Movies, with and without the Episodes row: home-scroll
+ * runs on the first row of BS_BENCH_SCROLL_ROW_MIN cards or more and moves
+ * focus all through both holds, or is skipped when there is none; the
+ * check before home-fanart holds, focus never reaches the rail in either
+ * phase, and the way to Movies still finds the rail's Movies. */
 static void test_home_phases_stay_off_the_rail_whatever_the_rows(void)
 {
     static const int lengths[] = {1, 2, 3, 5, 8, 11, 12, 15, 20};
+    static const int recents[] = {5, 13};
     for (size_t i = 0; i < sizeof lengths / sizeof lengths[0]; i++)
-        for (int episodes = 0; episodes < 2; episodes++) {
-            test_env *env = test_env_new();
-            run r = {.env = env, .core = home_like(env, lengths[i], episodes)};
-            char saw[160];
-            CHECK_AT(is_home(&r, saw, sizeof saw), __FILE__, __LINE__, "%d cards: not Home at the start (%s)",
-                     lengths[i], saw);
-            bool ok = home_phases(&r, false);
-            CHECK_AT(ok, __FILE__, __LINE__, "%d cards%s: the check before home-fanart fails", lengths[i],
-                     episodes ? ", Episodes row" : "");
-            CHECK_AT(!r.reached_rail, __FILE__, __LINE__, "%d cards%s: focus reached the rail", lengths[i],
-                     episodes ? ", Episodes row" : "");
-            for (int k = 0; k < 40; k++)
-                tap(&r, BS_ACTION_LEFT);
-            tap(&r, BS_ACTION_DOWN);
-            CHECK_AT(bs_bench_expect_check(bs_core_model(r.core), BS_BENCH_EXPECT_RAIL_MOVIES, saw, sizeof saw),
-                     __FILE__, __LINE__, "%d cards: not on the rail's Movies (%s)", lengths[i], saw);
-            test_env_free(env);
-        }
+        for (size_t j = 0; j < sizeof recents / sizeof recents[0]; j++)
+            for (int episodes = 0; episodes < 2; episodes++) {
+                int cw = lengths[i], recent = recents[j];
+                test_env *env = test_env_new();
+                run r = {.env = env, .core = home_like(env, cw, recent, episodes)};
+                char saw[160];
+                CHECK_AT(is_home(&r, saw, sizeof saw), __FILE__, __LINE__, "%d+%d cards: not Home at the start (%s)",
+                         cw, recent, saw);
+                outcome o = home_phases(&r, SCRIPT_NOW);
+                const char *ep = episodes ? ", Episodes row" : "";
+                bool long_row = cw >= BS_BENCH_SCROLL_ROW_MIN || recent >= BS_BENCH_SCROLL_ROW_MIN;
+                CHECK_AT(o.skipped == !long_row, __FILE__, __LINE__, "%d+%d cards%s: skipped %d", cw, recent, ep,
+                         o.skipped);
+                if (!o.skipped) {
+                    int len = (int)o.row_cards;
+                    CHECK_AT(len == (cw >= BS_BENCH_SCROLL_ROW_MIN ? cw : recent), __FILE__, __LINE__,
+                             "%d+%d cards%s: scrolled a row of %d", cw, recent, ep, len);
+                    /* Taps and the Right hold to the last card, the Left hold's 11 back. */
+                    CHECK_AT(r.scroll_moves == (len - 1) + 11, __FILE__, __LINE__, "%d+%d cards%s: %d moves", cw,
+                             recent, ep, r.scroll_moves);
+                }
+                CHECK_AT(o.before_fanart, __FILE__, __LINE__, "%d+%d cards%s: the check before home-fanart fails", cw,
+                         recent, ep);
+                CHECK_AT(!r.reached_rail, __FILE__, __LINE__, "%d+%d cards%s: focus reached the rail", cw, recent, ep);
+                for (int k = 0; k < 40; k++)
+                    tap(&r, BS_ACTION_LEFT);
+                tap(&r, BS_ACTION_DOWN);
+                CHECK_AT(bs_bench_expect_check(bs_core_model(r.core), BS_BENCH_EXPECT_RAIL_MOVIES, saw, sizeof saw),
+                         __FILE__, __LINE__, "%d+%d cards%s: not on the rail's Movies (%s)", cw, recent, ep, saw);
+                test_env_free(env);
+            }
 }
 
 int main(void)
 {
     RUN(test_the_old_script_reached_the_rail_on_a_short_row);
+    RUN(test_home_scroll_scrolls_a_row_when_the_first_has_one_card);
+    RUN(test_home_scroll_is_skipped_without_a_long_row);
     RUN(test_home_phases_stay_off_the_rail_whatever_the_rows);
     return test_report();
 }
