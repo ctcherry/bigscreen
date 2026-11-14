@@ -95,6 +95,13 @@ void fc_output_set_current(fc *c, int output, int mode);
 
 /* What every later apply gets (default FC_APPLIED). */
 void fc_on_apply(fc *c, fc_answer answer, const char *reason);
+/* wlr: the next configuration created sees the state move on before its
+ * apply (a `done` with a new serial right after create_configuration, as
+ * when an output changes), so that apply is cancelled. Every wlr apply is
+ * also checked as wlroots does: a serial older than the last `done` is
+ * cancelled whatever fc_on_apply says, and a head enabled or disabled
+ * twice, or a live head left out, is a protocol error. */
+void fc_wlr_change_during_next_configuration(fc *c);
 /* Answers the oldest held (FC_SILENT) apply. */
 void fc_answer_held(fc *c, fc_answer answer, const char *reason);
 /* Ends every connection (the compositor closed it). */
