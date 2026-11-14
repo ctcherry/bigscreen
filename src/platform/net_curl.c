@@ -283,31 +283,28 @@ static void *net_main(void *arg)
     return NULL;
 }
 
-/* After the final shutdown: submitted, not yet cancelled. Taken by the
- * outermost submit on each thread, so a `done` that submits again only adds
- * to it and the calls never nest. */
-static transfer *late_head, *late_tail;
+/* After the final shutdown: submitted, not yet cancelled. Per thread (Codex
+ * R2N-2): taken by the outermost submit on its own thread, so a `done` that
+ * submits again only adds to it and the calls never nest, and no thread
+ * cancels another's submit (each is cancelled before its own returns). */
+static _Thread_local transfer *late_head, *late_tail;
 static _Thread_local bool late_cancelling;
 
 /* After the final shutdown: cancels `t` (and whatever its `done` submits)
  * on the caller's thread, without libcurl (it may be cleaned up). */
 static void cancel_late(transfer *t)
 {
-    pthread_mutex_lock(&N.lock);
     if (late_tail)
         late_tail->next = t;
     else
         late_head = t;
     late_tail = t;
-    pthread_mutex_unlock(&N.lock);
     if (late_cancelling)
         return; /* inside a `done`: the loop below, further out, takes it */
     late_cancelling = true;
     for (;;) {
-        pthread_mutex_lock(&N.lock);
         transfer *batch = late_head;
         late_head = late_tail = NULL;
-        pthread_mutex_unlock(&N.lock);
         if (!batch)
             break;
         for (transfer *next; batch; batch = next) {
