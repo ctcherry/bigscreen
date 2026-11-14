@@ -37,6 +37,16 @@ if get_option('optimization') not in ['plain', '0'] and \
   add_project_arguments('-D_FORTIFY_SOURCE=2', language: 'c')
 endif
 
+# The fuzz targets (tests/fuzz/, -Dfuzz=true; see tools/fuzz.sh): every
+# library gets libFuzzer's coverage instrumentation, the targets link its
+# runtime. Pair it with -Db_sanitize=address,undefined.
+if get_option('fuzz')
+  if cc.get_id() != 'clang'
+    error('-Dfuzz=true needs clang with libFuzzer (CC=/usr/bin/clang; see tools/fuzz.sh)')
+  endif
+  add_project_arguments('-fsanitize=fuzzer-no-link', language: 'c')
+endif
+
 # One branch on the host OS (ADR 0012). Linux is the reference build and uses
 # system libraries. Windows is cross-built with llvm-mingw (meson/cross/,
 # see README.md): the libraries below come from the WrapDB wraps in
@@ -129,3 +139,6 @@ subdir('src/ui')
 subdir('src/cli')
 
 subdir('tests')
+if get_option('fuzz')
+  subdir('tests/fuzz')
+endif

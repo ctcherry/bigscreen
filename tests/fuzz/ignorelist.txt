@@ -1,0 +1,10 @@
+# Sanitizer checks the fuzz build leaves out (clang -fsanitize-ignorelist,
+# passed by tools/fuzz.sh). Keep it to code that isn't ours, and say why.
+
+[undefined]
+# tomlc17 (subprojects/tomlc17.wrap) sizes a page with the offsetof idiom
+# (size_t)&((page_t *)0)->data[size], which UBSan reports as a member
+# access through a null pointer on every parse. Nothing is read or written
+# there; upstream could use offsetof. (A [null] section doesn't take with
+# ASan on as well, clang 23; the function is eight lines.)
+fun:page_create

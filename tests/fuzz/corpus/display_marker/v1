@@ -1,0 +1,6 @@
+# bigscreen: the display mode to put back (ADR 0006)
+version=1
+display=HDMI-A-2
+width=3840
+height=2160
+refresh_mhz=60000

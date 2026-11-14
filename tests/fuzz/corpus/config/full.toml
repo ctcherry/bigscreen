@@ -1,0 +1,47 @@
+watched_threshold = 85
+missing_grace = "3d"
+quick_check_interval = "15m"
+full_sweep_interval = "24h"
+log_level = "debug"
+
+[sonarr]
+url = "https://nas.local:8989/"
+api_key = "abc"
+
+[radarr]
+url = "http://192.0.2.1:7878"
+api_key_file = "keys/radarr"
+
+[[path_map]]
+from = "/data/tv"
+to = "/var/mnt/nas/tv"
+source = "sonarr"
+
+[[path_map]]
+from = '/data/movies'
+to = 'Z:\Movies'
+
+[playback]
+auto_play = false
+still_watching_after = 2
+credits_fallback = "15s"
+audio_languages = ["ja", "en"]
+subtitle_languages = ["en"]
+refresh_rate_switching = true
+relock_delay_film = "5.5s"
+relock_delay_60 = "4.5s"
+relock_delay_59_60 = "4s"
+cache_mb = 500
+
+[ui]
+accent = "#FFBD5C"
+fullscreen = false
+
+[mpv]
+sub-font-size = 52
+deband = true
+hwdec = "auto-safe"
+
+[keys]
+select = ["Return", "KP_Enter"]
+back = ["Escape", "BackSpace"]

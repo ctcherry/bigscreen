@@ -14,6 +14,20 @@
 #include "core/util.h"
 #include "osfile/osfile.h"
 
+/* The most pixels a header may claim (8192x8192). Every real poster,
+ * backdrop and logo is far below it; above it, a few bytes of a damaged
+ * or hostile file would have the decoder allocate gigabytes before it
+ * finds the data cut short (fuzz finding, code-review ticket 63). */
+#define MAX_PIXELS (8192ull * 8192ull)
+
+static bool too_large(unsigned long long w, unsigned long long h, const char *format, char **error)
+{
+    if (w * h <= MAX_PIXELS)
+        return false;
+    *error = bs_xasprintf("%s: too large (%llux%llu)", format, w, h);
+    return true;
+}
+
 /* ---- JPEG ------------------------------------------------------------------- */
 
 typedef struct jpeg_err {
@@ -52,6 +66,10 @@ static bool decode_jpeg(const unsigned char *data, size_t len, int min_w, int mi
     jpeg_create_decompress(&cinfo);
     jpeg_mem_src(&cinfo, data, (unsigned long)len);
     jpeg_read_header(&cinfo, TRUE);
+    if (too_large(cinfo.image_width, cinfo.image_height, "JPEG", error)) {
+        jpeg_destroy_decompress(&cinfo);
+        return false;
+    }
     bool rgba = want && want->rgba;
     cinfo.out_color_space = rgba ? JCS_EXT_RGBA : JCS_RGB;
     if (want && want->fit)
@@ -91,6 +109,10 @@ static bool decode_png(const unsigned char *data, size_t len, bs_image *out, cha
         *error = bs_xasprintf("PNG: %s", png.message);
         return false;
     }
+    if (too_large(png.width, png.height, "PNG", error)) {
+        png_image_free(&png);
+        return false;
+    }
     bool alpha = (png.format & PNG_FORMAT_FLAG_ALPHA) != 0;
     png.format = alpha ? PNG_FORMAT_RGBA : PNG_FORMAT_RGB;
     bs_image img = bs_image_new((int)png.width, (int)png.height, alpha ? 4 : 3);
@@ -113,6 +135,8 @@ static bool decode_webp(const unsigned char *data, size_t len, bs_image *out, ch
         *error = bs_xstrdup("WebP: not a readable image");
         return false;
     }
+    if (too_large((unsigned long long)f.width, (unsigned long long)f.height, "WebP", error))
+        return false;
     int c = f.has_alpha ? 4 : 3;
     bs_image img = bs_image_new(f.width, f.height, c);
     size_t stride = (size_t)f.width * c, size = stride * f.height;

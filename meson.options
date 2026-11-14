@@ -1,0 +1,6 @@
+# libFuzzer targets for the parsers of outside data (tests/fuzz/, code-review
+# ticket 63). Off by default: neither the normal build, tools/check.sh nor
+# the Windows build makes them. tools/fuzz.sh sets up a clang build folder
+# with this on and runs them.
+option('fuzz', type: 'boolean', value: false,
+       description: 'Build the libFuzzer targets in tests/fuzz/ (clang only)')

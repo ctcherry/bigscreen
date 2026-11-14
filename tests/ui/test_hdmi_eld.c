@@ -48,11 +48,27 @@ static void test_a_short_buffer_is_cut_not_overrun(void)
     CHECK_STR(out, "KYREL-AVR, ");
 }
 
+/* Fuzz finding (tools/fuzz.sh hdmi_eld, ticket 63): a "sad" line with no
+ * number after it read its index from the next line (strtol skips the line
+ * end as white space), then measured that line's rest against its own
+ * length, which wrapped: a heap overread. The text sits in a larger buffer
+ * so the old overread stays inside it and the wrong LPCM shows instead. */
+static void test_a_sad_line_without_its_number_is_skipped(void)
+{
+    char text[256] = "eld_valid 1\nsad \n0_coding_type [0x1] LPCM\nsad0_channels 8\n";
+    char out[128];
+    CHECK(bs_hdmi_eld_summary(text, out, sizeof out));
+    CHECK_STR(out, "(no name), speakers ?, no LPCM");
+    /* The fuzzer's input, minimised. */
+    CHECK(!bs_hdmi_eld_summary("sad\t\n1_coding_type\t", out, sizeof out));
+}
+
 int main(void)
 {
     RUN(test_an_avr_gives_its_name_speakers_and_lpcm_channels);
     RUN(test_nothing_connected_is_no_line);
     RUN(test_a_stereo_tv_without_a_name);
     RUN(test_a_short_buffer_is_cut_not_overrun);
+    RUN(test_a_sad_line_without_its_number_is_skipped);
     return test_report();
 }
