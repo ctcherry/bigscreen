@@ -1,0 +1,513 @@
+/* The libmpv Player adapter (src/ui/player_mpv.c) against a scripted fake
+ * mpv (fake_mpv.h): what reaches the core for which file, and which calls
+ * the adapter makes on mpv's core. */
+#include "../test.h"
+#include "fake_mpv.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "ui/player_mpv.h"
+
+/* ---- What the core was told ------------------------------------------------ */
+
+typedef struct got {
+    bs_player_event_kind kind;
+    double number, fps;
+    bool flag;
+    bs_player_end_reason end_reason;
+    uint64_t load_id;
+    char text[128];
+} got;
+
+static got events[64];
+static size_t event_count;
+
+static void deliver(void *ctx, const bs_player_event *e)
+{
+    (void)ctx;
+    if (event_count == sizeof events / sizeof events[0])
+        return;
+    got *g = &events[event_count++];
+    *g = (got){.kind = e->kind, .number = e->number, .fps = e->fps, .flag = e->flag, .end_reason = e->end_reason,
+              .load_id = e->load_id};
+    snprintf(g->text, sizeof g->text, "%s", e->text ? e->text : "");
+}
+
+static size_t count_of(bs_player_event_kind kind)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < event_count; i++)
+        n += events[i].kind == kind;
+    return n;
+}
+
+static const got *find_event(bs_player_event_kind kind)
+{
+    for (size_t i = 0; i < event_count; i++)
+        if (events[i].kind == kind)
+            return &events[i];
+    return NULL;
+}
+
+/* ---- The log ------------------------------------------------------------------- */
+
+static char log_text[32768];
+
+static void log_sink(void *self, bs_log_level level, const char *module, const char *message)
+{
+    (void)self;
+    (void)level;
+    size_t len = strlen(log_text);
+    snprintf(log_text + len, sizeof log_text - len, "%s: %s\n", module, message);
+}
+
+static size_t log_lines_with(const char *needle)
+{
+    size_t n = 0;
+    for (const char *s = log_text; (s = strstr(s, needle)); s += strlen(needle))
+        n++;
+    return n;
+}
+
+/* ---- The bed ----------------------------------------------------------------- */
+
+static bs_mpv_player *player;
+static const bs_player_port *port;
+static int window_stand_in;
+static uint64_t next_load_id;
+
+static void begin(bs_log_level level)
+{
+    fake_mpv_reset();
+    event_count = 0;
+    next_load_id = 0;
+    log_text[0] = 0;
+    bs_log_set_sink(log_sink, NULL);
+    bs_log_set_level(level);
+    fake_mpv_set_property("video-params/h", "1080");
+    fake_mpv_set_property("video-params/gamma", "bt.1886");
+    fake_mpv_set_property("container-fps", "23.976");
+    fake_mpv_set_property("hwdec-current", "vaapi");
+    fake_mpv_set_property("mpv-version", "mpv 0.42.0");
+    player = bs_mpv_player_create(NULL, "auto");
+    port = bs_mpv_player_port(player);
+    bs_mpv_player_attach(player, (SDL_Window *)&window_stand_in);
+}
+
+static void end(void)
+{
+    bs_mpv_player_destroy(player);
+    player = NULL;
+    bs_log_set_sink(NULL, NULL);
+    bs_log_set_level(BS_LOG_INFO);
+    fake_mpv_reset();
+}
+
+/* Each load has the next id, from 1, as the core gives them. */
+static int load(const char *path)
+{
+    return port->load(port->self, &(bs_player_load){.path = path, .paused = true, .id = ++next_load_id});
+}
+
+static void drain(void) { bs_mpv_player_drain(player, deliver, NULL); }
+
+/* The reply id of the latest loadfile. */
+static uint64_t load_reply(void)
+{
+    const fake_mpv_sent *s = fake_mpv_find(FAKE_MPV_COMMAND, "loadfile", 0);
+    CHECK(s != NULL);
+    return s ? s->reply : 0;
+}
+
+/* mpv's answer to the latest loadfile: its reply, then the file starts as `entry`. */
+static void loaded_as(int64_t entry)
+{
+    fake_mpv_push_command_reply(load_reply(), 0, entry);
+    fake_mpv_push_start_file(entry);
+}
+
+/* A file loaded and shown at its first frame, the core told. */
+static void play(const char *path, int64_t entry)
+{
+    CHECK_INT(load(path), 0);
+    loaded_as(entry);
+    fake_mpv_push_playback_restart();
+    drain();
+}
+
+/* ---- Tests ----------------------------------------------------------------------- */
+
+static void test_a_file_loads_and_reports_its_first_frame(void)
+{
+    begin(BS_LOG_INFO);
+    CHECK_INT(load("/films/a.mkv"), 0);
+    CHECK_INT(fake_mpv.creates, 1);
+    const fake_mpv_sent *lf = fake_mpv_find(FAKE_MPV_COMMAND, "loadfile", 0);
+    CHECK(lf != NULL);
+    if (lf)
+        CHECK_STR(lf->text, "loadfile /films/a.mkv replace");
+    loaded_as(1);
+    drain();
+    CHECK_INT(event_count, 0); /* nothing until the first frame */
+    fake_mpv_push_playback_restart();
+    drain();
+    CHECK_INT(event_count, 3);
+    CHECK_INT(events[0].kind, BS_PLAYER_CHAPTER_LIST);
+    CHECK_INT(events[1].kind, BS_PLAYER_TRACK_LIST);
+    CHECK_INT(events[2].kind, BS_PLAYER_LOADED);
+    CHECK_NUM(events[2].number, 1080, 0);
+    CHECK_NUM(events[2].fps, 23.976, 0.0005);
+    for (size_t i = 0; i < event_count; i++)
+        CHECK_INT(events[i].load_id, 1); /* each says which load it is about */
+    CHECK_CONTAINS(log_text, "first frame: 1080p");
+    CHECK_CONTAINS(log_text, "started in");
+    fake_mpv_push_double("display-fps", 60.0);
+    fake_mpv_push_double("time-pos", 1.0);
+    drain();
+    CHECK_INT(event_count, 5);
+    CHECK_INT(events[3].kind, BS_PLAYER_DISPLAY_FPS);
+    CHECK_INT(events[3].load_id, 0); /* about no file */
+    CHECK_INT(events[4].kind, BS_PLAYER_TIME_POS);
+    CHECK_INT(events[4].load_id, 1);
+    /* A second restart (a seek) reports nothing new. */
+    fake_mpv_push_playback_restart();
+    drain();
+    CHECK_INT(count_of(BS_PLAYER_LOADED), 1);
+    end();
+}
+
+static void test_time_pos_reaches_the_core_only_for_the_current_file(void)
+{
+    begin(BS_LOG_INFO);
+    CHECK_INT(load("/films/a.mkv"), 0);
+    fake_mpv_push_double("time-pos", 1.0); /* before its START_FILE: an earlier file's */
+    drain();
+    CHECK_INT(count_of(BS_PLAYER_TIME_POS), 0);
+    loaded_as(1);
+    fake_mpv_push_playback_restart();
+    fake_mpv_push_double("time-pos", 2.0);
+    drain();
+    CHECK_INT(count_of(BS_PLAYER_TIME_POS), 1);
+    const got *t = find_event(BS_PLAYER_TIME_POS);
+    if (t)
+        CHECK_NUM(t->number, 2.0, 0);
+    fake_mpv_push_end_file(1, MPV_END_FILE_REASON_EOF, 0);
+    fake_mpv_push_double("time-pos", 3.0); /* after its end */
+    drain();
+    CHECK_INT(count_of(BS_PLAYER_TIME_POS), 1);
+    CHECK_INT(count_of(BS_PLAYER_END_FILE), 1);
+    end();
+}
+
+static void test_after_a_stop_nothing_of_the_file_reaches_the_core(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    size_t before = event_count;
+    port->stop(port->self);
+    CHECK(fake_mpv_find(FAKE_MPV_COMMAND, "stop", 0) != NULL);
+    fake_mpv_push_double("time-pos", 4.0);
+    fake_mpv_push_flag("pause", true);
+    fake_mpv_push_end_file(1, MPV_END_FILE_REASON_STOP, 0);
+    drain();
+    CHECK_INT(event_count, before);
+    end();
+}
+
+static void test_a_refused_loadfile_is_an_end_with_an_error(void)
+{
+    begin(BS_LOG_INFO);
+    CHECK_INT(load("/films/missing.mkv"), 0);
+    fake_mpv_push_command_reply(load_reply(), MPV_ERROR_LOADING_FAILED, 0);
+    drain();
+    CHECK_INT(event_count, 1);
+    CHECK_INT(events[0].kind, BS_PLAYER_END_FILE);
+    CHECK_INT(events[0].end_reason, BS_PLAYER_END_ERROR);
+    CHECK_STR(events[0].text, "loading failed");
+    CHECK_INT(events[0].load_id, 1);
+    end();
+}
+
+static void test_a_stuck_stop_is_abandoned_at_the_next_load(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    port->stop(port->self);
+    drain();
+    fake_mpv_advance_ms(1000);
+    CHECK_INT(load("/films/b.mkv"), 0); /* 1 s: still the same mpv */
+    CHECK_INT(fake_mpv.creates, 1);
+    port->stop(port->self);
+    fake_mpv_advance_ms(1001);
+    CHECK_INT(load("/films/c.mkv"), 0); /* past 2 s from the first stop: a fresh mpv */
+    CHECK_INT(fake_mpv.creates, 2);
+    CHECK_INT(fake_mpv.destroys, 0); /* the stuck one is left behind, not destroyed */
+    CHECK_CONTAINS(log_text, "at a new load");
+    end();
+}
+
+/* ---- No synchronous call after the start, except at the first frame (step 9) ---- */
+
+static void test_a_load_on_a_handle_whose_stop_is_out_makes_no_synchronous_call(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    port->stop(port->self);
+    fake_mpv_core_hung(true);
+    fake_mpv_advance_ms(500);
+    CHECK_INT(load("/films/b.mkv"), 0); /* inside 2 s: the same mpv */
+    CHECK_INT(fake_mpv.creates, 1);
+    drain();
+    CHECK_INT(fake_mpv.sync_calls_while_hung, 0);
+    end();
+}
+
+static void test_the_drain_makes_no_synchronous_call_outside_a_first_frame(void)
+{
+    begin(BS_LOG_DEBUG);
+    play("/films/a.mkv", 1);
+    fake_mpv_core_hung(true);
+    fake_mpv_push_double("time-pos", 1.0);
+    fake_mpv_push_double("duration", 5400.0);
+    fake_mpv_push_double("percent-pos", 0.1);
+    fake_mpv_push_flag("pause", false);
+    fake_mpv_push_flag("demuxer-cache-idle", false);
+    fake_mpv_push_string("hwdec-current", "vaapi");
+    fake_mpv_push_audio_out(48000, "5.1", 6, "floatp");
+    fake_mpv_push_log("ffmpeg", MPV_LOG_LEVEL_WARN, "a warning\n");
+    fake_mpv_push_log("cplayer", MPV_LOG_LEVEL_DEBUG, "a debug line\n");
+    drain();
+    for (int i = 0; i < 11; i++) {
+        fake_mpv_advance_ms(1000);
+        fake_mpv_push_double("time-pos", 2.0 + i);
+        drain();
+    }
+    CHECK_INT(fake_mpv.sync_calls_while_hung, 0);
+    /* The cache line asked for asynchronously instead. */
+    CHECK_INT(fake_mpv_count(FAKE_MPV_GET, "demuxer-cache-state", 0), 1);
+    end();
+}
+
+static void test_the_cache_line_is_logged_once_per_mpv(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    port->stop(port->self);
+    fake_mpv_push_end_file(1, MPV_END_FILE_REASON_STOP, 0);
+    drain();
+    play("/films/b.mkv", 2);
+    CHECK_INT(log_lines_with("mpv: cache: "), 1);
+    /* A stop that never ends: the next load after 2 s starts a fresh mpv. */
+    port->stop(port->self);
+    fake_mpv_advance_ms(2100);
+    play("/films/c.mkv", 1);
+    CHECK_INT(fake_mpv.creates, 2);
+    CHECK_INT(log_lines_with("mpv: cache: "), 2);
+    end();
+}
+
+static void test_the_audio_out_line_waits_for_its_two_replies(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    size_t mark = fake_mpv.sent_count;
+    fake_mpv_push_audio_out(48000, "5.1", 6, "floatp");
+    drain();
+    const fake_mpv_sent *ao = fake_mpv_find(FAKE_MPV_GET, "current-ao", mark);
+    const fake_mpv_sent *ch = fake_mpv_find(FAKE_MPV_GET, "audio-params/channels", mark);
+    CHECK(ao != NULL);
+    CHECK(ch != NULL);
+    CHECK_INT(log_lines_with("audio out: "), 0);
+    if (ao && ch) {
+        fake_mpv_push_get_reply(ao->reply, "current-ao", 0, "pipewire");
+        drain();
+        CHECK_INT(log_lines_with("audio out: "), 0);
+        fake_mpv_push_get_reply(ch->reply, "audio-params/channels", 0, "5.1(side)");
+        drain();
+    }
+    CHECK_INT(log_lines_with("audio out: "), 1);
+    CHECK_CONTAINS(log_text, "audio out: pipewire 48000 Hz 5.1 (6 ch, floatp), decoded as 5.1(side); HDMI ELD: ");
+    CHECK_INT(fake_mpv_reads_of("current-ao") + fake_mpv_reads_of("audio-out-params/samplerate"), 0);
+    end();
+}
+
+static void test_the_first_frame_line_uses_the_observed_hwdec(void)
+{
+    begin(BS_LOG_INFO);
+    CHECK_INT(load("/films/a.mkv"), 0);
+    loaded_as(1);
+    fake_mpv_push_string("hwdec-current", "vaapi-copy"); /* the sync read would say "vaapi" */
+    fake_mpv_push_playback_restart();
+    drain();
+    CHECK_CONTAINS(log_text, "hwdec-current=vaapi-copy");
+    CHECK_INT(fake_mpv_reads_of("hwdec-current"), 0);
+    end();
+    /* None observed yet: "?". */
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    CHECK_CONTAINS(log_text, "hwdec-current=?");
+    end();
+}
+
+/* The synchronous reads made from the first frame on, as one string. */
+static void reads_since(size_t from, char *out, size_t size)
+{
+    out[0] = 0;
+    for (size_t i = from; i < fake_mpv.read_count; i++) {
+        size_t len = strlen(out);
+        snprintf(out + len, size - len, "%s%s", i > from ? " " : "", fake_mpv.reads[i]);
+    }
+}
+
+static void test_the_first_frame_reads_are_exactly_six(void)
+{
+    char reads[512];
+    begin(BS_LOG_INFO);
+    CHECK_INT(load("/films/a.mkv"), 0);
+    loaded_as(1);
+    drain();
+    size_t from = fake_mpv.read_count;
+    fake_mpv_push_playback_restart();
+    drain();
+    reads_since(from, reads, sizeof reads);
+    CHECK_STR(reads, "chapter-list track-list video-params/h video-params/gamma container-fps");
+    end();
+    /* No container-fps: the estimate, the sixth. */
+    begin(BS_LOG_INFO);
+    fake_mpv_set_property("container-fps", NULL);
+    fake_mpv_set_property("estimated-vf-fps", "25");
+    CHECK_INT(load("/films/a.mkv"), 0);
+    loaded_as(1);
+    drain();
+    from = fake_mpv.read_count;
+    fake_mpv_push_playback_restart();
+    drain();
+    reads_since(from, reads, sizeof reads);
+    CHECK_STR(reads, "chapter-list track-list video-params/h video-params/gamma container-fps estimated-vf-fps");
+    const got *l = find_event(BS_PLAYER_LOADED);
+    if (l)
+        CHECK_NUM(l->fps, 25, 0);
+    end();
+}
+
+/* ---- Per-file bookkeeping and per-load stops (step 11) ------------------------ */
+
+/* The reply id of the nth loadfile sent (from 0). */
+static uint64_t nth_load_reply(size_t n)
+{
+    for (size_t i = 0; i < fake_mpv.sent_count; i++)
+        if (fake_mpv.sent[i].kind == FAKE_MPV_COMMAND && strcmp(fake_mpv.sent[i].name, "loadfile") == 0 && !n--)
+            return fake_mpv.sent[i].reply;
+    CHECK(!"no such loadfile");
+    return 0;
+}
+
+/* UL-7's reproduction (BIGSCREEN_ACTIONS=select,back,select): Play, Stop
+ * and Play again before the loop reads anything mpv sent. */
+static void test_load_stop_load_before_any_event_is_read(void)
+{
+    begin(BS_LOG_INFO);
+    CHECK_INT(load("/films/a.mkv"), 0);
+    port->stop(port->self);
+    CHECK_INT(load("/films/b.mkv"), 0);
+    fake_mpv_push_command_reply(nth_load_reply(0), 0, 1);
+    fake_mpv_push_command_reply(nth_load_reply(1), 0, 2);
+    fake_mpv_push_start_file(1);
+    fake_mpv_push_double("time-pos", 7.0); /* A's */
+    fake_mpv_push_end_file(1, MPV_END_FILE_REASON_STOP, 0);
+    fake_mpv_push_start_file(2);
+    fake_mpv_push_playback_restart();
+    fake_mpv_push_double("time-pos", 0.5); /* B's */
+    drain();
+    CHECK_INT(count_of(BS_PLAYER_END_FILE), 0);
+    CHECK_INT(count_of(BS_PLAYER_LOADED), 1);
+    const got *l = find_event(BS_PLAYER_LOADED);
+    if (l)
+        CHECK_INT(l->load_id, 2);
+    CHECK_INT(count_of(BS_PLAYER_TIME_POS), 1);
+    const got *t = find_event(BS_PLAYER_TIME_POS);
+    if (t) {
+        CHECK_NUM(t->number, 0.5, 0);
+        CHECK_INT(t->load_id, 2);
+    }
+    /* B's end is the core's. */
+    fake_mpv_push_end_file(2, MPV_END_FILE_REASON_EOF, 0);
+    drain();
+    CHECK_INT(count_of(BS_PLAYER_END_FILE), 1);
+    const got *e = find_event(BS_PLAYER_END_FILE);
+    if (e)
+        CHECK_INT(e->load_id, 2);
+    end();
+}
+
+/* UL-7 scenario 2 at quit: stop A, play B, stop B; A's END_FILE comes, B's
+ * never (its read is blocked). The wait must not take A's end as B's, or
+ * mpv_terminate_destroy would block on B's read. */
+static void test_quit_with_two_stops_out_abandons_a_hung_second_file(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    port->stop(port->self);
+    CHECK_INT(load("/films/b.mkv"), 0);
+    fake_mpv_push_command_reply(load_reply(), 0, 2);
+    fake_mpv_push_start_file(2);
+    fake_mpv_push_playback_restart();
+    drain();
+    port->stop(port->self);
+    fake_mpv_push_end_file(1, MPV_END_FILE_REASON_STOP, 0); /* A's, late */
+    fake_mpv_core_hung(true);                                  /* B's read never returns */
+    bs_mpv_player_destroy(player);
+    player = NULL;
+    CHECK_INT(fake_mpv.destroys, 0);
+    CHECK_INT(fake_mpv.sync_calls_while_hung, 0);
+    CHECK_CONTAINS(log_text, "at quit");
+    end();
+}
+
+/* mpv's core quit by itself ([mpv] idle=no): the file the core waits on
+ * ends as an error, under its id, and the handle is freed. */
+static void test_mpv_quitting_by_itself_ends_the_file_the_core_waits_on(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    fake_mpv_push_shutdown();
+    drain();
+    const got *e = find_event(BS_PLAYER_END_FILE);
+    CHECK(e != NULL);
+    if (e) {
+        CHECK_INT(e->end_reason, BS_PLAYER_END_ERROR);
+        CHECK_STR(e->text, "mpv quit");
+        CHECK_INT(e->load_id, 1);
+    }
+    CHECK_INT(fake_mpv.destroys, 1);
+    /* After a stop it owes nothing. */
+    play("/films/b.mkv", 1);
+    CHECK_INT(fake_mpv.creates, 2);
+    port->stop(port->self);
+    size_t ends = count_of(BS_PLAYER_END_FILE);
+    fake_mpv_push_shutdown();
+    drain();
+    CHECK_INT(count_of(BS_PLAYER_END_FILE), ends);
+    end();
+}
+
+int main(void)
+{
+    RUN(test_a_file_loads_and_reports_its_first_frame);
+    RUN(test_time_pos_reaches_the_core_only_for_the_current_file);
+    RUN(test_after_a_stop_nothing_of_the_file_reaches_the_core);
+    RUN(test_a_refused_loadfile_is_an_end_with_an_error);
+    RUN(test_a_stuck_stop_is_abandoned_at_the_next_load);
+    RUN(test_a_load_on_a_handle_whose_stop_is_out_makes_no_synchronous_call);
+    RUN(test_the_drain_makes_no_synchronous_call_outside_a_first_frame);
+    RUN(test_the_cache_line_is_logged_once_per_mpv);
+    RUN(test_the_audio_out_line_waits_for_its_two_replies);
+    RUN(test_the_first_frame_line_uses_the_observed_hwdec);
+    RUN(test_the_first_frame_reads_are_exactly_six);
+    RUN(test_load_stop_load_before_any_event_is_read);
+    RUN(test_quit_with_two_stops_out_abandons_a_hung_second_file);
+    RUN(test_mpv_quitting_by_itself_ends_the_file_the_core_waits_on);
+    return test_report();
+}

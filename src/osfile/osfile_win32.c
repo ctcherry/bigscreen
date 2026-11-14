@@ -1,5 +1,6 @@
 /* Platform file I/O on Windows; see osfile.h and osfile_win32.h. */
 #include "osfile/osfile.h"
+#include "osfile/osfile_os.h"
 #include "osfile/osfile_win32.h"
 
 #include <errno.h>
@@ -81,6 +82,26 @@ wchar_t *bs_win32_wide_path(const char *path)
         return w; /* let the API report what's wrong with it */
     free(w);
     return lf;
+}
+
+char *bs_win32_short_form(const char *path)
+{
+    const char *rest = path;
+    bool unc = false;
+    if (strncmp(path, "\\\\?\\", 4) == 0) {
+        if (_strnicmp(path + 4, "UNC\\", 4) == 0) {
+            rest = path + 8; /* server\share\... */
+            unc = true;
+        } else if (path[4] && path[5] == ':') {
+            rest = path + 4;
+        }
+    }
+    size_t len = strlen(rest) + 1;
+    char *out = xmalloc(len + (unc ? 2 : 0));
+    if (unc)
+        memcpy(out, "\\\\", 2);
+    memcpy(out + (unc ? 2 : 0), rest, len);
+    return out;
 }
 
 char *bs_win32_utf8(const wchar_t *text)
@@ -282,12 +303,14 @@ FILE *bs_osfile_open_read(const char *path)
     return open_stream(path, GENERIC_READ, SHARE_ALL, OPEN_EXISTING, _O_RDONLY, "rb", NULL);
 }
 
-FILE *bs_osfile_open_append(const char *path)
+FILE *bs_osfile_open_append(const char *path, unsigned mode)
 {
     /* FILE_APPEND_DATA without FILE_WRITE_DATA: every write lands at the
-     * end, even with another process appending too (the log). */
+     * end, even with another process appending too (the log). The DACL
+     * applies only when the file is new (OPEN_ALWAYS). */
+    void *sd = (mode & 077) ? NULL : bs_win32_private_sd(false);
     return open_stream(path, FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, SHARE_ALL, OPEN_ALWAYS,
-                       _O_WRONLY | _O_APPEND, "ab", NULL);
+                       _O_WRONLY | _O_APPEND, "ab", sd);
 }
 
 /* A mode with no group or other bits (0600) gets the private DACL; any
@@ -439,6 +462,11 @@ int bs_osfile_dir_usage(const char *dir, size_t *files, long long *bytes)
         return bs_win32_errno(GetLastError());
     do {
         if (e.cFileName[0] == L'.' || (e.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+            continue;
+        char *name = bs_win32_utf8(e.cFileName);
+        bool temp = name && bs_osfile_is_temp(name);
+        free(name);
+        if (temp)
             continue;
         (*files)++;
         *bytes += (long long)(((uint64_t)e.nFileSizeHigh << 32) | e.nFileSizeLow);
@@ -597,3 +625,12 @@ int bs_osfile_fd_truncate(bs_osfile_fd *f, long long size)
 }
 
 int bs_osfile_fd_sync(bs_osfile_fd *f) { return FlushFileBuffers(f->h) ? 0 : bs_win32_errno(GetLastError()); }
+
+int64_t bs_osfile_os_mtime_now(void)
+{
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    return (int64_t)(((uint64_t)now.dwHighDateTime << 32) | now.dwLowDateTime);
+}
+
+int64_t bs_osfile_os_mtime_per_s(void) { return 10000000; }

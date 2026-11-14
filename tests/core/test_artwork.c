@@ -4,9 +4,12 @@
  * fallback when there's no fanart, and forgets the art of removed Titles
  * and replaced images. The handles it asks for are the ones in the Screen
  * Model. */
+#include <sqlite3.h>
 #include <stdlib.h>
 
 #include "../test.h"
+#include "core/artwork.h"
+#include "core/core_internal.h"
 #include "harness.h"
 
 #define MC "http://radarr.test:7878/api/v3/mediacover/"
@@ -303,6 +306,105 @@ static void test_the_first_sync_of_a_run_asks_for_all_art_even_when_nothing_chan
     test_env_free(env);
 }
 
+/* PL-8: once both sources' first good sync is in, the art cache is told
+ * to keep only the catalog's handles (Titles without a file too), once a
+ * run. */
+static bool kept(const test_env *env, const char *handle)
+{
+    for (size_t i = 0; i < env->artwork.kept.count; i++)
+        if (strcmp(env->artwork.kept.items[i], handle) == 0)
+            return true;
+    return false;
+}
+
+static void test_the_art_cache_keeps_only_the_catalog_once_both_sources_synced(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.id = 7, .tmdb = 603, .title = "The Matrix", .file = "/m/m.mkv", .poster = "1", .fanart = "2"},
+        {.id = 9, .tmdb = 100, .title = "Wanted", .poster = "5"}, /* no file: in the catalog, not the Library */
+    };
+    fake_series series[] = {{.id = 3, .tvdb = 81189, .title = "Breaking Bad", .poster = "p", .clearlogo = "c"}};
+    fake_radarr_serve_movies(&env->http, movies, 2);
+    fake_sonarr_serve(&env->http, series, 1);
+    bs_core *core = start_and_sync(env);
+    CHECK_INT(env->artwork.keep_calls, 1);
+    CHECK_INT(env->artwork.kept.count, 5);
+    CHECK(kept(env, "radarr:7:poster:1"));
+    CHECK(kept(env, "radarr:7:fanart:2"));
+    CHECK(kept(env, "radarr:9:poster:5"));
+    CHECK(kept(env, "sonarr:3:poster:p"));
+    CHECK(kept(env, "sonarr:3:clearlogo:c"));
+    /* A later sync that changes something: no second sweep this run. */
+    fake_http_respond(&env->http, RADARR_HISTORY, 200, IMPORTED);
+    movies[0].fanart = "3";
+    fake_radarr_serve_movies(&env->http, movies, 2);
+    fake_clock_advance(&env->clock, 15 * 60000);
+    bs_core_tick(core);
+    CHECK_INT(fake_artwork_count(&env->artwork, "forget radarr:7:fanart:2"), 1);
+    CHECK_INT(env->artwork.keep_calls, 1);
+    test_env_free(env);
+}
+
+/* A source that failed has not had its good sync: no sweep, which would
+ * take its Titles' art, until it has. */
+static void test_no_sweep_while_a_source_fails(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {{.id = 7, .tmdb = 603, .title = "The Matrix", .file = "/m/m.mkv", .poster = "1"}};
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    start_and_sync(env); /* catalog.db has the Movie */
+    fake_http_fail(&env->http, FAKE_RADARR_MOVIES_URL, BS_HTTP_CONNECT_FAILED);
+    env->artwork.keep_calls = 0;
+    bs_core *core = start_and_sync(env); /* a restart with Radarr down; Sonarr fine */
+    CHECK_INT(env->artwork.keep_calls, 0);
+    fake_radarr_serve_movies(&env->http, movies, 1); /* back: the retry is a light sync */
+    for (int i = 0; i < 8 && !env->artwork.keep_calls; i++) {
+        fake_clock_advance(&env->clock, 15 * 60000);
+        bs_core_tick(core);
+    }
+    CHECK_INT(env->artwork.keep_calls, 1);
+    CHECK(kept(env, "radarr:7:poster:1"));
+    test_env_free(env);
+}
+
+/* An empty catalog names no handle: nothing is swept. */
+static void test_an_empty_catalog_sweeps_nothing(void)
+{
+    test_env *env = test_env_new();
+    fake_radarr_serve_movies(&env->http, NULL, 0);
+    start_and_sync(env);
+    CHECK_INT(env->artwork.keep_calls, 0);
+    test_env_free(env);
+}
+
+/* A catalog that can't be listed whole (here Series' table is gone under
+ * it) is never the keep list: the Movies' handles alone would sweep every
+ * Series' art. */
+static void test_a_catalog_that_cant_be_listed_whole_sweeps_nothing(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {{.id = 7, .tmdb = 603, .title = "The Matrix", .file = "/m/m.mkv", .poster = "1"}};
+    fake_series series[] = {{.id = 3, .tvdb = 81189, .title = "Breaking Bad", .poster = "p"}};
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    fake_sonarr_serve(&env->http, series, 1);
+    bs_core *core = start_and_sync(env);
+    CHECK_INT(env->artwork.keep_calls, 1);
+    sqlite3 *db = bs_core_library_db(core);
+    bs_ptr_list all;
+    CHECK(bs_artwork_catalog_handles(db, &all));
+    CHECK_INT((int)all.count, 2);
+    bs_ptr_list_clear(&all, free);
+    CHECK(sqlite3_exec(db, "ALTER TABLE series RENAME TO series_gone", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(!bs_artwork_catalog_handles(db, &all));
+    CHECK_INT((int)all.count, 1); /* what could be read */
+    bs_ptr_list_clear(&all, free);
+    bs_artwork_keep_catalog(db, &env->artwork.port);
+    CHECK_INT(env->artwork.keep_calls, 1);
+    CHECK(sqlite3_exec(db, "ALTER TABLE series_gone RENAME TO series", NULL, NULL, NULL) == SQLITE_OK);
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
@@ -320,5 +422,9 @@ int main(void)
     RUN(test_no_artwork_port_is_fine);
     RUN(test_an_unchanged_sync_asks_for_no_art);
     RUN(test_the_first_sync_of_a_run_asks_for_all_art_even_when_nothing_changed);
+    RUN(test_the_art_cache_keeps_only_the_catalog_once_both_sources_synced);
+    RUN(test_no_sweep_while_a_source_fails);
+    RUN(test_an_empty_catalog_sweeps_nothing);
+    RUN(test_a_catalog_that_cant_be_listed_whole_sweeps_nothing);
     return test_report();
 }

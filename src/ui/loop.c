@@ -1311,6 +1311,7 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     }
     L.fixed = fixed;
     bs_window_mode_init(&L.mode, (flags & SDL_WINDOW_FULLSCREEN) != 0);
+    bs_window_mode_set_relock(&L.mode, opt->relock_ms);
     L.window = SDL_CreateWindow("bigscreen", w, h, flags);
     if (!L.window) {
         *error = bs_xasprintf("bigscreen couldn't open its window (%s).", SDL_GetError());

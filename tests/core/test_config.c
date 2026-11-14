@@ -343,7 +343,7 @@ static void test_readable_config_warns_but_loads(void)
     test_env *env = test_env_new();
     const char *path = test_env_write(env, "config/bigscreen/config.toml", SOURCES, 0600);
     fake_fs_readable_by_others(&env->fs, path);
-    bs_config_result *r = bs_config_load(&env->fs.port, NULL, NULL, path);
+    bs_config_result *r = bs_config_load(&env->fs.port, NULL, NULL, path, false);
     EXPECT_OK(r);
     char *want = bs_xasprintf("The config file %s is readable by other users, who can see your API keys. "
                               "Run chmod 600 %s.", path, path);
@@ -779,7 +779,7 @@ static const bs_config_result *load_windows(test_env *env, const char *toml)
     fake_fs_windows(&env->fs, test_env_mkdir(env, "drives"));
     test_env_write(env, "drives/C/Users/ann/AppData/Roaming/bigscreen/config.toml", toml, 0600);
     bs_config_result_free(env->config_result);
-    env->config_result = bs_config_load(&env->fs.port, WIN_HOME, WIN_ACCOUNT, WIN_CONFIG);
+    env->config_result = bs_config_load(&env->fs.port, WIN_HOME, WIN_ACCOUNT, WIN_CONFIG, false);
     return env->config_result;
 }
 
@@ -819,7 +819,7 @@ static void test_windows_fix_without_an_account_uses_cmd_variables(void)
     test_env *env = test_env_new();
     load_windows(env, SOURCES);
     fake_fs_readable_by_others(&env->fs, WIN_CONFIG);
-    bs_config_result *r = bs_config_load(&env->fs.port, WIN_HOME, NULL, WIN_CONFIG);
+    bs_config_result *r = bs_config_load(&env->fs.port, WIN_HOME, NULL, WIN_CONFIG, false);
     EXPECT_DIAG(r, BS_WARNING, "", "/grant:r \"%USERDOMAIN%\\%USERNAME%:F\".");
     bs_config_result_free(r);
     test_env_free(env);
@@ -1007,7 +1007,7 @@ static void test_missing_config_file_is_an_error(void)
 {
     test_env *env = test_env_new();
     char *path = bs_path_join(BS_PATH_POSIX, env->root, "absent.toml");
-    bs_config_result *r = bs_config_load(&env->fs.port, NULL, NULL, path);
+    bs_config_result *r = bs_config_load(&env->fs.port, NULL, NULL, path, false);
     CHECK(r->config == NULL);
     EXPECT_DIAG(r, BS_ERROR, "", "can't be read (No such file or directory)");
     bs_config_result_free(r);
@@ -1226,13 +1226,13 @@ static void test_cf12_tilde_needs_a_home_folder(void)
     test_env_write(env, "home/keys/sonarr", KEY_S, 0600);
     char *toml = bs_xasprintf("[sonarr]\nurl = \"http://nas:8989\"\napi_key_file = \"~/keys/sonarr\"\n" RADARR_OK);
     test_env_write(env, "config/bigscreen/config.toml", toml, 0600);
-    bs_config_result *r = bs_config_load(&env->fs.port, NULL, NULL, env->config_path);
+    bs_config_result *r = bs_config_load(&env->fs.port, NULL, NULL, env->config_path, false);
     CHECK(r->config == NULL);
     EXPECT_DIAG(r, BS_ERROR, "sonarr.api_key_file", "starts with ~ but bigscreen doesn't know your home folder");
     bs_config_result_free(r);
 
     char *home = bs_path_join(BS_PATH_POSIX, env->root, "home");
-    r = bs_config_load(&env->fs.port, home, NULL, env->config_path);
+    r = bs_config_load(&env->fs.port, home, NULL, env->config_path, false);
     EXPECT_OK(r);
     if (r->config)
         CHECK_STR(r->config->sonarr.api_key, KEY_S);
@@ -1260,11 +1260,48 @@ static void test_cf13_mpv_floats_keep_their_precision(void)
     test_env_free(env);
 }
 
+/* In the Flatpak only ~/.config/bigscreen is visible (ADR 0006), so a key
+ * file elsewhere reads as missing: the error says why and what to do. A
+ * file missing inside the config folder, or outside the sandbox, keeps the
+ * plain advice. */
+static void test_flatpak_key_file_outside_the_config_folder_says_the_sandbox_hides_it(void)
+{
+    test_env *env = test_env_new();
+    const char *cases[][2] = {
+        {"/home/ann/keys/sonarr", "1"},
+        {"../keys/sonarr", "1"},
+        {"keys/sonarr", "0"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++)
+        for (int flatpak = 0; flatpak <= 1; flatpak++) {
+            char *toml = bs_xasprintf("[sonarr]\nurl = \"http://nas:8989\"\napi_key_file = \"%s\"\n" RADARR_OK,
+                                      cases[i][0]);
+            test_env_write(env, "config/bigscreen/config.toml", toml, 0600);
+            bs_config_result *r = bs_config_load(&env->fs.port, NULL, NULL, env->config_path, flatpak);
+            CHECK(r->config == NULL);
+            const bs_diag *d = find_diag(r, BS_ERROR, "sonarr.api_key_file");
+            CHECK(d != NULL);
+            if (d) {
+                CHECK_CONTAINS(d->message, "can't be read");
+                if (flatpak && cases[i][1][0] == '1') {
+                    CHECK_CONTAINS(d->message, "The Flatpak sees only files inside ~/.config/bigscreen");
+                    CHECK_CONTAINS(d->message, "set sonarr.api_key_file to its name");
+                } else {
+                    CHECK_NOT_CONTAINS(d->message, "Flatpak");
+                    CHECK_CONTAINS(d->message, "Check the path and its permissions.");
+                }
+            }
+            bs_config_result_free(r);
+            free(toml);
+        }
+    test_env_free(env);
+}
+
 static void test_cf17_utf16_config_says_to_save_as_utf8_and_a_syntax_error_has_one_line(void)
 {
     test_env *env = test_env_new();
     char *path = write_bytes(env, "keys/utf16.toml", "\xFF\xFE[\0s\0o\0n\0", 8);
-    bs_config_result *r = bs_config_load(&env->fs.port, NULL, NULL, path);
+    bs_config_result *r = bs_config_load(&env->fs.port, NULL, NULL, path, false);
     CHECK(r->config == NULL);
     EXPECT_DIAG(r, BS_ERROR, "", "Save it as UTF-8");
     const bs_diag *d = find_diag(r, BS_ERROR, "");
@@ -1507,6 +1544,7 @@ int main(void)
     RUN(test_cf8_nan_threshold_fails_the_range_check);
     RUN(test_cf10_path_map_from_must_be_rooted_and_duplicates_use_the_matchers_comparison);
     RUN(test_cf12_tilde_needs_a_home_folder);
+    RUN(test_flatpak_key_file_outside_the_config_folder_says_the_sandbox_hides_it);
     RUN(test_cf13_mpv_floats_keep_their_precision);
     RUN(test_cf17_utf16_config_says_to_save_as_utf8_and_a_syntax_error_has_one_line);
     RUN(test_ux8_suggested_keys_line_round_trips);

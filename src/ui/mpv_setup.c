@@ -43,8 +43,3 @@ void bs_mpv_names_free(bs_mpv_names *n)
 }
 
 const char *bs_mpv_log_request(bool debug) { return debug ? "v" : "warn"; }
-
-bool bs_mpv_shutdown_ends_file(bool awaiting_start, int64_t current_entry)
-{
-    return awaiting_start || current_entry != 0;
-}

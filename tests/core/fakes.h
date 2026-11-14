@@ -33,8 +33,9 @@ typedef struct fake_fs_failure {
 
 typedef struct fake_fs_held {
     uint64_t id;
-    int error;
-    char *path; /* a hung probe: answered as the path stands at release */
+    bs_fs_probe_result result;
+    char *path;       /* a hung probe: classified as the paths stand at release */
+    char *share_root; /* its share root (may be NULL) */
 } fake_fs_held;
 
 typedef struct fake_fs {
@@ -42,8 +43,9 @@ typedef struct fake_fs {
     const bs_fs_port *real;
     fake_fs_failure *failures;
     size_t failure_count;
-    /* Asynchronous probe_start: by default the answer goes to *core inside
-     * probe_start itself. With `hold` set, answers wait until
+    /* Asynchronous probe_start: classified (bs_fs_probe_classify, over this
+     * fake's own members) when asked, and by default the answer goes to
+     * *core inside probe_start itself. With `hold` set, answers wait until
      * fake_fs_release. `probes` lists every path asked, in order. */
     struct bs_core **core; /* set by the harness */
     bool hold;
@@ -56,6 +58,16 @@ typedef struct fake_fs {
      * stands then (fake_fs_fail it first for an EIO after the hang). */
     char **hung;
     size_t hung_count;
+    /* The Media Share's roots (fake_fs_share). share_sync_calls counts every
+     * stat, read_file, probe_readable and list_subdirs at or below one of
+     * them, or at or below a hung path, made outside a probe: the window's
+     * core must make none (ADR 0008). classify_followups counts the stat
+     * and list_subdirs calls made inside a probe. */
+    char **shares;
+    size_t share_count;
+    size_t share_sync_calls;
+    size_t classify_followups;
+    bool in_probe; /* inside the fake's own bs_fs_probe_classify */
     /* Set by fake_fs_windows: drive and UNC paths live under this folder. */
     char *windows_root;
     /* fake_fs_readable_by_others: stat says others_can_read for these. */
@@ -69,6 +81,11 @@ void fake_fs_free(fake_fs *fs);
 size_t fake_fs_release(fake_fs *fs);
 /* Every call on `path` (or below it) now fails with `error`. */
 void fake_fs_fail(fake_fs *fs, const char *path, int error);
+/* What the fake's probe thread decides for `path` (bs_fs_probe_classify
+ * over this fake, counted as inside a probe), as the paths stand now. */
+bs_fs_probe_result fake_fs_classify(fake_fs *fs, const char *path, const char *share_root);
+/* `root` (and everything under it) is on the Media Share: see share_sync_calls. */
+void fake_fs_share(fake_fs *fs, const char *root);
 /* Probes on `path` (or below it) now hang until fake_fs_release. */
 void fake_fs_hang(fake_fs *fs, const char *path);
 /* No path hangs any more (held probes still wait for fake_fs_release). */
@@ -143,6 +160,7 @@ typedef struct fake_player {
     bs_ptr_list commands;
     int load_result; /* what load returns; 0 by default */
     int cache_mb;    /* the last load's cache_mb; -1 before any load */
+    uint64_t last_load_id; /* the last load's id; 0 before any load */
 } fake_player;
 
 void fake_player_init(fake_player *player);
@@ -210,6 +228,10 @@ typedef struct fake_artwork {
      *   "paused yes|no"
      * where role is poster, fanart or clearlogo. */
     bs_ptr_list calls;
+    /* keep_only: how many calls (kept across fake_artwork_reset), and the
+     * last call's handles (char *). */
+    size_t keep_calls;
+    bs_ptr_list kept;
 } fake_artwork;
 
 void fake_artwork_init(fake_artwork *artwork);

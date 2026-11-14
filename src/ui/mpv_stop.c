@@ -4,15 +4,38 @@
 #include <stdio.h>
 #include <string.h>
 
-uint64_t bs_mpv_stop_sent(bs_mpv_stop *s, int64_t now_ns)
+/* stopping and stop_ns follow the pending list. */
+static void pending_changed(bs_mpv_stop *s)
 {
-    if (!s->stopping) {
-        s->stopping = true;
-        s->stop_ns = now_ns;
+    s->stopping = s->pending_count > 0;
+    if (s->stopping)
+        s->stop_ns = s->pending[0].sent_ns;
+}
+
+static void pending_remove(bs_mpv_stop *s, size_t i)
+{
+    memmove(&s->pending[i], &s->pending[i + 1], (s->pending_count - i - 1) * sizeof s->pending[0]);
+    s->pending_count--;
+}
+
+uint64_t bs_mpv_stop_sent(bs_mpv_stop *s, uint64_t load_id, int64_t now_ns)
+{
+    if (!s->pending_count) {
         s->answering = false;
         s->life_ns = 0;
     }
-    return ++s->probe;
+    uint64_t probe = ++s->probe;
+    size_t i = 0;
+    while (i < s->pending_count && s->pending[i].load_id != load_id)
+        i++;
+    if (i == s->pending_count && i == BS_MPV_STOP_PENDING)
+        i--; /* full: the newest slot is reused; the oldest keeps the limit's start */
+    if (i == s->pending_count)
+        s->pending[s->pending_count++] = (bs_mpv_stop_pending){.load_id = load_id, .sent_ns = now_ns};
+    s->pending[i].load_id = load_id;
+    s->pending[i].probe = probe;
+    pending_changed(s);
+    return probe;
 }
 
 void bs_mpv_stop_looked(bs_mpv_stop *s, int64_t now_ns) { s->looked_ns = now_ns; }
@@ -25,19 +48,41 @@ void bs_mpv_stop_heard(bs_mpv_stop *s, int64_t now_ns)
     }
 }
 
-void bs_mpv_stop_end_file(bs_mpv_stop *s) { s->stopping = false; }
+void bs_mpv_stop_end_file(bs_mpv_stop *s, uint64_t load_id)
+{
+    for (size_t i = 0; load_id && i < s->pending_count; i++) {
+        if (s->pending[i].load_id == load_id) {
+            pending_remove(s, i);
+            break;
+        }
+    }
+    pending_changed(s);
+}
+
+void bs_mpv_stop_cleared(bs_mpv_stop *s)
+{
+    s->pending_count = 0;
+    pending_changed(s);
+}
 
 bool bs_mpv_stop_probe_answer(bs_mpv_stop *s, uint64_t probe, bool no_file, int64_t now_ns)
 {
-    if (!s->stopping || probe != s->probe)
+    if (!s->stopping)
         return false;
     if (!no_file) { /* a file is ending, and the core answered */
-        s->answering = true;
-        s->life_ns = now_ns;
+        if (probe == s->probe) {
+            s->answering = true;
+            s->life_ns = now_ns;
+        }
         return false;
     }
-    s->stopping = false;
-    return true;
+    /* No file when mpv's core reached this probe: every stop sent before
+     * it is over (its file ended, or never started). */
+    for (size_t i = s->pending_count; i-- > 0;)
+        if (s->pending[i].probe <= probe)
+            pending_remove(s, i);
+    pending_changed(s);
+    return !s->stopping;
 }
 
 bool bs_mpv_stop_stuck(const bs_mpv_stop *s, int64_t now_ns)
@@ -116,7 +161,8 @@ bs_mpv_stop_wait_result bs_mpv_stop_wait(bs_mpv_stop *s, const bs_mpv_stop_queue
         if (timeout > BS_MPV_STOP_POLL_S)
             timeout = BS_MPV_STOP_POLL_S;
         const char *name = NULL;
-        bs_mpv_stop_event ev = q->next(q->self, timeout, &name);
+        uint64_t load_id = 0;
+        bs_mpv_stop_event ev = q->next(q->self, timeout, &name, &load_id);
         now = q->now_ns(q->self);
         if (ev == BS_MPV_STOP_EV_NONE) {
             s->looked_ns = now; /* read to the end: what comes next is new */
@@ -124,8 +170,13 @@ bs_mpv_stop_wait_result bs_mpv_stop_wait(bs_mpv_stop *s, const bs_mpv_stop_queue
             r.events++;
             tally_add(&s->quit, name, now);
         }
-        if (ev == BS_MPV_STOP_EV_END_FILE || ev == BS_MPV_STOP_EV_NO_FILE) {
-            s->stopping = false; /* "no file" comes only for the latest probe */
+        if (ev == BS_MPV_STOP_EV_END_FILE) {
+            bs_mpv_stop_end_file(s, load_id); /* that file's stop only: another may still be out */
+            continue;
+        }
+        if (ev == BS_MPV_STOP_EV_NO_FILE) {
+            s->pending_count = 0; /* the adapter reports it only once no stop is left */
+            pending_changed(s);
             continue;
         }
         if (ev == BS_MPV_STOP_EV_OTHER)
@@ -191,7 +242,8 @@ void bs_mpv_stop_abandoned(bs_mpv_stop *s, int64_t now_ns, const char *why, cons
             s->records[s->abandoned].read = s->quit;
     }
     s->abandoned++;
-    s->stopping = false; /* the next handle has no stop */
+    s->pending_count = 0; /* the next handle has no stop */
+    pending_changed(s);
 }
 
 bool bs_mpv_stop_detach(bs_mpv_stop *s)

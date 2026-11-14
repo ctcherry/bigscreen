@@ -18,13 +18,24 @@
  * The backdrop fallback is the poster (or title card) cover-cropped,
  * blurred and darkened, at 960x540 (blurred, so the upscale doesn't show).
  *
- * Files live in <cache>/art/ named after the handle, so a reader (the
- * renderer's texture cache) finds them with bs_art_variant_path. They are
- * written through a temporary file and renamed, so a reader never sees half
- * a file. Every read, write and check goes through the art store
- * (art_store.h, ticket 37b), which may also keep them in one file. There's no eviction; forget() deletes a handle's files, and the
- * cache size is logged at start and after each burst of work. A failed
- * download is logged and nothing else: the card keeps its placeholder.
+ * Files live in <cache>/art/ named after the handle's key (bs_art_key), so
+ * a reader (the renderer's texture cache) finds them through the art store
+ * (art_store.h, ticket 37b), which every read, write and check goes
+ * through and which may also keep them in one file. They are written
+ * through a temporary file and renamed, so a reader never sees half a
+ * file. There's no eviction: forget() deletes a handle's files, and once a
+ * run keep_only() deletes every file whose handle the catalog no longer
+ * names (what a forget missed, PL-8). The cache size is logged at start and
+ * after each burst of work. A failed download or decode is logged and
+ * nothing else: the card keeps its placeholder. A variant on file that
+ * won't decode is made again when the renderer says so (bs_artwork_remake).
+ *
+ * Memory (PL-1): an original is at most 32 MB, and no download starts while
+ * BS_ART_DECODE_WAIT_MAX originals, or BS_ART_DECODE_WAIT_BYTES, wait to be
+ * decoded; a worker taking one lets the next download start. So at most
+ * that much plus the 4 downloads out (and the two being decoded) is held,
+ * however many a cold cache asks for. While downloads are paused for
+ * playback, one worker decodes at a time.
  *
  * The queue works in the order asked (a sync asks for every Title's art),
  * except that the renderer hurries the art on screen that isn't made yet
@@ -61,9 +72,8 @@ typedef enum bs_art_variant {
 #define BS_ART_LOGO_H 310
 #define BS_ART_LANDSCAPE_FOOT 0.72f /* the landscape card's foot shade, baked */
 
-/* <art_dir>/<name>.<variant>.<jpg|png>, where name is the handle made safe
- * for a file name plus a hash of it. malloc'd. */
-char *bs_art_variant_path(const char *art_dir, const char *handle, bs_art_variant variant);
+#define BS_ART_DECODE_WAIT_MAX 8                /* originals waiting to be decoded, at most... */
+#define BS_ART_DECODE_WAIT_BYTES (32u << 20)    /* ...or their bytes: then no download starts */
 
 typedef struct bs_artwork bs_artwork;
 struct bs_art_store;
@@ -107,6 +117,12 @@ size_t bs_artwork_drain_ready(bs_artwork *art, void (*fn)(void *ctx, const char 
  * request is hurried when it comes. Up to 4 downloads run at once, so a
  * hurried one starts as soon as one of those finishes. Any thread. */
 void bs_artwork_hurry(bs_artwork *art, const char *handle);
+/* The renderer's call: a variant of `handle` is on file but won't read or
+ * decode. Every variant of it is deleted and the handle made again, as
+ * asked this run, ahead of the rest; once a run per handle, so a file that
+ * keeps failing can't loop. Nothing if the core hasn't asked for it this
+ * run, or it is queued or in progress already. Any thread. */
+void bs_artwork_remake(bs_artwork *art, const char *handle);
 /* Blocks until every queued job is done (for tests and headless runs). */
 void bs_artwork_wait_idle(bs_artwork *art);
 

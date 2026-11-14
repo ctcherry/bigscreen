@@ -16,6 +16,12 @@
  * with errno EINVAL for a path that isn't valid UTF-8. */
 wchar_t *bs_win32_wide_path(const char *path);
 
+/* The other way, for a path Windows gives back (GetModuleFileNameW): a
+ * UTF-8 path with its \\?\ long form dropped, \\?\C:\... to C:\... and
+ * \\?\UNC\server\share\... to \\server\share\...; any other path copied
+ * as it is. malloc'd. Pure. */
+char *bs_win32_short_form(const char *path);
+
 /* UTF-16 to UTF-8 (a file name from FindFirstFileW). malloc'd; NULL with
  * errno EINVAL if it can't be converted. */
 char *bs_win32_utf8(const wchar_t *text);

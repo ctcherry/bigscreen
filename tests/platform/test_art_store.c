@@ -143,7 +143,7 @@ static void test_keys_are_the_file_names_stems(void)
     char key[BS_ART_KEY_MAX];
     bs_art_key("radarr:12:poster:3", key);
     CHECK_STR(key, "radarr_12_poster_3-5bcf2817420a461a");
-    char *path = bs_art_variant_path("/c/art", "radarr:12:poster:3", BS_ART_LANDSCAPE);
+    char *path = bs_art_key_path("/c/art", key, BS_ART_LANDSCAPE);
     CHECK_STR(path, "/c/art/radarr_12_poster_3-5bcf2817420a461a.card2.jpg");
     free(path);
     path = bs_art_key_path("/c/art", key, BS_ART_LOGO);
@@ -176,7 +176,7 @@ static void test_the_flag_names_the_backend(void)
 
 static void jpeg_quiet(j_common_ptr c, int level) { (void)c, (void)level; }
 
-/* What bs_image_write_jpeg did before the seam: libjpeg straight into the file. */
+/* What writing a JPEG variant did before the seam: libjpeg straight into the file. */
 static void reference_jpeg(const char *path, const bs_image *img, int quality)
 {
     FILE *f = fopen(path, "wb");
@@ -233,7 +233,7 @@ static void test_encoding_to_memory_gives_the_bytes_the_file_had(void)
         ref_bytes = slurp(ref, &ref_len);
         CHECK(bs_image_encode_jpeg(&img, 88, &data, &len, &error));
         CHECK(ref_bytes && len == ref_len && memcmp(data, ref_bytes, len) == 0);
-        CHECK(bs_image_write_jpeg(mine, &img, 88, &error));
+        CHECK(bs_image_write_bytes(mine, data, len, &error));
         file_bytes = slurp(mine, &file_len);
         CHECK(file_bytes && file_len == ref_len && memcmp(file_bytes, ref_bytes, ref_len) == 0);
         int w = 0, h = 0;
@@ -244,7 +244,7 @@ static void test_encoding_to_memory_gives_the_bytes_the_file_had(void)
         ref_bytes = slurp(ref, &ref_len);
         CHECK(bs_image_encode_png(&img, &data, &len, &error));
         CHECK(ref_bytes && len == ref_len && memcmp(data, ref_bytes, len) == 0);
-        CHECK(bs_image_write_png(mine, &img, &error));
+        CHECK(bs_image_write_bytes(mine, data, len, &error));
         file_bytes = slurp(mine, &file_len);
         CHECK(file_bytes && file_len == ref_len && memcmp(file_bytes, ref_bytes, ref_len) == 0);
         CHECK(bs_image_peek_size(data, len, &w, &h) && w == 97 && h == 61);
@@ -286,13 +286,13 @@ static void test_the_files_store_reads_what_the_loader_read(void)
     unsigned char *file = slurp(path, &file_len);
     CHECK(file && file_len == jpeg_len && memcmp(file, jpeg, jpeg_len) == 0);
 
-    /* The store's bytes, decoded, are the pixels bs_image_load_as gives. */
+    /* The store's bytes, decoded, are the pixels the file's give. */
     int seen_a[2] = {0}, seen_b[2] = {0};
     uint64_t ns_a[BS_ART_IO_STAGES] = {0}, ns_b[BS_ART_IO_STAGES] = {0};
     bs_image_want want_a = {.fit = fit_half, .ctx = seen_a, .rgba = true, .ns = ns_a};
     bs_image_want want_b = {.fit = fit_half, .ctx = seen_b, .rgba = true, .ns = ns_b};
     bs_image a = {0}, b = {0};
-    CHECK(bs_image_load_as(path, &want_a, &a, &error));
+    CHECK(bs_image_decode_as(file, file_len, &want_a, &a, &error));
     unsigned char *bytes = NULL;
     size_t len = 0;
     CHECK_INT(bs_art_store_get(s, NULL, key, BS_ART_CARD, &bytes, &len, ns_b), 0);
@@ -1084,6 +1084,60 @@ static void test_pack_closed_during_compaction_drops_the_new_generation(void)
     drop_dirs(&d);
 }
 
+/* A file of a few bytes, written now. */
+static void write_small(const char *path)
+{
+    char *error = NULL;
+    CHECK(bs_image_write_bytes(path, (const unsigned char *)"bad", 3, &error));
+    free(error);
+}
+
+static int64_t mtime_of(const char *dir, const char *name)
+{
+    bs_osfile_entry *list = NULL;
+    size_t n = 0;
+    int64_t t = -1;
+    if (bs_osfile_list_files(dir, &list, &n) == 0)
+        for (size_t i = 0; i < n; i++)
+            if (strcmp(list[i].name, name) == 0)
+                t = list[i].mtime;
+    bs_osfile_list_free(list, n);
+    return t;
+}
+
+/* PL-13: each quarantine leaves a .bad as large as the art cache; a good
+ * open deletes them but the newest. Other files are left alone. */
+static void test_pack_keeps_only_the_newest_broken_pack(void)
+{
+    dirs d = make_dirs();
+    const char *names[] = {"art.v1.3.pack.bad", "art.v1.pack.bad", "art.v1.12.pack.bad"}; /* oldest first */
+    char *paths[3];
+    for (int i = 0; i < 3; i++) {
+        paths[i] = file_in(d.root, names[i]);
+        /* Written again until its last write is later than the one before
+         * (no sleep: the clock's step differs per file system). */
+        do
+            write_small(paths[i]);
+        while (i > 0 && mtime_of(d.root, names[i]) <= mtime_of(d.root, names[i - 1]));
+    }
+    char *other = file_in(d.root, "art.v1.db.bad"), *note = file_in(d.root, "notes.pack.bad");
+    write_small(other);
+    write_small(note);
+    bs_art_store *s = open_pack(&d);
+    CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_PACK);
+    CHECK(!exists(paths[0]));
+    CHECK(!exists(paths[1]));
+    CHECK(exists(paths[2]));
+    CHECK(exists(other)); /* SQLite's: one name, so only ever the newest */
+    CHECK(exists(note));
+    bs_art_store_close(s);
+    for (int i = 0; i < 3; i++)
+        free(paths[i]);
+    free(other);
+    free(note);
+    drop_dirs(&d);
+}
+
 #define BOTH(fn)                                                                           \
     do {                                                                                   \
         K = BS_ART_STORE_SQLITE;                                                           \
@@ -1114,5 +1168,6 @@ int main(void)
     RUN(test_pack_cut_while_running_falls_back_for_the_run);
     RUN(test_copies_queued_before_a_break_are_freed);
     RUN(test_pack_closed_during_compaction_drops_the_new_generation);
+    RUN(test_pack_keeps_only_the_newest_broken_pack);
     return test_report();
 }

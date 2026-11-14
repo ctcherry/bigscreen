@@ -121,13 +121,17 @@ void bs_program_cache_compiled(void) { PC.compiled++; }
 
 int bs_program_cache_loaded(void) { return PC.loaded; }
 
-/* Deletes saved programs of another driver or build, and the oldest
- * beyond the cap (program_cache_rules.h). Once a run, while idle. */
+/* Deletes saved programs of another driver or build, the oldest beyond the
+ * cap (program_cache_rules.h), and a killed write's temp files. Once a
+ * run, while idle. */
 bool bs_program_cache_prune_once(void)
 {
     if (!PC.dir || PC.pruned)
         return false;
     PC.pruned = true;
+    size_t swept = 0; /* DC-16: as the folder's owner, a killed write's temp files */
+    if (bs_osfile_sweep_temps(PC.dir, BS_OSFILE_TEMP_STALE_S, &swept) == 0 && swept)
+        BS_LOG_I("ui", "UI programs: deleted %zu temp file%s a killed write left", swept, swept == 1 ? "" : "s");
     bs_osfile_entry *list = NULL;
     size_t n = 0;
     if (bs_osfile_list_files(PC.dir, &list, &n) != 0 || n == 0)

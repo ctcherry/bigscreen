@@ -83,6 +83,7 @@ void bs_pb_switch_build_model(const bs_playback *p, bs_screen_model *model)
 
 static void ask_restore(bs_core *core, bs_playback *p);
 static void decide(bs_core *core, bs_playback *p);
+static void enter_hold(bs_core *core, bs_playback *p);
 static void early_switch(bs_core *core, bs_playback *p, double catalog_fps);
 
 /* ---- The audio device across mode changes (ticket 52) ---------------------- */
@@ -305,11 +306,31 @@ static void start_playing(bs_core *core, bs_playback *p)
     } else {
         BS_LOG_D("display", "the display's rate is unknown: mpv measures it itself");
     }
+    /* Nobody can see the picture (UL-3): paused at the first frame, or an
+     * auto-started file waits for presenting or the grace. */
+    switch (bs_pb_presenting_start(p)) {
+    case BS_PB_START_PAUSED:
+        BS_LOG_I("playback", "the first frame is ready but the output isn't presenting (%s): paused",
+                 p->presenting.why ? p->presenting.why : "?");
+        bs_pb_pause_unstarted(core, p);
+        return;
+    case BS_PB_START_WAIT:
+        BS_LOG_I("playback", "the output isn't presenting (%s): the next file waits for it",
+                 p->presenting.why ? p->presenting.why : "?");
+        enter_hold(core, p);
+        p->start_waits_presenting = true;
+        return;
+    case BS_PB_START_NOW:
+        break;
+    }
+    p->begun = true;
     bs_pb_begin_playing(core, p);
     /* Playing again after a Display loss (ticket 17): a Next Episode
      * countdown held by the pause carries on. */
     bs_pb_autoplay_paused_changed(core, p);
 }
+
+void bs_pb_switch_start_now(bs_core *core, bs_playback *p) { start_playing(core, p); }
 
 /* The hold takes every key, releases too (screens/playback.c): coming from
  * playing or paused, a seek key or Shift held now would never be let go

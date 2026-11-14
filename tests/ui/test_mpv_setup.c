@@ -45,20 +45,10 @@ static void test_the_log_level_asked_of_mpv(void)
     CHECK_STR(bs_mpv_log_request(true), "v");
 }
 
-/* mpv quit by itself: the core is told its file ended only while it is
- * still waiting on one. */
-static void test_shutdown_ends_a_file_the_core_waits_on(void)
-{
-    CHECK(bs_mpv_shutdown_ends_file(true, 0));   /* loadfile sent, not started */
-    CHECK(bs_mpv_shutdown_ends_file(false, 7));  /* playing, no END_FILE came */
-    CHECK(!bs_mpv_shutdown_ends_file(false, 0)); /* stopped or ended already (idle=no after a stop) */
-}
-
 int main(void)
 {
     RUN(test_the_names_dont_grow_across_fresh_starts);
     RUN(test_no_options_leaves_no_names);
     RUN(test_the_log_level_asked_of_mpv);
-    RUN(test_shutdown_ends_a_file_the_core_waits_on);
     return test_report();
 }

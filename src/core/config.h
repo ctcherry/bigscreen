@@ -98,9 +98,11 @@ typedef struct bs_config_result {
  * decides which paths are absolute (drive letters and UNC under windows).
  * `home` (may be NULL) expands a leading "~/" in api_key_file. Also warns when the file, or an
  * api_key_file, is readable by others (bs_fs_stat.others_can_read), with the fix for the path
- * style: chmod 600, or icacls granting `account` (DOMAIN\user; may be NULL) alone. Never
- * returns NULL. */
-bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const char *account, const char *path);
+ * style: chmod 600, or icacls granting `account` (DOMAIN\user; may be NULL) alone. `flatpak`
+ * says the app is sandboxed, where only the config folder is visible (ADR 0006): a missing
+ * api_key_file outside it gets that hint. Never returns NULL. */
+bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const char *account, const char *path,
+                                 bool flatpak);
 void bs_config_result_free(bs_config_result *result);
 
 /* `s` as a TOML basic string, quotes included: '"' and '\' escaped, a

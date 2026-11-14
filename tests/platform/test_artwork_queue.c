@@ -43,7 +43,10 @@ static struct {
     int first_made;    /* seq of the first handle made (the wake); -1 = none */
     bool blocking;     /* a download of ".../block" holds the worker that starts it */
     bool blocked, released;
-} F = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, {{0}}, 0, 0, -1, false, false, false};
+    bool hold_wake;    /* the wake (a worker, after it made a handle) waits for wake_released */
+    bool wake_held, wake_released;
+    int made;          /* handles made (wakes) */
+} F = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, {{0}}, 0, 0, -1, false, false, false, false, false, false, 0};
 
 static bool ends_with(const char *s, const char *tail)
 {
@@ -75,16 +78,29 @@ static void on_made(void)
     if (F.first_made < 0)
         F.first_made = F.seq;
     F.seq++;
+    F.made++;
     pthread_cond_broadcast(&F.changed);
+    if (F.hold_wake) {
+        /* The worker that made it waits here: nothing is decoded. */
+        F.wake_held = true;
+        pthread_cond_broadcast(&F.changed);
+        while (!F.wake_released)
+            pthread_cond_wait(&F.changed, &F.lock);
+    }
     pthread_mutex_unlock(&F.lock);
 }
 
-/* Waits (up to 5 s) until `n` downloads have started; how many have. */
-static size_t wait_started(size_t n)
+/* Waits (up to `ms`) until `n` downloads have started; how many have. */
+static size_t wait_started_ms(size_t n, long ms)
 {
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_sec += 5;
+    until.tv_sec += ms / 1000;
+    until.tv_nsec += (ms % 1000) * 1000000L;
+    if (until.tv_nsec >= 1000000000L) {
+        until.tv_sec++;
+        until.tv_nsec -= 1000000000L;
+    }
     pthread_mutex_lock(&F.lock);
     while (F.count < n && pthread_cond_timedwait(&F.changed, &F.lock, &until) != ETIMEDOUT)
         ;
@@ -92,6 +108,9 @@ static size_t wait_started(size_t n)
     pthread_mutex_unlock(&F.lock);
     return got;
 }
+
+/* The same, up to 5 s. */
+static size_t wait_started(size_t n) { return wait_started_ms(n, 5000); }
 
 /* Waits (up to 5 s) for the worker to block, or for something to be made. */
 static bool wait_for(bool *flag_or_null, int *made_or_null)
@@ -168,33 +187,39 @@ static void reset_fetches(void)
     F.seq = 0;
     F.first_made = -1;
     F.blocking = F.blocked = F.released = false;
+    F.hold_wake = F.wake_held = F.wake_released = false;
+    F.made = 0;
     pthread_mutex_unlock(&F.lock);
 }
 
 /* A tiny PNG, as a download's body (malloc'd). */
-static char *tiny_png(const char *dir, size_t *len)
+static char *tiny_png(size_t *len)
 {
-    char *path = bs_xasprintf("%s/tiny.png", dir);
     bs_image img = bs_image_new(64, 24, 4);
     memset(img.px, 200, (size_t)64 * 24 * 4);
+    unsigned char *data = NULL;
     char *error = NULL;
-    CHECK(bs_image_write_png(path, &img, &error));
+    CHECK(bs_image_encode_png(&img, &data, len, &error));
     free(error);
     bs_image_free(&img);
-    char *body = NULL;
+    return (char *)data;
+}
+
+/* A whole file (malloc'd), or NULL. */
+static unsigned char *slurp(const char *path, size_t *len)
+{
+    unsigned char *data = NULL;
     *len = 0;
     FILE *f = fopen(path, "rb");
     if (f) {
         fseek(f, 0, SEEK_END);
         long n = ftell(f);
         fseek(f, 0, SEEK_SET);
-        body = bs_xmalloc((size_t)n + 1);
-        *len = fread(body, 1, (size_t)n, f);
+        data = bs_xmalloc((size_t)n + 1);
+        *len = fread(data, 1, (size_t)n, f);
         fclose(f);
     }
-    unlink(path);
-    free(path);
-    return body;
+    return data;
 }
 
 /* ---- The pipeline ----------------------------------------------------------------- */
@@ -205,7 +230,7 @@ static bs_art_store *store;          /* NULL: the pipeline opens the files itsel
 
 /* One worker, so the queue order is exactly the order asked (two workers
  * checking the cache at once can swap neighbours). */
-static bs_artwork *start(void)
+static bs_artwork *start_with(int workers)
 {
     reset_fetches();
     art_dir = osfile_test_temp_dir(); /* per OS: $TMPDIR or /tmp, or Windows' temp folder */
@@ -213,10 +238,12 @@ static bs_artwork *start(void)
                 ? NULL
                 : bs_art_store_open(&(bs_art_store_options){.art_dir = art_dir, .kind = store_kind});
     bs_artwork *art = bs_artwork_create(
-        &(bs_artwork_options){.art_dir = art_dir, .workers = 1, .fetch = fake_fetch, .store = store});
+        &(bs_artwork_options){.art_dir = art_dir, .workers = workers, .fetch = fake_fetch, .store = store});
     bs_artwork_set_wake(art, on_made);
     return art;
 }
+
+static bs_artwork *start(void) { return start_with(1); }
 
 static void stop_after(bs_artwork *art, size_t downloads)
 {
@@ -369,7 +396,7 @@ static void test_a_hurried_request_comes_before_downloads_waiting_to_decode(void
     CHECK(wait_for(&F.blocked, NULL));
     size_t len = 0;
     for (size_t i = 0; i < 3; i++) { /* three originals wait to be decoded */
-        char *png = tiny_png(art_dir, &len);
+        char *png = tiny_png(&len);
         answer_with(i, png, len);
     }
     request_one(art, 5, "5"); /* the next sync */
@@ -393,20 +420,39 @@ static void test_a_hurried_request_comes_before_downloads_waiting_to_decode(void
 
 /* ---- The baked landscape card (.card2.jpg) ------------------------------------ */
 
+/* <art_dir>/<key>.<suffix> for `handle` (malloc'd). */
+static char *variant_path(const char *handle, bs_art_variant v)
+{
+    char key[BS_ART_KEY_MAX];
+    bs_art_key(handle, key);
+    return bs_art_key_path(art_dir, key, v);
+}
+
+static void write_bytes(bs_art_variant v, const char *handle, const unsigned char *data, size_t len)
+{
+    char *path = variant_path(handle, v), *error = NULL;
+    CHECK(bs_image_write_bytes(path, data, len, &error));
+    free(error);
+    free(path);
+}
+
 static void write_solid_jpeg(bs_art_variant v, const char *handle, int w, int h)
 {
     bs_image img = bs_image_new(w, h, 3);
     memset(img.px, 200, (size_t)w * h * 3);
-    char *path = bs_art_variant_path(art_dir, handle, v), *error = NULL;
-    CHECK(bs_image_write_jpeg(path, &img, 90, &error));
+    unsigned char *data = NULL;
+    size_t len = 0;
+    char *error = NULL;
+    CHECK(bs_image_encode_jpeg(&img, 90, &data, &len, &error));
+    write_bytes(v, handle, data, len);
+    free(data);
     free(error);
-    free(path);
     bs_image_free(&img);
 }
 
 static bool exists(bs_art_variant v, const char *handle)
 {
-    char *path = bs_art_variant_path(art_dir, handle, v);
+    char *path = variant_path(handle, v);
     long long size = 0;
     bool there = bs_osfile_size(path, &size) == 0 && size > 0;
     free(path);
@@ -429,8 +475,11 @@ static void test_an_old_landscape_card_is_baked_without_a_download(void)
     CHECK(exists(BS_ART_LANDSCAPE, h));
     CHECK(!exists(BS_ART_CARD, h));
     bs_image card = {0};
-    char *path = bs_art_variant_path(art_dir, h, BS_ART_LANDSCAPE), *error = NULL;
-    CHECK(bs_image_load(path, 0, 0, &card, &error));
+    char *path = variant_path(h, BS_ART_LANDSCAPE), *error = NULL;
+    size_t file_len = 0;
+    unsigned char *file = slurp(path, &file_len);
+    CHECK(file && bs_image_decode(file, file_len, 0, 0, &card, &error));
+    free(file);
     if (card.px) {
         CHECK_INT(card.w, BS_ART_LANDSCAPE_W);
         int top = card.px[0], foot = card.px[((size_t)(card.h - 1) * card.w) * card.channels];
@@ -458,6 +507,180 @@ static void test_an_old_landscape_card_is_baked_without_a_download(void)
     stop_after(art, 0);
 }
 
+/* ---- Memory: originals waiting to be decoded (PL-1) ---------------------------- */
+
+#define MANY 40
+#define BODY (4u << 20) /* 4 MB originals: the byte limit is reached before the count */
+
+/* `len` bytes that aren't an image (malloc'd): decoding them fails at once. */
+static char *junk(size_t len)
+{
+    char *b = bs_xmalloc(len + 1);
+    memset(b, 'j', len);
+    b[len] = '\0';
+    return b;
+}
+
+/* A cold cache asks for many images and downloads finish faster than the
+ * worker decodes (here it decodes nothing: it waits in the wake after the
+ * first). Downloads stop while the originals waiting to be decoded are at
+ * the limit: no more than the limit plus the downloads already out are
+ * ever held (the old code downloaded them all, 600 posters to 874 MB). A
+ * worker taking a decode lets the next download start. */
+static void test_downloads_wait_while_originals_wait_to_be_decoded(void)
+{
+    bs_artwork *art = start();
+    pthread_mutex_lock(&F.lock);
+    F.hold_wake = true;
+    pthread_mutex_unlock(&F.lock);
+    const bs_artwork_port *port = bs_artwork_port_of(art);
+    port->set_paused(port->self, true);
+    for (int job = 1; job <= MANY; job++) {
+        char tail[16];
+        snprintf(tail, sizeof tail, "%d", job);
+        request_one(art, job, tail);
+    }
+    bs_artwork_wait_idle(art);
+    resume(art);
+    CHECK_INT(wait_started(4), 4);
+    size_t len = 0;
+    char *png = tiny_png(&len);
+    answer_with(0, png, len); /* made, then the worker waits in the wake */
+    CHECK(wait_for(&F.wake_held, NULL));
+    size_t held = 0; /* originals answered and not decoded */
+    for (size_t i = 1; i < MANY && wait_started_ms(i + 1, 300) > i; i++) {
+        answer_with(i, junk(BODY), BODY);
+        held++;
+    }
+    size_t limit_n = (BS_ART_DECODE_WAIT_BYTES + BODY - 1) / BODY; /* the download that crosses the limit */
+    if (limit_n > BS_ART_DECODE_WAIT_MAX)
+        limit_n = BS_ART_DECODE_WAIT_MAX;
+    fprintf(stderr, "  %zu originals of %u MB held waiting to be decoded (%zu MB; limit %u MB or %d, + 3 out)\n",
+            held, BODY >> 20, held * (BODY >> 20), BS_ART_DECODE_WAIT_BYTES >> 20, BS_ART_DECODE_WAIT_MAX);
+    CHECK(held <= limit_n + 3); /* the 3 other downloads out when it was reached still land */
+    CHECK(held * BODY <= BS_ART_DECODE_WAIT_BYTES + 3 * BODY + BODY);
+    CHECK(held < MANY - 1);
+    /* The worker decodes again: the rest download. */
+    size_t before = wait_started_ms(0, 0);
+    pthread_mutex_lock(&F.lock);
+    F.hold_wake = false;
+    F.wake_released = true;
+    pthread_cond_broadcast(&F.changed);
+    pthread_mutex_unlock(&F.lock);
+    CHECK(wait_started(before + 1) > before);
+    stop_after(art, MANY);
+}
+
+static int made_now(void)
+{
+    pthread_mutex_lock(&F.lock);
+    int n = F.made;
+    pthread_mutex_unlock(&F.lock);
+    return n;
+}
+
+/* While downloads are paused for playback, what is left to decode takes
+ * one worker, not both: the second waits until the first has finished,
+ * or downloads resume. */
+static void test_while_paused_one_worker_decodes(void)
+{
+    bs_artwork *art = start_with(2);
+    request_one(art, 1, "1");
+    request_one(art, 2, "2");
+    CHECK_INT(wait_started(2), 2);
+    const bs_artwork_port *port = bs_artwork_port_of(art);
+    port->set_paused(port->self, true); /* Play: the two downloads out still land */
+    pthread_mutex_lock(&F.lock);
+    F.hold_wake = true;
+    pthread_mutex_unlock(&F.lock);
+    size_t len = 0;
+    char *png = tiny_png(&len);
+    answer_with(0, png, len); /* one worker decodes it, then waits in the wake (still decoding) */
+    CHECK(wait_for(&F.wake_held, NULL));
+    png = tiny_png(&len);
+    answer_with(1, png, len);
+    for (int i = 0; i < 30 && made_now() < 2; i++)
+        usleep(10000);
+    CHECK_INT(made_now(), 1); /* the other worker left it */
+    resume(art);
+    for (int i = 0; i < 500 && made_now() < 2; i++)
+        usleep(10000);
+    CHECK_INT(made_now(), 2); /* downloads resumed: both may decode */
+    pthread_mutex_lock(&F.lock);
+    F.hold_wake = false;
+    F.wake_released = true;
+    pthread_cond_broadcast(&F.changed);
+    pthread_mutex_unlock(&F.lock);
+    stop_after(art, 0);
+}
+
+/* ---- What a forget missed (PL-8) ----------------------------------------------- */
+
+static void test_keep_only_deletes_the_art_no_title_names(void)
+{
+    bs_artwork *art = start();
+    const char *kept_h = "radarr:1:poster:1", *gone_h = "radarr:2:poster:9", *gone_fanart = "radarr:2:fanart:9";
+    write_solid_jpeg(BS_ART_CARD, kept_h, 48, 72);
+    write_solid_jpeg(BS_ART_BACKDROP, kept_h, 96, 54);
+    write_solid_jpeg(BS_ART_CARD, gone_h, 48, 72);
+    write_solid_jpeg(BS_ART_LANDSCAPE, gone_fanart, 80, 45);
+    char *other = bs_xasprintf("%s/notes.txt", art_dir), *error = NULL;
+    CHECK(bs_image_write_bytes(other, (const unsigned char *)"x", 1, &error));
+    free(error);
+    const bs_artwork_port *port = bs_artwork_port_of(art);
+    port->keep_only(port->self, NULL, 0); /* never sweeps everything */
+    bs_artwork_wait_idle(art);
+    CHECK(exists(BS_ART_CARD, gone_h));
+    const char *const keep[] = {kept_h, "sonarr:5:clearlogo:2"};
+    port->keep_only(port->self, keep, 2);
+    bs_artwork_wait_idle(art);
+    CHECK(exists(BS_ART_CARD, kept_h));
+    CHECK(exists(BS_ART_BACKDROP, kept_h));
+    CHECK(!exists(BS_ART_CARD, gone_h));
+    CHECK(!exists(BS_ART_LANDSCAPE, gone_fanart));
+    long long size = 0;
+    CHECK_INT(bs_osfile_size(other, &size), 0); /* not art: left alone */
+    free(other);
+    CHECK_INT(wait_started(0), 0);
+    stop_after(art, 0);
+}
+
+/* ---- A variant on file that won't decode (UR-13's question) --------------------- */
+
+static void test_a_variant_that_wont_decode_is_made_again_once(void)
+{
+    bs_artwork *art = start();
+    request_one(art, 1, "1");
+    CHECK_INT(wait_started(1), 1);
+    size_t len = 0;
+    char *png = tiny_png(&len);
+    answer_with(0, png, len);
+    bs_artwork_wait_idle(art);
+    char *h = handle_of(1);
+    CHECK(exists(BS_ART_LOGO, h));
+    write_bytes(BS_ART_LOGO, h, (const unsigned char *)"not a png", 9); /* on file, won't decode */
+    bs_artwork_remake(art, "sonarr:99:clearlogo:1"); /* never asked for: nothing */
+    bs_artwork_remake(art, h);
+    CHECK_INT(wait_started(2), 2); /* downloaded again */
+    png = tiny_png(&len);
+    answer_with(1, png, len);
+    bs_artwork_wait_idle(art);
+    char *path = variant_path(h, BS_ART_LOGO), *error = NULL;
+    size_t file_len = 0;
+    unsigned char *file = slurp(path, &file_len);
+    bs_image img = {0};
+    CHECK(file && bs_image_decode(file, file_len, 0, 0, &img, &error)); /* made again */
+    bs_image_free(&img);
+    free(file);
+    free(error);
+    free(path);
+    bs_artwork_remake(art, h); /* once a run */
+    bs_artwork_wait_idle(art);
+    CHECK_INT(wait_started_ms(3, 200), 2);
+    free(h);
+    stop_after(art, 0);
+}
+
 int main(void)
 {
     RUN(test_without_a_hurry_downloads_start_in_the_order_asked);
@@ -467,6 +690,10 @@ int main(void)
     RUN(test_hurrying_a_handle_nobody_asks_for_changes_nothing);
     RUN(test_a_hurried_request_comes_before_downloads_waiting_to_decode);
     RUN(test_an_old_landscape_card_is_baked_without_a_download);
+    RUN(test_downloads_wait_while_originals_wait_to_be_decoded);
+    RUN(test_while_paused_one_worker_decodes);
+    RUN(test_keep_only_deletes_the_art_no_title_names);
+    RUN(test_a_variant_that_wont_decode_is_made_again_once);
     /* The same through the SQLite store: the pipeline's checks, its read
      * of the old card and its writes go through the seam. */
     store_kind = BS_ART_STORE_SQLITE;

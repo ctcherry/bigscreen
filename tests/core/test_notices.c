@@ -14,6 +14,7 @@
 #include "core/notices.h"
 #include "core/tunables.h"
 #include "harness.h"
+#include "harness_os.h"
 
 #define SONARR "http://sonarr.test:8989/api/v3"
 #define RADARR "http://radarr.test:7878/api/v3"
@@ -708,6 +709,55 @@ static void test_a_media_share_that_cannot_be_reached_raises_the_unavailable_not
     test_env_free(env);
 }
 
+/* The server can't be reached: the probe says the share is down with the
+ * file's answer, and nothing more is asked of the share. */
+static void test_a_failed_sample_on_a_dead_share_raises_media_share_without_a_second_call(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    char *movies = bs_path_join(BS_PATH_POSIX, env->root, "share/Movies");
+    fake_fs_fail(&env->fs, movies, EHOSTUNREACH);
+    fake_fs_share(&env->fs, movies);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(model(core)->notices.count, 1);
+    char *expected = bs_xasprintf("The Media Share isn't available at %s.", movies);
+    CHECK_STR(model(core)->notices.items[0].sentence, expected);
+    CHECK_INT(env->fs.classify_followups, 0);
+    CHECK_INT(env->fs.share_sync_calls, 0);
+    free(expected);
+    free(movies);
+    test_env_free(env);
+}
+
+/* An unmounted share that left its mount point as an empty folder: the
+ * sample file is "missing", but that is the share, as for Play's start
+ * check (wayfinder 18), not a file to fix. */
+static void test_a_missing_sample_on_an_empty_mount_point_is_the_share(void)
+{
+    test_env *env = test_env_new();
+    load_config(env, NULL);
+    env->run_background_checks = true;
+    serve_healthy_sources(env);
+    char *movies = bs_path_join(BS_PATH_POSIX, env->root, "share/Movies");
+    char *dune = bs_path_join(BS_PATH_POSIX, movies, "Dune (2021)");
+    char *alien = bs_path_join(BS_PATH_POSIX, movies, "Alien");
+    harness_os_remove_tree(dune);
+    harness_os_remove_tree(alien);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(model(core)->notices.count, 1);
+    char *expected = bs_xasprintf("The Media Share isn't available at %s.", movies);
+    CHECK_STR(model(core)->notices.items[0].sentence, expected);
+    free(expected);
+    free(alien);
+    free(dune);
+    free(movies);
+    test_env_free(env);
+}
+
 static void test_the_sample_probe_is_asynchronous(void)
 {
     test_env *env = test_env_new();
@@ -787,6 +837,8 @@ int main(void)
     RUN(test_an_unreadable_sample_file_raises_the_permission_notice);
     RUN(test_a_sample_that_cannot_be_read_names_the_file);
     RUN(test_a_media_share_that_cannot_be_reached_raises_the_unavailable_notice);
+    RUN(test_a_failed_sample_on_a_dead_share_raises_media_share_without_a_second_call);
+    RUN(test_a_missing_sample_on_an_empty_mount_point_is_the_share);
     RUN(test_the_sample_probe_is_asynchronous);
     return test_report();
 }

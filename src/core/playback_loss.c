@@ -42,11 +42,13 @@ static bool in_session(const bs_playback *p)
 }
 
 /* Paused at the first frame without having played: the overlay starts and
- * comes up, as on any pause. */
-static void pause_unstarted(bs_core *core, bs_playback *p)
+ * comes up, as on any pause. Also for not presenting. */
+void bs_pb_pause_unstarted(bs_core *core, bs_playback *p)
 {
     p->hold_waiting = false;
     p->hold_due_ms = -1;
+    p->start_waits_presenting = false;
+    p->begun = true;
     p->phase = BS_PLAYBACK_PLAYING;
     bs_pb_overlay_begin(core, p);
     bs_pb_set_paused(core, p, true);
@@ -158,7 +160,7 @@ static void lose(bs_core *core, bs_playback *p, int64_t now)
             p->hold_due_ms = -1;
             p->phase = BS_PLAYBACK_PAUSED; /* paused on the way into the hold */
         } else {
-            pause_unstarted(core, p);
+            bs_pb_pause_unstarted(core, p);
         }
     }
 }
@@ -277,7 +279,7 @@ bool bs_pb_loss_on_loaded(bs_core *core, bs_playback *p)
         return false;
     BS_LOG_I("display", "the first frame is ready but %s is gone: paused, nothing switched", p->display.name);
     p->loss_paused = true;
-    pause_unstarted(core, p);
+    bs_pb_pause_unstarted(core, p);
     return true;
 }
 

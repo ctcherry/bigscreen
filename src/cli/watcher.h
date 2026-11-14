@@ -12,7 +12,9 @@
  *     and the listening socket (the instance layer's), so both outlive a
  *     killed parent.
  *   - The parent forwards SIGTERM and SIGINT to the child, and SIGHUP as
- *     SIGTERM (the app has no SIGHUP handler), and waits. The child ignores
+ *     SIGTERM (the app has no SIGHUP handler), and waits, on the child
+ *     itself (a pidfd) as well as on the "closing" pipe below, so a process
+ *     that inherited the pipe can't hold up the restore. The child ignores
  *     SIGHUP, so a closing terminal (SIGHUP to the whole process group)
  *     ends it through that SIGTERM and its closing save. When the child has
  *     exited, a leftover display-mode marker is put back
@@ -34,7 +36,7 @@
 #ifndef BS_CLI_WATCHER_H
 #define BS_CLI_WATCHER_H
 
-#define BS_WATCHER_RESTORE_TIMEOUT_MS 10000 /* KWin answers in ~10 ms */
+#include "display/timeouts.h" /* BS_DISPLAY_SUPERVISOR_RESTORE_MS */
 
 /* Returns -1 in the child, which carries on into the app; otherwise the
  * exit code the parent should exit with. */
