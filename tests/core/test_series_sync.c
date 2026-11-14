@@ -340,6 +340,46 @@ static void test_a_carry_over_onto_an_existing_row_merges_the_two(void)
     test_env_free(env);
 }
 
+/* Codex R3C-1: a Menu open on an Episode during the sync that gives it a
+ * tvdbId acts on the key the Episode has now. Mark watched lands on the
+ * tvdb key, not on an orphan row under the fallback key. */
+static void test_an_open_menu_follows_the_carry_over(void)
+{
+    test_env *env = test_env_new();
+    fake_episode eps[] = {
+        {1, 1, 0, "Pilot", "2025-01-10T02:00:00Z", 11, "2026-02-01T00:00:00Z", 0},
+        {1, 2, 0, "Second", "2025-01-17T02:00:00Z", 12, "2026-02-02T00:00:00Z", 0},
+    };
+    fake_series series[] = {{.tvdb = 100, .title = "North of Night", .episodes = eps, .episode_count = 2}};
+    bs_core *core = start_with_series(env, series, 1);
+    CHECK(open_series(core, "tvdb:100"));
+    CHECK(focus_row(core, "Season 1", "S1·E1"));
+    press(core, BS_ACTION_MENU);
+    CHECK_INT(top_kind(core), BS_SCREEN_menu);
+
+    eps[0].tvdb = 1001;
+    series[0].stats = "tvdb ids";
+    fake_sonarr_serve(&env->http, series, 1);
+    fake_clock_advance(&env->clock, 25LL * 3600 * 1000); /* the daily full sweep */
+    bs_core_tick(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_menu);
+    CHECK_INT(episode_arrival_of(env, "tvdb:100:ep:1001"), ms("2026-02-01T00:00:00Z"));
+
+    const bs_model_section *entries = bs_model_overlay_find_section(model(core), BS_SECTION_BUTTONS);
+    size_t at = 0;
+    while (entries && at < entries->item_count && strcmp(entries->items[at].lines[0], "Mark watched") != 0)
+        at++;
+    CHECK(entries && at < entries->item_count);
+    for (size_t k = 0; k < at; k++)
+        press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_SELECT);
+    CHECK_INT(watched_of(env, "tvdb:100:ep:1001"), 1);
+    CHECK_INT(watched_of(env, "tvdb:100:s01e01"), NO_ROW);
+    const bs_model_item *r = row(core, "S1·E1");
+    CHECK(r && r->watched);
+    test_env_free(env);
+}
+
 /* ---- Artwork ------------------------------------------------------------------- */
 
 static void test_series_art_is_asked_for_through_sonarr(void)
@@ -637,6 +677,7 @@ int main(void)
     RUN(test_episode_arrival_is_seeded_from_the_files_date_added);
     RUN(test_an_episode_key_falls_back_and_carries_over_when_a_tvdb_id_arrives);
     RUN(test_a_carry_over_onto_an_existing_row_merges_the_two);
+    RUN(test_an_open_menu_follows_the_carry_over);
     RUN(test_series_art_is_asked_for_through_sonarr);
     RUN(test_one_sources_sync_never_forgets_the_others_art);
     RUN(test_a_sync_whose_state_half_was_lost_heals_at_the_next_sync);
