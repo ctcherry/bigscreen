@@ -26,6 +26,7 @@ static EGLSurface surf = EGL_NO_SURFACE;
 static EGLContext ctx = EGL_NO_CONTEXT;
 
 bool rgl_upload_contexts;
+atomic_int rgl_thread_contexts;
 atomic_int rgl_wakes;
 atomic_int rgl_hurries[2];
 
@@ -149,9 +150,11 @@ struct bs_upload_context {
 
 bool bs_upload_thread_by_default(void) { return rgl_upload_contexts; }
 
+bool rgl_upload_thread_possible(void) { return epoxy_has_egl_extension(dpy, "EGL_KHR_surfaceless_context"); }
+
 bs_upload_context *bs_upload_context_create(void)
 {
-    if (!rgl_upload_contexts || !epoxy_has_egl_extension(dpy, "EGL_KHR_surfaceless_context"))
+    if (!rgl_upload_contexts || !rgl_upload_thread_possible())
         return NULL;
     const EGLint attrs[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
                             EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE};
@@ -166,7 +169,10 @@ bs_upload_context *bs_upload_context_create(void)
 bool bs_upload_context_make_current(bs_upload_context *u)
 {
     eglBindAPI(EGL_OPENGL_API);
-    return u->current = eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, u->ctx);
+    u->current = eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, u->ctx);
+    if (u->current)
+        atomic_fetch_add(&rgl_thread_contexts, 1);
+    return u->current;
 }
 
 void bs_upload_context_release(bs_upload_context *u)
