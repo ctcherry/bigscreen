@@ -75,8 +75,9 @@ endif
 
 # Core tests that do much more work than the rest get longer than meson's
 # 30 s: under the sanitizers on a busy box (Wine beside them in check.sh)
-# these two have hit it, while taking about 6 and 12 s on their own.
-core_test_timeouts = {'test_home_rules': 120, 'test_focus_settles': 120}
+# test_home_rules has hit it, while taking about 6 s on its own (the
+# standalone test_bench_home and test_focus_settles below get the same).
+core_test_timeouts = {'test_home_rules': 120}
 foreach name : core_tests
   exe = executable(name, files('core/' + name + '.c'),
     include_directories: src_inc,
@@ -95,6 +96,7 @@ test('test_bench_home',
     dependencies: [test_support_core_dep, sqlite_dep, ui_math_dep],
   ),
   suite: 'core',
+  timeout: 120,
 )
 # Ticket 163: the bench's movies-grid moves stay within next20's rows.
 test('test_bench_grid',
@@ -112,6 +114,7 @@ test('test_focus_settles',
     dependencies: [test_support_core_dep, sqlite_dep, ui_math_dep],
   ),
   suite: 'core',
+  timeout: 120,
 )
 
 # tests/platform/: platform file I/O (src/osfile/), on every OS: atomic
