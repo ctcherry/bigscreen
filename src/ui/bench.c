@@ -1025,6 +1025,9 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
     e = bs_switch_text("BIGSCREEN_BENCH_TRACE");
     if (e)
         b->trace_path = bs_xstrdup(e);
+    /* Ticket 251: the clock is the drawing GPU's (cheap here: EGL and sysfs;
+     * NVML starts on its own thread). */
+    bs_bench_os_gpu_select((const char *)glGetString(GL_VENDOR), (const char *)glGetString(GL_RENDERER));
     b->capacity = bs_switch_on("BIGSCREEN_BENCH_CAPACITY");
     if (b->capacity) {
         bs_bench_os_gpu_clocks(&b->clocks);
@@ -1501,6 +1504,7 @@ static void fill_results(bs_bench *b, bs_bench_results *r, const char *backend, 
     r->switches_label = bs_bench_os_switches_label;
     r->wakeup_bar = bs_bench_os_wakeup_bar;
     r->gpu_clock_hint = bs_bench_os_gpu_clock_hint;
+    r->gpu_clock_source = bs_bench_os_gpu_clock_source();
 }
 
 /* BIGSCREEN_BENCH_TRACE: one line per frame drawn. */

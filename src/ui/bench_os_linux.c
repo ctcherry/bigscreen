@@ -4,6 +4,8 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +14,7 @@
 
 #include "core/log.h"
 #include "ui/bench_rules.h"
+#include "ui/dynlib.h"
 
 const char bs_bench_os_switches_label[] = "voluntary context switches";
 const char bs_bench_os_wakeup_bar[] = "idle wakeups per second, bigscreen's own threads";
@@ -121,9 +124,24 @@ double bs_bench_os_gpu_busy_ms(void)
     return any ? ns / 1e6 : -1;
 }
 
-/* i915: cardN/gt_act_freq_mhz and gt_RP0_freq_mhz; xe: cardN/device/tile0/gt0/freq0/act_freq and rp0_freq.
- * The first card that has them; opened once, read with pread. */
-static int freq_fd = -2;
+/* Ticket 251: the clock of the card that draws, chosen once at create
+ * (bs_bench_os_gpu_select) and never another card's.
+ *   - Which card: EGL's own DRM device (EGL_EXT_device_query and
+ *     EGL_EXT_device_drm, through SDL's EGL display; NVIDIA's and Mesa's
+ *     EGL both have them), else the only card of GL_VENDOR's PCI vendor
+ *     (bs_bench_gpu_card). Nothing else: no "first card with a clock".
+ *   - How: by its driver (bs_bench_gpu_clock_kind). i915 and xe: their act
+ *     freq files; amdgpu: device/pp_dpm_sclk's marked level; all three read
+ *     with pread at the swap, as before. NVIDIA's proprietary driver has no
+ *     clock in sysfs: NVML (libnvidia-ml.so.1, opened at run time) on a
+ *     thread of its own, which reads the clock when a swap asks and sleeps
+ *     otherwise (so idle draws no wakeups); the swap takes the latest
+ *     reading, a frame old at most, and never calls NVML itself.
+ *   - Otherwise -1: the report says the clock is n/a. */
+#define MAX_CARDS 16
+static int gpu_card = -2; /* -2 not chosen yet, -1 none */
+static bs_bench_clock_kind gpu_kind = BS_BENCH_CLOCK_NONE;
+static int freq_fd = -1;
 static double freq_max = -1;
 
 static double read_mhz(int fd)
@@ -136,41 +154,6 @@ static double read_mhz(int fd)
     return atof(buf);
 }
 
-static void open_freq(void)
-{
-    freq_fd = -1;
-    static const char *const files[][2] = {{"gt_act_freq_mhz", "gt_RP0_freq_mhz"},
-                                           {"device/tile0/gt0/freq0/act_freq", "device/tile0/gt0/freq0/rp0_freq"}};
-    for (int card = 0; card < 8 && freq_fd < 0; card++) {
-        for (size_t k = 0; k < sizeof files / sizeof files[0] && freq_fd < 0; k++) {
-            char path[128];
-            snprintf(path, sizeof path, "/sys/class/drm/card%d/%s", card, files[k][1]);
-            int mfd = open(path, O_RDONLY | O_CLOEXEC);
-            if (mfd < 0)
-                continue;
-            double max = read_mhz(mfd);
-            close(mfd);
-            snprintf(path, sizeof path, "/sys/class/drm/card%d/%s", card, files[k][0]);
-            int fd = open(path, O_RDONLY | O_CLOEXEC);
-            if (fd >= 0 && max > 0 && read_mhz(fd) >= 0) {
-                freq_fd = fd;
-                freq_max = max;
-                BS_LOG_I("bench", "GPU clock from /sys/class/drm/card%d (%s), top %.0f MHz", card, files[k][0], max);
-            } else if (fd >= 0) {
-                close(fd);
-            }
-        }
-    }
-}
-
-double bs_bench_os_gpu_mhz(double *max_mhz)
-{
-    if (freq_fd == -2)
-        open_freq();
-    *max_mhz = freq_max;
-    return freq_fd >= 0 ? read_mhz(freq_fd) : -1;
-}
-
 static double read_mhz_at(const char *path)
 {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -181,7 +164,225 @@ static double read_mhz_at(const char *path)
     return v;
 }
 
-/* Ticket 60: the same card's limits. i915: cardN/gt_{min,max,RPn,RP0}_freq_mhz;
+/* cardN's PCI vendor (0 when none), its driver's name and its PCI address
+ * ("0000:01:00.0"). */
+static unsigned card_vendor(int card)
+{
+    char path[64], buf[16] = "";
+    snprintf(path, sizeof path, "/sys/class/drm/card%d/device/vendor", card);
+    FILE *f = fopen(path, "re");
+    if (!f)
+        return 0;
+    if (!fgets(buf, sizeof buf, f))
+        buf[0] = 0;
+    fclose(f);
+    return (unsigned)strtoul(buf, NULL, 16);
+}
+
+static bool card_link(int card, const char *what, char *out, size_t n)
+{
+    char path[80], target[256];
+    snprintf(path, sizeof path, "/sys/class/drm/card%d/%s", card, what);
+    ssize_t len = readlink(path, target, sizeof target - 1);
+    if (len <= 0)
+        return false;
+    target[len] = 0;
+    const char *base = strrchr(target, '/');
+    base = base ? base + 1 : target;
+    size_t len_base = strlen(base);
+    if (len_base >= n)
+        return false;
+    memcpy(out, base, len_base + 1);
+    return true;
+}
+
+/* EGL_EXT_device_query's names (no EGL headers: SDL's types). */
+#define BENCH_EGL_DEVICE_EXT 0x322C
+#define BENCH_EGL_DRM_DEVICE_FILE_EXT 0x3233
+typedef unsigned (*query_display_attrib_fn)(SDL_EGLDisplay, SDL_EGLint, SDL_EGLAttrib *);
+typedef const char *(*query_device_string_fn)(void *, SDL_EGLint);
+
+/* The card EGL draws with ("/dev/dri/cardN"), or -1 (GLX, an EGL without
+ * the extensions, or a device without a DRM node). */
+static int egl_card(void)
+{
+    SDL_EGLDisplay dpy = SDL_EGL_GetCurrentDisplay();
+    if (!dpy)
+        return -1;
+    query_display_attrib_fn attrib = (query_display_attrib_fn)SDL_EGL_GetProcAddress("eglQueryDisplayAttribEXT");
+    query_device_string_fn string = (query_device_string_fn)SDL_EGL_GetProcAddress("eglQueryDeviceStringEXT");
+    SDL_EGLAttrib dev = 0;
+    if (!attrib || !string || !attrib(dpy, BENCH_EGL_DEVICE_EXT, &dev) || !dev)
+        return -1;
+    const char *file = string((void *)dev, BENCH_EGL_DRM_DEVICE_FILE_EXT);
+    int card = -1;
+    if (!file || sscanf(file, "/dev/dri/card%d", &card) != 1)
+        return -1;
+    return card;
+}
+
+/* ---- NVML, on its own thread ---- */
+typedef int (*nvml_init_fn)(void);
+typedef int (*nvml_by_bus_fn)(const char *, void **);
+typedef int (*nvml_clock_fn)(void *, int, unsigned *);
+#define NVML_CLOCK_GRAPHICS 0
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t ask;
+    bool asked;
+    char bus[32];
+    _Atomic double mhz, max;
+} nv = {.lock = PTHREAD_MUTEX_INITIALIZER, .ask = PTHREAD_COND_INITIALIZER, .mhz = -1, .max = -1};
+
+static void *nvml_main(void *arg)
+{
+    (void)arg;
+    char why[160] = "";
+    void *lib = bs_dynlib_open("libnvidia-ml.so.1", why, sizeof why);
+    nvml_init_fn init = lib ? (nvml_init_fn)bs_dynlib_sym(lib, "nvmlInit_v2") : NULL;
+    nvml_by_bus_fn by_bus = lib ? (nvml_by_bus_fn)bs_dynlib_sym(lib, "nvmlDeviceGetHandleByPciBusId_v2") : NULL;
+    nvml_clock_fn clock = lib ? (nvml_clock_fn)bs_dynlib_sym(lib, "nvmlDeviceGetClockInfo") : NULL;
+    nvml_clock_fn max_clock = lib ? (nvml_clock_fn)bs_dynlib_sym(lib, "nvmlDeviceGetMaxClockInfo") : NULL;
+    void *dev = NULL;
+    unsigned top = 0, now = 0;
+    if (!init || !by_bus || !clock || !max_clock || init() != 0 || by_bus(nv.bus, &dev) != 0 ||
+        max_clock(dev, NVML_CLOCK_GRAPHICS, &top) != 0 || clock(dev, NVML_CLOCK_GRAPHICS, &now) != 0) {
+        BS_LOG_I("bench", "GPU clock n/a: NVML %s for %s", lib ? "didn't answer" : why, nv.bus);
+        return NULL;
+    }
+    atomic_store(&nv.max, (double)top);
+    atomic_store(&nv.mhz, (double)now);
+    BS_LOG_I("bench", "GPU clock from NVML (%s), top %u MHz", nv.bus, top);
+    for (;;) {
+        pthread_mutex_lock(&nv.lock);
+        while (!nv.asked)
+            pthread_cond_wait(&nv.ask, &nv.lock);
+        nv.asked = false;
+        pthread_mutex_unlock(&nv.lock);
+        if (clock(dev, NVML_CLOCK_GRAPHICS, &now) == 0)
+            atomic_store(&nv.mhz, (double)now);
+    }
+    return NULL;
+}
+
+static const char *const freq_files[][2] = {{"gt_act_freq_mhz", "gt_RP0_freq_mhz"},
+                                            {"device/tile0/gt0/freq0/act_freq", "device/tile0/gt0/freq0/rp0_freq"}};
+
+void bs_bench_os_gpu_select(const char *gl_vendor, const char *gl_renderer)
+{
+    if (gpu_card != -2)
+        return;
+    unsigned vendors[MAX_CARDS];
+    for (int i = 0; i < MAX_CARDS; i++)
+        vendors[i] = card_vendor(i);
+    int egl = egl_card();
+    unsigned glv = bs_bench_gl_pci_vendor(gl_vendor, gl_renderer);
+    gpu_card = bs_bench_gpu_card(egl, glv, vendors, MAX_CARDS);
+    char driver[32] = "", bus[32] = "";
+    if (gpu_card >= 0) {
+        card_link(gpu_card, "device/driver", driver, sizeof driver);
+        card_link(gpu_card, "device", bus, sizeof bus);
+    }
+    gpu_kind = gpu_card >= 0 ? bs_bench_gpu_clock_kind(driver) : BS_BENCH_CLOCK_NONE;
+    const char *how = egl >= 0 && gpu_card == egl ? "EGL's DRM device" : "GL_VENDOR's PCI vendor";
+    if (gpu_card < 0) {
+        BS_LOG_I("bench", "GPU clock n/a: the drawing card isn't known (EGL card %d, GL \"%s\" / \"%s\")", egl,
+                 gl_vendor ? gl_vendor : "?", gl_renderer ? gl_renderer : "?");
+        return;
+    }
+    BS_LOG_I("bench", "the GPU that draws: card%d (%s, %s, PCI %04x), from %s", gpu_card, driver, bus,
+             vendors[gpu_card], how);
+    if (gpu_kind == BS_BENCH_CLOCK_I915 || gpu_kind == BS_BENCH_CLOCK_XE) {
+        size_t k = gpu_kind == BS_BENCH_CLOCK_I915 ? 0 : 1;
+        char path[128];
+        snprintf(path, sizeof path, "/sys/class/drm/card%d/%s", gpu_card, freq_files[k][1]);
+        freq_max = read_mhz_at(path);
+        snprintf(path, sizeof path, "/sys/class/drm/card%d/%s", gpu_card, freq_files[k][0]);
+        freq_fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (freq_fd >= 0 && freq_max > 0 && read_mhz(freq_fd) >= 0) {
+            BS_LOG_I("bench", "GPU clock from /sys/class/drm/card%d (%s), top %.0f MHz", gpu_card, freq_files[k][0],
+                     freq_max);
+        } else {
+            if (freq_fd >= 0)
+                close(freq_fd);
+            freq_fd = -1;
+            gpu_kind = BS_BENCH_CLOCK_NONE;
+        }
+    } else if (gpu_kind == BS_BENCH_CLOCK_AMDGPU) {
+        char path[96];
+        snprintf(path, sizeof path, "/sys/class/drm/card%d/device/pp_dpm_sclk", gpu_card);
+        freq_fd = open(path, O_RDONLY | O_CLOEXEC);
+        char buf[512];
+        ssize_t n = freq_fd >= 0 ? pread(freq_fd, buf, sizeof buf - 1, 0) : -1;
+        double cur = -1;
+        if (n > 0) {
+            buf[n] = 0;
+            bs_bench_parse_dpm_sclk(buf, &cur, &freq_max);
+        }
+        if (cur > 0) {
+            BS_LOG_I("bench", "GPU clock from %s, top %.0f MHz", path, freq_max);
+        } else {
+            if (freq_fd >= 0)
+                close(freq_fd);
+            freq_fd = -1;
+            gpu_kind = BS_BENCH_CLOCK_NONE;
+        }
+    } else if (gpu_kind == BS_BENCH_CLOCK_NVML) {
+        snprintf(nv.bus, sizeof nv.bus, "%s", bus);
+        pthread_t t;
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&t, &a, nvml_main, NULL) != 0)
+            gpu_kind = BS_BENCH_CLOCK_NONE;
+        else
+            pthread_setname_np(t, "bench-gpuclk");
+        pthread_attr_destroy(&a);
+    }
+    if (gpu_kind == BS_BENCH_CLOCK_NONE)
+        BS_LOG_I("bench", "GPU clock n/a: card%d's driver (%s) gives no clock the bench reads", gpu_card,
+                 driver[0] ? driver : "?");
+}
+
+double bs_bench_os_gpu_mhz(double *max_mhz)
+{
+    *max_mhz = -1;
+    switch (gpu_kind) {
+    case BS_BENCH_CLOCK_I915:
+    case BS_BENCH_CLOCK_XE:
+        *max_mhz = freq_max;
+        return read_mhz(freq_fd);
+    case BS_BENCH_CLOCK_AMDGPU: {
+        char buf[512];
+        ssize_t n = pread(freq_fd, buf, sizeof buf - 1, 0);
+        double cur = -1, top = -1;
+        if (n <= 0)
+            return -1;
+        buf[n] = 0;
+        bs_bench_parse_dpm_sclk(buf, &cur, &top);
+        *max_mhz = freq_max;
+        return cur;
+    }
+    case BS_BENCH_CLOCK_NVML:
+        /* The latest reading; the thread takes the next one now. */
+        pthread_mutex_lock(&nv.lock);
+        nv.asked = true;
+        pthread_cond_signal(&nv.ask);
+        pthread_mutex_unlock(&nv.lock);
+        *max_mhz = atomic_load(&nv.max);
+        return atomic_load(&nv.mhz);
+    default:
+        return -1;
+    }
+}
+
+const char *bs_bench_os_gpu_clock_source(void)
+{
+    return gpu_kind == BS_BENCH_CLOCK_NVML ? "NVML" : "sysfs";
+}
+
+/* Ticket 60: the drawing card's limits, i915 or xe only (the capacity
+ * diagnostic's pin commands write their files): cardN/gt_{min,max,RPn,RP0}_freq_mhz;
  * xe: cardN/device/tile0/gt0/freq0/{min,max,rpn,rp0}_freq. */
 void bs_bench_os_gpu_clocks(bs_bench_gpu_clocks *out)
 {
@@ -190,27 +391,24 @@ void bs_bench_os_gpu_clocks(bs_bench_gpu_clocks *out)
     } kinds[] = {{"i915", "", "gt_min_freq_mhz", "gt_max_freq_mhz", "gt_RPn_freq_mhz", "gt_RP0_freq_mhz"},
                  {"xe", "device/tile0/gt0/freq0/", "min_freq", "max_freq", "rpn_freq", "rp0_freq"}};
     memset(out, 0, sizeof *out);
-    for (int card = 0; card < 8; card++) {
-        for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
-            char path[160];
-            snprintf(path, sizeof path, "/sys/class/drm/card%d/%s%s", card, kinds[k].dir, kinds[k].top);
-            double top = read_mhz_at(path);
-            if (top <= 0)
-                continue;
-            snprintf(path, sizeof path, "/sys/class/drm/card%d/%s%s", card, kinds[k].dir, kinds[k].floor);
-            out->floor_mhz = read_mhz_at(path);
-            snprintf(out->min_path, sizeof out->min_path, "/sys/class/drm/card%d/%s%s", card, kinds[k].dir,
-                     kinds[k].min);
-            snprintf(out->max_path, sizeof out->max_path, "/sys/class/drm/card%d/%s%s", card, kinds[k].dir,
-                     kinds[k].max);
-            out->min_mhz = read_mhz_at(out->min_path);
-            out->max_mhz = read_mhz_at(out->max_path);
-            out->top_mhz = top;
-            out->driver = kinds[k].driver;
-            out->known = out->min_mhz > 0 && out->max_mhz > 0;
-            return;
-        }
-    }
+    if (gpu_kind != BS_BENCH_CLOCK_I915 && gpu_kind != BS_BENCH_CLOCK_XE)
+        return;
+    size_t k = gpu_kind == BS_BENCH_CLOCK_I915 ? 0 : 1;
+    int card = gpu_card;
+    char path[160];
+    snprintf(path, sizeof path, "/sys/class/drm/card%d/%s%s", card, kinds[k].dir, kinds[k].top);
+    double top = read_mhz_at(path);
+    if (top <= 0)
+        return;
+    snprintf(path, sizeof path, "/sys/class/drm/card%d/%s%s", card, kinds[k].dir, kinds[k].floor);
+    out->floor_mhz = read_mhz_at(path);
+    snprintf(out->min_path, sizeof out->min_path, "/sys/class/drm/card%d/%s%s", card, kinds[k].dir, kinds[k].min);
+    snprintf(out->max_path, sizeof out->max_path, "/sys/class/drm/card%d/%s%s", card, kinds[k].dir, kinds[k].max);
+    out->min_mhz = read_mhz_at(out->min_path);
+    out->max_mhz = read_mhz_at(out->max_path);
+    out->top_mhz = top;
+    out->driver = kinds[k].driver;
+    out->known = out->min_mhz > 0 && out->max_mhz > 0;
 }
 
 const char bs_bench_os_gpu_clock_hint[] = "";

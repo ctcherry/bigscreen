@@ -46,15 +46,26 @@ double bs_bench_os_cpu_ms(void);
  * query spanning a preemption counts. -1 when the OS or driver won't say
  * (Windows; Linux's xe, which counts cycles). Ticket 42. */
 double bs_bench_os_gpu_busy_ms(void);
-/* The GPU's actual clock now, MHz, and its top clock in *max_mhz (Intel's
- * i915 or xe, from sysfs); -1 when unknown (Windows, other drivers). A
- * frame's GPU ms grow when the governor clocks down without the work
+/* Chooses the GPU whose clock the bench reads: the one that draws (ticket
+ * 251), from the current GL context (call it at create, context current;
+ * gl_vendor/gl_renderer are GL_VENDOR and GL_RENDERER). Linux: EGL's DRM
+ * card, else the only card of GL_VENDOR's PCI vendor (bench_rules.h),
+ * never another card's clock; logs which and how. Windows: nothing (no
+ * clock is read there). */
+void bs_bench_os_gpu_select(const char *gl_vendor, const char *gl_renderer);
+/* The drawing GPU's clock now, MHz, and its top clock in *max_mhz (Linux:
+ * i915, xe or amdgpu sysfs, or NVML for NVIDIA's driver, read on a thread
+ * of its own when a swap asks, the latest reading returned); -1 when
+ * unknown (Windows, other drivers, no card chosen): the report says n/a.
+ * A frame's GPU ms grow when the governor clocks down without the work
  * growing, which a light load (no composite: direct scanout) invites.
- * Ticket 42. */
+ * Tickets 42, 251. */
 double bs_bench_os_gpu_mhz(double *max_mhz);
+/* Where bs_bench_os_gpu_mhz reads, for the report: "sysfs" or "NVML". */
+const char *bs_bench_os_gpu_clock_source(void);
 /* The GPU clock's limits, from the card bs_bench_os_gpu_mhz reads (Linux:
- * i915 or xe sysfs); `known` false elsewhere (Windows). Ticket 60's
- * capacity diagnostic. */
+ * i915 or xe sysfs); `known` false elsewhere (Windows, other drivers).
+ * Ticket 60's capacity diagnostic. */
 void bs_bench_os_gpu_clocks(bs_bench_gpu_clocks *out);
 /* Where the bench can't read the clock: how to watch and pin it by hand,
  * one or more lines; "" where bs_bench_os_gpu_clocks does (Linux). */

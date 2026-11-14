@@ -548,6 +548,36 @@ bool bs_bench_clock_held(double p50_mhz, double pin_mhz);
 int bs_bench_pin_commands(const bs_bench_gpu_clocks *c, char *out, size_t n);
 
 /*
+ * Ticket 251: the GPU clock is read from the device that draws, never
+ * another card's (on a PRIME laptop the first card with a clock file was
+ * the Intel iGPU while NVIDIA drew). bench_os_linux.c gathers the facts
+ * (EGL's DRM device, GL_VENDOR/GL_RENDERER, each card's PCI vendor and
+ * driver); these decide.
+ */
+#define BS_BENCH_PCI_INTEL 0x8086u
+#define BS_BENCH_PCI_AMD 0x1002u
+#define BS_BENCH_PCI_NVIDIA 0x10deu
+/* The PCI vendor GL_VENDOR/GL_RENDERER name (NVIDIA, AMD/ATI/Radeon,
+ * Intel), or 0: a software renderer (llvmpipe), or none known. */
+unsigned bs_bench_gl_pci_vendor(const char *gl_vendor, const char *gl_renderer);
+/* The card that draws, of `n` (card_vendor[i]: cardi's PCI vendor, 0 none):
+ * EGL's own DRM card when it named one (`egl_card` >= 0), else the only
+ * card of the GL's vendor; -1 when that leaves none or more than one. */
+int bs_bench_gpu_card(int egl_card, unsigned gl_vendor, const unsigned *card_vendor, int n);
+/* How a card's clock is read, by its kernel driver's name. */
+typedef enum bs_bench_clock_kind {
+    BS_BENCH_CLOCK_NONE,   /* not readable: the report says n/a */
+    BS_BENCH_CLOCK_I915,   /* cardN/gt_act_freq_mhz */
+    BS_BENCH_CLOCK_XE,     /* cardN/device/tile0/gt0/freq0/act_freq */
+    BS_BENCH_CLOCK_AMDGPU, /* cardN/device/pp_dpm_sclk, the line marked '*' */
+    BS_BENCH_CLOCK_NVML,   /* NVIDIA's proprietary driver: NVML, loaded at run time */
+} bs_bench_clock_kind;
+bs_bench_clock_kind bs_bench_gpu_clock_kind(const char *driver);
+/* amdgpu's pp_dpm_sclk ("0: 500Mhz\n1: 1800Mhz *\n"): the current level
+ * (marked '*') in *cur, the highest in *top; false when none is marked. */
+bool bs_bench_parse_dpm_sclk(const char *text, double *cur, double *top);
+
+/*
  * A run that did not reach the script's end fails (ticket 80, US-3): the
  * loop can end early (the window closed, the session ended, SIGTERM at a
  * wrapper's timeout, the core gone), and the phases entered so far would
