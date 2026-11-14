@@ -268,6 +268,7 @@ typedef struct capture {
 struct cli_os_proc {
     HANDLE process;
     DWORD pid;
+    DWORD tid; /* its first thread's */
     bool reaped;
     bool terminated; /* by us: its exit code counts as -1, like a signal */
     capture caps[2]; /* stdout, stderr; pipe NULL when it went to a file */
@@ -471,6 +472,7 @@ cli_os_proc *cli_os_spawn(const cli_os_spawn_args *args)
     CloseHandle(err);
     p->process = pi.hProcess;
     p->pid = pi.dwProcessId;
+    p->tid = pi.dwThreadId;
     return p;
 }
 
@@ -558,6 +560,39 @@ void cli_os_proc_close(cli_os_proc *p)
 }
 
 unsigned long cli_proc_pid(const cli_proc *p) { return cli_proc_os(p)->pid; }
+
+static ULONGLONG thread_cpu_100ns(HANDLE thread)
+{
+    FILETIME created, exited, kernel, user;
+    if (!GetThreadTimes(thread, &created, &exited, &kernel, &user))
+        return (ULONGLONG)-1;
+    ULARGE_INTEGER k = {.LowPart = kernel.dwLowDateTime, .HighPart = kernel.dwHighDateTime};
+    ULARGE_INTEGER u = {.LowPart = user.dwLowDateTime, .HighPart = user.dwHighDateTime};
+    return k.QuadPart + u.QuadPart;
+}
+
+bool cli_proc_wait_quiet(cli_proc *p, int quiet_ms, int timeout_ms)
+{
+    HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, cli_proc_os(p)->tid);
+    if (!thread)
+        return false;
+    ULONGLONG start = GetTickCount64(), since = start;
+    ULONGLONG last = thread_cpu_100ns(thread);
+    bool quiet = false;
+    while (last != (ULONGLONG)-1 && GetTickCount64() - start < (ULONGLONG)timeout_ms) {
+        Sleep(10);
+        ULONGLONG now = thread_cpu_100ns(thread);
+        if (now != last) {
+            last = now;
+            since = GetTickCount64();
+        } else if (GetTickCount64() - since >= (ULONGLONG)quiet_ms) {
+            quiet = true;
+            break;
+        }
+    }
+    CloseHandle(thread);
+    return quiet;
+}
 
 typedef struct send_ctx {
     DWORD pid;

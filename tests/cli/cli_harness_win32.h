@@ -12,6 +12,10 @@
 #include "cli_harness.h"
 
 unsigned long cli_proc_pid(const cli_proc *p);
+/* Waits until its first thread (an SDL app's loop thread) has used no CPU
+ * for quiet_ms, as one asleep in its wait: true then, false if timeout_ms
+ * passed first or its times can't be read. */
+bool cli_proc_wait_quiet(cli_proc *p, int quiet_ms, int timeout_ms);
 /* Sends msg (wparam, lparam) to each of its top-level windows in turn with
  * SendMessageTimeoutW, as Windows sends WM_QUERYENDSESSION and
  * WM_ENDSESSION at log off: it returns once each has answered, or has

@@ -119,6 +119,31 @@ static cli_proc *start_bigscreen(cli_env *env)
     return p;
 }
 
+/* Waits until bigscreen (from start_bigscreen) is past its start-up and
+ * its loop thread is asleep: the raise the second launch asked for is
+ * logged, so is the gamepad subsystem (the last step, started once the
+ * loop had nothing to draw, O14), and then the loop thread has used no CPU
+ * for a while. On the Error page nothing moves, so it then sleeps in its
+ * wait until something happens.
+ *
+ * crash.exe needs that under Wine (ticket 223). There a thread for another
+ * process is made by that process itself: wineserver sends SIGUSR1 to its
+ * first thread, bigscreen's loop thread, and the signal handler creates
+ * it (pthread_create, which allocates). When the loop thread was inside
+ * malloc, drawing a frame through Mesa, the handler waits for the lock its
+ * own interrupted code holds, for good: crash.exe gave up at "starting the
+ * thread" and bigscreen hung. Asleep in its wait the loop thread holds no
+ * lock. The log lines alone aren't enough: the loop thread keeps working
+ * for tens of ms after the gamepad line. Windows makes the thread in the
+ * kernel; on the PC this only means the crash comes once bigscreen is up
+ * and idle, as in W9. */
+static void wait_until_idle(cli_env *env, cli_proc *p)
+{
+    CHECK(cli_wait_for(env->log_path, "ui: a second launch: raising the window", 15000));
+    CHECK(cli_wait_for(env->log_path, "gamepad support", 15000)); /* "started in" or "no gamepad support" */
+    CHECK(cli_proc_wait_quiet(p, 300, 15000));
+}
+
 static void test_bigscreen_saves_and_puts_back_before_the_session_end_returns(void)
 {
     cli_env *env = cli_env_new();
@@ -191,6 +216,7 @@ static void test_a_crash_ends_bigscreen_at_once_and_the_next_start_clears_the_ma
         bs_xasprintf("version=1\ndisplay=\nwidth=%d\nheight=%d\nrefresh_mhz=%d\n", w, h, (int)(hz * 1000 + 0.5));
     cli_write_file(marker, text, 0600);
 
+    wait_until_idle(env, p);
     char pid[24];
     snprintf(pid, sizeof pid, "%lu", cli_proc_pid(p));
     cli_result crash = cli_proc_wait(cli_spawn(env, env_bin("CRASH_BIN"), NULL, pid, NULL));
@@ -253,6 +279,7 @@ static char *bigscreen_ends_at_once_on(const char *how)
 {
     cli_env *env = cli_env_new();
     cli_proc *p = start_bigscreen(env);
+    wait_until_idle(env, p);
     char pid[24];
     snprintf(pid, sizeof pid, "%lu", cli_proc_pid(p));
     cli_result crash = cli_proc_wait(cli_spawn(env, env_bin("CRASH_BIN"), NULL, how, pid, NULL));
