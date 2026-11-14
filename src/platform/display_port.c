@@ -54,6 +54,11 @@ struct bs_display_adapter {
     bool pending_wrote_marker;
     double pending_since_ms;        /* when it was asked (clock_ms) */
     bs_display_os_mode pending_mode; /* the mode asked for */
+    /* A switch left without an answer (timed out, forgotten or lost with
+     * the connection) and the Display not at its mode: the compositor may
+     * still apply it, so the mode it reports is not the last word until a
+     * later answer comes (Codex R3L-3). Settle keeps the marker then. */
+    bool switch_unsure;
     unsigned applied; /* switches and put-backs applied (ticket 34) */
     /* Settled for "closing": the lock may be gone, and a newer instance
      * may own the marker, so the marker is never touched again (ADR 0006,
@@ -230,6 +235,7 @@ static void settle_marker(bs_display_adapter *a, bool applied)
     } else if (!applied && !a->pending_restore && a->pending_wrote_marker) {
         bs_display_marker_remove(a->marker_path); /* nothing changed */
     }
+    a->switch_unsure = false; /* the compositor answered */
     a->pending_id = 0;
     if (a->os)
         bs_display_os_wake_after(a->os, 0);
@@ -250,6 +256,8 @@ static void resolve_pending(bs_display_adapter *a, const char *why, void (*deliv
         settle_marker(a, true); /* a restore deletes the marker; a switch keeps it */
         a->applied++;
     } else {
+        if (!a->pending_restore)
+            a->switch_unsure = true;
         a->pending_id = 0; /* the marker stays, whoever wrote it */
         if (a->os)
             bs_display_os_wake_after(a->os, 0);
@@ -495,6 +503,8 @@ static void port_forget(void *self)
      * when the Display is back. */
     BS_LOG_I("display", "forgetting %s request %u: its answer won't be used", a->pending_restore ? "restore" : "switch",
              a->pending_id);
+    if (!a->pending_restore)
+        a->switch_unsure = true;
     a->pending_id = 0;
     if (a->os)
         bs_display_os_wake_after(a->os, 0);
@@ -635,7 +645,8 @@ void bs_display_adapter_settle(bs_display_adapter *a)
         else
             settle_marker(a, rc == 1);
     }
-    restore_leftover_as(a, "at exit", unanswered);
+    /* An earlier switch that left unanswered counts the same (R3L-3). */
+    restore_leftover_as(a, "at exit", unanswered || a->switch_unsure);
 }
 
 void bs_display_adapter_destroy(bs_display_adapter *a)

@@ -626,6 +626,71 @@ static void test_settle_keeps_the_marker_when_a_switch_got_no_answer_and_no_mode
     world_end(&w);
 }
 
+/* Codex R3L-3: the switch already left without an answer before the quit,
+ * forgotten by the core's 10 s in-session hold (`forget`) or decided as
+ * failed after 12 s. Settle then has nothing in flight, but the held
+ * switch may still apply: the marker stays all the same. */
+static void settle_after_an_unanswered_switch(bool forgotten)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    fake.drop = true;
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    if (forgotten) {
+        w.port->forget(w.port->self);
+    } else {
+        test_now += 12000;
+        CHECK_INT((int)drain(&w), 1);
+        CHECK_INT(w.failed, 1);
+    }
+    CHECK(exists(w.marker));
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+    watch_log("a switch got no answer; the marker stays");
+    bs_display_adapter_settle(w.a);
+    CHECK(exists(w.marker));
+    CHECK_INT(log_seen, 1);
+    CHECK_INT(fake.restores, 0);
+    world_end(&w);
+}
+
+static void test_settle_keeps_the_marker_after_a_switch_was_forgotten_unanswered(void)
+{
+    settle_after_an_unanswered_switch(true);
+}
+
+static void test_settle_keeps_the_marker_after_a_switch_timed_out_unanswered(void)
+{
+    settle_after_an_unanswered_switch(false);
+}
+
+/* A later answer from the compositor settles it: here a restore that
+ * applied (the marker is gone), then a switch that applied and is put
+ * back at exit as usual. */
+static void test_a_later_answer_ends_the_doubt_about_an_unanswered_switch(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    fake.drop = true;
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    w.port->forget(w.port->self);
+    fake.drop = false;
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.applied, 1);
+    /* The Household puts it back by hand: the Display reports the desktop
+     * mode, and the backstop deletes the marker. */
+    fake.current = (bs_display_os_mode){3840, 2160, 60000, false, false};
+    watch_log("a switch got no answer; the marker stays");
+    bs_display_adapter_settle(w.a);
+    CHECK(!exists(w.marker));
+    CHECK_INT(log_seen, 0);
+    world_end(&w);
+}
+
 /* XC-1: after settling for "closing" the lock is let go, and a newer
  * instance may switch the Display and write its own marker. Destroy then
  * leaves both alone (ADR 0006, ticket 28). */
@@ -1457,6 +1522,9 @@ int main(void)
     RUN(test_a_failed_restore_at_exit_keeps_the_marker);
     RUN(test_settle_keeps_the_marker_of_a_switch_that_got_no_answer);
     RUN(test_settle_keeps_the_marker_when_a_switch_got_no_answer_and_no_mode);
+    RUN(test_settle_keeps_the_marker_after_a_switch_was_forgotten_unanswered);
+    RUN(test_settle_keeps_the_marker_after_a_switch_timed_out_unanswered);
+    RUN(test_a_later_answer_ends_the_doubt_about_an_unanswered_switch);
     RUN(test_destroy_after_settle_leaves_a_newer_instances_marker);
     RUN(test_the_next_start_restores_a_leftover_marker);
     RUN(test_the_backstop_over_a_fake_backend);
