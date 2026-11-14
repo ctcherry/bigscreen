@@ -352,20 +352,9 @@ static void print_toml_string(const char *s)
         printf("'%s'", s);
         return;
     }
-    putchar('"');
-    for (const char *p = s; *p; p++) {
-        if (*p == '"' || *p == '\\')
-            printf("\\%c", *p);
-        else if (*p == '\n')
-            fputs("\\n", stdout);
-        else if (*p == '\t')
-            fputs("\\t", stdout);
-        else if (is_control((unsigned char)*p))
-            printf("\\u%04X", (unsigned)(unsigned char)*p);
-        else
-            putchar(*p);
-    }
-    putchar('"');
+    char *quoted = bs_toml_basic_string(s);
+    fputs(quoted, stdout);
+    free(quoted);
 }
 
 static const char *source_name(bs_source_scope s) { return s == BS_SOURCE_SONARR ? "Sonarr" : "Radarr"; }

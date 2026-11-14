@@ -31,10 +31,7 @@ typedef struct viewer {
 /* The [keys] text for a press: by name when SDL names it, else by code. */
 static char *keys_line(const press *p, bool by_code)
 {
-    const char *action = p->mapped ? bs_action_name(p->action) : "ACTION";
-    if (by_code || !p->name[0])
-        return bs_xasprintf("%s = [\"scancode:%d\"]", action, p->code);
-    return bs_xasprintf("%s = [\"%s\"]", action, p->name);
+    return bs_keys_suggestion(p->mapped ? bs_action_name(p->action) : "ACTION", p->name, p->code, by_code);
 }
 
 static void add_press(viewer *v, const bs_input_mapper *mapper, const char *name, int code)
