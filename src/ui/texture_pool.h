@@ -26,7 +26,8 @@ bs_texture_pool *bs_texture_pool_create(void);
 void bs_texture_pool_destroy(bs_texture_pool *p);
 /* Loop thread, before the upload thread starts and after it has ended. */
 void bs_texture_pool_set_shared(bs_texture_pool *p, bool shared);
-/* Loop thread: the framebuffer the byte cap scales with. */
+/* Loop thread, GL context current: the framebuffer the byte cap scales
+ * with; a smaller cap drops the oldest at once. */
 void bs_texture_pool_set_framebuffer(bs_texture_pool *p, int fb_w, int fb_h);
 
 /* Loop thread, GL context current. The pool owns the texture from here:

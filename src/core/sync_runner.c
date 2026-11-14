@@ -416,8 +416,14 @@ static void finish_quick_check(bs_sync_runner *r, bs_source_kind kind, bs_http_r
          * catalog.db, so a light sync that fails, or waits past a restart,
          * still fetches them. */
         char *mark_error = NULL;
-        if (named.count && !bs_catalog_want_series(r->db, named.items, named.count, &mark_error))
-            BS_LOG_W("sync", "Sonarr: couldn't mark the Series history named: %s", mark_error);
+        if (named.count && !bs_catalog_want_series(r->db, named.items, named.count, &mark_error)) {
+            /* The check still moves past these records, so a light sync
+             * could skip the Series for good: a sweep fetches every one
+             * (Codex R2D2). */
+            BS_LOG_W("sync", "Sonarr: couldn't mark the Series history named, so a full sweep is next: %s",
+                     mark_error);
+            r->sources[kind].next = CHECK_FULL;
+        }
         free(mark_error);
         if (found && !r->sources[kind].next)
             r->sources[kind].next = CHECK_LIGHT; /* escalates at once */
@@ -501,8 +507,9 @@ static void finish_radarr_sync(bs_sync_runner *r, bs_http_response *response)
         bs_catalog_record_sync(r->db, "radarr", wall_now(r));
         s->first_in = true;
         int64_t notified = monotonic_now(r);
-        /* Nothing changed: the screens aren't reloaded. */
-        if (result.changed.count)
+        /* Nothing changed: the screens aren't reloaded. A repaired half
+         * commit may have written Arrivals only (Codex R2D3). */
+        if (result.changed.count || result.repaired)
             r->cb.data_changed(r->cb.ctx);
         if (unchanged)
             BS_LOG_I("sync", "Radarr %s: the reply is the one stored (%zu bytes); not parsed again in %lld ms",
@@ -554,7 +561,7 @@ static void finish_sonarr_sync(bs_sync_runner *r)
          * the unreachable Notice. */
         bs_catalog_record_sync(r->db, "sonarr", wall_now(r));
         int64_t notified = monotonic_now(r);
-        if (result.changed.count)
+        if (result.changed.count || result.repaired)
             r->cb.data_changed(r->cb.ctx);
         BS_LOG_I("sync",
                  "Sonarr %s: %zu Series, Episodes fetched for %zu (%zu failed), %zu Episodes; %zu changed;"

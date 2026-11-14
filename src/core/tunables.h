@@ -126,6 +126,7 @@
 /* App Core / screens */
 #define BS_POSTER_GRID_COLUMNS 7 /* Movies and Series grids (visual reference: ~7 per row) */
 #define BS_SEARCH_INDEX_SLICE_TITLES 100 /* Titles read per tick: about 1 ms on the dev box */
+#define BS_SEARCH_INDEX_RETRY_MS 5000    /* a rebuild that failed (a catalog read error) is tried again after this */
 /* page_up / page_down (pad LB/RB, ticket 23): one screen of cards. The
  * grids show two whole rows (the third is cut by the screen's edge); Home's
  * rows show about four landscape cards. */

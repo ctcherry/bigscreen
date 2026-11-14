@@ -167,6 +167,16 @@ test('test_switches',
   suite: 'platform',
 )
 
+# The single-instance policy (src/platform/instance.c) over a fake OS layer
+# in the test, on every OS.
+test('test_instance',
+  executable('test_instance', files('platform/test_instance.c', '../src/platform/instance.c'),
+    include_directories: src_inc,
+    dependencies: [core_dep, osfile_dep],
+  ),
+  suite: 'platform',
+)
+
 test('test_osfile',
   executable('test_osfile', files('platform/test_osfile.c') + osfile_test_os,
     include_directories: src_inc,

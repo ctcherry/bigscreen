@@ -52,7 +52,8 @@ int bs_instance_acquire(void);
 bool bs_instance_listen_start(void);
 /* Stops listening. Safe to call again, or when not listening. */
 void bs_instance_listen_stop(void);
-/* Called after each request, on any thread; NULL to unhook. */
+/* Called after each request, on any thread; NULL to unhook. Called once
+ * here too when a request is already waiting. */
 void bs_instance_set_wake(void (*wake)(void));
 /* True once per request (requests that arrive together count as one). The
  * request's activation token, or "", goes to token. */

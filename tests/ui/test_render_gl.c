@@ -55,6 +55,7 @@
 #include "ui/renderer.h"
 #include "ui/text.h"
 #include "ui/texture_rules.h"
+#include "ui/texture_sched.h"
 #include "ui/textures.h"
 #include "ui/textures_stats.h"
 #include "ui/upload_loop.h"
@@ -818,13 +819,36 @@ static void case_fb_grows(void)
     bs_textures_destroy(tc);
 }
 
+/* Whether the upload thread cases can run: without
+ * EGL_KHR_surfaceless_context textures.c falls back to loop uploads, so
+ * they say they are skipped instead of passing on the loop (Codex R2T-4). */
+static bool upload_thread_possible(void)
+{
+    if (rgl_upload_thread_possible())
+        return true;
+    fprintf(stderr, "  skipped: this EGL display has no EGL_KHR_surfaceless_context, so no upload thread\n");
+    return false;
+}
+
+/* After a cache made with the upload thread: its context was made current
+ * (the thread ran), not a fallback to loop uploads. */
+static void check_thread_ran(int contexts_before)
+{
+    int made = atomic_load(&rgl_thread_contexts) - contexts_before;
+    CHECK_AT(made > 0, __FILE__, __LINE__, "no upload context made current: the cache fell back to loop uploads");
+}
+
 /* The same with the upload thread (Linux's default): its finished uploads
  * come back as textures. */
 static void case_fb_grows_thread(void)
 {
+    if (!upload_thread_possible())
+        return;
+    int before = atomic_load(&rgl_thread_contexts);
     rgl_upload_contexts = true;
     case_fb_grows();
     rgl_upload_contexts = false;
+    check_thread_ran(before);
 }
 
 /* The rest of UR-5 (Codex UG04), on the loop-upload path: the art's load
@@ -875,6 +899,140 @@ static void fb_grows_uploading(bs_art_variant v, double budget)
 
 static void case_fb_grows_uploading(void) { fb_grows_uploading(BS_ART_BACKDROP, 1.0); }
 static void case_fb_grows_fenced(void) { fb_grows_uploading(BS_ART_CARD, 50.0); }
+
+/* ---- textures.c: completions that leave visible art unfinished (Codex R2T-1) - */
+
+/* The idle loop after a frame: it pumps while uploads are pending and
+ * otherwise sleeps (a finished load wakes it), here for `ms`. Whether a
+ * pump said a frame is due. */
+static bool idle_pumps_ask_for_a_frame(bs_textures *tc, double ms)
+{
+    double t0 = now_ms();
+    while (now_ms() - t0 < ms) {
+        if (bs_textures_uploads_pending(tc) && bs_textures_pump(tc, now_ms(), BS_UPLOAD_BUDGET_IDLE_MS))
+            return true;
+        usleep(2000);
+    }
+    return false;
+}
+
+/* Frames at 3840x2160 drawing h until its art is there: its width, or 0. */
+static int frames_until_drawn(bs_textures *tc, const char *h)
+{
+    for (int f = 0; f < 200; f++) {
+        bs_textures_set_framebuffer(tc, 3840, 2160);
+        bs_textures_begin_frame(tc, now_ms(), 50.0);
+        const bs_texture *t = bs_textures_get(tc, h, BS_ART_CARD);
+        bs_textures_end_frame(tc);
+        glFinish();
+        if (t)
+            return t->w;
+        usleep(4000);
+    }
+    return 0;
+}
+
+/* A poster uploading on the loop at 1280x720 (whole, waiting on its
+ * fence) when the framebuffer grows: the grow frame saw it in flight, then
+ * a pump retires it as too small and it goes back to E_WANTED. Only a
+ * frame dispatches it, so that pump must ask for one. */
+static void case_too_small_upload_asks_for_a_frame(void)
+{
+    bs_textures *tc = new_textures();
+    bs_textures_set_framebuffer(tc, 1280, 720);
+    bs_textures_begin_frame(tc, now_ms(), 3.0);
+    bs_textures_get(tc, "strand-upload", BS_ART_CARD);
+    bs_textures_end_frame(tc);
+    glFinish();
+    double t0 = now_ms();
+    while (!bs_textures_uploads_pending(tc) && now_ms() - t0 < 2000)
+        usleep(2000);
+    bs_textures_begin_frame(tc, now_ms(), 50.0); /* its upload, still at 1280x720 */
+    CHECK(bs_textures_get(tc, "strand-upload", BS_ART_CARD) == NULL);
+    bs_textures_end_frame(tc);
+    bs_textures_set_framebuffer(tc, 3840, 2160); /* as the grow frame does, its fence not seen yet */
+    glFinish();
+    bool asked = idle_pumps_ask_for_a_frame(tc, 500);
+    int w = asked ? frames_until_drawn(tc, "strand-upload") : 0;
+    fprintf(stderr, "  retired too small while idle: a pump asked for a frame: %s; then %d px wide\n",
+            asked ? "yes" : "no", w);
+    CHECK(asked);
+    CHECK(w > 160);
+    bs_textures_destroy(tc);
+}
+
+/* A load dispatched at 1280x720 whose read is slow comes back after the
+ * framebuffer grew (decoded on the loop path, uploaded on the upload
+ * thread): too small, back to E_WANTED in the pump. */
+static void too_small_load_asks_for_a_frame(bool thread)
+{
+    rgl_upload_contexts = thread;
+    bs_textures *tc = new_textures();
+    rgl_upload_contexts = false;
+    rgl_hold(true);
+    bs_textures_set_framebuffer(tc, 1280, 720);
+    bs_textures_begin_frame(tc, now_ms(), 3.0);
+    bs_textures_get(tc, "held-strand-load", BS_ART_CARD);
+    bs_textures_end_frame(tc);
+    glFinish();
+    double t0 = now_ms();
+    while (rgl_held_reads() < 1 && now_ms() - t0 < 2000)
+        usleep(1000);
+    CHECK_INT(rgl_held_reads(), 1);
+    bs_textures_set_framebuffer(tc, 3840, 2160); /* the grow frame saw it queued */
+    rgl_hold(false);
+    bool asked = idle_pumps_ask_for_a_frame(tc, 1000);
+    int w = asked ? frames_until_drawn(tc, "held-strand-load") : 0;
+    fprintf(stderr, "  %s: a load back too small while idle: a pump asked for a frame: %s; then %d px wide\n",
+            thread ? "upload thread" : "loop uploads", asked ? "yes" : "no", w);
+    CHECK(asked);
+    CHECK(w > 160);
+    bs_textures_destroy(tc);
+}
+
+static void case_too_small_load_asks_for_a_frame(void) { too_small_load_asks_for_a_frame(false); }
+static void case_too_small_load_asks_for_a_frame_thread(void)
+{
+    if (!upload_thread_possible())
+        return;
+    int before = atomic_load(&rgl_thread_contexts);
+    too_small_load_asks_for_a_frame(true);
+    check_thread_ran(before);
+}
+
+/* Seven posters on screen in one frame: six with no file take the six
+ * loader places, the seventh waits as E_WANTED. The six come back
+ * missing while idle, which frees the places, so a pump asks for a frame;
+ * that frame dispatches the seventh, and its art comes. */
+static void case_missing_loads_free_places_for_a_frame(void)
+{
+    bs_textures *tc = new_textures();
+    char h[32];
+    tex_begin(tc, 3.0);
+    for (int i = 0; i < BS_TEXSCHED_MAX_QUEUED; i++) {
+        snprintf(h, sizeof h, "missing-place%d", i);
+        bs_textures_get(tc, h, BS_ART_CARD);
+    }
+    bs_textures_get(tc, "seventh", BS_ART_CARD);
+    tex_end(tc);
+    bool asked = idle_pumps_ask_for_a_frame(tc, 500);
+    const bs_texture *t = NULL;
+    for (int f = 0; asked && !t && f < 200; f++) {
+        tex_begin(tc, 50.0);
+        for (int i = 0; i < BS_TEXSCHED_MAX_QUEUED; i++) {
+            snprintf(h, sizeof h, "missing-place%d", i);
+            bs_textures_get(tc, h, BS_ART_CARD);
+        }
+        t = bs_textures_get(tc, "seventh", BS_ART_CARD);
+        tex_end(tc);
+        usleep(4000);
+    }
+    fprintf(stderr, "  six missing ahead of a poster: a pump asked for a frame: %s; the poster drawn: %s\n",
+            asked ? "yes" : "no", t ? "yes" : "no");
+    CHECK(asked);
+    CHECK(t != NULL);
+    bs_textures_destroy(tc);
+}
 
 /* ---- textures.c: Search's posters apart from the grids' (UR-15) ---------- */
 
@@ -1307,6 +1465,15 @@ static void case_every_row_of_every_level_arrives(void)
     uploader_free(&up);
 }
 
+/* glClientWaitSync through libepoxy's pointer: a fence that hasn't
+ * signalled yet, on any driver. */
+static PFNGLCLIENTWAITSYNCPROC real_wait;
+static GLenum GLAPIENTRY unsignalled_wait(GLsync s, GLbitfield flags, GLuint64 timeout)
+{
+    (void)s, (void)flags, (void)timeout;
+    return GL_TIMEOUT_EXPIRED;
+}
+
 static void case_an_image_is_not_finished_before_its_fence(void)
 {
     uploader up = uploader_new();
@@ -1325,20 +1492,32 @@ static void case_an_image_is_not_finished_before_its_fence(void)
     CHECK(!bs_upload_loop_busy(up.u));
     bs_upload_loop_end(up.u);
     CHECK_INT(bs_upload_loop_fences_out(up.u), 1);
+    /* Its fence not signalled: not finished. */
     int frames = 0;
-    /* Before glFinish the fence may or may not have signalled: GL lets a
-     * driver flush on its own, and Mesa sometimes has by now. So the image
-     * is either not reported yet or reported with its frame; either way
-     * only through its fence, and never twice. */
-    bs_texture_load *early = bs_upload_loop_retire(up.u, 8, &frames);
-    CHECK(early == NULL || early == &l);
+    real_wait = epoxy_glClientWaitSync;
+    epoxy_glClientWaitSync = unsignalled_wait;
+    CHECK(bs_upload_loop_retire(up.u, 8, &frames) == NULL);
+    epoxy_glClientWaitSync = real_wait;
+    CHECK_INT(frames, 0);
+    CHECK_INT(bs_upload_loop_fences_out(up.u), 1);
+    /* GL doesn't promise that a fence nobody flushed is unsignalled (a
+     * driver may submit at glFenceSync or on its own; Mesa defers it), so
+     * the image may come back before glFinish or only after it (Codex
+     * R2T-3). Either way it comes back only with its fence's frame
+     * retired, and exactly once. */
+    bs_texture_load *back = bs_upload_loop_retire(up.u, 8, &frames);
+    bool early = back != NULL;
     CHECK_INT(frames, early ? 1 : 0);
-    glFinish();
+    CHECK_INT(bs_upload_loop_fences_out(up.u), early ? 0 : 1);
     if (!early) {
-        CHECK(bs_upload_loop_retire(up.u, 8, &frames) == &l);
+        glFinish();
+        back = bs_upload_loop_retire(up.u, 8, &frames);
         CHECK_INT(frames, 1);
     }
+    CHECK(back == &l);
+    CHECK(back && !back->next);
     CHECK(bs_upload_loop_retire(up.u, 8, &frames) == NULL); /* reported once */
+    CHECK_INT(frames, 0);
     CHECK_INT(bs_upload_loop_fences_out(up.u), 0);
     GLuint id = l.tex.id;
     glDeleteTextures(1, &id);
@@ -1417,6 +1596,35 @@ static void case_premade_storage_is_what_the_first_upload_takes(void)
     glDeleteTextures(1, &gid);
     bs_image_free(&l.pixels);
     uploader_free(&up);
+}
+
+/* Eight 1920x1080 textures pooled at 4K (63 MB under its 96 MB cap), then
+ * the framebuffer shrinks to 1080p: the pool drops down to its 24 MB cap
+ * then, not at the next put (Codex R2T-2). */
+static void case_the_pool_shrinks_with_the_framebuffer(void)
+{
+    bs_texture_pool *p = bs_texture_pool_create();
+    bs_texture_pool_set_framebuffer(p, 3840, 2160);
+    for (int i = 0; i < 8; i++) {
+        GLuint id;
+        glGenTextures(1, &id);
+        glBindTexture(GL_TEXTURE_2D, id);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1920, 1080);
+        bs_texture_pool_put(p, (bs_texture){.id = id, .w = 1920, .h = 1080}, 1);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    size_t at_4k = bs_texture_pool_bytes(p);
+    bs_texture_pool_set_framebuffer(p, 1920, 1080);
+    size_t at_1080p = bs_texture_pool_bytes(p);
+    int n = 0;
+    size_t live = live_bytes_of(1920, 1080, &n);
+    fprintf(stderr, "  pooled at 4K: %.1f MB; at 1080p: %.1f MB (%d such textures still on the GPU)\n",
+            (double)at_4k / 1048576.0, (double)at_1080p / 1048576.0, n);
+    CHECK(at_4k > (48u << 20));
+    CHECK(at_1080p <= (24u << 20));
+    CHECK(at_1080p > 0); /* trimmed, not emptied */
+    CHECK(live <= (24u << 20));
+    bs_texture_pool_destroy(p);
 }
 
 /* ---- gfx_prof.c: per-layer GPU time (D-textures stage 2b) ------------------ */
@@ -1540,6 +1748,10 @@ static const gl_case cases[] = {
     {"fb_grows_thread", case_fb_grows_thread, NULL},
     {"fb_grows_uploading", case_fb_grows_uploading, NULL},
     {"fb_grows_fenced", case_fb_grows_fenced, NULL},
+    {"too_small_upload_asks_for_a_frame", case_too_small_upload_asks_for_a_frame, NULL},
+    {"too_small_load_asks_for_a_frame", case_too_small_load_asks_for_a_frame, NULL},
+    {"too_small_load_asks_for_a_frame_thread", case_too_small_load_asks_for_a_frame_thread, NULL},
+    {"missing_loads_free_places_for_a_frame", case_missing_loads_free_places_for_a_frame, NULL},
     {"search_poster_own_entry", case_search_poster_own_entry, NULL},
     {"bad_file", case_bad_file, NULL},
     {"program_cache_sweeps_temps", case_program_cache_sweeps_temps, NULL},
@@ -1560,6 +1772,7 @@ static const gl_case cases[] = {
     {"a_pooled_texture_is_taken_and_new_storage_is_reported", case_a_pooled_texture_is_taken_and_new_storage_is_reported,
      NULL},
     {"premade_storage_is_what_the_first_upload_takes", case_premade_storage_is_what_the_first_upload_takes, NULL},
+    {"the_pool_shrinks_with_the_framebuffer", case_the_pool_shrinks_with_the_framebuffer, NULL},
     {"layer_times", case_layer_times, NULL}, /* last: profiling stays on */
 };
 

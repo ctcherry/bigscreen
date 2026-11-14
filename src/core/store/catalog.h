@@ -99,9 +99,11 @@ bool bs_catalog_prune_unplayable(sqlite3 *db, bool episodes, char **error);
  * changed), so a corrected [[path_map]] starts clean. */
 bool bs_catalog_revalidate_unplayable(sqlite3 *db, const bs_path_rule *rules, size_t count, char **error);
 /* How many writes on this connection may have changed which files are
- * Unplayable: every set, every clear or prune that deleted a row, and a
- * revalidate that deleted one. bs_library_unplayable re-reads its marks
- * only when this moves. */
+ * Unplayable: every set, every clear or prune that deleted a row, a
+ * revalidate that deleted one, and a bs_catalog_replace_episodes that
+ * changed a Series' Episodes (one may have moved on or off a marked
+ * multi-episode file). bs_library_unplayable re-reads its marks only when
+ * this moves. */
 int64_t bs_catalog_unplayable_writes(sqlite3 *db);
 
 #endif

@@ -32,6 +32,14 @@ void rgl_close(void);
  * default): art is uploaded on the loop thread, as on Windows. Set before
  * bs_textures_create. */
 extern bool rgl_upload_contexts;
+/* Whether this EGL display can give the upload thread its context
+ * (EGL_KHR_surfaceless_context): without it textures.c falls back to
+ * loop uploads, and the thread cases skip with a line. */
+bool rgl_upload_thread_possible(void);
+/* Upload contexts made current so far (one for each upload thread that
+ * started): the thread cases check it rose, so a silent fallback to loop
+ * uploads fails them (Codex R2T-4). */
+extern atomic_int rgl_thread_contexts;
 
 /* bs_ui_wake calls so far. */
 extern atomic_int rgl_wakes;

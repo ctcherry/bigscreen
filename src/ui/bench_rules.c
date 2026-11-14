@@ -671,7 +671,7 @@ bool bs_bench_grid_refuses(const char *grid, bool az, const char *sort_label, bo
 
 bool bs_bench_state_untouched(uint64_t before, uint64_t after) { return after == before; }
 
-bool bs_bench_return_skipped(size_t returns) { return returns == 0; }
+bool bs_bench_return_skipped(size_t returns, bool script_skipped) { return script_skipped || returns == 0; }
 
 bool bs_bench_path_has(const char *path_list, const char *name, bool (*is_exec)(const char *path, void *ctx),
                        void *ctx)

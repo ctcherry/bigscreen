@@ -45,11 +45,13 @@ bs_search_builder *bs_search_builder_new(void);
 /* Reads up to `max_titles` more Titles (Movies, then Series) through Library
  * Rules' lean Title reads. True while there is more to read. */
 bool bs_search_builder_step(bs_search_builder *builder, sqlite3 *db, int max_titles);
+/* Whether a read failed, so the index is partial. Call when step returned false. */
+bool bs_search_builder_failed(const bs_search_builder *builder);
 /* The finished index; frees the builder. Call when step returned false. */
 bs_search_index *bs_search_builder_finish(bs_search_builder *builder);
 void bs_search_builder_free(bs_search_builder *builder); /* abandon */
 
-/* New, step until done, finish. Never NULL; empty on failure. */
+/* New, step until done, finish. Never NULL; partial on failure. */
 bs_search_index *bs_search_index_build(sqlite3 *db);
 /* The index is counted: retain adds a reference, free drops one. */
 bs_search_index *bs_search_index_retain(bs_search_index *index);

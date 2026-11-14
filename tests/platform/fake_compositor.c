@@ -58,6 +58,8 @@ typedef struct fc_cfg {
     bool wlr, held;
     struct wl_resource *res;
     int output, mode;
+    uint32_t serial;              /* wlr: the serial the client created it with */
+    bool named[FC_MAX_OUTPUTS];   /* wlr: heads enabled or disabled in it */
 } fc_cfg;
 
 typedef struct fc_call {
@@ -84,6 +86,7 @@ struct fc {
     struct wl_list registries; /* kde registry resources, by wl_resource link */
     struct wl_list managers;   /* wlr manager resources */
     uint32_t wlr_serial;
+    bool wlr_change_on_create; /* fc_wlr_change_during_next_configuration */
     fc_answer answer;
     char reason[128];
     struct wl_listener client_created;
@@ -412,7 +415,22 @@ static void cfg_apply(struct wl_client *client, struct wl_resource *res)
     c->counts.applies++;
     pthread_cond_broadcast(&c->changed);
     pthread_mutex_unlock(&c->lock);
-    answer_cfg(c, cfg, c->answer, c->reason);
+    fc_answer answer = c->answer;
+    if (cfg->wlr) {
+        /* As wlroots: a configuration made before the last `done` is
+         * cancelled; one that leaves out a live head is a protocol error. */
+        if (cfg->serial != c->wlr_serial) {
+            answer = FC_CANCELLED;
+        } else {
+            for (int i = 0; i < FC_MAX_OUTPUTS; i++)
+                if (c->outs[i].used && !c->outs[i].gone && !cfg->named[i]) {
+                    wl_resource_post_error(cfg->res, ZWLR_OUTPUT_CONFIGURATION_V1_ERROR_UNCONFIGURED_HEAD,
+                                           "head %s not configured", c->outs[i].name);
+                    return;
+                }
+        }
+    }
+    answer_cfg(c, cfg, answer, c->reason);
 }
 
 static const struct kde_output_configuration_v2_interface kde_cfg_impl = {
@@ -474,6 +492,15 @@ static const struct zwlr_output_configuration_head_v1_interface wlr_cfg_head_imp
     .set_mode = wlr_cfg_head_set_mode,
 };
 
+/* Each head is enabled or disabled at most once in a configuration. */
+static void wlr_cfg_name_head(fc_cfg *cfg, int output)
+{
+    if (cfg->named[output])
+        wl_resource_post_error(cfg->res, ZWLR_OUTPUT_CONFIGURATION_V1_ERROR_ALREADY_CONFIGURED_HEAD,
+                               "head %s configured twice", cfg->c->outs[output].name);
+    cfg->named[output] = true;
+}
+
 static void wlr_cfg_enable_head(struct wl_client *client, struct wl_resource *res, uint32_t id,
                                 struct wl_resource *head)
 {
@@ -483,9 +510,13 @@ static void wlr_cfg_enable_head(struct wl_client *client, struct wl_resource *re
     struct wl_resource *hres =
         wl_resource_create(client, &zwlr_output_configuration_head_v1_interface, wl_resource_get_version(res), id);
     wl_resource_set_implementation(hres, &wlr_cfg_head_impl, h, cfg_head_destroyed);
+    wlr_cfg_name_head(h->cfg, h->output);
 }
 
-static void wlr_cfg_disable_head(struct wl_client *client, struct wl_resource *res, struct wl_resource *head) {}
+static void wlr_cfg_disable_head(struct wl_client *client, struct wl_resource *res, struct wl_resource *head)
+{
+    wlr_cfg_name_head(wl_resource_get_user_data(res), ((fc_dev *)wl_resource_get_user_data(head))->output);
+}
 
 static const struct zwlr_output_configuration_v1_interface wlr_cfg_impl = {
     .enable_head = wlr_cfg_enable_head,
@@ -498,7 +529,13 @@ static void wlr_create_configuration(struct wl_client *client, struct wl_resourc
 {
     struct wl_resource *cres =
         wl_resource_create(client, &zwlr_output_configuration_v1_interface, wl_resource_get_version(res), id);
-    cfg_new(wl_resource_get_user_data(res), true, cres, &wlr_cfg_impl);
+    fc *c = wl_resource_get_user_data(res);
+    cfg_new(c, true, cres, &wlr_cfg_impl)->serial = serial;
+    if (c->wlr_change_on_create) {
+        /* The compositor's state moves on while the client builds it. */
+        c->wlr_change_on_create = false;
+        wlr_done_all(c);
+    }
 }
 
 static void wlr_manager_stop(struct wl_client *client, struct wl_resource *res)
@@ -899,6 +936,10 @@ void fc_on_apply(fc *c, fc_answer answer, const char *reason)
     answer_args a = {answer, reason};
     fc_run(c, do_on_apply, &a);
 }
+
+static void do_wlr_change(fc *c, void *arg) { c->wlr_change_on_create = true; }
+
+void fc_wlr_change_during_next_configuration(fc *c) { fc_run(c, do_wlr_change, NULL); }
 
 static void do_answer_held(fc *c, void *arg)
 {

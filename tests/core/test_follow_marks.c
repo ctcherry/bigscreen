@@ -373,6 +373,53 @@ static void test_marking_a_series_unwatched_clears_its_activity_and_leaves_next_
     test_env_free(env);
 }
 
+/* The focused Menu row's label. */
+static const char *menu_focused(bs_core *core)
+{
+    const bs_model_section *entries = bs_model_overlay_find_section(model(core), BS_SECTION_BUTTONS);
+    int at = model(core)->overlay.focus.item;
+    return entries && at >= 0 && (size_t)at < entries->item_count ? entries->items[at].lines[0] : NULL;
+}
+
+/* Codex R2S1: a sync while the Menu is open adds "Mark Season watched" and
+ * "Mark Series watched" above Follow; focus stays on Follow, and OK
+ * follows the Series instead of marking it watched. */
+static void test_a_sync_under_an_open_menu_keeps_focus_on_the_same_command(void)
+{
+    test_env *env = test_env_new();
+    fake_series series[] = {a_series(10, "Show", 3, OLD)};
+    char *sql = bs_xstrdup("");
+    for (int n = 1; n <= 3; n++) {
+        char *next = fmt_sql("%sINSERT INTO watch_state (key, watched, last_played_ms, watched_at_ms)"
+                             " VALUES ('%s', 1, %lld, %lld);",
+                             sql, ep_key(10, n), (long long)(NOW - DAY), (long long)(NOW - DAY));
+        free(sql);
+        sql = next;
+    }
+    bs_core *core = start_seeded(env, series, 1, sql);
+    free(sql);
+    CHECK(open_series(core, series_key(10)));
+    press(core, BS_ACTION_DOWN); /* the Season tab */
+    press(core, BS_ACTION_MENU);
+    for (int guard = 0; guard < 8 && menu_focused(core) && strcmp(menu_focused(core), "Follow") != 0; guard++)
+        press(core, BS_ACTION_DOWN);
+    CHECK_STR(menu_focused(core), "Follow");
+    /* Sonarr gains S1·E4 with a file, and the sync lands under the Menu. */
+    fake_series grown[] = {a_series(10, "Show", 4, OLD)};
+    fake_sonarr_serve(&env->http, grown, 1);
+    bs_core_refresh_catalog(core);
+    for (int i = 0; i < 4; i++)
+        bs_core_tick(core);
+    CHECK(top_kind(core) == BS_SCREEN_menu);
+    CHECK_STR(menu_focused(core), "Follow");
+    press(core, BS_ACTION_SELECT);
+    CHECK_STR(page_tag(core), "Following");
+    CHECK_INT(watched_of(env, ep_key(10, 4)), NO_ROW); /* no Watch State written */
+    for (int n = 1; n <= 3; n++)
+        CHECK_INT(watched_of(env, ep_key(10, n)), 1);
+    test_env_free(env);
+}
+
 /* ---- Missing cards -------------------------------------------------------------------- */
 
 #define GRACE (3 * DAY)
@@ -555,6 +602,7 @@ int main(void)
     RUN(test_season_marks_cover_only_the_seasons_episodes_with_a_file);
     RUN(test_series_marks_cover_every_season_but_only_episodes_with_a_file);
     RUN(test_marking_a_series_unwatched_clears_its_activity_and_leaves_next_up);
+    RUN(test_a_sync_under_an_open_menu_keeps_focus_on_the_same_command);
     RUN(test_a_missing_card_waits_for_the_grace_period_to_the_second);
     RUN(test_a_missing_card_appears_as_the_clock_passes_the_grace_period);
     RUN(test_the_missing_grace_period_comes_from_the_config);

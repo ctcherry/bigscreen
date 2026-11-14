@@ -593,6 +593,57 @@ static void test_wlr_lists_applies_and_is_cancelled(void)
     fc_stop(c);
 }
 
+/* wlr's duties as a client (Codex R2N-4): every configuration names every
+ * head, a disabled one through disable_head (the fake posts a protocol
+ * error otherwise), and carries the serial of the last `done` (the fake
+ * cancels an older one). The TV and a disabled second output; the
+ * compositor's state moves between the two requests, so the serial does. */
+static void test_wlr_names_every_head_with_the_current_serial(void)
+{
+    fc *c = start(FC_WLR, 0);
+    fc_output_add(c, "DP-1", "Dell", "Monitor", 2, TV, 2, -1);
+    bs_display *d = connect_ok();
+    CHECK_INT(bs_display_output_count(d), 2);
+    bs_display_output o;
+    CHECK(bs_display_output_find(d, "DP-1", &o) && !o.enabled);
+    uint32_t id = bs_display_request_mode(d, "HDMI-A-2", 3840, 2160, 23976);
+    bs_display_result r;
+    CHECK_INT(bs_display_wait(d, id, 5000, &r), 1);
+    CHECK_STR(fc_apply_at(c, 0).output, "HDMI-A-2");
+    CHECK_INT(fc_apply_at(c, 0).refresh_mhz, 23976);
+    fc_output_set_current(c, 0, 2); /* the compositor changes it: a new serial */
+    id = bs_display_request_mode(d, "HDMI-A-2", 3840, 2160, 60000);
+    CHECK_INT(bs_display_wait(d, id, 5000, &r), 1);
+    CHECK_INT(fc_counts_now(c).applies, 2);
+    CHECK_INT(fc_apply_at(c, 1).refresh_mhz, 60000);
+    CHECK(bs_display_output_find(d, "HDMI-A-2", &o));
+    CHECK_INT(o.current, 0);
+    bs_display_disconnect(d);
+    fc_stop(c);
+}
+
+/* The state moves on between create_configuration and apply: the
+ * compositor cancels the stale configuration, and the next request, with
+ * the new serial, applies. */
+static void test_wlr_a_configuration_with_a_stale_serial_is_cancelled(void)
+{
+    fc *c = start(FC_WLR, 0);
+    fc_output_add(c, "DP-1", "Dell", "Monitor", 2, TV, 2, -1);
+    bs_display *d = connect_ok();
+    fc_wlr_change_during_next_configuration(c);
+    uint32_t id = bs_display_request_mode(d, "HDMI-A-2", 3840, 2160, 23976);
+    bs_display_result r;
+    CHECK_INT(bs_display_wait(d, id, 5000, &r), 0);
+    CHECK_CONTAINS(r.reason, "cancelled");
+    CHECK_INT(fc_counts_now(c).applies, 1);
+    CHECK_INT(fc_output_current(c, 0).refresh_mhz, 60000); /* not applied */
+    id = bs_display_request_mode(d, "HDMI-A-2", 3840, 2160, 23976);
+    CHECK_INT(bs_display_wait(d, id, 5000, &r), 1);
+    CHECK_INT(fc_output_current(c, 0).refresh_mhz, 23976);
+    bs_display_disconnect(d);
+    fc_stop(c);
+}
+
 /* A compositor offering both KDE's and wlroots' output management: KDE is
  * used, and its outputs are listed. The wlr manager is not bound at all, so
  * no head of its can arrive for a proxy the library dropped (which lost the
@@ -654,6 +705,8 @@ int main(void)
     RUN(test_a_progressive_mode_is_taken_before_an_interlaced_one);
     RUN(test_below_version_24_the_first_listed_is_taken);
     RUN(test_wlr_lists_applies_and_is_cancelled);
+    RUN(test_wlr_names_every_head_with_the_current_serial);
+    RUN(test_wlr_a_configuration_with_a_stale_serial_is_cancelled);
     RUN(test_a_compositor_offering_both_gets_kde_and_its_outputs);
     RUN(test_no_output_management_cannot_switch);
 

@@ -300,12 +300,18 @@ static bool episodes_unchanged(sqlite3 *db, const bs_episode_list *list)
     return same;
 }
 
+static void count_write(sqlite3 *db);
+
 bool bs_catalog_replace_episodes(sqlite3 *db, const bs_episode_list *list, bool *changed, char **error)
 {
     *error = NULL;
     *changed = !episodes_unchanged(db, list);
     if (!*changed)
         return true;
+    /* An Episode mark spreads to the Episodes on the marked file, and the
+     * rows below may move an Episode on or off it while the file (and so
+     * the mark) stays: the marks are read again (Codex R2D1). */
+    count_write(db);
     if (!run_keyed(db, "DELETE FROM episode WHERE series_key = ?1", list->series_key) ||
         !run_keyed(db, "DELETE FROM episode_file WHERE series_key = ?1", list->series_key))
         return fail(db, error, "clearing a series' episodes");

@@ -569,6 +569,48 @@ static void test_a_skipped_home_scroll_is_a_skip_bar_not_a_failure(void)
     free(r);
 }
 
+/* Codex R2L-2 (ticket 208): Play showed a message, so the script skipped
+ * the return phase (return_skipped), yet uncovering the textures after the
+ * message screen counted a return. None of the phase's bars is judged on
+ * the message screen's frames, and the text has no "way back" numbers. */
+static void test_a_return_phase_the_script_skipped_has_only_skip_bars(void)
+{
+    bs_bench_results *r = malloc(sizeof *r);
+    fixed_results(r);
+    bs_bench_phase_result *p = &r->ph[7]; /* return */
+    p->ran = true;
+    p->secs = 5;
+    p->returns = 1;
+    p->return_makes = 3;
+    p->back_frames = 12;
+    p->back_intervals = 11;
+    p->back_missed = 5;
+    r->return_skipped = true;
+    bs_bench_report_judge(r);
+    int ret_bars = 0;
+    for (int i = 0; i < r->nb; i++)
+        if (strcmp(r->bars[i].phase, "return") == 0) {
+            ret_bars++;
+            CHECK_AT(r->bars[i].v == BS_BENCH_BAR_SKIP, __FILE__, __LINE__, "\"%s\" is judged, not skipped",
+                     r->bars[i].what);
+        }
+    CHECK(ret_bars >= 2);
+
+    char path[1024];
+    snprintf(path, sizeof path, "%s/bench-report-return-skip.txt", out_dir);
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f) {
+        bs_bench_report_text(r, f);
+        fclose(f);
+        char *text = slurp(path);
+        CHECK_NOT_CONTAINS(text, "the way back from playback (ticket 41), return:");
+        CHECK_CONTAINS(text, "the way back from playback (ticket 41) was not measured");
+        free(text);
+    }
+    free(r);
+}
+
 int main(void)
 {
     golden_dir = getenv("BENCH_GOLDEN_DIR");
@@ -581,6 +623,7 @@ int main(void)
     RUN(test_a_fixed_results_struct_renders_valid_json);
     RUN(test_a_query_done_at_its_swap_reaches_its_frame);
     RUN(test_a_skipped_home_scroll_is_a_skip_bar_not_a_failure);
+    RUN(test_a_return_phase_the_script_skipped_has_only_skip_bars);
     osfile_test_remove_dir(out_dir);
     free(out_dir);
     return test_report();

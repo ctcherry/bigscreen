@@ -113,8 +113,9 @@ typedef struct bs_home_picks {
     size_t count[BS_HOME_ROW_COUNT];
     /* The earliest wall time after now_ms at which the rules could pick
      * differently with nothing in the stores changed (Codex KS01): a
-     * Missing card's grace period ending, an Arrival leaving the Recently
-     * Added window, a last watch activity leaving the Next Up window.
+     * Missing card's grace period ending, an Arrival of a shown Recently
+     * Added card leaving the window (Codex R2S2: not one beyond the row's
+     * cap), a last watch activity leaving the Next Up window.
      * -1 = none. */
     int64_t next_change_ms;
 } bs_home_picks;
