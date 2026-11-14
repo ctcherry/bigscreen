@@ -415,6 +415,15 @@ bs_bench_clock_kind bs_bench_gpu_clock_kind(const char *driver)
     return BS_BENCH_CLOCK_NONE; /* nouveau, radeon, virtio, ...: n/a */
 }
 
+bs_bench_nvml_pick bs_bench_nvml_device(bool have_bus, unsigned gl_vendor, unsigned device_count)
+{
+    if (have_bus)
+        return BS_BENCH_NVML_BY_BUS;
+    if (gl_vendor == BS_BENCH_PCI_NVIDIA && device_count == 1)
+        return BS_BENCH_NVML_ONLY_DEVICE;
+    return BS_BENCH_NVML_NONE;
+}
+
 bool bs_bench_parse_dpm_sclk(const char *text, double *cur, double *top)
 {
     bool marked = false;

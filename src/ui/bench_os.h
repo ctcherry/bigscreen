@@ -61,7 +61,9 @@ void bs_bench_os_gpu_select(const char *gl_vendor, const char *gl_renderer);
  * growing, which a light load (no composite: direct scanout) invites.
  * Tickets 42, 251. */
 double bs_bench_os_gpu_mhz(double *max_mhz);
-/* Where bs_bench_os_gpu_mhz reads, for the report: "sysfs" or "NVML". */
+/* Where bs_bench_os_gpu_mhz read, for the report, asked when the results
+ * are filled: "sysfs", "NVML" only once NVML loaded and answered, else
+ * "n/a". */
 const char *bs_bench_os_gpu_clock_source(void);
 /* The GPU clock's limits, from the card bs_bench_os_gpu_mhz reads (Linux:
  * i915 or xe sysfs); `known` false elsewhere (Windows, other drivers).

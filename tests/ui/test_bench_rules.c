@@ -1062,6 +1062,20 @@ static void test_the_clock_is_the_drawing_gpus(void)
     CHECK(bs_bench_gpu_clock_kind(NULL) == BS_BENCH_CLOCK_NONE);
 }
 
+/* Ticket 252: which NVML device is the drawing GPU. Linux knows the
+ * drawing card's PCI address; Windows doesn't, so it is NVML's only device
+ * with an NVIDIA GL, else n/a. */
+static void test_the_nvml_device(void)
+{
+    CHECK(bs_bench_nvml_device(true, BS_BENCH_PCI_NVIDIA, 1) == BS_BENCH_NVML_BY_BUS);
+    CHECK(bs_bench_nvml_device(true, BS_BENCH_PCI_NVIDIA, 2) == BS_BENCH_NVML_BY_BUS);
+    CHECK(bs_bench_nvml_device(false, BS_BENCH_PCI_NVIDIA, 1) == BS_BENCH_NVML_ONLY_DEVICE); /* winbox */
+    CHECK(bs_bench_nvml_device(false, BS_BENCH_PCI_NVIDIA, 2) == BS_BENCH_NVML_NONE);        /* which one? */
+    CHECK(bs_bench_nvml_device(false, BS_BENCH_PCI_NVIDIA, 0) == BS_BENCH_NVML_NONE);
+    CHECK(bs_bench_nvml_device(false, BS_BENCH_PCI_INTEL, 1) == BS_BENCH_NVML_NONE);        /* the GL isn't NVIDIA's */
+    CHECK(bs_bench_nvml_device(false, 0, 1) == BS_BENCH_NVML_NONE);
+}
+
 /* amdgpu's pp_dpm_sclk: the level marked '*' is the clock now. */
 static void test_amdgpus_current_level(void)
 {
@@ -1127,5 +1141,6 @@ int main(void)
     RUN(test_pin_commands_pin_max_first_and_undo_min_first);
     RUN(test_the_clock_is_the_drawing_gpus);
     RUN(test_amdgpus_current_level);
+    RUN(test_the_nvml_device);
     return test_report();
 }

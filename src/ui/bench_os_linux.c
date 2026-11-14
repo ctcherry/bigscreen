@@ -4,8 +4,6 @@
 
 #include <dirent.h>
 #include <fcntl.h>
-#include <pthread.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +11,7 @@
 #include <unistd.h>
 
 #include "core/log.h"
+#include "ui/bench_nvml.h"
 #include "ui/bench_rules.h"
 #include "ui/dynlib.h"
 
@@ -133,10 +132,8 @@ double bs_bench_os_gpu_busy_ms(void)
  *   - How: by its driver (bs_bench_gpu_clock_kind). i915 and xe: their act
  *     freq files; amdgpu: device/pp_dpm_sclk's marked level; all three read
  *     with pread at the swap, as before. NVIDIA's proprietary driver has no
- *     clock in sysfs: NVML (libnvidia-ml.so.1, opened at run time) on a
- *     thread of its own, which reads the clock when a swap asks and sleeps
- *     otherwise (so idle draws no wakeups); the swap takes the latest
- *     reading, a frame old at most, and never calls NVML itself.
+ *     clock in sysfs: NVML (libnvidia-ml.so.1, opened at run time), read
+ *     on a thread of its own (bench_nvml.h).
  *   - Otherwise -1: the report says the clock is n/a. */
 #define MAX_CARDS 16
 static int gpu_card = -2; /* -2 not chosen yet, -1 none */
@@ -221,49 +218,8 @@ static int egl_card(void)
     return card;
 }
 
-/* ---- NVML, on its own thread ---- */
-typedef int (*nvml_init_fn)(void);
-typedef int (*nvml_by_bus_fn)(const char *, void **);
-typedef int (*nvml_clock_fn)(void *, int, unsigned *);
-#define NVML_CLOCK_GRAPHICS 0
-static struct {
-    pthread_mutex_t lock;
-    pthread_cond_t ask;
-    bool asked;
-    char bus[32];
-    _Atomic double mhz, max;
-} nv = {.lock = PTHREAD_MUTEX_INITIALIZER, .ask = PTHREAD_COND_INITIALIZER, .mhz = -1, .max = -1};
-
-static void *nvml_main(void *arg)
-{
-    (void)arg;
-    char why[160] = "";
-    void *lib = bs_dynlib_open("libnvidia-ml.so.1", why, sizeof why);
-    nvml_init_fn init = lib ? (nvml_init_fn)bs_dynlib_sym(lib, "nvmlInit_v2") : NULL;
-    nvml_by_bus_fn by_bus = lib ? (nvml_by_bus_fn)bs_dynlib_sym(lib, "nvmlDeviceGetHandleByPciBusId_v2") : NULL;
-    nvml_clock_fn clock = lib ? (nvml_clock_fn)bs_dynlib_sym(lib, "nvmlDeviceGetClockInfo") : NULL;
-    nvml_clock_fn max_clock = lib ? (nvml_clock_fn)bs_dynlib_sym(lib, "nvmlDeviceGetMaxClockInfo") : NULL;
-    void *dev = NULL;
-    unsigned top = 0, now = 0;
-    if (!init || !by_bus || !clock || !max_clock || init() != 0 || by_bus(nv.bus, &dev) != 0 ||
-        max_clock(dev, NVML_CLOCK_GRAPHICS, &top) != 0 || clock(dev, NVML_CLOCK_GRAPHICS, &now) != 0) {
-        BS_LOG_I("bench", "GPU clock n/a: NVML %s for %s", lib ? "didn't answer" : why, nv.bus);
-        return NULL;
-    }
-    atomic_store(&nv.max, (double)top);
-    atomic_store(&nv.mhz, (double)now);
-    BS_LOG_I("bench", "GPU clock from NVML (%s), top %u MHz", nv.bus, top);
-    for (;;) {
-        pthread_mutex_lock(&nv.lock);
-        while (!nv.asked)
-            pthread_cond_wait(&nv.ask, &nv.lock);
-        nv.asked = false;
-        pthread_mutex_unlock(&nv.lock);
-        if (clock(dev, NVML_CLOCK_GRAPHICS, &now) == 0)
-            atomic_store(&nv.mhz, (double)now);
-    }
-    return NULL;
-}
+/* NVML's library on Linux (bench_nvml.h). */
+static void *open_nvml(char *why, size_t why_size) { return bs_dynlib_open("libnvidia-ml.so.1", why, why_size); }
 
 static const char *const freq_files[][2] = {{"gt_act_freq_mhz", "gt_RP0_freq_mhz"},
                                             {"device/tile0/gt0/freq0/act_freq", "device/tile0/gt0/freq0/rp0_freq"}};
@@ -328,16 +284,8 @@ void bs_bench_os_gpu_select(const char *gl_vendor, const char *gl_renderer)
             gpu_kind = BS_BENCH_CLOCK_NONE;
         }
     } else if (gpu_kind == BS_BENCH_CLOCK_NVML) {
-        snprintf(nv.bus, sizeof nv.bus, "%s", bus);
-        pthread_t t;
-        pthread_attr_t a;
-        pthread_attr_init(&a);
-        pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-        if (pthread_create(&t, &a, nvml_main, NULL) != 0)
+        if (!bs_bench_nvml_start(open_nvml, bus, glv))
             gpu_kind = BS_BENCH_CLOCK_NONE;
-        else
-            pthread_setname_np(t, "bench-gpuclk");
-        pthread_attr_destroy(&a);
     }
     if (gpu_kind == BS_BENCH_CLOCK_NONE)
         BS_LOG_I("bench", "GPU clock n/a: card%d's driver (%s) gives no clock the bench reads", gpu_card,
@@ -364,13 +312,7 @@ double bs_bench_os_gpu_mhz(double *max_mhz)
         return cur;
     }
     case BS_BENCH_CLOCK_NVML:
-        /* The latest reading; the thread takes the next one now. */
-        pthread_mutex_lock(&nv.lock);
-        nv.asked = true;
-        pthread_cond_signal(&nv.ask);
-        pthread_mutex_unlock(&nv.lock);
-        *max_mhz = atomic_load(&nv.max);
-        return atomic_load(&nv.mhz);
+        return bs_bench_nvml_mhz(max_mhz); /* the latest reading; the thread takes the next */
     default:
         return -1;
     }
@@ -378,7 +320,9 @@ double bs_bench_os_gpu_mhz(double *max_mhz)
 
 const char *bs_bench_os_gpu_clock_source(void)
 {
-    return gpu_kind == BS_BENCH_CLOCK_NVML ? "NVML" : "sysfs";
+    if (gpu_kind == BS_BENCH_CLOCK_NVML)
+        return bs_bench_nvml_reading() ? "NVML" : "n/a";
+    return gpu_kind == BS_BENCH_CLOCK_NONE ? "n/a" : "sysfs";
 }
 
 /* Ticket 60: the drawing card's limits, i915 or xe only (the capacity
