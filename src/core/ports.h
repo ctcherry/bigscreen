@@ -351,6 +351,13 @@ typedef struct bs_display_mode {
  * by name, through the same drain, as bs_core_on_display_gone and
  * bs_core_on_display_back. The policy (the grace, pausing, the backstop on
  * return) is the core's (core/playback_loss.c).
+ *
+ * The mode changed under us (ticket 241): the Display stayed, but its mode
+ * is not the one last seen and no request of ours was in flight (Windows
+ * putting it back to 60 Hz when the TV came back on behind the AVR). The
+ * adapter reports it through the same drain, as
+ * bs_core_on_display_mode_changed; its own switches and restores never
+ * do. The core decides (core/playback_loss.c).
  */
 /* Optional: every member (the bench's stand-in has only current_mode and
  * request_mode; the test fake has no backstop). The port itself may be

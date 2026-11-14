@@ -216,6 +216,9 @@ void fake_display_answer(fake_display *display, bs_core *core, bool applied);
  * at; NULL = as it was), told to the core by name. */
 void fake_display_gone(fake_display *display, bs_core *core);
 void fake_display_back(fake_display *display, bs_core *core, const bs_display_mode *mode);
+/* The mode changed under us (ticket 241): the Display is now at `mode`,
+ * and the core is told as the adapter tells it. */
+void fake_display_mode_changed(fake_display *display, bs_core *core, const bs_display_mode *mode);
 
 /* ---- Artwork Pipeline: records what the core asks for ------------------ */
 

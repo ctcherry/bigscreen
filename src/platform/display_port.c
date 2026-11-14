@@ -75,6 +75,15 @@ struct bs_display_adapter {
     bool reopened;
     bool ours_gone;
 
+    /* Ticket 241: our Display's mode as last seen (width 0: not known),
+     * from a read with no request of ours in flight, or from the read
+     * after one was decided. A mode that differs at a later read, with
+     * nothing of ours in flight, was changed under us (Windows putting the
+     * output back to 60 Hz when the TV behind the AVR came back on):
+     * `moved` until the drain delivers it. */
+    bs_display_os_mode seen;
+    bool moved;
+
     /* Opened beside the window (bs_display_adapter_create_beside): the
      * helper thread owns everything above until it is joined, once, by
      * the first call that needs the adapter (gate). */
@@ -123,6 +132,8 @@ static void adopt(bs_display_adapter *a, const bs_display_os_info *info)
 {
     snprintf(a->id, sizeof a->id, "%s", info->id);
     snprintf(a->name, sizeof a->name, "%s", info->name[0] ? info->name : info->id);
+    a->seen = info->current; /* zero when listed by id alone */
+    a->moved = false;
 }
 
 /* The Display to switch, when it is on and can be switched. */
@@ -139,6 +150,54 @@ static bool find_display(bs_display_adapter *a, bs_display_os_info *out)
 static bool same_mode(const bs_display_os_mode *x, const bs_display_os_mode *y)
 {
     return x->width == y->width && x->height == y->height && x->refresh_mhz == y->refresh_mhz;
+}
+
+/* ---- The mode changed under us (ticket 241) ------------------------------- */
+
+/* Our Display's mode, read now, or false when it isn't there (or off). */
+static bool read_ours(bs_display_adapter *a, bs_display_os_mode *out)
+{
+    bs_display_os_info info;
+    if (!a->os || !a->id[0] || !bs_display_os_current_mode(a->os, a->id, &info) || info.current.width <= 0)
+        return false;
+    *out = info.current;
+    return true;
+}
+
+/* A request of ours was decided (or a put-back done): the mode it left is
+ * the one seen, and a change seen before it is behind it. */
+static void seen_now(bs_display_adapter *a)
+{
+    bs_display_os_mode m;
+    a->seen = read_ours(a, &m) ? m : (bs_display_os_mode){0};
+    a->moved = false;
+}
+
+/* Reads our Display's mode and compares it with the one last seen. Not
+ * while a request of ours is in flight: its answer says what it left
+ * (seen_now). A Display that isn't there forgets its mode, and the first
+ * read after it is back only remembers it: coming back at another mode is
+ * the core's "Display back" check, not this. */
+static void look(bs_display_adapter *a)
+{
+    if (a->pending_id)
+        return;
+    bs_display_os_mode m;
+    if (!read_ours(a, &m)) {
+        a->seen = (bs_display_os_mode){0};
+        return;
+    }
+    if (!a->seen.width) {
+        a->seen = m;
+        return;
+    }
+    if (same_mode(&m, &a->seen))
+        return;
+    BS_LOG_I("display", "%s is now %dx%d@%.3f Hz, not %dx%d@%.3f Hz, with no request of ours in flight", a->name,
+             (int)m.width, (int)m.height, m.refresh_mhz / 1000.0, (int)a->seen.width, (int)a->seen.height,
+             a->seen.refresh_mhz / 1000.0);
+    a->seen = m;
+    a->moved = true;
 }
 
 /* ---- The port ------------------------------------------------------------ */
@@ -275,6 +334,7 @@ static void resolve_pending(bs_display_adapter *a, const char *why, void (*deliv
             bs_display_os_wake_after(a->os, 0);
     }
     a->pending_restore = a->pending_wrote_marker = false;
+    seen_now(a);
     deliver(ctx, applied);
 }
 
@@ -296,8 +356,15 @@ void bs_display_adapter_displays_changed(bs_display_adapter *a)
 {
     if (a)
         gate(a);
-    if (a && a->os)
-        bs_display_os_displays_changed(a->os);
+    if (!a || !a->os)
+        return;
+    bs_display_os_displays_changed(a->os);
+    /* Windows tells nothing else of a mode set under us (ticket 241): the
+     * drain delivers it, so the loop is woken for one. */
+    bool was = a->moved;
+    look(a);
+    if (a->moved && !was && a->wake)
+        a->wake();
 }
 
 void bs_display_adapter_follow_default(bs_display_adapter *a)
@@ -401,7 +468,9 @@ static size_t connection_lost(bs_display_adapter *a, void (*deliver)(void *ctx, 
 }
 
 size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx, bool applied),
-                                void (*change)(void *ctx, bool back, const char *display), void *ctx)
+                                void (*change)(void *ctx, bool back, const char *display),
+                                void (*moved)(void *ctx, const char *display, const bs_display_mode *mode),
+                                void *ctx)
 {
     if (a)
         gate(a);
@@ -437,6 +506,7 @@ size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx
         settle_marker(a, r.applied, true);
         if (r.applied)
             a->applied++;
+        seen_now(a);
         deliver(ctx, r.applied);
         n++;
     }
@@ -445,6 +515,19 @@ size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx
     if (a->pending_id && clock_ms() - a->pending_since_ms >= PENDING_TIMEOUT_MS) {
         resolve_pending(a, "in 12 s", deliver, ctx);
         n++;
+    }
+    /* On Wayland the pump has just read the outputs' modes; on Windows
+     * bs_display_adapter_displays_changed read them and woke us. */
+    if (a->os)
+        look(a);
+    if (a->moved) {
+        a->moved = false;
+        if (moved) {
+            bs_display_mode m = {
+                .width = a->seen.width, .height = a->seen.height, .refresh_hz = a->seen.refresh_mhz / 1000.0};
+            moved(ctx, a->name, &m);
+            n++;
+        }
     }
     return n;
 }
@@ -536,6 +619,8 @@ static bool port_backstop(void *self, bs_display_mode *from, bs_display_mode *to
     bs_display_restore r = restore_leftover_as(a, "the Display is back", a->switch_unsure);
     if (r == BS_DISPLAY_RESTORE_DONE)
         a->switch_unsure = false; /* the compositor answered the put-back "applied" */
+    if (r != BS_DISPLAY_RESTORE_NONE)
+        seen_now(a); /* our put-back, not a change under us */
     if (r != BS_DISPLAY_RESTORE_DONE || !known || !marked)
         return false;
     *from = (bs_display_mode){info.current.width, info.current.height, info.current.refresh_mhz / 1000.0};
@@ -583,7 +668,8 @@ static void adapter_open(bs_display_adapter *a)
         log_displays(a);
     }
     double t2 = now_ms();
-    restore_leftover(a, "at startup");
+    if (restore_leftover(a, "at startup") != BS_DISPLAY_RESTORE_NONE)
+        seen_now(a);
     BS_LOG_I("display", "the adapter opened in %.1f ms: backend %.1f, Displays %.1f, the backstop %.1f", now_ms() - t0,
              t1 - t0, t2 - t1, now_ms() - t2);
 }

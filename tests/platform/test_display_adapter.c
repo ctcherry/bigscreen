@@ -314,6 +314,9 @@ typedef struct world {
     const bs_display_port *port;
     int applied, failed;
     char changes[256]; /* "-NAME" gone, "+NAME" back, in order */
+    int moves;         /* the mode changed under us (ticket 241) */
+    bs_display_mode moved_to;
+    char moved_display[BS_DISPLAY_NAME_MAX];
 } world;
 
 static void deliver(void *ctx, bool applied)
@@ -355,7 +358,15 @@ static void change(void *ctx, bool back, const char *display)
     snprintf(w->changes + n, sizeof w->changes - n, "%s%s", back ? "+" : "-", display);
 }
 
-static size_t drain(world *w) { return bs_display_adapter_drain(w->a, deliver, change, w); }
+static void moved(void *ctx, const char *display, const bs_display_mode *mode)
+{
+    world *w = ctx;
+    w->moves++;
+    w->moved_to = *mode;
+    snprintf(w->moved_display, sizeof w->moved_display, "%s", display);
+}
+
+static size_t drain(world *w) { return bs_display_adapter_drain(w->a, deliver, change, moved, w); }
 
 /* The backend reports a Display gone or back. */
 static void hotplug(bool back, const char *display)
@@ -1034,6 +1045,122 @@ static void test_displays_changed_reads_again_and_drains_gone_and_back(void)
     world_end(&w);
 }
 
+/* ---- The mode changed under us (ticket 241) ---------------------------------------- */
+
+static int test_wakes;
+static void test_wake(void) { test_wakes++; }
+
+static const bs_display_os_mode OS_DESKTOP = {3840, 2160, 60000, false, false};
+
+/* Windows: the TV behind the AVR came back on and Windows put the output
+ * back to 60 Hz, the Display present all along. The adapter reads its
+ * Display's mode on the display event, wakes the loop, and the drain
+ * delivers one "mode changed". Our own switch and restore deliver none. */
+static void test_a_mode_set_under_us_is_delivered_once_on_windows(void)
+{
+    fake_reset();
+    fake.sync = true;
+    fake.reads_on_change = true;
+    fake.name = "KYREL-AVR";
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    test_wakes = 0;
+    bs_display_adapter_set_wake(w.a, test_wake);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    bs_display_adapter_displays_changed(w.a); /* WM_DISPLAYCHANGE from our own switch, before the drain */
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.applied, 1);
+    bs_display_adapter_displays_changed(w.a); /* ... or after it */
+    CHECK_INT((int)drain(&w), 0);
+    CHECK_INT(w.moves, 0);
+    CHECK_INT(test_wakes, 0);
+
+    fake.current = OS_DESKTOP; /* Windows re-detected the Display */
+    bs_display_adapter_displays_changed(w.a);
+    CHECK_INT(test_wakes, 1);
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.moves, 1);
+    CHECK_STR(w.moved_display, "KYREL-AVR");
+    CHECK_INT(w.moved_to.width, 3840);
+    CHECK_INT(w.moved_to.height, 2160);
+    CHECK(w.moved_to.refresh_hz == 60.0);
+    CHECK_STR(w.changes, ""); /* not gone, not back */
+    /* Once: nothing more until it changes again. */
+    bs_display_adapter_displays_changed(w.a);
+    CHECK_INT((int)drain(&w), 0);
+    CHECK_INT(w.moves, 1);
+    CHECK_INT(test_wakes, 1);
+
+    /* The core switches again: ours, so none. */
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    bs_display_adapter_displays_changed(w.a);
+    CHECK_INT((int)drain(&w), 1);
+    bs_display_adapter_displays_changed(w.a);
+    CHECK_INT((int)drain(&w), 0);
+    CHECK_INT(w.moves, 1);
+    /* And the restore at the end: none either. */
+    CHECK(w.port->restore_mode(w.port->self, &DESKTOP));
+    CHECK_INT((int)drain(&w), 1);
+    bs_display_adapter_displays_changed(w.a);
+    CHECK_INT((int)drain(&w), 0);
+    CHECK_INT(w.moves, 1);
+    CHECK_INT(test_wakes, 1);
+    bs_display_adapter_set_wake(w.a, NULL);
+    world_end(&w);
+}
+
+/* Wayland: the pump reads the outputs' modes, so the drain compares them
+ * itself. A change while our request is in flight is that request's
+ * (its answer says what it left). */
+static void test_a_mode_set_under_us_is_delivered_by_the_drain_on_wayland(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK_INT((int)drain(&w), 0);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_INT((int)drain(&w), 1); /* the answer, and the mode it left */
+    CHECK_INT(w.moves, 0);
+    CHECK_INT((int)drain(&w), 0);
+    fake.current = OS_DESKTOP; /* set behind our back */
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.moves, 1);
+    CHECK(w.moved_to.refresh_hz == 60.0);
+    CHECK_STR(w.moved_display, "HDMI-A-2");
+    CHECK_INT((int)drain(&w), 0);
+    /* A request in flight: nothing until it is answered, and its answer's
+     * mode is the one seen. */
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.moves, 1);
+    world_end(&w);
+}
+
+/* Gone and back at another mode is the core's "Display back" check, not
+ * a change under us: only gone and back are delivered. */
+static void test_a_display_back_at_another_mode_is_not_a_mode_change(void)
+{
+    fake_reset();
+    fake.sync = true;
+    fake.reads_on_change = true;
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_INT((int)drain(&w), 1);
+    fake.gone = true;
+    bs_display_adapter_displays_changed(w.a);
+    fake.gone = false;
+    fake.current = OS_DESKTOP;
+    bs_display_adapter_displays_changed(w.a);
+    CHECK_INT((int)drain(&w), 2);
+    CHECK_STR(w.changes, "-HDMI-A-2+HDMI-A-2");
+    CHECK_INT(w.moves, 0);
+    world_end(&w);
+}
+
 /* Windows: the window moved to another Display (ui/display_target.h).
  * While nothing is switched the adapter adopts it, and its gone/back
  * count from then on; a request in flight or a switch made (the marker)
@@ -1691,6 +1818,9 @@ int main(void)
     RUN(test_forget_drops_the_late_answer_and_keeps_the_marker);
     RUN(test_the_backstop_on_return_restores_or_deletes_the_marker);
     RUN(test_displays_changed_reads_again_and_drains_gone_and_back);
+    RUN(test_a_mode_set_under_us_is_delivered_once_on_windows);
+    RUN(test_a_mode_set_under_us_is_delivered_by_the_drain_on_wayland);
+    RUN(test_a_display_back_at_another_mode_is_not_a_mode_change);
     RUN(test_follow_default_adopts_the_windows_display_only_while_nothing_is_switched);
     RUN(test_follow_default_keeps_a_gone_display_and_an_output);
     RUN(test_two_displays_with_one_name_keep_to_the_one_found);

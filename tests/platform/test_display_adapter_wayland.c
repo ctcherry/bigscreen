@@ -81,7 +81,7 @@ static void deliver(void *ctx, bool applied)
 static bool drain_until(bs_display_adapter *ad, answers *got, int want)
 {
     for (int i = 0; i < 5000 && got->applied + got->failed < want; i++) {
-        bs_display_adapter_drain(ad, deliver, NULL, got);
+        bs_display_adapter_drain(ad, deliver, NULL, NULL, got);
         usleep(1000);
     }
     return got->applied + got->failed >= want;
@@ -128,7 +128,7 @@ static void test_a_compositor_that_closes_twice_ends_switching(void)
     answers got = {0};
     fc_disconnect_clients(c);
     for (int i = 0; i < 5000 && log_seen < 1; i++) {
-        bs_display_adapter_drain(ad, deliver, NULL, &got);
+        bs_display_adapter_drain(ad, deliver, NULL, NULL, &got);
         usleep(1000);
     }
     CHECK_INT(log_seen, 1);
@@ -136,14 +136,14 @@ static void test_a_compositor_that_closes_twice_ends_switching(void)
     CHECK(port->current_mode(port->self, &now)); /* connected again */
     fc_disconnect_clients(c);
     for (int i = 0; i < 5000 && log_seen < 2; i++) {
-        bs_display_adapter_drain(ad, deliver, NULL, &got);
+        bs_display_adapter_drain(ad, deliver, NULL, NULL, &got);
         usleep(1000);
     }
     CHECK_INT(log_seen, 2);
     CHECK(!port->current_mode(port->self, &now));
     CHECK(!port->request_mode(port->self, &FILM));
     for (int i = 0; i < 10; i++)
-        CHECK_INT((int)bs_display_adapter_drain(ad, deliver, NULL, &got), 0);
+        CHECK_INT((int)bs_display_adapter_drain(ad, deliver, NULL, NULL, &got), 0);
     CHECK_INT(log_seen, 2);
     fc_sync(c);
     CHECK_INT(fc_counts_now(c).clients, 2);

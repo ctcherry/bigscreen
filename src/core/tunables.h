@@ -48,6 +48,10 @@
  * long absent (outside a switch and its Settle hold, where removals are
  * ignored). The hardware checklist times real hotplug blips against it. */
 #define BS_DISPLAY_LOSS_GRACE_MS 2000
+/* The mode changed under us (ticket 241): the switch is asked again at
+ * most this many times per file; past it the mode stays as the system set
+ * it, and mpv is told the rate. */
+#define BS_DISPLAY_MODE_RESWITCH_MAX 2
 /* Not presenting (UL-3, playback_presenting.c): the output shows nothing
  * for this long and a playing film pauses; presenting again counts once it
  * has lasted BS_PRESENTING_AGAIN_MS (a compositor may answer the odd frame

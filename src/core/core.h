@@ -157,6 +157,9 @@ void bs_core_on_display_result(bs_core *core, bool applied);
 /* The Display went away, or came back (ticket 17), by name. */
 void bs_core_on_display_gone(bs_core *core, const char *name);
 void bs_core_on_display_back(bs_core *core, const char *name);
+/* The Display stayed, but its mode changed with no request of ours in
+ * flight (ticket 241): `mode` is the one it has now. */
+void bs_core_on_display_mode_changed(bs_core *core, const char *name, const bs_display_mode *mode);
 /* The loop can show nothing: the output stopped presenting (Wayland: a frame
  * callback unanswered for BS_PACE_STALL_MS), or the window is hidden,
  * minimised or on a display that is off. `why` is a static string, for the

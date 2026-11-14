@@ -137,6 +137,19 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied);
  * True when the Screen Model changed. */
 bool bs_playback_on_display_gone(bs_core *core, bs_playback *p, const char *name);
 bool bs_playback_on_display_back(bs_core *core, bs_playback *p, const char *name);
+/* The mode changed under us (playback_loss.c, ticket 241): the Display
+ * stayed, but its mode changed with no request of ours in flight.
+ *   - Only while a switch of ours is in force and a file is playing, paused
+ *     or held; otherwise nothing is done.
+ *   - During a request or its Settle the check waits until Settle is over.
+ *   - At the mode we asked for, nothing; otherwise the switch is asked again
+ *     with the re-switch hold of a Display back at another mode (paused
+ *     until the answer and Settle, then as before).
+ *   - At most BS_DISPLAY_MODE_RESWITCH_MAX times per file: past that the
+ *     mode stays as the system set it, and mpv is told its rate.
+ * True when the Screen Model changed. */
+bool bs_playback_on_display_mode_changed(bs_core *core, bs_playback *p, const char *name,
+                                         const bs_display_mode *mode);
 /* The Display is lost: the window counts as hidden. */
 bool bs_playback_display_lost(const bs_playback *p);
 

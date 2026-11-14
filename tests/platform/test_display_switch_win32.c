@@ -1,8 +1,9 @@
 /* The Win32 Display switch and restore (display_win32.c, display_os_win32.c,
  * ADR 0011) under Wine only: the mode set (with DC-9's DM_DISPLAYFLAGS),
  * the restore to the registry (desktop) mode, the backend's synchronous
- * answers, the shared backstop over it, and the revert when the process
- * that set a mode ends normally.
+ * answers, the shared backstop over it, the shared adapter's "mode changed
+ * under us" (ticket 241), and the revert when the process that set a mode
+ * ends normally.
  *
  * Wine's null display driver lists a few sizes at one rate (640x480,
  * 800x600, 1024x768 at 60 Hz), so this switches the size: a refresh-rate
@@ -27,6 +28,7 @@
 #include "display/display_win32.h"
 #include "display/marker.h"
 #include "osfile_test_os.h"
+#include "platform/display_port.h"
 
 static bool under_wine(void)
 {
@@ -279,6 +281,76 @@ static void test_the_backstop_puts_the_desktop_mode_back(void)
     setup_free(&s);
 }
 
+/* Ticket 241, the shared adapter over this backend: a mode set behind the
+ * adapter's back (Windows putting the TV's mode back when it comes on
+ * behind the AVR; here the registry mode, as the restore sets it) is read
+ * on the display event and delivered once by the drain. The adapter's own
+ * switch and restore are not. A size change stands in for the rate. */
+static int adapter_wakes, moves;
+static bs_display_mode moved_to;
+static void adapter_wake(void) { adapter_wakes++; }
+static void on_answer(void *ctx, bool applied) { (void)ctx, (void)applied; }
+static void on_moved(void *ctx, const char *display, const bs_display_mode *mode)
+{
+    (void)ctx, (void)display;
+    moves++;
+    moved_to = *mode;
+}
+
+static size_t drain_adapter(bs_display_adapter *a) { return bs_display_adapter_drain(a, on_answer, NULL, on_moved, NULL); }
+
+static void test_the_adapter_delivers_a_mode_set_behind_its_back_once(void)
+{
+    setup s;
+    if (!setup_start(&s))
+        return;
+    char *dir = osfile_test_temp_dir();
+    bs_display_adapter *a = bs_display_adapter_create(dir, NULL);
+    const bs_display_port *port = bs_display_adapter_port(a);
+    bs_display_adapter_set_wake(a, adapter_wake);
+    moves = 0;
+    bs_display_mode other = {(int)s.other.width, (int)s.other.height, s.other.refresh_mhz / 1000.0};
+    bs_display_mode first = {(int)s.first.width, (int)s.first.height, s.first.refresh_mhz / 1000.0};
+    CHECK(port->request_mode(port->self, &other));
+    bs_display_adapter_displays_changed(a); /* its WM_DISPLAYCHANGE, before the drain */
+    CHECK_INT((int)drain_adapter(a), 1);
+    bs_display_adapter_displays_changed(a); /* ... and after it */
+    CHECK_INT((int)drain_adapter(a), 0);
+    CHECK_INT(moves, 0);
+    CHECK_SIZE(current_now(), s.other);
+
+    int wakes_before = adapter_wakes;
+    char reason[128];
+    CHECK(bs_display_win32_restore(s.d, reason, sizeof reason)); /* not through the adapter */
+    bs_display_adapter_displays_changed(a);
+    CHECK_INT(adapter_wakes, wakes_before + 1);
+    CHECK_INT((int)drain_adapter(a), 1);
+    CHECK_INT(moves, 1);
+    CHECK_INT(moved_to.width, first.width);
+    CHECK_INT(moved_to.height, first.height);
+    bs_display_adapter_displays_changed(a);
+    CHECK_INT((int)drain_adapter(a), 0);
+    CHECK_INT(moves, 1);
+
+    /* Switched again and put back through the adapter: none. */
+    CHECK(port->request_mode(port->self, &other));
+    bs_display_adapter_displays_changed(a);
+    CHECK_INT((int)drain_adapter(a), 1);
+    CHECK(port->restore_mode(port->self, &first));
+    bs_display_adapter_displays_changed(a);
+    CHECK_INT((int)drain_adapter(a), 1);
+    bs_display_adapter_displays_changed(a);
+    CHECK_INT((int)drain_adapter(a), 0);
+    CHECK_INT(moves, 1);
+    CHECK_SIZE(current_now(), s.first);
+
+    bs_display_adapter_destroy(a);
+    osfile_test_remove_dir(dir);
+    free(dir);
+    put_back(&s);
+    setup_free(&s);
+}
+
 /* Under Wine a process that ends normally has its CDS_FULLSCREEN mode put
  * back; a killed one (TerminateProcess) does not. ADR 0011's must-pass
  * check on the Windows PC is the proof for a crash. */
@@ -353,6 +425,7 @@ int main(int argc, char **argv)
     RUN(test_the_backend_answers_at_once_and_wakes);
     RUN(test_a_restore_inside_the_switch_leaves_its_read_alone);
     RUN(test_the_backstop_puts_the_desktop_mode_back);
+    RUN(test_the_adapter_delivers_a_mode_set_behind_its_back_once);
     RUN(test_a_mode_set_by_a_process_that_ends_is_put_back);
     return test_report();
 }
