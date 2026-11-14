@@ -335,6 +335,7 @@ typedef struct slot {
     bool from_enter;   /* a select from the keyboard's Enter (Windows ticket 54) */
     int64_t pressed_ms;
     int64_t repeat_next_us; /* -1 = does not repeat */
+    bool watched;           /* one REPEAT a tick at most, no catch-up (bs_input_mapper_on_held_watched) */
 } slot;
 
 struct bs_input_mapper {
@@ -637,6 +638,19 @@ void bs_input_mapper_on_held(bs_input_mapper *m, const char *source, bs_action a
     slot_down(m, id, action, action == BS_ACTION_SEARCH ? BS_ACTION_SHOW_HELP : BS_ACTION_COUNT, now_ms, emit, user);
 }
 
+void bs_input_mapper_on_held_watched(bs_input_mapper *m, const char *source, bs_action action, int64_t now_ms,
+                                     bs_input_emit_fn emit, void *user)
+{
+    char id[96];
+    snprintf(id, sizeof id, "held:%s", source);
+    if (find_slot(m, id))
+        return;
+    slot_down(m, id, action, BS_ACTION_COUNT, now_ms, emit, user);
+    slot *s = find_slot(m, id);
+    if (s)
+        s->watched = true;
+}
+
 void bs_input_mapper_tick(bs_input_mapper *m, int64_t now_ms, const bs_input_context *ctx, bs_input_emit_fn emit,
                           void *user)
 {
@@ -651,8 +665,9 @@ void bs_input_mapper_tick(bs_input_mapper *m, int64_t now_ms, const bs_input_con
             continue;
         }
         int steps = 0;
+        int catch_up = s->watched ? 1 : REPEAT_CATCH_UP;
         while (s->used && s->repeat_next_us >= 0 && s->repeat_next_us <= now_ms * 1000) {
-            if (steps++ == REPEAT_CATCH_UP) { /* a long stall: don't flood, carry on from now */
+            if (steps++ == catch_up) { /* a long stall: don't flood, carry on from now */
                 s->repeat_next_us = now_ms * 1000 + 1000000 / BS_REPEAT_RATE_HZ;
                 break;
             }

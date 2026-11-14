@@ -40,8 +40,11 @@ bool bs_state_record_movie_sightings(sqlite3 *db, const bs_movie_list *movies, i
  * Episode that has a tvdbId, any Watch State or Arrival row still stored
  * under its fallback key (Season and episode number, from before Sonarr
  * knew the tvdbId) moves to its tvdb key, unless that key has a row of its
- * own already. Must run inside the sync's transaction. */
-bool bs_state_record_episode_sightings(sqlite3 *db, const bs_episode_list *episodes, int64_t now_ms, char **error);
+ * own already. Must run inside the sync's transaction. Sets *watch_moved
+ * (never clears it) when that moved or merged a Watch State row: the
+ * screens show it although the catalog didn't change (Codex R3C-2). */
+bool bs_state_record_episode_sightings(sqlite3 *db, const bs_episode_list *episodes, int64_t now_ms, bool *watch_moved,
+                                       char **error);
 
 /* A Series' last watch activity (wayfinder 04: an Episode becoming Watched
  * or getting a Resume Point) is now `now_ms`. */

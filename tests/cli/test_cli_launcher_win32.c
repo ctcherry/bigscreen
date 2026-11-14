@@ -144,10 +144,21 @@ static void test_output_through_pipes_arrives_whole(void)
  * and the env's folders; its exit code once it ends, or -1 when it hasn't
  * within `wait_ms`. With `started`, called once it runs with the
  * launcher's process ID (then the wait). */
+/* One more "NAME=value" for run_with's launcher, or NULL. */
+static const char *run_extra_var;
+
 static int run_with(cli_env *env, const char *com_utf8, HANDLE out, HANDLE err, const wchar_t *args, int wait_ms,
                     void (*started)(DWORD))
 {
     char **vars = cli_os_base_env(env);
+    size_t count = 0;
+    while (vars[count])
+        count++;
+    if (run_extra_var) {
+        vars = bs_xrealloc(vars, (count + 2) * sizeof *vars);
+        vars[count++] = bs_xstrdup(run_extra_var);
+        vars[count] = NULL;
+    }
     size_t total = 1;
     for (char **v = vars; *v; v++)
         total += strlen(*v) + 1;
@@ -360,9 +371,10 @@ static void test_a_console_shows_utf8_and_its_code_page_never_changes(void)
     cli_env_free(env);
 }
 
-/* A copy of bigscreen.com beside split_writer.exe as its bigscreen.exe,
- * in the env's folder; its path (free it). */
-static char *com_with_split_writer(cli_env *env)
+/* A copy of the launcher `launcher` as bigscreen.com beside
+ * split_writer.exe as its bigscreen.exe, in the env's folder; its path
+ * (free it). */
+static char *launcher_with_split_writer(cli_env *env, const char *launcher)
 {
     const char *writer = getenv("SPLIT_WRITER_BIN");
     if (!writer) {
@@ -371,7 +383,7 @@ static char *com_with_split_writer(cli_env *env)
     }
     char *dir = cli_env_mkdir(env, "split");
     char *com = bs_xasprintf("%s/bigscreen.com", dir), *exe = bs_xasprintf("%s/bigscreen.exe", dir);
-    if (!CopyFileA(com_path(), com, FALSE) || !CopyFileA(writer, exe, FALSE)) {
+    if (!CopyFileA(launcher, com, FALSE) || !CopyFileA(writer, exe, FALSE)) {
         fprintf(stderr, "couldn't copy bigscreen.com and split_writer.exe to %s\n", dir);
         exit(99);
     }
@@ -379,6 +391,8 @@ static char *com_with_split_writer(cli_env *env)
     free(dir);
     return com;
 }
+
+static char *com_with_split_writer(cli_env *env) { return launcher_with_split_writer(env, com_path()); }
 
 /* Our own console on code page 437, on `*console`. False if it can't be
  * had. */
@@ -450,6 +464,44 @@ static void test_output_into_a_file_is_byte_exact(void)
     CHECK_STR(via.err, "ok \xff\xc3\x28 end \xe2");
     CHECK_STR(via.out, "");
     cli_result_free(&via);
+    free(com);
+    cli_env_free(env);
+}
+
+/* A file handle that a child inherits, at `path` (made empty), in `*out`
+ * and a second handle to it in `*err`: one file through two handles, as
+ * `2>&1` gives. */
+static void open_one_file_twice(const char *path, HANDLE *out, HANDLE *err)
+{
+    wchar_t wpath[1024];
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024);
+    SECURITY_ATTRIBUTES inherit = {.nLength = sizeof inherit, .bInheritHandle = TRUE};
+    *out = CreateFileW(wpath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, CREATE_ALWAYS,
+                       FILE_ATTRIBUTE_NORMAL, NULL);
+    *err = NULL;
+    CHECK(*out != INVALID_HANDLE_VALUE);
+    CHECK(DuplicateHandle(GetCurrentProcess(), *out, GetCurrentProcess(), err, 0, TRUE, DUPLICATE_SAME_ACCESS));
+}
+
+/* The same lone lead byte at the end, with stdout and stderr in one file
+ * (`2>&1`): the launcher still sees the pipe end, writes the byte as it is
+ * and exits. It used to hold the byte for the rest of its character and
+ * never read again, so it spun at full CPU and never exited (Codex R3L-2,
+ * ticket 199). */
+static void test_a_cut_character_at_the_end_of_shared_output_ends(void)
+{
+    cli_env *env = cli_env_new();
+    char *com = com_with_split_writer(env);
+    char *path = bs_xasprintf("%s/raw.txt", env->root);
+    HANDLE out, err;
+    open_one_file_twice(path, &out, &err);
+    CHECK_INT(run_with(env, com, out, err, L"raw", 30000, NULL), 0);
+    CloseHandle(out);
+    CloseHandle(err);
+    char *text = cli_read_file(path);
+    CHECK_STR(text ? text : "", "ok \xff\xc3\x28 end \xe2");
+    free(text);
+    free(path);
     free(com);
     cli_env_free(env);
 }
@@ -712,6 +764,65 @@ static void test_a_line_the_app_stops_in_stays_whole(void)
     cli_env_free(env);
 }
 
+/* A stdout line's start goes out after its hold while a stderr line comes:
+ * the stderr line still waits for the stdout line's end. The check that
+ * the other stream's line is open and the write after it must be one
+ * locked step. With them apart, stdout's turn came, then stderr's (stdout
+ * hadn't written yet), and stderr wrote its line into the middle of
+ * stdout's: "first half a stderr line\nsecond half\n" (Codex R3L-4, ticket
+ * 230). launcher_race.com's events put the relays in that order, no timing
+ * (R4B-2, ticket 239): stdout has its turn with the start of a line, and
+ * only once stderr has come for its own turn (and found the lock held, or
+ * got its turn) does stdout write; stderr writes only once stdout's start
+ * is out. */
+static void test_a_turn_to_write_and_the_write_are_one_step(void)
+{
+    const char *race = getenv("LAUNCHER_RACE_BIN");
+    if (!race) {
+        fprintf(stderr, "LAUNCHER_RACE_BIN is not set\n");
+        exit(99);
+    }
+    static const char *const milestones[] = {"out-turn", "err-contended", "err-turn", "out-wrote"};
+    enum { N = sizeof milestones / sizeof *milestones };
+    char prefix[64], name[128];
+    snprintf(prefix, sizeof prefix, "bigscreen-test-relay-%lu", GetCurrentProcessId());
+    HANDLE events[N];
+    for (int i = 0; i < N; i++) {
+        snprintf(name, sizeof name, "%s-%s", prefix, milestones[i]);
+        events[i] = CreateEventA(NULL, TRUE, FALSE, name);
+        CHECK(events[i] != NULL);
+    }
+    char *var = bs_xasprintf("BSTEST_RELAY_EVENTS=%s", prefix);
+    run_extra_var = var;
+    cli_env *env = cli_env_new();
+    char *com = launcher_with_split_writer(env, race);
+    char *path = bs_xasprintf("%s/race.txt", env->root);
+    HANDLE out, err;
+    open_one_file_twice(path, &out, &err);
+    CHECK_INT(run_with(env, com, out, err, L"race", 60000, NULL), 0);
+    run_extra_var = NULL;
+    CloseHandle(out);
+    CloseHandle(err);
+    /* The order happened: stdout had its turn with the start of a line,
+     * stderr came for its turn and found the lock held, and stdout wrote. */
+    for (int i = 0; i < N; i++) {
+        bool reached = WaitForSingleObject(events[i], 0) == WAIT_OBJECT_0;
+        if (!reached)
+            fprintf(stderr, "milestone %s never came\n", milestones[i]);
+        CHECK(reached);
+        CloseHandle(events[i]);
+    }
+    char *text = cli_read_file(path);
+    CHECK(text && strcmp(text, "first half second half\na stderr line\n") == 0);
+    if (text && strcmp(text, "first half second half\na stderr line\n") != 0)
+        fprintf(stderr, "the file holds: \"%s\"\n", text);
+    free(text);
+    free(path);
+    free(com);
+    free(var);
+    cli_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_stdout_and_exit_0_pass_through);
@@ -722,10 +833,12 @@ int main(void)
     RUN(test_a_character_cut_between_writes_shows_whole);
     RUN(test_console_output_does_not_depend_on_the_code_page);
     RUN(test_output_into_a_file_is_byte_exact);
+    RUN(test_a_cut_character_at_the_end_of_shared_output_ends);
     RUN(test_a_launcher_message_with_non_ascii_text);
     RUN(test_stdout_and_stderr_lines_stay_whole_in_a_console);
     RUN(test_stdout_and_stderr_lines_stay_whole_in_one_file);
     RUN(test_a_prompt_without_a_newline_shows_at_once);
     RUN(test_a_line_the_app_stops_in_stays_whole);
+    RUN(test_a_turn_to_write_and_the_write_are_one_step);
     return test_report();
 }

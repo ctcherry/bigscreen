@@ -8,6 +8,7 @@
 #include <stdlib.h>
 
 #include "core/core_internal.h"
+#include "core/library.h"
 #include "core/menu.h"
 #include "core/screens/screen.h"
 #include "core/util.h"
@@ -24,9 +25,22 @@ typedef struct menu_state {
  * add or drop rows above it ("Mark Series watched" appears once something
  * is unwatched), and OK must not then run another command. The table's
  * entries are static, so the pointer names the command. Gone: the same
- * index, clamped. */
+ * index, clamped.
+ *
+ * An Episode's fallback key ("tvdb:100:s01e01") moves to its tvdb key in
+ * the sync that gives it a tvdbId (the carry-over), and that sync reloads
+ * the Menu (TITLES): the subject follows, as playback's keys do (ticket
+ * 189), so the entries and what they mark use the key the Watch State is
+ * under now (Codex R3C-1). */
 static void load(const bs_core *core, menu_state *m)
 {
+    if (m->subject.kind == BS_SUBJECT_EPISODE && m->subject.key) {
+        char *now = bs_library_episode_key_now(bs_core_library_db(core), m->subject.key);
+        if (now) {
+            free(m->subject.key);
+            m->subject.key = now;
+        }
+    }
     const bs_menu_entry *focused =
         m->focus >= 0 && (size_t)m->focus < m->count ? m->entries[m->focus] : NULL;
     size_t n = bs_menu_entries_for(core, &m->subject, m->entries, BS_MENU_MAX_ENTRIES);

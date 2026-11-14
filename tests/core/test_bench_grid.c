@@ -69,6 +69,8 @@ typedef struct run {
     bool in_grid_phase;
     bool header_in_phase; /* focus entered the header during movies-grid */
     int min_row, max_row; /* the grid rows focus was on after the Down hold */
+    bool hitch_at_row1;   /* the loop hitches 400 ms once focus reaches row 1 in the guarded Up hold */
+    bool hitched;
     bool after_down;
     char stopped[200]; /* the first check that failed, "" none */
 } run;
@@ -102,6 +104,21 @@ static void pass(run *r, int64_t ms)
         if (dl >= 0 && r->env->clock.monotonic_ms >= dl)
             bs_core_tick(r->core);
         watch(r);
+        if (r->hitch_at_row1 && !r->hitched && r->guarded == BS_ACTION_UP &&
+            bs_core_model(r->core)->focus.item / COLS == 1) {
+            /* A 400 ms frame (posters loading on the way up), then the
+             * loop's next pass: the bench's poll, then the core's tick,
+             * where the Input Mapper catches up on the repeats it missed
+             * (3 at 8 Hz). */
+            r->hitched = true;
+            fake_clock_advance(&r->env->clock, 400);
+            if (bs_bench_held_done(bs_core_model(r->core), BS_ACTION_UP)) {
+                bs_core_on_held_action(r->core, "bench", BS_ACTION_UP, false);
+                r->guarded = -1;
+            }
+            bs_core_tick(r->core);
+            watch(r);
+        }
     }
 }
 
@@ -148,9 +165,11 @@ static int grid_moves(run *r, const bs_bench_move *moves, size_t n, double k)
         const bs_bench_move *mv = &moves[i];
         if (mv->hold_ms > 0) {
             bool guard = mv->guarded && r->sc == SCRIPT_NOW;
-            if (!guard || !bs_bench_held_done(bs_core_model(r->core), mv->action)) {
+            if (!guard) {
                 bs_core_on_held_action(r->core, "bench", mv->action, true);
-                r->guarded = guard ? (int)mv->action : -1;
+            } else if (!bs_bench_held_done(bs_core_model(r->core), mv->action)) {
+                bs_core_on_held_action_watched(r->core, "bench", mv->action); /* as bench.c's S_HELD_GUARDED */
+                r->guarded = (int)mv->action;
             }
             pass(r, (int64_t)(mv->hold_ms * k));
             if (r->guarded == (int)mv->action)
@@ -277,10 +296,10 @@ typedef struct outcome {
     char stopped[200];
 } outcome;
 
-static outcome run_script(int movies, script sc, double k)
+static outcome run_script_hitched(int movies, script sc, double k, bool hitch, bool *hitched)
 {
     test_env *env = test_env_new();
-    run r = {.env = env, .core = a_library(env, movies), .sc = sc, .guarded = -1};
+    run r = {.env = env, .core = a_library(env, movies), .sc = sc, .guarded = -1, .hitch_at_row1 = hitch};
     outcome o = {0};
     if (to_the_grid(&r)) {
         o.deepest = grid_moves(&r, bs_bench_grid_moves, bs_bench_grid_move_count, k);
@@ -290,9 +309,13 @@ static outcome run_script(int movies, script sc, double k)
     o.min_row = r.min_row;
     o.max_row = r.max_row;
     snprintf(o.stopped, sizeof o.stopped, "%s", r.stopped);
+    if (hitched)
+        *hitched = r.hitched;
     test_env_free(env);
     return o;
 }
+
+static outcome run_script(int movies, script sc, double k) { return run_script_hitched(movies, sc, k, false, NULL); }
 
 /* On every catalog size, full and short last rows, at full and short-run
  * scale: the script runs from Home through pages without stopping, and
@@ -318,6 +341,18 @@ static void test_the_grid_steps_run_on_any_catalog_size(void)
                 printf("%d Movies: the Down hold reached row %d of %d; after it rows %d to %d\n", sizes[i], o.deepest,
                        last_row + 1, o.min_row, o.max_row);
         }
+}
+
+/* Ticket 235: the loop hitches for 400 ms just as the guarded Up hold
+ * reaches row 1. The next tick's catch-up repeats must not carry focus
+ * past the top row into the header before the bench's next poll. */
+static void test_a_hitch_at_row_1_does_not_carry_the_up_hold_into_the_header(void)
+{
+    bool hitched = false;
+    outcome o = run_script_hitched(52, SCRIPT_NOW, 1.0, true, &hitched);
+    CHECK(hitched);
+    CHECK(o.reached_end);
+    CHECK(!o.header_in_phase);
 }
 
 /* The dev box's 52 Movies with main's 0.3.0-rc.1 script: the Up hold
@@ -355,6 +390,7 @@ static void test_the_old_end_and_home_taps_now_cross_the_whole_grid(void)
 int main(void)
 {
     RUN(test_the_grid_steps_run_on_any_catalog_size);
+    RUN(test_a_hitch_at_row_1_does_not_carry_the_up_hold_into_the_header);
     RUN(test_rc1s_script_stopped_on_52_movies);
     RUN(test_the_old_end_and_home_taps_now_cross_the_whole_grid);
     return test_report();

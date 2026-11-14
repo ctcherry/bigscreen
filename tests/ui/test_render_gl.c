@@ -49,6 +49,7 @@
 #include "ui/atlas_alloc.h"
 #include "ui/face_table.h"
 #include "ui/gfx.h"
+#include "ui/gfx_testing.h"
 #include "ui/grid_layout.h"
 #include "ui/loop_rules.h"
 #include "ui/program_cache.h"
@@ -404,6 +405,35 @@ static void case_base_link_fails(void)
     }
     free(px);
     glDeleteTextures(1, &red);
+}
+
+/* ---- gfx: the warm-up keeps what it links (Codex R4A-1) -------------------- */
+
+/* bs_gfx_prewarm run to the end, then every list it warmed drawn (looked up
+ * in the program cache, as base_emit does) twice: none is built again. The
+ * cache once held fewer programs than the list had signatures, so the last
+ * one warmed pushed out the one before and playback's fade through black
+ * linked it inside a frame. First in cases[], so no other case's lists
+ * share the cache. */
+static void case_prewarm_keeps_its_programs(void)
+{
+    int calls = 0;
+    while (bs_gfx_prewarm() && calls < 1000)
+        calls++;
+    CHECK_AT(calls < 1000, __FILE__, __LINE__, "the warm-up hasn't finished after %d calls", calls);
+    const char *const *sigs;
+    int n = bs_gfx_prewarm_list(&sigs);
+    int built = bs_gfx_base_builds();
+    for (int round = 0; round < 2; round++)
+        for (int i = 0; i < n; i++) {
+            int before = bs_gfx_base_builds();
+            bool found = bs_gfx_base_lookup(sigs[i]);
+            CHECK_AT(found, __FILE__, __LINE__, "warmed list \"%s\" has no program", sigs[i]);
+            CHECK_AT(bs_gfx_base_builds() == before, __FILE__, __LINE__,
+                     "warmed list \"%s\" was built again (round %d)", sigs[i], round + 1);
+        }
+    fprintf(stderr, "  %d lists warmed in %d calls; %d programs built after\n", n, calls,
+            bs_gfx_base_builds() - built);
 }
 
 /* ---- Text: the face table (UR-3; text_t.c) ---------------------------------- */
@@ -1031,6 +1061,85 @@ static void case_missing_loads_free_places_for_a_frame(void)
             asked ? "yes" : "no", t ? "yes" : "no");
     CHECK(asked);
     CHECK(t != NULL);
+    bs_textures_destroy(tc);
+}
+
+/* At 3840x2160 (a fixed margin, which cancels no queued load): six slow
+ * loads from the screen before fill the loader places, then the next
+ * screen draws only a poster that is in the Artwork Store but not
+ * resident, so it stays E_WANTED. The six finish while idle, none of them
+ * drawn last frame; the places they free must still bring a frame, which
+ * dispatches the poster (Codex R3U-1). */
+static void offscreen_loads_free_places_for_a_frame(bool thread)
+{
+    rgl_upload_contexts = thread;
+    bs_textures *tc = new_textures();
+    rgl_upload_contexts = false;
+    rgl_hold(true);
+    char h[32];
+    bs_textures_set_framebuffer(tc, 3840, 2160);
+    bs_textures_begin_frame(tc, now_ms(), 3.0);
+    for (int i = 0; i < BS_TEXSCHED_MAX_QUEUED; i++) {
+        snprintf(h, sizeof h, "held-before%d", i);
+        bs_textures_get(tc, h, BS_ART_CARD);
+    }
+    bs_textures_end_frame(tc);
+    glFinish();
+    double t0 = now_ms();
+    while (rgl_held_reads() < 1 && now_ms() - t0 < 2000)
+        usleep(1000);
+    CHECK(rgl_held_reads() >= 1);
+    bs_textures_begin_frame(tc, now_ms(), 3.0); /* the next screen */
+    CHECK(bs_textures_get(tc, "next-screen", BS_ART_CARD) == NULL);
+    bs_textures_end_frame(tc);
+    glFinish();
+    rgl_hold(false);
+    bool asked = idle_pumps_ask_for_a_frame(tc, 1000);
+    int w = asked ? frames_until_drawn(tc, "next-screen") : 0;
+    fprintf(stderr, "  %s: six offscreen loads ahead of a visible poster: a pump asked for a frame: %s; then %d px "
+                    "wide\n",
+            thread ? "upload thread" : "loop uploads", asked ? "yes" : "no", w);
+    CHECK(asked);
+    CHECK(w > 160);
+    bs_textures_destroy(tc);
+}
+
+static void case_offscreen_loads_free_places_for_a_frame(void) { offscreen_loads_free_places_for_a_frame(false); }
+static void case_offscreen_loads_free_places_for_a_frame_thread(void)
+{
+    if (!upload_thread_possible())
+        return;
+    int before = atomic_load(&rgl_thread_contexts);
+    offscreen_loads_free_places_for_a_frame(true);
+    check_thread_ran(before);
+}
+
+/* The same six offscreen loads with nothing visible waiting: they finish
+ * while idle and ask for no frame (ADR 4: no wake without demand). */
+static void case_offscreen_loads_alone_ask_for_no_frame(void)
+{
+    bs_textures *tc = new_textures();
+    rgl_hold(true);
+    char h[32];
+    bs_textures_set_framebuffer(tc, 3840, 2160);
+    bs_textures_begin_frame(tc, now_ms(), 3.0);
+    for (int i = 0; i < BS_TEXSCHED_MAX_QUEUED; i++) {
+        snprintf(h, sizeof h, "held-alone%d", i);
+        bs_textures_get(tc, h, BS_ART_CARD);
+    }
+    bs_textures_end_frame(tc);
+    glFinish();
+    double t0 = now_ms();
+    while (rgl_held_reads() < 1 && now_ms() - t0 < 2000)
+        usleep(1000);
+    bs_textures_begin_frame(tc, now_ms(), 3.0); /* a screen with no art */
+    bs_textures_end_frame(tc);
+    glFinish();
+    rgl_hold(false);
+    bool asked = idle_pumps_ask_for_a_frame(tc, 500);
+    fprintf(stderr, "  six offscreen loads, nothing visible waiting: a pump asked for a frame: %s\n",
+            asked ? "yes" : "no");
+    CHECK(!asked);
     bs_textures_destroy(tc);
 }
 
@@ -1733,6 +1842,7 @@ typedef struct gl_case {
 } gl_case;
 
 static const gl_case cases[] = {
+    {"prewarm_keeps_its_programs", case_prewarm_keeps_its_programs, NULL},
     {"text_control_chars", case_text_control_chars, NULL},
     {"text_latin", case_text_latin, NULL},
     {"text_other_scripts", case_text_other_scripts, "UR-18"},
@@ -1752,6 +1862,9 @@ static const gl_case cases[] = {
     {"too_small_load_asks_for_a_frame", case_too_small_load_asks_for_a_frame, NULL},
     {"too_small_load_asks_for_a_frame_thread", case_too_small_load_asks_for_a_frame_thread, NULL},
     {"missing_loads_free_places_for_a_frame", case_missing_loads_free_places_for_a_frame, NULL},
+    {"offscreen_loads_free_places_for_a_frame", case_offscreen_loads_free_places_for_a_frame, NULL},
+    {"offscreen_loads_free_places_for_a_frame_thread", case_offscreen_loads_free_places_for_a_frame_thread, NULL},
+    {"offscreen_loads_alone_ask_for_no_frame", case_offscreen_loads_alone_ask_for_no_frame, NULL},
     {"search_poster_own_entry", case_search_poster_own_entry, NULL},
     {"bad_file", case_bad_file, NULL},
     {"program_cache_sweeps_temps", case_program_cache_sweeps_temps, NULL},

@@ -140,7 +140,8 @@ bool bs_textures_uploads_pending(bs_textures *tc);
  * and uploads under budget_ms without drawing (glFlush, no swap); true if
  * art drawn in the last frame became ready, or came back too small or
  * missing (only a frame loads it again or uses the freed loader place),
- * so a frame is due. */
+ * or any load finished while art the last frame drew waits for a loader
+ * place (Codex R3U-1), so a frame is due. */
 bool bs_textures_pump(bs_textures *tc, double now_ms, double budget_ms);
 /* The framebuffer art is drawn on: it is decoded at the size it is drawn
  * at there (texture_rules.h; BIGSCREEN_ART_FIT=0: full size). Before

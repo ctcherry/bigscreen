@@ -148,7 +148,8 @@ static const char *const episode_key_moves[] = {
 };
 #undef OLD_IS_NEWER
 
-bool bs_state_record_episode_sightings(sqlite3 *db, const bs_episode_list *episodes, int64_t now_ms, char **error)
+bool bs_state_record_episode_sightings(sqlite3 *db, const bs_episode_list *episodes, int64_t now_ms, bool *watch_moved,
+                                       char **error)
 {
     *error = NULL;
     enum { MOVES = sizeof episode_key_moves / sizeof episode_key_moves[0] };
@@ -164,6 +165,9 @@ bool bs_state_record_episode_sightings(sqlite3 *db, const bs_episode_list *episo
             bs_db_bind_text(move[k], 1, e->key);
             bs_db_bind_text(move[k], 2, e->fallback_key);
             ok = sqlite3_step(move[k]) == SQLITE_DONE;
+            /* The first three are Watch State's (Codex R3C-2). */
+            if (ok && k < 3 && sqlite3_changes(db) > 0)
+                *watch_moved = true;
             sqlite3_reset(move[k]);
         }
     }

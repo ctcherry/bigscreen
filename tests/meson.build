@@ -344,8 +344,19 @@ if host_system == 'windows'
   # split_writer.exe: bigscreen.exe's stand-in for a line whose "é" comes
   # in two writes (test_cli_launcher_win32).
   split_writer = executable('split_writer', files('cli/split_writer_win32.c'))
-  cli_depends += [fake_instance_app, bigscreen_com, crash_exe, split_writer]
+  # launcher_race.com: bigscreen.com built with RELAY_TEST_EVENTS, named
+  # events by which a test orders the two shared relays (a turn to write,
+  # the lock found held, the write) and shows the turn and the write are
+  # one step (Codex R3L-4 and R4B-2, tickets 230 and 239). Never shipped.
+  launcher_race = executable('launcher_race', files('../src/cli/launcher_win32.c'),
+    name_suffix: 'com',
+    c_args: ['-DRELAY_TEST_EVENTS'],
+    link_args: ['-municode'],
+    win_subsystem: 'console',
+  )
+  cli_depends += [fake_instance_app, bigscreen_com, crash_exe, split_writer, launcher_race]
   cli_env += {
+    'LAUNCHER_RACE_BIN': host_drive + launcher_race.full_path(),
     'SPLIT_WRITER_BIN': host_drive + split_writer.full_path(),
     'FAKE_APP_BIN': host_drive + fake_instance_app.full_path(),
     'BIGSCREEN_COM': host_drive + bigscreen_com.full_path(),
@@ -360,10 +371,15 @@ endif
 # app (fake_supervised_app.c), for test_cli_supervisor. `display-modes`
 # with no compositor to reach (test_cli_display_modes_linux).
 if host_system == 'linux'
-  cli_tests += ['test_cli_flatpak_linux', 'test_cli_supervisor', 'test_cli_display_modes_linux']
+  cli_tests += ['test_cli_flatpak_linux', 'test_cli_supervisor', 'test_cli_display_modes_linux',
+                'test_cli_harness_linux']
+  # Built with check.sh's asan stage's pointer-compare, it also makes an
+  # invalid pointer pair on request (test_cli_harness_linux, Codex R3U-2).
+  fake_app_args = get_option('c_args').contains('-fsanitize=pointer-compare') ? ['-DBS_TEST_POINTER_COMPARE'] : []
   fake_supervised_app = executable('fake_supervised_app', files('cli/fake_supervised_app.c'),
     include_directories: src_inc,
     dependencies: [watcher_dep, instance_dep],
+    c_args: fake_app_args,
   )
   cli_depends += [fake_supervised_app]
   cli_env += {'FAKE_APP_BIN': fake_supervised_app.full_path()}

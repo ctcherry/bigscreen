@@ -223,24 +223,22 @@ static void test_a_lost_display_alone_is_not_reported(void)
 
 static void test_the_core_is_told_once_per_change(void)
 {
-    int core = 0;
     bs_loop_told t = {0};
-    CHECK(bs_loop_presenting_tell(&t, &core, true) == BS_LOOP_TELL_NOTHING); /* starts out presenting */
-    CHECK(bs_loop_presenting_tell(&t, &core, false) == BS_LOOP_TELL_NOT_PRESENTING);
-    CHECK(bs_loop_presenting_tell(&t, &core, false) == BS_LOOP_TELL_NOTHING);
-    CHECK(bs_loop_presenting_tell(&t, &core, true) == BS_LOOP_TELL_PRESENTING);
-    CHECK(bs_loop_presenting_tell(&t, &core, true) == BS_LOOP_TELL_NOTHING);
+    CHECK(bs_loop_presenting_tell(&t, 1, true) == BS_LOOP_TELL_NOTHING); /* starts out presenting */
+    CHECK(bs_loop_presenting_tell(&t, 1, false) == BS_LOOP_TELL_NOT_PRESENTING);
+    CHECK(bs_loop_presenting_tell(&t, 1, false) == BS_LOOP_TELL_NOTHING);
+    CHECK(bs_loop_presenting_tell(&t, 1, true) == BS_LOOP_TELL_PRESENTING);
+    CHECK(bs_loop_presenting_tell(&t, 1, true) == BS_LOOP_TELL_NOTHING);
 }
 
 static void test_a_new_core_starts_out_presenting(void)
 {
     /* Try again while hidden: the new core is told, the old one's state
      * is not carried over. */
-    int a = 0, b = 0, c = 0;
     bs_loop_told t = {0};
-    CHECK(bs_loop_presenting_tell(&t, &a, false) == BS_LOOP_TELL_NOT_PRESENTING); /* hidden from the first pass */
-    CHECK(bs_loop_presenting_tell(&t, &b, false) == BS_LOOP_TELL_NOT_PRESENTING);
-    CHECK(bs_loop_presenting_tell(&t, &c, true) == BS_LOOP_TELL_NOTHING);
+    CHECK(bs_loop_presenting_tell(&t, 1, false) == BS_LOOP_TELL_NOT_PRESENTING); /* hidden from the first pass */
+    CHECK(bs_loop_presenting_tell(&t, 2, false) == BS_LOOP_TELL_NOT_PRESENTING);
+    CHECK(bs_loop_presenting_tell(&t, 3, true) == BS_LOOP_TELL_NOTHING);
 }
 
 int main(void)

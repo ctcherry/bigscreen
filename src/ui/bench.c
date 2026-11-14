@@ -755,7 +755,9 @@ static bool run_step(bs_bench *b, bs_core *core, const step *s, double now)
         if (bs_bench_held_done(bs_core_model(core), (bs_action)s->arg))
             break; /* already there: a Left now is the rail, an Up the header */
         uint64_t rev = bs_core_model(core)->revision;
-        bs_core_on_held_action(core, "bench", (bs_action)s->arg, true);
+        /* Watched: one repeat a tick, so a hitch's catch-up can't pass
+         * the guard before the next poll (ticket 235). */
+        bs_core_on_held_action_watched(core, "bench", (bs_action)s->arg);
         b->guarded_hold = s->arg;
         input_sent(b, core, rev, now);
         break;
@@ -877,7 +879,8 @@ bool bs_bench_poll(bs_bench *b, bs_core *core, double now)
     if (b->guarded_hold >= 0 && bs_bench_held_done(bs_core_model(core), (bs_action)b->guarded_hold)) {
         /* The row's first card (Left) or the grid's top row (Up): let go
          * before the next repeat (62.5 ms apart at the fastest; the loop
-         * polls every pass) takes it to the rail or the header. */
+         * polls every pass, and a watched hold sends at most one repeat a
+         * tick, ticket 235) takes it to the rail or the header. */
         bs_core_on_held_action(core, "bench", (bs_action)b->guarded_hold, false);
         b->guarded_hold = -1;
     }

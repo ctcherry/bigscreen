@@ -303,6 +303,7 @@ void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs
     if (!bs_db_begin(db, &out->error))
         goto done;
     sqlite3_int64 changes = sqlite3_total_changes64(db);
+    bool watch_moved = false;
     bool ok = bs_catalog_replace_series(db, &sync->series, &out->changed, &out->error);
     for (size_t i = 0; ok && i < sync->wanted_count; i++) {
         const wanted_series *w = &sync->wanted[i];
@@ -310,7 +311,7 @@ void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs
             continue;
         bool changed = false;
         ok = bs_catalog_replace_episodes(db, &w->episodes, &changed, &out->error) &&
-             bs_state_record_episode_sightings(db, &w->episodes, now_ms, &out->error);
+             bs_state_record_episode_sightings(db, &w->episodes, now_ms, &watch_moved, &out->error);
         /* A Series re-fetched with nothing new (most of a full sweep) isn't a
          * change: no screen reloads for it. bs_catalog_replace_series has
          * already listed it if its record changed. */
@@ -333,6 +334,7 @@ void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs
     }
     out->ok = true;
     out->repaired = repairing;
+    out->watch_moved = watch_moved;
 done:
     if (!out->ok)
         BS_LOG_W("sync", "Sonarr sync failed; keeping the last good catalog: %s", out->error);

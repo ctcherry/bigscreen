@@ -144,15 +144,24 @@ static bool same_mode(const bs_display_os_mode *x, const bs_display_os_mode *y)
 
 /* Runs a switch (mode) or a restore (NULL) and queues its answer. A switch
  * to what find_mode just gave for the same Display uses its read; any
- * other lists the modes here, once. A restore needs the names alone. */
+ * other lists the modes here, once. A restore needs the names alone.
+ *
+ * find_mode's read is taken out of `os` before Windows is called: a
+ * WM_ENDSESSION delivered inside ChangeDisplaySettingsExW runs Settle,
+ * whose restore comes back in here (Codex R3L-1), and must not free the
+ * list this call is still using. */
 static uint32_t change(bs_display_os *os, const char *display, const bs_display_os_mode *mode)
 {
+    bs_display_win32_list kept = os->found;
+    const bs_display_win32 *kept_display = os->found_display;
+    os->found = (bs_display_win32_list){0};
+    os->found_display = NULL;
     bs_display_win32_list list = {0};
     const bs_display_win32 *d = NULL;
     int pick = -1;
-    if (mode && os->found_display && same_mode(mode, &os->found_mode) &&
-        bs_display_win32_find(&os->found, display) == os->found_display) {
-        d = os->found_display;
+    if (mode && kept_display && same_mode(mode, &os->found_mode) &&
+        bs_display_win32_find(&kept, display) == kept_display) {
+        d = kept_display;
         pick = os->found_pick;
     } else if (mode) {
         bs_display_win32_list_read(&list);
@@ -179,7 +188,7 @@ static uint32_t change(bs_display_os *os, const char *display, const bs_display_
             os->wake();
     }
     bs_display_win32_list_free(&list);
-    forget_found(os);
+    bs_display_win32_list_free(&kept);
     return id;
 }
 

@@ -113,6 +113,14 @@ void bs_input_mapper_on_key(bs_input_mapper *m, const bs_raw_key *key, int64_t n
  * short release, show_help when held to BS_LONG_PRESS_MS. */
 void bs_input_mapper_on_held(bs_input_mapper *m, const char *source, bs_action action, bool down, int64_t now_ms,
                              bs_input_emit_fn emit, void *user);
+/* bs_input_mapper_on_held's down for a hold whose sender lets it go by
+ * watching the model between ticks (the bench's guarded holds, ticket
+ * 235): at most one REPEAT a tick, so a stall's catch-up can't carry focus
+ * past where the sender would let go. Repeats missed in a stall are
+ * dropped, the next one due a period from now. No long-press; released
+ * with bs_input_mapper_on_held(..., false). */
+void bs_input_mapper_on_held_watched(bs_input_mapper *m, const char *source, bs_action action, int64_t now_ms,
+                                     bs_input_emit_fn emit, void *user);
 /* The window lost the keyboard: every held key is let go of. A repeating
  * key emits its RELEASE; a select waiting for its release is dropped
  * without firing its tap or its long-press Menu (a remote key with no

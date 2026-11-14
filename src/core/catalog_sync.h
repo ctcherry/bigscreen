@@ -49,6 +49,10 @@ typedef struct bs_sync_result {
      * saved one, ADR 0009), so it may have written Arrivals the screens
      * don't show yet although `changed` is empty (Codex R2D3). */
     bool repaired;
+    /* The carry-over moved or merged Watch State rows from fallback keys
+     * (state.c), which the screens show although `changed` (which also
+     * asks for art) may be empty (Codex R3C-2). Sonarr only. */
+    bool watch_moved;
 } bs_sync_result;
 
 /* An empty reply (code review CD-11). A source whose catalog table has

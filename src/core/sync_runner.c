@@ -416,19 +416,24 @@ static void finish_quick_check(bs_sync_runner *r, bs_source_kind kind, bs_http_r
          * catalog.db, so a light sync that fails, or waits past a restart,
          * still fetches them. */
         char *mark_error = NULL;
+        bool marked = true;
         if (named.count && !bs_catalog_want_series(r->db, named.items, named.count, &mark_error)) {
-            /* The check still moves past these records, so a light sync
-             * could skip the Series for good: a sweep fetches every one
-             * (Codex R2D2). */
+            /* A light sync could skip the Series for good: a sweep fetches
+             * every one (Codex R2D2). That is only in memory, and a film
+             * holds it back, so the check also ends as failed for the
+             * history cursor: `since` isn't stored past these records, and
+             * the next check (after a restart too) sees them again and
+             * retries the mark (Codex R3C-3). */
             BS_LOG_W("sync", "Sonarr: couldn't mark the Series history named, so a full sweep is next: %s",
                      mark_error);
             r->sources[kind].next = CHECK_FULL;
+            marked = false;
         }
         free(mark_error);
         if (found && !r->sources[kind].next)
             r->sources[kind].next = CHECK_LIGHT; /* escalates at once */
         r->cb.source_recovered(r->cb.ctx, kind);
-        check_ended(r, kind, true, false);
+        check_ended(r, kind, marked, false);
     } else {
         r->cb.source_problem(r->cb.ctx, kind, error);
         check_ended(r, kind, false, false);
@@ -565,7 +570,7 @@ static void finish_sonarr_sync(bs_sync_runner *r)
         if (whole)
             bs_catalog_record_sync(r->db, "sonarr", wall_now(r));
         int64_t notified = monotonic_now(r);
-        if (result.changed.count || result.repaired)
+        if (result.changed.count || result.repaired || result.watch_moved)
             r->cb.data_changed(r->cb.ctx);
         BS_LOG_I("sync",
                  "Sonarr %s: %zu Series, Episodes fetched for %zu (%zu failed), %zu Episodes; %zu changed;"

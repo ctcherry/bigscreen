@@ -616,6 +616,33 @@ static void test_a_select_from_enter_is_marked(void)
     rig_free(r);
 }
 
+/* Ticket 235: after a 1 s stall a held button catches up with up to 4
+ * repeats in one tick; a watched hold (the bench's guarded ones) sends one,
+ * so its sender sees the model between every move. Both repeat on from
+ * there at the usual rate. */
+static void test_a_watched_hold_sends_one_repeat_a_tick_after_a_stall(void)
+{
+    for (int watched = 0; watched < 2; watched++) {
+        rig *r = rig_new(NULL);
+        if (watched)
+            bs_input_mapper_on_held_watched(r->m, "bench", BS_ACTION_UP, r->now, record, &r->out);
+        else
+            bs_input_mapper_on_held(r->m, "bench", BS_ACTION_UP, true, r->now, record, &r->out);
+        run_to(r, BS_REPEAT_DELAY_MS + 10);
+        CHECK_INT((int)count(&r->out, BS_ACTION_UP, BS_ACTION_REPEAT), 1);
+        r->out.n = 0;
+        r->now += 1000; /* a stall */
+        bs_input_mapper_tick(r->m, r->now, &r->ctx, record, &r->out);
+        CHECK_INT((int)count(&r->out, BS_ACTION_UP, BS_ACTION_REPEAT), watched ? 1 : 4);
+        r->out.n = 0;
+        run_to(r, r->now + 1000 / BS_REPEAT_RATE_HZ);
+        CHECK_INT((int)count(&r->out, BS_ACTION_UP, BS_ACTION_REPEAT), 1);
+        bs_input_mapper_on_held(r->m, "bench", BS_ACTION_UP, false, r->now, record, &r->out);
+        CHECK_INT((int)count(&r->out, BS_ACTION_UP, BS_ACTION_RELEASE), 1);
+        rig_free(r);
+    }
+}
+
 static void test_toggle_fullscreen_is_f_and_can_be_remapped(void)
 {
     rig *r = rig_new(NULL);
@@ -916,6 +943,7 @@ int main(void)
     RUN(test_the_last_key_says_what_it_came_to);
     RUN(test_a_select_from_enter_is_marked);
     RUN(test_the_error_page_always_takes_enter_escape_and_the_arrows);
+    RUN(test_a_watched_hold_sends_one_repeat_a_tick_after_a_stall);
     RUN(test_toggle_fullscreen_is_f_and_can_be_remapped);
     RUN(test_show_help_is_question_mark_and_f1);
     RUN(test_in_text_mode_question_mark_types_and_f1_opens_help);

@@ -14,6 +14,7 @@
 #include "core/util.h"
 #include "platform/switches.h"
 #include "ui/cold_start.h"
+#include "ui/gfx_testing.h"
 #include "ui/icons.h"
 #include "ui/mono.h"
 #include "ui/program_cache.h"
@@ -94,8 +95,13 @@ static struct {
 } B;
 
 /* The base programs, by layer list ("i0r0" = image on unit 0 covering by
- * rect 0, "hr1"/"vr1" = gradient across/down by rect 1). */
-#define BASE_PROGS 24
+ * rect 0, "hr1"/"vr1" = gradient across/down by rect 1). Room for the whole
+ * warm-up list (prewarm_sigs) and BASE_PROGS_SPARE lists drawn outside it,
+ * checked where the list is: a full cache replaces its last slot, so one
+ * slot short and the warm-up pushes out a list it warmed, which is then
+ * linked inside the frame that draws it (Codex R4A-1). */
+#define BASE_PROGS 40
+#define BASE_PROGS_SPARE 8
 typedef struct base_prog {
     char sig[64];
     GLuint prog;
@@ -504,6 +510,7 @@ static void base_source(char *src, size_t size, const int *kinds, const int *uni
 }
 
 static bool in_prewarm(const char *sig); /* the warm-up list, below */
+static int base_builds; /* programs built, for gfx_testing.h */
 
 static const base_prog *base_program(const char *sig, const int *kinds, const int *units, const int *rects,
                                      const bool *lods, int n, int nrects)
@@ -518,6 +525,7 @@ static const base_prog *base_program(const char *sig, const int *kinds, const in
     base_source(src, sizeof src, kinds, units, rects, lods, n, nrects);
     char *error = NULL;
     double t0 = bs_mono_ms();
+    base_builds++;
     GLuint prog = link(base_vs_src, src, &error);
     BS_LOG_D("ui", "base program \"%s\" linked in %.1f ms%s", sig, bs_mono_ms() - t0,
              in_prewarm(sig) ? "" : " (not in the warm-up list)");
@@ -565,8 +573,9 @@ static const base_prog *base_program(const char *sig, const int *kinds, const in
  * that line. */
 static const char *const prewarm_sigs[] = {
     /* Browse: the backdrop alone, a cross-fade, the tint alone, the
-     * stand-in and fades to or from it. */
-    "i0r0", "i0r0i1r0", "", "b0r0", "i0r0b1r1", "b0r0i1r1",
+     * stand-in and fades to or from it, or from one stand-in to the next
+     * (Codex R3P-3). */
+    "i0r0", "i0r0i1r0", "", "b0r0", "i0r0b1r1", "b0r0i1r1", "b0r0b1r0",
     /* The Series page's first frames, Search with typed text. */
     "vr0", "i0r0vr1", "i0r0hr1",
     /* Playback: the overlay's scrim, its controls, the hold over the
@@ -574,7 +583,19 @@ static const char *const prewarm_sigs[] = {
      * the art arrives, so each order it can take: with both, one or none
      * of the leading gradients ("i0r0hr1" above is the last). */
     "hr0", "vr0vr1", "hr0hr0", "hr0hr0i0r1hr0", "hr0i0r1hr0",
+    /* The Series page and Search over the stand-in, and their cross-fade
+     * to the fanart: the fanart slower than BS_BACKDROP_STANDIN_DELAY_MS
+     * (Codex R3P-3). */
+    "b0r0vr1", "b0r0i1r1vr2", "b0r0hr1", "b0r0i1r1hr2",
+    /* The hold over the stand-in, its cross-fade to the fanart, and both
+     * (or the hold with neither yet) in the fade through black as
+     * playback starts (Codex R3P-3). */
+    "hr0b0r1hr0", "hr0b0r1i1r2hr0", "hr0hr0b0r1hr0", "hr0hr0b0r1i1r2hr0", "hr0hr0hr0",
+    /* The overlay's controls opened during that fade (Codex R3P-3). */
+    "hr0vr1vr2",
 };
+_Static_assert(sizeof prewarm_sigs / sizeof *prewarm_sigs + BASE_PROGS_SPARE <= BASE_PROGS,
+               "the base program cache must hold the warm-up list with room to spare (BASE_PROGS)");
 
 static bool in_prewarm(const char *sig)
 {
@@ -662,6 +683,29 @@ bool bs_gfx_prewarm(void)
         break; /* one a call */
     }
     return prewarmed < n_sigs;
+}
+
+/* gfx_testing.h */
+int bs_gfx_prewarm_list(const char *const **sigs)
+{
+    *sigs = prewarm_sigs;
+    return (int)(sizeof prewarm_sigs / sizeof *prewarm_sigs);
+}
+
+int bs_gfx_base_builds(void)
+{
+    return base_builds;
+}
+
+bool bs_gfx_base_lookup(const char *sig)
+{
+    int kinds[BASE_MAX], units[BASE_MAX], rects[BASE_MAX], n, nr;
+    bool lods[BASE_MAX];
+    if (!sig_parse(sig, kinds, units, rects, lods, &n, &nr))
+        return false;
+    bool found = base_program(sig, kinds, units, rects, lods, n, nr) != NULL;
+    glUseProgram(G.prog);
+    return found;
 }
 
 /* How much bigger than the images the quad must be for premix to pay

@@ -950,7 +950,7 @@ static void check_vsync_lie(loop *L, double now)
  * out presenting. */
 static void tell_presenting(loop *L, const bs_loop_inputs *in)
 {
-    bs_loop_tell tell = bs_loop_presenting_tell(&L->presenting, L->core, bs_loop_presenting(in));
+    bs_loop_tell tell = bs_loop_presenting_tell(&L->presenting, bs_core_id(L->core), bs_loop_presenting(in));
     if (tell == BS_LOOP_TELL_NOTHING)
         return;
     core_enter(L);
