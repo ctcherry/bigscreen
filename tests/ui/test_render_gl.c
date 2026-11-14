@@ -52,6 +52,7 @@
 #include "ui/renderer.h"
 #include "ui/text.h"
 #include "ui/texture_rules.h"
+#include "ui/texture_sched.h"
 #include "ui/textures.h"
 #include "ui/textures_stats.h"
 #include "ui/upload_loop.h"
@@ -867,6 +868,133 @@ static void fb_grows_uploading(bs_art_variant v, double budget)
 static void case_fb_grows_uploading(void) { fb_grows_uploading(BS_ART_BACKDROP, 1.0); }
 static void case_fb_grows_fenced(void) { fb_grows_uploading(BS_ART_CARD, 50.0); }
 
+/* ---- textures.c: completions that leave visible art unfinished (Codex R2T-1) - */
+
+/* The idle loop after a frame: it pumps while uploads are pending and
+ * otherwise sleeps (a finished load wakes it), here for `ms`. Whether a
+ * pump said a frame is due. */
+static bool idle_pumps_ask_for_a_frame(bs_textures *tc, double ms)
+{
+    double t0 = now_ms();
+    while (now_ms() - t0 < ms) {
+        if (bs_textures_uploads_pending(tc) && bs_textures_pump(tc, now_ms(), BS_UPLOAD_BUDGET_IDLE_MS))
+            return true;
+        usleep(2000);
+    }
+    return false;
+}
+
+/* Frames at 3840x2160 drawing h until its art is there: its width, or 0. */
+static int frames_until_drawn(bs_textures *tc, const char *h)
+{
+    for (int f = 0; f < 200; f++) {
+        bs_textures_set_framebuffer(tc, 3840, 2160);
+        bs_textures_begin_frame(tc, now_ms(), 50.0);
+        const bs_texture *t = bs_textures_get(tc, h, BS_ART_CARD);
+        bs_textures_end_frame(tc);
+        glFinish();
+        if (t)
+            return t->w;
+        usleep(4000);
+    }
+    return 0;
+}
+
+/* A poster uploading on the loop at 1280x720 (whole, waiting on its
+ * fence) when the framebuffer grows: the grow frame saw it in flight, then
+ * a pump retires it as too small and it goes back to E_WANTED. Only a
+ * frame dispatches it, so that pump must ask for one. */
+static void case_too_small_upload_asks_for_a_frame(void)
+{
+    bs_textures *tc = new_textures();
+    bs_textures_set_framebuffer(tc, 1280, 720);
+    bs_textures_begin_frame(tc, now_ms(), 3.0);
+    bs_textures_get(tc, "strand-upload", BS_ART_CARD);
+    bs_textures_end_frame(tc);
+    glFinish();
+    double t0 = now_ms();
+    while (!bs_textures_uploads_pending(tc) && now_ms() - t0 < 2000)
+        usleep(2000);
+    bs_textures_begin_frame(tc, now_ms(), 50.0); /* its upload, still at 1280x720 */
+    CHECK(bs_textures_get(tc, "strand-upload", BS_ART_CARD) == NULL);
+    bs_textures_end_frame(tc);
+    bs_textures_set_framebuffer(tc, 3840, 2160); /* as the grow frame does, its fence not seen yet */
+    glFinish();
+    bool asked = idle_pumps_ask_for_a_frame(tc, 500);
+    int w = asked ? frames_until_drawn(tc, "strand-upload") : 0;
+    fprintf(stderr, "  retired too small while idle: a pump asked for a frame: %s; then %d px wide\n",
+            asked ? "yes" : "no", w);
+    CHECK(asked);
+    CHECK(w > 160);
+    bs_textures_destroy(tc);
+}
+
+/* A load dispatched at 1280x720 whose read is slow comes back after the
+ * framebuffer grew (decoded on the loop path, uploaded on the upload
+ * thread): too small, back to E_WANTED in the pump. */
+static void too_small_load_asks_for_a_frame(bool thread)
+{
+    rgl_upload_contexts = thread;
+    bs_textures *tc = new_textures();
+    rgl_upload_contexts = false;
+    rgl_hold(true);
+    bs_textures_set_framebuffer(tc, 1280, 720);
+    bs_textures_begin_frame(tc, now_ms(), 3.0);
+    bs_textures_get(tc, "held-strand-load", BS_ART_CARD);
+    bs_textures_end_frame(tc);
+    glFinish();
+    double t0 = now_ms();
+    while (rgl_held_reads() < 1 && now_ms() - t0 < 2000)
+        usleep(1000);
+    CHECK_INT(rgl_held_reads(), 1);
+    bs_textures_set_framebuffer(tc, 3840, 2160); /* the grow frame saw it queued */
+    rgl_hold(false);
+    bool asked = idle_pumps_ask_for_a_frame(tc, 1000);
+    int w = asked ? frames_until_drawn(tc, "held-strand-load") : 0;
+    fprintf(stderr, "  %s: a load back too small while idle: a pump asked for a frame: %s; then %d px wide\n",
+            thread ? "upload thread" : "loop uploads", asked ? "yes" : "no", w);
+    CHECK(asked);
+    CHECK(w > 160);
+    bs_textures_destroy(tc);
+}
+
+static void case_too_small_load_asks_for_a_frame(void) { too_small_load_asks_for_a_frame(false); }
+static void case_too_small_load_asks_for_a_frame_thread(void) { too_small_load_asks_for_a_frame(true); }
+
+/* Seven posters on screen in one frame: six with no file take the six
+ * loader places, the seventh waits as E_WANTED. The six come back
+ * missing while idle, which frees the places, so a pump asks for a frame;
+ * that frame dispatches the seventh, and its art comes. */
+static void case_missing_loads_free_places_for_a_frame(void)
+{
+    bs_textures *tc = new_textures();
+    char h[32];
+    tex_begin(tc, 3.0);
+    for (int i = 0; i < BS_TEXSCHED_MAX_QUEUED; i++) {
+        snprintf(h, sizeof h, "missing-place%d", i);
+        bs_textures_get(tc, h, BS_ART_CARD);
+    }
+    bs_textures_get(tc, "seventh", BS_ART_CARD);
+    tex_end(tc);
+    bool asked = idle_pumps_ask_for_a_frame(tc, 500);
+    const bs_texture *t = NULL;
+    for (int f = 0; asked && !t && f < 200; f++) {
+        tex_begin(tc, 50.0);
+        for (int i = 0; i < BS_TEXSCHED_MAX_QUEUED; i++) {
+            snprintf(h, sizeof h, "missing-place%d", i);
+            bs_textures_get(tc, h, BS_ART_CARD);
+        }
+        t = bs_textures_get(tc, "seventh", BS_ART_CARD);
+        tex_end(tc);
+        usleep(4000);
+    }
+    fprintf(stderr, "  six missing ahead of a poster: a pump asked for a frame: %s; the poster drawn: %s\n",
+            asked ? "yes" : "no", t ? "yes" : "no");
+    CHECK(asked);
+    CHECK(t != NULL);
+    bs_textures_destroy(tc);
+}
+
 /* ---- textures.c: Search's posters apart from the grids' (UR-15) ---------- */
 
 /* One handle drawn as a grid poster and as a Search result at 1080p: two
@@ -1461,6 +1589,10 @@ static const gl_case cases[] = {
     {"fb_grows_thread", case_fb_grows_thread, NULL},
     {"fb_grows_uploading", case_fb_grows_uploading, NULL},
     {"fb_grows_fenced", case_fb_grows_fenced, NULL},
+    {"too_small_upload_asks_for_a_frame", case_too_small_upload_asks_for_a_frame, NULL},
+    {"too_small_load_asks_for_a_frame", case_too_small_load_asks_for_a_frame, NULL},
+    {"too_small_load_asks_for_a_frame_thread", case_too_small_load_asks_for_a_frame_thread, NULL},
+    {"missing_loads_free_places_for_a_frame", case_missing_loads_free_places_for_a_frame, NULL},
     {"search_poster_own_entry", case_search_poster_own_entry, NULL},
     {"bad_file", case_bad_file, NULL},
     {"pool_bytes", case_pool_bytes, NULL},

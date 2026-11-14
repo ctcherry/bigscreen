@@ -113,7 +113,7 @@ struct bs_textures {
     int load_fb_w, load_fb_h; /* the same, for the loaders (under tc->lock) */
     double now_ms;            /* this frame's */
     size_t decoded_bytes;     /* pixels waiting for their upload (E_DECODED, and cur) */
-    size_t ready_shown;       /* became ready while on screen, since the last frame or pump */
+    size_t ready_shown;       /* became ready (or came back unfinished) while on screen, since the last frame or pump */
     bool pump_blocked;        /* the last pump could do nothing; cleared by a frame (bs_fit_pump_blocked) */
     bs_textures_stats *stats;  /* for the exit log and --bench (textures_stats.h) */
     bool directed;                /* direction-aware prefetch, now */
@@ -392,6 +392,17 @@ static void became_ready(bs_textures *tc, entry *e, double now_ms)
     }
     e->asked_ms = 0;
     e->card = false;
+}
+
+/* A completion left art the last frame drew unfinished: too small, back
+ * to E_WANTED, or missing, which frees a loader place for art still
+ * E_WANTED. Only a frame dispatches and hurries, and a loader's wake
+ * draws none, so the pump asks for one frame (Codex R2T-1; ADR 4: one
+ * frame, no spin). */
+static void unfinished_on_screen(bs_textures *tc, const entry *e)
+{
+    if (e->item.drawn == tc->frame)
+        tc->ready_shown++;
 }
 
 /* New storage made on the loop for e (ticket 41): logged when slow or in
@@ -825,6 +836,7 @@ static bool loop_uploads(bs_textures *tc, double t0_frame, double now_ms, double
             e->state = E_WANTED;
             e->gone = G_FB;
             e->gone_frame = tc->frame;
+            unfinished_on_screen(tc, e);
             continue;
         }
         became_ready(tc, e, now_ms);
@@ -1232,6 +1244,7 @@ static bool take_loads(bs_textures *tc, double now_ms, double budget_ms, bs_tfra
             e->state = E_MISSING;
             bs_textures_stats_count(tc->stats, e->bad ? BS_TSTAT_BAD_FILES : BS_TSTAT_MISSING, 1);
             e->asked_ms = 0;
+            unfinished_on_screen(tc, e);
             break;
         case BS_TEXSCHED_AGAIN:
             e->state = E_WANTED;
@@ -1242,6 +1255,7 @@ static bool take_loads(bs_textures *tc, double now_ms, double budget_ms, bs_tfra
                     free_pixels(tc, &e->load.pixels);
                 e->gone = G_FB;
                 e->gone_frame = tc->frame;
+                unfinished_on_screen(tc, e);
             } else {
                 /* No file, but the Artwork Pipeline said it wrote one
                  * meanwhile: a frame asks for it again. Today only a frame
