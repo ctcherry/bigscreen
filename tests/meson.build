@@ -460,7 +460,7 @@ endforeach
 mpv_lazy_os = host_system == 'windows' ? files('../src/ui/dynlib_win32.c') : files('../src/ui/dynlib_posix.c')
 test_mpv_lazy = executable('test_mpv_lazy', files('ui/test_mpv_lazy.c', '../src/ui/mpv_lazy.c') + mpv_lazy_os,
   include_directories: src_inc,
-  dependencies: [core_dep, mpv_dep.partial_dependency(compile_args: true, includes: true)] +
+  dependencies: [core_dep, osfile_dep, threads_dep, mpv_dep.partial_dependency(compile_args: true, includes: true)] +
                 (host_system == 'windows' ? [] : [dependency('dl')]),
 )
 # The pad watcher thread (Linux only): pads removed while events arrive,
@@ -475,6 +475,10 @@ if host_system == 'linux'
 endif
 
 test('test_mpv_lazy', test_mpv_lazy, suite: 'ui',
+  env: host_system == 'windows' ? {'WINEPATH': host_drive + (mpv_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
+)
+# Opened ahead of the first Play on its own thread (ticket 226).
+test('test_mpv_lazy_preload', test_mpv_lazy, suite: 'ui', args: ['preload'],
   env: host_system == 'windows' ? {'WINEPATH': host_drive + (mpv_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
 )
 

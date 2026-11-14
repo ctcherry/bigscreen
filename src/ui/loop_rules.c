@@ -60,3 +60,10 @@ bs_loop_tell bs_loop_presenting_tell(bs_loop_told *t, uint64_t core_id, bool pre
     t->presenting = presenting;
     return presenting ? BS_LOOP_TELL_PRESENTING : BS_LOOP_TELL_NOT_PRESENTING;
 }
+
+bool bs_loop_mpv_preload_due(double first_frame_ms, bool settled, bool drawing, bool uploads_pending, double now_ms)
+{
+    if (first_frame_ms <= 0)
+        return false;
+    return (settled && !drawing && !uploads_pending) || now_ms >= first_frame_ms + BS_LOOP_MPV_PRELOAD_LATEST_MS;
+}

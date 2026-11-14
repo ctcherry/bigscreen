@@ -37,6 +37,7 @@ const bs_switch bs_switches[] = {
     B("BIGSCREEN_EXP_DISPLAY_BESIDE", true),
     B("BIGSCREEN_EXP_GLYPH_PREWARM", true),
     B("BIGSCREEN_EXP_LATE_PADS", true),
+    B("BIGSCREEN_EXP_MPV_PRELOAD", true),
     A("BIGSCREEN_EXP_PREFETCH"),
     N("BIGSCREEN_EXP_PREMIX_MIN"),
     B("BIGSCREEN_EXP_PROGRAM_CACHE", true),

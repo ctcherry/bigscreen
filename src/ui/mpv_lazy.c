@@ -2,19 +2,30 @@
  * libmpv's API, loaded on first use (O14). bigscreen doesn't link libmpv:
  * these are the mpv_* functions player_mpv.c calls, each forwarding to the
  * library, which the first call opens (dynlib.h). A launch then never loads
- * libmpv (on Linux ~200 libraries, ~60 ms of the dynamic loader; on
- * Windows the 120 MB libmpv-2.dll, which Defender scans on load).
+ * libmpv before its first screen (on Linux ~200 libraries, ~60 ms of the
+ * dynamic loader; on Windows the 120 MB libmpv-2.dll, which Defender scans
+ * on load).
  *
- * The first call is mpv_create, on the loop thread, in start_mpv; every
- * other call comes after it, so the table below is filled before anything
- * else reads it. If the library can't be opened, mpv_create returns NULL
- * and Play fails as it would on a broken libmpv (the log says why).
+ * Once the first screen is up the loop opens it ahead of the first Play on
+ * a thread of its own (bs_mpv_lazy_preload, mpv_lazy.h, ticket 226), so
+ * that Play doesn't open it on the loop thread. Without that, the first
+ * call is mpv_create, on the loop thread, in start_mpv. Either way the
+ * open runs once, under pthread_once, and every mpv_* call goes through it
+ * first, so the table below is filled before anything reads it. If the
+ * library can't be opened, mpv_create returns NULL and Play fails as it
+ * would on a broken libmpv (the log says why).
  */
+#include "ui/mpv_lazy.h"
+
 #include <mpv/client.h>
 #include <mpv/render.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
+#include <string.h>
 
 #include "core/log.h"
+#include "osfile/mono.h"
 #include "ui/dynlib.h"
 
 #define MPV_FUNCS(X)                                                                                        \
@@ -28,33 +39,76 @@
 
 #define FIELD(name) bs_dynlib_fn name;
 static struct {
-    bool tried, ok;
+    bool ok;
     MPV_FUNCS(FIELD)
 } L;
+/* Set (release) after the open, so a caller that sees it (acquire) sees
+ * the table; before that, callers go through pthread_once. */
+static atomic_bool tried;
+static pthread_once_t once = PTHREAD_ONCE_INIT;
+static atomic_bool preload_started;
+static _Thread_local bool on_preload_thread;
 
-/* Opens libmpv and finds every function, once; false if any is missing. */
-static bool load(void)
+/* Opens libmpv and finds every function; L.ok false if any is missing. */
+static void open_library(void)
 {
-    if (L.tried)
-        return L.ok;
-    L.tried = true;
+    int64_t t0 = bs_mono_ns();
     char why[256] = "";
     void *lib = bs_dynlib_open(bs_dynlib_mpv_name, why, sizeof why);
     if (!lib) {
         BS_LOG_E("mpv", "%s can't be loaded: %s", bs_dynlib_mpv_name, why);
-        return false;
+        atomic_store_explicit(&tried, true, memory_order_release);
+        return;
     }
 #define FIND(name)                                                                                          \
     if (!(L.name = bs_dynlib_sym(lib, #name))) {                                                            \
         BS_LOG_E("mpv", "%s has no %s: too old", bs_dynlib_mpv_name, #name);                                \
-        return false;                                                                                       \
+        atomic_store_explicit(&tried, true, memory_order_release);                                          \
+        return;                                                                                             \
     }
     MPV_FUNCS(FIND)
 #undef FIND
-    BS_LOG_D("mpv", "%s loaded on first use", bs_dynlib_mpv_name);
     L.ok = true;
-    return true;
+    if (on_preload_thread)
+        BS_LOG_I("mpv", "%s opened ahead of the first Play in %.0f ms, off the loop thread", bs_dynlib_mpv_name,
+                 (double)(bs_mono_ns() - t0) / 1e6);
+    else
+        BS_LOG_D("mpv", "%s loaded on first use in %.0f ms", bs_dynlib_mpv_name, (double)(bs_mono_ns() - t0) / 1e6);
+    atomic_store_explicit(&tried, true, memory_order_release);
 }
+
+/* Opens it once; false if it can't be used. */
+static bool load(void)
+{
+    if (!atomic_load_explicit(&tried, memory_order_acquire))
+        pthread_once(&once, open_library);
+    return L.ok;
+}
+
+static void *preload_thread(void *arg)
+{
+    (void)arg;
+    on_preload_thread = true;
+    pthread_once(&once, open_library);
+    return NULL;
+}
+
+void bs_mpv_lazy_preload(void)
+{
+    if (atomic_exchange(&preload_started, true) || atomic_load_explicit(&tried, memory_order_acquire))
+        return;
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    int rc = pthread_create(&thread, &attr, preload_thread, NULL);
+    pthread_attr_destroy(&attr);
+    if (rc != 0)
+        BS_LOG_D("mpv", "can't start a thread to open %s ahead of the first Play (%s): Play opens it", bs_dynlib_mpv_name,
+                 strerror(rc));
+}
+
+bool bs_mpv_lazy_tried(void) { return atomic_load_explicit(&tried, memory_order_acquire); }
 
 /* The function, typed; only called once load() succeeded. */
 #define FN(name) ((__typeof__(&name))L.name)

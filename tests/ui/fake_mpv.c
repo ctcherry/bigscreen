@@ -1,6 +1,8 @@
 /* The scripted fake libmpv; see fake_mpv.h. */
 #include "fake_mpv.h"
 
+#include "ui/mpv_lazy.h"
+
 #include "osfile/mono.h"
 
 #include <SDL3/SDL.h>
@@ -10,6 +12,10 @@
 #include <string.h>
 
 fake_mpv_state fake_mpv = {.now_ns = FAKE_MPV_START_NS};
+
+/* mpv_lazy.h, which this file stands in for with mpv_lazy.c: counted. */
+void bs_mpv_lazy_preload(void) { fake_mpv.preloads++; }
+bool bs_mpv_lazy_tried(void) { return fake_mpv.preloads > 0 || fake_mpv.creates > 0; }
 
 /* ---- Events and nodes ----------------------------------------------------- */
 

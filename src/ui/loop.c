@@ -100,6 +100,7 @@ typedef struct loop {
     int sub_pos;            /* mpv sub-pos as last set; 0 = not yet */
     bs_bench *bench;        /* --bench's hooks (bench.c); NULL otherwise */
     bool pads_later;        /* SDL_INIT_GAMEPAD waits for the first frame (O14) */
+    bool mpv_preload;       /* libmpv is still to be opened ahead of the first Play (ticket 226) */
     bool targeted;          /* bs_ui_display_target has run (after the first frame, or before the first press) */
     double first_frame_ms;  /* when the first frame was swapped; 0 = not yet */
     bool cold_logged;       /* the cold start's stages are in the log */
@@ -1068,6 +1069,13 @@ static void run(loop *L)
          * wake or the HIDAPI poll; and the pointer's hiding. */
         if (L->pads_later && L->first_frame_ms > 0 && (!drawing || now >= L->first_frame_ms + 1000))
             start_pads(L);
+        /* libmpv opened on its own thread, so the first Play doesn't open
+         * it on this one (ticket 226). */
+        if (L->mpv_preload &&
+            bs_loop_mpv_preload_due(L->first_frame_ms, L->cold_logged, drawing, in.uploads_pending, now)) {
+            L->mpv_preload = false;
+            bs_mpv_player_preload(L->opt->player);
+        }
         if (L->devices)
             bs_devices_pass(L->devices, drawing, model->playback.phase != BS_PLAYBACK_OFF, now);
         in.core_ms = (double)bs_core_next_deadline_ms(L->core); /* -1 stays -1 */
@@ -1425,6 +1433,10 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         bs_bench_set_textures(L.bench, bs_renderer_textures(L.renderer));
     if (opt->player)
         bs_mpv_player_attach(opt->player, L.window);
+    /* Not under --bench: its Player is a stand-in, and the library's
+     * open would only take a core and the disk from the phases it times.
+     * BIGSCREEN_EXP_MPV_PRELOAD=0: opened by the first Play, as before. */
+    L.mpv_preload = opt->player && !L.bench && bs_switch_on("BIGSCREEN_EXP_MPV_PRELOAD");
     double adapter_join = bs_mono_ms(); /* bs_workers_start joins the Display adapter's opener */
     bs_workers_start(opt);
     if (L.bench) /* ticket 86: the cold start counts what the baseline sample hid of it */
