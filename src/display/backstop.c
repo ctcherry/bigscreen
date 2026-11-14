@@ -2,6 +2,7 @@
 #include "display/backstop.h"
 
 #include <errno.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -19,8 +20,8 @@ int bs_display_wait_answer(bs_display_os *os, bs_display_answers *answers, uint3
     return out->applied ? 1 : 0;
 }
 
-bs_display_restore bs_display_restore_marker(bs_display_os *os, bs_display_answers *answers, const char *path,
-                                             int timeout_ms, char *detail, size_t detail_size)
+static bs_display_restore restore_marker(bs_display_os *os, bs_display_answers *answers, const char *path,
+                                         int timeout_ms, bool unsure, char *detail, size_t detail_size)
 {
     bs_display_marker m;
     int err = bs_display_marker_read(path, &m);
@@ -46,6 +47,11 @@ bs_display_restore bs_display_restore_marker(bs_display_os *os, bs_display_answe
     const bs_display_os_mode old = {.width = m.width, .height = m.height, .refresh_mhz = m.refresh_mhz};
     if (info.current.width == old.width && info.current.height == old.height &&
         info.current.refresh_mhz == old.refresh_mhz) {
+        if (unsure) {
+            snprintf(detail, detail_size, "%s reports %dx%d@%.3f Hz, but a switch got no answer; the marker stays",
+                     name, (int)m.width, (int)m.height, m.refresh_mhz / 1000.0);
+            return BS_DISPLAY_RESTORE_FAILED;
+        }
         bs_display_marker_remove(path);
         snprintf(detail, detail_size, "%s is already at %dx%d@%.3f Hz; marker deleted", name, (int)m.width,
                  (int)m.height, m.refresh_mhz / 1000.0);
@@ -69,4 +75,16 @@ bs_display_restore bs_display_restore_marker(bs_display_os *os, bs_display_answe
              (int)m.height, m.refresh_mhz / 1000.0, rc == 0 ? "failed" : "got no answer",
              answer.reason[0] ? ": " : "", answer.reason);
     return BS_DISPLAY_RESTORE_FAILED;
+}
+
+bs_display_restore bs_display_restore_marker(bs_display_os *os, bs_display_answers *answers, const char *path,
+                                             int timeout_ms, char *detail, size_t detail_size)
+{
+    return restore_marker(os, answers, path, timeout_ms, false, detail, detail_size);
+}
+
+bs_display_restore bs_display_restore_marker_unsure(bs_display_os *os, bs_display_answers *answers, const char *path,
+                                                    int timeout_ms, char *detail, size_t detail_size)
+{
+    return restore_marker(os, answers, path, timeout_ms, true, detail, detail_size);
 }

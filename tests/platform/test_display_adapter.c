@@ -573,6 +573,33 @@ static void test_settle_keeps_the_marker_of_a_switch_that_got_no_answer(void)
     world_end(&w);
 }
 
+/* Codex PX-5: a switch the compositor holds (no answer, no new mode yet),
+ * then quit. The Display still reports the desktop mode, but that is the
+ * last mode heard of, not proof: the switch may still apply. The marker
+ * stays, and nothing is asked. */
+static void test_settle_keeps_the_marker_when_a_switch_got_no_answer_and_no_mode(void)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    fake.drop = true; /* takes the request, says nothing, applies nothing yet */
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK(exists(w.marker));
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+    watch_log("a switch got no answer; the marker stays");
+    bs_display_adapter_settle(w.a);
+    CHECK(exists(w.marker));
+    CHECK_INT(log_seen, 1);
+    CHECK_INT(fake.restores, 0);
+    /* The held switch applies after all: the marker still puts it back. */
+    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    bs_display_marker m = {0};
+    CHECK_INT(bs_display_marker_read(w.marker, &m), 0);
+    CHECK_INT(m.refresh_mhz, 60000);
+    world_end(&w);
+}
+
 /* XC-1: after settling for "closing" the lock is let go, and a newer
  * instance may switch the Display and write its own marker. Destroy then
  * leaves both alone (ADR 0006, ticket 28). */
@@ -1290,6 +1317,7 @@ int main(void)
     RUN(test_destroy_puts_back_a_mode_still_switched);
     RUN(test_a_failed_restore_at_exit_keeps_the_marker);
     RUN(test_settle_keeps_the_marker_of_a_switch_that_got_no_answer);
+    RUN(test_settle_keeps_the_marker_when_a_switch_got_no_answer_and_no_mode);
     RUN(test_destroy_after_settle_leaves_a_newer_instances_marker);
     RUN(test_the_next_start_restores_a_leftover_marker);
     RUN(test_the_backstop_over_a_fake_backend);

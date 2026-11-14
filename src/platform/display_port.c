@@ -430,7 +430,7 @@ static void log_displays(bs_display_adapter *a)
 
 /* The backstop: a marker left by a run that didn't get to restore (or by
  * a Display that went away while switched, ticket 17). */
-static bs_display_restore restore_leftover(bs_display_adapter *a, const char *when)
+static bs_display_restore restore_leftover_as(bs_display_adapter *a, const char *when, bool unsure)
 {
     char detail[256];
     bs_display_marker leftover;
@@ -444,7 +444,10 @@ static bs_display_restore restore_leftover(bs_display_adapter *a, const char *wh
         return BS_DISPLAY_RESTORE_NONE;
     }
     bs_display_restore r =
-        bs_display_restore_marker(a->os, &a->answers, a->marker_path, ANSWER_TIMEOUT_MS, detail, sizeof detail);
+        unsure ? bs_display_restore_marker_unsure(a->os, &a->answers, a->marker_path, ANSWER_TIMEOUT_MS, detail,
+                                                  sizeof detail)
+               : bs_display_restore_marker(a->os, &a->answers, a->marker_path, ANSWER_TIMEOUT_MS, detail,
+                                           sizeof detail);
     if (r == BS_DISPLAY_RESTORE_NONE)
         return r;
     if (r == BS_DISPLAY_RESTORE_FAILED)
@@ -452,6 +455,11 @@ static bs_display_restore restore_leftover(bs_display_adapter *a, const char *wh
     else
         BS_LOG_I("display", "%s: %s", when, detail);
     return r;
+}
+
+static bs_display_restore restore_leftover(bs_display_adapter *a, const char *when)
+{
+    return restore_leftover_as(a, when, false);
 }
 
 /* ---- Display loss (ticket 17) ---------------------------------------------------- */
@@ -593,15 +601,20 @@ void bs_display_adapter_settle(bs_display_adapter *a)
     if (!a->os)
         return;
     bs_display_os_set_wake(a->os, NULL);
+    bool unanswered = false;
     if (a->pending_id) {
         bs_display_answer r;
         int rc = bs_display_wait_answer(a->os, &a->answers, a->pending_id, ANSWER_TIMEOUT_MS, &r);
+        /* No answer is not a failure: the marker stays for the restore
+         * below. Nor is the mode the Display reports then the last word
+         * (PX-5): a switch the compositor holds may apply after it. */
+        unanswered = rc < 0 && !a->pending_restore;
         if (rc < 0)
-            a->pending_id = 0; /* no answer is not a failure: the marker stays for the restore below */
+            a->pending_id = 0;
         else
             settle_marker(a, rc == 1);
     }
-    restore_leftover(a, "at exit");
+    restore_leftover_as(a, "at exit", unanswered);
 }
 
 void bs_display_adapter_destroy(bs_display_adapter *a)

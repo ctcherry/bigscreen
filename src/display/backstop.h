@@ -30,5 +30,12 @@ int bs_display_wait_answer(bs_display_os *os, bs_display_answers *answers, uint3
  * Writes a one-line account to `detail` for the log. */
 bs_display_restore bs_display_restore_marker(bs_display_os *os, bs_display_answers *answers, const char *path,
                                              int timeout_ms, char *detail, size_t detail_size);
+/* The same after a switch that got no answer (Settle, Codex PX-5): the mode
+ * the Display reports is only the last one heard of, and the switch may
+ * still apply. So when it reports the marker's mode, the marker stays
+ * (BS_DISPLAY_RESTORE_FAILED) for the Supervisor or the next start, whose
+ * new connection reads the mode again. */
+bs_display_restore bs_display_restore_marker_unsure(bs_display_os *os, bs_display_answers *answers, const char *path,
+                                                    int timeout_ms, char *detail, size_t detail_size);
 
 #endif
