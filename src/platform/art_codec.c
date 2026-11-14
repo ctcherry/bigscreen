@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include <jpeglib.h>
+#include <jerror.h> /* JWRN_JPEG_EOF */
 #include <webp/decode.h>
 
 #include "core/util.h"
@@ -20,7 +21,9 @@ typedef struct jpeg_err {
     struct jpeg_error_mgr mgr;
     jmp_buf jump;
     char message[JMSG_LENGTH_MAX];
+    bool cut_short; /* the data ended before the image did (libjpeg only warns, and fills with grey) */
     uint8_t *owned; /* freed on a longjmp (kept here, not in a local, so setjmp can't clobber it) */
+    uint8_t *cmyk;  /* a CMYK row, likewise */
     unsigned char *mem; /* jpeg_mem_dest's buffer (libjpeg mallocs it; freed on a longjmp) */
     unsigned long mem_len;
 } jpeg_err;
@@ -32,8 +35,40 @@ static void jpeg_fail(j_common_ptr cinfo)
     longjmp(e->jump, 1);
 }
 
-static void jpeg_quiet(j_common_ptr cinfo, int level) { (void)cinfo, (void)level; }
+static void jpeg_quiet(j_common_ptr cinfo, int level)
+{
+    jpeg_err *e = (jpeg_err *)cinfo->err;
+    if (level < 0 && e->mgr.msg_code == JWRN_JPEG_EOF)
+        e->cut_short = true;
+}
 
+/* PL-6: a header's size is checked before anything that size is
+ * allocated. NULL if it may be decoded, else the error (malloc'd). */
+static char *too_large(const char *format, long long w, long long h)
+{
+    if (w <= BS_IMAGE_MAX_SIDE && h <= BS_IMAGE_MAX_SIDE && w * h <= BS_IMAGE_MAX_PIXELS)
+        return NULL;
+    return bs_xasprintf("%s: too large (%lld x %lld)", format, w, h);
+}
+
+/* libjpeg's own working memory (a progressive JPEG keeps every
+ * coefficient), past which it fails rather than allocates. */
+#define JPEG_MAX_MEMORY (512L << 20)
+
+/* A CMYK or YCCK JPEG, as libjpeg gives it (CMYK; an Adobe marker means
+ * the values are inverted, as Photoshop writes them), to RGB or RGBA. */
+static void cmyk_row(const uint8_t *in, uint8_t *out, int w, int c, bool inverted)
+{
+    for (int x = 0; x < w; x++, in += 4, out += c) {
+        unsigned k = inverted ? in[3] : 255u - in[3];
+        for (int ch = 0; ch < 3; ch++) {
+            unsigned v = inverted ? in[ch] : 255u - in[ch];
+            out[ch] = (uint8_t)((v * k + 127) / 255);
+        }
+        if (c == 4)
+            out[3] = 255;
+    }
+}
 static bool decode_jpeg(const unsigned char *data, size_t len, int min_w, int min_h, const bs_image_want *want,
                         bs_image *out, char **error)
 {
@@ -43,17 +78,31 @@ static bool decode_jpeg(const unsigned char *data, size_t len, int min_w, int mi
     err.mgr.error_exit = jpeg_fail;
     err.mgr.emit_message = jpeg_quiet;
     err.owned = NULL;
+    err.cmyk = NULL;
+    err.cut_short = false;
     if (setjmp(err.jump)) {
         jpeg_destroy_decompress(&cinfo);
         free(err.owned);
+        free(err.cmyk);
         *error = bs_xasprintf("JPEG: %s", err.message);
         return false;
     }
     jpeg_create_decompress(&cinfo);
+    cinfo.mem->max_memory_to_use = JPEG_MAX_MEMORY;
     jpeg_mem_src(&cinfo, data, (unsigned long)len);
     jpeg_read_header(&cinfo, TRUE);
+    char *big = too_large("JPEG", cinfo.image_width, cinfo.image_height);
+    if (big) {
+        jpeg_destroy_decompress(&cinfo);
+        *error = big;
+        return false;
+    }
     bool rgba = want && want->rgba;
-    cinfo.out_color_space = rgba ? JCS_EXT_RGBA : JCS_RGB;
+    /* libjpeg makes RGB from YCbCr or grey only: CMYK is converted here
+     * (it failed at every sync, PL-6). */
+    bool cmyk = cinfo.jpeg_color_space == JCS_CMYK || cinfo.jpeg_color_space == JCS_YCCK;
+    bool inverted = cinfo.saw_Adobe_marker;
+    cinfo.out_color_space = cmyk ? JCS_CMYK : rgba ? JCS_EXT_RGBA : JCS_RGB;
     if (want && want->fit)
         want->fit(want->ctx, (int)cinfo.image_width, (int)cinfo.image_height, &min_w, &min_h);
     /* The smallest M/8 scale that still covers min_w x min_h. */
@@ -72,12 +121,24 @@ static bool decode_jpeg(const unsigned char *data, size_t len, int min_w, int mi
     int c = rgba ? 4 : 3;
     bs_image img = bs_image_new((int)cinfo.output_width, (int)cinfo.output_height, c);
     err.owned = img.px;
+    if (cmyk)
+        err.cmyk = bs_xmalloc((size_t)img.w * 4);
     while (cinfo.output_scanline < cinfo.output_height) {
-        JSAMPROW row = img.px + (size_t)cinfo.output_scanline * img.w * c;
+        uint8_t *dst = img.px + (size_t)cinfo.output_scanline * img.w * c;
+        JSAMPROW row = cmyk ? err.cmyk : dst;
         jpeg_read_scanlines(&cinfo, &row, 1);
+        if (cmyk)
+            cmyk_row(err.cmyk, dst, img.w, c, inverted);
     }
     jpeg_finish_decompress(&cinfo);
     jpeg_destroy_decompress(&cinfo);
+    free(err.cmyk);
+    if (err.cut_short) {
+        /* Cut short: grey to the foot, not the image. */
+        bs_image_free(&img);
+        *error = bs_xstrdup("JPEG: the data ends before the image does");
+        return false;
+    }
     *out = img;
     return true;
 }
@@ -89,6 +150,12 @@ static bool decode_png(const unsigned char *data, size_t len, bs_image *out, cha
     png_image png = {.version = PNG_IMAGE_VERSION};
     if (!png_image_begin_read_from_memory(&png, data, len)) {
         *error = bs_xasprintf("PNG: %s", png.message);
+        return false;
+    }
+    char *big = too_large("PNG", png.width, png.height);
+    if (big) {
+        png_image_free(&png);
+        *error = big;
         return false;
     }
     bool alpha = (png.format & PNG_FORMAT_FLAG_ALPHA) != 0;
@@ -111,6 +178,11 @@ static bool decode_webp(const unsigned char *data, size_t len, bs_image *out, ch
     WebPBitstreamFeatures f;
     if (WebPGetFeatures(data, len, &f) != VP8_STATUS_OK || f.width <= 0 || f.height <= 0) {
         *error = bs_xstrdup("WebP: not a readable image");
+        return false;
+    }
+    char *big = too_large("WebP", f.width, f.height);
+    if (big) {
+        *error = big;
         return false;
     }
     int c = f.has_alpha ? 4 : 3;
@@ -195,58 +267,6 @@ bool bs_image_peek_size(const unsigned char *data, size_t len, int *w, int *h)
     return false;
 }
 
-static bool load(const char *path, int min_w, int min_h, const bs_image_want *want, bs_image *out, char **error)
-{
-    *out = (bs_image){0};
-    /* Ticket 37: each step timed when asked (want->ns), with no other change. */
-    uint64_t *ns = want ? want->ns : NULL;
-    uint64_t t0 = ns ? bs_art_io_now() : 0;
-    FILE *f = bs_osfile_open_read(path);
-    uint64_t t1 = ns ? bs_art_io_now() : 0;
-    if (ns)
-        ns[BS_ART_IO_OPEN] += t1 - t0;
-    if (!f) {
-        *error = bs_xstrdup(strerror(errno));
-        return false;
-    }
-    unsigned char *data = NULL;
-    size_t len = 0, cap = 0;
-    for (;;) {
-        if (len == cap) {
-            cap = cap ? cap * 2 : 256 * 1024;
-            data = bs_xrealloc(data, cap);
-        }
-        size_t n = fread(data + len, 1, cap - len, f);
-        len += n;
-        if (n == 0)
-            break;
-    }
-    bool read_ok = !ferror(f);
-    uint64_t t2 = ns ? bs_art_io_now() : 0;
-    fclose(f);
-    uint64_t t3 = ns ? bs_art_io_now() : 0;
-    bool ok = read_ok && decode(data, len, min_w, min_h, want, out, error);
-    if (ns) {
-        ns[BS_ART_IO_READ] += t2 - t1;
-        ns[BS_ART_IO_CLOSE] += t3 - t2;
-        ns[BS_ART_IO_DECODE] += bs_art_io_now() - t3;
-    }
-    if (!read_ok)
-        *error = bs_xstrdup("read error");
-    free(data);
-    return ok;
-}
-
-bool bs_image_load(const char *path, int min_w, int min_h, bs_image *out, char **error)
-{
-    return load(path, min_w, min_h, NULL, out, error);
-}
-
-bool bs_image_load_as(const char *path, const bs_image_want *want, bs_image *out, char **error)
-{
-    return load(path, 0, 0, want, out, error);
-}
-
 /* ---- Encoding and writing ---------------------------------------------------- */
 
 bool bs_image_encode_jpeg(const bs_image *img, int quality, unsigned char **data, size_t *len, char **error)
@@ -260,6 +280,8 @@ bool bs_image_encode_jpeg(const bs_image *img, int quality, unsigned char **data
     err.mgr.error_exit = jpeg_fail;
     err.mgr.emit_message = jpeg_quiet;
     err.owned = NULL;
+    err.cmyk = NULL;
+    err.cut_short = false;
     err.mem = NULL;
     err.mem_len = 0;
     if (setjmp(err.jump)) {
@@ -347,22 +369,4 @@ bool bs_image_write_bytes(const char *path, const unsigned char *data, size_t le
     if (err)
         *error = bs_xstrdup(strerror(err));
     return !err;
-}
-
-bool bs_image_write_jpeg(const char *path, const bs_image *img, int quality, char **error)
-{
-    unsigned char *data;
-    size_t len;
-    bool ok = bs_image_encode_jpeg(img, quality, &data, &len, error) && bs_image_write_bytes(path, data, len, error);
-    free(data);
-    return ok;
-}
-
-bool bs_image_write_png(const char *path, const bs_image *img, char **error)
-{
-    unsigned char *data;
-    size_t len;
-    bool ok = bs_image_encode_png(img, &data, &len, error) && bs_image_write_bytes(path, data, len, error);
-    free(data);
-    return ok;
 }

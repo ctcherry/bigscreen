@@ -38,5 +38,8 @@ double bs_display_switch_target_except(double display_hz, double content_fps, co
                                        size_t refused_count);
 /* How long the TV/AVR needs after a change from `from_hz` to `to_hz`. */
 int64_t bs_display_relock_delay_ms(double from_hz, double to_hz, const bs_playback_config *config);
+/* The longest of the three re-lock holds the config sets: what a check
+ * after any switch must wait past. */
+int64_t bs_display_longest_relock_ms(const bs_playback_config *config);
 
 #endif

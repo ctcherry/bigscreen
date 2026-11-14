@@ -148,12 +148,20 @@ void bs_core_on_display_result(bs_core *core, bool applied);
 /* The Display went away, or came back (ticket 17), by name. */
 void bs_core_on_display_gone(bs_core *core, const char *name);
 void bs_core_on_display_back(bs_core *core, const char *name);
+/* The loop can show nothing: the output stopped presenting (Wayland: a frame
+ * callback unanswered for BS_PACE_STALL_MS), or the window is hidden,
+ * minimised or on a display that is off. `why` is a static string, for the
+ * log. Not for a lost Display: the core has that from the Display port.
+ * Saying it twice changes only `why`. A core starts out "presenting". */
+void bs_core_on_not_presenting(bs_core *core, const char *why);
+/* It can again. Does nothing if the core wasn't told otherwise. */
+void bs_core_on_presenting(bs_core *core);
 /* The answer to an HTTP port `start` with this id. The core reads it (and
  * may take its body, leaving NULL); the caller clears it afterwards. */
 void bs_core_on_http_response(bs_core *core, uint64_t id, bs_http_response *response);
-/* The answer to an fs port `probe_start` with this id: 0 or an errno value
- * (ticket 20). */
-void bs_core_on_fs_result(bs_core *core, uint64_t id, int err);
+/* The answer to an fs port `probe_start` with this id (ticket 20): the
+ * file's error and the share's state (ports.h). */
+void bs_core_on_fs_result(bs_core *core, uint64_t id, const bs_fs_probe_result *result);
 
 /* The read-only Screen Model (see screen_model.h), rebuilt if anything
  * changed. Valid until the next call into the core. */

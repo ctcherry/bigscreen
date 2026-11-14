@@ -36,6 +36,7 @@ core_tests = [
   'test_fs_errors',
   'test_display_switch',
   'test_display_loss',
+  'test_not_presenting',
   'test_grid_sort_filter',
   'test_help',
   'test_input_mapper',
@@ -162,6 +163,39 @@ test('test_osfile',
   suite: 'platform',
 )
 
+# tests/platform/: the one monotonic clock (osfile/mono.h, XC-14) that the
+# Clock port and the loop both read, on every OS.
+test('test_mono_clock',
+  executable('test_mono_clock', files('platform/test_mono_clock.c'),
+    include_directories: src_inc,
+    dependencies: [platform_dep, osfile_dep],
+  ),
+  suite: 'platform',
+)
+
+if host_system != 'windows'
+  # tests/platform/: the POSIX fs and clock ports (test_fs_win32's
+  # counterpart); it defines readdir itself to give DT_UNKNOWN and a
+  # failing listing (libdl for dlsym's RTLD_NEXT).
+  test('test_fs_posix',
+    executable('test_fs_posix', files('platform/test_fs_posix.c'),
+      include_directories: src_inc,
+      dependencies: [platform_dep, cc.find_library('dl', required: false)],
+    ),
+    suite: 'platform',
+  )
+
+  # tests/platform/: the POSIX fs port's asynchronous start check
+  # (fs_probe.c): answered from a thread with the share's state.
+  test('test_fs_probe',
+    executable('test_fs_probe', files('platform/test_fs_probe.c', 'platform/osfile_test_os_posix.c'),
+      include_directories: src_inc,
+      dependencies: platform_dep,
+    ),
+    suite: 'platform',
+  )
+endif
+
 if host_system == 'windows'
   # tests/platform/: the Win32 fs and clock ports and their edge (UTF-16
   # paths, Win32 errors), on a real disk under Wine or on the PC.
@@ -193,6 +227,17 @@ if host_system == 'windows'
     suite: 'platform',
   )
 endif
+
+# The Media Share's folders off the loop thread (src/cli/shares_check.c,
+# XC-2): a stand-in check that hangs until the test lets it go. Under
+# -Db_sanitize=thread it is the race check.
+test('test_shares_check',
+  executable('test_shares_check', files('cli/test_shares_check.c', '../src/cli/shares_check.c'),
+    include_directories: src_inc,
+    dependencies: [core_dep, osfile_dep, threads_dep],
+  ),
+  suite: 'cli',
+)
 
 # The CLI harness: shared cli_harness.c and fake_source.c (the fake
 # Sonarr/Radarr, a thread in the test) over a per-OS cli_harness_os_*.c.
@@ -258,13 +303,17 @@ if host_system == 'windows'
     'FAKE_APP_BIN': host_drive + fake_instance_app.full_path(),
     'BIGSCREEN_COM': host_drive + bigscreen_com.full_path(),
     'CRASH_BIN': host_drive + crash_exe.full_path(),
+    # Under Wine, meson/cross/wine-wrapper.sh keeps Wine's desktop up
+    # around these tests, whose children open windows (ticket 35).
+    'BIGSCREEN_WINE_DESKTOP': '1',
   }
 endif
 
 # The forking Supervisor is Linux only: the real Supervisor around a fake
-# app (fake_supervised_app.c), for test_cli_supervisor.
+# app (fake_supervised_app.c), for test_cli_supervisor. `display-modes`
+# with no compositor to reach (test_cli_display_modes_linux).
 if host_system == 'linux'
-  cli_tests += ['test_cli_flatpak_linux', 'test_cli_supervisor']
+  cli_tests += ['test_cli_flatpak_linux', 'test_cli_supervisor', 'test_cli_display_modes_linux']
   fake_supervised_app = executable('fake_supervised_app', files('cli/fake_supervised_app.c'),
     include_directories: src_inc,
     dependencies: [watcher_dep, instance_dep],
@@ -363,6 +412,23 @@ test('test_mpv_lazy', test_mpv_lazy, suite: 'ui',
   env: host_system == 'windows' ? {'WINEPATH': host_drive + (mpv_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
 )
 
+# The libmpv Player adapter (src/ui/player_mpv.c) against a scripted fake
+# mpv compiled in place of mpv_lazy.c (ui/fake_mpv.c, D-loop step 8). The
+# fake also defines the four SDL functions the adapter calls, so neither
+# libmpv nor SDL is loaded and no window is opened.
+hdmi_eld_os = files(host_system == 'windows' ? '../src/ui/hdmi_eld_win32.c' : '../src/ui/hdmi_eld_linux.c')
+test('test_player_mpv',
+  executable('test_player_mpv',
+    files('ui/test_player_mpv.c', 'ui/fake_mpv.c', '../src/ui/player_mpv.c', '../src/ui/audio_sink_none.c') +
+    hdmi_eld_os,
+    include_directories: src_inc,
+    dependencies: [core_dep, ui_math_dep, platform_dep, epoxy_dep, # platform: the switch table
+                   sdl3_dep.partial_dependency(compile_args: true, includes: true),
+                   mpv_dep.partial_dependency(compile_args: true, includes: true)],
+  ),
+  suite: 'ui',
+)
+
 # The bench's report from a fixed, made-up run (src/ui/bench_testing.h,
 # ticket 93): the text and the JSON against the copies in fixtures/bench/,
 # kept from before the report was split out of bench.c. It links the
@@ -438,6 +504,17 @@ test('test_art_io',
   suite: 'platform',
 )
 
+# tests/platform/: decoding the images a Catalog Source sends (PL-6,
+# PL-22): huge headers refused, truncated and corrupt files, CMYK, the
+# JPEG scale step. The test makes its images with libjpeg and libwebp.
+test('test_art_codec',
+  executable('test_art_codec', files('platform/test_art_codec.c'),
+    include_directories: src_inc,
+    dependencies: [artwork_dep, jpeg_dep, webp_dep],
+  ),
+  suite: 'platform',
+)
+
 # tests/platform/: the real Artwork port's queue (ticket 29), with its own
 # download function in place of the network thread; no network or codecs
 # (every download answers 404).
@@ -499,7 +576,8 @@ test('test_art_store',
 )
 
 # tests/platform/: the Win32 Display backend's pure rules (exact rates, the
-# mode list, mirror and virtual devices, naming), on every OS.
+# mode list, mirror and virtual devices, naming) and the one mode pick both
+# backends use, on every OS.
 test('test_display_mode_rules',
   executable('test_display_mode_rules', files('platform/test_display_mode_rules.c'),
     include_directories: src_inc,
@@ -542,6 +620,7 @@ ui_tests = [
   'test_loop_rules',
   'test_loop_slow',
   'test_mpv_cache',
+  'test_mpv_files',
   'test_mpv_last_error',
   'test_mpv_setup',
   'test_mpv_stop',

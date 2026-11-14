@@ -16,8 +16,9 @@
  *   - While fullscreen is wanted it is checked, and put back if SDL or the
  *     OS says it is lost: when SDL says it left fullscreen unasked, and
  *     after every Display mode switch, put-back or display event: at once,
- *     BS_WINDOW_MODE_RECHECK_MS later, and BS_WINDOW_MODE_LATE_CHECK_MS
- *     later (the TV and AVR re-lock for seconds after the switch returns). A second unasked leave within
+ *     BS_WINDOW_MODE_RECHECK_MS later, and BS_WINDOW_MODE_LATE_MARGIN_MS
+ *     past the longest configured re-lock hold (the TV and AVR re-lock for
+ *     seconds after the switch returns; bs_window_mode_set_relock). A second unasked leave within
  *     BS_WINDOW_MODE_FIGHT_MS of putting it back is taken as the window
  *     manager's (or the user's, e.g. KWin's own shortcut): the window
  *     follows it into windowed mode rather than fight.
@@ -28,7 +29,10 @@
 #include <stdbool.h>
 
 #define BS_WINDOW_MODE_RECHECK_MS 1000.0
-#define BS_WINDOW_MODE_LATE_CHECK_MS 7000.0 /* past the longest re-lock hold (5.5 s) */
+#define BS_WINDOW_MODE_LATE_MARGIN_MS 1500.0 /* the late check, this long past the longest re-lock hold */
+/* The late check when the hold isn't known (no config): past the default
+ * film hold, 5.5 s. */
+#define BS_WINDOW_MODE_LATE_CHECK_MS (5500.0 + BS_WINDOW_MODE_LATE_MARGIN_MS)
 #define BS_WINDOW_MODE_FIGHT_MS 2000.0
 #define BS_WINDOW_MODE_CHECKS 3
 
@@ -53,9 +57,14 @@ typedef struct bs_window_mode {
     bs_window_rect rect;
     double reasserted_ms; /* the last put-back after an unasked leave; < 0 none */
     double checks[BS_WINDOW_MODE_CHECKS]; /* when to check fullscreen is intact; < 0 none */
+    double late_check_ms; /* the last check, this long after a switch */
 } bs_window_mode;
 
 void bs_window_mode_init(bs_window_mode *m, bool fullscreen);
+/* The longest re-lock hold the config sets (bs_display_longest_relock_ms),
+ * which the late check waits past; <= 0 unknown, or no hold at all
+ * (BS_WINDOW_MODE_LATE_CHECK_MS: a later check costs nothing). */
+void bs_window_mode_set_relock(bs_window_mode *m, double longest_relock_ms);
 
 /* toggle_fullscreen. 0 (ignored) while `text_input`. */
 unsigned bs_window_mode_toggle(bs_window_mode *m, bool text_input);

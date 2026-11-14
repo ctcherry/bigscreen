@@ -38,6 +38,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -49,6 +51,7 @@
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
 #include "ui/loop_rules.h"
+#include "ui/program_cache.h"
 #include "ui/renderer.h"
 #include "ui/text.h"
 #include "ui/texture_rules.h"
@@ -1076,13 +1079,75 @@ static void case_search_poster_own_entry(void)
     bs_textures_destroy(tc);
 }
 
+/* ---- program_cache.c: a killed write's temp files (DC-16) ------------------ */
+
+static uint64_t no_sources(uint64_t driver) { return driver; }
+
+static void write_file(const char *path)
+{
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs("partial", f);
+        fclose(f);
+    }
+}
+
+/* As the folder's owner, the program cache's once-a-run prune deletes the
+ * temp files a killed save left (older than BS_OSFILE_TEMP_STALE_S) and
+ * keeps a fresh one, which a live save may own. */
+static void case_program_cache_sweeps_temps(void)
+{
+    const char *tmp = getenv("TMPDIR");
+    char *root = NULL;
+    if (asprintf(&root, "%s/rgl-pc-XXXXXX", tmp && tmp[0] ? tmp : "/tmp") < 0 || !mkdtemp(root)) {
+        CHECK(false);
+        free(root);
+        return;
+    }
+    bs_program_cache_open(root, no_sources);
+    if (!bs_program_cache_on()) {
+        fprintf(stderr, "  the driver keeps no program binaries: nothing to prune\n");
+        rmdir(root);
+        free(root);
+        return;
+    }
+    char *stale = NULL, *fresh = NULL, *dir = NULL;
+    CHECK(asprintf(&dir, "%s/gl", root) > 0);
+    CHECK(asprintf(&stale, "%s/0-1.bin.tmp-123-4", dir) > 0);
+    CHECK(asprintf(&fresh, "%s/0-2.bin.tmp-456-0", dir) > 0);
+    write_file(stale);
+    write_file(fresh);
+    struct timeval old[2];
+    gettimeofday(&old[0], NULL);
+    old[0].tv_sec -= 2 * 3600;
+    old[1] = old[0];
+    CHECK(utimes(stale, old) == 0);
+    CHECK(bs_program_cache_prune_once());
+    struct stat st;
+    CHECK(stat(stale, &st) != 0);
+    CHECK(stat(fresh, &st) == 0);
+    CHECK(!bs_program_cache_prune_once()); /* once a run */
+    bs_program_cache_close();
+    unlink(fresh);
+    rmdir(dir);
+    rmdir(root);
+    free(stale);
+    free(fresh);
+    free(dir);
+    free(root);
+}
+
 /* ---- textures.c: a file that won't decode vs no file (UR-13) ---------------- */
+
+/* No file is hurried; a file that won't decode is logged once and made
+ * again (bs_artwork_remake), not hurried: hurrying finds it on file. */
 
 static void case_bad_file(void)
 {
     bs_textures *tc = new_textures();
     bs_textures_set_artwork(tc, (bs_artwork *)tc); /* any non-NULL: the stub counts */
-    int hurried[2] = {atomic_load(&rgl_hurries[0]), atomic_load(&rgl_hurries[1])};
+    int hurried[2] = {atomic_load(&rgl_hurries[0]), atomic_load(&rgl_hurries[1])}, remakes = atomic_load(&rgl_remakes);
     int lines = atomic_load(&bad_lines);
     bool bad_drawn = false, missing_drawn = false;
     double t0 = now_ms();
@@ -1099,13 +1164,15 @@ static void case_bad_file(void)
     }
     bs_textures_destroy(tc);
     int missing_n = atomic_load(&rgl_hurries[0]) - hurried[0], bad_n = atomic_load(&rgl_hurries[1]) - hurried[1];
+    remakes = atomic_load(&rgl_remakes) - remakes;
     lines = atomic_load(&bad_lines) - lines;
-    fprintf(stderr, "  1.3 s on screen, loaded twice: no file hurried %d times, the bad file %d times; the bad file "
-                    "logged %d times\n",
-            missing_n, bad_n, lines);
+    fprintf(stderr, "  1.3 s on screen, loaded twice: no file hurried %d times, the bad file %d times and remade %d "
+                    "times; the bad file logged %d times\n",
+            missing_n, bad_n, remakes, lines);
     CHECK(!bad_drawn && !missing_drawn);
     CHECK(missing_n >= 2); /* at once, and again a second later */
     CHECK_INT(bad_n, 0);
+    CHECK(remakes >= 1); /* the pipeline makes it once a run, however often asked */
     CHECK_INT(lines, 1);
 }
 
@@ -1681,6 +1748,7 @@ static const gl_case cases[] = {
     {"missing_loads_free_places_for_a_frame", case_missing_loads_free_places_for_a_frame, NULL},
     {"search_poster_own_entry", case_search_poster_own_entry, NULL},
     {"bad_file", case_bad_file, NULL},
+    {"program_cache_sweeps_temps", case_program_cache_sweeps_temps, NULL},
     {"pool_bytes", case_pool_bytes, NULL},
     {"guards_without_switches", case_guards_without_switches, NULL},
     {"home_shown_first", case_home_shown_first, NULL},

@@ -2,7 +2,6 @@
 
 #include <errno.h>
 #include <pthread.h>
-#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,7 +9,9 @@
 
 #include "cli/app_os.h"
 #include "cli/bs_build_info.h"
+#include "cli/shares_check.h"
 #include "core/core.h"
+#include "core/display_rules.h"
 #include "core/file_check.h"
 #include "core/log.h"
 #include "core/path_suggest.h"
@@ -531,7 +532,7 @@ static int run_keys(const char *config_path, const char *home)
     bs_config_result *loaded = NULL;
     bs_fs_stat st;
     if (bs_host_fs()->stat(bs_host_fs()->self, config_path, &st) == 0) {
-        loaded = bs_config_load(bs_host_fs(), home, NULL, config_path);
+        loaded = bs_config_load(bs_host_fs(), home, NULL, config_path, false);
         cr = loaded;
     }
     const bs_config *config = cr ? cr->config : NULL;
@@ -583,28 +584,27 @@ static bool sync_headless(bs_core *core, bs_artwork *artwork, const char **why)
  * SSH) and swaps in a new core, keeping the window.
  *
  * The first core is opened beside the window (ticket 27): the opener thread
- * checks the dirs and opens the core with Home built, and the shares thread
- * checks each [[path_map]] folder on the Media Share, which can take
- * seconds after the share has idled. The window waits for the opener
- * before its first frame, but not for the shares: if they fail, the Error
- * page replaces Home when they answer (a failed config or dir check waits
- * for them, so its Error page lists everything). Each thread's results are
- * read only once it is joined. */
+ * checks the dirs and opens the core with Home built, and the shares check
+ * (shares_check.h) asks each [[path_map]] folder on the Media Share on its
+ * own thread, which can take seconds after the share has idled. The window
+ * waits for the opener before its first frame, but never for the shares,
+ * at a first launch or at Try again (XC-2): if they fail, the Error page
+ * replaces whatever is up when they answer (Home, or an Error page for a
+ * config or dir failure, which then gains the share lines). The opener's
+ * results are read only once it is joined. */
 typedef struct app {
     const bs_paths *paths;
     const char *config_path;
     bs_startup **startup; /* replaced on each restart */
     bs_ports ports;
     bs_core *core;        /* the current one */
-    pthread_t opener, shares;
+    pthread_t opener;
     bool opening;             /* the opener runs or isn't joined yet */
-    bool sharing;             /* the shares thread runs or isn't joined yet */
-    atomic_bool shares_done;  /* the shares thread is done: joining it won't wait */
-    bs_check_report shares_report; /* its lines, until they go into the startup */
+    bs_shares_check *shares;  /* the Media Share's folders, off the loop thread (NULL: not for this run) */
     double config_ms;         /* how long the config and [keys] took (main thread) */
     double os_ms, setup_ms;   /* then app_os.h's start, and the font, art and Player setup */
     /* Loop clock (mono.h): */
-    double opener_start_ms, checks_ms, core_ms, shares_start_ms, shares_end_ms;
+    double opener_start_ms, checks_ms, core_ms;
 } app;
 
 static void log_report(const bs_startup *startup)
@@ -635,34 +635,14 @@ static bs_core *app_open_core(app *a)
     return bs_core_open_for_startup(*a->startup, &a->ports, &a->paths->dirs, true);
 }
 
-static void *shares_main(void *arg)
-{
-    app *a = arg;
-    a->shares_start_ms = bs_mono_ms();
-    bs_startup_check_shares(*a->startup, bs_host_fs(), &a->shares_report);
-    a->shares_end_ms = bs_mono_ms();
-    atomic_store(&a->shares_done, true);
-    bs_ui_wake(BS_WAKE_STARTUP); /* the loop asks (app_poll_core) */
-    return NULL;
-}
-
-/* Joins the shares thread, if it is still out. */
-static bool join_shares(app *a)
-{
-    if (!a->sharing)
-        return false;
-    pthread_join(a->shares, NULL);
-    a->sharing = false;
-    return true;
-}
+/* The shares thread's report is in: the loop asks (app_poll_core). */
+static void wake_startup(void) { bs_ui_wake(BS_WAKE_STARTUP); }
 
 static void *opener_main(void *arg)
 {
     app *a = arg;
     a->opener_start_ms = bs_mono_ms();
     bs_startup_check_dirs(*a->startup, bs_host_fs(), a->paths);
-    if (!bs_startup_ok(*a->startup) && join_shares(a))
-        bs_startup_add_shares(*a->startup, &a->shares_report);
     a->checks_ms = bs_mono_ms();
     log_report(*a->startup);
     if (!bs_startup_ok(*a->startup))
@@ -672,15 +652,14 @@ static void *opener_main(void *arg)
     return NULL;
 }
 
-/* The shares thread is joined: its lines go to the log (failures to the
+/* The shares' report is in: its lines go to the log (failures to the
  * terminal too) and into the startup. A failure is a blocking one: with
  * `swap`, the Error page replaces the core that opened without them. */
-static void finish_shares(app *a, bool swap)
+static void finish_shares(app *a, bs_check_report *r, double took_ms, bool swap)
 {
-    bs_check_report *r = &a->shares_report;
     size_t failed = bs_check_report_count(r, BS_CHECK_FAIL);
-    BS_LOG_I("startup", "the Media Share's [[path_map]] folders answered in %.0f ms: %zu of %zu failed",
-             a->shares_end_ms - a->shares_start_ms, failed, r->count);
+    BS_LOG_I("startup", "the Media Share's [[path_map]] folders answered in %.0f ms: %zu of %zu failed", took_ms,
+             failed, r->count);
     for (size_t i = 0; i < r->count; i++)
         if (r->items[i].status == BS_CHECK_FAIL)
             BS_LOG_E("startup", "%s", r->items[i].message);
@@ -691,6 +670,20 @@ static void finish_shares(app *a, bool swap)
         bs_core_close(a->core);
         a->core = app_open_core(a);
     }
+}
+
+/* The shares' answer, if it is in: into the startup, the log and the
+ * terminal; with `swap`, a failure reopens the core as the Error page.
+ * Never waits. */
+static bool fold_shares(app *a, bool swap)
+{
+    bs_check_report r = {0};
+    double took_ms = 0;
+    if (!a->shares || !bs_shares_check_take(a->shares, &r, &took_ms))
+        return false;
+    finish_shares(a, &r, took_ms, swap);
+    bs_check_report_clear(&r); /* emptied by bs_startup_add_shares already */
+    return true;
 }
 
 /* Joins the opener (once; later calls just return the current core). */
@@ -710,10 +703,9 @@ static bs_core *app_await_core(void *ctx)
                         "waited %.0f ms for them",
              a->config_ms, a->os_ms, a->setup_ms, a->checks_ms - a->opener_start_ms, a->core_ms - a->checks_ms,
              waited);
-    if (a->sharing && atomic_load(&a->shares_done) && join_shares(a))
-        finish_shares(a, true);
-    else if (a->sharing)
-        BS_LOG_I("startup", "the Media Share hasn't answered yet: showing Home meanwhile");
+    if (!fold_shares(a, true) && a->shares && bs_shares_check_pending(a->shares))
+        BS_LOG_I("startup", "the Media Share hasn't answered yet: showing %s meanwhile",
+                 bs_startup_ok(*a->startup) ? "Home" : "the Error page without its lines");
     return a->core;
 }
 
@@ -725,27 +717,34 @@ static bs_core *app_poll_core(void *ctx, bs_core *current)
     app *a = ctx;
     if (g_fake_player)
         bs_bench_player_poll(current); /* BIGSCREEN_DEV_FAKE_PLAYER's first frame and tracks */
-    if (!a->sharing || !atomic_load(&a->shares_done))
+    if (!a->shares)
         return current;
     if (current && bs_core_model(current)->playback.phase != BS_PLAYBACK_OFF)
         return current;
-    join_shares(a);
-    finish_shares(a, true);
-    return a->core;
+    return fold_shares(a, true) ? a->core : current;
 }
 
+/* Try again: the config and dirs at once, the Media Share's folders on the
+ * shares thread as at a first launch, so a hung share never freezes the
+ * window (XC-2). A check still out for the old startup is left to finish
+ * (the checker frees that startup), and the new one waits for it. */
 static bs_core *app_restart(void *ctx, bs_core *old)
 {
     app *a = ctx;
     bs_core_close(old);
     a->core = NULL;
-    if (join_shares(a)) /* still out: they are checked again below */
-        bs_check_report_clear(&a->shares_report);
-    bs_startup_free(*a->startup);
-    *a->startup = bs_startup_run_blocking(bs_host_fs(), a->paths, a->config_path);
+    if (a->shares)
+        bs_shares_check_retire(a->shares, *a->startup);
+    else
+        bs_startup_free(*a->startup);
+    *a->startup = bs_startup_run_config(bs_host_fs(), a->paths, a->config_path);
     const bs_config_result *cr = (*a->startup)->config_result;
     if (cr && cr->config)
         bs_log_set_level(cr->config->log_level);
+    if (a->shares && cr && cr->config && cr->config->path_map_count)
+        bs_shares_check_start(a->shares, *a->startup);
+    bs_startup_check_dirs(*a->startup, bs_host_fs(), a->paths);
+    fold_shares(a, false); /* a share that has answered already: no Home for one frame */
     log_report(*a->startup);
     a->core = app_open_core(a);
     return a->core;
@@ -834,13 +833,9 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
         }
     } else {
         const bs_config_result *cr = (*startup)->config_result;
-        if (cr && cr->config && cr->config->path_map_count) {
-            a.sharing = pthread_create(&a.shares, NULL, shares_main, &a) == 0;
-            if (!a.sharing) {
-                shares_main(&a);
-                bs_startup_add_shares(*startup, &a.shares_report);
-            }
-        }
+        a.shares = bs_shares_check_new(bs_host_fs(), bs_startup_check_shares, wake_startup);
+        if (cr && cr->config && cr->config->path_map_count)
+            bs_shares_check_start(a.shares, *startup);
         a.opening = pthread_create(&a.opener, NULL, opener_main, &a) == 0;
         if (!a.opening) {
             BS_LOG_W("app", "couldn't start a thread to open the core; opening it first");
@@ -853,6 +848,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
             .cache_dir = paths->dirs.cache,
             .bench = g_bench,
             .windowed = cr && cr->config && !cr->config->ui.fullscreen,
+            .relock_ms = cr && cr->config ? (double)bs_display_longest_relock_ms(&cr->config->playback) : 0,
             .artwork = artwork,
             .art_dir = art_dir,
             .art_store = art_store,
@@ -869,8 +865,8 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
          * workers go, never in bs_core_close (ticket 55). */
         bs_core_closing(a.core);
     }
-    /* The window is gone and the Resume Point saved. Put the display back,
-     * stop listening, let go of the lock and tell the Supervisor before the
+    /* The window is gone and the Resume Point saved. Stop listening, put
+     * the display back, let go of the lock and tell the Supervisor before the
      * teardown below (the Media Share's checks, artwork, core), which can
      * block in the kernel for minutes on a hung Media Share (ADR 0006's
      * amendment, ticket 28). libmpv's stop wait and teardown are not part of
@@ -881,8 +877,14 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
         bs_app_os_closing(os);
     /* The Media Share never answered while the window was open: wait for it
      * now (this can block on a hung share), for its lines. */
-    if (join_shares(&a))
-        finish_shares(&a, false);
+    if (a.shares) {
+        bs_check_report r = {0};
+        double took_ms = 0;
+        if (bs_shares_check_finish(a.shares, &r, &took_ms))
+            finish_shares(&a, &r, took_ms, false);
+        bs_check_report_clear(&r);
+        a.shares = NULL;
+    }
     /* Stops the artwork workers, then the network thread (its callbacks
      * reach the pipeline), then the core they were feeding (the one Try
      * again may have replaced). */
@@ -943,7 +945,7 @@ int bs_cli_main(int argc, char **argv)
     }
     if (opt.display_modes) {
         /* Needs no config. */
-        int rc = bs_app_os_display_modes(&paths);
+        int rc = bs_cli_display_modes(&paths);
         free(share_root);
         free(config_path);
         bs_paths_free(&paths);

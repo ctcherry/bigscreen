@@ -1037,6 +1037,18 @@ bs_search_index *bs_core_search_index(bs_core *core)
 bs_search_index *bs_core_search_index_ready(const bs_core *core) { return core->search_index; }
 uint64_t bs_core_search_index_generation(const bs_core *core) { return core->search_generation; }
 
+void bs_core_on_not_presenting(bs_core *core, const char *why)
+{
+    if (bs_playback_on_not_presenting(core, core->playback, why ? why : "not presenting"))
+        core->model_dirty = true;
+}
+
+void bs_core_on_presenting(bs_core *core)
+{
+    if (bs_playback_on_presenting(core, core->playback))
+        core->model_dirty = true;
+}
+
 /* ---- Time ------------------------------------------------------------------- */
 
 static int64_t earliest(int64_t a, int64_t b) { return a < 0 ? b : b < 0 ? a : a < b ? a : b; }
@@ -1285,13 +1297,13 @@ void bs_core_on_http_response(bs_core *core, uint64_t id, bs_http_response *resp
     BS_LOG_D("core", "HTTP answer %llu ignored: nothing is waiting for it", (unsigned long long)id);
 }
 
-void bs_core_on_fs_result(bs_core *core, uint64_t id, int err)
+void bs_core_on_fs_result(bs_core *core, uint64_t id, const bs_fs_probe_result *result)
 {
-    if (bs_playback_on_fs_result(core, core->playback, id, err)) { /* Play's start check (ticket 21) */
+    if (bs_playback_on_fs_result(core, core->playback, id, result)) { /* Play's start check (ticket 21) */
         core->model_dirty = true;
         return;
     }
-    if (bs_bg_checks_on_fs(core, core->checks, id, err))
+    if (bs_bg_checks_on_fs(core, core->checks, id, result))
         return;
     BS_LOG_D("core", "file probe answer %llu ignored: nothing is waiting for it", (unsigned long long)id);
 }

@@ -29,6 +29,7 @@ bool rgl_upload_contexts;
 atomic_int rgl_thread_contexts;
 atomic_int rgl_wakes;
 atomic_int rgl_hurries[2];
+atomic_int rgl_remakes;
 
 const char *rgl_font_dir(void) { return RGL_FONT_DIR; }
 
@@ -139,6 +140,11 @@ void bs_artwork_hurry(bs_artwork *a, const char *h)
 {
     (void)a;
     atomic_fetch_add(&rgl_hurries[!strncmp(h, "bad-", 4)], 1);
+}
+void bs_artwork_remake(bs_artwork *a, const char *h)
+{
+    (void)a, (void)h;
+    atomic_fetch_add(&rgl_remakes, 1);
 }
 
 /* ---- The upload thread's context (upload_context_linux.c's, on our display) - */

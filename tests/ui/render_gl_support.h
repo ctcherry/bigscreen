@@ -45,6 +45,8 @@ extern atomic_int rgl_thread_contexts;
 extern atomic_int rgl_wakes;
 /* bs_artwork_hurry calls so far: [1] for keys starting "bad-", [0] the rest. */
 extern atomic_int rgl_hurries[2];
+/* bs_artwork_remake calls so far. */
+extern atomic_int rgl_remakes;
 
 /* The art store's reads of keys starting "held-" wait while the hold is
  * on, then go on as for the rest of the key ("held-missing-x" has no

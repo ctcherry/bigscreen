@@ -366,8 +366,10 @@ bs_art_store *bs_art_store_open(const bs_art_store_options *opt)
                      s->bulk ? "; importing them" : "");
             if (!opt->no_import_thread)
                 s->threaded = pthread_create(&s->thread, NULL, import_main, s) == 0;
-            if (!opt->no_import_thread && !s->threaded)
+            if (!opt->no_import_thread && !s->threaded) {
                 BS_LOG_W("art", "art store: couldn't start its import thread; misses are read from the files");
+                s->stop = true; /* nothing would take the queue: enqueue nothing (PL-23) */
+            }
         }
     }
     pthread_mutex_lock(&current_lock);

@@ -21,6 +21,7 @@ typedef struct script {
         bs_mpv_stop_event ev;
         const char *name;
         const char *log;
+        uint64_t load; /* an END_FILE's load; 0 = load 1 */
     } items[24];
     int count, next;
     bool flood;
@@ -32,28 +33,30 @@ typedef struct script {
 
 static const char *const kind_names[] = {"none", "end-file", "get-property-reply(path)", "log-message"};
 
-static bs_mpv_stop_event script_item(script *q, const char **name)
+static bs_mpv_stop_event script_item(script *q, const char **name, uint64_t *load_id)
 {
     int i = q->next++;
+    *load_id = q->items[i].load ? q->items[i].load : 1;
     *name = q->items[i].name ? q->items[i].name : kind_names[q->items[i].ev];
     if (q->items[i].log && q->stop)
         bs_mpv_stop_quit_log(q->stop, "cplayer", q->items[i].log);
     return q->items[i].ev;
 }
 
-static bs_mpv_stop_event script_next(void *self, double timeout_s, const char **name)
+static bs_mpv_stop_event script_next(void *self, double timeout_s, const char **name, uint64_t *load_id)
 {
+    *load_id = 1;
     script *q = self;
     q->reads++;
     q->now += q->cost;
     if (q->next < q->count) {
         int64_t at = q->items[q->next].at;
         if (at <= q->now)
-            return script_item(q, name);
+            return script_item(q, name, load_id);
         int64_t wait = (int64_t)(timeout_s * 1e9);
         if (at <= q->now + wait) {
             q->now = at;
-            return script_item(q, name);
+            return script_item(q, name, load_id);
         }
         q->now += wait;
         return BS_MPV_STOP_EV_NONE;
@@ -102,7 +105,7 @@ static void test_end_file_queued_past_the_limit_is_not_stuck(void)
     /* The loop looked at the queue for 3 s after the stop; END_FILE came
      * just after its last look, and detach starts past the limit. */
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     bs_mpv_stop_looked(&s, 3 * S);
     script q = {.now = 3 * S + 100 * MS};
     add(&q, 3 * S + 50 * MS, BS_MPV_STOP_EV_OTHER); /* a log line first */
@@ -117,7 +120,7 @@ static void test_end_file_queued_past_the_limit_is_not_stuck(void)
 static void test_an_empty_queue_past_the_limit_is_stuck(void)
 {
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     bs_mpv_stop_looked(&s, 3 * S);
     script q = {.now = 3 * S + 100 * MS};
     bs_mpv_stop_wait_result r = wait_on(&s, &q);
@@ -130,7 +133,7 @@ static void test_an_empty_queue_past_the_limit_is_stuck(void)
 static void test_a_flood_past_the_limit_is_capped(void)
 {
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     bs_mpv_stop_looked(&s, 1 * S);
     /* A live core flooding the queue: read up to 2 s observed (1 s more),
      * then at most BS_MPV_STOP_LATE_EVENTS more. */
@@ -144,7 +147,7 @@ static void test_a_flood_past_the_limit_is_capped(void)
 static void test_end_file_within_the_limit_ends_the_wait(void)
 {
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     script q = {.now = 10 * MS};
     add(&q, 120 * MS, BS_MPV_STOP_EV_END_FILE);
     bs_mpv_stop_wait_result r = wait_on(&s, &q);
@@ -157,7 +160,7 @@ static void test_a_silent_stop_is_stuck_after_the_limit(void)
 {
     /* Stopped just before the wait (the Linux quit): 2 s, then stuck. */
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     script q = {.now = 10 * MS};
     bs_mpv_stop_wait_result r = wait_on(&s, &q);
     CHECK(r.stuck);
@@ -171,7 +174,7 @@ static void test_time_nobody_read_the_queue_doesnt_count(void)
      * END_FILE comes 0.8 s into the wait (a slow but healthy stop): before
      * this rule the stop was judged at once on an empty queue. */
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     bs_mpv_stop_looked(&s, -5 * MS); /* the last drain was before the stop */
     script q = {.now = 2500 * MS};
     add(&q, 3300 * MS, BS_MPV_STOP_EV_END_FILE);
@@ -184,7 +187,7 @@ static void test_the_wait_credits_time_already_observed(void)
 {
     /* The loop drained for 1.5 s after the stop: 0.5 s more at quit. */
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     bs_mpv_stop_looked(&s, 1500 * MS);
     script q = {.now = 1600 * MS};
     bs_mpv_stop_wait_result r = wait_on(&s, &q);
@@ -205,7 +208,7 @@ static void test_the_probe_ends_a_stop_with_no_file(void)
 {
     /* A stop sent while mpv had no file: no END_FILE ever comes. */
     bs_mpv_stop s = {0};
-    uint64_t probe = bs_mpv_stop_sent(&s, 0);
+    uint64_t probe = bs_mpv_stop_sent(&s, 1, 0);
     CHECK(probe != 0);
     CHECK(!bs_mpv_stop_probe_answer(&s, probe, false, 5 * MS)); /* a path: a file is ending */
     CHECK(s.stopping);
@@ -221,8 +224,8 @@ static void test_a_stale_probe_answer_changes_nothing(void)
     /* stop (mpv had no file), load, stop again before the first answer is
      * read: the first answer predates the load. */
     bs_mpv_stop s = {0};
-    uint64_t first = bs_mpv_stop_sent(&s, 0);
-    uint64_t second = bs_mpv_stop_sent(&s, 100 * MS);
+    uint64_t first = bs_mpv_stop_sent(&s, 1, 0);
+    uint64_t second = bs_mpv_stop_sent(&s, 1, 100 * MS);
     CHECK(second != first);
     CHECK_INT(s.stop_ns, 0); /* the limit counts from the first unanswered stop */
     CHECK(!bs_mpv_stop_probe_answer(&s, first, true, 150 * MS));
@@ -235,7 +238,7 @@ static void test_a_stale_probe_answer_changes_nothing(void)
 static void test_the_probe_ends_the_wait(void)
 {
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     script q = {.now = 0};
     add(&q, 5 * MS, BS_MPV_STOP_EV_NO_FILE);
     CHECK(!wait_on(&s, &q).stuck);
@@ -245,10 +248,10 @@ static void test_stuck_at_a_new_load(void)
 {
     bs_mpv_stop s = {0};
     CHECK(!bs_mpv_stop_stuck(&s, 100 * S));
-    bs_mpv_stop_sent(&s, S);
+    bs_mpv_stop_sent(&s, 1, S);
     CHECK(!bs_mpv_stop_stuck(&s, 3 * S));
     CHECK(bs_mpv_stop_stuck(&s, 3 * S + 1));
-    bs_mpv_stop_end_file(&s);
+    bs_mpv_stop_end_file(&s, 1);
     CHECK(!bs_mpv_stop_stuck(&s, 10 * S));
 }
 
@@ -256,7 +259,7 @@ static void test_a_second_detach_is_a_no_op_and_the_summary_comes_once(void)
 {
     bs_mpv_stop s = {0};
     bs_mpv_stop_attach(&s);
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     script q = {.now = 0};
     CHECK(bs_mpv_stop_detach(&s));
     bs_mpv_stop_wait_result r = wait_on(&s, &q);
@@ -279,9 +282,9 @@ static void test_a_second_detach_is_a_no_op_and_the_summary_comes_once(void)
 static void test_the_summary_says_which_abandons(void)
 {
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 10 * S);
+    bs_mpv_stop_sent(&s, 1, 10 * S);
     bs_mpv_stop_abandoned(&s, 13 * S, "at a new load", NULL);
-    bs_mpv_stop_sent(&s, 40 * S);
+    bs_mpv_stop_sent(&s, 1, 40 * S);
     bs_mpv_stop_looked(&s, 40 * S + 10 * MS);
     bs_mpv_stop_heard(&s, 44800 * MS); /* a log line from the teardown */
     bs_mpv_stop_abandoned(&s, 45 * S, "at quit",
@@ -300,7 +303,7 @@ static void test_a_slow_teardown_that_answers_is_left_at_2_s(void)
     /* mpv's teardown logs as it goes and the file would end 3.5 s after
      * the stop: past the 2 s limit, which holds whatever the core does. */
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     bs_mpv_stop_looked(&s, -5 * MS);
     script q = {.now = 10 * MS};
     for (int i = 1; i <= 6; i++)
@@ -316,7 +319,7 @@ static void test_a_slow_teardown_that_answers_is_left_at_2_s(void)
 static void test_an_answering_stop_that_never_ends_is_left_at_2_s(void)
 {
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     bs_mpv_stop_looked(&s, -5 * MS);
     script q = {.now = 10 * MS, .trickle = 300 * MS};
     bs_mpv_stop_wait_result r = wait_on(&s, &q);
@@ -341,7 +344,7 @@ static void test_a_core_that_went_silent_is_told_from_one_still_answering(void)
      * starts, says a little, then blocks for good. Its last sign of life is
      * 1.6 s old at the abandon: it went silent, it isn't still answering. */
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     bs_mpv_stop_looked(&s, -5 * MS);
     script q = {.now = 10 * MS};
     add_named(&q, 200 * MS, "audio-reconfig", NULL);
@@ -372,7 +375,7 @@ static void test_silent_is_more_than_a_second_without_life(void)
      * life, at the abandon. */
     char line[384];
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     bs_mpv_stop_looked(&s, 1 * MS);
     bs_mpv_stop_heard(&s, 500 * MS);
     bs_mpv_stop_abandon_line(&s, 1500 * MS, "at a new load", NULL, line, sizeof line);
@@ -386,7 +389,7 @@ static void test_silent_is_more_than_a_second_without_life(void)
 static void test_a_silent_stop_is_left_at_2_s_as_unresponsive(void)
 {
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     bs_mpv_stop_looked(&s, -5 * MS);
     script q = {.now = 10 * MS};
     bs_mpv_stop_wait_result r = wait_on(&s, &q);
@@ -407,7 +410,7 @@ static void test_events_left_from_before_the_stop_are_not_life(void)
     /* Nobody read the queue since before the stop: what is queued may be
      * from playback. Only events after an empty read count. */
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     bs_mpv_stop_looked(&s, -5 * MS);
     bs_mpv_stop_heard(&s, 1 * MS); /* the drain, before the queue was empty */
     CHECK(!s.answering);
@@ -426,7 +429,7 @@ static void test_the_probes_a_file_counts_as_life(void)
      * before the queue was found empty. Nothing else comes: left at 2 s,
      * and by then the core has gone silent. */
     bs_mpv_stop s = {0};
-    uint64_t probe = bs_mpv_stop_sent(&s, 0);
+    uint64_t probe = bs_mpv_stop_sent(&s, 1, 0);
     bs_mpv_stop_looked(&s, -5 * MS);
     CHECK(!bs_mpv_stop_probe_answer(&s, probe, false, 3 * MS));
     script q = {.now = 10 * MS};
@@ -443,7 +446,7 @@ static void test_the_probes_a_file_counts_as_life(void)
 static void test_a_new_load_gives_an_answering_stop_2_s(void)
 {
     bs_mpv_stop s = {0};
-    uint64_t probe = bs_mpv_stop_sent(&s, 0);
+    uint64_t probe = bs_mpv_stop_sent(&s, 1, 0);
     CHECK(!bs_mpv_stop_probe_answer(&s, probe, false, 3 * MS));
     CHECK(bs_mpv_stop_stuck(&s, 2001 * MS));
     char line[384];
@@ -463,7 +466,7 @@ static void test_many_abandons_are_counted(void)
 {
     bs_mpv_stop s = {0};
     for (int i = 0; i < BS_MPV_STOP_RECORDS + 2; i++) {
-        bs_mpv_stop_sent(&s, i * 10 * S);
+        bs_mpv_stop_sent(&s, 1, i * 10 * S);
         bs_mpv_stop_abandoned(&s, i * 10 * S + 3 * S, "at a new load", NULL);
     }
     char line[1024];
@@ -472,7 +475,7 @@ static void test_many_abandons_are_counted(void)
     CHECK_CONTAINS(line, "#4 left");
     CHECK_CONTAINS(line, " and 2 more");
     char tiny[16];
-    bs_mpv_stop_sent(&s, 200 * S);
+    bs_mpv_stop_sent(&s, 1, 200 * S);
     bs_mpv_stop_abandoned(&s, 203 * S, "at quit", NULL);
     CHECK(bs_mpv_stop_summary(&s, 203 * S, tiny, sizeof tiny)); /* cut short, never overrun */
     CHECK_INT(strlen(tiny), sizeof tiny - 1);
@@ -483,7 +486,7 @@ static void test_the_abandon_line_says_what_was_read(void)
     /* winbox: the stop at 0, detach 0.9 s later (the mode change);
      * five events queued meanwhile, then nothing: left at 2.9 s. */
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     bs_mpv_stop_looked(&s, -5 * MS);
     script q = {.now = 900 * MS};
     add_named(&q, 100 * MS, "log-message", "short line\n");
@@ -524,7 +527,7 @@ static void test_the_tally_is_bounded(void)
      * that answers; the last event 1.8 s after the stop. */
     static const char *const names[] = {"a", "b", "c", "d", "e", "f", "g", "h"};
     bs_mpv_stop s = {0};
-    bs_mpv_stop_sent(&s, 0);
+    bs_mpv_stop_sent(&s, 1, 0);
     bs_mpv_stop_looked(&s, 50 * MS);
     script q = {.now = 100 * MS};
     for (int i = 0; i < 8; i++)
@@ -544,7 +547,7 @@ static void test_the_tally_is_bounded(void)
     CHECK_INT(strlen(tiny), sizeof tiny - 1);
     /* A new wait starts a new tally; nothing read: no text. */
     bs_mpv_stop_abandoned(&s, q.now, "at quit", &r);
-    bs_mpv_stop_sent(&s, 10 * S);
+    bs_mpv_stop_sent(&s, 1, 10 * S);
     script q2 = {.now = 10 * S};
     add(&q2, 10 * S + 10 * MS, BS_MPV_STOP_EV_END_FILE);
     r = wait_on(&s, &q2);
@@ -554,6 +557,96 @@ static void test_the_tally_is_bounded(void)
     bs_mpv_stop_tally empty = {0};
     bs_mpv_stop_tally_text(&empty, 0, text, sizeof text);
     CHECK_STR(text, "");
+}
+
+/* ---- Stops kept per load (D-loop decision 5) ---------------------------------- */
+
+/* UL-7 scenario 2: stop A, load B, stop B, then A's END_FILE. */
+static void test_an_older_files_end_leaves_a_later_stop_out(void)
+{
+    bs_mpv_stop s = {0};
+    bs_mpv_stop_sent(&s, 1, 0);        /* A */
+    bs_mpv_stop_sent(&s, 2, 300 * MS); /* B */
+    bs_mpv_stop_end_file(&s, 1);
+    CHECK(s.stopping);
+    CHECK_INT(s.stop_ns, 300 * MS); /* B's stop, counted from when it was sent */
+    CHECK(!bs_mpv_stop_stuck(&s, 2 * S));
+    CHECK(bs_mpv_stop_stuck(&s, 2 * S + 301 * MS)); /* a hung B is found stuck */
+    bs_mpv_stop_end_file(&s, 2);
+    CHECK(!s.stopping);
+}
+
+static void test_an_end_file_for_an_unknown_file_ends_nothing(void)
+{
+    bs_mpv_stop s = {0};
+    bs_mpv_stop_sent(&s, 1, 0);
+    bs_mpv_stop_end_file(&s, 0);
+    bs_mpv_stop_end_file(&s, 9);
+    CHECK(s.stopping);
+    CHECK_INT(s.pending_count, 1);
+}
+
+static void test_an_older_probes_no_file_ends_the_stops_before_it(void)
+{
+    bs_mpv_stop s = {0};
+    uint64_t p1 = bs_mpv_stop_sent(&s, 1, 0); /* A never started: no END_FILE will come */
+    uint64_t p2 = bs_mpv_stop_sent(&s, 2, 100 * MS);
+    CHECK(!bs_mpv_stop_probe_answer(&s, p1, true, 150 * MS)); /* B's stop is still out */
+    CHECK(s.stopping);
+    CHECK_INT(s.pending_count, 1);
+    CHECK_INT(s.pending[0].load_id, 2);
+    CHECK(!bs_mpv_stop_probe_answer(&s, p2, false, 160 * MS));
+    CHECK(s.answering); /* the latest probe's "a file" */
+    bs_mpv_stop_end_file(&s, 2);
+    CHECK(!s.stopping);
+}
+
+static void test_the_latest_probes_no_file_ends_every_stop(void)
+{
+    bs_mpv_stop s = {0};
+    bs_mpv_stop_sent(&s, 1, 0);
+    uint64_t p2 = bs_mpv_stop_sent(&s, 2, 100 * MS);
+    CHECK(bs_mpv_stop_probe_answer(&s, p2, true, 150 * MS));
+    CHECK(!s.stopping);
+    CHECK_INT(s.pending_count, 0);
+}
+
+static void test_the_same_file_stopped_twice_is_one_stop(void)
+{
+    bs_mpv_stop s = {0};
+    uint64_t p1 = bs_mpv_stop_sent(&s, 1, 0);
+    uint64_t p2 = bs_mpv_stop_sent(&s, 1, 100 * MS);
+    CHECK_INT(s.pending_count, 1);
+    CHECK_INT(s.stop_ns, 0);
+    CHECK(!bs_mpv_stop_probe_answer(&s, p1, true, 150 * MS)); /* only its latest probe ends it */
+    CHECK(s.stopping);
+    CHECK(bs_mpv_stop_probe_answer(&s, p2, true, 160 * MS));
+}
+
+static void test_more_stops_than_are_kept_apart(void)
+{
+    bs_mpv_stop s = {0};
+    for (uint64_t i = 1; i <= 20; i++)
+        bs_mpv_stop_sent(&s, i, (int64_t)i * MS);
+    CHECK_INT(s.pending_count, BS_MPV_STOP_PENDING);
+    CHECK_INT(s.stop_ns, 1 * MS); /* the limit still counts from the first */
+    CHECK_INT(s.pending[BS_MPV_STOP_PENDING - 1].load_id, 20);
+}
+
+/* Two stops out at quit; the first file's END_FILE comes, the second never. */
+static void test_the_wait_at_quit_reads_past_an_older_files_end(void)
+{
+    bs_mpv_stop s = {0};
+    bs_mpv_stop_attach(&s);
+    bs_mpv_stop_sent(&s, 1, 0);
+    bs_mpv_stop_sent(&s, 2, 0);
+    script q = {.now = 0};
+    add(&q, 100 * MS, BS_MPV_STOP_EV_END_FILE); /* load 1's */
+    bs_mpv_stop_wait_result r = wait_on(&s, &q);
+    CHECK(r.stuck); /* not "ended": load 2's stop is still out */
+    CHECK(q.now >= BS_MPV_STOP_STUCK_NS);
+    CHECK_INT(s.pending_count, 1);
+    CHECK_INT(s.pending[0].load_id, 2);
 }
 
 int main(void)
@@ -584,5 +677,12 @@ int main(void)
     RUN(test_many_abandons_are_counted);
     RUN(test_the_abandon_line_says_what_was_read);
     RUN(test_the_tally_is_bounded);
+    RUN(test_an_older_files_end_leaves_a_later_stop_out);
+    RUN(test_an_end_file_for_an_unknown_file_ends_nothing);
+    RUN(test_an_older_probes_no_file_ends_the_stops_before_it);
+    RUN(test_the_latest_probes_no_file_ends_every_stop);
+    RUN(test_the_same_file_stopped_twice_is_one_stop);
+    RUN(test_more_stops_than_are_kept_apart);
+    RUN(test_the_wait_at_quit_reads_past_an_older_files_end);
     return test_report();
 }

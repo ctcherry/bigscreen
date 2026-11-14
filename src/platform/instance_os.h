@@ -11,6 +11,8 @@
 #define BS_PLATFORM_INSTANCE_OS_H
 
 #include <stdbool.h>
+
+#include "core/paths.h"
 #include <stddef.h>
 
 #define BS_INSTANCE_TOKEN_MAX 256 /* an activation token, with its NUL */
@@ -54,9 +56,12 @@ void bs_instance_os_raise_listen_stop(void);
  * process made it. Only for whoever still holds the lock. */
 void bs_instance_os_raise_endpoint_remove(void);
 
-/* One line to stderr and the log file, before (or without) the core's log:
- * "<time> <level> supervisor: <msg>". */
-void bs_instance_os_say(const char *level, const char *msg);
+/* This host's folders, as the app finds them (the core's rule,
+ * core/paths.h): the log for bs_instance_say, the cache (the display-mode
+ * marker) for the watcher. On POSIX bs_paths_from_env over getenv, which
+ * is libc only, so the Supervisor may call it; on Windows bs_host_paths.
+ * false when the folders can't be found. Free with bs_paths_free. */
+bool bs_instance_os_paths(bs_paths *out);
 /* Sleeps for ms milliseconds. */
 void bs_instance_os_sleep_ms(int ms);
 

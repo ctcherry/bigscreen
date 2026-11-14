@@ -1,7 +1,7 @@
 /*
  * The next-start backstop (ADR 0006, ADR 0011): puts back the mode a
  * leftover display-mode marker names. Shared by every OS, over the backend
- * in display_os.h. Used by the supervisor after the app exits, and by the
+ * in display_os.h. Used by the Supervisor after the app exits, and by the
  * app at startup and at exit (src/platform/display_port.c).
  */
 #ifndef BS_DISPLAY_BACKSTOP_H

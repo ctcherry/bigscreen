@@ -96,3 +96,13 @@ int64_t bs_display_relock_delay_ms(double from_hz, double to_hz, const bs_playba
         return sixty_class(from_hz) ? config->relock_delay_59_60_ms : config->relock_delay_60_ms;
     return config->relock_delay_film_ms;
 }
+
+int64_t bs_display_longest_relock_ms(const bs_playback_config *config)
+{
+    int64_t ms = config->relock_delay_film_ms;
+    if (config->relock_delay_60_ms > ms)
+        ms = config->relock_delay_60_ms;
+    if (config->relock_delay_59_60_ms > ms)
+        ms = config->relock_delay_59_60_ms;
+    return ms;
+}

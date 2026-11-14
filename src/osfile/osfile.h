@@ -7,9 +7,10 @@
  *
  * osfile_posix.c: open() with O_CLOEXEC, rename().
  * osfile_win32.c: CreateFileW, MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH).
+ * osfile_temp.c, osfile_log.c: shared, over the calls above.
  *
  * Plain libc only, no core headers, so the display library and the
- * supervisor can link it too. Functions that return a FILE * return NULL
+ * Supervisor (cli/watcher.h) can link it too. Functions that return a FILE * return NULL
  * with errno set on failure; the others return 0 or an errno value.
  */
 #ifndef BS_OSFILE_H
@@ -23,9 +24,9 @@
 /* Opens an existing file for reading (binary). */
 FILE *bs_osfile_open_read(const char *path);
 
-/* Opens a file for appending, creating it if needed. On posix a new file
- * gets 0666 less the umask, as fopen's "a" does. */
-FILE *bs_osfile_open_append(const char *path);
+/* Opens a file for appending, creating it if needed (`mode` as for
+ * bs_osfile_create_new, for a new file only; on posix less the umask). */
+FILE *bs_osfile_open_append(const char *path, unsigned mode);
 
 /* Creates a new file for writing; fails with EEXIST if it is already
  * there. `mode` is the posix permission bits for it. On win32 a mode with
@@ -34,8 +35,9 @@ FILE *bs_osfile_open_append(const char *path);
  * ACL. */
 FILE *bs_osfile_create_new(const char *path, unsigned mode);
 
-/* Write a temp file beside `path`, then put it in place in one step:
- * readers see the old file or the whole new one, never a part.
+/* Write a temp file beside `path` (`<path>.tmp-<pid>-<n>`), then put it in
+ * place in one step: readers see the old file or the whole new one, never
+ * a part.
  *
  *     bs_osfile_replace r;
  *     int err = bs_osfile_replace_begin(&r, path, 0644);
@@ -55,10 +57,13 @@ typedef struct bs_osfile_replace {
 
 /* Creates the temp file (`mode` as for bs_osfile_create_new). */
 int bs_osfile_replace_begin(bs_osfile_replace *r, const char *path, unsigned mode);
-/* Closes the temp file and moves it over `path`. `sync` flushes the data
- * to the disk first (fsync / FlushFileBuffers), for files that must
- * survive a crash. On failure the temp file is deleted and `path` is left
- * as it was. */
+/* Closes the temp file and moves it over `path`. `sync` makes it durable,
+ * for files that must survive a power cut (the display-mode marker): the
+ * data is flushed to the disk first (fsync / FlushFileBuffers) and the
+ * move itself after (posix: fsync of the folder; win32: MoveFileExW's
+ * WRITE_THROUGH). On failure the temp file is deleted and `path` is left
+ * as it was; a failed folder sync after the move is reported with the new
+ * file in place (DC-16). */
 int bs_osfile_replace_commit(bs_osfile_replace *r, bool sync);
 /* Closes and deletes the temp file; `path` is left as it was. */
 void bs_osfile_replace_abort(bs_osfile_replace *r);
@@ -76,8 +81,22 @@ int bs_osfile_rename(const char *from, const char *to);
 int bs_osfile_size(const char *path, long long *size);
 
 /* How many regular files sit directly in `dir` (none of its subfolders,
- * no dot files), and their total size in bytes. */
+ * no dot files, no replace's temp files), and their total size in bytes. */
 int bs_osfile_dir_usage(const char *dir, size_t *files, long long *bytes);
+
+/* ---- A replace's leftovers (osfile_temp.c, shared) ------------------------------ */
+
+/* Whether `name` is a replace's temp file: `<anything>.tmp-<pid>-<n>`. A
+ * write killed between begin and commit leaves one for good. */
+bool bs_osfile_is_temp(const char *name);
+/* How old a temp file must be before a sweep deletes it: far past any
+ * write still in progress, a closing instance's included. */
+#define BS_OSFILE_TEMP_STALE_S 3600
+/* Deletes the temp files directly in `dir` last written more than
+ * older_than_s ago; *removed says how many went. Each folder's owner runs
+ * it at start (DC-16): the display-mode marker's folder (the Display
+ * adapter), the art folder (the artwork workers) and the program cache. */
+int bs_osfile_sweep_temps(const char *dir, int older_than_s, size_t *removed);
 
 /* A file opened for positional reads and writes (the art store's pack):
  * no shared file position, so threads may read one handle at once.
@@ -116,5 +135,20 @@ typedef struct bs_osfile_entry {
 
 int bs_osfile_list_files(const char *dir, bs_osfile_entry **entries, size_t *count);
 void bs_osfile_list_free(bs_osfile_entry *entries, size_t count);
+
+/* ---- The log's line (osfile_log.c, shared) -------------------------------------- */
+
+/* Every log line bigscreen writes, the app's sink (log_sink.c) and the
+ * instance layer's lines before it (instance.c), is spelled here once:
+ *
+ *     2026-11-10T01:24:25.123 info  app: message
+ *
+ * local time to the millisecond, the level padded to five, the module. */
+#define BS_OSFILE_LOG_STAMP_MAX 32
+/* Now, as the line's stamp ("-" if the local time can't be had). */
+void bs_osfile_log_stamp(char stamp[BS_OSFILE_LOG_STAMP_MAX]);
+/* Writes one line and flushes it, so the file has each line as it is
+ * logged however the stream is buffered. */
+void bs_osfile_log_write(FILE *out, const char *stamp, const char *level, const char *module, const char *message);
 
 #endif

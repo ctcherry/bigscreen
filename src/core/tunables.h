@@ -48,6 +48,12 @@
  * long absent (outside a switch and its Settle hold, where removals are
  * ignored). The hardware checklist times real hotplug blips against it. */
 #define BS_DISPLAY_LOSS_GRACE_MS 2000
+/* Not presenting (UL-3, playback_presenting.c): the output shows nothing
+ * for this long and a playing film pauses; presenting again counts once it
+ * has lasted BS_PRESENTING_AGAIN_MS (a compositor may answer the odd frame
+ * callback to a dark output). */
+#define BS_NOT_PRESENTING_GRACE_MS 5000
+#define BS_PRESENTING_AGAIN_MS 1000
 /* Playback Overlay and seeking (ticket 12). BS_OVERLAY_HIDE_MS,
  * BS_SEEK_STEP_MS and the burn-in timers are above; the hold threshold is
  * the Input Mapper's BS_REPEAT_DELAY_MS, and the scrub steps at

@@ -1,7 +1,8 @@
 # The `bigscreen` binary: cli.c (every command, the same on every OS) over a
 # per-OS entry point (main_*.c) and a plain launch's surroundings
-# (app_os_*.c, app_os.h), with the window opened the same way on every OS
-# (app_window.c).
+# (app_os_*.c, app_os.h), with the window opened and closed the same way on
+# every OS (app_window.c) and `display-modes` printed once (display_modes.c)
+# over each OS's list of Displays.
 # Dev builds run from the build tree and find the font in the sources. A
 # Windows build cross-compiled on Linux runs under Wine, which sees the
 # Linux side through drive Z:.
@@ -34,9 +35,9 @@ build_info_h = custom_target('bs_build_info.h',
 
 if host_system == 'windows'
   # No Supervisor (ADR 0011); single instance is the mutex and window
-  # message (instance_dep). app_os_win32.c has the Display, libmpv and
-  # `display-modes`; app_window.c opens the window (src/ui/, ui_dep), --bench
-  # included. wmain takes UTF-16 arguments (-municode).
+  # message (instance_dep). app_os_win32.c has the Display, libmpv and the
+  # Displays `display-modes` lists; app_window.c opens the window (src/ui/,
+  # ui_dep), --bench included. wmain takes UTF-16 arguments (-municode).
   version_parts = (meson.project_version() + '.0.0.0').split('.')
   version4 = '.'.join(version_parts[0], version_parts[1], version_parts[2], version_parts[3])
   version_conf = configuration_data({
@@ -53,7 +54,7 @@ if host_system == 'windows'
   )
 
   bigscreen_exe = executable('bigscreen',
-    files('main_win32.c', 'cli.c', 'app_os_win32.c', 'app_window.c') + cli_resources + [build_info_h],
+    files('main_win32.c', 'cli.c', 'shares_check.c', 'display_modes.c', 'app_os_win32.c', 'app_window.c') + cli_resources + [build_info_h],
     include_directories: src_inc,
     dependencies: [instance_dep, platform_dep, http_curl_dep, artwork_dep, ui_dep, display_port_dep],
     c_args: cli_args,
@@ -101,7 +102,8 @@ watcher_dep = declare_dependency(
 )
 
 bigscreen_exe = executable('bigscreen',
-  [files('main_linux.c', 'cli.c', 'app_os_linux.c', 'app_window.c'), build_info_h],
+  [files('main_linux.c', 'cli.c', 'shares_check.c', 'display_modes.c', 'app_os_linux.c', 'app_window.c'),
+   build_info_h],
   include_directories: src_inc,
   dependencies: [watcher_dep, instance_dep, platform_dep, http_curl_dep, ui_dep, display_port_dep],
   c_args: cli_args,

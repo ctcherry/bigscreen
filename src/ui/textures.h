@@ -167,9 +167,9 @@ void bs_textures_first_frame_shown(bs_textures *tc);
  * missing (on screen, its file not made yet) asks it to hurry that handle
  * (bs_artwork_hurry), at most once a second each, so on a cold cache the
  * art on screen comes before the hundreds of off-screen jobs a sync queues
- * (ticket 29). Prefetched textures don't hurry, nor does one whose file is
- * there but won't read or decode (logged once instead: hurrying would not
- * make it again). */
+ * (ticket 29). Prefetched textures don't hurry. One on screen whose file is
+ * there but won't read or decode is logged once and made again instead
+ * (bs_artwork_remake), then loaded like any art made. */
 void bs_textures_set_artwork(bs_textures *tc, bs_artwork *artwork);
 /* The Artwork Pipeline wrote this handle's files: it is looked for again.
  * True when the last frame asked for it (drawn or prefetched) and that

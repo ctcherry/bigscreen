@@ -5,11 +5,18 @@
  * a fake app (fake_instance_app.c, $FAKE_APP_BIN) with a hidden SDL window
  * of bigscreen's class; the rest run the real bigscreen beside it. Under
  * Wine this proves the mechanics; the window really coming to the front
- * is on the hardware checklist. */
+ * is on the hardware checklist.
+ *
+ * First, the desktop the fake's window lands on is in no job (ticket 35):
+ * under Wine the desktop is a process, explorer.exe, and the first window
+ * when none is up starts it, inside that process's job. Started by a
+ * child in the harness's kill-on-close job, it died with this test, under
+ * other tests' windows, and their windows hung for good. */
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include "../test.h"
 #include "cli_harness.h"
@@ -96,6 +103,42 @@ static void close_and_wait(cli_proc *p, int want)
     cli_result r = cli_proc_wait(p);
     CHECK_INT(r.exit_code, want);
     cli_result_free(&r);
+}
+
+/* How many explorer.exe processes are in a job (-1: no process list). A
+ * process list and IsProcessInJob put this process on no desktop. */
+static int explorers_in_a_job(void)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+        return -1;
+    PROCESSENTRY32W e = {.dwSize = sizeof e};
+    int n = 0;
+    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) {
+        if (_wcsicmp(e.szExeFile, L"explorer.exe") != 0)
+            continue;
+        HANDLE h = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, e.th32ProcessID);
+        BOOL in = FALSE;
+        if (h && IsProcessInJob(h, NULL, &in) && in) {
+            fprintf(stderr, "explorer.exe (pid %lu, started by pid %lu) is in a job\n",
+                    (unsigned long)e.th32ProcessID, (unsigned long)e.th32ParentProcessID);
+            n++;
+        }
+        if (h)
+            CloseHandle(h);
+    }
+    CloseHandle(snap);
+    return n;
+}
+
+static void test_the_desktop_a_window_lands_on_is_in_no_job(void)
+{
+    fixture f;
+    fixture_init(&f);
+    cli_proc *first = start_waiting(&f);
+    CHECK_INT(explorers_in_a_job(), 0);
+    close_and_wait(first, 3);
+    fixture_free(&f);
 }
 
 static void test_a_second_launch_raises_the_first_and_exits_0(void)
@@ -341,6 +384,7 @@ static void test_bigscreen_lets_go_of_the_mutex_when_it_exits(void)
 
 int main(void)
 {
+    RUN(test_the_desktop_a_window_lands_on_is_in_no_job);
     RUN(test_a_second_launch_raises_the_first_and_exits_0);
     RUN(test_a_launch_during_startup_waits_for_the_window_then_raises);
     RUN(test_a_launch_while_the_mutex_is_held_waits_then_starts);

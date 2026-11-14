@@ -13,9 +13,11 @@
  * property" means mpv had no file to stop: a stop before a just-sent
  * loadfile started, or after the file ended. Then no END_FILE ever comes
  * (checked with libmpv 2.5: loadfile then stop at once gives neither
- * START_FILE nor END_FILE). A path means a file is ending, and a hung core
- * thread never answers. (idle-active can't tell: it is true as soon as the
- * stop is handled, before the file has ended.)
+ * START_FILE nor END_FILE). A path means a file is ending. A core thread
+ * blocked in the teardown never answers; one that only waits for a hung
+ * demuxer usually does (ADR 0005's amendment, from mpv 0.42.0's source),
+ * so an answer is a sign of life, not of an end. (idle-active can't tell:
+ * it is true as soon as the stop is handled, before the file has ended.)
  *
  * A stop that hasn't ended is described by what came back from mpv's core
  * since the stop. It showed life when the latest probe answered "a file",
@@ -72,8 +74,8 @@
 /* What the wait read from mpv's queue. */
 typedef enum bs_mpv_stop_event {
     BS_MPV_STOP_EV_NONE,     /* nothing queued within the timeout */
-    BS_MPV_STOP_EV_END_FILE, /* a file ended */
-    BS_MPV_STOP_EV_NO_FILE,  /* the latest file probe's answer: no file */
+    BS_MPV_STOP_EV_END_FILE, /* a file ended (its stop only: *load_id) */
+    BS_MPV_STOP_EV_NO_FILE,  /* a probe's "no file" that left no stop out */
     BS_MPV_STOP_EV_OTHER,    /* anything else (log lines, property changes, the probe's "a file") */
 } bs_mpv_stop_event;
 
@@ -83,7 +85,8 @@ typedef enum bs_mpv_stop_event {
  * nothing came. */
 typedef struct bs_mpv_stop_queue {
     void *self;
-    bs_mpv_stop_event (*next)(void *self, double timeout_s, const char **name);
+    /* *load_id: for an END_FILE, the load it ended (0: not one of ours). */
+    bs_mpv_stop_event (*next)(void *self, double timeout_s, const char **name, uint64_t *load_id);
     int64_t (*now_ns)(void *self);
 } bs_mpv_stop_queue;
 
@@ -113,9 +116,20 @@ typedef struct bs_mpv_stop_record {
     bs_mpv_stop_tally read; /* at quit: what was read */
 } bs_mpv_stop_record;
 
+#define BS_MPV_STOP_PENDING 8             /* unanswered stops kept apart on one handle */
+
+/* One stop whose file hasn't ended. */
+typedef struct bs_mpv_stop_pending {
+    uint64_t load_id; /* the load it stopped (bs_player_load.id); 0 = no file known */
+    uint64_t probe;   /* the latest file probe sent after it */
+    int64_t sent_ns;  /* when it was first sent */
+} bs_mpv_stop_pending;
+
 typedef struct bs_mpv_stop {
-    bool stopping;    /* a stop was sent, its end-file (or the probe's "no file") not seen yet */
-    int64_t stop_ns;  /* when the first unanswered stop was sent */
+    bs_mpv_stop_pending pending[BS_MPV_STOP_PENDING]; /* oldest first */
+    size_t pending_count;
+    bool stopping;    /* pending_count > 0: a stop was sent, its end-file (or a probe's "no file") not seen yet */
+    int64_t stop_ns;  /* when the oldest unanswered stop was sent */
     int64_t looked_ns; /* when the loop last read the queue to the end */
     uint64_t probe;   /* the latest file probe's number (0: none yet) */
     bool answering;   /* mpv's core showed life since the stop */
@@ -135,21 +149,31 @@ typedef struct bs_mpv_stop_wait_result {
     size_t events;
 } bs_mpv_stop_wait_result;
 
-/* A stop is sent at now_ns: returns the file probe's number (never 0) to
- * send after it. The limit counts from the first unanswered stop. */
-uint64_t bs_mpv_stop_sent(bs_mpv_stop *s, int64_t now_ns);
+/* A stop is sent at now_ns for load_id (bs_mpv_files_stopped: 0 = no file
+ * known): returns the file probe's number (never 0) to send after it. Each
+ * load's stop is kept apart, so one file's end ends only its own stop; the
+ * same load stopped again keeps its entry and its time, with the new
+ * probe. Past BS_MPV_STOP_PENDING unanswered stops the newest slot is
+ * reused. The limit counts from the oldest unanswered stop. */
+uint64_t bs_mpv_stop_sent(bs_mpv_stop *s, uint64_t load_id, int64_t now_ns);
 /* The loop read mpv's queue to the end at now_ns (the drain). */
 void bs_mpv_stop_looked(bs_mpv_stop *s, int64_t now_ns);
 /* An event other than END_FILE (or a probe's answer) was read at now_ns:
  * it shows the core is alive if the queue had been found empty since the
  * stop (else it may be left over from before the stop). */
 void bs_mpv_stop_heard(bs_mpv_stop *s, int64_t now_ns);
-/* An END_FILE was read: whatever was stopping has ended. */
-void bs_mpv_stop_end_file(bs_mpv_stop *s);
-/* A file probe's answer, read at now_ns. True when it ends the stop: it is
- * the latest probe and mpv had no file. The latest probe's "a file" shows
- * the core alive. An older probe's answer is stale (a load and another
- * stop came after it) and changes nothing. */
+/* An END_FILE for load_id was read (bs_mpv_files_end's *ended): that
+ * load's stop has ended; another load's stop may still be out. 0, or a
+ * load with no stop out, ends nothing. */
+void bs_mpv_stop_end_file(bs_mpv_stop *s, uint64_t load_id);
+/* Every stop is over without its END_FILE: mpv's core quit by itself
+ * (MPV_EVENT_SHUTDOWN), its files closed. */
+void bs_mpv_stop_cleared(bs_mpv_stop *s);
+/* A file probe's answer, read at now_ns. "No file" ends every stop whose
+ * latest probe is at most `probe`: mpv handles requests in order, so when
+ * it reached that probe with no file, every file stopped before it had
+ * ended or never started. True when no stop is left. Only the latest
+ * probe's "a file" shows the core alive; an older one's changes nothing. */
 bool bs_mpv_stop_probe_answer(bs_mpv_stop *s, uint64_t probe, bool no_file, int64_t now_ns);
 /* An mpv log line was read during the wait at quit: kept, cut to 80
  * chars, as "[prefix] text" (trailing newlines dropped). */

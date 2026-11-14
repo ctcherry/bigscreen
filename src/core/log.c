@@ -1,13 +1,16 @@
 #include "core/log.h"
 
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 static const char *const level_names[] = {"error", "warn", "info", "debug"};
 
-static bs_log_level current_level = BS_LOG_INFO;
+/* Atomic: the loop sets it at Try again while workers log (XC-13). The
+ * sink is set once at start-up, before any worker runs. */
+static atomic_int current_level = BS_LOG_INFO;
 static bs_log_sink_fn current_sink;
 static void *current_sink_self;
 
@@ -17,9 +20,12 @@ void bs_log_set_sink(bs_log_sink_fn sink, void *self)
     current_sink_self = self;
 }
 
-void bs_log_set_level(bs_log_level level) { current_level = level; }
+void bs_log_set_level(bs_log_level level) { atomic_store_explicit(&current_level, (int)level, memory_order_relaxed); }
 
-bool bs_log_enabled(bs_log_level level) { return level <= current_level; }
+bool bs_log_enabled(bs_log_level level)
+{
+    return (int)level <= atomic_load_explicit(&current_level, memory_order_relaxed);
+}
 
 const char *bs_log_level_name(bs_log_level level) { return level_names[level]; }
 

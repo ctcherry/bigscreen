@@ -185,12 +185,14 @@ static void test_an_empty_mount_point_is_the_share_being_unavailable_not_a_missi
     bs_core *core = test_env_start(env);
     bs_core_tick(core);
     test_open_section(core, BS_RAIL_MOVIES);
+    fake_fs_share(&env->fs, dir);
     play(core, 0);
     char *expected = bs_xasprintf("The Media Share isn't available at %s.", dir);
     CHECK_STR(pb(core)->message, expected);
     CHECK(notice(core, "media-share") != NULL);
     press(core, BS_ACTION_BACK);
     CHECK(model(core)->info.unplayable == NULL); /* no mark */
+    CHECK_INT(env->fs.share_sync_calls, 0); /* the share's state came with the answer */
     free(expected);
     free(dir);
     test_env_free(env);
@@ -215,6 +217,9 @@ static void test_each_file_check_reason_is_one_sentence_with_its_detail(void)
         test_env *env = test_env_new();
         bs_core *core = start(env, 2);
         char *file = file_of(env, 1);
+        char *dir = movies_dir(env);
+        fake_fs_share(&env->fs, dir);
+        free(dir);
         fake_fs_fail(&env->fs, file, cases[i].err);
         play(core, 0);
         CHECK_INT(fake_player_count(&env->player, "load"), 0);
@@ -232,6 +237,7 @@ static void test_each_file_check_reason_is_one_sentence_with_its_detail(void)
         CHECK_INT(top_kind(core), BS_SCREEN_movie_page);
         CHECK_STR(model(core)->info.unplayable, cases[i].message);
         CHECK_INT(watch_column(env, "watched", "tmdb:1001"), NO_ROW);
+        CHECK_INT(env->fs.share_sync_calls, 0);
         free(file);
         test_env_free(env);
     }
@@ -242,6 +248,7 @@ static void test_an_unavailable_share_raises_the_notice_and_marks_nothing(void)
     test_env *env = test_env_new();
     bs_core *core = start(env, 2);
     char *dir = movies_dir(env);
+    fake_fs_share(&env->fs, dir);
     fake_fs_fail(&env->fs, dir, ENOENT); /* not mounted: the root itself is gone */
     play(core, 0);
     char *sentence = bs_xasprintf(SHARE_GONE_PREFIX "%s.", dir);
@@ -253,7 +260,34 @@ static void test_an_unavailable_share_raises_the_notice_and_marks_nothing(void)
     CHECK(model(core)->info.unplayable == NULL);
     press(core, BS_ACTION_BACK);
     CHECK(!grid_item(core, 0)->unplayable);
+    CHECK_INT(env->fs.share_sync_calls, 0);
     free(sentence);
+    free(dir);
+    test_env_free(env);
+}
+
+/* A file check that times out: the server can't be reached, so the share
+ * is down and nothing more is asked of it, on the probe or the core. */
+static void test_a_start_check_that_times_out_never_asks_the_share_again(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 2);
+    char *dir = movies_dir(env);
+    char *file = file_of(env, 1);
+    fake_fs_share(&env->fs, dir);
+    fake_fs_fail(&env->fs, file, ETIMEDOUT);
+    play(core, 0);
+    char *sentence = bs_xasprintf(SHARE_GONE_PREFIX "%s.", dir);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+    CHECK_STR(pb(core)->message, sentence);
+    CHECK_STR(notice(core, "media-share"), sentence);
+    CHECK_INT(fake_player_count(&env->player, "load"), 0);
+    press(core, BS_ACTION_BACK);
+    CHECK(model(core)->info.unplayable == NULL); /* no mark */
+    CHECK_INT(env->fs.classify_followups, 0);
+    CHECK_INT(env->fs.share_sync_calls, 0);
+    free(sentence);
+    free(file);
     free(dir);
     test_env_free(env);
 }
@@ -1167,6 +1201,7 @@ static void test_a_hung_check_waits_then_gives_up_and_back_always_works(void)
     test_env *env = test_env_new();
     bs_core *core = start(env, 2);
     char *dir = movies_dir(env);
+    fake_fs_share(&env->fs, dir);
     fake_fs_hang(&env->fs, dir);
     play(core, 0);
     CHECK_INT(pb(core)->phase, BS_PLAYBACK_STARTING); /* the hold screen */
@@ -1201,6 +1236,33 @@ static void test_a_hung_check_waits_then_gives_up_and_back_always_works(void)
     press(core, BS_ACTION_SELECT);
     CHECK_INT(env->fs.probe_count, probes + 1);
     CHECK_INT(fake_player_count(&env->player, "load"), 1);
+    CHECK_INT(env->fs.share_sync_calls, 0);
+    free(sentence);
+    free(dir);
+    test_env_free(env);
+}
+
+/* A hung check whose server is then found gone: classified when it is
+ * released, as the share stands then, with no follow-up call. */
+static void test_a_hung_check_that_ends_in_an_error_classifies_at_release(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 2);
+    char *dir = movies_dir(env);
+    fake_fs_share(&env->fs, dir);
+    fake_fs_hang(&env->fs, dir);
+    play(core, 0);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_STARTING);
+    fake_fs_fail(&env->fs, dir, EHOSTUNREACH);
+    fake_fs_unhang(&env->fs);
+    CHECK_INT(fake_fs_release(&env->fs), 1);
+    char *sentence = bs_xasprintf(SHARE_GONE_PREFIX "%s.", dir);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_MESSAGE);
+    CHECK_STR(pb(core)->message, sentence);
+    CHECK_STR(notice(core, "media-share"), sentence);
+    CHECK_INT(fake_player_count(&env->player, "load"), 0);
+    CHECK_INT(env->fs.classify_followups, 0);
+    CHECK_INT(env->fs.share_sync_calls, 0);
     free(sentence);
     free(dir);
     test_env_free(env);
@@ -1211,6 +1273,7 @@ static void test_a_play_waiting_on_the_share_checks_its_file_once_it_answers(voi
     test_env *env = test_env_new();
     bs_core *core = start(env, 2);
     char *dir = movies_dir(env);
+    fake_fs_share(&env->fs, dir);
     fake_fs_hang(&env->fs, dir);
     play(core, 0);
     press(core, BS_ACTION_BACK); /* gave up on Movie 01 */
@@ -1226,6 +1289,7 @@ static void test_a_play_waiting_on_the_share_checks_its_file_once_it_answers(voi
     CHECK(!pb(core)->waiting);
     CHECK_INT(fake_player_count(&env->player, "load"), 1);
     CHECK_CONTAINS(fake_player_last(&env->player, "load"), "m02.mkv");
+    CHECK_INT(env->fs.share_sync_calls, 0);
     free(file);
     free(dir);
     test_env_free(env);
@@ -1337,6 +1401,7 @@ int main(void)
     RUN(test_each_file_check_reason_is_one_sentence_with_its_detail);
     RUN(test_an_empty_mount_point_is_the_share_being_unavailable_not_a_missing_file);
     RUN(test_an_unavailable_share_raises_the_notice_and_marks_nothing);
+    RUN(test_a_start_check_that_times_out_never_asks_the_share_again);
     RUN(test_on_windows_the_message_and_notice_show_backslashes);
     RUN(test_on_windows_the_play_log_line_shows_backslashes);
     RUN(test_each_player_reason_at_the_start);
@@ -1360,6 +1425,7 @@ int main(void)
     RUN(test_the_end_of_the_file_with_a_warning_is_still_the_end);
     RUN(test_a_failure_message_times_out_into_a_notice);
     RUN(test_a_hung_check_waits_then_gives_up_and_back_always_works);
+    RUN(test_a_hung_check_that_ends_in_an_error_classifies_at_release);
     RUN(test_a_play_waiting_on_the_share_checks_its_file_once_it_answers);
     RUN(test_a_load_that_never_reaches_its_first_frame_gives_up_at_60_s);
     RUN(test_the_give_up_log_line_reads_no_answer_for_60_s);

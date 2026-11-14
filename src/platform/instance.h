@@ -13,9 +13,10 @@
  *     count as one; each wakes the loop (bs_instance_set_wake), which
  *     takes it on its own thread (bs_instance_take).
  *   - Closing: once the window is gone and the Resume Point saved, the app
- *     puts the Display back, stops listening and lets go of the lock, in
+ *     stops listening, puts the Display back and lets go of the lock, in
  *     that order (bs_instance_closing), before a teardown that may hang. A
- *     relaunch then starts fresh rather than raising the dying app.
+ *     relaunch meanwhile gets no answer, waits for the lock and starts
+ *     fresh rather than raising the dying app.
  *
  * On Linux the lock is $XDG_RUNTIME_DIR/bigscreen.lock with bigscreen.sock
  * beside it ($XDG_RUNTIME_DIR/app/$FLATPAK_ID/ in the Flatpak); see
@@ -30,9 +31,9 @@
 
 #include <stdbool.h>
 
+#include "display/timeouts.h" /* BS_INSTANCE_LOCK_WAIT_MS: outlasts a closing app's hold */
 #include "platform/instance_os.h"
 
-#define BS_INSTANCE_LOCK_WAIT_MS 12000   /* a closing app may take its 10 s restore */
 #define BS_INSTANCE_RAISE_TIMEOUT_MS 2000 /* for the running app's answer */
 
 /* True for a plain launch: no arguments but --config <path>. Everything
@@ -59,7 +60,7 @@ void bs_instance_set_wake(void (*wake)(void));
 bool bs_instance_take(char token[BS_INSTANCE_TOKEN_MAX]);
 
 /* The closing order, once the window is gone and the Resume Point saved:
- * put_back(ctx) (put the Display back; may be NULL), stop listening, let
+ * stop listening, put_back(ctx) (put the Display back; may be NULL), let
  * go of the lock, then the release hook. Once is enough; does nothing more
  * when nothing is held. */
 void bs_instance_closing(void (*put_back)(void *ctx), void *ctx);

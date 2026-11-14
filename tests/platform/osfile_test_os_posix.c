@@ -6,6 +6,8 @@
 #include <ftw.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 char *osfile_test_temp_dir(void)
@@ -48,3 +50,12 @@ int osfile_test_count_entries(const char *dir)
 bool osfile_test_replace_over_open_files(void) { return true; }
 
 bool osfile_test_inheritable(FILE *f) { return !(fcntl(fileno(f), F_GETFD) & FD_CLOEXEC); }
+
+bool osfile_test_make_old(const char *path, int seconds)
+{
+    struct timespec t[2];
+    clock_gettime(CLOCK_REALTIME, &t[0]);
+    t[0].tv_sec -= seconds;
+    t[1] = t[0];
+    return utimensat(AT_FDCWD, path, t, 0) == 0;
+}

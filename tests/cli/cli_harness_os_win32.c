@@ -378,12 +378,27 @@ static HANDLE output_handle(const char *path, HANDLE *read_end)
  * test_cli_instance_win32 and kept C:\bs-tests locked. Their own
  * children join the job too (no breakaway is allowed). A test that can't
  * have the job stops (exit 99) rather than run children that could
- * outlive it: a warning on a test's stderr is read by no one on the PC. */
+ * outlive it: a warning on a test's stderr is read by no one on the PC.
+ *
+ * This process goes on the desktop first. Under Wine the desktop is a
+ * process, explorer.exe, which the first window starts when none is up,
+ * inside that process's job; Wine closes it about a second after the last
+ * process on it goes. Started by a child, it joined the job and died with
+ * this test, under other tests' windows still on it, and those then hung
+ * for good in their next window call (ticket 35). GetDesktopWindow here
+ * starts it, if it isn't up, from this process, which is in no job (or,
+ * for a test's own copy, from a parent that went on the desktop first),
+ * and keeps it up until this process ends. (Started from here it would
+ * get this process's stderr, meson's pipe, as Wine hands every process
+ * its parent's stderr: meson/cross/wine-wrapper.sh keeps a desktop up for
+ * the CLI tests, so it never is.) On Windows the desktop is always up and
+ * this changes nothing. */
 static HANDLE children_job(void)
 {
     static HANDLE job;
     if (job)
         return job;
+    GetDesktopWindow();
     job = CreateJobObjectW(NULL, NULL); /* not inheritable */
     if (!job)
         win_die("cli harness: CreateJobObjectW (the kill-on-close job)");

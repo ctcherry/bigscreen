@@ -7,6 +7,8 @@
  * Every request is a GET with the same rules as the synchronous port: the
  * API key in an X-Api-Key header, never the URL; no redirects (they could
  * carry the key to another host); gzip accepted; http/https only.
+ * A reply over the request's max_body (else 256 MB) fails as "reply too
+ * large".
  *
  * The thread starts on the first bs_net_submit. It sleeps in
  * curl_multi_poll and is woken only by new work or by its sockets, so an

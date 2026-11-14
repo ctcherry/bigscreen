@@ -20,7 +20,6 @@ bool bs_host_paths(bs_paths *out);
 /* The fs and clock ports, per OS (fs_posix.c / fs_win32.c, clock_posix.c /
  * clock_win32.c); each build has one pair. */
 const bs_fs_port *bs_posix_fs(void);
-const bs_clock_port *bs_posix_clock(void);
 const bs_fs_port *bs_win32_fs(void);
 const bs_clock_port *bs_win32_clock(void);
 /* This build's pair, for shared code: the posix ports on Linux, the win32
@@ -41,7 +40,7 @@ const char *bs_data_root_installed(void);
  * an answer is queued, and the loop calls bs_fs_probe_drain on the core's
  * thread to deliver each one (bs_core_on_fs_result). Returns how many. */
 void bs_fs_probe_set_wake(void (*wake)(void));
-size_t bs_fs_probe_drain(void (*deliver)(void *ctx, uint64_t id, int err), void *ctx);
+size_t bs_fs_probe_drain(void (*deliver)(void *ctx, uint64_t id, const bs_fs_probe_result *result), void *ctx);
 
 /* Log sink writing every message to stderr and, once opened, to a file. */
 typedef struct bs_log_file_sink {
@@ -50,7 +49,11 @@ typedef struct bs_log_file_sink {
 
 /* Installs the sink (stderr only until bs_log_file_sink_open). */
 void bs_log_file_sink_install(bs_log_file_sink *sink);
-/* Opens the log file for appending. 0 or errno. */
+/* A log over this size at open is renamed to <log>.1 (one generation). */
+#define BS_LOG_ROTATE_BYTES (4LL * 1024 * 1024)
+/* Opens the log file for appending, created 0600 (a private DACL on
+ * Windows), after moving a log over BS_LOG_ROTATE_BYTES aside. 0 or
+ * errno. */
 int bs_log_file_sink_open(bs_log_file_sink *sink, const char *path);
 void bs_log_file_sink_close(bs_log_file_sink *sink);
 

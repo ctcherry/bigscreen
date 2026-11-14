@@ -40,6 +40,7 @@ typedef struct bs_display_win32 {
     bool primary;
     bs_display_os_mode current;     /* at the exact (CCD) rate */
     bs_display_os_mode modes[BS_DISPLAY_WIN32_MODES_MAX]; /* largest first */
+    uint32_t mode_enum[BS_DISPLAY_WIN32_MODES_MAX]; /* each one's EnumDisplaySettingsExW index */
     size_t mode_count;
     int current_index;              /* into modes, -1 when not listed */
 } bs_display_win32;
@@ -71,11 +72,11 @@ void bs_display_win32_follow_monitor(void *hmonitor);
  * isn't one bs_display_win32_list_read lists. */
 bool bs_display_win32_monitor_name(void *hmonitor, char *out, size_t size);
 
-/* Sets `d`'s mode to the one nearest `want` (bs_display_modes_pick), with
- * CDS_FULLSCREEN. true when Windows applied it; else false with the
- * reason in `reason`. */
-bool bs_display_win32_set_mode(const bs_display_win32 *d, const bs_display_os_mode *want, char *reason,
-                               size_t reason_size);
+/* Sets `d`'s mode to d->modes[pick] (from a list read with its modes,
+ * picked with bs_display_modes_pick), with CDS_FULLSCREEN. true when
+ * Windows applied it; else false with the reason in `reason`. Reads no
+ * mode list of its own (DC-14). */
+bool bs_display_win32_set_mode(const bs_display_win32 *d, int pick, char *reason, size_t reason_size);
 /* Puts `d` back to its registry (desktop) mode. As set_mode. */
 bool bs_display_win32_restore(const bs_display_win32 *d, char *reason, size_t reason_size);
 
