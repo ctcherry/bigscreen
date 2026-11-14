@@ -751,6 +751,52 @@ static void test_a_mark_on_a_multi_episode_file_shows_on_every_episode_of_it(voi
     test_env_free(env);
 }
 
+/* A sync that moves Episodes on or off a marked multi-episode file, with
+ * the file itself unchanged (so the prune deletes nothing), changes which
+ * Episodes are Unplayable at once (Codex R2D1, ticket 200). */
+static void test_an_episode_leaving_or_joining_a_marked_file_follows_it_at_the_next_sync(void)
+{
+    test_env *env = test_env_new();
+    fake_series series;
+    bs_core *core = start_with_show(env, &series);
+    fail_first_episode(core);
+    CHECK(episode_unplayable(core, "tvdb:90:ep:9001") && episode_unplayable(core, "tvdb:90:ep:9002"));
+
+    /* S1·E2 is re-imported as its own file 601; 501 stays as it was for S1·E1. */
+    static const char *const split_paths[] = {"/tv/Show/S01E01-E02.mkv", "/tv/Show/S01E02.mkv",
+                                              "/tv/Show/S01E03.mkv"};
+    fake_episode split[3];
+    memcpy(split, two_part_eps, sizeof split);
+    split[1].file = 601;
+    series.episodes = split;
+    series.file_paths = split_paths;
+    series.stats = "split";
+    fake_sonarr_serve(&env->http, &series, 1);
+    sync_now(core);
+    CHECK_INT(mark_count(env), 1);
+    CHECK(episode_unplayable(core, "tvdb:90:ep:9001"));
+    CHECK(!episode_unplayable(core, "tvdb:90:ep:9002"));
+    CHECK(!episode_unplayable(core, "tvdb:90:ep:9003"));
+
+    /* S1·E3 joins file 501. */
+    static const char *const join_paths[] = {"/tv/Show/S01E01-E02.mkv", "/tv/Show/S01E02.mkv",
+                                             "/tv/Show/S01E01-E02.mkv"};
+    fake_episode joined[3];
+    memcpy(joined, split, sizeof joined);
+    joined[2].file = 501;
+    joined[2].date_added = joined[0].date_added;
+    series.episodes = joined;
+    series.file_paths = join_paths;
+    series.stats = "joined";
+    fake_sonarr_serve(&env->http, &series, 1);
+    sync_now(core);
+    CHECK_INT(mark_count(env), 1);
+    CHECK(episode_unplayable(core, "tvdb:90:ep:9001"));
+    CHECK(!episode_unplayable(core, "tvdb:90:ep:9002"));
+    CHECK(episode_unplayable(core, "tvdb:90:ep:9003"));
+    test_env_free(env);
+}
+
 static void test_a_series_whose_fetch_failed_keeps_its_marks(void)
 {
     test_env *env = test_env_new();
@@ -1259,6 +1305,7 @@ int main(void)
     RUN(test_a_mark_whose_file_was_replaced_is_deleted_by_the_next_sync);
     RUN(test_a_mark_whose_title_left_the_catalog_is_deleted_by_the_next_sync);
     RUN(test_a_mark_on_a_multi_episode_file_shows_on_every_episode_of_it);
+    RUN(test_an_episode_leaving_or_joining_a_marked_file_follows_it_at_the_next_sync);
     RUN(test_a_series_whose_fetch_failed_keeps_its_marks);
     RUN(test_a_changed_path_mapping_drops_the_marks_made_under_the_old_one);
     RUN(test_marks_are_read_once_until_a_mark_or_a_prune_changes_them);
