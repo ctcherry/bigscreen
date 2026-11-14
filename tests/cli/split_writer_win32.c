@@ -1,5 +1,5 @@
 /*
- * split_writer.exe [cp | raw | lines | prompt] (Windows only,
+ * split_writer.exe [cp | raw | lines | prompt <name> | stall] (Windows only,
  * test_cli_launcher_win32): stands in for bigscreen.exe beside a copy of
  * bigscreen.com and writes to stderr (stdout too where said):
  *
@@ -17,9 +17,17 @@
  *                many to stderr ("err 0001 ...") at the same time, from two
  *                threads, each line in pieces cut at random with a yield
  *                between, as the app's CRT writes a printf. Exits 0.
- *   prompt       "Continue? " to stdout with no newline, then nothing for
- *                5 s, then the newline. Exits 0.
+ *   prompt <name>  "Continue? " to stdout with no newline; then sets the
+ *                event <name>-written and waits (30 s at most) for the test
+ *                to set <name>-seen once the prompt shows, and only then
+ *                writes the newline. Exits 0, or 3 if the test never saw it.
+ *   stall        "first half " to stdout, a stop of 300 ms (far longer than
+ *                the launcher holds the start of a line), a whole line to
+ *                stderr, another 300 ms, then "second half" and its newline
+ *                to stdout: a line the app was held up in the middle of,
+ *                with the other stream's line meanwhile. Exits 0.
  */
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -72,10 +80,26 @@ int main(int argc, char **argv)
         WaitForSingleObject(t, INFINITE);
         return 0;
     }
-    if (argc > 1 && strcmp(argv[1], "prompt") == 0) {
+    if (argc > 2 && strcmp(argv[1], "prompt") == 0) {
+        char name[256];
+        snprintf(name, sizeof name, "%s-written", argv[2]);
+        HANDLE written = OpenEventA(EVENT_MODIFY_STATE, FALSE, name);
+        snprintf(name, sizeof name, "%s-seen", argv[2]);
+        HANDLE seen = OpenEventA(SYNCHRONIZE, FALSE, name);
+        if (!written || !seen)
+            return 4;
         put_to(STD_OUTPUT_HANDLE, "Continue? ", 10);
-        Sleep(5000);
+        SetEvent(written);
+        bool shown = WaitForSingleObject(seen, 30000) == WAIT_OBJECT_0;
         put_to(STD_OUTPUT_HANDLE, "\n", 1);
+        return shown ? 0 : 3;
+    }
+    if (argc > 1 && strcmp(argv[1], "stall") == 0) {
+        put_to(STD_OUTPUT_HANDLE, "first half ", 11);
+        Sleep(300);
+        put_to(STD_ERROR_HANDLE, "a stderr line\n", 14);
+        Sleep(300);
+        put_to(STD_OUTPUT_HANDLE, "second half\n", 12);
         return 0;
     }
     if (argc > 1 && strcmp(argv[1], "raw") == 0) {
