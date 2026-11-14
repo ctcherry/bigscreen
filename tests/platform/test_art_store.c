@@ -956,6 +956,39 @@ static void test_pack_cut_while_running_falls_back_for_the_run(void)
     drop_dirs(&d);
 }
 
+/* Codex PX-8: misses queue copies of the bytes they read; the store then
+ * breaks before the import runs. The import takes the copies off the queue
+ * and must free them although the store is gone (the ASan build's leak
+ * check fails otherwise). */
+static void test_copies_queued_before_a_break_are_freed(void)
+{
+    dirs d = make_dirs();
+    char *pack = file_in(d.root, "art.v1.pack");
+    bs_art_store *s = open_pack(&d);
+    put_cards(s, "m", 0, 1); /* in the store, so a read of it finds the cut */
+    for (int i = 0; i < 3; i++) {
+        char key[32];
+        snprintf(key, sizeof key, "old-%d", i);
+        size_t len = 0;
+        unsigned char *data = encoded(BS_ART_CARD, 10 + i, &len);
+        char *error = NULL;
+        CHECK(bs_art_files_put(d.art, key, BS_ART_CARD, data, len, &error)); /* only the file */
+        free(error);
+        free(data);
+        CHECK(holds(s, NULL, key, BS_ART_CARD, 10 + i)); /* a miss: its copy is queued */
+    }
+    cut(pack, 16);
+    CHECK(holds(s, NULL, "m-0", BS_ART_CARD, 0)); /* found short: quarantined */
+    CHECK_INT(bs_art_store_kind_of(s), BS_ART_STORE_FILES);
+    bs_art_store_import_now(s); /* takes the three copies; the store is gone */
+    bs_art_store_stats st;
+    bs_art_store_read_stats(s, &st);
+    CHECK(st.fell_back && st.imported == 0);
+    bs_art_store_close(s);
+    free(pack);
+    drop_dirs(&d);
+}
+
 /* Compaction lets go of the store's lock before the swap. A reader finding
  * the pack cut short quarantines the store in that window; compaction must
  * then drop the new generation without freeing its path twice (TOOLING A2). */
@@ -1025,6 +1058,7 @@ int main(void)
     RUN(test_pack_cuts_a_record_with_a_bad_crc);
     RUN(test_pack_compacts_into_a_new_generation);
     RUN(test_pack_cut_while_running_falls_back_for_the_run);
+    RUN(test_copies_queued_before_a_break_are_freed);
     RUN(test_pack_closed_during_compaction_drops_the_new_generation);
     return test_report();
 }
