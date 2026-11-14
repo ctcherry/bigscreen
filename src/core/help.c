@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/build_info.h"
 #include "core/tunables.h"
 #include "core/util.h"
 
@@ -224,6 +225,7 @@ void bs_help_build(const bs_input_mapper *mapper, bs_help_context context, bs_mo
     bs_model_help_free(out);
     out->active = true;
     out->title = bs_xstrdup("Keyboard shortcuts");
+    out->version = bs_build_line(); /* the same line as --version and the first log line (ticket 164) */
     fill_group(mapper, "Navigation", navigation, sizeof navigation / sizeof navigation[0],
                &out->groups[BS_HELP_NAVIGATION]);
     fill_group(mapper, "Playback", playback, sizeof playback / sizeof playback[0], &out->groups[BS_HELP_PLAYBACK]);

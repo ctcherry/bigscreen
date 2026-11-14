@@ -354,6 +354,12 @@ typedef struct bs_model_help {
     char *note;   /* a line about the screen that is up (Search: what types); NULL = none */
     char *footer; /* how it closes: "Esc, ? or F1 closes this. It closes by itself after 30 s." */
     bs_model_help_section groups[BS_HELP_GROUP_COUNT];
+    /* Appended by ticket 164: what this build is, exactly the line
+     * `bigscreen --version` prints and the first log line starts with
+     * ("bigscreen 0.1.0 (commit 5a3fe30, built 2026-11-13, debug)";
+     * core/build_info.h), drawn small and dim in the overlay's bottom
+     * corner. Static; never freed. */
+    const char *version;
 } bs_model_help;
 
 typedef struct bs_screen_model {

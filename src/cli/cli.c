@@ -8,8 +8,8 @@
 #include <string.h>
 
 #include "cli/app_os.h"
-#include "cli/bs_build_info.h"
 #include "cli/shares_check.h"
+#include "core/build_info.h"
 #include "core/core.h"
 #include "core/display_rules.h"
 #include "core/file_check.h"
@@ -48,12 +48,6 @@ typedef struct cli_options {
 
 /* The help, in two halves around the default config path, which differs
  * by OS (usage() puts it in). */
-/* What this build is: the version, the commit BUILD.txt states, the
- * day it was built (meson/build-commit.sh) and the Meson build type
- * (src/cli/meson.build). The first log line and --version both say it,
- * so a stale install or a debug build shows (ticket 58, BT-1). */
-#define BS_BUILD BS_VERSION " (commit " BS_BUILD_COMMIT ", built " BS_BUILD_DATE ", " BS_BUILD_TYPE ")"
-
 static const char usage_head[] =
     "Usage: bigscreen [--config <path>]\n"
     "       bigscreen --check [--files] [--config <path>]\n"
@@ -910,7 +904,7 @@ int bs_cli_main(int argc, char **argv)
         return BS_EXIT_OK;
     }
     if (opt.version) {
-        printf("bigscreen %s\n", BS_BUILD);
+        printf("%s\n", bs_build_line()); /* core/build_info.h */
         return BS_EXIT_OK;
     }
     /* [keys] validation asks SDL's tables (no video needed), on this thread. */
@@ -966,7 +960,7 @@ int bs_cli_main(int argc, char **argv)
     open_log(&sink, &paths, startup);
     {
         char *shown = bs_paths_display(&paths, host_style(), config_path); /* host names in the Flatpak (ticket 25) */
-        BS_LOG_I("startup", "bigscreen %s, config %s", BS_BUILD, shown);
+        BS_LOG_I("startup", "%s, config %s", bs_build_line(), shown);
         free(shown);
     }
     bs_switches_log(); /* which BIGSCREEN_* switches were set, and any this build doesn't read (XC-16) */

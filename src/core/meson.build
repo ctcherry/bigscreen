@@ -91,6 +91,32 @@ core_paths_dep = declare_dependency(
 
 core_deps = [core_paths_dep, sqlite_dep, tomlc17_dep, yyjson_dep, utf8proc_dep, m_dep]
 
+# The build line (core/build_info.h): the version, the commit BUILD.txt
+# states and the day it was built (meson/build-commit.sh, ticket 58), and
+# the Meson build type (BT-1). --version prints it, the first log line
+# starts with it and the keys overlay shows it (ticket 164), all from one
+# function, so the three can't differ. The Meson build type (debug,
+# debugoptimized, release, ...) lets a debug build on the PC be told from
+# an optimised one; a hand-set optimisation level makes it "custom", and
+# then the level is named too.
+build_type = get_option('buildtype')
+if build_type == 'custom'
+  build_type = 'custom -O' + get_option('optimization')
+endif
+build_type_arg = '-DBS_BUILD_TYPE="' + build_type + '"'
+# Run on every build; the header changes only when the commit or the date
+# do, and only build_info.c includes it.
+build_info_h = custom_target('bs_build_info.h',
+  output: 'bs_build_info.h',
+  command: [files('../../meson/build-commit.sh'), meson.project_source_root(), '@OUTPUT@'],
+  build_always_stale: true,
+)
+# Its own library, so the version and build type defines reach only it.
+bigscreen_build_info = static_library('bigscreen_build_info', [files('build_info.c'), build_info_h],
+  include_directories: src_inc,
+  c_args: ['-U_GNU_SOURCE', '-DBS_VERSION="' + meson.project_version() + '"', build_type_arg],
+)
+
 bigscreen_core = static_library('bigscreen_core', core_sources,
   include_directories: src_inc,
   dependencies: core_deps,
@@ -99,7 +125,7 @@ bigscreen_core = static_library('bigscreen_core', core_sources,
 )
 
 core_dep = declare_dependency(
-  link_with: bigscreen_core,
+  link_with: [bigscreen_core, bigscreen_build_info],
   include_directories: src_inc,
   dependencies: core_deps,
 )

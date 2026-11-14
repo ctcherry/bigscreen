@@ -2,7 +2,10 @@
 #include <stdlib.h>
 
 #include "../test.h"
-#include "cli/bs_build_info.h"
+#include "core/bs_build_info.h"
+#include "core/build_info.h"
+#include "core/help.h"
+#include "core/input_mapper.h"
 #include "cli_harness.h"
 #include "cli_harness_os.h"
 
@@ -160,6 +163,17 @@ static void test_first_log_line_names_the_build(void)
     char *want = bs_xasprintf("%s\n", build);
     CHECK_STR(v.out, want);
     free(want);
+    /* The keys overlay shows the same line (ticket 164): the help model's
+     * build line is what this run of --version printed. */
+    bs_input_mapper *mapper = bs_input_mapper_new(NULL, NULL, NULL);
+    bs_model_help help = {0};
+    bs_help_build(mapper, BS_HELP_IN_BROWSE, &help);
+    char *shown = bs_xasprintf("%s\n", help.version ? help.version : "(none)");
+    CHECK_STR(v.out, shown);
+    CHECK_STR(bs_build_line(), build);
+    free(shown);
+    bs_model_help_free(&help);
+    bs_input_mapper_free(mapper);
     cli_result_free(&v);
 
     cli_env_write_config(env, SOURCES, 0600);

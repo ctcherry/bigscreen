@@ -10,28 +10,13 @@ source_assets = meson.project_source_root() / 'assets'
 if host_system == 'windows' and build_machine.system() != 'windows'
   source_assets = 'Z:' + source_assets
 endif
-# The Meson build type (debug, debugoptimized, release, ...), which the
-# first log line and --version name beside the commit, so a debug build on
-# the PC can be told from an optimised one (BT-1). A hand-set optimisation
-# level makes the build type "custom"; then the level is named too.
-build_type = get_option('buildtype')
-if build_type == 'custom'
-  build_type = 'custom -O' + get_option('optimization')
-endif
-build_type_arg = '-DBS_BUILD_TYPE="' + build_type + '"'
 cli_args = [
-  '-DBS_VERSION="' + meson.project_version() + '"',
   '-DBS_SOURCE_ASSETS_DIR="' + source_assets + '"',
-  build_type_arg,
 ]
-# The commit and date this build is from, for the first log line and
-# --version (ticket 58): the same commit BUILD.txt states, from the same
-# script. Run on every build; the header changes only when they do.
-build_info_h = custom_target('bs_build_info.h',
-  output: 'bs_build_info.h',
-  command: [files('../../meson/build-commit.sh'), meson.project_source_root(), '@OUTPUT@'],
-  build_always_stale: true,
-)
+# The build line (version, commit, date, build type) that --version prints
+# and the first log line starts with comes from the core
+# (core/build_info.h; build_info_h and build_type_arg are set in
+# src/core/meson.build), which also puts it on the keys overlay (ticket 164).
 
 if host_system == 'windows'
   # No Supervisor (ADR 0011); single instance is the mutex and window
@@ -54,7 +39,7 @@ if host_system == 'windows'
   )
 
   bigscreen_exe = executable('bigscreen',
-    files('main_win32.c', 'cli.c', 'shares_check.c', 'display_modes.c', 'app_os_win32.c', 'app_window.c') + cli_resources + [build_info_h],
+    files('main_win32.c', 'cli.c', 'shares_check.c', 'display_modes.c', 'app_os_win32.c', 'app_window.c') + cli_resources,
     include_directories: src_inc,
     dependencies: [instance_dep, platform_dep, http_curl_dep, artwork_dep, ui_dep, display_port_dep],
     c_args: cli_args,
@@ -102,8 +87,7 @@ watcher_dep = declare_dependency(
 )
 
 bigscreen_exe = executable('bigscreen',
-  [files('main_linux.c', 'cli.c', 'shares_check.c', 'display_modes.c', 'app_os_linux.c', 'app_window.c'),
-   build_info_h],
+  files('main_linux.c', 'cli.c', 'shares_check.c', 'display_modes.c', 'app_os_linux.c', 'app_window.c'),
   include_directories: src_inc,
   dependencies: [watcher_dep, instance_dep, platform_dep, http_curl_dep, ui_dep, display_port_dep],
   c_args: cli_args,
