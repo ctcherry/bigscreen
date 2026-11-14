@@ -97,6 +97,10 @@ typedef struct bs_bench_phase_result {
     double layer_mean[BS_GFX_LAYER_COUNT], layer_p95[BS_GFX_LAYER_COUNT];
     /* The bars' notes for this phase (filled when judged). */
     char cost_note[160], fps_note[96], cap_note[160], back_note[96];
+    /* The Artwork Pipeline's images made during the phase (ticket 256),
+     * and the idle bars' note when that skipped them. */
+    size_t art_made;
+    char art_note[64];
     char guard_what[160], guard_note[96], modules_note[512], cursor_note[48];
 } bs_bench_phase_result;
 
@@ -124,6 +128,11 @@ typedef struct bs_bench_results {
     bs_bench_phase_result ph[BS_BENCH_REPORT_PHASES];
     bs_art_io_summary io_all;
     bool return_skipped;
+    /* The wait for the Artwork Pipeline before idle (ticket 256); none
+     * when art_known is false (no pipeline to ask). */
+    bool art_known, art_capped;
+    double art_waited_ms;
+    size_t art_wait_made;
     unsigned player_loads;
     double gpu_max_mhz;
     bool capacity;

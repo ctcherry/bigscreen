@@ -947,3 +947,12 @@ bool bs_bench_to_column0_move(const bs_screen_model *m, bs_action *move)
     }
     return false;
 }
+
+bs_bench_art_gate bs_bench_art_gate_for(bool known, bool busy, double waited_ms)
+{
+    if (!known || !busy)
+        return BS_BENCH_ART_GO;
+    return waited_ms >= BS_BENCH_ART_WAIT_CAP_MS ? BS_BENCH_ART_GO_BUSY : BS_BENCH_ART_WAIT;
+}
+
+bool bs_bench_idle_art_busy(size_t images_made) { return images_made > 0; }

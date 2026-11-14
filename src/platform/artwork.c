@@ -1040,6 +1040,16 @@ size_t bs_artwork_drain_ready(bs_artwork *a, void (*fn)(void *ctx, const char *h
     return n;
 }
 
+bool bs_artwork_busy(bs_artwork *a, size_t *made)
+{
+    pthread_mutex_lock(&a->lock);
+    bool busy = !is_idle(a);
+    if (made)
+        *made = a->made;
+    pthread_mutex_unlock(&a->lock);
+    return busy;
+}
+
 void bs_artwork_wait_idle(bs_artwork *a)
 {
     pthread_mutex_lock(&a->lock);

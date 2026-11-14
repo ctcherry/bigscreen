@@ -599,6 +599,22 @@ static void test_a_runs_start_is_judged_as_one_span_with_the_frame_callback(void
     bs_bench_frames_free(&b.fr);
 }
 
+/* Ticket 256: idle waits for the Artwork Pipeline to go quiet, up to the
+ * cap; its bars are skipped only when images were made during it. */
+static void test_idle_waits_for_artwork_up_to_the_cap(void)
+{
+    CHECK(bs_bench_art_gate_for(false, true, 0) == BS_BENCH_ART_GO); /* no pipeline to ask */
+    CHECK(bs_bench_art_gate_for(true, false, 0) == BS_BENCH_ART_GO);
+    CHECK(bs_bench_art_gate_for(true, false, 1e6) == BS_BENCH_ART_GO);
+    CHECK(bs_bench_art_gate_for(true, true, 0) == BS_BENCH_ART_WAIT);
+    CHECK(bs_bench_art_gate_for(true, true, BS_BENCH_ART_WAIT_CAP_MS - 1) == BS_BENCH_ART_WAIT);
+    CHECK(bs_bench_art_gate_for(true, true, BS_BENCH_ART_WAIT_CAP_MS) == BS_BENCH_ART_GO_BUSY);
+    CHECK(BS_BENCH_ART_WAIT_CAP_MS == 60000.0);
+    CHECK(!bs_bench_idle_art_busy(0)); /* artwork quiet: idle's bars are judged */
+    CHECK(bs_bench_idle_art_busy(1));
+    CHECK(bs_bench_idle_art_busy(133)); /* winbox's rc.3 run 1 */
+}
+
 static void test_one_late_frame_back_fails_however_many_frames_were_fine(void)
 {
     double p = 1000.0 / 60;
@@ -1110,6 +1126,7 @@ int main(void)
     RUN(test_an_interval_misses_vsyncs_past_one_and_a_half_periods);
     RUN(test_one_late_frame_back_fails_however_many_frames_were_fine);
     RUN(test_a_runs_start_is_judged_as_one_span_with_the_frame_callback);
+    RUN(test_idle_waits_for_artwork_up_to_the_cap);
     RUN(test_threads_that_start_or_end_count_as_wakeups);
     RUN(test_idle_process_cpu_is_judged_under_one_percent);
     RUN(test_json_strings_are_escaped);

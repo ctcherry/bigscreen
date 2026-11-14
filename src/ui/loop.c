@@ -1423,6 +1423,8 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     bs_renderer_set_artwork(L.renderer, opt->artwork);
     if (L.bench)
         bs_bench_set_textures(L.bench, bs_renderer_textures(L.renderer));
+    if (L.bench) /* ticket 256: idle waits for the Artwork Pipeline to go quiet */
+        bs_bench_set_artwork(L.bench, opt->artwork);
     if (opt->player)
         bs_mpv_player_attach(opt->player, L.window);
     double adapter_join = bs_mono_ms(); /* bs_workers_start joins the Display adapter's opener */

@@ -14,6 +14,7 @@
 #include "osfile/osfile.h"
 #include "platform/art_io.h"
 #include "platform/art_store.h"
+#include "platform/artwork.h"
 #include "platform/switches.h"
 #include "ui/bench_os.h"
 #include "ui/bench_player.h"
@@ -30,6 +31,7 @@
 #define SETTLE_AFTER_HOME_MS 3000.0
 #define QUIET_BEFORE_SCRIPT_MS 6500.0 /* the model must have held still this long (the rail collapses ~5 s in) */
 #define QUIET_GIVE_UP_AFTER_HOME_MS 25000.0
+#define ART_POLL_MS 250.0 /* waiting for the Artwork Pipeline to go quiet (ticket 256) */
 #define HIDE_GRACE_MS 600.0 /* the window needs a moment to be hidden / the output to stall */
 #define DPMS_AFTER_HOLD_MS 100.0 /* the display hold let go (S_HOLD) to the display turned off (S_DPMS) */
 /* The idle phase starts once no frame has been drawn for this long, so the
@@ -128,6 +130,7 @@ typedef struct phase {
     double upload_max_ms, upload_max_any_ms;
     dv art_lat; /* card art, ms from on screen to ready */
     size_t io0, io1; /* art_io marks (ticket 37): the art loads finished in the phase */
+    size_t art_made0, art_made; /* the Artwork Pipeline's images made: at the start, and during the phase (ticket 256) */
     /* Ticket 41: the first frames after the playback screen went. */
     size_t returns, return_frames, return_makes;
     double return_make_max_ms, return_frame_max_ms, return_storage_ms;
@@ -260,6 +263,15 @@ struct bs_bench {
     bool writes_known;   /* the Household's state writes were read when the script started */
     uint64_t writes0, writes1; /* bs_core_household_writes then, and at the last poll */
     bs_textures *tex; /* the art cache, for the per-phase art counts; NULL until the renderer exists */
+    /* The Artwork Pipeline (ticket 256): the script waits for it to go
+     * quiet before idle. NULL: none to ask. */
+    bs_artwork *artwork;
+    double art_wait_from; /* when the wait began (loop clock); -1 not yet */
+    size_t art_wait_made0;
+    double art_waited_ms; /* how long it waited */
+    size_t art_wait_made; /* images made meanwhile */
+    bool art_capped;      /* the cap reached with the pipeline still busy */
+    double art_next_poll; /* while waiting: when to ask it again */
     phase ph[P_COUNT];
 
     qslot q[QRING];
@@ -349,6 +361,9 @@ static void phase_end(bs_bench *b, double now)
     p->cpu1_ms = bs_bench_os_cpu_ms();
     p->gpu1_ms = bs_bench_os_gpu_busy_ms();
     p->io1 = bs_art_io_mark();
+    size_t made = 0;
+    if (b->artwork && (bs_artwork_busy(b->artwork, &made), made >= p->art_made0))
+        p->art_made += made - p->art_made0;
     bs_textures_counts art;
     art_read(b, p, &art);
     p->cards_shown += art.cards_shown - p->art0.cards_shown;
@@ -410,6 +425,8 @@ static void set_phase(bs_bench *b, int idx, double now)
     p->cpu0_ms = bs_bench_os_cpu_ms();
     p->gpu0_ms = bs_bench_os_gpu_busy_ms();
     p->io0 = bs_art_io_mark();
+    if (b->artwork)
+        bs_artwork_busy(b->artwork, &p->art_made0);
     p->snap_n = bs_bench_os_thread_switches(p->snap, MAX_TIDS);
     p->return_storage_ms = -1;
     bs_textures_read_counts(b->tex, &p->art0); /* and the upload maxima start again */
@@ -858,7 +875,29 @@ bool bs_bench_poll(bs_bench *b, bs_core *core, double now)
                      (!b->have_prev || now - b->last_swap >= IDLE_SETTLE_MS);
         bool settled = now >= b->cold_abs + SETTLE_AFTER_HOME_MS &&
                        (quiet || now >= b->cold_abs + QUIET_GIVE_UP_AFTER_HOME_MS);
-        if (b->cold_ms >= 0 && settled) {
+        /* Once settled, the wait for the Artwork Pipeline holds even if
+         * its art moves the frames again. */
+        if (b->cold_ms >= 0 && (settled || b->art_wait_from >= 0)) {
+            /* Ticket 256: idle measures idle, so the Artwork Pipeline goes
+             * quiet first (bs_bench_art_gate_for; capped). */
+            size_t made = 0;
+            bool busy = b->artwork && bs_artwork_busy(b->artwork, &made);
+            if (b->art_wait_from < 0) {
+                b->art_wait_from = now;
+                b->art_wait_made0 = made;
+            }
+            bs_bench_art_gate gate = bs_bench_art_gate_for(b->artwork != NULL, busy, now - b->art_wait_from);
+            if (gate == BS_BENCH_ART_WAIT) {
+                b->art_next_poll = now + ART_POLL_MS;
+                return true;
+            }
+            b->art_waited_ms = now - b->art_wait_from;
+            b->art_wait_made = made - b->art_wait_made0;
+            b->art_capped = gate == BS_BENCH_ART_GO_BUSY;
+            if (b->artwork)
+                BS_LOG_I("bench", "waited %.1f s for the Artwork Pipeline before idle, %zu images made meanwhile%s",
+                         b->art_waited_ms / 1000, b->art_wait_made,
+                         b->art_capped ? "; still busy at the cap, idle runs anyway" : "");
             if (!grids_ready(b, core)) {
                 b->refused = true;
                 return false;
@@ -913,6 +952,11 @@ double bs_bench_next_deadline_ms(const bs_bench *b)
         if (b->have_prev && b->last_swap + IDLE_SETTLE_MS > due)
             due = b->last_swap + IDLE_SETTLE_MS;
         double cap = b->cold_abs + QUIET_GIVE_UP_AFTER_HOME_MS;
+        /* Settled, and waiting for the Artwork Pipeline (ticket 256): ask
+         * it again in a moment (its wake comes per image, not when it goes
+         * quiet). */
+        if (b->art_wait_from >= 0)
+            return b->art_next_poll;
         return due < cap ? due : cap;
     }
     return b->next < b->nsteps ? b->base + b->steps[b->next].at : -1;
@@ -995,6 +1039,7 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
     b->cold_ms = -1;
     b->cur = -1;
     b->last_phase = -1;
+    b->art_wait_from = -1;
     b->skip_until = -1;
     b->guarded_hold = -1;
     b->adapter_join = b->adapter_done = -1;
@@ -1053,6 +1098,8 @@ void bs_bench_set_adapter(bs_bench *b, double join_ms, double done_ms)
     b->adapter_join = join_ms;
     b->adapter_done = done_ms;
 }
+
+void bs_bench_set_artwork(bs_bench *b, bs_artwork *art) { b->artwork = art; }
 
 void bs_bench_set_textures(bs_bench *b, bs_textures *tex)
 {
@@ -1453,6 +1500,7 @@ static void fill_results(bs_bench *b, bs_bench_results *r, const char *backend, 
         o->return_frame_max_ms = p->return_frame_max_ms;
         o->return_storage_ms = p->return_storage_ms;
         bs_bench_back_end(&p->back); /* a run's first interval still waiting (ticket 167) */
+        o->art_made = p->art_made;
         o->back_frames = p->back.frames;
         o->back_intervals = p->back.fr.intervals;
         o->back_missed = p->back.fr.missed;
@@ -1486,6 +1534,10 @@ static void fill_results(bs_bench *b, bs_bench_results *r, const char *backend, 
     }
     bs_art_io_summarize_marks(0, SIZE_MAX, true, &r->io_all); /* the whole run, the pipeline's checks at start included */
     r->return_skipped = b->return_skipped;
+    r->art_known = b->artwork != NULL && b->art_wait_from >= 0;
+    r->art_waited_ms = b->art_waited_ms;
+    r->art_wait_made = b->art_wait_made;
+    r->art_capped = b->art_capped;
     if (b->scroll_skipped) {
         snprintf(b->scroll_skip_note, sizeof b->scroll_skip_note, "no Home row with %d cards to scroll",
                  BS_BENCH_SCROLL_ROW_MIN);
@@ -1731,6 +1783,7 @@ bs_bench *bs_bench_hooks_fixture(void)
     b->no_gl = true;
     b->cur = -1;
     b->last_phase = -1;
+    b->art_wait_from = -1;
     b->last_q = -1;
     b->cold_ms = 0; /* Home was seen: the swap hook reads no model */
     b->trace_path = bs_xstrdup("unused"); /* rows kept; written only by bs_bench_finish */

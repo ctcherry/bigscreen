@@ -647,6 +647,38 @@ static void test_keep_only_deletes_the_art_no_title_names(void)
 
 /* ---- A variant on file that won't decode (UR-13's question) --------------------- */
 
+/* Ticket 256: bs_artwork_busy says what bs_artwork_wait_idle waits for,
+ * without waiting, and counts the images made (the bench waits for it
+ * before idle, and its idle bars say how many were made during it). */
+static void test_busy_while_a_job_is_out_and_images_made_counted(void)
+{
+    bs_artwork *art = start();
+    bs_artwork_wait_idle(art); /* its first look at the cache */
+    size_t made = 99;
+    CHECK(!bs_artwork_busy(art, &made));
+    CHECK_INT((int)made, 0);
+    request_one(art, 1, "1");
+    CHECK_INT(wait_started(1), 1);
+    CHECK(bs_artwork_busy(art, NULL)); /* its download is out */
+    size_t len = 0;
+    char *png = tiny_png(&len);
+    answer_with(0, png, len);
+    bs_artwork_wait_idle(art);
+    CHECK(!bs_artwork_busy(art, &made));
+    pthread_mutex_lock(&F.lock);
+    int woken = F.made;
+    pthread_mutex_unlock(&F.lock);
+    CHECK_INT(woken, 1);
+    CHECK_INT((int)made, 1);
+    const bs_artwork_port *port = bs_artwork_port_of(art);
+    port->set_paused(port->self, true); /* downloads held back for playback don't count */
+    request_one(art, 2, "2");
+    bs_artwork_wait_idle(art);
+    CHECK(!bs_artwork_busy(art, NULL));
+    port->set_paused(port->self, false);
+    stop_after(art, 2);
+}
+
 static void test_a_variant_that_wont_decode_is_made_again_once(void)
 {
     bs_artwork *art = start();
@@ -694,6 +726,7 @@ int main(void)
     RUN(test_while_paused_one_worker_decodes);
     RUN(test_keep_only_deletes_the_art_no_title_names);
     RUN(test_a_variant_that_wont_decode_is_made_again_once);
+    RUN(test_busy_while_a_job_is_out_and_images_made_counted);
     /* The same through the SQLite store: the pipeline's checks, its read
      * of the old card and its writes go through the seam. */
     store_kind = BS_ART_STORE_SQLITE;

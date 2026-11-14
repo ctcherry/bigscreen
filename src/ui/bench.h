@@ -121,6 +121,12 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
  * without their art and how long card art took (textures.h's counts). */
 struct bs_textures;
 void bs_bench_set_textures(bs_bench *b, struct bs_textures *tex);
+/* The Artwork Pipeline (ticket 256): before the script (and so idle)
+ * starts, the bench waits for it to have nothing queued or in flight, up
+ * to BS_BENCH_ART_WAIT_CAP_MS; idle's bars are skipped, with a note, when
+ * it made images during the phase. NULL: nothing to wait for. */
+struct bs_artwork;
+void bs_bench_set_artwork(bs_bench *b, struct bs_artwork *art);
 /* Ticket 86: the loop reached the Display adapter's join at `join_ms`
  * (loop clock), and the adapter's opener thread had finished at `done_ms`
  * (-1: it opened on the main thread). */
