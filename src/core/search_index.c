@@ -345,6 +345,7 @@ struct bs_search_builder {
     bs_search_index *index;
     bs_subject_kind kind; /* BS_SUBJECT_MOVIE, then BS_SUBJECT_SERIES */
     bool done;
+    bool failed; /* a read failed: what it has is partial (Codex R2D4) */
     char *last;
 };
 
@@ -364,6 +365,7 @@ bool bs_search_builder_step(bs_search_builder *b, sqlite3 *db, int max_titles)
         if (!bs_library_titles_page(db, b->kind, true, b->last, max_titles, &page)) {
             BS_LOG_E("search", "title query failed: %s", sqlite3_errmsg(db));
             b->done = true;
+            b->failed = true;
             break;
         }
         for (size_t i = 0; i < page.count; i++)
@@ -384,6 +386,8 @@ bool bs_search_builder_step(bs_search_builder *b, sqlite3 *db, int max_titles)
     }
     return !b->done;
 }
+
+bool bs_search_builder_failed(const bs_search_builder *b) { return b->failed; }
 
 bs_search_index *bs_search_builder_finish(bs_search_builder *b)
 {
