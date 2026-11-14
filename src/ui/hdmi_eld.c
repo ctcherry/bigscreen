@@ -41,8 +41,9 @@ bool bs_hdmi_eld_summary(const char *text, char *out, size_t size)
             snprintf(name, sizeof name, "%s", v);
         else if (value_of(line, len, "speakers", v, sizeof v))
             snprintf(speakers, sizeof speakers, "%s", v);
-        else if (len > 3 && strncmp(line, "sad", 3) == 0) {
-            /* sad<i>_coding_type "[0x1] LPCM", sad<i>_channels "8" */
+        else if (len > 3 && strncmp(line, "sad", 3) == 0 && line[3] >= '0' && line[3] <= '9') {
+            /* sad<i>_coding_type "[0x1] LPCM", sad<i>_channels "8". The
+             * digit first: strtol would skip white space, the line end too. */
             char *rest = NULL;
             long i = strtol(line + 3, &rest, 10);
             if (rest != line + 3 && i >= 0 && i < 32) {

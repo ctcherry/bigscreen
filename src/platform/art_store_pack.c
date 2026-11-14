@@ -563,7 +563,7 @@ static long long load_idx(pk *s, long long size, const char **why)
         long long off = (long long)get64(p);
         uint32_t dlen = get32(p + 8);
         if (at + IDX_ENTRY + klen > n - 4 || !klen || klen >= BS_ART_KEY_MAX || v >= BS_ART_VARIANT_COUNT ||
-            off < HDR_LEN || off + REC_HDR + klen + (long long)dlen > len)
+            off < HDR_LEN || off > len || REC_HDR + klen + (long long)dlen > len - off)
             break;
         ix_set(&ix, (const char *)p + IDX_ENTRY, klen, v, off, dlen, get32(p + 12), get32(p + 16));
         at += IDX_ENTRY + klen;

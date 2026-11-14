@@ -10,6 +10,14 @@
 # unknown action, and that no sanitizer printed anything. No picture is
 # compared. Exits 77 (skipped) when a program it needs is missing.
 #
+# Scenario `soak` (run by tests/e2e/soak.sh; not a Meson test): one app run
+# that loops browse, play-and-stop and Search for BS_SOAK_SECONDS (default
+# 1800) with the script's "repeat" token, samples the app's RSS, open fds
+# and threads every BS_SOAK_EVERY s (default 5) into a CSV, then ends it
+# with SIGTERM so LeakSanitizer reports at exit (a sanitizer build). No
+# shot; instead tests/e2e/soak_curves.py checks the curves stay flat after
+# the warm-up.
+#
 # It never touches the desktop session it was started from: DISPLAY,
 # WAYLAND_DISPLAY and DBUS_SESSION_BUS_ADDRESS are unset first; KWin runs
 # --virtual on its own D-Bus session (dbus-run-session); HOME, the XDG
@@ -69,6 +77,21 @@ idle-sync)
     ACTIONS="wait:4000"
     SIZE=1280x720
     IDLE_MAX_FRAMES=40 # the first frames and their fade-ins; ~22 seen
+    ;;
+soak)
+    # One round from Home back to Home: the Movies grid, its first Movie's
+    # page and back, the grid to its end and back (every card's art); that
+    # Movie plays (the overlay; "Stop watching?" answered with Stop); the
+    # Series grid the same way and a Series page; Search with typed text, a
+    # letter deleted and typed again; Home. The grids are left at their
+    # first card, so every round is the same ("first not handled" there).
+    ACTIONS="wait:300,left,down,select,wait:800,first,wait:400,select,wait:800,back,wait:600,last,wait:800,first,wait:600"
+    ACTIONS+=",select,wait:800,select,wait:1500,down,wait:800,back,wait:600,back,wait:600,right,select,wait:1200,back,wait:600"
+    ACTIONS+=",left,down,select,wait:800,last,wait:800,first,wait:400,select,wait:800,back,wait:600"
+    ACTIONS+=",search,wait:600,text:the,wait:800,key:Backspace,text:e,wait:800,back,wait:400,home,wait:800,repeat"
+    SIZE=1280x720
+    SOAK_S=${BS_SOAK_SECONDS:-1800}
+    SOAK_EVERY=${BS_SOAK_EVERY:-5}
     ;;
 custom)
     # For trying a script by hand: BS_E2E_ACTIONS and BS_E2E_SIZE.
@@ -180,7 +203,7 @@ check_log() {
 
 # Sanitizers (a sanitizer build) print and exit with their own codes; the
 # app's own leaks are reported too.
-SAN_ENV=(ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}abort_on_error=0:halt_on_error=1:exitcode=66"
+SAN_ENV=(ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}abort_on_error=0:halt_on_error=1:exitcode=66:detect_leaks=1"
     UBSAN_OPTIONS="${UBSAN_OPTIONS:+$UBSAN_OPTIONS:}print_stacktrace=1:halt_on_error=1:exitcode=67")
 
 # The fixture Sonarr/Radarr on a free loopback port, a stand-in file at
@@ -215,12 +238,48 @@ for i in $(seq 150); do
 done
 [ -S "$XDG_RUNTIME_DIR/$SOCK" ] || { show_log "$E/kwin.log"; fail "KWin didn't make its socket"; exit 1; }
 
-# The app in it, with the fake Player, the script and the shot.
+# The app in it, with the fake Player, the script and the shot (a soak:
+# no shot; the app runs until it is told to end).
+SHOT_ENV=(BIGSCREEN_SCREENSHOT="$E/shot.png" BIGSCREEN_SCREENSHOT_DELAY_MS=1200)
+APP_LIMIT=150
+if [ -n "${SOAK_S:-}" ]; then
+    SHOT_ENV=()
+    APP_LIMIT=$((SOAK_S + 300))
+fi
 start_group env "${SAN_ENV[@]}" WAYLAND_DISPLAY="$SOCK" SDL_VIDEO_DRIVER=wayland \
     BIGSCREEN_DEV_FAKE_PLAYER=1 BIGSCREEN_WINDOW_SIZE=1280x720 BIGSCREEN_ACTIONS="$ACTIONS" \
-    BIGSCREEN_SCREENSHOT="$E/shot.png" BIGSCREEN_SCREENSHOT_DELAY_MS=1200 \
-    timeout -k 5 150 "$BIN" --config "$E/config.toml" >"$E/run.log" 2>&1
+    "${SHOT_ENV[@]}" timeout -k 5 "$APP_LIMIT" "$BIN" --config "$E/config.toml" >"$E/run.log" 2>&1
 APP=$LAST_PID
+if [ -n "${SOAK_S:-}" ]; then
+    # The app itself (in the group, under `timeout` and the Supervisor):
+    # its RSS (kB), open fds and threads every SOAK_EVERY s, with the
+    # rounds done so far.
+    CSV=$E/soak.csv
+    echo "t_s,rss_kb,fds,threads,rounds" >"$CSV"
+    pid=
+    for i in $(seq 100); do
+        # The app is the Supervisor's child (cli/watcher.h): the newer of
+        # the two (the one, should the Supervisor not have started).
+        procs=$(pgrep -g "$APP" -x "$(basename "$BIN" | cut -c1-15)" | wc -l)
+        [ "$procs" -ge 2 ] || [ "$i" = 100 ] || { sleep 0.1; continue; }
+        pid=$(pgrep -n -g "$APP" -x "$(basename "$BIN" | cut -c1-15)")
+        [ -n "$pid" ] && break
+        sleep 0.1
+    done
+    [ -n "$pid" ] || { show_log "$E/run.log"; fail "the app didn't start"; exit 1; }
+    t0=$SECONDS
+    while [ -d "/proc/$pid" ] && [ $((SECONDS - t0)) -lt "$SOAK_S" ]; do
+        rss=$(awk '/^VmRSS:/{print $2}' "/proc/$pid/status" 2>/dev/null)
+        thr=$(awk '/^Threads:/{print $2}' "/proc/$pid/status" 2>/dev/null)
+        fds=$(find "/proc/$pid/fd" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
+        rounds=$(grep -c 'BIGSCREEN_ACTIONS: round' "$E/run.log")
+        [ -n "$rss" ] && [ -n "$thr" ] && echo "$((SECONDS - t0)),$rss,$fds,$thr,$rounds" >>"$CSV"
+        sleep "$SOAK_EVERY"
+    done
+    # SDL turns SIGTERM into a quit: the app closes as from the window, and
+    # LeakSanitizer reports at exit.
+    [ -d "/proc/$pid" ] && kill -TERM "$pid"
+fi
 wait "$APP"
 rc=$?
 echo "smoke: $SCENARIO: the app exited $rc after $SECONDS s"
@@ -228,8 +287,20 @@ echo "smoke: $SCENARIO: the app exited $rc after $SECONDS s"
 check_log "$E/run.log" "the app"
 grep -q 'error' "$E/kwin.log" && echo "smoke: (KWin logged errors; not judged)"
 
+# A soak: the curves after the warm-up (soak_curves.py).
+if [ -n "${SOAK_S:-}" ]; then
+    # A sanitizer build's RSS is its allocator's, not the app's: printed,
+    # not judged (LeakSanitizer judges the leaks there).
+    RSS_ARG=()
+    grep -q __asan_init "$BIN" && RSS_ARG=(--no-rss)
+    python3 -I "$SRC/tests/e2e/soak_curves.py" "$CSV" "${RSS_ARG[@]}" || fail "the soak's curves (above)"
+    [ -n "${BS_SOAK_CSV:-}" ] && cp "$CSV" "$BS_SOAK_CSV"
+fi
+
 # The shot: a PNG of the window's size.
-if [ ! -s "$E/shot.png" ]; then
+if [ -n "${SOAK_S:-}" ]; then
+    : # a soak takes none
+elif [ ! -s "$E/shot.png" ]; then
     fail "no screenshot"
 else
     got=$(python3 -I - "$E/shot.png" <<'EOF'
@@ -263,5 +334,9 @@ fi
 if [ ${#FAILS[@]} -gt 0 ]; then
     exit 1
 fi
-echo "smoke: $SCENARIO: PASS (shot $SIZE)"
+if [ -n "${SOAK_S:-}" ]; then
+    echo "smoke: $SCENARIO: PASS (${SOAK_S} s)"
+else
+    echo "smoke: $SCENARIO: PASS (shot $SIZE)"
+fi
 exit 0

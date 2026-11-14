@@ -870,6 +870,13 @@ if host_system == 'linux'
       suite: 'tools',
       timeout: 60,
     )
+    # tests/e2e/soak_curves.py, the soak run's verdict (ticket 64), on
+    # made-up samples: growth after the warm-up fails, swings don't.
+    test('test_soak_curves', python3,
+      args: ['-B', files('tools/test_soak_curves.py'), meson.project_source_root() / 'tests' / 'e2e' / 'soak_curves.py'],
+      suite: 'tools',
+      timeout: 30,
+    )
   endif
 
   smoke_sh = find_program('e2e/smoke.sh')

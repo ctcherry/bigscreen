@@ -17,6 +17,12 @@ char *bs_dev_next_token(char **next)
     return *tok ? tok : NULL;
 }
 
+void bs_dev_rewind(char *buf, const char *script, char **next)
+{
+    memcpy(buf, script, strlen(script) + 1);
+    *next = buf;
+}
+
 bool bs_dev_shot_due(double delay_ms, double anchor_ms, double now_ms, bool settled)
 {
     if (delay_ms < 0)

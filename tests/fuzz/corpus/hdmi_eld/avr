@@ -1,0 +1,12 @@
+monitor_present		1
+eld_valid		1
+monitor_name		KYREL-AVR
+connection_type		HDMI
+speakers		[0x4f] FL/FR LFE FC RL/RR RLC/RRC
+sad_count		3
+sad0_coding_type	[0x1] LPCM
+sad0_channels		8
+sad1_coding_type	[0x2] AC-3
+sad1_channels		8
+sad2_coding_type	[0x1] LPCM
+sad2_channels		2

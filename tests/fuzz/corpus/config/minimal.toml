@@ -1,0 +1,6 @@
+[sonarr]
+url = "http://nas:8989"
+api_key = "0123456789abcdef"
+[radarr]
+url = "http://nas:7878"
+api_key_file = "~/radarr.key"

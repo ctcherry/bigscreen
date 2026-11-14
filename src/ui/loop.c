@@ -91,6 +91,7 @@ typedef struct loop {
     char *dev_actions;      /* the BIGSCREEN_ACTIONS still to send (tokenised in place) */
     char *dev_next;         /* where the next token starts in it */
     double dev_resume_ms;   /* DEV_SENDING: when the next token goes */
+    long dev_rounds;        /* "repeat" tokens reached (a soak run) */
     double shot_ms;         /* DEV_FINISHING: when the shot was written */
     bs_keep_awake held;     /* what is kept awake now (keep_awake.h) */
     bs_devices *devices;    /* pads, mouse, the pointer's hiding (devices.c) */
@@ -680,9 +681,10 @@ static bool dev_size(loop *L, const char *tok)
  * "hold:right" / "release:right" (one edge), "key:Down" (a key tapped
  * through the key table), "keydown:Right" / "keyup:Right", the pointer's
  * "move:<x>:<y>", "wheel:<notches>:<x>:<y>" and "click:<x>:<y>" (above),
- * "size:<w>x<h>", and
- * "wait:<ms>", which sends the rest that much later. Returns once every
- * token is sent (true) or at a wait (false). */
+ * "size:<w>x<h>",
+ * "wait:<ms>", which sends the rest that much later, and "repeat", which
+ * starts the list over on the next frame (a soak run: tests/e2e/soak.sh).
+ * Returns once every token is sent (true) or at a wait or repeat (false). */
 static bool send_dev_actions(loop *L, double now)
 {
     if (!L->dev_actions) {
@@ -695,6 +697,11 @@ static bool send_dev_actions(loop *L, double now)
         bool ok = true;
         if (strncmp(tok, "wait:", 5) == 0) {
             L->dev_resume_ms = now + atof(tok + 5);
+            return false;
+        } else if (strcmp(tok, BS_DEV_REPEAT) == 0) {
+            bs_dev_rewind(L->dev_actions, L->opt->actions, &L->dev_next);
+            L->dev_resume_ms = now; /* a frame between rounds, never a busy loop */
+            BS_LOG_I("ui", "BIGSCREEN_ACTIONS: round %ld done", ++L->dev_rounds);
             return false;
         } else if (strncmp(tok, "text:", 5) == 0) {
             /* "text:sta": typed text, as the text-input events would send it. */
