@@ -230,6 +230,7 @@ struct bs_bench {
     dv up_t0, up_t1; /* the upload thread's batches (CPU, ms since t_create), for the trace */
     unsigned long long up_k;
     double gpu_max_mhz; /* bs_bench_os_gpu_mhz's top clock, -1 unknown */
+    const char *clock_source; /* NULL: bs_bench_os_gpu_clock_source() when the results are filled; the fixed run sets its own */
     bool capacity;      /* BIGSCREEN_BENCH_CAPACITY: the capacity diagnostic (ticket 60) */
     bs_bench_gpu_clocks clocks; /* the clock's limits at create, with it */
     int last_q;         /* the query slot of the frame being swapped, -1 none */
@@ -1501,7 +1502,7 @@ static void fill_results(bs_bench *b, bs_bench_results *r, const char *backend, 
     r->switches_label = bs_bench_os_switches_label;
     r->wakeup_bar = bs_bench_os_wakeup_bar;
     r->gpu_clock_hint = bs_bench_os_gpu_clock_hint;
-    r->gpu_clock_source = bs_bench_os_gpu_clock_source();
+    r->gpu_clock_source = b->clock_source ? b->clock_source : bs_bench_os_gpu_clock_source();
 }
 
 /* BIGSCREEN_BENCH_TRACE: one line per frame drawn. */
@@ -1656,6 +1657,7 @@ bs_bench *bs_bench_fixture(const char *json_path)
     b->cold_ms = 812.7;
     b->cold_hidden_ms = 41.3;
     b->gpu_max_mhz = 1150;
+    b->clock_source = "sysfs";
     bs_bench_split_init(&b->base_split, 3.0);
     bs_bench_split_add(&b->base_split, "kwin_way:gdrv0", false, 31);
     bs_bench_split_add(&b->base_split, "llvmpipe-0", false, 2);

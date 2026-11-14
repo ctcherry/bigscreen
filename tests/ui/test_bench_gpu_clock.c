@@ -38,6 +38,10 @@ static void test_an_nvidia_gl_gets_its_clock_or_na(void)
     CHECK(mhz == -1 || (mhz >= 50 && mhz <= 5000));
     CHECK(mhz == -1 || max >= mhz);
     CHECK(last[0] != 0); /* it said which */
+    /* The report names NVML only when it loaded and answered (ticket 252). */
+    const char *source = bs_bench_os_gpu_clock_source();
+    fprintf(stderr, "  source: %s\n", source);
+    CHECK(!strcmp(source, mhz > 0 ? "NVML" : "n/a"));
 }
 
 int main(void)

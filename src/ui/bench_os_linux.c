@@ -320,7 +320,9 @@ double bs_bench_os_gpu_mhz(double *max_mhz)
 
 const char *bs_bench_os_gpu_clock_source(void)
 {
-    return gpu_kind == BS_BENCH_CLOCK_NVML ? "NVML" : "sysfs";
+    if (gpu_kind == BS_BENCH_CLOCK_NVML)
+        return bs_bench_nvml_reading() ? "NVML" : "n/a";
+    return gpu_kind == BS_BENCH_CLOCK_NONE ? "n/a" : "sysfs";
 }
 
 /* Ticket 60: the drawing card's limits, i915 or xe only (the capacity

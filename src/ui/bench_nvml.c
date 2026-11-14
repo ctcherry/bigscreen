@@ -87,6 +87,8 @@ bool bs_bench_nvml_start(bs_bench_nvml_opener open, const char *bus, unsigned gl
     return ok;
 }
 
+bool bs_bench_nvml_reading(void) { return atomic_load(&nv.max) > 0; }
+
 double bs_bench_nvml_mhz(double *max_mhz)
 {
     pthread_mutex_lock(&nv.lock);

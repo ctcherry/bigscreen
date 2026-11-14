@@ -135,7 +135,7 @@ typedef struct bs_bench_results {
     const char *stop_note;
     /* The OS's wording (bench_os.h). */
     const char *switches_label, *wakeup_bar, *gpu_clock_hint;
-    const char *gpu_clock_source; /* where the clock was read: "sysfs" or "NVML"; NULL = "sysfs" (ticket 251) */
+    const char *gpu_clock_source; /* where the clock was read: "sysfs", "NVML" or "n/a"; NULL = "sysfs" (tickets 251, 252) */
     /* Judged. */
     bs_bench_bar bars[BS_BENCH_REPORT_BARS];
     int nb;

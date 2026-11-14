@@ -21,6 +21,8 @@ typedef void *(*bs_bench_nvml_opener)(char *why, size_t why_size);
  * than one, or a GL that isn't NVIDIA's, is n/a). False if the thread
  * couldn't start. */
 bool bs_bench_nvml_start(bs_bench_nvml_opener open, const char *bus, unsigned gl_vendor);
+/* Whether NVML loaded and answered for the device (a reading came). */
+bool bs_bench_nvml_reading(void);
 /* The latest reading in MHz (-1 none yet, or NVML failed) and the top clock
  * in *max_mhz; asks the thread for the next. */
 double bs_bench_nvml_mhz(double *max_mhz);

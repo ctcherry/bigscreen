@@ -74,7 +74,7 @@ double bs_bench_os_gpu_mhz(double *max_mhz)
 
 void bs_bench_os_gpu_clocks(bs_bench_gpu_clocks *out) { memset(out, 0, sizeof *out); }
 
-const char *bs_bench_os_gpu_clock_source(void) { return "NVML"; }
+const char *bs_bench_os_gpu_clock_source(void) { return nvml_on && bs_bench_nvml_reading() ? "NVML" : "n/a"; }
 
 const char bs_bench_os_gpu_clock_hint[] =
     "On Windows the bench reads an NVIDIA GPU's clock through NVML when nvml.dll is there, and pins none.\n"
