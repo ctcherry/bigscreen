@@ -151,6 +151,23 @@ bool bs_bench_hold_left_done(const bs_screen_model *m);
 extern const bs_action bs_bench_fanart_moves[];
 extern const size_t bs_bench_fanart_move_count;
 
+/* The movies-grid phase's moves (ticket 163), as next20 (47e22c9) ran
+ * them: Down held 5 s, Up held 3 s, five Page Downs, Right held 2.5 s,
+ * then 3 s more of the phase with nothing pressed. The script had End and
+ * Home (then the first and last Actions) after the Right hold, but no grid
+ * handled them until batch 12 (4ce3949), so they changed nothing and the
+ * phase measured the moves above; working, they jumped to the grid's last
+ * and first posters (cards shown went from 707 to about 900 on the dev
+ * box). They are gone, their time kept. A hold's time is scaled by the
+ * short run's k; `after_ms` (to the next move, or the phase's end) isn't. */
+typedef struct bs_bench_move {
+    bs_action action;
+    int hold_ms; /* 0: a tap */
+    int after_ms;
+} bs_bench_move;
+extern const bs_bench_move bs_bench_grid_moves[];
+extern const size_t bs_bench_grid_move_count;
+
 /* The row home-scroll runs on (ticket 161; winbox, 2026-11-13: a
  * Continue Watching row of one card, where its taps and holds moved
  * nothing and the phase drew no frames to judge). Before the phase, the

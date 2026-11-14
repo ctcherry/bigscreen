@@ -755,3 +755,10 @@ int bs_bench_downs_to_row(const bs_screen_model *m, int row)
         return -1;
     return row - at;
 }
+
+const bs_bench_move bs_bench_grid_moves[] = {
+    {BS_ACTION_DOWN, 5000, 700},      {BS_ACTION_UP, 3000, 700},        {BS_ACTION_PAGE_DOWN, 0, 300},
+    {BS_ACTION_PAGE_DOWN, 0, 300},    {BS_ACTION_PAGE_DOWN, 0, 300},    {BS_ACTION_PAGE_DOWN, 0, 300},
+    {BS_ACTION_PAGE_DOWN, 0, 300 + 500}, {BS_ACTION_RIGHT, 2500, 700 + 1500 + 1500},
+};
+const size_t bs_bench_grid_move_count = sizeof bs_bench_grid_moves / sizeof bs_bench_grid_moves[0];

@@ -486,19 +486,18 @@ static void build_script(bs_bench *b)
 
     expect(b, t, BS_BENCH_EXPECT_GRID, "before movies-grid");
     add_step(b, t, S_PHASE, NULL, P_MOVIES_GRID);
-    hold(b, t, BS_ACTION_DOWN, 5000 * k);
-    t += 5000 * k + 700;
-    hold(b, t, BS_ACTION_UP, 3000 * k);
-    t += 3000 * k + 700;
-    for (int i = 0; i < 5; i++, t += 300)
-        tap(b, t, BS_ACTION_PAGE_DOWN);
-    t += 500;
-    hold(b, t, BS_ACTION_RIGHT, 2500 * k);
-    t += 2500 * k + 700;
-    tap(b, t, BS_ACTION_LAST);
-    t += 1500;
-    tap(b, t, BS_ACTION_FIRST);
-    t += 1500;
+    /* bs_bench_grid_moves: next20's moves; the hold Right ends on the
+     * letter strip, where fast-scroll's steps below start (ticket 163). */
+    for (size_t i = 0; i < bs_bench_grid_move_count; i++) {
+        const bs_bench_move *mv = &bs_bench_grid_moves[i];
+        if (mv->hold_ms > 0) {
+            hold(b, t, mv->action, mv->hold_ms * k);
+            t += mv->hold_ms * k;
+        } else {
+            tap(b, t, mv->action);
+        }
+        t += mv->after_ms;
+    }
 
     /* Fast scroll (ticket 31). The grid must be sorted A-Z (the default;
      * the bench refuses to start otherwise, ticket 85). Unmeasured: Right

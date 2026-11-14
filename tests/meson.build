@@ -92,6 +92,15 @@ test('test_bench_home',
   ),
   suite: 'core',
 )
+# Ticket 163: the bench's movies-grid moves stay within next20's rows.
+test('test_bench_grid',
+  executable('test_bench_grid', files('core/test_bench_grid.c'),
+    include_directories: src_inc,
+    link_with: test_support_core,
+    dependencies: [test_support_core_dep, sqlite_dep, ui_math_dep],
+  ),
+  suite: 'core',
+)
 test('test_focus_settles',
   executable('test_focus_settles', files('core/test_focus_settles.c'),
     include_directories: src_inc,
