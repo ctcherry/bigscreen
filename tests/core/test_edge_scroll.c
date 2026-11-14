@@ -7,9 +7,12 @@
  * at once. Hover elsewhere moves focus and marks it as the pointer's
  * (focus_by_pointer), which a key clears.
  */
+#include <sqlite3.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "../test.h"
+#include "core/core_internal.h"
 #include "core/tunables.h"
 #include "harness.h"
 
@@ -231,6 +234,65 @@ static void test_a_click_in_a_zone_clicks_the_card_under_it(void)
     test_env_free(env);
 }
 
+/* The index of the section titled `title`, or -1. */
+static int section_titled(bs_core *core, const char *title)
+{
+    const bs_screen_model *m = model(core);
+    for (size_t i = 0; i < m->section_count; i++)
+        if (m->sections[i].title && strcmp(m->sections[i].title, title) == 0)
+            return (int)i;
+    return -1;
+}
+
+/* Codex KS04: the scroll keeps a section index. A data change that takes
+ * away a row above the pointer's moves the rows up; the scroll then stops
+ * (the next mouse move starts it again on the row under it) rather than
+ * stepping whichever row now has that index. */
+static void test_a_data_change_that_moves_the_rows_stops_the_scroll(void)
+{
+    test_env *env = test_env_new();
+    static const fake_episode a_eps[] = {{1, 1, 5101, NULL, "2026-11-01T02:00:00Z", 51, "2026-11-08T01:00:00Z", 0}};
+    static const fake_episode b_eps[] = {{1, 1, 5201, NULL, "2026-11-01T02:00:00Z", 52, "2026-11-08T02:00:00Z", 0}};
+    fake_series series[] = {{.tvdb = 51, .title = "Alpha", .year = 2026, .episodes = a_eps, .episode_count = 1},
+                            {.tvdb = 52, .title = "Beta", .year = 2026, .episodes = b_eps, .episode_count = 1}};
+    fake_sonarr_serve(&env->http, series, 2);
+    start(env);
+    /* A Resume Point on one Movie: a Continue Watching row above them. */
+    test_env_stop(env);
+    char *path = bs_dirs_state_db(&env->dirs);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK);
+    free(path);
+    CHECK(sqlite3_exec(db,
+                       "INSERT INTO watch_state (key, watched, resume_ms, duration_ms, last_played_ms)"
+                       " VALUES ('tmdb:100', 0, 600000, 3000000, 1794182400000)",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(section_titled(core, "Continue Watching"), 0);
+    CHECK_INT(section_titled(core, "Recently Added Episodes"), 1);
+    CHECK_INT(section_titled(core, "Recently Added Movies"), 2);
+
+    /* Resting in the right zone of the Episodes row: its second card. */
+    bs_core_on_mouse(core, &(bs_raw_mouse){.kind = BS_MOUSE_MOVED, .target = {.section = 1, .item = 0},
+                                           .edge = {.dir = 1, .section = 1, .item = 1}});
+    advance(env, core, BS_EDGE_DWELL_MS);
+    CHECK_INT(model(core)->focus.section, 1);
+    CHECK_INT(focus_item(core), 1);
+
+    /* The Movie is marked Watched: Continue Watching goes, every row moves up. */
+    bs_core_mark_watched(core, "tmdb:100", true);
+    CHECK(section_titled(core, "Continue Watching") < 0);
+    CHECK_INT(section_titled(core, "Recently Added Episodes"), 0);
+    CHECK_INT(model(core)->focus.section, 0);
+    advance(env, core, 3 * BS_EDGE_STEP_MS);
+    /* Still on the Episodes row's card, not stepping the Movies row (now 1). */
+    CHECK_INT(model(core)->focus.section, 0);
+    CHECK_INT(focus_item(core), 1);
+    test_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_a_pointer_crossing_a_zone_faster_than_the_dwell_does_not_scroll);
@@ -243,5 +305,6 @@ int main(void)
     RUN(test_hover_marks_focus_as_the_pointers_and_a_key_clears_it);
     RUN(test_a_zone_whose_row_is_gone_does_nothing);
     RUN(test_a_click_in_a_zone_clicks_the_card_under_it);
+    RUN(test_a_data_change_that_moves_the_rows_stops_the_scroll);
     return test_report();
 }

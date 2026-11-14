@@ -347,9 +347,14 @@ static void notify_data_changed(bs_core *core, unsigned changes)
         unsigned wanted = changes & ops_of(s)->reloads_on;
         if (!wanted || !ops_of(s)->on_data_changed)
             continue;
-        if (content > 0 && i >= content - 1)
+        if (content > 0 && i >= content - 1) {
+            /* Codex KS04: a pending edge scroll keeps a section index, which
+             * the reload may give to another row. Stop it; the next mouse
+             * move starts it again on the row under the pointer. */
+            if (i == content - 1)
+                bs_edge_scroll_stop(&core->edge, false);
             reload(core, s);
-        else
+        } else
             s->stale |= wanted;
     }
     for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
