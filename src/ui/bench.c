@@ -138,8 +138,10 @@ typedef struct phase {
  * S_CHECK: the model as `arg` (a bs_bench_expect) says, or the run stops.
  * S_TO_COLUMN0: Lefts to the grid row's first column. S_RETURN_END: the
  * return phase's steps end (where a skipped return phase resumes).
- * S_HELD_LEFT_IN_ROW: Left held, let go at the row's first card
- * (bs_bench_hold_left_done; its S_HELD_UP is then a no-op).
+ * S_HELD_GUARDED: `arg` held, let go early where bs_bench_held_done says
+ * (a Left at the row's first card, ticket 160; an Up at the grid's top
+ * row, ticket 191); its S_HELD_UP is then a no-op. S_TO_STRIP: closed-loop
+ * moves onto the letter strip (bs_bench_to_strip_move, ticket 191).
  * S_TO_SCROLL_ROW: Downs to home-scroll's row (bs_bench_scroll_row), or,
  * with none, the phase's steps are skipped up to S_SCROLL_END (ticket 161). */
 typedef enum step_kind {
@@ -147,9 +149,10 @@ typedef enum step_kind {
     S_ACT,
     S_HELD_DOWN,
     S_HELD_UP,
-    S_HELD_LEFT_IN_ROW,
+    S_HELD_GUARDED,
     S_CHECK,
     S_TO_COLUMN0,
+    S_TO_STRIP,
     S_RETURN_END,
     S_TO_SCROLL_ROW,
     S_SCROLL_END,
@@ -249,7 +252,7 @@ struct bs_bench {
     char stop_note[480];
     bool refused;        /* the grids weren't A-Z and unfiltered: the script never started (ticket 85) */
     int skip_until;      /* steps are skipped up to this kind (S_RETURN_END, S_SCROLL_END); -1 none */
-    bool hold_in_row;    /* a held Left to let go at the row's first card (S_HELD_LEFT_IN_ROW) */
+    int guarded_hold;    /* the Action held by S_HELD_GUARDED, to let go where bs_bench_held_done says; -1 none */
     bool return_skipped; /* Play showed a message: the return phase's steps are skipped, and its bars */
     bool scroll_skipped; /* no Home row long enough: home-scroll is skipped (ticket 161) */
     char scroll_skip_note[64];
@@ -468,7 +471,7 @@ static void build_script(bs_bench *b)
     t += 2600 * k + 600;
     /* Back along the row, let go at its first card: on a short row the
      * repeat would otherwise go on to the rail (bs_bench_hold_left_done). */
-    add_step(b, t, S_HELD_LEFT_IN_ROW, NULL, (int)BS_ACTION_LEFT);
+    add_step(b, t, S_HELD_GUARDED, NULL, (int)BS_ACTION_LEFT);
     add_step(b, t + 1600 * k, S_HELD_UP, NULL, (int)BS_ACTION_LEFT);
     t += 1600 * k + 600;
     add_step(b, t, S_SCROLL_END, NULL, 0);
@@ -491,11 +494,16 @@ static void build_script(bs_bench *b)
 
     expect(b, t, BS_BENCH_EXPECT_GRID, "before movies-grid");
     add_step(b, t, S_PHASE, NULL, P_MOVIES_GRID);
-    /* bs_bench_grid_moves: next20's moves; the hold Right ends on the
-     * letter strip, where fast-scroll's steps below start (ticket 163). */
+    /* bs_bench_grid_moves: next20's moves (ticket 163); the Up hold is let
+     * go at the grid's top row, so focus never enters the header on a
+     * small catalog (ticket 191). */
     for (size_t i = 0; i < bs_bench_grid_move_count; i++) {
         const bs_bench_move *mv = &bs_bench_grid_moves[i];
-        if (mv->hold_ms > 0) {
+        if (mv->hold_ms > 0 && mv->guarded) {
+            add_step(b, t, S_HELD_GUARDED, NULL, (int)mv->action);
+            add_step(b, t + mv->hold_ms * k, S_HELD_UP, NULL, (int)mv->action);
+            t += mv->hold_ms * k;
+        } else if (mv->hold_ms > 0) {
             hold(b, t, mv->action, mv->hold_ms * k);
             t += mv->hold_ms * k;
         } else {
@@ -505,14 +513,15 @@ static void build_script(bs_bench *b)
     }
 
     /* Fast scroll (ticket 31). The grid must be sorted A-Z (the default;
-     * the bench refuses to start otherwise, ticket 85). Unmeasured: Right
-     * onto the letter strip (where the hold Right above ends), up to '#'
-     * and Select, back to the top. Then Down held through the whole grid at
+     * the bench refuses to start otherwise, ticket 85). Unmeasured: onto
+     * the letter strip from wherever focus is (S_TO_STRIP, ticket 191; the
+     * hold Right above usually ends there), up to '#' and Select, back to
+     * the top. Then Down held through the whole grid at
      * the key repeat (16 rows a second after 2 s; 12 s reaches about 170
      * rows), then twice: Right to the strip, 8 letters up, Select to jump. */
     add_step(b, t, S_PHASE, NULL, -1);
-    for (int i = 0; i < 8; i++, t += 80)
-        tap(b, t, BS_ACTION_RIGHT);
+    add_step(b, t, S_TO_STRIP, "onto the letter strip", 0);
+    t += 8 * 80;
     for (int i = 0; i < 27; i++, t += 80)
         tap(b, t, BS_ACTION_UP);
     expect(b, t, BS_BENCH_EXPECT_STRIP_TOP, "Select on the letter strip's '#'");
@@ -534,12 +543,14 @@ static void build_script(bs_bench *b)
         t += 2000;
     }
 
-    /* Unmeasured: back to the row's first column, so the six Rights below
-     * stay in the row (a Right from its last column would enter the strip,
-     * and the next Select would jump instead of opening a Movie). */
+    /* Unmeasured: back to the first column of a full row, so the six
+     * Rights below stay on Movies (a Right from a row's last poster would
+     * enter the strip, and the next Select would jump instead of opening
+     * a Movie; ticket 191: on a small catalog the jumps can land on the
+     * short last row). */
     add_step(b, t, S_PHASE, NULL, -1);
     expect(b, t, BS_BENCH_EXPECT_GRID, "after the letter jumps");
-    add_step(b, t, S_TO_COLUMN0, "to the row's first column", 0);
+    add_step(b, t, S_TO_COLUMN0, "to a full row's first column", 0);
     t += 1000;
 
     /* Pages: open a Movie page, move, open the Menu, close both; three Movies. */
@@ -740,32 +751,33 @@ static bool run_step(bs_bench *b, bs_core *core, const step *s, double now)
         input_sent(b, core, rev, now);
         break;
     }
-    case S_HELD_LEFT_IN_ROW: {
-        if (bs_bench_hold_left_done(bs_core_model(core)))
-            break; /* already on the first card: a Left now is the rail */
+    case S_HELD_GUARDED: {
+        if (bs_bench_held_done(bs_core_model(core), (bs_action)s->arg))
+            break; /* already there: a Left now is the rail, an Up the header */
         uint64_t rev = bs_core_model(core)->revision;
         bs_core_on_held_action(core, "bench", (bs_action)s->arg, true);
-        b->hold_in_row = true;
+        b->guarded_hold = s->arg;
         input_sent(b, core, rev, now);
         break;
     }
     case S_HELD_UP:
-        b->hold_in_row = false;
+        if (b->guarded_hold == s->arg)
+            b->guarded_hold = -1;
         bs_core_on_held_action(core, "bench", (bs_action)s->arg, false);
         break;
     case S_CHECK:
         return run_check(b, core, s);
-    case S_TO_COLUMN0: {
-        const bs_screen_model *m = bs_core_model(core);
-        const bs_model_section *g = m->focus.section >= 0 && (size_t)m->focus.section < m->section_count
-                                        ? &m->sections[m->focus.section]
-                                        : NULL;
-        int lefts = g && g->kind == BS_SECTION_GRID && g->columns > 0 && m->focus.item > 0
-                        ? m->focus.item % g->columns
-                        : 0;
-        for (int i = 0; i < lefts; i++) {
-            bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_LEFT, .phase = BS_ACTION_PRESS});
-            bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_LEFT, .phase = BS_ACTION_RELEASE});
+    case S_TO_COLUMN0:
+    case S_TO_STRIP: {
+        /* Closed loop (ticket 191): the next move from the model each time;
+         * bounded, and the check after says where it ended. */
+        bs_action a;
+        for (int i = 0; i < 64; i++) {
+            const bs_screen_model *m = bs_core_model(core);
+            if (!(s->kind == S_TO_STRIP ? bs_bench_to_strip_move(m, &a) : bs_bench_to_column0_move(m, &a)))
+                break;
+            bs_core_on_action(core, &(bs_action_event){.action = a, .phase = BS_ACTION_PRESS});
+            bs_core_on_action(core, &(bs_action_event){.action = a, .phase = BS_ACTION_RELEASE});
         }
         break;
     }
@@ -862,11 +874,12 @@ bool bs_bench_poll(bs_bench *b, bs_core *core, double now)
         }
         return true;
     }
-    if (b->hold_in_row && bs_bench_hold_left_done(bs_core_model(core))) {
-        /* The row's first card: let go before the next repeat (125 ms
-         * apart; the loop polls every pass) takes it to the rail. */
-        bs_core_on_held_action(core, "bench", BS_ACTION_LEFT, false);
-        b->hold_in_row = false;
+    if (b->guarded_hold >= 0 && bs_bench_held_done(bs_core_model(core), (bs_action)b->guarded_hold)) {
+        /* The row's first card (Left) or the grid's top row (Up): let go
+         * before the next repeat (62.5 ms apart at the fastest; the loop
+         * polls every pass) takes it to the rail or the header. */
+        bs_core_on_held_action(core, "bench", (bs_action)b->guarded_hold, false);
+        b->guarded_hold = -1;
     }
     bool go = true;
     while (go && b->next < b->nsteps && now >= b->base + b->steps[b->next].at) {
@@ -979,6 +992,7 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
     b->cur = -1;
     b->last_phase = -1;
     b->skip_until = -1;
+    b->guarded_hold = -1;
     b->adapter_join = b->adapter_done = -1;
     b->pending_input = -1;
     b->last_q = -1;
@@ -1626,6 +1640,7 @@ bs_bench *bs_bench_fixture(const char *json_path)
     b->cur = -1;
     b->last_phase = P_HIDDEN;
     b->skip_until = -1;
+    b->guarded_hold = -1;
     b->last_q = -1;
     b->main_tid = 4242;
     b->base = 0;

@@ -164,9 +164,37 @@ typedef struct bs_bench_move {
     bs_action action;
     int hold_ms; /* 0: a tap */
     int after_ms;
+    /* A hold let go early where bs_bench_held_done says (ticket 191: the
+     * Up hold, at the grid's top row). */
+    bool guarded;
 } bs_bench_move;
 extern const bs_bench_move bs_bench_grid_moves[];
 extern const size_t bs_bench_grid_move_count;
+
+/*
+ * The Movies grid's steps on any catalog size (ticket 191; 0.3.0-rc.1's
+ * headless bench, 52 Movies in 8 rows: the 3 s Up hold climbed past the
+ * top row into the sort/filter header, the Page Downs did nothing there,
+ * the Right hold moved it to "Unwatched only", and fast-scroll's Rights
+ * and Ups stayed in it, so "Select on the letter strip's '#'" stopped the
+ * run. The End and Home taps ticket 163 removed had dragged focus back.)
+ */
+/* Whether a held Up is to be let go (or not started): focus on the grid's
+ * top row, or anywhere but the grid. */
+bool bs_bench_hold_up_done(const bs_screen_model *m);
+/* bs_bench_hold_left_done for a Left, bs_bench_hold_up_done for an Up;
+ * false for any other Action (held its full time). */
+bool bs_bench_held_done(const bs_screen_model *m, bs_action held);
+/* The next move onto the Movies grid's letter strip from wherever focus is
+ * on the grid screen: Down out of the header, Right along a grid row (its
+ * last poster's Right enters the strip, a short last row's too). False
+ * when focus is on the strip already, or not on that screen (the check
+ * after says what it saw). */
+bool bs_bench_to_strip_move(const bs_screen_model *m, bs_action *move);
+/* The next move to the first column of a full grid row, so the six Rights
+ * of pages and return stay on Movies: Up out of a short last row, then
+ * Left to column 0. False when there (or focus isn't on a poster). */
+bool bs_bench_to_column0_move(const bs_screen_model *m, bs_action *move);
 
 /* The row home-scroll runs on (ticket 161; winbox, 2026-11-13: a
  * Continue Watching row of one card, where its taps and holds moved

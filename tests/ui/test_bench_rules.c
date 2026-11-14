@@ -714,6 +714,48 @@ static void test_home_scroll_takes_the_first_row_long_enough(void)
     CHECK_INT(bs_bench_scroll_row(&m), -1);
 }
 
+/* Ticket 191: on a small catalog the Up hold is let go at the grid's top
+ * row, the preamble reaches the strip from the header or any poster, and
+ * the way to pages ends on a full row's first column. a_grid: header,
+ * 20 posters in rows of 7 (the last row short, 6), letter strip. */
+static void test_the_grid_steps_hold_on_a_small_catalog(void)
+{
+    bs_screen_model m = a_grid(true);
+    bs_action a = BS_ACTION_SELECT;
+    m.focus = (bs_focus){1, 9}; /* row 1 */
+    CHECK(!bs_bench_hold_up_done(&m));
+    CHECK(!bs_bench_held_done(&m, BS_ACTION_UP));
+    m.focus = (bs_focus){1, 6}; /* the top row */
+    CHECK(bs_bench_hold_up_done(&m));
+    CHECK(bs_bench_held_done(&m, BS_ACTION_UP));
+    CHECK(!bs_bench_held_done(&m, BS_ACTION_DOWN)); /* other holds run their time */
+    m.focus = (bs_focus){0, 1}; /* the header */
+    CHECK(bs_bench_hold_up_done(&m));
+    CHECK(bs_bench_to_strip_move(&m, &a) && a == BS_ACTION_DOWN);
+    m.focus = (bs_focus){1, 15};
+    CHECK(bs_bench_to_strip_move(&m, &a) && a == BS_ACTION_RIGHT);
+    m.focus = (bs_focus){2, 13}; /* on the strip */
+    CHECK(!bs_bench_to_strip_move(&m, &a));
+    CHECK(bs_bench_hold_up_done(&m));
+    m.rail.focused = true;
+    CHECK(!bs_bench_to_strip_move(&m, &a));
+    m = a_grid(true);
+    m.focus = (bs_focus){1, 16}; /* the short last row (14..19) */
+    CHECK(bs_bench_to_column0_move(&m, &a) && a == BS_ACTION_UP);
+    m.focus = (bs_focus){1, 9};
+    CHECK(bs_bench_to_column0_move(&m, &a) && a == BS_ACTION_LEFT);
+    m.focus = (bs_focus){1, 7};
+    CHECK(!bs_bench_to_column0_move(&m, &a));
+    m.focus = (bs_focus){1, 0};
+    CHECK(!bs_bench_to_column0_move(&m, &a));
+    t_sections[1].item_count = 21; /* the last row full */
+    m.focus = (bs_focus){1, 14};
+    CHECK(!bs_bench_to_column0_move(&m, &a));
+    t_sections[1].item_count = 5; /* one short row: Left only */
+    m.focus = (bs_focus){1, 3};
+    CHECK(bs_bench_to_column0_move(&m, &a) && a == BS_ACTION_LEFT);
+}
+
 static void test_the_grid_check_wants_a_movie_focused_with_the_strip_there(void)
 {
     char saw[160];
@@ -1034,6 +1076,7 @@ int main(void)
     RUN(test_fullscreen_judges_misses_and_the_interval_not_the_cost);
     RUN(test_the_clock_pin);
     RUN(test_home_scroll_takes_the_first_row_long_enough);
+    RUN(test_the_grid_steps_hold_on_a_small_catalog);
     RUN(test_pin_commands_pin_max_first_and_undo_min_first);
     return test_report();
 }

@@ -787,8 +787,68 @@ int bs_bench_downs_to_row(const bs_screen_model *m, int row)
 }
 
 const bs_bench_move bs_bench_grid_moves[] = {
-    {BS_ACTION_DOWN, 5000, 700},      {BS_ACTION_UP, 3000, 700},        {BS_ACTION_PAGE_DOWN, 0, 300},
-    {BS_ACTION_PAGE_DOWN, 0, 300},    {BS_ACTION_PAGE_DOWN, 0, 300},    {BS_ACTION_PAGE_DOWN, 0, 300},
-    {BS_ACTION_PAGE_DOWN, 0, 300 + 500}, {BS_ACTION_RIGHT, 2500, 700 + 1500 + 1500},
+    {BS_ACTION_DOWN, 5000, 700, false},       {BS_ACTION_UP, 3000, 700, true},
+    {BS_ACTION_PAGE_DOWN, 0, 300, false},     {BS_ACTION_PAGE_DOWN, 0, 300, false},
+    {BS_ACTION_PAGE_DOWN, 0, 300, false},     {BS_ACTION_PAGE_DOWN, 0, 300, false},
+    {BS_ACTION_PAGE_DOWN, 0, 300 + 500, false}, {BS_ACTION_RIGHT, 2500, 700 + 1500 + 1500, false},
 };
 const size_t bs_bench_grid_move_count = sizeof bs_bench_grid_moves / sizeof bs_bench_grid_moves[0];
+
+/* The focused content section, or NULL when the rail, an overlay or the
+ * keys overlay has focus. */
+static const bs_model_section *content_focus(const bs_screen_model *m)
+{
+    if (m->rail.focused || m->overlay.active || m->help.active)
+        return NULL;
+    return focused_section(m);
+}
+
+bool bs_bench_hold_up_done(const bs_screen_model *m)
+{
+    const bs_model_section *s = content_focus(m);
+    if (!s || s->kind != BS_SECTION_GRID || s->columns <= 0)
+        return true;
+    return m->focus.item < s->columns;
+}
+
+bool bs_bench_held_done(const bs_screen_model *m, bs_action held)
+{
+    if (held == BS_ACTION_LEFT)
+        return bs_bench_hold_left_done(m);
+    if (held == BS_ACTION_UP)
+        return bs_bench_hold_up_done(m);
+    return false;
+}
+
+bool bs_bench_to_strip_move(const bs_screen_model *m, bs_action *move)
+{
+    const bs_model_section *s = content_focus(m);
+    if (!s)
+        return false;
+    if (s->kind == BS_SECTION_BUTTONS && has_section(m, BS_SECTION_GRID)) {
+        *move = BS_ACTION_DOWN; /* the sort/filter header */
+        return true;
+    }
+    if (s->kind == BS_SECTION_GRID && has_section(m, BS_SECTION_LETTER_STRIP)) {
+        *move = BS_ACTION_RIGHT;
+        return true;
+    }
+    return false;
+}
+
+bool bs_bench_to_column0_move(const bs_screen_model *m, bs_action *move)
+{
+    const bs_model_section *s = content_focus(m);
+    if (!s || s->kind != BS_SECTION_GRID || s->columns <= 0 || m->focus.item < 0)
+        return false;
+    int cols = s->columns, row_start = m->focus.item - m->focus.item % cols;
+    if (row_start > 0 && (size_t)(row_start + cols) > s->item_count) {
+        *move = BS_ACTION_UP; /* a short last row */
+        return true;
+    }
+    if (m->focus.item % cols > 0) {
+        *move = BS_ACTION_LEFT;
+        return true;
+    }
+    return false;
+}
