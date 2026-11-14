@@ -737,3 +737,28 @@ const bs_action bs_bench_fanart_moves[] = {BS_ACTION_DOWN,  BS_ACTION_RIGHT, BS_
                                            BS_ACTION_RIGHT, BS_ACTION_DOWN,  BS_ACTION_RIGHT, BS_ACTION_DOWN,
                                            BS_ACTION_RIGHT, BS_ACTION_UP,    BS_ACTION_UP};
 const size_t bs_bench_fanart_move_count = sizeof bs_bench_fanart_moves / sizeof bs_bench_fanart_moves[0];
+
+int bs_bench_scroll_row(const bs_screen_model *m)
+{
+    for (size_t i = 0; i < m->section_count; i++)
+        if (m->sections[i].kind == BS_SECTION_ROW && m->sections[i].item_count >= BS_BENCH_SCROLL_ROW_MIN)
+            return (int)i;
+    return -1;
+}
+
+int bs_bench_downs_to_row(const bs_screen_model *m, int row)
+{
+    if (row < 0 || (size_t)row >= m->section_count || m->rail.focused || m->overlay.active || m->help.active)
+        return -1;
+    int at = m->focus.section;
+    if (at < 0 || (size_t)at >= m->section_count || m->sections[at].kind != BS_SECTION_ROW || at > row)
+        return -1;
+    return row - at;
+}
+
+const bs_bench_move bs_bench_grid_moves[] = {
+    {BS_ACTION_DOWN, 5000, 700},      {BS_ACTION_UP, 3000, 700},        {BS_ACTION_PAGE_DOWN, 0, 300},
+    {BS_ACTION_PAGE_DOWN, 0, 300},    {BS_ACTION_PAGE_DOWN, 0, 300},    {BS_ACTION_PAGE_DOWN, 0, 300},
+    {BS_ACTION_PAGE_DOWN, 0, 300 + 500}, {BS_ACTION_RIGHT, 2500, 700 + 1500 + 1500},
+};
+const size_t bs_bench_grid_move_count = sizeof bs_bench_grid_moves / sizeof bs_bench_grid_moves[0];

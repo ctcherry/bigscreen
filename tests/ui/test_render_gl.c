@@ -867,6 +867,57 @@ static void fb_grows_uploading(bs_art_variant v, double budget)
 static void case_fb_grows_uploading(void) { fb_grows_uploading(BS_ART_BACKDROP, 1.0); }
 static void case_fb_grows_fenced(void) { fb_grows_uploading(BS_ART_CARD, 50.0); }
 
+/* ---- textures.c: Search's posters apart from the grids' (UR-15) ---------- */
+
+/* One handle drawn as a grid poster and as a Search result at 1080p: two
+ * entries, each at its own size (240x360 and 300x450 from the 480x720
+ * file), and while Search's own loads it draws the grids' copy, then its
+ * own without a second fade-in. */
+static void case_search_poster_own_entry(void)
+{
+    bs_textures *tc = new_textures();
+    int grid_w = 0, grid_h = 0;
+    for (int f = 0; f < 200 && !grid_w; f++) {
+        tex_begin(tc, 50.0);
+        const bs_texture *t = bs_textures_get_card(tc, "both", BS_ART_CARD); /* the grid */
+        if (t)
+            grid_w = t->w, grid_h = t->h;
+        tex_end(tc);
+        usleep(2000);
+    }
+    /* Search asks for the same handle: the grids' copy at once, then its own. */
+    int first_w = 0, search_w = 0, search_h = 0, borrowed_frames = 0;
+    double own_ready = -1;
+    for (int f = 0; f < 200 && !search_w; f++) {
+        tex_begin(tc, 50.0);
+        bs_textures_get_card(tc, "both", BS_ART_CARD); /* the grid stays under Search */
+        const bs_texture *t = bs_textures_get_card_fit(tc, "both", BS_ART_CARD, BS_FIT_SEARCH_CARD);
+        if (t && !first_w)
+            first_w = t->w;
+        if (t && t->w == grid_w)
+            borrowed_frames++;
+        else if (t)
+            search_w = t->w, search_h = t->h, own_ready = t->ready_ms;
+        tex_end(tc);
+        usleep(2000);
+    }
+    /* The grid's entry is still its own size. */
+    tex_begin(tc, 50.0);
+    const bs_texture *g = bs_textures_get_card(tc, "both", BS_ART_CARD);
+    int grid_after = g ? g->w : 0;
+    tex_end(tc);
+    fprintf(stderr, "  grid %dx%d, Search %dx%d (the grids' copy drawn for %d frames first), the grid's after %d\n",
+            grid_w, grid_h, search_w, search_h, borrowed_frames, grid_after);
+    CHECK_INT(grid_w, 240);
+    CHECK_INT(grid_h, 360);
+    CHECK_INT(search_w, 300);
+    CHECK_INT(search_h, 450);
+    CHECK_INT(first_w, 240); /* no placeholder: the grids' copy */
+    CHECK(own_ready <= 0);   /* already faded in: no second fade */
+    CHECK_INT(grid_after, 240);
+    bs_textures_destroy(tc);
+}
+
 /* ---- textures.c: a file that won't decode vs no file (UR-13) ---------------- */
 
 static void case_bad_file(void)
@@ -1410,6 +1461,7 @@ static const gl_case cases[] = {
     {"fb_grows_thread", case_fb_grows_thread, NULL},
     {"fb_grows_uploading", case_fb_grows_uploading, NULL},
     {"fb_grows_fenced", case_fb_grows_fenced, NULL},
+    {"search_poster_own_entry", case_search_poster_own_entry, NULL},
     {"bad_file", case_bad_file, NULL},
     {"pool_bytes", case_pool_bytes, NULL},
     {"guards_without_switches", case_guards_without_switches, NULL},

@@ -10,7 +10,8 @@
  *   - Two loader threads read and decode the variant files, visible ones
  *     first (loads start at bs_textures_end_frame), at the size the art
  *     is drawn on this framebuffer (texture_rules.h: at 1080p a 480x720
- *     poster decodes at 300x450; at 4K at full size). Full-size backdrops
+ *     poster decodes at 240x360, 300x450 as one of Search's results; at
+ *     4K at full size). Full-size backdrops
  *     get no mip chain (never drawn smaller). Then either an upload thread
  *     with a second GL context puts them on the GPU through one staging
  *     buffer (Linux's default), or bs_textures_begin_frame (start of each
@@ -36,9 +37,11 @@
 #include <stdbool.h>
 
 #include "platform/artwork.h"
+#include "ui/texture_rules.h"
 
-/* Resident textures, at most, at 1080p: about 280 posters (300x450 with
- * mipmaps, 0.69 MB; 240x360 and 0.45 MB before UR-15); a backdrop is 8 MB. Scaled with the framebuffer's
+/* Resident textures, at most, at 1080p: about 400 posters (240x360 with
+ * mipmaps, 0.45 MB; Search's few results 300x450, 0.69 MB); a backdrop
+ * is 8 MB. Scaled with the framebuffer's
  * area up to twice this at 4K (about 200 full-size posters, 1.8 MB).
  * Outside this cap (UR-16): dropped textures pooled for reuse, at most 16
  * and 24 MB at 1080p (4x at 4K; textures.c's POOL_CAP_1080P); the decoded
@@ -69,6 +72,18 @@ const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_va
  * drawn without their art, and how long a card's art took. */
 const bs_texture *bs_textures_get_card(bs_textures *tc, const char *handle, bs_art_variant variant);
 void bs_textures_prefetch(bs_textures *tc, const char *handle, bs_art_variant variant);
+/* The calls above and below decode art for the box its variant is drawn
+ * in (a card file as the grids' and Home's cards). The _fit calls name
+ * the box (texture_rules.h's bs_fit_kind): Search's results pass
+ * BS_FIT_SEARCH_CARD for their larger posters (UR-15). The fit kind is
+ * part of the key, so the same handle in a grid and in Search has two
+ * entries, each at its own size. While Search's own isn't on the GPU,
+ * bs_textures_get_card_fit draws the grids' copy if that one is, and its
+ * own takes over without a second fade-in. */
+const bs_texture *bs_textures_get_card_fit(bs_textures *tc, const char *handle, bs_art_variant variant,
+                                           bs_fit_kind fit);
+void bs_textures_ask_fit(bs_textures *tc, const char *handle, bs_art_variant variant, bs_fit_kind fit);
+void bs_textures_prefetch_fit(bs_textures *tc, const char *handle, bs_art_variant variant, bs_fit_kind fit);
 /* Whether painters prefetch by direction (prefetch_rules.h; ticket 31):
  * by default on framebuffers up to about 1080p, a fixed margin above
  * (BIGSCREEN_EXP_PREFETCH=1 or 0 forces it). About a screen ahead the way

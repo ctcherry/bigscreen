@@ -25,8 +25,9 @@ void bs_fit_min_size(bs_fit_kind kind, int img_w, int img_h, int fb_w, int fb_h,
     } else {
         /* Covers the card. */
         bool poster = img_h > img_w;
-        double bw = (poster ? BS_FIT_POSTER_W : BS_FIT_LANDSCAPE_W) * fit;
-        double bh = (poster ? BS_FIT_POSTER_H : BS_FIT_LANDSCAPE_H) * fit;
+        bool search = kind == BS_FIT_SEARCH_CARD;
+        double bw = (poster ? (search ? BS_FIT_SEARCH_POSTER_W : BS_FIT_POSTER_W) : BS_FIT_LANDSCAPE_W) * fit;
+        double bh = (poster ? (search ? BS_FIT_SEARCH_POSTER_H : BS_FIT_POSTER_H) : BS_FIT_LANDSCAPE_H) * fit;
         double kx = bw / img_w, ky = bh / img_h;
         k = kx > ky ? kx : ky;
     }

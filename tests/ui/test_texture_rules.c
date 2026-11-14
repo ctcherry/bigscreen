@@ -11,15 +11,38 @@ static void fit(bs_fit_kind kind, int w, int h, int fb_w, int fb_h, int *scale)
     *scale = bs_fit_jpeg_scale(w, h, min_w, min_h);
 }
 
-static void test_a_poster_at_1080p_decodes_at_five_eighths(void)
+static void test_a_poster_at_1080p_decodes_at_half(void)
 {
     int min_w, min_h, m;
     bs_fit_min_size(BS_FIT_CARD, 480, 720, 1920, 1080, &min_w, &min_h);
-    /* The biggest poster card (Search's 250x375, UR-15) and a margin, no more. */
+    /* The grids' and Home's poster box (224x336) and a margin, no more. */
+    CHECK(min_w >= 224 && min_h >= 336);
+    CHECK(min_w <= 240 && min_h <= 360);
+    fit(BS_FIT_CARD, 480, 720, 1920, 1080, &m);
+    CHECK_INT(m, 4); /* 240x360 */
+}
+
+/* Search's results are drawn 250x375, larger than the grids' posters: its
+ * own kind decodes them at five eighths, so only they pay for it (UR-15). */
+static void test_a_search_poster_at_1080p_decodes_at_five_eighths(void)
+{
+    int min_w, min_h, m;
+    bs_fit_min_size(BS_FIT_SEARCH_CARD, 480, 720, 1920, 1080, &min_w, &min_h);
     CHECK(min_w >= 250 && min_h >= 375);
     CHECK(min_w <= 263 && min_h <= 394);
-    fit(BS_FIT_CARD, 480, 720, 1920, 1080, &m);
+    fit(BS_FIT_SEARCH_CARD, 480, 720, 1920, 1080, &m);
     CHECK_INT(m, 5); /* 300x450 */
+    /* A landscape card file is a landscape card in either kind. */
+    int m_card;
+    fit(BS_FIT_SEARCH_CARD, 800, 450, 1920, 1080, &m);
+    fit(BS_FIT_CARD, 800, 450, 1920, 1080, &m_card);
+    CHECK_INT(m, m_card);
+    /* At 4K both are full size; in a small window both shrink. */
+    fit(BS_FIT_SEARCH_CARD, 480, 720, 3840, 2160, &m);
+    CHECK_INT(m, 8);
+    fit(BS_FIT_SEARCH_CARD, 480, 720, 960, 540, &m);
+    CHECK_INT(m, 3); /* 180x270 covers 125x188 and the margin */
+    CHECK(bs_fit_needs_mips(BS_FIT_SEARCH_CARD, 480));
 }
 
 static void test_a_landscape_card_at_1080p_decodes_at_five_eighths(void)
@@ -59,12 +82,12 @@ static void test_a_small_window_decodes_smaller_still(void)
 {
     int m;
     fit(BS_FIT_CARD, 480, 720, 960, 540, &m);
-    CHECK_INT(m, 3); /* 180x270 covers 125x188 and the margin (120x180 does not) */
+    CHECK_INT(m, 2); /* 120x180 covers 112x168 and the margin */
     fit(BS_FIT_BACKDROP, 1920, 1080, 1280, 720, &m);
     CHECK_INT(m, 6);
     /* Letterboxed: the cards follow the fitted canvas, the backdrop the window. */
     fit(BS_FIT_CARD, 480, 720, 3840, 1080, &m);
-    CHECK_INT(m, 5); /* as at 1080p */
+    CHECK_INT(m, 4); /* as at 1080p */
     fit(BS_FIT_BACKDROP, 1920, 1080, 3840, 1080, &m);
     CHECK_INT(m, 8);
 }
@@ -180,8 +203,8 @@ static void test_the_first_cards_storage_is_the_size_their_art_decodes_at(void)
 {
     int w, h;
     bs_fit_decoded_size(BS_FIT_CARD, 480, 720, 1920, 1080, true, &w, &h);
-    CHECK_INT(w, 300); /* winbox's "240x360 with mips" before UR-15 raised the poster fit box */
-    CHECK_INT(h, 450);
+    CHECK_INT(w, 240); /* winbox's "240x360 with mips" */
+    CHECK_INT(h, 360);
     bs_fit_decoded_size(BS_FIT_CARD, 800, 450, 1920, 1080, true, &w, &h);
     CHECK_INT(w, 500);
     CHECK_INT(h, 282); /* 281.25 rounded up, as libjpeg does */
@@ -230,7 +253,8 @@ static void test_progress_is_never_a_block(void)
 
 int main(void)
 {
-    RUN(test_a_poster_at_1080p_decodes_at_five_eighths);
+    RUN(test_a_poster_at_1080p_decodes_at_half);
+    RUN(test_a_search_poster_at_1080p_decodes_at_five_eighths);
     RUN(test_a_landscape_card_at_1080p_decodes_at_five_eighths);
     RUN(test_4k_keeps_the_full_size);
     RUN(test_backdrops_and_logos_stay_full_at_1080p);

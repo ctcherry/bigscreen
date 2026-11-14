@@ -258,18 +258,21 @@ static void draw_results(search_paint *p, bs_paint_ctx *ctx, const bs_screen_mod
         for (int k = 0; k <= last - first; k++) {
             int row = bs_prefetch_in_view(&p->track, first, last, k);
             for (int i = row * L->columns; i < (row + 1) * L->columns && i < count; i++)
-                bs_textures_ask(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD);
+                bs_textures_ask_fit(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD,
+                                    BS_FIT_SEARCH_CARD);
         }
         int slots[64];
         int n = bs_prefetch_slots(&p->track, &REACH, first, last, rows, ctx->now_ms, slots, 64);
         for (int k = 0; k < n; k++)
             for (int i = slots[k] * L->columns; i < (slots[k] + 1) * L->columns && i < count; i++)
-                bs_textures_prefetch(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD);
+                bs_textures_prefetch_fit(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD,
+                                         BS_FIT_SEARCH_CARD);
     } else {
         for (int row = first - PREFETCH_ROWS; row <= last + PREFETCH_ROWS; row++)
             if (row >= 0 && row < rows && (row < first || row > last))
                 for (int i = row * L->columns; i < (row + 1) * L->columns && i < count; i++)
-                    bs_textures_prefetch(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD);
+                    bs_textures_prefetch_fit(ctx->textures, g->items[i].images[BS_IMAGE_POSTER], BS_ART_CARD,
+                                             BS_FIT_SEARCH_CARD);
     }
     float alpha = bs_gfx_alpha();
     for (int row = first; row <= last; row++) {
@@ -283,7 +286,7 @@ static void draw_results(search_paint *p, bs_paint_ctx *ctx, const bs_screen_mod
             int i = row * L->columns + col;
             bs_rect r = bs_grid_cell(L, i);
             r.y -= scroll;
-            double end = bs_card_draw_poster(ctx, &g->items[i], r);
+            double end = bs_card_draw_poster(ctx, &g->items[i], r, BS_FIT_SEARCH_CARD);
             if (end > p->fade_end)
                 p->fade_end = end;
             draw_label(ctx, &g->items[i], r);

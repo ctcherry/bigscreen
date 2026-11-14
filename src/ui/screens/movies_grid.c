@@ -92,7 +92,7 @@ static double animations_end(const void *state, double now)
 
 static void draw_card(grid_paint *p, bs_paint_ctx *ctx, const bs_model_item *item, bs_rect r)
 {
-    double end = bs_card_draw_poster(ctx, item, r);
+    double end = bs_card_draw_poster(ctx, item, r, BS_FIT_CARD);
     if (end > p->fade_end)
         p->fade_end = end;
 }

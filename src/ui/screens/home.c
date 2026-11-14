@@ -288,7 +288,7 @@ static void draw_row(home_paint *p, bs_paint_ctx *ctx, const bs_screen_model *m,
         bs_gfx_set_alpha(alpha * fade * out);
         if (fade >= 0.5f && out >= 0.5f)
             bs_hit_item(m, s, (int)i, bs_row_visible((bs_rect){r.x - CARD_GAP / 2, r.y, r.w + CARD_GAP, r.h}));
-        double end = item->card == BS_CARD_POSTER ? bs_card_draw_poster(ctx, item, r)
+        double end = item->card == BS_CARD_POSTER ? bs_card_draw_poster(ctx, item, r, BS_FIT_CARD)
                                                   : bs_card_draw_landscape(ctx, item, r);
         bs_gfx_set_alpha(alpha * fade);
         if (end > p->fade_end)

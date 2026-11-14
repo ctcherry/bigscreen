@@ -100,8 +100,11 @@ static void capacity_bar(bs_bench_results *r, bs_bench_phase_result *p, bs_bench
 static void phase_bars(bs_bench_results *r, bs_bench_phase_result *p)
 {
     if (!p->ran) {
+        /* Ticket 161: skipped on purpose, with the reason. */
+        if (p->skipped)
+            add_bar(r, p->name, "the phase ran", NAN, NAN, "", BS_BENCH_BAR_SKIP, p->skipped);
         /* Ticket 80: an animating phase every script has, never entered. */
-        if (bs_bench_absent_phase_fails(p->animating))
+        else if (bs_bench_absent_phase_fails(p->animating))
             add_bar(r, p->name, "the phase ran", NAN, NAN, "", BS_BENCH_BAR_FAIL, "it never started");
         return;
     }
@@ -322,6 +325,9 @@ void bs_bench_report_text(const bs_bench_results *r, FILE *out)
         if (p->return_storage_ms >= 0)
             fprintf(out, "  (the slowest of that: %.2f ms)\n", p->return_storage_ms);
     }
+    for (int i = 0; i < n; i++)
+        if (!ph[i].ran && ph[i].skipped)
+            fprintf(out, "\n%s was not measured: %s, so it and its bars are skipped\n", ph[i].name, ph[i].skipped);
     if (r->return_skipped)
         fprintf(out, "\nthe way back from playback (ticket 41) was not measured: Play showed a message (no Movie file\n"
                      "reachable through [[path_map]]), so the rest of the return phase and all of its bars are skipped\n");

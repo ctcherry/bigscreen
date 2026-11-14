@@ -139,7 +139,9 @@ typedef struct phase {
  * S_TO_COLUMN0: Lefts to the grid row's first column. S_RETURN_END: the
  * return phase's steps end (where a skipped return phase resumes).
  * S_HELD_LEFT_IN_ROW: Left held, let go at the row's first card
- * (bs_bench_hold_left_done; its S_HELD_UP is then a no-op). */
+ * (bs_bench_hold_left_done; its S_HELD_UP is then a no-op).
+ * S_TO_SCROLL_ROW: Downs to home-scroll's row (bs_bench_scroll_row), or,
+ * with none, the phase's steps are skipped up to S_SCROLL_END (ticket 161). */
 typedef enum step_kind {
     S_PHASE,
     S_ACT,
@@ -149,6 +151,8 @@ typedef enum step_kind {
     S_CHECK,
     S_TO_COLUMN0,
     S_RETURN_END,
+    S_TO_SCROLL_ROW,
+    S_SCROLL_END,
     S_MIN,
     S_RESTORE,
     S_HOLD,
@@ -243,9 +247,11 @@ struct bs_bench {
     char stop_why[320]; /* why the script stopped itself, "" none */
     char stop_note[480];
     bool refused;        /* the grids weren't A-Z and unfiltered: the script never started (ticket 85) */
-    bool skipping;       /* Play showed a message: the return phase's steps are skipped */
+    int skip_until;      /* steps are skipped up to this kind (S_RETURN_END, S_SCROLL_END); -1 none */
     bool hold_in_row;    /* a held Left to let go at the row's first card (S_HELD_LEFT_IN_ROW) */
-    bool return_skipped; /* ... and so are its bars */
+    bool return_skipped; /* Play showed a message: the return phase's steps are skipped, and its bars */
+    bool scroll_skipped; /* no Home row long enough: home-scroll is skipped (ticket 161) */
+    char scroll_skip_note[64];
     bool writes_known;   /* the Household's state writes were read when the script started */
     uint64_t writes0, writes1; /* bs_core_household_writes then, and at the last poll */
     bs_textures *tex; /* the art cache, for the per-phase art counts; NULL until the renderer exists */
@@ -443,7 +449,15 @@ static void build_script(bs_bench *b)
     add_step(b, t, S_PHASE, NULL, P_IDLE);
     t += 10000 * k;
 
-    /* Home: along the first row (taps, then a long hold so the repeat runs). */
+    /* Unmeasured: Down to the first row long enough to scroll (ticket 161:
+     * on a row of one card nothing moved); with none, home-scroll is
+     * skipped and home-fanart starts where focus is. */
+    add_step(b, t, S_PHASE, NULL, -1);
+    expect(b, t, BS_BENCH_EXPECT_HOME, "before the row for home-scroll");
+    add_step(b, t, S_TO_SCROLL_ROW, "Down to the row for home-scroll", 0);
+    t += 1000;
+
+    /* Home: along that row (taps, then a long hold so the repeat runs). */
     expect(b, t, BS_BENCH_EXPECT_HOME, "before home-scroll");
     add_step(b, t, S_PHASE, NULL, P_HOME_SCROLL);
     for (int i = 0; i < 6; i++, t += 300)
@@ -456,6 +470,7 @@ static void build_script(bs_bench *b)
     add_step(b, t, S_HELD_LEFT_IN_ROW, NULL, (int)BS_ACTION_LEFT);
     add_step(b, t + 1600 * k, S_HELD_UP, NULL, (int)BS_ACTION_LEFT);
     t += 1600 * k + 600;
+    add_step(b, t, S_SCROLL_END, NULL, 0);
 
     /* Home: focus moves that change the backdrop (a fanart cross-fade each). */
     expect(b, t, BS_BENCH_EXPECT_HOME, "before home-fanart");
@@ -475,19 +490,18 @@ static void build_script(bs_bench *b)
 
     expect(b, t, BS_BENCH_EXPECT_GRID, "before movies-grid");
     add_step(b, t, S_PHASE, NULL, P_MOVIES_GRID);
-    hold(b, t, BS_ACTION_DOWN, 5000 * k);
-    t += 5000 * k + 700;
-    hold(b, t, BS_ACTION_UP, 3000 * k);
-    t += 3000 * k + 700;
-    for (int i = 0; i < 5; i++, t += 300)
-        tap(b, t, BS_ACTION_PAGE_DOWN);
-    t += 500;
-    hold(b, t, BS_ACTION_RIGHT, 2500 * k);
-    t += 2500 * k + 700;
-    tap(b, t, BS_ACTION_LAST);
-    t += 1500;
-    tap(b, t, BS_ACTION_FIRST);
-    t += 1500;
+    /* bs_bench_grid_moves: next20's moves; the hold Right ends on the
+     * letter strip, where fast-scroll's steps below start (ticket 163). */
+    for (size_t i = 0; i < bs_bench_grid_move_count; i++) {
+        const bs_bench_move *mv = &bs_bench_grid_moves[i];
+        if (mv->hold_ms > 0) {
+            hold(b, t, mv->action, mv->hold_ms * k);
+            t += mv->hold_ms * k;
+        } else {
+            tap(b, t, mv->action);
+        }
+        t += mv->after_ms;
+    }
 
     /* Fast scroll (ticket 31). The grid must be sorted A-Z (the default;
      * the bench refuses to start otherwise, ticket 85). Unmeasured: Right
@@ -656,10 +670,42 @@ static bool run_check(bs_bench *b, bs_core *core, const step *s)
         bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_BACK, .phase = BS_ACTION_PRESS});
         bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_BACK, .phase = BS_ACTION_RELEASE});
         b->return_skipped = true;
-        b->skipping = true;
+        b->skip_until = S_RETURN_END;
         return true;
     }
     return stop_at(b, s, bs_bench_expect_name(e), saw);
+}
+
+/* Focus Down to home-scroll's row (ticket 161), checked; with no row long
+ * enough, the phase is skipped (its steps, and a skip bar for it). False
+ * stops the run. */
+static bool to_scroll_row(bs_bench *b, bs_core *core, const step *s)
+{
+    const bs_screen_model *m = bs_core_model(core);
+    int row = bs_bench_scroll_row(m);
+    if (row < 0) {
+        BS_LOG_W("bench", "no Home row with %d cards: home-scroll is skipped", BS_BENCH_SCROLL_ROW_MIN);
+        b->scroll_skipped = true;
+        b->skip_until = S_SCROLL_END;
+        return true;
+    }
+    int downs = bs_bench_downs_to_row(m, row);
+    char saw[160];
+    if (downs < 0) {
+        snprintf(saw, sizeof saw, "focus %d/%d", m->focus.section, m->focus.item);
+        return stop_at(b, s, "focus on a Home row at or above the one to scroll", saw);
+    }
+    for (int i = 0; i < downs; i++) {
+        bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_DOWN, .phase = BS_ACTION_PRESS});
+        bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_DOWN, .phase = BS_ACTION_RELEASE});
+    }
+    m = bs_core_model(core);
+    if (bs_bench_downs_to_row(m, row) != 0) {
+        snprintf(saw, sizeof saw, "focus %d/%d after %d Downs", m->focus.section, m->focus.item, downs);
+        return stop_at(b, s, "focus on the row to scroll", saw);
+    }
+    BS_LOG_I("bench", "home-scroll runs on Home's row %d (%zu cards)", row, m->sections[row].item_count);
+    return true;
 }
 
 /* False stops the run. */
@@ -723,8 +769,11 @@ static bool run_step(bs_bench *b, bs_core *core, const step *s, double now)
         break;
     }
     case S_RETURN_END:
-        b->skipping = false;
+    case S_SCROLL_END:
+        b->skip_until = -1;
         break;
+    case S_TO_SCROLL_ROW:
+        return to_scroll_row(b, core, s);
     case S_MIN:
         BS_LOG_I("bench", "minimising the window");
         SDL_MinimizeWindow(b->win);
@@ -821,8 +870,9 @@ bool bs_bench_poll(bs_bench *b, bs_core *core, double now)
     bool go = true;
     while (go && b->next < b->nsteps && now >= b->base + b->steps[b->next].at) {
         const step *s = &b->steps[b->next++];
-        /* Play showed a message: the rest of the return phase isn't run. */
-        if (b->skipping && s->kind != S_RETURN_END)
+        /* A skipped stretch (Play showed a message, no row to scroll):
+         * its steps aren't run. */
+        if (b->skip_until >= 0 && s->kind != (step_kind)b->skip_until)
             continue;
         go = run_step(b, core, s, now) && s->kind != S_END;
     }
@@ -927,6 +977,7 @@ bs_bench *bs_bench_create(SDL_Window *window, bool owns_frames, const char *paci
     b->cold_ms = -1;
     b->cur = -1;
     b->last_phase = -1;
+    b->skip_until = -1;
     b->adapter_join = b->adapter_done = -1;
     b->pending_input = -1;
     b->last_q = -1;
@@ -1412,6 +1463,11 @@ static void fill_results(bs_bench *b, bs_bench_results *r, const char *backend, 
     }
     bs_art_io_summarize_marks(0, BS_ART_IO_MAX, true, &r->io_all); /* the whole run, the pipeline's checks at start included */
     r->return_skipped = b->return_skipped;
+    if (b->scroll_skipped) {
+        snprintf(b->scroll_skip_note, sizeof b->scroll_skip_note, "no Home row with %d cards to scroll",
+                 BS_BENCH_SCROLL_ROW_MIN);
+        r->ph[P_HOME_SCROLL].skipped = b->scroll_skip_note;
+    }
     r->player_loads = bs_bench_player_loads();
     r->gpu_max_mhz = b->gpu_max_mhz;
     r->capacity = b->capacity;
@@ -1567,6 +1623,7 @@ bs_bench *bs_bench_fixture(const char *json_path)
     b->no_gl = true;
     b->cur = -1;
     b->last_phase = P_HIDDEN;
+    b->skip_until = -1;
     b->last_q = -1;
     b->main_tid = 4242;
     b->base = 0;

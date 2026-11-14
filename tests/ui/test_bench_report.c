@@ -499,6 +499,76 @@ static void test_a_query_done_at_its_swap_reaches_its_frame(void)
     bs_bench_destroy(b);
 }
 
+/* Ticket 161: home-scroll skipped (no Home row long enough to scroll) is a
+ * skip bar with its reason, in the text and the JSON, not "it never
+ * started"'s failure. */
+static void test_a_skipped_home_scroll_is_a_skip_bar_not_a_failure(void)
+{
+    bs_bench_results *r = malloc(sizeof *r);
+    fixed_results(r);
+    r->ph[2].ran = false; /* home-scroll */
+    bs_bench_report_judge(r);
+    int fails_unskipped = 0;
+    for (int i = 0; i < r->nb; i++)
+        fails_unskipped += r->bars[i].v == BS_BENCH_BAR_FAIL;
+    CHECK_INT(fails_unskipped, 6); /* never entered without a reason: it fails (ticket 80) */
+
+    r->ph[2].skipped = "no Home row with 12 cards to scroll";
+    bs_bench_report_judge(r);
+    int fails = 0, hs_bars = 0;
+    for (int i = 0; i < r->nb; i++) {
+        fails += r->bars[i].v == BS_BENCH_BAR_FAIL;
+        if (strcmp(r->bars[i].phase, "home-scroll") == 0) {
+            hs_bars++;
+            CHECK(r->bars[i].v == BS_BENCH_BAR_SKIP);
+            CHECK(r->bars[i].note && strcmp(r->bars[i].note, "no Home row with 12 cards to scroll") == 0);
+        }
+    }
+    CHECK_INT(hs_bars, 1);
+    CHECK_INT(fails, 5); /* home-fanart to return never ran, and home-scroll's own bars are gone */
+
+    char path[1024];
+    snprintf(path, sizeof path, "%s/bench-report-skip.txt", out_dir);
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f) {
+        bs_bench_report_text(r, f);
+        fclose(f);
+        char *text = slurp(path);
+        CHECK(text && strstr(text, "  skip  home-scroll ") != NULL);
+        CHECK(text && strstr(text, "[no Home row with 12 cards to scroll]") != NULL);
+        CHECK(text && strstr(text, "home-scroll was not measured: no Home row with 12 cards to scroll") != NULL);
+        free(text);
+    }
+    snprintf(path, sizeof path, "%s/bench-report-skip.json", out_dir);
+    f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f) {
+        bs_bench_report_json(r, f);
+        fclose(f);
+        char *text = slurp(path);
+        jin in = {text, false};
+        jval *root = text ? jparse(&in) : NULL;
+        CHECK(root && !in.bad);
+        const jval *bars = root ? jget(root, "bars") : NULL;
+        int skips = 0;
+        for (size_t i = 0; bars && i < bars->n; i++) {
+            const jval *ph = jget(bars->items[i], "phase"), *res = jget(bars->items[i], "result"),
+                       *note = jget(bars->items[i], "note");
+            if (ph && strcmp(ph->str, "home-scroll") == 0) {
+                skips++;
+                CHECK(res && strcmp(res->str, "skip") == 0);
+                CHECK(note && strcmp(note->str, "no Home row with 12 cards to scroll") == 0);
+            }
+        }
+        CHECK_INT(skips, 1);
+        if (root)
+            jfree(root);
+        free(text);
+    }
+    free(r);
+}
+
 int main(void)
 {
     golden_dir = getenv("BENCH_GOLDEN_DIR");
@@ -510,6 +580,7 @@ int main(void)
     RUN(test_the_report_of_a_fixed_run_is_unchanged);
     RUN(test_a_fixed_results_struct_renders_valid_json);
     RUN(test_a_query_done_at_its_swap_reaches_its_frame);
+    RUN(test_a_skipped_home_scroll_is_a_skip_bar_not_a_failure);
     osfile_test_remove_dir(out_dir);
     free(out_dir);
     return test_report();
