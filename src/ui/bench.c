@@ -183,6 +183,7 @@ typedef struct trace_rec {
     double begin, cpu, swap, gpu; /* ms since the bench started; cpu/gpu durations */
     double interval;              /* swap to swap when back to back, else -1 */
     double w0, w1;                /* waiting for the frame callback before it */
+    double post;                  /* from that wait's end to the frame's begin, ms (ticket 168) */
     double cb; /* that callback's compositor stamp, ms since the bench started if the compositor
                 * stamps with CLOCK_MONOTONIC (KWin does), or -1 */
     float layer[BS_GFX_LAYER_COUNT]; /* with BIGSCREEN_BENCH_LAYERS */
@@ -1263,7 +1264,7 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
         }
         b->trace[b->trace_n++] = (trace_rec){.phase = b->cur, .begin = b->fr_t0 - b->t_create, .cpu = b->fr_cpu,
                                              .swap = now - b->t_create, .gpu = -1,
-                                             .interval = b->have_prev && !b->slept ? now - b->last_swap : -1, .w0 = b->w0 - b->t_create, .w1 = b->w1 - b->t_create,
+                                             .interval = b->have_prev && !b->slept ? now - b->last_swap : -1, .w0 = b->w0 - b->t_create, .w1 = b->w1 - b->t_create, .post = b->fr_t0 - b->w1,
                                              .cb = b->owns && b->cb_begin_valid ? cb_since_start(b, b->cb_at_begin) : -1,
                                              .draws = bs_gfx_last_frame_draws()};
     }
@@ -1497,7 +1498,7 @@ static void write_trace(const bs_bench *b)
         const trace_rec *t = &b->trace[i];
         fprintf(tf, "%s %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f", t->phase >= 0 ? defs[t->phase].name : "-", t->begin,
                 t->cpu, t->gpu, t->swap, t->interval, t->w0, t->w1, t->cb);
-        fprintf(tf, " draws=%ld", t->draws);
+        fprintf(tf, " draws=%ld post_ms=%.2f", t->draws, t->post);
         for (int l = 0; b->layers && l < b->ncols; l++)
             fprintf(tf, " %s=%.2f", bs_gfx_layer_names[l], t->layer[l]);
         if (b->layers) { /* the upload thread's batches during the frame, CPU ms (ticket 42) */

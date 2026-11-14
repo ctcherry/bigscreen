@@ -1075,27 +1075,40 @@ static void run(loop *L)
         }
         if (L->bench)
             bs_bench_waited(L->bench, wait_t0, bs_mono_ms());
-        if (bs_loop_resample_after_wait(bs_mono_ms() - wait_t0)) {
-            /* The wait took a while (Wayland's frame callback; nothing
-             * waits here on Windows or X11): a press or a deadline that
-             * came meanwhile goes into this frame, not the next (UL-11). */
+        /* Between the frame callback and the frame: the window before the
+         * compositor's latch, so only input is read again (a press during
+         * the wait goes into this frame, UL-11); a due tick waits for the
+         * next pass, after the swap (ticket 168; loop_rules.h). Nothing
+         * waits here on Windows or X11. */
+        int64_t due = bs_core_next_deadline_ms(L->core);
+        bs_loop_post_wait pw = bs_loop_after_wait(bs_mono_ms() - wait_t0, due >= 0 && bs_mono_ms() >= (double)due);
+        bool changed = false;
+        if (pw.poll) {
+            bs_core *core_before = L->core;
+            uint64_t rev_before = bs_core_model(L->core)->revision;
             poll_events(L);
             if (L->quit)
                 break;
-            int64_t due = bs_core_next_deadline_ms(L->core);
-            tt = outer_begin(L);
-            core_enter(L);
-            if (due >= 0 && bs_mono_ms() >= (double)due)
-                bs_core_tick(L->core);
-            after_input(L);
-            core_leave(L);
-            outer_end(L, BS_SEC_TICK, tt);
-            if (L->quit)
-                break;
+            changed = bs_loop_update_after_wait(true, L->core == core_before, rev_before,
+                                                bs_core_model(L->core)->revision);
+            if (changed || pw.tick) {
+                tt = outer_begin(L);
+                core_enter(L);
+                if (pw.tick)
+                    bs_core_tick(L->core);
+                after_input(L);
+                core_leave(L);
+                outer_end(L, BS_SEC_TICK, tt);
+                if (L->quit)
+                    break;
+            }
             if (window_hidden(L) || bs_display_follow_hidden(&L->follow, L->display_gone))
                 continue; /* dirty stays: drawn once it can be seen */
         }
-        /* Events may have changed the model; draw the latest. */
+        /* Events (the poll before the wait, or a press after it) may have
+         * changed the model; draw the latest. The renderer's update does
+         * nothing when the revision it last saw hasn't moved, so the frame
+         * then draws the model as the pass read it. */
         now = bs_mono_ms();
         model = bs_core_model(L->core);
         tu = bs_mono_ms();

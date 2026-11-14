@@ -35,3 +35,14 @@ bs_loop_decision bs_loop_after_pump(bs_loop_decision before, double now_ms, bool
 }
 
 bool bs_loop_resample_after_wait(double waited_ms) { return waited_ms >= BS_LOOP_RESAMPLE_AFTER_WAIT_MS; }
+
+bs_loop_post_wait bs_loop_after_wait(double waited_ms, bool core_due)
+{
+    (void)core_due; /* due or not, it waits for the next pass */
+    return (bs_loop_post_wait){.poll = bs_loop_resample_after_wait(waited_ms), .tick = false};
+}
+
+bool bs_loop_update_after_wait(bool polled, bool same_core, uint64_t revision_before, uint64_t revision_after)
+{
+    return polled && (!same_core || revision_before != revision_after);
+}

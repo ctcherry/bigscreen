@@ -24,6 +24,7 @@
 #define BS_UI_LOOP_RULES_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "ui/pace_rules.h" /* BS_PACE_STALLED_POLL_MS */
 
@@ -76,8 +77,26 @@ bs_loop_decision bs_loop_decide(const bs_loop_inputs *in);
  * shown; else SLEEP until before.wake_ms, or now_ms + BS_UPLOAD_PUMP_MS if
  * that is sooner and uploads are still pending. */
 bs_loop_decision bs_loop_after_pump(bs_loop_decision before, double now_ms, bool shown, bool still_pending);
-/* UL-11: the wait for the frame callback took this long; look at input and
- * the core's due deadline again before the frame is drawn? */
+/* UL-11: the wait for the frame callback took this long; look at input
+ * again before the frame is drawn? */
 bool bs_loop_resample_after_wait(double waited_ms);
+
+/* What the loop does between the frame callback and the frame, the window
+ * before the compositor's latch (ticket 168). Only input is read again
+ * (`poll`, when the wait was real), so a press that came during the wait
+ * is in this frame. The core's due deadline (a held key's repeat, a timer)
+ * never runs there (`tick` is always false): its model rebuild and the
+ * renderer's new-card work would eat into the time before the latch and
+ * make the swap miss it; it runs at the next pass, after the swap, as it
+ * did before UL-11. */
+typedef struct bs_loop_post_wait {
+    bool poll; /* poll_events again */
+    bool tick; /* run the core's due tick */
+} bs_loop_post_wait;
+bs_loop_post_wait bs_loop_after_wait(double waited_ms, bool core_due);
+/* After that poll: follow the model (after_input, the renderer's update)
+ * only when it changed: another core (Try again), or its revision moved.
+ * Otherwise the frame draws the model as it was. */
+bool bs_loop_update_after_wait(bool polled, bool same_core, uint64_t revision_before, uint64_t revision_after);
 
 #endif
