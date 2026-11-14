@@ -160,8 +160,8 @@ static void test_output_through_pipes_arrives_whole(void)
  * and the env's folders; its exit code once it ends, or -1 when it hasn't
  * within `wait_ms`. With `started`, called once it runs with the
  * launcher's process ID (then the wait). */
-static int run_in_console(cli_env *env, const char *com_utf8, HANDLE console, const wchar_t *args, int wait_ms,
-                          void (*started)(DWORD))
+static int run_with(cli_env *env, const char *com_utf8, HANDLE out, HANDLE err, const wchar_t *args, int wait_ms,
+                    void (*started)(DWORD))
 {
     char **vars = cli_os_base_env(env);
     size_t total = 1;
@@ -179,8 +179,8 @@ static int run_in_console(cli_env *env, const char *com_utf8, HANDLE console, co
     swprintf(cmd, 2048, L"\"%ls\" %ls", com, args);
     STARTUPINFOW si = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES};
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    si.hStdOutput = console;
-    si.hStdError = console;
+    si.hStdOutput = out;
+    si.hStdError = err;
     PROCESS_INFORMATION pi;
     if (!CreateProcessW(com, cmd, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT, block, NULL, &si, &pi)) {
         fprintf(stderr, "couldn't start bigscreen.com (Windows error %lu)\n", GetLastError());
@@ -199,18 +199,34 @@ static int run_in_console(cli_env *env, const char *com_utf8, HANDLE console, co
     return (int)code;
 }
 
+static int run_in_console(cli_env *env, const char *com_utf8, HANDLE console, const wchar_t *args, int wait_ms,
+                          void (*started)(DWORD))
+{
+    return run_with(env, com_utf8, console, console, args, wait_ms, started);
+}
+
 #define run_com_in_console(env, console, args, wait_ms, started) \
     run_in_console((env), com_path(), (console), (args), (wait_ms), (started))
+
+/* The console's whole screen buffer, row after row; its cell count in
+ * `*got`. Free it. */
+static wchar_t *screen_text(HANDLE console, DWORD *got)
+{
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    *got = 0;
+    if (!GetConsoleScreenBufferInfo(console, &info))
+        return bs_xcalloc(1, sizeof(wchar_t));
+    DWORD cells = (DWORD)info.dwSize.X * (DWORD)info.dwSize.Y;
+    wchar_t *screen = bs_xcalloc(cells + 1, sizeof *screen);
+    ReadConsoleOutputCharacterW(console, screen, cells, (COORD){0, 0}, got);
+    return screen;
+}
 
 /* Whether the console's screen shows `text`. */
 static bool console_shows(HANDLE console, const wchar_t *text)
 {
-    CONSOLE_SCREEN_BUFFER_INFO info;
-    if (!GetConsoleScreenBufferInfo(console, &info))
-        return false;
-    DWORD cells = (DWORD)info.dwSize.X * (DWORD)info.dwSize.Y, got = 0;
-    wchar_t *screen = bs_xcalloc(cells + 1, sizeof *screen);
-    ReadConsoleOutputCharacterW(console, screen, cells, (COORD){0, 0}, &got);
+    DWORD got;
+    wchar_t *screen = screen_text(console, &got);
     bool found = wcsstr(screen, text) != NULL;
     if (!found) {
         /* What it shows instead, without the blank cells. */
@@ -491,6 +507,161 @@ static void test_a_launcher_message_with_non_ascii_text(void)
     cli_env_free(env);
 }
 
+/* ---- Two streams, one place (ticket 34) ----------------------------------- */
+
+#define SPLIT_LINES 150 /* split_writer.c's LINES */
+
+/* Whether `line` (`n` characters) is one whole line of split_writer's
+ * `lines` mode; counts it in out[] or err[] by its number. */
+static bool count_line(const wchar_t *line, size_t n, int *outs, int *errs)
+{
+    if (n != 35 || line[3] != L' ' || line[8] != L' ' || wcsncmp(line + 9, L"abcdefghijklmnopqrstuvwxyz", 26) != 0)
+        return false;
+    int num = 0;
+    for (int i = 4; i < 8; i++) {
+        if (line[i] < L'0' || line[i] > L'9')
+            return false;
+        num = num * 10 + (line[i] - L'0');
+    }
+    if (num < 1 || num > SPLIT_LINES)
+        return false;
+    if (wcsncmp(line, L"out", 3) == 0)
+        outs[num - 1]++;
+    else if (wcsncmp(line, L"err", 3) == 0)
+        errs[num - 1]++;
+    else
+        return false;
+    return true;
+}
+
+/* Every line on the console's screen is one whole line, each stdout and
+ * stderr line exactly once. Says the first that isn't. */
+static bool console_has_whole_lines(HANDLE console)
+{
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (!GetConsoleScreenBufferInfo(console, &info))
+        return false;
+    int outs[SPLIT_LINES] = {0}, errs[SPLIT_LINES] = {0};
+    wchar_t row[512];
+    bool ok = true;
+    for (SHORT y = 0; y < info.dwSize.Y && ok; y++) {
+        DWORD got = 0, w = (DWORD)info.dwSize.X < 511 ? (DWORD)info.dwSize.X : 511;
+        ReadConsoleOutputCharacterW(console, row, w, (COORD){0, y}, &got);
+        while (got > 0 && row[got - 1] == L' ')
+            got--;
+        row[got] = 0;
+        if (got && !count_line(row, got, outs, errs)) {
+            char shown[1024];
+            WideCharToMultiByte(CP_UTF8, 0, row, -1, shown, sizeof shown, NULL, NULL);
+            fprintf(stderr, "console row %d is not one whole line: \"%s\"\n", y, shown);
+            ok = false;
+        }
+    }
+    for (int i = 0; i < SPLIT_LINES && ok; i++)
+        if (outs[i] != 1 || errs[i] != 1) {
+            fprintf(stderr, "line %d shown %d times (stdout), %d (stderr)\n", i + 1, outs[i], errs[i]);
+            ok = false;
+        }
+    return ok;
+}
+
+/* The app writes lines to stdout and stderr at once, in pieces: in a
+ * console each line shows whole, never one stream's line cut by the
+ * other's (on the PC, "Startup" then a log line then "2 checks
+ * passed."). */
+static void test_stdout_and_stderr_lines_stay_whole_in_a_console(void)
+{
+    cli_env *env = cli_env_new();
+    char *com = com_with_split_writer(env);
+    HANDLE console;
+    CHECK(open_console(&console));
+    CHECK(SetConsoleScreenBufferSize(console, (COORD){100, 2 * SPLIT_LINES + 50}));
+    CHECK_INT(run_in_console(env, com, console, L"lines", 60000, NULL), 0);
+    CHECK(console_has_whole_lines(console));
+    CloseHandle(console);
+    FreeConsole();
+    free(com);
+    cli_env_free(env);
+}
+
+/* The same into one file through two handles (`2>&1`): each line whole. */
+static void test_stdout_and_stderr_lines_stay_whole_in_one_file(void)
+{
+    cli_env *env = cli_env_new();
+    char *com = com_with_split_writer(env);
+    char *path = bs_xasprintf("%s/both.txt", env->root);
+    wchar_t wpath[1024];
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024);
+    SECURITY_ATTRIBUTES inherit = {.nLength = sizeof inherit, .bInheritHandle = TRUE};
+    HANDLE out = CreateFileW(wpath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE err = NULL;
+    CHECK(out != INVALID_HANDLE_VALUE);
+    CHECK(DuplicateHandle(GetCurrentProcess(), out, GetCurrentProcess(), &err, 0, TRUE, DUPLICATE_SAME_ACCESS));
+    CHECK_INT(run_with(env, com, out, err, L"lines", 60000, NULL), 0);
+    CloseHandle(out);
+    CloseHandle(err);
+
+    char *text = cli_read_file(path);
+    int outs[SPLIT_LINES] = {0}, errs[SPLIT_LINES] = {0};
+    bool ok = text != NULL;
+    for (char *line = text; ok && line && *line;) {
+        char *end = strchr(line, '\n');
+        CHECK(end != NULL);
+        if (!end)
+            break;
+        wchar_t wline[128];
+        int n = MultiByteToWideChar(CP_UTF8, 0, line, (int)(end - line), wline, 127);
+        wline[n] = 0;
+        if (!count_line(wline, (size_t)n, outs, errs)) {
+            fprintf(stderr, "file line is not one whole line: \"%.*s\"\n", (int)(end - line), line);
+            ok = false;
+        }
+        line = end + 1;
+    }
+    for (int i = 0; i < SPLIT_LINES && ok; i++)
+        ok = outs[i] == 1 && errs[i] == 1;
+    CHECK(ok);
+    free(text);
+    free(path);
+    free(com);
+    cli_env_free(env);
+}
+
+static HANDLE prompt_console;
+static bool prompt_seen;
+
+/* Within 2.5 s of the start (the stand-in waits 5 s before its newline),
+ * "Continue? " is on the screen. */
+static void watch_for_prompt(DWORD launcher_pid)
+{
+    (void)launcher_pid;
+    for (int i = 0; i < 50 && !prompt_seen; i++) {
+        DWORD got;
+        wchar_t *screen = screen_text(prompt_console, &got);
+        prompt_seen = wcsstr(screen, L"Continue? ") != NULL;
+        free(screen);
+        if (!prompt_seen)
+            Sleep(50);
+    }
+}
+
+/* A prompt with no newline still shows at once in a console: the start of
+ * a line waits for its end only PARTIAL_LINE_WAIT_MS. */
+static void test_a_prompt_without_a_newline_shows_at_once(void)
+{
+    cli_env *env = cli_env_new();
+    char *com = com_with_split_writer(env);
+    CHECK(open_console(&prompt_console));
+    prompt_seen = false;
+    CHECK_INT(run_in_console(env, com, prompt_console, L"prompt", 30000, watch_for_prompt), 0);
+    CHECK(prompt_seen);
+    CloseHandle(prompt_console);
+    FreeConsole();
+    free(com);
+    cli_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_stdout_and_exit_0_pass_through);
@@ -502,5 +673,8 @@ int main(void)
     RUN(test_console_output_does_not_depend_on_the_code_page);
     RUN(test_output_into_a_file_is_byte_exact);
     RUN(test_a_launcher_message_with_non_ascii_text);
+    RUN(test_stdout_and_stderr_lines_stay_whole_in_a_console);
+    RUN(test_stdout_and_stderr_lines_stay_whole_in_one_file);
+    RUN(test_a_prompt_without_a_newline_shows_at_once);
     return test_report();
 }

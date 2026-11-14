@@ -21,6 +21,10 @@
  * 29). Into a pipe or a file the bytes go through untouched, and its own
  * messages go as UTF-8.
  *
+ * When stdout and stderr end in the same place (a console, or one file or
+ * pipe as with `2>&1`), the two copies take turns in whole lines, so a log
+ * line on stderr never cuts a stdout line in two (ticket 34).
+ *
  * Windows only, Win32 and the CRT only: no core, no SDL.
  */
 #include <stdbool.h>
@@ -103,10 +107,38 @@ static wchar_t *app_path(void)
 /* ---- Output ------------------------------------------------------------- */
 
 typedef struct relay {
-    HANDLE from; /* our end of the app's pipe */
-    HANDLE to;   /* our stdout or stderr (may be NULL: discarded) */
+    HANDLE from;  /* our end of the app's pipe */
+    HANDLE to;    /* our stdout or stderr (may be NULL: discarded) */
+    bool console; /* `to` is a console */
+    bool shared;  /* `to` is where the other relay writes too */
     HANDLE thread;
 } relay;
+
+/* Held by a relay for each write when both write to the same place. */
+static CRITICAL_SECTION shared_lock;
+
+/* How long a shared relay holds the start of a line before it writes it
+ * anyway: a prompt or a progress line with no newline yet still shows at
+ * once to a person (50 ms is well under the ~100 ms that reads as
+ * instant), and the rest of a line written in pieces (the app's CRT
+ * writes a printf in several writes, microseconds apart) comes long
+ * before. */
+#define PARTIAL_LINE_WAIT_MS 50
+
+/* Whether `a` and `b` are the same console, file or pipe: both consoles
+ * (a process has one), or one object behind two handles (`2>&1`). */
+static bool same_place(HANDLE a, HANDLE b)
+{
+    if (!a || a == INVALID_HANDLE_VALUE || !b || b == INVALID_HANDLE_VALUE)
+        return false;
+    if (a == b || (is_console(a) && is_console(b)))
+        return true;
+    /* Windows 10 1607 and later; looked up so the exe still loads before. */
+    typedef BOOL(WINAPI * compare_fn)(HANDLE, HANDLE);
+    compare_fn compare =
+        (compare_fn)(void (*)(void))GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "CompareObjectHandles");
+    return compare && compare(a, b);
+}
 
 /* Writes `n` bytes of whole UTF-8 characters to `to`: as UTF-16 with
  * WriteConsoleW when it is a console (bytes that aren't UTF-8 show as
@@ -138,6 +170,45 @@ static DWORD whole_utf8(const unsigned char *buf, DWORD n)
     return n;
 }
 
+/* How many of the `n` bytes at `buf` end a line: up to and with the last
+ * newline; 0 if there is none. */
+static DWORD whole_lines(const unsigned char *buf, DWORD n)
+{
+    while (n > 0 && buf[n - 1] != '\n')
+        n--;
+    return n;
+}
+
+/* Writes `n` bytes, under the shared lock when the other relay writes to
+ * the same place. */
+static void relay_put(relay *r, const unsigned char *buf, DWORD n)
+{
+    if (!r->to || r->to == INVALID_HANDLE_VALUE || n == 0)
+        return;
+    if (r->shared)
+        EnterCriticalSection(&shared_lock);
+    put(r->to, r->console, buf, n);
+    if (r->shared)
+        LeaveCriticalSection(&shared_lock);
+}
+
+/* Whether the app's pipe has something to read within `ms`. False too
+ * when the pipe has ended (the next read says so). */
+static bool more_within(HANDLE pipe, DWORD ms)
+{
+    DWORD start = GetTickCount();
+    for (;;) {
+        DWORD avail = 0;
+        if (!PeekNamedPipe(pipe, NULL, 0, NULL, &avail, NULL))
+            return false;
+        if (avail)
+            return true;
+        if (GetTickCount() - start >= ms)
+            return false;
+        Sleep(1);
+    }
+}
+
 /* Copies one pipe to one of our outputs until the app closes it. Bytes go
  * through untouched (UTF-8 stays UTF-8), but never with a character cut
  * in two across writes: a read ends wherever the pipe had got to, often
@@ -145,23 +216,44 @@ static DWORD whole_utf8(const unsigned char *buf, DWORD n)
  * console shows each half of a character written apart as a "?". The
  * tail of a cut character waits for the next read; at the end of the
  * pipe whatever is left goes out as it is. Into a console, as UTF-16
- * (put). */
+ * (put).
+ *
+ * Shared with the other relay (same console, file or pipe): whole lines
+ * only, each write under the lock, so the two streams alternate line by
+ * line. The start of a line waits for its end up to PARTIAL_LINE_WAIT_MS
+ * while the pipe stays quiet, then goes out (a prompt, a progress line);
+ * a line longer than the buffer goes out in whole characters. Not shared
+ * (separate files or pipes): every read goes out at once, as before. */
 static DWORD WINAPI relay_main(void *arg)
 {
     relay *r = arg;
     unsigned char buf[4096 + 3];
-    DWORD kept = 0, got;
-    bool out = r->to && r->to != INVALID_HANDLE_VALUE;
-    bool console = out && is_console(r->to);
-    while (ReadFile(r->from, buf + kept, sizeof buf - kept, &got, NULL) && got > 0) {
-        DWORD have = kept + got, whole = whole_utf8(buf, have);
-        if (out && whole)
-            put(r->to, console, buf, whole);
-        kept = have - whole;
-        memmove(buf, buf + whole, kept);
+    DWORD kept = 0, got, held_since = 0; /* when the kept start of a line came */
+    for (;;) {
+        if (r->shared && kept) {
+            DWORD held = GetTickCount() - held_since;
+            if (held >= PARTIAL_LINE_WAIT_MS || !more_within(r->from, PARTIAL_LINE_WAIT_MS - held)) {
+                DWORD whole = whole_utf8(buf, kept);
+                relay_put(r, buf, whole);
+                kept -= whole;
+                memmove(buf, buf + whole, kept);
+                held_since = GetTickCount();
+            }
+        }
+        if (!ReadFile(r->from, buf + kept, sizeof buf - kept, &got, NULL) || got == 0)
+            break;
+        if (!kept)
+            held_since = GetTickCount();
+        DWORD have = kept + got, out = r->shared ? whole_lines(buf, have) : 0;
+        if (!out && (!r->shared || have == sizeof buf))
+            out = whole_utf8(buf, have);
+        relay_put(r, buf, out);
+        if (out && out < have)
+            held_since = GetTickCount(); /* a new line has started */
+        kept = have - out;
+        memmove(buf, buf + out, kept);
     }
-    if (out && kept)
-        put(r->to, console, buf, kept);
+    relay_put(r, buf, kept);
     return 0;
 }
 
@@ -278,6 +370,12 @@ static int run(void)
     if (InterlockedCompareExchange(&interrupted, 0, 0))
         TerminateProcess(app_process, EXIT_INTERRUPTED);
 
+    InitializeCriticalSection(&shared_lock);
+    bool shared = same_place(relays[0].to, relays[1].to);
+    for (int i = 0; i < 2; i++) {
+        relays[i].console = is_console(relays[i].to);
+        relays[i].shared = shared;
+    }
     for (int i = 0; i < 2; i++) {
         relays[i].thread = CreateThread(NULL, 0, relay_main, &relays[i], 0, NULL);
         if (!relays[i].thread) {
