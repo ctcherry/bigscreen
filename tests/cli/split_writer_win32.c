@@ -26,10 +26,13 @@
  *                stderr, another 300 ms, then "second half" and its newline
  *                to stdout: a line the app was held up in the middle of,
  *                with the other stream's line meanwhile. Exits 0.
- *   race         "first half " to stdout, 100 ms later (after the launcher's
- *                50 ms hold, inside launcher_gap.com's 200 ms stop before
- *                that start goes out) a whole line to stderr, 500 ms later
- *                "second half" and its newline to stdout. Exits 0.
+ *   race         under launcher_race.com, with its events (prefix in
+ *                BIGSCREEN_TEST_RELAY_EVENTS): "first half " to stdout; once
+ *                the launcher's stdout relay has its turn with that start
+ *                (out-turn), a whole line to stderr; once the start is
+ *                written (out-wrote), "second half" and its newline to
+ *                stdout. Exits 0, or 3 if a milestone never came (30 s),
+ *                4 without the events.
  */
 #include <stdbool.h>
 #include <stdio.h>
@@ -107,12 +110,22 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc > 1 && strcmp(argv[1], "race") == 0) {
+        char prefix[128], name[192];
+        DWORD n = GetEnvironmentVariableA("BIGSCREEN_TEST_RELAY_EVENTS", prefix, sizeof prefix);
+        if (n == 0 || n >= sizeof prefix)
+            return 4;
+        snprintf(name, sizeof name, "%s-out-turn", prefix);
+        HANDLE turn = OpenEventA(SYNCHRONIZE, FALSE, name);
+        snprintf(name, sizeof name, "%s-out-wrote", prefix);
+        HANDLE wrote = OpenEventA(SYNCHRONIZE, FALSE, name);
+        if (!turn || !wrote)
+            return 4;
         put_to(STD_OUTPUT_HANDLE, "first half ", 11);
-        Sleep(100);
+        bool ok = WaitForSingleObject(turn, 30000) == WAIT_OBJECT_0;
         put_to(STD_ERROR_HANDLE, "a stderr line\n", 14);
-        Sleep(500);
+        ok = WaitForSingleObject(wrote, 30000) == WAIT_OBJECT_0 && ok;
         put_to(STD_OUTPUT_HANDLE, "second half\n", 12);
-        return 0;
+        return ok ? 0 : 3;
     }
     if (argc > 1 && strcmp(argv[1], "raw") == 0) {
         put("ok \xff\xc3\x28 end \xe2");
