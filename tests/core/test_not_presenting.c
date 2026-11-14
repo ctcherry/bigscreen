@@ -13,6 +13,7 @@
 #include "series_helpers.h"
 
 #include "core/tunables.h"
+#include "ui/loop_rules.h"
 
 #define FILM 24000.0 / 1001.0
 #define GRACE BS_NOT_PRESENTING_GRACE_MS
@@ -575,6 +576,83 @@ static void test_away_from_playback_nothing_changes(void)
     test_env_free(env);
 }
 
+/* ---- The loop's side (src/ui/loop.c's tell_presenting) ---------------------- */
+
+/* One loop pass as loop.c makes it: the inputs it would gather, then
+ * bs_loop_presenting and bs_loop_presenting_tell, and the core call they
+ * pick. display_hidden is the core's own Display loss coming back. Returns
+ * what was told. */
+static bs_loop_tell loop_pass(test_env *env, bs_loop_told *told, bool window_hidden, bool stalled)
+{
+    bs_loop_inputs in = {.now_ms = (double)env->clock.monotonic_ms, .animations_end_ms = -1,
+                         .hidden = window_hidden, .display_hidden = model(env->core)->display_gone,
+                         .stalled = stalled, .core_ms = -1, .dev_ms = -1, .bench_ms = -1,
+                         .devices_ms = -1, .window_check_ms = -1};
+    bs_loop_tell tell = bs_loop_presenting_tell(told, env->core, bs_loop_presenting(&in));
+    if (tell == BS_LOOP_TELL_PRESENTING)
+        bs_core_on_presenting(env->core);
+    else if (tell == BS_LOOP_TELL_NOT_PRESENTING)
+        bs_core_on_not_presenting(env->core, stalled ? "no frame callback" : "the window is minimised");
+    return tell;
+}
+
+/* Passes every 100 ms for `ms`; counts the tells. */
+static int loop_for(test_env *env, bs_loop_told *told, int64_t ms, bool window_hidden, bool stalled)
+{
+    int tells = 0;
+    for (; ms > 0; ms -= 100) {
+        tells += loop_pass(env, told, window_hidden, stalled) != BS_LOOP_TELL_NOTHING;
+        advance(env, 100);
+    }
+    return tells;
+}
+
+static void test_the_loop_minimised_mid_film_pauses_it_and_restored_stays_paused(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    bs_loop_told told = {0};
+    playing_switched(env);
+    CHECK_INT(loop_for(env, &told, 2000, false, false), 0); /* a new core starts out presenting */
+    CHECK_INT(loop_for(env, &told, GRACE - 200, true, false), 1); /* minimised: told once */
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    size_t resumes = player(env, "pause no"); /* the hold's end */
+    CHECK_INT(loop_for(env, &told, 400, true, false), 0);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK_INT(player(env, "pause yes"), 1);
+    CHECK_INT(loop_for(env, &told, 1500, false, false), 1); /* restored */
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK(model(core)->playback.overlay);
+    CHECK_INT(player(env, "pause no"), resumes); /* nothing resumed */
+    test_env_free(env);
+}
+
+static void test_the_loop_reports_a_stall_but_not_the_cores_own_display_loss(void)
+{
+    /* The Display lost: the core hides the window itself (display_gone);
+     * the loop tells it nothing, so only the loss's grace runs. */
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    bs_loop_told told = {0};
+    playing_switched(env);
+    loop_for(env, &told, 500, false, false);
+    gone(env);
+    CHECK_INT(loop_for(env, &told, 10000, false, false), 0);
+    CHECK(hidden(core)); /* hidden by the loss's grace, and not reported */
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED); /* by the loss */
+    test_env_free(env);
+
+    /* A stall: told once, paused after the grace. */
+    env = test_env_new();
+    core = start(env);
+    told = (bs_loop_told){0};
+    playing_switched(env);
+    CHECK_INT(loop_for(env, &told, GRACE + 200, false, true), 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK_INT(player(env, "pause yes"), 1);
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* these tests start on Movies */
@@ -598,5 +676,7 @@ int main(void)
     RUN(test_not_presenting_alone_never_hides_the_window_or_forgets_the_switch);
     RUN(test_the_burn_in_stop_still_ends_the_paused_session_and_puts_the_display_back);
     RUN(test_away_from_playback_nothing_changes);
+    RUN(test_the_loop_minimised_mid_film_pauses_it_and_restored_stays_paused);
+    RUN(test_the_loop_reports_a_stall_but_not_the_cores_own_display_loss);
     return test_report();
 }

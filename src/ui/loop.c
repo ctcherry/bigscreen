@@ -935,13 +935,12 @@ static void tell_presenting(loop *L, const bs_loop_inputs *in)
     bs_loop_tell tell = bs_loop_presenting_tell(&L->presenting, L->core, bs_loop_presenting(in));
     if (tell == BS_LOOP_TELL_NOTHING)
         return;
-    /* TODO(ticket 166): the core half (ticket 55, build/rv-pkg2) is not in
-     * this branch yet; once merged, replace this line with
-     *   core_enter(L);
-     *   if (tell == BS_LOOP_TELL_PRESENTING) bs_core_on_presenting(L->core);
-     *   else bs_core_on_not_presenting(L->core, L->stalled ? "no frame callback" : bs_visibility_why(&L->vis));
-     *   core_leave(L); */
-    (void)bs_visibility_why;
+    core_enter(L);
+    if (tell == BS_LOOP_TELL_PRESENTING)
+        bs_core_on_presenting(L->core);
+    else
+        bs_core_on_not_presenting(L->core, L->stalled ? "no frame callback" : bs_visibility_why(&L->vis));
+    core_leave(L);
 }
 
 static void run(loop *L)
