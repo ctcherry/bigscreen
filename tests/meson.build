@@ -500,6 +500,18 @@ test('test_bench_report',
   env: bench_report_env,
 )
 
+# The bench's GPU clock reader for an NVIDIA GL (tickets 251, 252), through
+# the OS's code: on Windows System32's nvml.dll (none under Wine: n/a), on
+# Linux libnvidia-ml.so.1 when there is an NVIDIA card. No window, no GL.
+test('test_bench_gpu_clock',
+  executable('test_bench_gpu_clock', files('ui/test_bench_gpu_clock.c'),
+    include_directories: src_inc,
+    dependencies: ui_dep,
+  ),
+  suite: 'ui',
+  env: bench_report_env,
+)
+
 # The audio sink (src/ui/audio_sink.h, ticket 52c): libpulse opened on
 # first use, against no sound server so the machine's audio is untouched;
 # audio_sink_none.c on Windows and without libpulse.

@@ -15,6 +15,7 @@
 #include <winternl.h>
 
 #include "core/log.h"
+#include "ui/bench_nvml.h"
 #include "ui/bench_rules.h"
 
 const char bs_bench_os_switches_label[] = "context switches (all)";
@@ -34,26 +35,50 @@ double bs_bench_os_cpu_ms(void)
 }
 
 double bs_bench_os_gpu_busy_ms(void) { return -1; }
+/* Ticket 252: an NVIDIA GPU's clock through NVML (bench_nvml.h), from the
+ * nvml.dll the driver installs in System32 (current drivers; before about
+ * 2019 it was in NVSMI, tried second). The GL adapter's PCI address isn't
+ * known here, so it is NVML's only device; two NVIDIA GPUs, no nvml.dll
+ * or any failure: -1, the report's n/a. Other GPUs: n/a. */
+static bool nvml_on;
+
+static void *open_nvml(char *why, size_t why_size)
+{
+    HMODULE lib = LoadLibraryExW(L"nvml.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!lib) {
+        wchar_t path[MAX_PATH];
+        DWORD n = ExpandEnvironmentStringsW(L"%ProgramFiles%\\NVIDIA Corporation\\NVSMI\\nvml.dll", path, MAX_PATH);
+        if (n > 0 && n <= MAX_PATH)
+            lib = LoadLibraryW(path);
+    }
+    if (!lib)
+        snprintf(why, why_size, "nvml.dll isn't in System32 or NVSMI (error %lu)", (unsigned long)GetLastError());
+    return (void *)lib;
+}
+
+void bs_bench_os_gpu_select(const char *gl_vendor, const char *gl_renderer)
+{
+    unsigned glv = bs_bench_gl_pci_vendor(gl_vendor, gl_renderer);
+    if (glv != BS_BENCH_PCI_NVIDIA) {
+        BS_LOG_I("bench", "GPU clock n/a: only NVIDIA's (through NVML) is read on Windows");
+        return;
+    }
+    nvml_on = bs_bench_nvml_start(open_nvml, NULL, glv);
+}
+
 double bs_bench_os_gpu_mhz(double *max_mhz)
 {
     *max_mhz = -1;
-    return -1;
+    return nvml_on ? bs_bench_nvml_mhz(max_mhz) : -1;
 }
 
 void bs_bench_os_gpu_clocks(bs_bench_gpu_clocks *out) { memset(out, 0, sizeof *out); }
 
-/* No clock is read on Windows (bs_bench_os_gpu_mhz: -1, the report's n/a),
- * so no other card's either (ticket 251). */
-void bs_bench_os_gpu_select(const char *gl_vendor, const char *gl_renderer)
-{
-    (void)gl_vendor;
-    (void)gl_renderer;
-}
-
-const char *bs_bench_os_gpu_clock_source(void) { return "sysfs"; }
+const char *bs_bench_os_gpu_clock_source(void) { return "NVML"; }
 
 const char bs_bench_os_gpu_clock_hint[] =
-    "On Windows the bench reads no GPU clock and pins none. By hand, NVIDIA: in a second window\n"
+    "On Windows the bench reads an NVIDIA GPU's clock through NVML when nvml.dll is there, and pins none.\n"
+    "By hand, NVIDIA: in a second window\n"
     "  nvidia-smi --query-gpu=clocks.gr,clocks.max.gr,pstate --format=csv -lms 500\n"
     "shows the clock while the bench runs. To pin it (as administrator), Volta (2017) and later:\n"
     "  nvidia-smi -lgc <max MHz>,<max MHz>     undo: nvidia-smi -rgc\n"

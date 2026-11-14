@@ -573,6 +573,16 @@ typedef enum bs_bench_clock_kind {
     BS_BENCH_CLOCK_NVML,   /* NVIDIA's proprietary driver: NVML, loaded at run time */
 } bs_bench_clock_kind;
 bs_bench_clock_kind bs_bench_gpu_clock_kind(const char *driver);
+/* Which NVML device is the drawing GPU (bench_nvml.h, ticket 252): the one
+ * at the drawing card's PCI address when it is known (Linux), else, with
+ * a GL that is NVIDIA's, NVML's only device (Windows); none otherwise
+ * (two NVIDIA GPUs and no address: which draws isn't known). */
+typedef enum bs_bench_nvml_pick {
+    BS_BENCH_NVML_NONE, /* n/a */
+    BS_BENCH_NVML_BY_BUS,
+    BS_BENCH_NVML_ONLY_DEVICE,
+} bs_bench_nvml_pick;
+bs_bench_nvml_pick bs_bench_nvml_device(bool have_bus, unsigned gl_vendor, unsigned device_count);
 /* amdgpu's pp_dpm_sclk ("0: 500Mhz\n1: 1800Mhz *\n"): the current level
  * (marked '*') in *cur, the highest in *top; false when none is marked. */
 bool bs_bench_parse_dpm_sclk(const char *text, double *cur, double *top);
