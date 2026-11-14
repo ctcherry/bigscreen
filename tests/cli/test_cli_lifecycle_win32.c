@@ -193,8 +193,9 @@ static void test_a_crash_ends_bigscreen_at_once_and_the_next_start_clears_the_ma
 
     char pid[24];
     snprintf(pid, sizeof pid, "%lu", cli_proc_pid(p));
-    ULONGLONG t0 = GetTickCount64();
     cli_result crash = cli_proc_wait(cli_spawn(env, env_bin("CRASH_BIN"), NULL, pid, NULL));
+    if (crash.exit_code != 0) /* where it stopped (crash.exe prints each step) */
+        fprintf(stderr, "crash.exe exited %d:\n%s%s", crash.exit_code, crash.out, crash.err);
     CHECK_INT(crash.exit_code, 0);
     unsigned long said = 0;
     const char *ended = strstr(crash.out, "ended with exit code 0x");
@@ -217,7 +218,8 @@ static void test_a_crash_ends_bigscreen_at_once_and_the_next_start_clears_the_ma
     cli_result r = cli_proc_wait(p);
     CHECK_INT(r.exit_code, (int)said); /* the code crash.exe saw */
     cli_result_free(&r);
-    CHECK(GetTickCount64() - t0 < 8000); /* no dialog held it */
+    /* No dialog held it: crash.exe saw the end within its 10 s wait from
+     * the thread's start (above), whatever its own start took. */
     CHECK_INT(at(env->log_path, "window closed"), -1);
     char *left = cli_read_file(marker);
     CHECK(left != NULL); /* the crash couldn't delete it */
@@ -240,8 +242,11 @@ static void test_a_crash_ends_bigscreen_at_once_and_the_next_start_clears_the_ma
 }
 
 /* crash.exe <how> makes bigscreen fail an assertion, as one in libmpv or
- * SDL would: it ends within 2 s, held by no message box (DC-3). Before
- * crash_quietly set the CRT's error mode and SDL's assertion hint, Wine
+ * SDL would: it ends, held by no message box (DC-3). crash.exe reports the
+ * end only if it comes within its own 10 s wait from the thread's start
+ * (a box holds the process for good), so there is no wall-clock bound
+ * here: how long crash.exe takes to start under load isn't the product's.
+ * Before crash_quietly set the CRT's error mode and SDL's assertion hint, Wine
  * showed "Assertion failed!" / "abnormal program termination" / SDL's
  * assertion box and the process stayed. Returns bigscreen's stderr. */
 static char *bigscreen_ends_at_once_on(const char *how)
@@ -250,8 +255,9 @@ static char *bigscreen_ends_at_once_on(const char *how)
     cli_proc *p = start_bigscreen(env);
     char pid[24];
     snprintf(pid, sizeof pid, "%lu", cli_proc_pid(p));
-    ULONGLONG t0 = GetTickCount64();
     cli_result crash = cli_proc_wait(cli_spawn(env, env_bin("CRASH_BIN"), NULL, how, pid, NULL));
+    if (crash.exit_code != 0) /* where it stopped (crash.exe prints each step) */
+        fprintf(stderr, "crash.exe %s exited %d:\n%s%s", how, crash.exit_code, crash.out, crash.err);
     CHECK_INT(crash.exit_code, 0);
     CHECK_CONTAINS(crash.out, "ended with exit code");
     int code = 0;
@@ -266,7 +272,6 @@ static char *bigscreen_ends_at_once_on(const char *how)
     cli_result_free(&crash);
     cli_result r = cli_proc_wait(p);
     CHECK(r.exit_code != 0);
-    CHECK(GetTickCount64() - t0 < 8000);
     CHECK_INT(at(env->log_path, "window closed"), -1);
     char *err = bs_xstrdup(r.err ? r.err : "");
     cli_result_free(&r);
@@ -286,6 +291,24 @@ static void test_a_failed_assertion_ends_bigscreen_at_once_with_no_dialog(void)
 static void test_a_failed_sdl_assertion_ends_bigscreen_at_once_with_no_dialog(void)
 {
     free(bigscreen_ends_at_once_on("--sdl-assert"));
+}
+
+/* A crash.exe step that stalls (as one can under load) ends crash.exe with
+ * exit 3 naming the step, within its own limit, instead of running on until
+ * the harness kills it with no reason given. The target is this test
+ * process; the stall comes before crash.exe touches it. */
+static void test_crash_exe_names_a_step_that_stalls(void)
+{
+    cli_env *env = cli_env_new();
+    char pid[24];
+    snprintf(pid, sizeof pid, "%lu", (unsigned long)GetCurrentProcessId());
+    const char *extra[] = {"CRASH_STEP_MS=1000", "CRASH_STALL_AT=finding the function", NULL};
+    cli_result crash = cli_proc_wait(cli_spawn(env, env_bin("CRASH_BIN"), extra, "--sdl-assert", pid, NULL));
+    CHECK_INT(crash.exit_code, 3);
+    CHECK_CONTAINS(crash.out, "still at \"finding the function and writing the call\" after 1000 ms");
+    CHECK_NOT_CONTAINS(crash.out, "starting the thread");
+    cli_result_free(&crash);
+    cli_env_free(env);
 }
 
 /* First launch (no config, so the template is written and the window
@@ -319,5 +342,6 @@ int main(void)
     RUN(test_a_crash_ends_bigscreen_at_once_and_the_next_start_clears_the_marker);
     RUN(test_a_failed_assertion_ends_bigscreen_at_once_with_no_dialog);
     RUN(test_a_failed_sdl_assertion_ends_bigscreen_at_once_with_no_dialog);
+    RUN(test_crash_exe_names_a_step_that_stalls);
     return test_report();
 }
