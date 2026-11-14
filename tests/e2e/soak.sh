@@ -21,6 +21,11 @@
 #   BS_SOAK_EVERY=<s>    the sampling interval (default 5)
 #   BS_SOAK_RSS_MB=<MB>  the RSS growth allowed after the warm-up (default 32)
 #   BS_E2E_KEEP=<dir>    keep the run's folder (logs, CSV)
+#   BS_SOAK_FIXTURE_ARGS="<args>"  more tests/fixtures/serve_sources.py
+#                        arguments, e.g. the bench library (tools/bench-fixture.sh)
+#                        and partial syncs in either scenario:
+#                        "--copies 11 --recent 13 --flaky-episodes 103"
+#                        (a --flaky-episodes also sets quick_check_interval to 1m)
 set -uo pipefail
 BIN=${1:?usage: soak.sh <bigscreen> <source root> [seconds]}
 SRC=${2:?usage: soak.sh <bigscreen> <source root> [seconds]}

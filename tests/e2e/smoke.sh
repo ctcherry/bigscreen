@@ -113,6 +113,17 @@ soak | soak-tv-off)
         FIXTURE_ARGS=(--flaky-episodes 103)
         CONFIG_TOP='quick_check_interval = "1m"'
     fi
+    # BS_SOAK_FIXTURE_ARGS: more serve_sources.py arguments (split on
+    # spaces), e.g. the bench library's "--copies 11 --recent 13"; with a
+    # --flaky-episodes among them the quick check is at its 1-minute floor
+    # here too, so partial syncs keep coming in either scenario.
+    if [ -n "${BS_SOAK_FIXTURE_ARGS:-}" ]; then
+        read -ra more <<<"$BS_SOAK_FIXTURE_ARGS"
+        FIXTURE_ARGS=(${FIXTURE_ARGS[@]+"${FIXTURE_ARGS[@]}"} "${more[@]}")
+        case " $BS_SOAK_FIXTURE_ARGS " in
+        *" --flaky-episodes "*) CONFIG_TOP='quick_check_interval = "1m"' ;;
+        esac
+    fi
     ACTIONS+=",repeat"
     SIZE=1280x720
     SOAK_S=${BS_SOAK_SECONDS:-1800}
