@@ -949,6 +949,42 @@ static void test_the_index_follows_the_catalog(void)
     test_env_free(env);
 }
 
+/* Refuses every read of catalog.db's series table: the build fails once
+ * it reaches the Series, after the Movies. */
+static int refuse_series(void *ctx, int action, const char *table, const char *column, const char *db,
+                         const char *trigger)
+{
+    (void)ctx, (void)column, (void)db, (void)trigger;
+    return action == SQLITE_READ && table && strcmp(table, "series") == 0 ? SQLITE_DENY : SQLITE_OK;
+}
+
+/* A rebuild that fails partway keeps the old index, doesn't spin, and is
+ * tried again after a wait (Codex R2D4, ticket 203). */
+static void test_a_rebuild_that_fails_partway_keeps_the_old_index_and_tries_again_later(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    test_settle(env);
+    uint64_t built = bs_core_search_index_generation(core);
+    rename_movie(env, "tmdb:3", "New Hope");
+    sqlite3 *db = bs_core_library_db(core);
+    sqlite3_set_authorizer(db, refuse_series, NULL);
+    bs_core_data_changed(core, BS_CHANGE_TITLES);
+    for (int i = 0; i < 4; i++)
+        bs_core_tick(core);
+    CHECK(bs_core_next_deadline_ms(core) > env->clock.monotonic_ms); /* no spin on the failure */
+    sqlite3_set_authorizer(db, NULL, NULL);
+    CHECK_INT(bs_core_search_index_generation(core), built);
+    CHECK_SEARCH(core, "blazers", "Star Blazers"); /* the old index, whole */
+    CHECK_SEARCH(core, "new", "");
+    advance(env, core, BS_SEARCH_INDEX_RETRY_MS);
+    test_settle(env);
+    CHECK_INT(bs_core_search_index_generation(core), built + 1);
+    CHECK_SEARCH(core, "new", "New Hope");
+    CHECK_SEARCH(core, "blazers", "Star Blazers");
+    test_env_free(env);
+}
+
 /* ---- Step 6: lean Title reads and the paged build ------------------------------- */
 
 static void test_the_ascii_fast_path_gives_what_the_reference_gives(void)
@@ -1365,6 +1401,7 @@ int main(void)
     RUN(test_the_keyboard_section_carries_its_shape);
     RUN(test_the_result_the_information_area_describes_is_selected);
     RUN(test_the_index_follows_the_catalog);
+    RUN(test_a_rebuild_that_fails_partway_keeps_the_old_index_and_tries_again_later);
     RUN(test_the_ascii_fast_path_gives_what_the_reference_gives);
     RUN(test_letters_the_keyboard_cannot_type_fold_to_ones_it_can);
     RUN(test_an_index_built_in_pages_gives_the_same_hits);

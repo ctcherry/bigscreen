@@ -509,15 +509,19 @@ static bool read_titles(sqlite3 *db, const char *sql, bool series, const char *a
     if (max > 0)
         sqlite3_bind_int(st, 2, max);
     size_t cap = 0;
-    while (sqlite3_step(st) == SQLITE_ROW) {
+    int rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
         if (out->count == cap) {
             cap = cap ? cap * 2 : 64;
             out->items = bs_xrealloc(out->items, cap * sizeof *out->items);
         }
         read_title(st, series, &out->items[out->count++]);
     }
+    /* A step error is a failure, not a short last page (Codex R2D4). */
+    if (rc != SQLITE_DONE)
+        BS_LOG_E("library", "Title query failed: %s", sqlite3_errmsg(db));
     sqlite3_finalize(st);
-    return true;
+    return rc == SQLITE_DONE;
 }
 
 bool bs_library_titles_page(sqlite3 *db, bs_subject_kind kind, bool library_only, const char *after_key,

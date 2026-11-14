@@ -125,6 +125,7 @@ void bs_sync_radarr_commit(sqlite3 *db, const bs_movie_list *movies, int64_t now
     }
     /* One transaction over catalog.db and the attached state.db. In WAL mode
      * the commit is atomic per file only; ADR 0009 says why that's safe. */
+    bool repairing = !bs_sync_stores_agree(db, "radarr");
     if (!bs_db_begin(db, &out->error))
         goto done;
     if (!bs_catalog_replace_movies(db, movies, &out->changed, &out->error) ||
@@ -136,6 +137,7 @@ void bs_sync_radarr_commit(sqlite3 *db, const bs_movie_list *movies, int64_t now
         goto done;
     }
     out->ok = true;
+    out->repaired = repairing;
 done:
     if (!out->ok)
         BS_LOG_W("sync", "Radarr sync failed; keeping the last good catalog: %s", out->error);
@@ -291,6 +293,7 @@ void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs
     }
     /* One transaction over catalog.db and the attached state.db (ADR 0009:
      * the state.db half is worked out from state.db and the fetched data). */
+    bool repairing = !bs_sync_stores_agree(db, "sonarr");
     if (!bs_db_begin(db, &out->error))
         goto done;
     sqlite3_int64 changes = sqlite3_total_changes64(db);
@@ -323,6 +326,7 @@ void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs
         goto done;
     }
     out->ok = true;
+    out->repaired = repairing;
 done:
     if (!out->ok)
         BS_LOG_W("sync", "Sonarr sync failed; keeping the last good catalog: %s", out->error);

@@ -511,6 +511,47 @@ static void test_an_unchanged_reply_after_a_half_commit_is_committed_in_full(voi
     test_env_free(env);
 }
 
+/* Whether Home's row `title` holds `key`. */
+static bool home_row_has(bs_core *core, const char *title, const char *key)
+{
+    const bs_screen_model *m = bs_core_model(core);
+    for (size_t i = 0; i < m->section_count; i++)
+        if (m->sections[i].title && strcmp(m->sections[i].title, title) == 0)
+            for (size_t k = 0; k < m->sections[i].item_count; k++)
+                if (strcmp(m->sections[i].items[k].subject.key, key) == 0)
+                    return true;
+    return false;
+}
+
+/* The repair writes Arrival only (the catalog rows are the same), and
+ * Home, shown from the catalog before it, gets the card (Codex R2D3,
+ * ticket 202). */
+static void test_a_repaired_arrival_reloads_home(void)
+{
+    int section = test_start_section;
+    test_start_section = -1; /* Home stays shown */
+    test_env *env = test_env_new();
+    fake_movie movies[] = {{.tmdb = 1, .title = "Alien", .file = "/m/a.mkv", .date_added = "2026-11-08T00:00:00Z"}};
+    fake_radarr_serve_movies(&env->http, movies, 1);
+    bs_core *core = start_and_sync(env);
+    CHECK(home_row_has(core, "Recently Added Movies", "tmdb:1"));
+    test_env_stop(env);
+    char *path = bs_dirs_state_db(&env->dirs);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "DELETE FROM movie_arrival; DELETE FROM store_info WHERE key = 'sync_mark_radarr'", NULL,
+                       NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+    free(path);
+    core = test_env_start(env);
+    CHECK(!home_row_has(core, "Recently Added Movies", "tmdb:1")); /* shown before the sync */
+    bs_core_tick(core);
+    CHECK_INT(arrival_of(env, "tmdb:1"), ms("2026-11-08T00:00:00Z"));
+    CHECK(home_row_has(core, "Recently Added Movies", "tmdb:1"));
+    test_env_free(env);
+    test_start_section = section;
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
@@ -532,5 +573,6 @@ int main(void)
     RUN(test_arrival_survives_losing_the_catalog);
     RUN(test_an_unchanged_radarr_sync_does_not_write_state_db);
     RUN(test_an_unchanged_reply_after_a_half_commit_is_committed_in_full);
+    RUN(test_a_repaired_arrival_reloads_home);
     return test_report();
 }

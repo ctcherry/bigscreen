@@ -42,6 +42,10 @@ typedef struct bs_sync_result {
     /* Radarr only: the reply was empty and is held (see "An empty reply"
      * below); !ok, nothing written but the note. */
     bool held_empty;
+    /* The two stores' commit marks disagreed before this commit (a half
+     * saved one, ADR 0009), so it may have written Arrivals the screens
+     * don't show yet although `changed` is empty (Codex R2D3). */
+    bool repaired;
 } bs_sync_result;
 
 /* An empty reply (code review CD-11). A source whose catalog table has

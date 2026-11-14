@@ -78,6 +78,7 @@ struct bs_core {
     bs_search_index *search_index;     /* what Search uses; NULL until the first build ends */
     bs_search_builder *search_builder; /* a build under way; NULL = none */
     bool search_stale;                 /* Titles changed since the index (or the build) began */
+    int64_t search_retry_ms;           /* after a failed build, none starts before this (monotonic) */
     uint64_t search_generation;        /* indexes swapped in so far */
     /* Ticket 20 */
     bs_notices *notices;
@@ -945,7 +946,35 @@ void bs_core_on_display_back(bs_core *core, const char *name)
 static bool search_work_pending(const bs_core *core)
 {
     return core->config && core->catalog && !bs_playback_holds_sync(core->playback) &&
-           (core->search_stale || core->search_builder);
+           (core->search_builder || (core->search_stale && monotonic_now(core) >= core->search_retry_ms));
+}
+
+/* A build that failed (a catalog read error) waits before the next try, on
+ * a deadline rather than a spin (ADR 0004); -1 = none waiting. */
+static int64_t search_retry_deadline(const bs_core *core)
+{
+    if (!core->config || !core->catalog || bs_playback_holds_sync(core->playback) || core->search_builder ||
+        !core->search_stale || monotonic_now(core) >= core->search_retry_ms)
+        return -1;
+    return core->search_retry_ms;
+}
+
+/* After a build: on a failed read, the old index is kept (a partial one is
+ * used only when there is none), and the build is tried again later
+ * (Codex R2D4). True when `index` should be swapped in. */
+static bool search_build_ended(bs_core *core, bs_search_index *index, bool failed)
+{
+    if (!failed)
+        return true;
+    core->search_stale = true;
+    core->search_retry_ms = monotonic_now(core) + BS_SEARCH_INDEX_RETRY_MS;
+    BS_LOG_W("search", "the Search Index build failed; %s, trying again in %d s",
+             core->search_index ? "keeping the last one" : "using what was read", BS_SEARCH_INDEX_RETRY_MS / 1000);
+    if (core->search_index) {
+        bs_search_index_free(index);
+        return false;
+    }
+    return true;
 }
 
 static void search_index_swap(bs_core *core, bs_search_index *index)
@@ -973,9 +1002,11 @@ static void search_index_tick(bs_core *core)
     }
     if (bs_search_builder_step(core->search_builder, core->catalog, BS_SEARCH_INDEX_SLICE_TITLES))
         return;
+    bool failed = bs_search_builder_failed(core->search_builder);
     bs_search_index *index = bs_search_builder_finish(core->search_builder);
     core->search_builder = NULL;
-    search_index_swap(core, index);
+    if (search_build_ended(core, index, failed))
+        search_index_swap(core, index);
 }
 
 bs_search_index *bs_core_search_index(bs_core *core)
@@ -986,17 +1017,17 @@ bs_search_index *bs_core_search_index(bs_core *core)
      * before the first tick): finish it now. A build the catalog moved under
      * is started over, whole. */
     int64_t t0 = monotonic_now(core);
-    bs_search_index *index;
-    if (core->search_builder && !core->search_stale) {
-        while (bs_search_builder_step(core->search_builder, core->catalog, BS_SEARCH_INDEX_SLICE_TITLES))
-            ;
-        index = bs_search_builder_finish(core->search_builder);
-    } else {
+    if (!core->search_builder || core->search_stale) {
         bs_search_builder_free(core->search_builder);
-        index = bs_search_index_build(core->catalog);
+        core->search_builder = bs_search_builder_new();
     }
-    core->search_builder = NULL;
     core->search_stale = false;
+    while (bs_search_builder_step(core->search_builder, core->catalog, 1 << 20))
+        ;
+    bool failed = bs_search_builder_failed(core->search_builder);
+    bs_search_index *index = bs_search_builder_finish(core->search_builder);
+    core->search_builder = NULL;
+    search_build_ended(core, index, failed); /* there is no index yet, so it is swapped in */
     search_index_swap(core, index);
     BS_LOG_I("search", "Search Index built on demand: %zu Titles in %lld ms", bs_search_index_title_count(index),
              (long long)(monotonic_now(core) - t0));
@@ -1070,6 +1101,7 @@ int64_t bs_core_next_deadline_ms(const bs_core *core)
         int64_t wait = change - wall_now(core);
         next = earliest(next, monotonic_now(core) + (wait > 0 ? wait : 0));
     }
+    next = earliest(next, search_retry_deadline(core));
     /* A check to start, or a Search Index slice to run: tick again at once. */
     return core->checks_due || search_work_pending(core) ? monotonic_now(core) : next;
 }

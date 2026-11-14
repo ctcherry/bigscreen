@@ -379,6 +379,40 @@ static void test_a_sync_whose_state_half_was_lost_heals_at_the_next_sync(void)
     test_env_free(env);
 }
 
+/* The title of the Home row holding `key`, or NULL. */
+static const char *home_row_of(bs_core *core, const char *key)
+{
+    const bs_screen_model *m = bs_core_model(core);
+    for (size_t i = 0; i < m->section_count; i++)
+        for (size_t k = 0; k < m->sections[i].item_count; k++)
+            if (m->sections[i].title && m->sections[i].items[k].subject.key &&
+                strcmp(m->sections[i].items[k].subject.key, key) == 0)
+                return m->sections[i].title;
+    return NULL;
+}
+
+/* The repair writes Arrivals only (the catalog rows are the same), and
+ * Home, shown from the catalog before it, gets the card (Codex R2D3,
+ * ticket 202). */
+static void test_a_repaired_arrival_reloads_home(void)
+{
+    static const fake_episode fresh[] = {{1, 1, 1001, "Pilot", "2025-01-10T02:00:00Z", 11, "2026-11-08T00:00:00Z", 0}};
+    test_env *env = test_env_new();
+    fake_series series[] = {{.tvdb = 100, .title = "North of Night", .episodes = fresh, .episode_count = 1}};
+    bs_core *core = start_with_series(env, series, 1);
+    CHECK_INT(bs_model_top(bs_core_model(core))->kind, BS_SCREEN_home);
+    CHECK_STR(home_row_of(core, "tvdb:100:ep:1001"), "Recently Added Episodes");
+    test_env_stop(env);
+    run_sql(bs_dirs_state_db(&env->dirs),
+            "DELETE FROM episode_arrival; DELETE FROM store_info WHERE key = 'sync_mark_sonarr'");
+    core = test_env_start(env);
+    CHECK(home_row_of(core, "tvdb:100:ep:1001") == NULL); /* shown before the sync */
+    bs_core_tick(core);
+    CHECK_INT(episode_arrival_of(env, "tvdb:100:ep:1001"), ms("2026-11-08T00:00:00Z"));
+    CHECK_STR(home_row_of(core, "tvdb:100:ep:1001"), "Recently Added Episodes");
+    test_env_free(env);
+}
+
 static void test_a_sync_whose_catalog_half_was_lost_heals_at_the_next_sync(void)
 {
     test_env *env = test_env_new();
@@ -556,6 +590,7 @@ int main(void)
     RUN(test_one_sources_sync_never_forgets_the_others_art);
     RUN(test_a_sync_whose_state_half_was_lost_heals_at_the_next_sync);
     RUN(test_a_sync_whose_catalog_half_was_lost_heals_at_the_next_sync);
+    RUN(test_a_repaired_arrival_reloads_home);
     RUN(test_a_deleted_state_db_gets_its_arrival_back_at_the_next_sync);
     RUN(test_an_unchanged_sonarr_sync_does_not_write_state_db);
     RUN(test_a_file_shared_by_two_episodes_is_stored_once);
