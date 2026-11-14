@@ -612,22 +612,34 @@ static void test_stdout_and_stderr_lines_stay_whole_in_one_file(void)
     cli_env_free(env);
 }
 
-static HANDLE prompt_console;
+static HANDLE prompt_console, prompt_written, prompt_seen_event;
 static bool prompt_seen;
 
-/* Within 2.5 s of the start (the stand-in waits 5 s before its newline),
- * "Continue? " is on the screen. */
+/* Within 2.5 s of the stand-in writing "Continue? " (it says so with an
+ * event), the prompt is on the screen; the stand-in writes the newline only
+ * once told it was seen. Counted from the write, not from the launcher's
+ * start: starting two processes under Wine on a loaded box can itself take
+ * seconds (ticket 36). */
 static void watch_for_prompt(DWORD launcher_pid)
 {
     (void)launcher_pid;
-    for (int i = 0; i < 50 && !prompt_seen; i++) {
+    if (WaitForSingleObject(prompt_written, 30000) != WAIT_OBJECT_0) {
+        fprintf(stderr, "the stand-in app never wrote its prompt\n");
+        return;
+    }
+    DWORD start = GetTickCount();
+    for (;;) {
         DWORD got;
         wchar_t *screen = screen_text(prompt_console, &got);
         prompt_seen = wcsstr(screen, L"Continue? ") != NULL;
         free(screen);
-        if (!prompt_seen)
-            Sleep(50);
+        if (prompt_seen || GetTickCount() - start >= 2500)
+            break;
+        Sleep(20);
     }
+    if (!prompt_seen)
+        fprintf(stderr, "\"Continue? \" not on the screen 2.5 s after the app wrote it\n");
+    SetEvent(prompt_seen_event);
 }
 
 /* A prompt with no newline still shows at once in a console: the start of
@@ -636,12 +648,66 @@ static void test_a_prompt_without_a_newline_shows_at_once(void)
 {
     cli_env *env = cli_env_new();
     char *com = com_with_split_writer(env);
+    wchar_t name[64], written[80], seen[80], args[96];
+    swprintf(name, 64, L"bigscreen-test-prompt-%lu", GetCurrentProcessId());
+    swprintf(written, 80, L"%ls-written", name);
+    swprintf(seen, 80, L"%ls-seen", name);
+    swprintf(args, 96, L"prompt %ls", name);
+    prompt_written = CreateEventW(NULL, TRUE, FALSE, written);
+    prompt_seen_event = CreateEventW(NULL, TRUE, FALSE, seen);
+    CHECK(prompt_written && prompt_seen_event);
     CHECK(open_console(&prompt_console));
     prompt_seen = false;
-    CHECK_INT(run_in_console(env, com, prompt_console, L"prompt", 30000, watch_for_prompt), 0);
+    CHECK_INT(run_in_console(env, com, prompt_console, args, 60000, watch_for_prompt), 0);
     CHECK(prompt_seen);
     CloseHandle(prompt_console);
+    CloseHandle(prompt_written);
+    CloseHandle(prompt_seen_event);
     FreeConsole();
+    free(com);
+    cli_env_free(env);
+}
+
+/* The app is held up in the middle of a stdout line, far longer than the
+ * launcher holds a line's start, and writes a stderr line meanwhile: the
+ * start goes out on its own, but the stderr line waits until the stdout
+ * line has ended, and doesn't land in the middle of it. On a busy PC (or
+ * Wine on a loaded box, where this test's `lines` cousin failed in some
+ * runs only: "console row 29 is not one whole line: \"err 0014
+ * abcdefghijklmnopqrstuvwout 0017 ...\"") the app's CRT can stop between
+ * two pieces of a line that long (ticket 36). */
+static void test_a_line_the_app_stops_in_stays_whole(void)
+{
+    cli_env *env = cli_env_new();
+    char *com = com_with_split_writer(env);
+    HANDLE console;
+    CHECK(open_console(&console));
+    CHECK_INT(run_in_console(env, com, console, L"stall", 30000, NULL), 0);
+    CHECK(console_shows(console, L"first half second half"));
+    CHECK(console_shows(console, L"a stderr line"));
+    CloseHandle(console);
+    FreeConsole();
+
+    /* And into one file through two handles (`2>&1`). */
+    char *path = bs_xasprintf("%s/stall.txt", env->root);
+    wchar_t wpath[1024];
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024);
+    SECURITY_ATTRIBUTES inherit = {.nLength = sizeof inherit, .bInheritHandle = TRUE};
+    HANDLE out = CreateFileW(wpath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE err = NULL;
+    CHECK(out != INVALID_HANDLE_VALUE);
+    CHECK(DuplicateHandle(GetCurrentProcess(), out, GetCurrentProcess(), &err, 0, TRUE, DUPLICATE_SAME_ACCESS));
+    CHECK_INT(run_with(env, com, out, err, L"stall", 30000, NULL), 0);
+    CloseHandle(out);
+    CloseHandle(err);
+    char *text = cli_read_file(path);
+    CHECK(text && (strcmp(text, "first half second half\na stderr line\n") == 0 ||
+                   strcmp(text, "a stderr line\nfirst half second half\n") == 0));
+    if (text && !strstr(text, "first half second half\n"))
+        fprintf(stderr, "the file holds: \"%s\"\n", text);
+    free(text);
+    free(path);
     free(com);
     cli_env_free(env);
 }
@@ -660,5 +726,6 @@ int main(void)
     RUN(test_stdout_and_stderr_lines_stay_whole_in_a_console);
     RUN(test_stdout_and_stderr_lines_stay_whole_in_one_file);
     RUN(test_a_prompt_without_a_newline_shows_at_once);
+    RUN(test_a_line_the_app_stops_in_stays_whole);
     return test_report();
 }
