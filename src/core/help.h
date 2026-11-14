@@ -23,7 +23,8 @@ typedef enum bs_help_context {
     BS_HELP_IN_ERROR_PAGE, /* the Error page, "Getting your library…" */
 } bs_help_context;
 
-/* Fills `out` (cleared first with bs_model_help_free) and sets it active. */
+/* Fills `out` (cleared first with bs_model_help_free) and sets it active,
+ * with the build line (core/build_info.h) as its `version`. */
 void bs_help_build(const bs_input_mapper *mapper, bs_help_context context, bs_model_help *out);
 
 /* A key as the overlay shows it: "Return" -> "Enter", "Up" -> "↑",

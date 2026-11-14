@@ -1,5 +1,5 @@
-/* The renderer's pure parts: tweens, grid layout and the backdrop's
- * cross-fade. The renderer itself is
+/* The renderer's pure parts: tweens, grid layout, the backdrop's
+ * cross-fade and where the keys overlay puts the build line. The renderer itself is
  * checked by screenshot (BIGSCREEN_SCREENSHOT), not here. */
 #include <math.h>
 
@@ -8,6 +8,7 @@
 #include "ui/backdrop.h"
 #include "ui/grid_layout.h"
 #include "ui/grid_motion.h"
+#include "ui/help_layout.h"
 #include "ui/hit.h"
 #include "ui/model_find.h"
 #include "ui/tween.h"
@@ -853,6 +854,58 @@ static void test_a_scrolling_grid_is_clipped_where_its_first_row_rests(void)
     CHECK(NEAR(bs_scroll_clip(BS_SEARCH_RESULTS_TOP, 300, 0).y, BS_SEARCH_RESULTS_TOP));
 }
 
+/* ---- The keys overlay's build line (ticket 164) ------------------------------ */
+
+/* The build line sits in the overlay's bottom corner at 1080p and 4K
+ * (canvas scale 1 and 2): inside the canvas, between the content edges,
+ * below the footer and the key rows (today's counts: 8 navigation, 7
+ * playback, 2 app; test_help checks them), and at least 20 pixels tall.
+ * Widths are Inter Regular's advances (assets/fonts) at the line's size:
+ * today's line, the longest plausible one, and a bound that holds whatever
+ * the commit or build type: 80 characters, each as wide as Inter's widest
+ * letter ("W", 0.985 em). */
+static void test_the_build_line_fits_the_keys_overlays_corner(void)
+{
+    static const struct {
+        const char *what;
+        float em;
+    } lines[] = {
+        {"bigscreen 0.1.0 (commit 5a3fe30, built 2026-11-13, debug)", 27.66f},
+        {"bigscreen 10.20.30 (commit 0123456789ab+dirty, built 2026-11-13, debugoptimized)", 40.08f},
+        {"any 80 characters", 80 * 0.99f},
+    };
+    static const struct {
+        int w, h;
+        float scale;
+    } displays[] = {{1920, 1080, 1}, {3840, 2160, 2}};
+    float rows_bottom = bs_help_rows_bottom(8, 7, 2);
+    float footer_top = BS_HELP_FOOTER_Y - BS_HELP_FOOTER_SIZE * BS_HELP_INK_ASCENT;
+    float footer_bottom = BS_HELP_FOOTER_Y + BS_HELP_FOOTER_SIZE * BS_HELP_INK_DESCENT;
+    CHECK(footer_top >= rows_bottom); /* the footer itself clears the rows */
+    for (size_t d = 0; d < sizeof displays / sizeof displays[0]; d++) {
+        bs_view v = bs_view_fit(displays[d].w, displays[d].h);
+        CHECK(NEAR(v.scale, displays[d].scale));
+        for (size_t i = 0; i < sizeof lines / sizeof lines[0]; i++) {
+            float w = lines[i].em * BS_HELP_VERSION_SIZE;
+            bs_help_version_place p = bs_help_version_place_for(w);
+            bs_rect r = p.rect;
+            CHECK_AT(r.x >= BS_CONTENT_LEFT, __FILE__, __LINE__, "%s", lines[i].what);
+            CHECK(NEAR(r.x + r.w, BS_CONTENT_RIGHT)); /* the bottom right corner */
+            CHECK(NEAR(p.x, r.x));
+            CHECK_AT(r.y >= footer_bottom, __FILE__, __LINE__, "%s", lines[i].what);
+            CHECK(r.y >= rows_bottom);
+            CHECK(p.baseline > r.y && p.baseline < r.y + r.h);
+            CHECK(r.y + r.h <= BS_CANVAS_H); /* inside the overlay's edge */
+            /* In the window's pixels. */
+            float px = r.x * v.scale + v.off_x, py = r.y * v.scale + v.off_y;
+            CHECK(px >= 0 && py >= 0);
+            CHECK(px + r.w * v.scale <= (float)displays[d].w);
+            CHECK(py + r.h * v.scale <= (float)displays[d].h);
+            CHECK(BS_HELP_VERSION_SIZE * v.scale >= 20);
+        }
+    }
+}
+
 int main(void)
 {
     RUN(test_the_backdrop_rule_is_fanart_else_poster);
@@ -898,5 +951,6 @@ int main(void)
     RUN(test_search_results_clear_the_overview_and_the_focus_ring);
     RUN(test_a_clip_grown_by_the_rings_reach_holds_its_glow);
     RUN(test_a_scrolling_grid_is_clipped_where_its_first_row_rests);
+    RUN(test_the_build_line_fits_the_keys_overlays_corner);
     return test_report();
 }

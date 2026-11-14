@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "../test.h"
+#include "core/build_info.h"
 #include "core/help.h"
 #include "core/input_mapper.h"
 #include "core/tunables.h"
@@ -139,6 +140,35 @@ static void test_remapped_keys_show(void)
     test_env_free(env);
 }
 
+/* The build line (ticket 164): the help model carries exactly the line
+ * `bigscreen --version` prints, from the same function (core/build_info.h;
+ * test_cli_logging compares it with the real --version output), in every
+ * context, and the overlay's layout test (tests/ui/test_ui_math.c) assumes
+ * today's row counts: 8 navigation, 7 playback, 2 app. */
+static void test_it_carries_the_build_line(void)
+{
+    test_env *env = test_env_new();
+    bs_input_mapper *m = mapper_for(env, NULL);
+    bs_model_help h = {0};
+    const bs_help_context contexts[] = {BS_HELP_IN_BROWSE, BS_HELP_IN_TEXT, BS_HELP_IN_PLAYBACK,
+                                        BS_HELP_IN_ERROR_PAGE};
+    for (size_t i = 0; i < sizeof contexts / sizeof contexts[0]; i++) {
+        bs_help_build(m, contexts[i], &h);
+        CHECK(h.version != NULL);
+        CHECK_STR(h.version ? h.version : "(none)", bs_build_line());
+    }
+    CHECK(strncmp(bs_build_line(), "bigscreen ", 10) == 0);
+    CHECK_CONTAINS(bs_build_line(), " (commit ");
+    CHECK_CONTAINS(bs_build_line(), ", built ");
+    CHECK_INT(h.groups[BS_HELP_NAVIGATION].row_count, 8);
+    CHECK_INT(h.groups[BS_HELP_PLAYBACK].row_count, 7);
+    CHECK_INT(h.groups[BS_HELP_APP].row_count, 2);
+    bs_model_help_free(&h);
+    CHECK(h.version == NULL);
+    bs_input_mapper_free(m);
+    test_env_free(env);
+}
+
 /* ---- Through the core ------------------------------------------------------------ */
 
 static bs_core *start_with_movies(test_env *env, const char *keys_section)
@@ -205,6 +235,9 @@ static void test_it_opens_by_each_key_and_closes_by_each_key(void)
     bs_core *core = start_with_movies(env, NULL);
     press(core, ENTER); /* the first Movie's page */
     CHECK_INT(top(core), BS_SCREEN_movie_page);
+    press(core, F1); /* the Screen Model's keys overlay carries the build line (ticket 164) */
+    CHECK_STR(model(core)->help.version ? model(core)->help.version : "(none)", bs_build_line());
+    press(core, ESC);
     const k openers[] = {F1, QUESTION};
     const k closers[] = {ESC, F1, QUESTION, BACKSPACE};
     for (size_t o = 0; o < 2; o++) {
@@ -476,6 +509,7 @@ int main(void)
     RUN(test_key_labels_are_human);
     RUN(test_the_default_list);
     RUN(test_remapped_keys_show);
+    RUN(test_it_carries_the_build_line);
     RUN(test_it_opens_by_each_key_and_closes_by_each_key);
     RUN(test_the_screen_beneath_gets_nothing_while_it_is_open);
     RUN(test_over_the_rail_back_only_closes_it);

@@ -4,7 +4,9 @@
  * Two columns between BS_CONTENT_LEFT and BS_CONTENT_RIGHT: navigation on
  * the left, playback and the app on the right, the current group's heading
  * in the accent. Each row is a label and its keys as keycaps; keycaps that
- * don't fit the row end in "+N". The renderer calls it only while the
+ * don't fit the row end in "+N". The model's build line (ticket 164) sits
+ * small and dim in the bottom right corner (help_layout.h). The renderer
+ * calls it only while the
  * model says it is up, so it costs nothing while closed.
  */
 #ifndef BS_UI_HELP_OVERLAY_H

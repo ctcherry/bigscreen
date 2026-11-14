@@ -6,26 +6,25 @@
 #include "ui/accent.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
+#include "ui/help_layout.h"
 
 #define DIM_ALPHA 1.0f
-#define TITLE_SIZE 64.0f
-#define TITLE_Y 150.0f
-#define NOTE_SIZE 30.0f
-#define NOTE_Y 206.0f
-#define COLUMNS_Y 290.0f  /* the first group heading's baseline */
-#define COLUMN_GAP 100.0f
-#define HEADING_SIZE 34.0f
-#define HEADING_GAP 30.0f /* heading baseline to the first row's top */
-#define GROUP_GAP 44.0f   /* between groups in a column */
-#define ROW_H 58.0f
+#define TITLE_SIZE BS_HELP_TITLE_SIZE
+#define TITLE_Y BS_HELP_TITLE_Y
+#define NOTE_SIZE BS_HELP_NOTE_SIZE
+#define NOTE_Y BS_HELP_NOTE_Y
+#define COLUMNS_Y BS_HELP_COLUMNS_Y
+#define HEADING_SIZE BS_HELP_HEADING_SIZE
+#define HEADING_GAP BS_HELP_HEADING_GAP
+#define ROW_H BS_HELP_ROW_H
 #define LABEL_SIZE 32.0f
 #define KEYS_X 350.0f     /* keycaps start this far into a column */
 #define CAP_H 44.0f
 #define CAP_PAD 16.0f
 #define CAP_GAP 10.0f
 #define CAP_SIZE 26.0f
-#define FOOTER_SIZE 28.0f
-#define FOOTER_Y (BS_CANVAS_H - BS_SAFE_Y - 30.0f)
+#define FOOTER_SIZE BS_HELP_FOOTER_SIZE
+#define FOOTER_Y BS_HELP_FOOTER_Y
 
 static float cap_w(bs_text *text, const char *s) { return bs_text_width(text, BS_FONT_MEDIUM, CAP_SIZE, s) + 2 * CAP_PAD; }
 
@@ -94,17 +93,25 @@ void bs_help_overlay_draw(bs_text *text, const bs_screen_model *model)
                  (bs_color){0.02f, 0.02f, 0.025f, DIM_ALPHA});
     float left = BS_CONTENT_LEFT;
     float width = BS_CONTENT_RIGHT - BS_CONTENT_LEFT;
-    float col_w = (width - COLUMN_GAP) / 2;
+    float col_w = bs_help_column_w();
     if (h->title)
         bs_text_draw(text, BS_FONT_SEMIBOLD, TITLE_SIZE, left, TITLE_Y, h->title, BS_COLOR_TEXT);
     if (h->note)
         bs_text_draw_wrapped(text, BS_FONT_MEDIUM, NOTE_SIZE, left, NOTE_Y, width, NOTE_SIZE * 1.3f, 1,
                              BS_ALIGN_LEFT, h->note, BS_COLOR_TEXT_DIM);
     draw_group(text, &h->groups[BS_HELP_NAVIGATION], left, COLUMNS_Y, col_w);
-    float right_x = left + col_w + COLUMN_GAP;
-    float y = draw_group(text, &h->groups[BS_HELP_PLAYBACK], right_x, COLUMNS_Y, col_w);
-    draw_group(text, &h->groups[BS_HELP_APP], right_x, y + GROUP_GAP + HEADING_SIZE, col_w);
+    float right_x = left + col_w + BS_HELP_COLUMN_GAP;
+    draw_group(text, &h->groups[BS_HELP_PLAYBACK], right_x, COLUMNS_Y, col_w);
+    draw_group(text, &h->groups[BS_HELP_APP], right_x, bs_help_app_heading_y(h->groups[BS_HELP_PLAYBACK].row_count),
+               col_w);
     if (h->footer)
         bs_text_draw_wrapped(text, BS_FONT_REGULAR, FOOTER_SIZE, left, FOOTER_Y, width, FOOTER_SIZE * 1.3f, 1,
                              BS_ALIGN_LEFT, h->footer, BS_COLOR_TEXT_DIM);
+    /* The build line in the bottom corner, findable but not prominent
+     * (ticket 164): the core's text, only drawn here. */
+    if (h->version) {
+        float w = bs_text_width(text, BS_FONT_REGULAR, BS_HELP_VERSION_SIZE, h->version);
+        bs_help_version_place p = bs_help_version_place_for(w);
+        bs_text_draw(text, BS_FONT_REGULAR, BS_HELP_VERSION_SIZE, p.x, p.baseline, h->version, BS_COLOR_TEXT_DIM);
+    }
 }
