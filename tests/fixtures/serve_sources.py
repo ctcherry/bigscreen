@@ -42,12 +42,20 @@ left out of /movie, and while FILE lists any, history/since reports a
 movieFileDeleted event, so the next quick check escalates to a light sync:
 write an id into it while a Movie's page is open to see "No longer in the
 Library".
+
+--flaky-episodes SERIES_ID (the soak's not-presenting variant, ticket 192):
+every other /episode fetch of that Series fails with HTTP 503 (the first
+answers), and history/since reports an import into it dated now, so every
+quick check escalates to a light sync that asks for it again: Sonarr's
+syncs alternate between partial ("Can't get the Episodes of 1 Series") and
+whole (the Notice clears). Radarr gets the same event and light-syncs too.
 """
 
 import argparse
 import json
 import os
 import re
+import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -65,7 +73,11 @@ def main():
                     help="serve N copies of every Movie (new ids and tmdbIds), for big-library runs")
     ap.add_argument("--hide-movies", metavar="FILE",
                     help="leave out the Radarr ids listed in FILE (re-read on every request)")
+    ap.add_argument("--flaky-episodes", type=int, metavar="SERIES_ID",
+                    help="every other /episode fetch of this Series fails, and history/since names it")
     args = ap.parse_args()
+    flaky_fetches = [0]
+    flaky_lock = threading.Lock()
 
     with open(os.path.join(HERE, "radarr", "movie.json")) as f:
         base = json.load(f)
@@ -172,11 +184,21 @@ def main():
             if path == "/api/v3/episode":
                 query = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
                 sid = int(query.get("seriesId", ["0"])[0] or 0)
+                if args.flaky_episodes and sid == args.flaky_episodes:
+                    with flaky_lock:
+                        flaky_fetches[0] += 1
+                        fails = flaky_fetches[0] % 2 == 0
+                    if fails:
+                        return self.send(503, b"fixture: this Episode fetch fails on purpose", "text/plain")
                 body = episode_bodies.get(sid, b"[]")
                 return self.send(200, body, "application/json")
             hidden = hidden_ids()
             if path == "/api/v3/history/since":
                 events = [{"eventType": "movieFileDeleted", "date": "2026-01-01T00:00:00Z"}] if hidden else []
+                if args.flaky_episodes:
+                    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    events.append({"eventType": "downloadFolderImported", "date": now,
+                                   "seriesId": args.flaky_episodes})
                 return self.send(200, json.dumps(events).encode(), "application/json")
             if path == "/api/v3/movie" and hidden:
                 kept = [m for m in catalog if m["id"] not in hidden]

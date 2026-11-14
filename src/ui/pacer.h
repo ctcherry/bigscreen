@@ -83,5 +83,10 @@ double bs_pacer_requested_ms(const bs_pacer *p);
 /* Waits until the callback is answered or the monotonic deadline passes
  * (a deadline in the past just polls). True once answered. */
 bool bs_pacer_wait(bs_pacer *p, double deadline_ms);
+/* Drops the outstanding callbacks, unanswered. Only for the dev aid that
+ * hides the window and shows it again (BIGSCREEN_ACTIONS "hide:<ms>"):
+ * an unmapped surface's callbacks are never answered, and a remapped one
+ * presents nothing until it is drawn, so the loop would stay stalled. */
+void bs_pacer_forget(bs_pacer *p);
 
 #endif

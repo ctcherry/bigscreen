@@ -367,3 +367,10 @@ void bs_pacer_before_swap(bs_pacer *p, double now_ms)
 }
 
 bool bs_pacer_wait(bs_pacer *p, double deadline_ms) { return pump_until(p, deadline_ms, callback_answered); }
+
+void bs_pacer_forget(bs_pacer *p)
+{
+    for (int i = 0; i < p->count; i++)
+        wl_callback_destroy(p->callbacks[i]);
+    p->count = 0;
+}

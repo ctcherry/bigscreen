@@ -1,0 +1,7 @@
+# bigscreen: the display mode to put back (ADR 0006)
+version=1
+display=KYREL-AVR
+device=\\.\DISPLAY2
+width=1920
+height=1080
+refresh_mhz=60000

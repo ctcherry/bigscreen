@@ -93,6 +93,7 @@ typedef struct loop {
     char *dev_next;         /* where the next token starts in it */
     double dev_resume_ms;   /* DEV_SENDING: when the next token goes */
     long dev_rounds;        /* "repeat" tokens reached (a soak run) */
+    double dev_show_ms;     /* "hide:<ms>": when the hidden window is shown again; 0 = not hidden */
     double shot_ms;         /* DEV_FINISHING: when the shot was written */
     bs_keep_awake held;     /* what is kept awake now (keep_awake.h) */
     bs_devices *devices;    /* pads, mouse, the pointer's hiding (devices.c) */
@@ -682,7 +683,8 @@ static bool dev_size(loop *L, const char *tok)
  * "hold:right" / "release:right" (one edge), "key:Down" (a key tapped
  * through the key table), "keydown:Right" / "keyup:Right", the pointer's
  * "move:<x>:<y>", "wheel:<notches>:<x>:<y>" and "click:<x>:<y>" (above),
- * "size:<w>x<h>",
+ * "size:<w>x<h>", "hide:<ms>" (the window hidden, and shown again that
+ * much later by run(): the output stops presenting, UL-3),
  * "wait:<ms>", which sends the rest that much later, and "repeat", which
  * starts the list over on the next frame (a soak run: tests/e2e/soak.sh).
  * Returns once every token is sent (true) or at a wait or repeat (false). */
@@ -720,6 +722,13 @@ static bool send_dev_actions(loop *L, double now)
             ok = dev_pointer(L, tok);
         } else if (strncmp(tok, "size:", 5) == 0) {
             ok = dev_size(L, tok);
+        } else if (strncmp(tok, "hide:", 5) == 0) {
+            double ms = bs_dev_hide_ms(tok);
+            if ((ok = ms > 0 && L->dev_show_ms <= 0)) {
+                BS_LOG_I("ui", "BIGSCREEN_ACTIONS: the window hides for %.0f ms", ms);
+                L->dev_show_ms = now + ms;
+                SDL_HideWindow(L->window);
+            }
         } else if (strncmp(tok, "hold:", 5) == 0 && bs_action_from_name(tok + 5, &a)) {
             send_action(L, a, BS_ACTION_PRESS);
         } else if (strncmp(tok, "release:", 8) == 0 && bs_action_from_name(tok + 8, &a)) {
@@ -778,6 +787,8 @@ static bool dev_after_draw(loop *L, double now, bool settled)
 /* The screenshot dev aid's delayed shot: when it is due, or -1. */
 static double dev_shot_due_ms(const loop *L)
 {
+    if (L->dev_show_ms > 0)
+        return L->dev_show_ms; /* hidden: nothing draws, the script waits for it */
     if (L->dev == DEV_SENDING)
         return L->dev_resume_ms;
     if (L->dev == DEV_FINISHING)
@@ -977,6 +988,15 @@ static void run(loop *L)
             core_leave(L);
             if (!more)
                 break;
+        }
+        if (L->dev_show_ms > 0 && now >= L->dev_show_ms) {
+            /* "hide:<ms>" is over: the window comes back, the script with it. */
+            L->dev_show_ms = 0;
+            BS_LOG_I("ui", "BIGSCREEN_ACTIONS: the window shows again");
+            SDL_ShowWindow(L->window);
+            /* The callback asked before the hide never comes (pacer.h). */
+            bs_pacer_forget(L->pacer);
+            L->stalled = false;
         }
         if (L->dev == DEV_FINISHING && bs_dev_end_due(L->shot_ms, now, false))
             break; /* not drawing (hidden, stalled): the shot is written all the same */

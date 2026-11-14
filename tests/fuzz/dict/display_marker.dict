@@ -2,6 +2,8 @@
 "version=1"
 "display="
 "output="
+"device="
+"\\\\.\\DISPLAY"
 "width="
 "height="
 "refresh_mhz="

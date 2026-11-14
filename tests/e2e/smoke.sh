@@ -18,6 +18,15 @@
 # shot; instead tests/e2e/soak_curves.py checks the curves stay flat after
 # the warm-up.
 #
+# Scenario `soak-tv-off` (tests/e2e/soak.sh <bin> <src> <s> soak-tv-off):
+# the soak's round, then the output stops presenting (BIGSCREEN_ACTIONS
+# "hide:<ms>": the window hidden and shown again) on Home and twice during
+# a film, once for less than the not-presenting grace and once for more
+# (the film pauses; UL-3, ticket 166); and Sonarr's syncs alternate
+# between partial and whole (ticket 192): the fixture's --flaky-episodes
+# fails every other Episode fetch of one Series and names it in every
+# history/since, with quick_check_interval at its 1-minute floor.
+#
 # It never touches the desktop session it was started from: DISPLAY,
 # WAYLAND_DISPLAY and DBUS_SESSION_BUS_ADDRESS are unset first; KWin runs
 # --virtual on its own D-Bus session (dbus-run-session); HOME, the XDG
@@ -78,7 +87,7 @@ idle-sync)
     SIZE=1280x720
     IDLE_MAX_FRAMES=40 # the first frames and their fade-ins; ~22 seen
     ;;
-soak)
+soak | soak-tv-off)
     # One round from Home back to Home: the Movies grid, its first Movie's
     # page and back, the grid to its end and back (every card's art); that
     # Movie plays (the overlay; "Stop watching?" answered with Stop); the
@@ -88,7 +97,23 @@ soak)
     ACTIONS="wait:300,left,down,select,wait:800,first,wait:400,select,wait:800,back,wait:600,last,wait:800,first,wait:600"
     ACTIONS+=",select,wait:800,select,wait:1500,down,wait:800,back,wait:600,back,wait:600,right,select,wait:1200,back,wait:600"
     ACTIONS+=",left,down,select,wait:800,last,wait:800,first,wait:400,select,wait:800,back,wait:600"
-    ACTIONS+=",search,wait:600,text:the,wait:800,key:Backspace,text:e,wait:800,back,wait:400,home,wait:800,repeat"
+    ACTIONS+=",search,wait:600,text:the,wait:800,key:Backspace,text:e,wait:800,back,wait:400,home,wait:800"
+    if [ "$SCENARIO" = soak-tv-off ]; then
+        # Home hidden (no film: nothing to pause); then the first Movie
+        # plays, hidden for 2.5 s (back inside the 5 s grace: it plays
+        # on) and for 7.5 s (the grace ends: paused, the overlay up once
+        # it presents again); Play/Pause plays it on; stopped as above.
+        # A wait's time runs while hidden, and the script resumes with the
+        # first frame after: "hide:N,wait:N,wait:M" waits M once shown.
+        ACTIONS+=",hide:3000,wait:3000,wait:1500"
+        ACTIONS+=",left,down,select,wait:800,first,wait:400,select,wait:800,select,wait:1500"
+        ACTIONS+=",hide:2500,wait:2500,wait:3000,hide:7500,wait:7500,wait:2500,play_pause,wait:4000"
+        ACTIONS+=",down,wait:800,back,wait:600,back,wait:600,right,select,wait:1200,back,wait:600"
+        ACTIONS+=",home,wait:800"
+        FIXTURE_ARGS=(--flaky-episodes 103)
+        CONFIG_TOP='quick_check_interval = "1m"'
+    fi
+    ACTIONS+=",repeat"
     SIZE=1280x720
     SOAK_S=${BS_SOAK_SECONDS:-1800}
     SOAK_EVERY=${BS_SOAK_EVERY:-5}
@@ -217,7 +242,8 @@ SAN_ENV=(ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}abort_on_error=0:halt_on_e
 MC_NAME=smoke
 . "$SRC/tools/mpv-check-common.sh"
 PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-PYTHONDONTWRITEBYTECODE=1 start_group python3 "$SRC/tests/fixtures/serve_sources.py" --port "$PORT" >"$E/fixture.log" 2>&1
+PYTHONDONTWRITEBYTECODE=1 start_group python3 "$SRC/tests/fixtures/serve_sources.py" --port "$PORT" \
+    ${FIXTURE_ARGS[@]+"${FIXTURE_ARGS[@]}"} >"$E/fixture.log" 2>&1
 up=0
 for i in $(seq 100); do
     python3 -I -c "import urllib.request as u; u.urlopen('http://127.0.0.1:$PORT/api/v3/system/status')" \
@@ -228,6 +254,10 @@ done
 echo "not a video" >"$E/standin.mkv"
 mc_link_share "$PORT" "$E/share" "$E/standin.mkv" || { fail "couldn't make the share"; exit 1; }
 mc_config "$E/config.toml" "$PORT" "$E/share/movies" "$E/share/tv"
+if [ -n "${CONFIG_TOP:-}" ]; then
+    { printf '%s\n' "$CONFIG_TOP"; cat "$E/config.toml"; } >"$E/config.new" && mv "$E/config.new" "$E/config.toml"
+    chmod 600 "$E/config.toml"
+fi
 
 # The catalog and art, headless.
 env "${SAN_ENV[@]}" timeout -k 5 120 "$BIN" --config "$E/config.toml" --sync-once >"$E/sync.log" 2>&1

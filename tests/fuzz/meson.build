@@ -11,6 +11,7 @@ fuzz_targets = {
   'sonarr_episodes': {'deps': [core_dep]},
   'record_json': {'deps': [core_dep]},
   'config': {'deps': [core_dep]},
+  'keys_line': {'deps': [core_dep]},
   'display_marker': {'deps': [display_shared_dep]},
   # The pure part of src/ui/hdmi_eld.c, without the rest of the UI library.
   'hdmi_eld': {'deps': [], 'sources': files('../../src/ui/hdmi_eld.c')},

@@ -57,6 +57,20 @@ static void test_a_list_starts_over_at_repeat(void)
     CHECK(strcmp(list, script) == 0);
 }
 
+/* "hide:<ms>" (the soak's not-presenting variant): how long the window
+ * stays hidden; anything else is not one. */
+static void test_hide_takes_its_milliseconds(void)
+{
+    CHECK(bs_dev_hide_ms("hide:7000") == 7000);
+    CHECK(bs_dev_hide_ms("hide:1.5") == 1.5);
+    CHECK(bs_dev_hide_ms("hide:") < 0);
+    CHECK(bs_dev_hide_ms("hide:0") < 0);
+    CHECK(bs_dev_hide_ms("hide:-5") < 0);
+    CHECK(bs_dev_hide_ms("hide:5s") < 0);
+    CHECK(bs_dev_hide_ms("hide") < 0);
+    CHECK(bs_dev_hide_ms("wait:500") < 0);
+}
+
 static void test_an_empty_list_has_no_tokens(void)
 {
     char list[] = " , ";
@@ -92,6 +106,7 @@ int main(void)
     RUN(test_tokens_split_at_commas_and_spaces);
     RUN(test_a_list_resumes_after_a_wait);
     RUN(test_a_list_starts_over_at_repeat);
+    RUN(test_hide_takes_its_milliseconds);
     RUN(test_an_empty_list_has_no_tokens);
     RUN(test_the_shot_delay_applies_with_or_without_actions);
     RUN(test_a_run_ends_on_a_settled_frame_after_its_shot);

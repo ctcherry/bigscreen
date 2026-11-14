@@ -105,4 +105,5 @@ void bs_pacer_after_swap(bs_pacer *p)
 
 bool bs_pacer_pending(const bs_pacer *p) { return false; }
 double bs_pacer_requested_ms(const bs_pacer *p) { return 0; }
+void bs_pacer_forget(bs_pacer *p) { (void)p; }
 bool bs_pacer_wait(bs_pacer *p, double deadline_ms) { return true; }
