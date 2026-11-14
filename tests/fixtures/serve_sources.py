@@ -35,6 +35,15 @@ of three landscape fanarts, and a clearlogo for four of them. An image is
 the Series' when its id is a Series id, else the Movie's (copies included).
 --slow-art <ms> delays each image, to watch posters fade in.
 
+The bench library (ticket 250; tools/bench-fixture.sh serves it):
+--copies N serves N copies of every Movie (new ids, tmdbIds and titles;
+--copies 11 is 572 Movies), and --recent N gives the first N Movies with a
+file an Arrival in the last N hours (`added` and movieFile.dateAdded), so
+Home has a Recently Added Movies row of N cards; the others keep their 2025
+dates. --now SECONDS is the Unix time those count back from (default: the
+clock), and --dump-movies prints the /movie answer and exits
+(tests/core/test_bench_fixture.c).
+
 /api/v3/history/since (the quick check) answers [] for both sources, so a
 long-running window sees nothing new. --hide-movies FILE (dev, ticket 17):
 the Radarr ids listed in FILE (one per line, re-read on every request) are
@@ -65,24 +74,14 @@ import sonarr_fixture
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--port", type=int, default=7878)
-    ap.add_argument("--slow-art", type=int, default=0, metavar="MS")
-    ap.add_argument("--copies", type=int, default=1, metavar="N",
-                    help="serve N copies of every Movie (new ids and tmdbIds), for big-library runs")
-    ap.add_argument("--hide-movies", metavar="FILE",
-                    help="leave out the Radarr ids listed in FILE (re-read on every request)")
-    ap.add_argument("--flaky-episodes", type=int, metavar="SERIES_ID",
-                    help="every other /episode fetch of this Series fails, and history/since names it")
-    args = ap.parse_args()
-    flaky_fetches = [0]
-    flaky_lock = threading.Lock()
-
+def build_movies(copies, recent, now):
+    """The /movie answer: radarr/movie.json `copies` times, varied by id
+    (above), the first `recent` Movies with a file arrived in the hours
+    before `now` (Unix seconds)."""
     with open(os.path.join(HERE, "radarr", "movie.json")) as f:
         base = json.load(f)
     catalog = []
-    for c in range(args.copies):
+    for c in range(copies):
         for m in base:
             m = json.loads(json.dumps(m))
             if c:
@@ -105,6 +104,42 @@ def main():
         if i % 4 == 0:
             images.append({"coverType": "clearlogo", "url": "/MediaCover/%d/clearlogo.png?lastWrite=1700000000" % i})
         m["images"] = images
+    recent_left = recent
+    for m in catalog:
+        if recent_left <= 0:
+            break
+        if m.get("movieFile"):
+            # An hour apart, newest first; a Movie's Arrival is its file's dateAdded.
+            added = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 3600 * (recent - recent_left + 1)))
+            m["added"] = added
+            m["movieFile"]["dateAdded"] = added
+            recent_left -= 1
+    return catalog
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=7878)
+    ap.add_argument("--slow-art", type=int, default=0, metavar="MS")
+    ap.add_argument("--copies", type=int, default=1, metavar="N",
+                    help="serve N copies of every Movie (new ids and tmdbIds), for big-library runs")
+    ap.add_argument("--hide-movies", metavar="FILE",
+                    help="leave out the Radarr ids listed in FILE (re-read on every request)")
+    ap.add_argument("--recent", type=int, default=0, metavar="N",
+                    help="the first N Movies with a file arrived in the last N hours (Home's Recently Added row)")
+    ap.add_argument("--now", type=float, default=None, metavar="SECONDS",
+                    help="the Unix time --recent counts back from (default: the clock)")
+    ap.add_argument("--dump-movies", action="store_true", help="print the /movie answer and exit")
+    ap.add_argument("--flaky-episodes", type=int, metavar="SERIES_ID",
+                    help="every other /episode fetch of this Series fails, and history/since names it")
+    args = ap.parse_args()
+    flaky_fetches = [0]
+    flaky_lock = threading.Lock()
+
+    catalog = build_movies(args.copies, args.recent, time.time() if args.now is None else args.now)
+    if args.dump_movies:
+        print(json.dumps(catalog))
+        return
     movies = json.dumps(catalog).encode()
     art = os.path.join(HERE, "radarr", "art")
     sonarr_art = os.path.join(HERE, "sonarr", "art")

@@ -119,6 +119,31 @@ test('test_bench_grid',
   ),
   suite: 'core',
 )
+# Ticket 250: the bench library (tools/bench-fixture.sh) through the real
+# core: a Home row home-scroll can scroll, and a grid as long as
+# winbox's. Its Movies come from serve_sources.py --dump-movies with
+# the script's settings, dated back from the fake Clock's wall time
+# (harness's 1794182400000 ms), so only where python3 runs the build
+# (not under Wine: the JSON's path is the build machine's).
+bench_fixture_python = find_program('python3', required: false)
+if bench_fixture_python.found() and host_system != 'windows'
+  bench_movies_json = custom_target('bench_movies_json',
+    output: 'bench_movies.json',
+    input: files('fixtures/serve_sources.py'),
+    command: [bench_fixture_python, '-B', '@INPUT@', '--dump-movies', '--copies', '11', '--recent', '13',
+              '--now', '1794182400'],
+    capture: true,
+  )
+  test('test_bench_fixture',
+    executable('test_bench_fixture', files('core/test_bench_fixture.c'),
+      include_directories: src_inc,
+      link_with: test_support_core,
+      dependencies: [test_support_core_dep, sqlite_dep, ui_math_dep],
+    ),
+    args: [bench_movies_json],
+    suite: 'core',
+  )
+endif
 # Ticket 166: not presenting, driven also through the loop's rule
 # (src/ui/loop_rules.c, pure) as loop.c calls the core.
 test('test_not_presenting',
