@@ -119,3 +119,24 @@ mc_wine_watchdog() {
         hang="no quit within $((QUIT_AFTER_MS / 1000 + EXIT_S)) s of the first frame (loop stuck?)"
     fi
 }
+
+# mc_runtime_dir <socket name>: sets RT to a new private (0700) runtime dir
+# for check-mpv-dr.sh's nested KWin and app, so the app's instance lock and
+# socket (bigscreen.lock, bigscreen.sock) never meet a native bigscreen
+# running from the desktop's XDG_RUNTIME_DIR. Under TMPDIR when the longer
+# of "$RT/<socket name>" and "$RT/bigscreen.sock" stays inside a socket's
+# path limit with room to spare, else under /tmp. The audio server's
+# sockets (pipewire-0, pulse/) are linked in from XDG_RUNTIME_DIR, so mpv
+# plays to the same server as before; nothing else is.
+mc_runtime_dir() {
+    local base=${TMPDIR:-/tmp} n=${#1} f
+    [ "$n" -ge 14 ] || n=14 # bigscreen.sock
+    [ $((${#base} + 14 + n)) -le 100 ] || base=/tmp # 14: "/bs-rt.XXXXXX/"
+    RT=$(mktemp -d "$base/bs-rt.XXXXXX") || return 1
+    chmod 700 "$RT" || return 1
+    for f in pipewire-0 pulse; do
+        if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -e "$XDG_RUNTIME_DIR/$f" ]; then
+            ln -s "$XDG_RUNTIME_DIR/$f" "$RT/$f" || return 1
+        fi
+    done
+}

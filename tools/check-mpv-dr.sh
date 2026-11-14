@@ -35,7 +35,10 @@
 #     flock -o $BIGSCREEN_BENCH_LOCK (default $XDG_RUNTIME_DIR/bigscreen-bench.lock);
 #   - writes a fixture config (hwdec=no, vd-lavc-threads=4, log_level debug)
 #     whose [[path_map]] sends every fixture file to the clip, in private XDG
-#     folders; never reads your config or media;
+#     folders; never reads your config or media; KWin and bigscreen get a
+#     private XDG_RUNTIME_DIR (0700, short for the socket path limit; only
+#     the audio sockets linked in), so a bigscreen already open on the
+#     desktop neither holds the run's instance lock nor gets raised;
 #   - runs bigscreen on the NVIDIA GPU through PRIME offload
 #     (__EGL_VENDOR_LIBRARY_FILENAMES) when there is one, else DRI_PRIME=1 on
 #     an AMD GPU; if the GL renderer is neither NVIDIA nor AMD, mpv never
@@ -116,7 +119,7 @@ BIN=$(realpath "$BIN")
 # ---- The run folder and the teardown ----------------------------------------
 RUN=$(mktemp -d "${TMPDIR:-/tmp}/bigscreen-dr.XXXXXX") || die "can't make a temp folder"
 PIDS=$RUN/pids
-DRS= FX= BP=
+DRS= FX= BP= RT=
 kill_tree_of_run() { # bigscreen: the supervisor and its forked app
     [ -n "$BP" ] || return 0
     local c
@@ -135,6 +138,7 @@ cleanup() {
         wait "$DRS" 2>/dev/null
     fi
     if [ -n "$FX" ]; then kill "$FX" 2>/dev/null; wait "$FX" 2>/dev/null; fi
+    [ -n "$RT" ] && rm -rf "$RT"
     if [ $KEEP = 1 ]; then echo "check-mpv-dr: kept $RUN" >&2; else rm -rf "$RUN"; fi
     [ $CLEAN_CACHE = 1 ] && rm -rf "$CACHE"
 }
@@ -173,22 +177,24 @@ mc_start_fixture "$ROOT" "$RUN/fixture.log" || die "the fixture didn't start (se
 echo "fixture $FX" >>"$PIDS"
 X=$RUN/xdg
 mkdir -p "$X/config" "$X/data" "$X/cache" "$X/state" "$RUN/share"
+SOCK=bs-drcheck-$$
+mc_runtime_dir "$SOCK" || die "can't make a private runtime dir"
 CFG=$RUN/config.toml
 mc_config "$CFG" "$PORT" "$RUN/share/movies" "$RUN/share/tv"
 mc_link_share "$PORT" "$RUN/share" "$CLIP" || die "couldn't list the fixture's files"
-XDG_ENV=(XDG_CONFIG_HOME=$X/config XDG_DATA_HOME=$X/data XDG_CACHE_HOME=$X/cache XDG_STATE_HOME=$X/state)
+XDG_ENV=(XDG_CONFIG_HOME=$X/config XDG_DATA_HOME=$X/data XDG_CACHE_HOME=$X/cache XDG_STATE_HOME=$X/state
+         XDG_RUNTIME_DIR=$RT)
 env "${XDG_ENV[@]}" "$BIN" --config "$CFG" --sync-once >"$RUN/sync.log" 2>&1 || die "--sync-once failed (see $RUN/sync.log; --keep keeps it)"
 cp -a "$X/data" "$RUN/data.pristine"
 cp -a "$X/state" "$RUN/state.pristine"
 
 # ---- The nested KWin ------------------------------------------------------------
-SOCK=bs-drcheck-$$
-dbus-run-session -- sh -c 'exec env -u WAYLAND_DISPLAY -u DISPLAY kwin_wayland --virtual --width 1920 --height 1080 --socket "$1" --no-lockscreen' \
+XDG_RUNTIME_DIR=$RT dbus-run-session -- sh -c 'exec env -u WAYLAND_DISPLAY -u DISPLAY kwin_wayland --virtual --width 1920 --height 1080 --socket "$1" --no-lockscreen' \
     sh "$SOCK" >"$RUN/kwin.log" 2>&1 &
 DRS=$!
 echo "dbus-run-session $DRS" >>"$PIDS"
-for i in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/$SOCK" ] && break; sleep 0.1; done
-[ -S "$XDG_RUNTIME_DIR/$SOCK" ] || die "the nested KWin didn't start (see $RUN/kwin.log)"
+for i in $(seq 100); do [ -S "$RT/$SOCK" ] && break; sleep 0.1; done
+[ -S "$RT/$SOCK" ] || die "the nested KWin didn't start (see $RUN/kwin.log)"
 
 # ---- The rounds ------------------------------------------------------------------
 PIN=()

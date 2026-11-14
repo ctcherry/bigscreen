@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The verdicts of tools/check-mpv-dr.sh and tools/check-mpv-wine.sh, run on
-# canned logs and times (the scripts themselves need a GPU, Wine and a
-# nested KWin). Sources tools/mpv-check-common.sh.
+# canned logs and times, and check-mpv-dr.sh's private runtime dir (the
+# scripts themselves need a GPU, Wine and a nested KWin). Sources
+# tools/mpv-check-common.sh.
 #
 #   tests/tools/test_mpv_check_verdict.sh <path to mpv-check-common.sh>
 set -uo pipefail
@@ -66,6 +67,34 @@ expect "wine: no quit after the first frame" \
 expect "wine: stuck for good" \
     "no quit within 27 s of the first frame (loop stuck?)" "$(wd 10.0 "" 3600)"
 expect "wine: the quit came before the first frame" "no exit 20 s after the quit" "$(wd "" 5.0 25.0)"
+
+# ---- check-mpv-dr.sh: the private runtime dir (Codex BX-7) -------------------
+# A desktop runtime dir with a native bigscreen's lock and the audio sockets.
+desk=$tmp/desk
+mkdir -p "$desk/pulse" "$tmp/t"
+: >"$desk/bigscreen.lock"
+: >"$desk/pipewire-0"
+rt_case() { # <what> <TMPDIR>: RT is new, 0700, short, holds only the audio links
+    local what=$1 base
+    RT=
+    TMPDIR=$2 XDG_RUNTIME_DIR=$desk mc_runtime_dir bs-drcheck-123456 || { fail "$what: mc_runtime_dir failed"; return; }
+    base=$2; [ $((${#base} + 14 + 17)) -le 100 ] || base=/tmp
+    case $RT in "$base"/bs-rt.*) ok "$what: under $base" ;; *) fail "$what: RT=$RT, not under $base" ;; esac
+    expect "$what: mode" 700 "$(stat -c %a "$RT")"
+    [ $((${#RT} + 1 + 17)) -lt 108 ] && ok "$what: socket path fits" || fail "$what: $RT is too long for a socket"
+    expect "$what: contents" "pipewire-0 pulse" "$(cd "$RT" && echo *)"
+    expect "$what: pulse is the desktop's" "$desk/pulse" "$(readlink "$RT/pulse")"
+    rm -rf -- "$RT"
+}
+rt_case "rt: a short TMPDIR" "$tmp/t"
+long=$tmp/t/$(printf 'x%.0s' $(seq 90))
+mkdir -p "$long"
+rt_case "rt: a TMPDIR too long for a socket" "$long"
+# Without audio sockets on the desktop, nothing is linked.
+RT=
+XDG_RUNTIME_DIR=$tmp/t TMPDIR=$tmp/t mc_runtime_dir s
+expect "rt: no audio sockets" "*" "$(cd "$RT" && echo *)"
+rm -rf -- "$RT"
 
 if [ $fails -gt 0 ]; then echo "$fails failed"; exit 1; fi
 echo "all passed"
