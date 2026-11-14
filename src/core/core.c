@@ -1202,6 +1202,10 @@ static void sync_source_problem(void *ctx, bs_source_kind kind, const char *reas
 }
 static void sync_source_recovered(void *ctx, bs_source_kind kind) { bs_core_source_recovered(ctx, kind); }
 static void sync_source_empty(void *ctx, bs_source_kind kind) { bs_core_source_empty(ctx, kind); }
+static void sync_source_partial(void *ctx, bs_source_kind kind, size_t failed, const char *reason)
+{
+    bs_core_source_partial(ctx, kind, failed, reason);
+}
 static void sync_source_synced(void *ctx, bs_source_kind kind)
 {
     bs_core *core = ctx;
@@ -1223,6 +1227,7 @@ static bs_sync_runner *new_sync_runner(bs_core *core)
                                                           .source_problem = sync_source_problem,
                                                           .source_recovered = sync_source_recovered,
                                                           .source_empty = sync_source_empty,
+                                                          .source_partial = sync_source_partial,
                                                           .source_synced = sync_source_synced,
                                                           .first_step = sync_first_step});
 }

@@ -34,6 +34,11 @@ typedef struct bs_sync_runner_callbacks {
     /* A source failed a check (one sentence), or passed one. */
     void (*source_problem)(void *ctx, bs_source_kind kind, const char *reason);
     void (*source_recovered)(void *ctx, bs_source_kind kind);
+    /* A Sonarr sync was stored, but the Episodes of `failed` Series
+     * couldn't be fetched (`reason`: the first failure's sentence). The
+     * sync time isn't recorded and the source isn't recovered: that waits
+     * for a sync with no failed fetch. */
+    void (*source_partial)(void *ctx, bs_source_kind kind, size_t failed, const char *reason);
     /* A source that had Titles reported none, and the reply is held
      * (catalog_sync.h): the library stays until it says so again. */
     void (*source_empty)(void *ctx, bs_source_kind kind);

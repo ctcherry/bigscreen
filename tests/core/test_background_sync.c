@@ -1633,6 +1633,90 @@ static void test_a_waiting_commit_survives_closing_the_core(void)
     test_env_free(env);
 }
 
+/* ---- A Sonarr sync with failed Episode fetches (code review KD-05) ---------------- */
+
+#define EPISODES_TIMED_OUT                                                                                         \
+    "Sonarr at http://sonarr.test:8989 didn't answer within 120 seconds. Check sonarr.url and that Sonarr is "    \
+    "running."
+
+static void test_a_first_launch_whose_episode_fetches_all_fail_raises_the_notice(void)
+{
+    test_env *env = test_env_new();
+    fake_series two[] = {series(1, 81, "One", 1, 50), series(2, 82, "Two", 1, 50)};
+    char *u1 = fake_sonarr_episodes_url(1), *u2 = fake_sonarr_episodes_url(2);
+    fake_sonarr_serve(&env->http, two, 2);
+    fake_http_fail(&env->http, u1, BS_HTTP_TIMEOUT);
+    fake_http_fail(&env->http, u2, BS_HTTP_TIMEOUT);
+    fake_radarr_serve_movies(&env->http, NULL, 0);
+    history(env, "[]", "[]");
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    CHECK_INT(top_kind(core), BS_SCREEN_home);
+    CHECK_STR(notice(core, "source:sonarr"), "Can't get the Episodes of 2 Series from Sonarr. " EPISODES_TIMED_OUT);
+    /* No whole sync is on record: the next launch is still a first one. */
+    CHECK_INT(last_sync_of(env, "sonarr"), NO_ROW);
+    free(u1);
+    free(u2);
+    test_env_free(env);
+}
+
+static void test_one_failing_series_keeps_the_last_sync_time_and_the_notice_until_a_clean_sync(void)
+{
+    test_env *env = test_env_new();
+    fake_series two[] = {series(1, 81, "One", 1, 50), series(2, 82, "Two", 1, 50)};
+    start_with(env, two, 2);
+    int64_t synced = last_sync_of(env, "sonarr");
+    CHECK(synced > 0);
+    CHECK(notice(env->core, "source:sonarr") == NULL);
+    /* History names Series 1, and its Episode fetch times out. */
+    char *u1 = fake_sonarr_episodes_url(1);
+    fake_http_fail(&env->http, u1, BS_HTTP_TIMEOUT);
+    sonarr_quick_check(env, NAMES_SERIES_1);
+    CHECK_INT(calls(env, u1), 2);
+    CHECK_INT(last_sync_of(env, "sonarr"), synced);
+    CHECK_STR(notice(env->core, "source:sonarr"),
+              "Can't get the Episodes of 1 Series from Sonarr. Showing your library as of 15 minutes ago. "
+              EPISODES_TIMED_OUT);
+    /* The retry fails too: the Notice stays as it was, and so does the time. */
+    advance(env, QUICK);
+    CHECK_INT(calls(env, u1), 3);
+    CHECK_INT(last_sync_of(env, "sonarr"), synced);
+    CHECK_STR(notice(env->core, "source:sonarr"),
+              "Can't get the Episodes of 1 Series from Sonarr. Showing your library as of 15 minutes ago. "
+              EPISODES_TIMED_OUT);
+    /* Sonarr serves it again: the next sync is whole and clears it. */
+    fake_sonarr_serve(&env->http, two, 2);
+    advance(env, QUICK);
+    CHECK_INT(calls(env, u1), 4);
+    CHECK(last_sync_of(env, "sonarr") > synced);
+    CHECK(notice(env->core, "source:sonarr") == NULL);
+    free(u1);
+    test_env_free(env);
+}
+
+static void test_a_partial_sync_keeps_a_can_t_reach_notice_that_is_up(void)
+{
+    test_env *env = test_env_new();
+    fake_series two[] = {series(1, 81, "One", 1, 50), series(2, 82, "Two", 1, 50)};
+    start_with(env, two, 2);
+    /* A light sync can't reach Sonarr at all. */
+    fake_http_fail(&env->http, FAKE_SONARR_SERIES_URL, BS_HTTP_CONNECT_FAILED);
+    sonarr_quick_check(env, NAMES_SERIES_1);
+    const char *sentence = notice(env->core, "source:sonarr");
+    CHECK(sentence != NULL && strncmp(sentence, "Can't reach Sonarr.", 19) == 0);
+    char *before = bs_xstrdup(sentence ? sentence : "");
+    /* The retry reaches it, but Series 1's Episodes still fail. */
+    char *u1 = fake_sonarr_episodes_url(1);
+    fake_sonarr_serve(&env->http, two, 2);
+    fake_http_fail(&env->http, u1, BS_HTTP_TIMEOUT);
+    advance(env, QUICK);
+    CHECK_INT(calls(env, u1), 2);
+    CHECK_STR(notice(env->core, "source:sonarr"), before);
+    free(before);
+    free(u1);
+    test_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_a_quick_check_asks_both_sources_for_history_every_15_minutes);
@@ -1695,5 +1779,8 @@ int main(void)
     RUN(test_a_sweep_due_during_playback_runs_after_it);
     RUN(test_a_sync_in_flight_when_a_film_starts_commits_at_the_next_pause);
     RUN(test_a_waiting_commit_survives_closing_the_core);
+    RUN(test_a_first_launch_whose_episode_fetches_all_fail_raises_the_notice);
+    RUN(test_one_failing_series_keeps_the_last_sync_time_and_the_notice_until_a_clean_sync);
+    RUN(test_a_partial_sync_keeps_a_can_t_reach_notice_that_is_up);
     return test_report();
 }

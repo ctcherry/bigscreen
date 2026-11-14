@@ -24,7 +24,7 @@
  * not fetched twice. A source with no good sync in the run has no sample
  * checked (its own Notice is up).
  *
- * Notice keys: "source:<sonarr|radarr>" (also used by a failed sync),
+ * Notice keys: "source:<sonarr|radarr>" (also used by a failed or partial sync),
  * "rootfolders:<source>", "pathmap:<source>:<folder or file>",
  * "sample:<source>:<folder>", and "media-share" (the Media Share isn't
  * available; ticket 21's Play probe raises and clears the same key, with
@@ -52,6 +52,13 @@ void bs_core_source_problem(bs_core *core, bs_source_kind kind, const char *reas
  * "Radarr says it has no Movies. Showing your library as of 2 hours ago.
  * If it says the same at the next check, bigscreen will show none." */
 void bs_core_source_empty(bs_core *core, bs_source_kind kind);
+/* A Sonarr sync was stored, but the Episodes of `failed` Series couldn't
+ * be fetched: the same Notice, unless it is already up: "Can't get the
+ * Episodes of 2 Series from Sonarr. Showing your library as of 2 hours
+ * ago. <reason>", or without a last whole sync on record "Can't get the
+ * Episodes of 2 Series from Sonarr. <reason>". It clears at the first sync
+ * with no failed fetch (code review KD-05). */
+void bs_core_source_partial(bs_core *core, bs_source_kind kind, size_t failed, const char *reason);
 /* A sync worked: that Notice clears. */
 void bs_core_source_recovered(bs_core *core, bs_source_kind kind);
 

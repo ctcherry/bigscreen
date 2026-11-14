@@ -13,6 +13,7 @@
 void bs_sync_result_clear(bs_sync_result *result)
 {
     free(result->error);
+    free(result->episodes_error);
     bs_ptr_list_clear(&result->changed, free);
     *result = (bs_sync_result){0};
 }
@@ -150,6 +151,7 @@ typedef struct wanted_series {
     size_t series; /* index into bs_sonarr_sync.series */
     bool answered;
     bool ok;
+    char *error; /* why the fetch failed, when answered && !ok */
     bs_episode_list episodes;
 } wanted_series;
 
@@ -232,9 +234,11 @@ void bs_sync_sonarr_episodes_apply(bs_sonarr_sync *sync, size_t i, bs_http_respo
     w->answered = true;
     bs_source_reply reply;
     w->ok = bs_sonarr_episodes_from_response(&sync->client, s->sonarr_id, s->key, response, &w->episodes, &reply);
-    if (!w->ok)
+    if (!w->ok) {
         BS_LOG_W("sync", "Sonarr: \"%s\" keeps its last good Episodes: %s", s->title,
                  reply.message ? reply.message : "its Episodes couldn't be fetched");
+        w->error = bs_xstrdup(reply.message ? reply.message : "Its Episodes couldn't be fetched.");
+    }
     bs_source_reply_clear(&reply);
 }
 
@@ -286,7 +290,9 @@ void bs_sync_sonarr_commit(bs_sonarr_sync *sync, sqlite3 *db, int64_t now_ms, bs
             out->episode_count += w->episodes.count;
             continue;
         }
-        out->episodes_failed++;
+        /* The first failure's reason goes to the Notice (sync_runner.c). */
+        if (!out->episodes_failed++)
+            out->episodes_error = bs_xstrdup(w->error ? w->error : "Its Episodes couldn't be fetched.");
         bs_series *s = &sync->series.items[w->series];
         free(s->stats);
         s->stats = NULL;
@@ -336,8 +342,10 @@ void bs_sync_sonarr_free(bs_sonarr_sync *sync)
 {
     if (!sync)
         return;
-    for (size_t i = 0; i < sync->wanted_count; i++)
+    for (size_t i = 0; i < sync->wanted_count; i++) {
         bs_episode_list_clear(&sync->wanted[i].episodes);
+        free(sync->wanted[i].error);
+    }
     free(sync->wanted);
     bs_series_list_clear(&sync->series);
     free(sync);
