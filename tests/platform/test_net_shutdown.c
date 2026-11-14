@@ -8,9 +8,10 @@
  * counts how deep the `done` callbacks nest. Then (finding PL-4) a
  * pipeline destroyed while a worker is part way into a submit, with
  * downloads in flight and more waiting, and a submit after the final
- * shutdown at exit. */
+ * shutdown at exit, also from two threads at once (finding Codex R2N-2). */
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -241,6 +242,65 @@ static void test_a_submit_after_the_final_shutdown_is_cancelled_without_starting
     CHECK_INT(atomic_load(&max_depth), 1);
 }
 
+/* ---- Two threads submitting after the final shutdown (Codex R2N-2) -------- */
+
+#define LATE_ROUNDS 20000
+
+typedef struct late_ctx {
+    pthread_t submitter;
+    bool done, wrong_thread;
+} late_ctx;
+
+typedef struct late_thread {
+    pthread_barrier_t *start;
+    int early, wrong;
+} late_thread;
+
+static void late_done(void *ctx, bs_http_response *r)
+{
+    late_ctx *c = ctx;
+    c->wrong_thread = !pthread_equal(pthread_self(), c->submitter);
+    c->done = true;
+    bs_http_response_clear(r);
+}
+
+/* Each submit's `done` must have run, on this thread, when it returns;
+ * the other thread's cancel loop must never take it. */
+static void *late_submitter(void *arg)
+{
+    late_thread *lt = arg;
+    bs_http_request q = {.url = "http://127.0.0.1:1/late", .timeout_ms = 60000};
+    pthread_barrier_wait(lt->start);
+    for (int i = 0; i < LATE_ROUNDS; i++) {
+        late_ctx *c = bs_xcalloc(1, sizeof *c);
+        c->submitter = pthread_self();
+        bs_net_submit(&q, "image/*", late_done, c);
+        if (!c->done) {
+            lt->early++;
+            continue; /* leaked: the other thread may still call into it */
+        }
+        lt->wrong += c->wrong_thread;
+        free(c);
+    }
+    return NULL;
+}
+
+/* After the one above (the final shutdown has run). */
+static void test_two_threads_submitting_after_the_final_shutdown_each_cancel_their_own(void)
+{
+    pthread_barrier_t start;
+    pthread_barrier_init(&start, NULL, 2);
+    late_thread a = {.start = &start}, b = {.start = &start};
+    pthread_t ta, tb;
+    pthread_create(&ta, NULL, late_submitter, &a);
+    pthread_create(&tb, NULL, late_submitter, &b);
+    pthread_join(ta, NULL);
+    pthread_join(tb, NULL);
+    pthread_barrier_destroy(&start);
+    CHECK_INT(a.early + b.early, 0);
+    CHECK_INT(a.wrong + b.wrong, 0);
+}
+
 int main(void)
 {
     listener = cli_os_listen(&port);
@@ -248,6 +308,7 @@ int main(void)
     RUN(test_destroying_the_pipeline_with_thousands_waiting_starts_no_more_downloads);
     RUN(test_destroying_the_pipeline_mid_submit_leaves_no_download_behind);
     RUN(test_a_submit_after_the_final_shutdown_is_cancelled_without_starting_the_thread);
+    RUN(test_two_threads_submitting_after_the_final_shutdown_each_cancel_their_own);
     cli_os_close(listener);
     return test_report();
 }
