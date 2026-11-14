@@ -49,6 +49,7 @@
 #include "ui/atlas_alloc.h"
 #include "ui/face_table.h"
 #include "ui/gfx.h"
+#include "ui/gfx_testing.h"
 #include "ui/grid_layout.h"
 #include "ui/loop_rules.h"
 #include "ui/program_cache.h"
@@ -404,6 +405,35 @@ static void case_base_link_fails(void)
     }
     free(px);
     glDeleteTextures(1, &red);
+}
+
+/* ---- gfx: the warm-up keeps what it links (Codex R4A-1) -------------------- */
+
+/* bs_gfx_prewarm run to the end, then every list it warmed drawn (looked up
+ * in the program cache, as base_emit does) twice: none is built again. The
+ * cache once held fewer programs than the list had signatures, so the last
+ * one warmed pushed out the one before and playback's fade through black
+ * linked it inside a frame. First in cases[], so no other case's lists
+ * share the cache. */
+static void case_prewarm_keeps_its_programs(void)
+{
+    int calls = 0;
+    while (bs_gfx_prewarm() && calls < 1000)
+        calls++;
+    CHECK_AT(calls < 1000, __FILE__, __LINE__, "the warm-up hasn't finished after %d calls", calls);
+    const char *const *sigs;
+    int n = bs_gfx_prewarm_list(&sigs);
+    int built = bs_gfx_base_builds();
+    for (int round = 0; round < 2; round++)
+        for (int i = 0; i < n; i++) {
+            int before = bs_gfx_base_builds();
+            bool found = bs_gfx_base_lookup(sigs[i]);
+            CHECK_AT(found, __FILE__, __LINE__, "warmed list \"%s\" has no program", sigs[i]);
+            CHECK_AT(bs_gfx_base_builds() == before, __FILE__, __LINE__,
+                     "warmed list \"%s\" was built again (round %d)", sigs[i], round + 1);
+        }
+    fprintf(stderr, "  %d lists warmed in %d calls; %d programs built after\n", n, calls,
+            bs_gfx_base_builds() - built);
 }
 
 /* ---- Text: the face table (UR-3; text_t.c) ---------------------------------- */
@@ -1812,6 +1842,7 @@ typedef struct gl_case {
 } gl_case;
 
 static const gl_case cases[] = {
+    {"prewarm_keeps_its_programs", case_prewarm_keeps_its_programs, NULL},
     {"text_control_chars", case_text_control_chars, NULL},
     {"text_latin", case_text_latin, NULL},
     {"text_other_scripts", case_text_other_scripts, "UR-18"},
