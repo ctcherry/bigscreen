@@ -169,6 +169,13 @@ uint64_t bs_core_household_writes(const bs_core *core);
  * `sort_label` "A–Z", "Recently Added", ... False in error mode (no
  * stores). */
 bool bs_core_grid_saved(bs_core *core, const char *grid, bool *az, const char **sort_label, bool *unwatched_only);
+/* For `--sync-once` (Codex PX-7): whether each Catalog Source has a sync
+ * stored since the core opened, with no failed check after it. False in
+ * error mode (the stores didn't open, so the core is the Error page), or
+ * when a source's sync failed (a 401, a 500, a reply that couldn't be
+ * stored) or never ended; *why (if not NULL) then gives one sentence,
+ * valid until the next call. Art isn't counted. */
+bool bs_core_sync_ok(bs_core *core, const char **why);
 
 /* Clock-port monotonic ms of the next timer or animation deadline, or -1
  * for none. Opening the core schedules the startup light sync for "now",

@@ -572,8 +572,10 @@ static void deliver_http(void *ctx, uint64_t id, bs_http_response *response)
 
 /* --sync-once (dev): the startup light sync with no window, then the art it
  * asks for, then exit. Uses the same asynchronous port as the window, waiting
- * where the loop would sleep. */
-static void sync_headless(bs_core *core, bs_artwork *artwork)
+ * where the loop would sleep. True when every Catalog Source's sync was
+ * stored (bs_core_sync_ok; *why says what failed otherwise). Art that
+ * couldn't be fetched is only logged. */
+static bool sync_headless(bs_core *core, bs_artwork *artwork, const char **why)
 {
     bs_core_tick(core); /* starts the startup light sync */
     for (;;) {
@@ -583,6 +585,7 @@ static void sync_headless(bs_core *core, bs_artwork *artwork)
     }
     if (artwork)
         bs_artwork_wait_idle(artwork);
+    return bs_core_sync_ok(core, why);
 }
 
 /* What the window needs to start over: Try again on the Error page re-runs
@@ -832,10 +835,13 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
         /* --sync-once is headless: no background checks, no probes. */
         a.core = bs_core_open_for_startup(*startup, &a.ports, &paths->dirs, false);
         bs_cold_mark(BS_COLD_CORE);
-        if (a.core) {
-            sync_headless(a.core, artwork);
+        const char *why = NULL;
+        if (a.core && sync_headless(a.core, artwork, &why)) {
             BS_LOG_I("app", "--sync-once: catalog and art synced, exiting");
             rc = BS_EXIT_OK;
+        } else if (a.core) {
+            BS_LOG_E("app", "--sync-once: the catalog sync failed: %s", why);
+            printf("--sync-once: the catalog sync failed: %s\n", why);
         }
     } else {
         const bs_config_result *cr = (*startup)->config_result;
