@@ -139,6 +139,7 @@ subdir('src/ui')
 subdir('src/cli')
 
 subdir('tests')
-if get_option('fuzz')
-  subdir('tests/fuzz')
-endif
+# With -Dfuzz=true the fuzz targets are built; without, their sources are
+# still compiled (not linked), so a change to a parser's interface breaks
+# this build rather than tools/fuzz.sh's (ticket 220).
+subdir('tests/fuzz')
