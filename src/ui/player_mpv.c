@@ -107,6 +107,13 @@ struct bs_mpv_player {
      * value ("" until one came), audio-out-params as "<rate> Hz <channels>
      * (<count> ch, <format>)", and current-ao's reply. */
     char hwdec_now[32];
+    /* The first-frame line waits for this file's hwdec-current, which mpv
+     * sends by itself and may send after the first frame (under Wine it
+     * does): its two halves, logged with the value when it comes, or with
+     * "?" at the file's end if it never does. */
+    bool first_frame_pending;
+    char first_frame_head[96];
+    char first_frame_tail[96];
     char ao_params[160];
     char ao_name[32];
     /* Ticket 52c (BIGSCREEN_EXP_AUDIO_AFTER_HOLD): closing the audio device
@@ -713,6 +720,16 @@ void bs_mpv_player_set_subtitle_pos(bs_mpv_player *p, int percent)
         set_property(p, "sub-pos", value);
 }
 
+/* The first-frame line, once both the frame and this file's hwdec-current
+ * are in (ticket 66 and the TV reports read hwdec from this line). */
+static void log_first_frame(bs_mpv_player *p, const char *hwdec)
+{
+    if (!p->first_frame_pending)
+        return;
+    p->first_frame_pending = false;
+    BS_LOG_I("mpv", "%s, hwdec-current=%s, %s", p->first_frame_head, hwdec, p->first_frame_tail);
+}
+
 /* Once the first frame is decoded (still paused): the per-file settings
  * that depend on the video. */
 static int configure_for_video(bs_mpv_player *p)
@@ -731,9 +748,13 @@ static int configure_for_video(bs_mpv_player *p)
     set_property(p, "vf", clip ? "format:dolbyvision=no" : "");
     set_property(p, "tone-mapping", clip ? "clip" : "auto");
     set_property(p, "gamut-mapping-mode", clip ? "clip" : "auto");
-    BS_LOG_I("mpv", "first frame: %lldp, transfer %s, hwdec-current=%s, video-sync=%s%s", (long long)height,
-             gamma ? gamma : "?", p->hwdec_now[0] ? p->hwdec_now : "?", uhd ? "audio" : "display-resample",
+    snprintf(p->first_frame_head, sizeof p->first_frame_head, "first frame: %lldp, transfer %s", (long long)height,
+             gamma ? gamma : "?");
+    snprintf(p->first_frame_tail, sizeof p->first_frame_tail, "video-sync=%s%s", uhd ? "audio" : "display-resample",
              clip ? ", HDR clipped to SDR" : "");
+    p->first_frame_pending = true;
+    if (p->hwdec_now[0])
+        log_first_frame(p, p->hwdec_now);
     mpv_free(gamma);
     return (int)height;
 }
@@ -1073,12 +1094,15 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             break;
         case MPV_EVENT_START_FILE:
             p->cache_log_ns = bs_mono_ns(); /* the first line comes 10 s in */
+            log_first_frame(p, "?"); /* the last file's, if its value never came */
+            p->hwdec_now[0] = 0;     /* this file's value comes by itself */
             bs_mpv_files_start(&p->files, ((mpv_event_start_file *)ev->data)->playlist_entry_id);
             break;
         case MPV_EVENT_END_FILE: {
             mpv_event_end_file *ef = ev->data;
             uint64_t ended = 0, tell = bs_mpv_files_end(&p->files, ef->playlist_entry_id, &ended);
             bs_mpv_stop_end_file(&p->stop, ended); /* mpv got past that file: its stop is over */
+            log_first_frame(p, "?");                /* its hwdec-current never came */
             flush_repeats(p);    /* a run's count before the file's end */
             if (!tell)
                 break; /* a file the core has already let go of, or not one of ours */
@@ -1132,6 +1156,7 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
                 if (prop->format == MPV_FORMAT_STRING) {
                     BS_LOG_I("mpv", "hwdec-current = %s", *(char **)prop->data);
                     snprintf(p->hwdec_now, sizeof p->hwdec_now, "%s", *(char **)prop->data);
+                    log_first_frame(p, p->hwdec_now);
                 }
                 break;
             }
