@@ -41,8 +41,10 @@ void cli_os_sleep_ms(int ms);
 void cli_os_env_layout(cli_env *env);
 /* The variables every child starts with, "NAME=value", NULL-terminated:
  * the env's folders (HOME and XDG_* on POSIX; USERPROFILE, APPDATA and
- * LOCALAPPDATA on Windows), a fixed PATH and locale, and whatever the OS
- * needs to start a process at all. Free each string and the array. */
+ * LOCALAPPDATA on Windows), a fixed PATH and locale, whatever the OS
+ * needs to start a process at all, and on POSIX the test's own
+ * ASAN_OPTIONS, UBSAN_OPTIONS and LSAN_OPTIONS when set. Free each string
+ * and the array. */
 char **cli_os_base_env(const cli_env *env);
 /* How bigscreen shows `path` to the user (core's bs_path_display): the
  * identity on POSIX, '\' separators on Windows. */

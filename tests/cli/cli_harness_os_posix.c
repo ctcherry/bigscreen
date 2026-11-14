@@ -101,9 +101,19 @@ char **cli_os_base_env(const cli_env *env)
         bs_xstrdup("PATH=/usr/bin:/bin"),
         bs_xstrdup("LC_ALL=C.UTF-8"),
     };
+    /* The sanitizers' settings go through: check.sh's asan stage turns on
+     * detect_invalid_pointer_pairs there (ticket 182), and a child without
+     * it would skip the pointer-pair check (Codex R3U-2). extra_env can
+     * still replace them: a later entry wins in build_envp. */
+    static const char *const passed[] = {"ASAN_OPTIONS", "UBSAN_OPTIONS", "LSAN_OPTIONS"};
     size_t n = sizeof vars / sizeof vars[0];
-    char **out = bs_xcalloc(n + 1, sizeof *out);
+    char **out = bs_xcalloc(n + sizeof passed / sizeof passed[0] + 1, sizeof *out);
     memcpy(out, vars, sizeof vars);
+    for (size_t i = 0; i < sizeof passed / sizeof passed[0]; i++) {
+        const char *value = getenv(passed[i]);
+        if (value)
+            out[n++] = bs_xasprintf("%s=%s", passed[i], value);
+    }
     return out;
 }
 
