@@ -51,6 +51,10 @@ typedef struct bs_core_init {
  * model's retry_requested; the platform loop then starts over (re-reads the
  * config, re-runs the blocking checks) and replaces the core. */
 bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags);
+/* Which core this is: 1 for the first opened, counting up, never repeated
+ * (unlike its address, which a core opened after another closed may well
+ * reuse: ticket 234). 0 for NULL. */
+uint64_t bs_core_id(const bs_core *core);
 /* Opens the core for what startup found: the real core when the blocking
  * checks passed (and its stores opened), else one in error mode listing the
  * failures. Never NULL. `startup` (and its config) must outlive the core.

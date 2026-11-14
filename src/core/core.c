@@ -1,6 +1,7 @@
 #include "core/core.h"
 
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +33,7 @@
 #define BS_SCREEN_STACK_MAX 8
 
 struct bs_core {
+    uint64_t id; /* bs_core_id: never repeats in a process */
     const bs_config *config;
     const bs_ports *ports;
     sqlite3 *catalog; /* catalog.db, with state.db attached as "state" */
@@ -503,9 +505,16 @@ static bs_input_mapper *make_mapper(bs_core *core, const bs_core_init *init)
     return m;
 }
 
+/* The last bs_core_id handed out. Atomic: the CLI may open a core off the
+ * main thread. */
+static _Atomic uint64_t last_core_id;
+
+uint64_t bs_core_id(const bs_core *core) { return core ? core->id : 0; }
+
 bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags)
 {
     bs_core *core = bs_xcalloc(1, sizeof *core);
+    core->id = atomic_fetch_add(&last_core_id, 1) + 1;
     core->config = init->config;
     core->ports = init->ports;
     core->playback = bs_playback_new();

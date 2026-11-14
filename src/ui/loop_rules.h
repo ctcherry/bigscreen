@@ -87,10 +87,12 @@ bool bs_loop_resample_after_wait(double waited_ms);
  * it would tell the core of its own decision. */
 bool bs_loop_presenting(const bs_loop_inputs *in);
 
-/* What the core was last told, and which core: a new one (the first pass,
- * or after Try again) starts out presenting. */
+/* What the core was last told, and which core (its bs_core_id, never its
+ * address, which a new core can reuse: ticket 234): a new one (the first
+ * pass, or after Try again or a late Media Share swap) starts out
+ * presenting. Zeroed, nothing was told yet. */
 typedef struct bs_loop_told {
-    const void *core;
+    uint64_t core_id;
     bool presenting;
 } bs_loop_told;
 
@@ -100,9 +102,9 @@ typedef enum bs_loop_tell {
     BS_LOOP_TELL_NOT_PRESENTING,  /* bs_core_on_not_presenting */
 } bs_loop_tell;
 
-/* Once a pass, with bs_loop_presenting's answer: what to tell `core`, and
- * `t` updated to it. */
-bs_loop_tell bs_loop_presenting_tell(bs_loop_told *t, const void *core, bool presenting);
+/* Once a pass, with bs_loop_presenting's answer: what to tell the core
+ * whose bs_core_id is `core_id` (never 0), and `t` updated to it. */
+bs_loop_tell bs_loop_presenting_tell(bs_loop_told *t, uint64_t core_id, bool presenting);
 
 /* What the loop does between the frame callback and the frame, the window
  * before the compositor's latch (ticket 168). Only input is read again

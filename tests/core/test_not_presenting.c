@@ -656,7 +656,7 @@ static bs_loop_tell loop_pass(test_env *env, bs_loop_told *told, bool window_hid
                          .hidden = window_hidden, .display_hidden = model(env->core)->display_gone,
                          .stalled = stalled, .core_ms = -1, .dev_ms = -1, .bench_ms = -1,
                          .devices_ms = -1, .window_check_ms = -1};
-    bs_loop_tell tell = bs_loop_presenting_tell(told, env->core, bs_loop_presenting(&in));
+    bs_loop_tell tell = bs_loop_presenting_tell(told, bs_core_id(env->core), bs_loop_presenting(&in));
     if (tell == BS_LOOP_TELL_PRESENTING)
         bs_core_on_presenting(env->core);
     else if (tell == BS_LOOP_TELL_NOT_PRESENTING)
@@ -692,6 +692,24 @@ static void test_the_loop_minimised_mid_film_pauses_it_and_restored_stays_paused
     CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
     CHECK(model(core)->playback.overlay);
     CHECK_INT(player(env, "pause no"), resumes); /* nothing resumed */
+    test_env_free(env);
+}
+
+/* Try again while minimised (ticket 234): the old core closes before the
+ * new one opens, as app_restart does, so the allocator may well hand back
+ * the same address. The new core starts out presenting and is told. */
+static void test_a_new_core_is_told_even_at_the_old_cores_address(void)
+{
+    test_env *env = test_env_new();
+    start(env);
+    bs_loop_told told = {0};
+    CHECK_INT(loop_for(env, &told, 500, true, false), 1); /* minimised: told once */
+    const void *old = env->core;
+    test_env_start(env); /* Try again */
+    if (env->core == old)
+        fprintf(stderr, "the new core has the old core's address\n");
+    CHECK_INT(loop_pass(env, &told, true, false), BS_LOOP_TELL_NOT_PRESENTING);
+    CHECK_INT(loop_for(env, &told, 500, true, false), 0);
     test_env_free(env);
 }
 
@@ -747,6 +765,7 @@ int main(void)
     RUN(test_the_burn_in_stop_still_ends_the_paused_session_and_puts_the_display_back);
     RUN(test_away_from_playback_nothing_changes);
     RUN(test_the_loop_minimised_mid_film_pauses_it_and_restored_stays_paused);
+    RUN(test_a_new_core_is_told_even_at_the_old_cores_address);
     RUN(test_the_loop_reports_a_stall_but_not_the_cores_own_display_loss);
     return test_report();
 }
