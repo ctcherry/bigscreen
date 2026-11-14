@@ -294,6 +294,9 @@ if host_system == 'windows'
     'FAKE_APP_BIN': host_drive + fake_instance_app.full_path(),
     'BIGSCREEN_COM': host_drive + bigscreen_com.full_path(),
     'CRASH_BIN': host_drive + crash_exe.full_path(),
+    # Under Wine, meson/cross/wine-wrapper.sh keeps Wine's desktop up
+    # around these tests, whose children open windows (ticket 35).
+    'BIGSCREEN_WINE_DESKTOP': '1',
   }
 endif
 

@@ -8,6 +8,8 @@
 #   (Graphics=null), so tests never open windows or touch the desktop.
 # - It is created on first use at 192 DPI, which also skips Wine's
 #   first-run dialog. BIGSCREEN_WINEPREFIX overrides where it lives.
+# - BIGSCREEN_WINE_DESKTOP=1 (the CLI tests): Wine's desktop is kept up by
+#   a process of the wrapper's for the test's whole run (see below).
 set -euo pipefail
 umask 077
 export WINEPREFIX=${BIGSCREEN_WINEPREFIX:-$HOME/.cache/bigscreen-win/wineprefix}
@@ -39,4 +41,37 @@ fi
 # TIMEOUT (ticket 27). The MESA-EGL warnings in such a test's stderr were
 # explorer.exe's. This costs about 0.15 s per test with the server up.
 wine cmd /c exit </dev/null >/dev/null 2>&1 || true
+
+# Wine's desktop is a process too, explorer.exe: the first window starts it
+# when none is up, and Wine closes it about a second after the last
+# process on it goes. Started by a CLI test's child, it joined the
+# harness's kill-on-close job and died when that test ended, under other
+# tests' windows, which then hung in their next window call until meson
+# killed them (ticket 35). Started by a test, it got the test's stderr,
+# meson's pipe (Wine hands every process its parent's stderr), and held
+# that test until the desktop closed. So around a test whose children open
+# windows (BIGSCREEN_WINE_DESKTOP=1, the CLI tests), a holder from here,
+# in no job and with nothing on stdio, keeps a desktop up: notepad, which
+# opens a window and waits. While any such test runs one is up, so it is
+# only ever started by a holder.
+if [ "${BIGSCREEN_WINE_DESKTOP:-}" = 1 ]; then
+    desktop_up() {
+        local pid
+        for pid in $(pgrep -f 'explorer\.exe /desktop' 2>/dev/null); do
+            grep -qzx "WINEPREFIX=$WINEPREFIX" "/proc/$pid/environ" 2>/dev/null && return 0
+        done
+        return 1
+    }
+    wine notepad </dev/null >/dev/null 2>&1 &
+    holder=$!
+    for _ in $(seq 100); do # 10 s at most
+        desktop_up && break
+        sleep 0.1
+    done
+    rc=0
+    wine "$@" || rc=$?
+    kill "$holder" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    exit "$rc"
+fi
 exec wine "$@"
