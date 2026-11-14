@@ -110,9 +110,26 @@ static bool earlier_episode(const bs_library_episode *a, const bs_library_episod
     return sa != sb ? sa < sb : a->number < b->number;
 }
 
-static bool recently_arrived(bs_home_picks *out, const bs_home_times *t, int64_t now_ms)
+/* Inside the Recently Added window. Its end is noted only for the picks a
+ * row keeps (note_leaving): a Title beyond BS_HOME_ROW_CAP changes nothing
+ * shown when it leaves (Codex R2S2), and an older one can't move into a
+ * newest-first row through time passing alone. */
+static bool recently_arrived(const bs_home_times *t, int64_t now_ms)
 {
-    return t->arrival_ms >= 0 && within_noted(out, now_ms, t->arrival_ms, BS_RECENTLY_ADDED_WINDOW_DAYS);
+    return t->arrival_ms >= 0 && within(now_ms, t->arrival_ms, BS_RECENTLY_ADDED_WINDOW_DAYS);
+}
+
+static void note_leaving(bs_home_picks *out, int64_t now_ms, int64_t arrival_ms)
+{
+    note_change(out, now_ms, arrival_ms + (int64_t)BS_RECENTLY_ADDED_WINDOW_DAYS * DAY_MS + 1);
+}
+
+/* An Episode a Recently Added Episodes card counts, on the card or in "+N more". */
+static bool fresh_episode(const bs_home_series_input *si, size_t e, int64_t now_ms)
+{
+    const bs_library_episode *ep = &si->episodes[e];
+    return ep->status == BS_EPISODE_PLAYABLE && !ep->watch.watched && !si->unplayable[e] &&
+           recently_arrived(&si->times[e], now_ms);
 }
 
 void bs_home_decide(const bs_home_input *in, int64_t now_ms, bs_home_picks *out)
@@ -186,8 +203,7 @@ void bs_home_decide(const bs_home_input *in, int64_t now_ms, bs_home_picks *out)
         int64_t newest = -1;
         for (size_t e = 0; e < si->count; e++) {
             const bs_library_episode *ep = &si->episodes[e];
-            if (ep->status != BS_EPISODE_PLAYABLE || ep->watch.watched || si->unplayable[e] ||
-                !recently_arrived(out, &si->times[e], now_ms))
+            if (!fresh_episode(si, e, now_ms))
                 continue;
             fresh++;
             if (first < 0 || earlier_episode(ep, &si->episodes[first]))
@@ -199,24 +215,31 @@ void bs_home_decide(const bs_home_input *in, int64_t now_ms, bs_home_picks *out)
             continue;
         /* "+N more" counts the new Episodes beyond the card's file. */
         int on_card = 0;
-        for (size_t e = 0; e < si->count; e++) {
-            const bs_library_episode *ep = &si->episodes[e];
-            if (ep->file_id == si->episodes[first].file_id && ep->status == BS_EPISODE_PLAYABLE &&
-                !ep->watch.watched && !si->unplayable[e] && recently_arrived(out, &si->times[e], now_ms))
+        for (size_t e = 0; e < si->count; e++)
+            if (si->episodes[e].file_id == si->episodes[first].file_id && fresh_episode(si, e, now_ms))
                 on_card++;
-        }
         list.items[list.count++] = (bs_home_pick){BS_SUBJECT_EPISODE, s, (size_t)first, fresh - on_card, newest, false};
     }
     finish_row(&list, out, BS_HOME_RECENT_EPISODES);
+    /* Each counted Episode leaving changes its card (the count, the card's
+     * file, or the card itself). */
+    for (size_t i = 0; i < out->count[BS_HOME_RECENT_EPISODES]; i++) {
+        const bs_home_series_input *si = &in->series[out->items[BS_HOME_RECENT_EPISODES][i].source];
+        for (size_t e = 0; e < si->count; e++)
+            if (fresh_episode(si, e, now_ms))
+                note_leaving(out, now_ms, si->times[e].arrival_ms);
+    }
 
     /* Recently Added Movies. */
     for (size_t i = 0; i < in->movie_count; i++) {
         const bs_home_movie_input *m = &in->movies[i];
-        if (movie_continues[i] || m->watch.watched || m->unplayable || !recently_arrived(out, &m->times, now_ms))
+        if (movie_continues[i] || m->watch.watched || m->unplayable || !recently_arrived(&m->times, now_ms))
             continue;
         list.items[list.count++] = (bs_home_pick){BS_SUBJECT_MOVIE, i, 0, 0, m->times.arrival_ms, false};
     }
     finish_row(&list, out, BS_HOME_RECENT_MOVIES);
+    for (size_t i = 0; i < out->count[BS_HOME_RECENT_MOVIES]; i++)
+        note_leaving(out, now_ms, out->items[BS_HOME_RECENT_MOVIES][i].order_ms);
 
     free(series_taken);
     free(movie_continues);
