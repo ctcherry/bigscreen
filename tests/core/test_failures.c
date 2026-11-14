@@ -966,8 +966,12 @@ static void test_a_failed_read_of_the_marks_is_read_again_after_the_next_write(v
     /* A Watch State change (Movie 03) is a write: the marks are read again. */
     focus_poster(core, 2);
     CHECK(menu_pick(core, "Mark watched"));
-    CHECK(grid_item(core, 2)->watched);
-    CHECK(grid_item(core, 0)->unplayable && grid_item(core, 1)->unplayable);
+    const bs_model_item *watched = grid_item(core, 2), *a = grid_item(core, 0), *b = grid_item(core, 1);
+    CHECK(watched && a && b);
+    if (watched && a && b) {
+        CHECK(watched->watched);
+        CHECK(a->unplayable && b->unplayable);
+    }
     CHECK_INT(bs_library_unplayable_refreshes(db), reads + 1);
     test_env_free(env);
 }
