@@ -503,6 +503,8 @@ static void base_source(char *src, size_t size, const int *kinds, const int *uni
     append(src, size, "%s", base_fs_tail);
 }
 
+static bool in_prewarm(const char *sig); /* the warm-up list, below */
+
 static const base_prog *base_program(const char *sig, const int *kinds, const int *units, const int *rects,
                                      const bool *lods, int n, int nrects)
 {
@@ -517,7 +519,8 @@ static const base_prog *base_program(const char *sig, const int *kinds, const in
     char *error = NULL;
     double t0 = bs_mono_ms();
     GLuint prog = link(base_vs_src, src, &error);
-    BS_LOG_D("ui", "base program \"%s\" linked in %.1f ms", sig, bs_mono_ms() - t0);
+    BS_LOG_D("ui", "base program \"%s\" linked in %.1f ms%s", sig, bs_mono_ms() - t0,
+             in_prewarm(sig) ? "" : " (not in the warm-up list)");
     if (!prog) {
         BS_LOG_E("ui", "base program \"%s\": %s; its layers are drawn as quads from now on", sig, error);
         free(error);
@@ -554,14 +557,32 @@ static const base_prog *base_program(const char *sig, const int *kinds, const in
     return bp;
 }
 
-/* The layer lists the browse screens and the playback hold draw (the
- * backdrop alone, a cross-fade, the stand-in and fades to or from it, the
- * tint alone, the hold's black and dim over the video), linked ahead of
- * need (bs_gfx_prewarm) so the first cross-fade doesn't stall on the
- * compiler: 5 ms warm, 46 ms with a cold shader cache on the dev box. */
+/* The layer lists the screens draw, linked ahead of need while idle after
+ * the first frame (bs_gfx_prewarm), so no frame stalls on the compiler:
+ * 5 ms warm, 10-50 ms with a cold shader cache on the dev box (ticket 65).
+ * A list missing here is linked inside the frame that first draws it and
+ * logged (debug) as "not in the warm-up list"; the e2e smoke run fails on
+ * that line. */
 static const char *const prewarm_sigs[] = {
+    /* Browse: the backdrop alone, a cross-fade, the tint alone, the
+     * stand-in and fades to or from it. */
     "i0r0", "i0r0i1r0", "", "b0r0", "i0r0b1r1", "b0r0i1r1",
+    /* The Series page's first frames, Search with typed text. */
+    "vr0", "i0r0vr1", "i0r0hr1",
+    /* Playback: the overlay's scrim, its controls, the hold over the
+     * stand-in. The hold's list depends on which of its layers are up when
+     * the art arrives, so each order it can take: with both, one or none
+     * of the leading gradients ("i0r0hr1" above is the last). */
+    "hr0", "vr0vr1", "hr0hr0", "hr0hr0i0r1hr0", "hr0i0r1hr0",
 };
+
+static bool in_prewarm(const char *sig)
+{
+    for (size_t i = 0; i < sizeof prewarm_sigs / sizeof *prewarm_sigs; i++)
+        if (strcmp(prewarm_sigs[i], sig) == 0)
+            return true;
+    return false;
+}
 static int prewarmed;
 
 /* A signature back into its layer list (base_emit writes them); false if
@@ -630,8 +651,12 @@ bool bs_gfx_prewarm(void)
             have = have || strcmp(BP.p[i].sig, sig) == 0;
         int kinds[BASE_MAX], units[BASE_MAX], rects[BASE_MAX], n, nr;
         bool lods[BASE_MAX];
-        if (have || !sig_parse(sig, kinds, units, rects, lods, &n, &nr))
+        if (have)
             continue;
+        if (!sig_parse(sig, kinds, units, rects, lods, &n, &nr)) {
+            BS_LOG_E("ui", "warm-up list: \"%s\" isn't a layer list", sig); /* the e2e run fails on it */
+            continue;
+        }
         base_program(sig, kinds, units, rects, lods, n, nr);
         glUseProgram(G.prog);
         break; /* one a call */
