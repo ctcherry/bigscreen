@@ -310,9 +310,10 @@ void bs_pb_load(bs_core *core, bs_playback *p)
 
 void bs_pb_start_saving(bs_core *core, bs_playback *p) { p->save_due_ms = bs_pb_monotonic_now(core) + BS_PB_SAVE_INTERVAL_MS; }
 
-void bs_pb_set_paused(bs_core *core, bs_playback *p, bool paused)
+void bs_pb_set_paused(bs_core *core, bs_playback *p, bool paused, const char *why)
 {
     if (paused && p->phase == BS_PLAYBACK_PLAYING) {
+        BS_LOG_I("playback", "paused %s: %s", p->key, why);
         p->phase = BS_PLAYBACK_PAUSED;
         p->save_due_ms = -1;
         bs_pb_save(core, p, "paused");
@@ -320,6 +321,7 @@ void bs_pb_set_paused(bs_core *core, bs_playback *p, bool paused)
         bs_pb_overlay_paused_changed(core, p);
         bs_pb_autoplay_paused_changed(core, p);
     } else if (!paused && p->phase == BS_PLAYBACK_PAUSED) {
+        BS_LOG_I("playback", "playing %s again: %s", p->key, why);
         p->phase = BS_PLAYBACK_PLAYING;
         bs_pb_switch_audio_playing(core, p, true); /* ticket 52 */
         bs_pb_start_saving(core, p);
@@ -519,7 +521,9 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
         check_threshold(core, p);
         return false;
     case BS_PLAYER_PAUSE:
-        bs_pb_set_paused(core, p, e->flag);
+        /* mpv's own pause property; the echo of our own set_pause finds
+         * the phase already changed and logs nothing. */
+        bs_pb_set_paused(core, p, e->flag, e->flag ? "the Player paused" : "the Player played on");
         return true;
     case BS_PLAYER_CHAPTER_LIST: {
         bool changed = bs_pb_overlay_set_chapters(p, e);
@@ -670,6 +674,11 @@ const char *bs_playback_input_note(const bs_playback *p) { return p->input_note;
 
 void bs_playback_toggle_pause(bs_core *core, bs_playback *p)
 {
+    bs_pb_toggle_pause_for(core, p, "the Household pressed Play/Pause");
+}
+
+void bs_pb_toggle_pause_for(bs_core *core, bs_playback *p, const char *why)
+{
     if (!p->active)
         return;
     if (p->phase == BS_PLAYBACK_MESSAGE) {
@@ -683,7 +692,7 @@ void bs_playback_toggle_pause(bs_core *core, bs_playback *p)
         return; /* after a Display loss: the play-start switch first (ticket 17) */
     const bs_player_port *player = bs_core_ports(core)->player;
     player->set_pause(player->self, pause);
-    bs_pb_set_paused(core, p, pause);
+    bs_pb_set_paused(core, p, pause, why);
 }
 
 void bs_playback_stop(bs_core *core, bs_playback *p)

@@ -12,6 +12,9 @@
  *   - away from playback nothing changes. */
 #include "series_helpers.h"
 
+#include <string.h>
+
+#include "core/log.h"
 #include "core/tunables.h"
 #include "ui/loop_rules.h"
 
@@ -766,6 +769,168 @@ static void test_the_loop_reports_a_stall_but_not_the_cores_own_display_loss(voi
     test_env_free(env);
 }
 
+/* ---- Every pause and resume logs its reason (ticket 254) ---------------------- */
+
+static char pb_log[16384];
+
+static void pb_capture(void *self, bs_log_level level, const char *module, const char *message)
+{
+    if (strcmp(module, "playback") != 0)
+        return;
+    size_t n = strlen(pb_log);
+    snprintf(pb_log + n, sizeof pb_log - n, "%s\n", message);
+}
+
+static void log_from_now(void)
+{
+    pb_log[0] = 0;
+    bs_log_set_sink(pb_capture, NULL);
+}
+
+/* Lines that start with `prefix` and contain `reason`; and every line that
+ * starts with `prefix`, so a pause logged twice is seen. */
+static int lines(const char *prefix, const char *reason, int *all)
+{
+    int n = 0;
+    *all = 0;
+    for (const char *l = pb_log; *l;) {
+        const char *end = strchr(l, '\n');
+        size_t len = end ? (size_t)(end - l) : strlen(l);
+        if (strncmp(l, prefix, strlen(prefix)) == 0) {
+            (*all)++;
+            char line[512];
+            snprintf(line, sizeof line, "%.*s", (int)len, l);
+            if (strstr(line, reason))
+                n++;
+        }
+        l += len + (end ? 1 : 0);
+    }
+    return n;
+}
+
+/* Exactly one "paused " line, and it gives `reason`. */
+#define PAUSED_FOR(reason)                                                                                             \
+    do {                                                                                                               \
+        int all_;                                                                                                      \
+        CHECK_INT(lines("paused ", reason, &all_), 1);                                                                 \
+        CHECK_INT(all_, 1);                                                                                            \
+    } while (0)
+#define PLAYING_AGAIN_FOR(reason)                                                                                      \
+    do {                                                                                                               \
+        int all_;                                                                                                      \
+        CHECK_INT(lines("playing ", reason, &all_), 1);                                                                \
+        CHECK_INT(all_, 1);                                                                                            \
+    } while (0)
+
+static void test_the_display_lost_mid_film_logs_its_pause(void)
+{
+    /* linuxbox's rc.3: the AVR powering on took the Display away past its
+     * grace, and the film paused without saying why. */
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    log_from_now();
+    gone(env);
+    advance(env, BS_DISPLAY_LOSS_GRACE_MS);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    PAUSED_FOR(": the Display is gone (");
+    test_env_free(env);
+}
+
+static void test_the_display_lost_at_the_first_frame_logs_its_pause(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    gone(env);
+    advance(env, BS_DISPLAY_LOSS_GRACE_MS);
+    log_from_now();
+    play(core);
+    loaded(core, FILM);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    PAUSED_FOR(": the Display is gone (HDMI-A-1), at the first frame; nothing switched");
+    test_env_free(env);
+}
+
+static void test_the_display_back_at_another_rate_logs_its_pause_and_resume(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    log_from_now();
+    gone(env);
+    advance(env, 200);
+    back(env, &(bs_display_mode){3840, 2160, 60.0}); /* inside the grace: switch again and hold */
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    PAUSED_FOR(": the Display came back at another rate: held for the switch again and its Settle");
+    answer(env, true);
+    advance(env, 5600);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    PLAYING_AGAIN_FOR(" again: the switch again and its Settle are over");
+    test_env_free(env);
+}
+
+static void test_not_presenting_logs_its_pause(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    log_from_now();
+    stopped(env);
+    advance(env, GRACE + 100);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    PAUSED_FOR(": nobody can see the picture (no frame callback)");
+    test_env_free(env);
+
+    /* A film started while away: paused at its first frame. */
+    env = test_env_new();
+    core = start(env);
+    stopped(env);
+    advance(env, 60000);
+    log_from_now();
+    play(core);
+    loaded(core, FILM);
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    PAUSED_FOR(": nobody can see the picture (no frame callback), at the first frame");
+    test_env_free(env);
+}
+
+static void test_stop_watching_logs_its_pause_and_keep_watching_its_resume(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    log_from_now();
+    press(core, BS_ACTION_BACK); /* the overlay is hidden: "Stop watching?" */
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    PAUSED_FOR(": Stop watching? asked");
+    press(core, BS_ACTION_SELECT); /* Keep watching, focused */
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    PLAYING_AGAIN_FOR(" again: Keep watching (Stop watching?)");
+    test_env_free(env);
+}
+
+static void test_play_pause_and_the_players_own_pause_log_theirs(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    log_from_now();
+    press(core, BS_ACTION_PLAY_PAUSE);
+    PAUSED_FOR(": the Household pressed Play/Pause");
+    press(core, BS_ACTION_PLAY_PAUSE);
+    PLAYING_AGAIN_FOR(" again: the Household pressed Play/Pause");
+    log_from_now();
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_PAUSE, .flag = true});
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    PAUSED_FOR(": the Player paused");
+    /* The echo of the core's own pause logs nothing more. */
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_PAUSE, .flag = true});
+    PAUSED_FOR(": the Player paused");
+    test_env_free(env);
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* these tests start on Movies */
@@ -794,5 +959,12 @@ int main(void)
     RUN(test_the_loop_minimised_mid_film_pauses_it_and_restored_stays_paused);
     RUN(test_a_new_core_is_told_even_at_the_old_cores_address);
     RUN(test_the_loop_reports_a_stall_but_not_the_cores_own_display_loss);
+    RUN(test_the_display_lost_mid_film_logs_its_pause);
+    RUN(test_the_display_lost_at_the_first_frame_logs_its_pause);
+    RUN(test_the_display_back_at_another_rate_logs_its_pause_and_resume);
+    RUN(test_not_presenting_logs_its_pause);
+    RUN(test_stop_watching_logs_its_pause_and_keep_watching_its_resume);
+    RUN(test_play_pause_and_the_players_own_pause_log_theirs);
+    bs_log_set_sink(NULL, NULL);
     return test_report();
 }

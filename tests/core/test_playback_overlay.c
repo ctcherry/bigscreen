@@ -1199,7 +1199,7 @@ static void test_the_first_bound_key_of_each_playback_is_logged_with_what_took_i
     /* Ticket 66: logged as the key is taken, before what it does; ticket
      * 68: the Escape that asked, then the stop after Right, Enter. */
     const char *esc = strstr(key_log, "\"Escape\" (code 1) -> back, pressed; taken by playback: asked \"Stop watching?\"\n");
-    CHECK(esc && strstr(esc, "Stop watching? asked (paused)") && strstr(esc, "stopped by the user: "));
+    CHECK(esc && strstr(esc, ": Stop watching? asked\n") && strstr(esc, "stopped by the user: "));
     CHECK_NOT_CONTAINS(key_log, "\"Return\"");
     /* One line per session. */
     const char *first = strstr(key_log, "first key of this playback");
