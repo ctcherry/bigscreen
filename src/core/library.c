@@ -1,5 +1,6 @@
 #include "core/library.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -657,6 +658,47 @@ char *bs_library_series_key_of(const char *episode_key)
     const char *first = episode_key ? strchr(episode_key, ':') : NULL;
     const char *second = first ? strchr(first + 1, ':') : NULL;
     return second ? bs_xstrndup(episode_key, (size_t)(second - episode_key)) : NULL;
+}
+
+static bool episode_known(sqlite3 *db, const char *key)
+{
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "SELECT 1 FROM episode WHERE key = ?1", -1, &st, NULL) != SQLITE_OK)
+        return true; /* unknown: leave the key as it is */
+    bs_db_bind_text(st, 1, key);
+    bool known = sqlite3_step(st) == SQLITE_ROW;
+    sqlite3_finalize(st);
+    return known;
+}
+
+char *bs_library_episode_key_now(sqlite3 *db, const char *key)
+{
+    char *series = bs_library_series_key_of(key);
+    if (!series)
+        return NULL;
+    /* The fallback key's tail, as sonarr_series.c makes it: ":s01e02". */
+    const char *tail = key + strlen(series);
+    int season = -1, number = -1, used = 0;
+    char *now = NULL;
+    if (sscanf(tail, ":s%de%d%n", &season, &number, &used) == 2 && tail[used] == '\0' && season >= 0 &&
+        number >= 0 && !episode_known(db, key)) {
+        sqlite3_stmt *st;
+        if (sqlite3_prepare_v2(db, "SELECT key FROM episode WHERE series_key = ?1 AND season = ?2 AND number = ?3",
+                               -1, &st, NULL) == SQLITE_OK) {
+            bs_db_bind_text(st, 1, series);
+            sqlite3_bind_int(st, 2, season);
+            sqlite3_bind_int(st, 3, number);
+            if (sqlite3_step(st) == SQLITE_ROW)
+                now = bs_db_column_dup(st, 0);
+            sqlite3_finalize(st);
+        }
+    }
+    free(series);
+    if (now && strcmp(now, key) == 0) {
+        free(now);
+        now = NULL;
+    }
+    return now;
 }
 
 bs_follow_state bs_library_follow_state(sqlite3 *db, const char *series_key)

@@ -604,6 +604,28 @@ bool bs_playback_holds_sync(const bs_playback *p)
                          p->phase == BS_PLAYBACK_PLAYING);
 }
 
+static bool rebind_key(sqlite3 *db, char **key)
+{
+    char *now = *key ? bs_library_episode_key_now(db, *key) : NULL;
+    if (!now)
+        return false;
+    BS_LOG_I("playback", "%s is now %s", *key, now);
+    free(*key);
+    *key = now;
+    return true;
+}
+
+void bs_playback_on_titles_changed(bs_core *core, bs_playback *p)
+{
+    if (!p->active || p->kind != BS_SUBJECT_EPISODE)
+        return;
+    sqlite3 *db = bs_core_library_db(core);
+    rebind_key(db, &p->key);
+    for (size_t i = 0; i < p->covered.count; i++)
+        rebind_key(db, (char **)&p->covered.items[i]);
+    rebind_key(db, &p->next.key);
+}
+
 void bs_playback_note(bs_core *core, bs_playback *p, const char *what)
 {
     p->input_note = what;
