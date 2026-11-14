@@ -1008,6 +1008,41 @@ static int64_t checks_deadline(const bs_core *core)
     return earliest(core->first_retry_due_ms, bs_sync_runner_next_deadline_ms(core->sync, hold));
 }
 
+/* Codex KS01: what a screen shows can change with only time passing (a
+ * Missing card's grace period ending, an Unaired Episode's air time). Each
+ * such screen gives the wall time of its next change; this is the earliest
+ * one. A screen already stale for it (hidden, or parked) reloads as it is
+ * shown again, so it is left out: its passed time would wake the loop over
+ * and over. */
+static int64_t screen_change_ms(const bs_screen *screen)
+{
+    const bs_screen_ops *ops = ops_of(screen);
+    if (!ops->next_change_ms || !(ops->reloads_on & BS_CHANGE_CLOCK) || (screen->stale & BS_CHANGE_CLOCK))
+        return -1;
+    return ops->next_change_ms(screen);
+}
+
+static int64_t clock_change_ms(const bs_core *core)
+{
+    int64_t next = -1;
+    for (size_t i = 0; i < core->screen_count; i++)
+        next = earliest(next, screen_change_ms(&core->screens[i]));
+    for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
+        if (core->is_parked[k])
+            next = earliest(next, screen_change_ms(&core->parked[k]));
+    return next;
+}
+
+/* The wall time is checked again when the deadline comes, so a wall clock
+ * that jumped (back) costs one wake, never a reload too early; one that
+ * jumped forward is noticed at the next wake. */
+static void clock_tick(bs_core *core)
+{
+    int64_t at = clock_change_ms(core);
+    if (at >= 0 && wall_now(core) >= at)
+        notify_data_changed(core, BS_CHANGE_CLOCK);
+}
+
 int64_t bs_core_next_deadline_ms(const bs_core *core)
 {
     int64_t next = earliest(checks_deadline(core), bs_playback_next_deadline_ms(core->playback));
@@ -1016,6 +1051,11 @@ int64_t bs_core_next_deadline_ms(const bs_core *core)
     if (core->help_open)
         next = earliest(next, core->help_due_ms);
     next = earliest(next, bs_edge_scroll_deadline(&core->edge));
+    int64_t change = clock_change_ms(core); /* wall time, turned into the monotonic one */
+    if (change >= 0) {
+        int64_t wait = change - wall_now(core);
+        next = earliest(next, monotonic_now(core) + (wait > 0 ? wait : 0));
+    }
     /* A check to start, or a Search Index slice to run: tick again at once. */
     return core->checks_due || search_work_pending(core) ? monotonic_now(core) : next;
 }
@@ -1227,6 +1267,7 @@ void bs_core_tick(bs_core *core)
     if (core->help_open && now >= core->help_due_ms)
         help_set(core, false); /* no input for BS_HELP_TIMEOUT_MS */
     bs_edge_scroll_tick(core, &core->edge, now);
+    clock_tick(core);
     search_index_tick(core);
 }
 

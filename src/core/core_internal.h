@@ -98,6 +98,8 @@ typedef enum bs_change {
                                     * art, and the Arrivals recorded with them */
     BS_CHANGE_UNPLAYABLE = 1 << 2, /* an Unplayable mark was set or cleared */
     BS_CHANGE_NOTICES = 1 << 3,    /* the list of Notices */
+    BS_CHANGE_CLOCK = 1 << 4,      /* only time passed: a screen's time-based rules reached the
+                                    * boundary it gave (bs_screen_ops.next_change_ms; Codex KS01) */
 } bs_change;
 
 /* The catalog, state.db or the Notices changed (`changes`, bs_change bits).
