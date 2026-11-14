@@ -27,4 +27,18 @@ typedef float (*bs_wrap_measure)(void *ctx, int start, int end);
 int bs_text_wrap(const char *s, int len, float width, int max_lines, bs_wrap_measure measure, void *ctx,
                  float ellipsis_w, bs_wrap_line *out);
 
+/* One line of text in a field (Search's query, Codex UG05): the text starts
+ * at `left` and the caret, `caret_gap` after the text and `caret_w` wide,
+ * always shows, so text wider than `inner_w` slides left until the caret's
+ * right edge is at left + inner_w. The selection tint runs `sel_pad` beyond
+ * the text on either side, cut to [left - sel_pad, left + inner_w + sel_pad].
+ * The painter clips to that span too, so the slid text is cut at the left. */
+typedef struct bs_field_line {
+    float text_x, caret_x;
+    float sel_x, sel_w;
+} bs_field_line;
+
+bs_field_line bs_field_line_fit(float left, float inner_w, float text_w, float caret_gap, float caret_w,
+                                float sel_pad);
+
 #endif
