@@ -136,6 +136,12 @@ static CONDITION_VARIABLE line_ended;
  * before. */
 #define PARTIAL_LINE_WAIT_MS 50
 
+/* Tests only (launcher_gap.com): a stop between a shared relay's turn to
+ * write and its write, which shows they are one step. 0 in bigscreen.com. */
+#ifndef RELAY_TEST_GAP_MS
+#define RELAY_TEST_GAP_MS 0
+#endif
+
 /* Whether `a` and `b` are the same console, file or pipe: both consoles
  * (a process has one), or one object behind two handles (`2>&1`). */
 static bool same_place(HANDLE a, HANDLE b)
@@ -190,17 +196,20 @@ static DWORD whole_lines(const unsigned char *buf, DWORD n)
     return n;
 }
 
-/* Writes `n` bytes, under the shared lock when the other relay writes to
- * the same place, and notes whether they left a line open. */
+/* Not shared: writes `n` bytes. */
 static void relay_put(relay *r, const unsigned char *buf, DWORD n)
 {
     if (!r->to || r->to == INVALID_HANDLE_VALUE || n == 0)
         return;
-    if (!r->shared) {
-        put(r->to, r->console, buf, n);
+    put(r->to, r->console, buf, n);
+}
+
+/* Shared, under shared_lock (take_turn): writes `n` bytes and notes
+ * whether they left a line open. */
+static void put_shared(relay *r, const unsigned char *buf, DWORD n)
+{
+    if (n == 0)
         return;
-    }
-    EnterCriticalSection(&shared_lock);
     put(r->to, r->console, buf, n);
     if (buf[n - 1] != '\n')
         open_line = r;
@@ -208,28 +217,18 @@ static void relay_put(relay *r, const unsigned char *buf, DWORD n)
         open_line = NULL;
         WakeAllConditionVariable(&line_ended);
     }
-    LeaveCriticalSection(&shared_lock);
 }
 
-/* The relay's pipe has ended: a line it left open is over. */
-static void relay_done(relay *r)
-{
-    if (!r->shared)
-        return;
-    EnterCriticalSection(&shared_lock);
-    if (open_line == r) {
-        open_line = NULL;
-        WakeAllConditionVariable(&line_ended);
-    }
-    LeaveCriticalSection(&shared_lock);
-}
-
-/* Shared, with something to write: while the other relay's line is open,
- * waits for it to end, reading on from the app's pipe into `buf` (holding
- * `*have` bytes) meanwhile, so the app never waits on its writes here.
- * Stops waiting when the buffer is full (then the bytes go out anyway: the
- * other line could be waiting on this stream to go on). */
-static void wait_for_open_line(relay *r, unsigned char *buf, DWORD *have)
+/* Shared, with something to write: takes shared_lock, and while the other
+ * relay's line is open, waits for it to end, reading on from the app's
+ * pipe into `buf` (holding `*have` bytes) meanwhile, so the app never
+ * waits on its writes here. Stops waiting when the buffer is full (then the
+ * bytes go out anyway: the other line could be waiting on this stream to
+ * go on). Returns with the lock still held: the caller writes with
+ * put_shared and then leaves it, so the other relay can't take its turn
+ * between this check and that write and land in the middle of the line
+ * (Codex R3L-4, ticket 230). */
+static void take_turn(relay *r, unsigned char *buf, DWORD *have)
 {
     bool pipe_open = true;
     EnterCriticalSection(&shared_lock);
@@ -244,22 +243,27 @@ static void wait_for_open_line(relay *r, unsigned char *buf, DWORD *have)
         if (avail && ReadFile(r->from, buf + *have, RELAY_BUFFER - *have, &got, NULL))
             *have += got;
     }
-    LeaveCriticalSection(&shared_lock);
+    if (RELAY_TEST_GAP_MS)
+        Sleep(RELAY_TEST_GAP_MS);
 }
 
-/* Whether the app's pipe has something to read within `ms`. False too
- * when the pipe has ended (the next read says so). */
-static bool more_within(HANDLE pipe, DWORD ms)
+/* What the app's pipe has within a wait: something to read, nothing yet,
+ * or its end (everything in it read, and the app's end closed). */
+typedef enum pipe_news { PIPE_MORE, PIPE_QUIET, PIPE_ENDED } pipe_news;
+
+/* Whether the app's pipe has something to read within `ms`, or has
+ * ended. */
+static pipe_news more_within(HANDLE pipe, DWORD ms)
 {
     DWORD start = GetTickCount();
     for (;;) {
         DWORD avail = 0;
         if (!PeekNamedPipe(pipe, NULL, 0, NULL, &avail, NULL))
-            return false;
+            return PIPE_ENDED;
         if (avail)
-            return true;
+            return PIPE_MORE;
         if (GetTickCount() - start >= ms)
-            return false;
+            return PIPE_QUIET;
         Sleep(1);
     }
 }
@@ -279,7 +283,7 @@ static bool more_within(HANDLE pipe, DWORD ms)
  * while the pipe stays quiet, then goes out (a prompt, a progress line);
  * a line longer than the buffer goes out in whole characters. Once a
  * line's start has gone out, the other relay writes nothing until that
- * line has ended (wait_for_open_line): an app held up in the middle of a
+ * line has ended (take_turn): an app held up in the middle of a
  * line (a busy PC) gets its line whole, with the other stream's lines
  * after it. Not shared (separate files or pipes): every read goes out at
  * once, as before. */
@@ -292,8 +296,16 @@ static DWORD WINAPI relay_main(void *arg)
         DWORD got = 0;
         bool timed_out = false; /* the kept start of a line goes out now */
         if (r->shared && kept) {
+            /* The pipe's end is seen here, not by ReadFile: a kept tail
+             * that is only the start of a character never goes out on a
+             * timeout (whole_utf8), so without this the loop would wait
+             * for the rest of it for ever (Codex R3L-2, ticket 199). */
             DWORD held = GetTickCount() - held_since;
-            timed_out = held >= PARTIAL_LINE_WAIT_MS || !more_within(r->from, PARTIAL_LINE_WAIT_MS - held);
+            pipe_news news = held >= PARTIAL_LINE_WAIT_MS ? PIPE_QUIET
+                                                          : more_within(r->from, PARTIAL_LINE_WAIT_MS - held);
+            if (news == PIPE_ENDED)
+                break;
+            timed_out = news == PIPE_QUIET;
         }
         if (!timed_out) {
             if (!ReadFile(r->from, buf + kept, sizeof buf - kept, &got, NULL) || got == 0)
@@ -301,26 +313,38 @@ static DWORD WINAPI relay_main(void *arg)
             if (!kept)
                 held_since = GetTickCount();
         }
-        DWORD have = kept + got, out;
-        if (!r->shared)
+        DWORD have = kept + got, out = 0;
+        if (!r->shared) {
             out = whole_utf8(buf, have);
-        else {
-            if (timed_out || have == sizeof buf || whole_lines(buf, have))
-                wait_for_open_line(r, buf, &have);
+            relay_put(r, buf, out);
+        } else if (timed_out || have == sizeof buf || whole_lines(buf, have)) {
+            take_turn(r, buf, &have);
             out = whole_lines(buf, have);
             if (!out && (timed_out || have == sizeof buf))
                 out = whole_utf8(buf, have);
+            put_shared(r, buf, out);
+            LeaveCriticalSection(&shared_lock);
         }
-        relay_put(r, buf, out);
         if (timed_out || (out && out < have))
             held_since = GetTickCount(); /* a new line has started */
         kept = have - out;
         memmove(buf, buf + out, kept);
     }
-    if (r->shared && kept)
-        wait_for_open_line(r, buf, &kept);
-    relay_put(r, buf, kept);
-    relay_done(r);
+    if (!r->shared) {
+        relay_put(r, buf, kept);
+        return 0;
+    }
+    if (kept)
+        take_turn(r, buf, &kept);
+    else
+        EnterCriticalSection(&shared_lock);
+    put_shared(r, buf, kept);
+    /* The pipe has ended: a line this relay left open is over. */
+    if (open_line == r) {
+        open_line = NULL;
+        WakeAllConditionVariable(&line_ended);
+    }
+    LeaveCriticalSection(&shared_lock);
     return 0;
 }
 

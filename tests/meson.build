@@ -319,8 +319,18 @@ if host_system == 'windows'
   # split_writer.exe: bigscreen.exe's stand-in for a line whose "é" comes
   # in two writes (test_cli_launcher_win32).
   split_writer = executable('split_writer', files('cli/split_writer_win32.c'))
-  cli_depends += [fake_instance_app, bigscreen_com, crash_exe, split_writer]
+  # launcher_gap.com: bigscreen.com built with a 200 ms stop between a
+  # shared relay's turn to write and its write, so a test can show the two
+  # are one step (Codex R3L-4, ticket 230). Never shipped.
+  launcher_gap = executable('launcher_gap', files('../src/cli/launcher_win32.c'),
+    name_suffix: 'com',
+    c_args: ['-DRELAY_TEST_GAP_MS=200'],
+    link_args: ['-municode'],
+    win_subsystem: 'console',
+  )
+  cli_depends += [fake_instance_app, bigscreen_com, crash_exe, split_writer, launcher_gap]
   cli_env += {
+    'LAUNCHER_GAP_BIN': host_drive + launcher_gap.full_path(),
     'SPLIT_WRITER_BIN': host_drive + split_writer.full_path(),
     'FAKE_APP_BIN': host_drive + fake_instance_app.full_path(),
     'BIGSCREEN_COM': host_drive + bigscreen_com.full_path(),
