@@ -60,8 +60,8 @@ bool bs_pad_watcher_hotplug_watched(const bs_pad_watcher *w);
  * after the message. */
 const double *bs_pad_watcher_recheck_ms(int *count);
 /* Windows only, from the window's subclass (window_os_win32.c) on the
- * loop thread: whether it takes WM_DEVICECHANGE, and that one came (a
- * hot-plug: wakes the loop). */
+ * loop thread: whether it takes WM_DEVICECHANGE, and that one came for a
+ * HID device interface (a hot-plug: wakes the loop; ticket 224). */
 void bs_pad_watcher_device_listener(bool on);
 void bs_pad_watcher_device_changed(void);
 

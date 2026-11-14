@@ -228,6 +228,78 @@ static void test_with_pads_off_nothing_runs(void)
     CHECK_MS(bs_pad_poll_next_ms(&p, &in), -1);
 }
 
+/* Ticket 224: classes a TV and AVR cycling bring and take. */
+static const bs_device_class monitor_class = /* GUID_DEVINTERFACE_MONITOR */
+    {0xE6F07B5Fu, 0xEE97, 0x4A90, {0xB0, 0x76, 0x33, 0xF5, 0x7B, 0xF4, 0xEA, 0xA7}};
+static const bs_device_class audio_class = /* KSCATEGORY_AUDIO */
+    {0x6994AD04u, 0x93EF, 0x11D0, {0xA3, 0xCC, 0x00, 0xA0, 0xC9, 0x22, 0x31, 0x96}};
+static const bs_device_class audio_endpoint_class = /* DEVINTERFACE_AUDIO_RENDER (MMDevAPI endpoints) */
+    {0xE6327CADu, 0xDCEC, 0x4949, {0xAE, 0x8A, 0x99, 0x1E, 0x97, 0x6A, 0x79, 0xD2}};
+
+/* What window_os_win32.c and devices.c do with one WM_DEVICECHANGE on
+ * Windows with no pad open: a pad change flags a hot-plug, which the
+ * loop's wake turns into rechecks. Whether the loop woke for the pads. */
+static bool device_change(bs_pad_poll *p, bs_device_change change, bool is_interface, const bs_device_class *cls,
+                          double now)
+{
+    if (!bs_pad_device_change_is_pad(change, is_interface, cls))
+        return false;
+    bs_pad_poll_hotplug(p, now, windows_rechecks, 2);
+    return true;
+}
+
+/* Ticket 224: the Windows PC's exit line said "pads 17" with no pad, after
+ * the TV was cycled during a film. A display or audio device arriving or
+ * going, or the class-less DBT_DEVNODES_CHANGED, is no pad: no wake for
+ * the pads, no rescan, nothing pending. */
+static void test_a_display_or_audio_device_change_is_no_pad_and_rescans_nothing(void)
+{
+    const bs_device_class *classes[] = {&monitor_class, &audio_class, &audio_endpoint_class};
+    for (int i = 0; i < 3; i++) {
+        CHECK(!bs_pad_device_change_is_pad(BS_DEVICE_ARRIVED, true, classes[i]));
+        CHECK(!bs_pad_device_change_is_pad(BS_DEVICE_REMOVED, true, classes[i]));
+    }
+    CHECK(!bs_pad_device_change_is_pad(BS_DEVICE_NODES_CHANGED, false, NULL));
+    CHECK(!bs_pad_device_change_is_pad(BS_DEVICE_OTHER, true, &bs_device_class_hid));
+    /* A volume or port (broadcast to every top-level window) isn't an
+     * interface, whatever its bytes say. */
+    CHECK(!bs_pad_device_change_is_pad(BS_DEVICE_ARRIVED, false, &bs_device_class_hid));
+
+    bs_pad_poll p;
+    bs_pad_poll_init(&p);
+    bs_pad_poll_in in = idle(true, 1000);
+    CHECK(!bs_pad_poll_pass(&p, &in));
+    int woke = 0;
+    for (int round = 0; round < 3; round++) /* the TV off and on, three times */
+        for (int i = 0; i < 3; i++) {
+            woke += device_change(&p, BS_DEVICE_REMOVED, true, classes[i], 1000 + round * 100);
+            woke += device_change(&p, BS_DEVICE_ARRIVED, true, classes[i], 1050 + round * 100);
+            woke += device_change(&p, BS_DEVICE_NODES_CHANGED, false, NULL, 1060 + round * 100);
+        }
+    CHECK(woke == 0);
+    CHECK_MS(bs_pad_poll_next_ms(&p, &in), -1);
+    CHECK_MS(first_update(&p, in, 1001, 10000, 1), -1);
+}
+
+/* A HID interface arriving (any pad, XInput's too, comes with one) or
+ * going is a hot-plug: the rechecks after SDL's flag follow (tickets 45,
+ * 48: a pad plugged in mid-film is still found). */
+static void test_a_hid_device_change_is_a_pad_and_rescans(void)
+{
+    CHECK(bs_pad_device_change_is_pad(BS_DEVICE_ARRIVED, true, &bs_device_class_hid));
+    CHECK(bs_pad_device_change_is_pad(BS_DEVICE_REMOVED, true, &bs_device_class_hid));
+
+    bs_pad_poll p;
+    bs_pad_poll_init(&p);
+    bs_pad_poll_in in = idle(true, 1000);
+    CHECK(!bs_pad_poll_pass(&p, &in));
+    CHECK(device_change(&p, BS_DEVICE_NODES_CHANGED, false, NULL, 1000) == false);
+    CHECK(device_change(&p, BS_DEVICE_ARRIVED, true, &bs_device_class_hid, 1000));
+    CHECK_MS(bs_pad_poll_next_ms(&p, &in), 1350);
+    CHECK_MS(first_update(&p, in, 1001, 10000, 1), 1350);
+    CHECK_MS(first_update(&p, in, 1351, 10000, 1), 3100);
+}
+
 int main(void)
 {
     RUN(test_with_no_pad_open_and_no_hotplug_source_the_backstop_finds_new_pads);
@@ -244,5 +316,7 @@ int main(void)
     RUN(test_another_update_restarts_the_backstop_period);
     RUN(test_drawing_updates_only_when_a_pad_is_open);
     RUN(test_with_pads_off_nothing_runs);
+    RUN(test_a_display_or_audio_device_change_is_no_pad_and_rescans_nothing);
+    RUN(test_a_hid_device_change_is_a_pad_and_rescans);
     return test_report();
 }

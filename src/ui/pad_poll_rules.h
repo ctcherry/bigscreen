@@ -22,11 +22,21 @@
  *
  * Calling it on the watcher's own wake (pad input, a hot-plug) is
  * devices.c's, outside these rules.
+ *
+ * Which WM_DEVICECHANGE on Windows is a hot-plug (ticket 224): only a HID
+ * device interface arriving or going (bs_pad_device_change_is_pad). That
+ * is all SDL itself re-enumerates for (its joystick thread and its HID
+ * notification register GUID_DEVINTERFACE_HID only; an XInput pad comes
+ * with a HID collection too), so any other change can't show SDL a new
+ * pad. A TV and AVR cycling send many others: the monitor's and the audio
+ * endpoints' interfaces, and DBT_DEVNODES_CHANGED, which has no class.
+ * Those neither wake the loop nor count as its "pads" wakes.
  */
 #ifndef BS_UI_PAD_POLL_RULES_H
 #define BS_UI_PAD_POLL_RULES_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /* How often the loop updates the pads while one can't be watched. */
 #define BS_PAD_POLL_MS 16
@@ -63,5 +73,28 @@ bool bs_pad_poll_pass(bs_pad_poll *p, const bs_pad_poll_in *in);
 /* When the loop must wake for the pads next, or -1. After a pass with the
  * same inputs. */
 double bs_pad_poll_next_ms(const bs_pad_poll *p, const bs_pad_poll_in *in);
+
+/* A device interface class, laid out as Windows' GUID. */
+typedef struct bs_device_class {
+    uint32_t d1;
+    uint16_t d2, d3;
+    uint8_t d4[8];
+} bs_device_class;
+
+/* GUID_DEVINTERFACE_HID, {4D1E55B2-F16F-11CF-88CB-001111000030}. */
+extern const bs_device_class bs_device_class_hid;
+
+/* What a WM_DEVICECHANGE says. */
+typedef enum bs_device_change {
+    BS_DEVICE_ARRIVED,       /* DBT_DEVICEARRIVAL */
+    BS_DEVICE_REMOVED,       /* DBT_DEVICEREMOVECOMPLETE */
+    BS_DEVICE_NODES_CHANGED, /* DBT_DEVNODES_CHANGED: no device, no class */
+    BS_DEVICE_OTHER,
+} bs_device_change;
+
+/* Whether a device change may be a pad arriving or going, so the loop
+ * looks for pads (a hot-plug). `is_interface` says the message carries a
+ * DBT_DEVTYP_DEVICEINTERFACE whose class is `cls` (else cls is unread). */
+bool bs_pad_device_change_is_pad(bs_device_change change, bool is_interface, const bs_device_class *cls);
 
 #endif
