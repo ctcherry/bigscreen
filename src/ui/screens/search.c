@@ -22,6 +22,7 @@
 #include "ui/info_area.h"
 #include "ui/model_find.h"
 #include "ui/prefetch_rules.h"
+#include "ui/text_wrap.h"
 #include "ui/screens/painter.h"
 #include "ui/tween.h"
 
@@ -174,21 +175,36 @@ static double animations_end(const void *state, double now)
     return end;
 }
 
+/* The query's text runs from 26 inside the field to 26 short of its right
+ * edge. A query wider than that slides left so the caret (always at its
+ * end) stays in the field, and the text, its tint and the caret are cut to
+ * the field (Codex UG05). */
+#define QUERY_PAD 26.0f
+#define CARET_GAP 4.0f
+#define CARET_W 4.0f
+#define SELECT_PAD 6.0f
+
 static void draw_query(bs_paint_ctx *ctx, const bs_screen_model *m)
 {
     bs_rect r = {LEFT, FIELD_Y, KEYS_W, FIELD_H};
     bs_gfx_rrect(r, KEY_RADIUS, (bs_color){0.12f, 0.12f, 0.14f, 0.9f}, (bs_color){0.07f, 0.07f, 0.08f, 0.9f});
     const bs_model_section *row = section_of(m, BS_SECTION_ROW);
     const char *q = row && row->item_count ? row->items[0].lines[0] : NULL;
-    float x = r.x + 26, baseline = r.y + r.h / 2 + 14;
+    float left = r.x + QUERY_PAD, inner_w = r.w - 2 * QUERY_PAD, baseline = r.y + r.h / 2 + 14;
+    float w = q ? bs_text_width(ctx->text, BS_FONT_MEDIUM, 42, q) : 0;
+    bs_field_line f = bs_field_line_fit(left, inner_w, w, CARET_GAP, CARET_W, SELECT_PAD);
+    bs_rect clip = {left - SELECT_PAD, r.y, inner_w + 2 * SELECT_PAD, r.h};
+    bs_gfx_clip(&clip);
+    float caret_x = left;
     if (q) {
-        float w = bs_text_width(ctx->text, BS_FONT_MEDIUM, 42, q);
         if (row->items[0].selected) /* "/" opened Search: typing replaces it (Windows ticket 54) */
-            bs_gfx_rrect((bs_rect){x - 6, r.y + 16, w + 12, r.h - 32}, 6, bs_accent_tint(0.38f), bs_accent_tint(0.38f));
-        bs_text_draw(ctx->text, BS_FONT_MEDIUM, 42, x, baseline, q, BS_COLOR_TEXT);
-        x += w + 4;
+            bs_gfx_rrect((bs_rect){f.sel_x, r.y + 16, f.sel_w, r.h - 32}, 6, bs_accent_tint(0.38f),
+                         bs_accent_tint(0.38f));
+        bs_text_draw(ctx->text, BS_FONT_MEDIUM, 42, f.text_x, baseline, q, BS_COLOR_TEXT);
+        caret_x = f.caret_x;
     }
-    bs_gfx_rrect((bs_rect){x, r.y + 18, 4, r.h - 36}, 2, bs_accent(), bs_accent()); /* the caret */
+    bs_gfx_rrect((bs_rect){caret_x, r.y + 18, CARET_W, r.h - 36}, 2, bs_accent(), bs_accent()); /* the caret */
+    bs_gfx_clip(NULL);
 }
 
 static void draw_keyboard(bs_paint_ctx *ctx, const bs_screen_model *m, const bs_model_section *kb)

@@ -127,6 +127,51 @@ static void test_line_feeds_returns_and_tabs_break_like_spaces(void)
     check_line(s, &l[0], "Alien", true);
 }
 
+/* Search's query field (Codex UG05) with its numbers: the text from 26 in,
+ * an interior 454 wide (506 less 26 each side), the caret 4 after the text
+ * and 4 wide, the selection 6 beyond the text. */
+#define FIELD_LEFT 126.0f
+#define FIELD_INNER 454.0f
+
+static bs_field_line fit(float text_w) { return bs_field_line_fit(FIELD_LEFT, FIELD_INNER, text_w, 4, 4, 6); }
+
+static void test_a_short_query_sits_at_the_left(void)
+{
+    bs_field_line f = fit(200);
+    CHECK(f.text_x == FIELD_LEFT);
+    CHECK(f.caret_x == FIELD_LEFT + 204);
+    CHECK(f.sel_x == FIELD_LEFT - 6);
+    CHECK(f.sel_w == 212);
+    /* Exactly full: the caret's right edge on the interior's. */
+    f = fit(FIELD_INNER - 8);
+    CHECK(f.text_x == FIELD_LEFT);
+    CHECK(f.caret_x + 4 == FIELD_LEFT + FIELD_INNER);
+}
+
+static void test_a_query_wider_than_the_field_slides_left_to_keep_the_caret(void)
+{
+    /* About 20 characters at Medium 42 already overflow; 80 W's is ~3000. */
+    float widths[] = {600, 3000};
+    for (int i = 0; i < 2; i++) {
+        bs_field_line f = fit(widths[i]);
+        CHECK(f.caret_x + 4 == FIELD_LEFT + FIELD_INNER); /* the caret ends at the interior's edge */
+        CHECK(f.caret_x >= FIELD_LEFT);
+        CHECK(f.text_x + widths[i] + 4 == f.caret_x); /* the text's end stays beside the caret */
+        CHECK(f.text_x < FIELD_LEFT);
+    }
+}
+
+static void test_a_selected_query_wider_than_the_field_is_tinted_inside_it(void)
+{
+    float widths[] = {600, 3000};
+    for (int i = 0; i < 2; i++) {
+        bs_field_line f = fit(widths[i]);
+        CHECK(f.sel_x == FIELD_LEFT - 6); /* cut at the field's left, not 2500 off it */
+        CHECK(f.sel_x + f.sel_w == f.text_x + widths[i] + 6); /* still 6 past the text's end */
+        CHECK(f.sel_x + f.sel_w <= FIELD_LEFT + FIELD_INNER + 6);
+    }
+}
+
 int main(void)
 {
     RUN(test_short_text_is_one_line);
@@ -139,5 +184,8 @@ int main(void)
     RUN(test_line_count_is_capped);
     RUN(test_measures_are_linear_in_the_words);
     RUN(test_line_feeds_returns_and_tabs_break_like_spaces);
+    RUN(test_a_short_query_sits_at_the_left);
+    RUN(test_a_query_wider_than_the_field_slides_left_to_keep_the_caret);
+    RUN(test_a_selected_query_wider_than_the_field_is_tinted_inside_it);
     return test_report();
 }

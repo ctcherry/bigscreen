@@ -64,3 +64,16 @@ int bs_text_wrap(const char *s, int total, float width, int max_lines, bs_wrap_m
     }
     return lines;
 }
+
+bs_field_line bs_field_line_fit(float left, float inner_w, float text_w, float caret_gap, float caret_w,
+                                float sel_pad)
+{
+    float over = text_w + caret_gap + caret_w - inner_w;
+    float x = over > 0 ? left - over : left;
+    float sel_l = x - sel_pad, sel_r = x + text_w + sel_pad;
+    if (sel_l < left - sel_pad)
+        sel_l = left - sel_pad;
+    if (sel_r > left + inner_w + sel_pad)
+        sel_r = left + inner_w + sel_pad;
+    return (bs_field_line){x, x + text_w + caret_gap, sel_l, sel_r - sel_l};
+}
