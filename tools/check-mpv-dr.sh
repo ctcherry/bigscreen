@@ -46,13 +46,14 @@
 #     shim holds the loop at the display switch, the first frame comes, and
 #     BIGSCREEN_SCREENSHOT quits --quit-after-ms after the actions (during
 #     playback). The log must say "the stop ended", not "didn't finish
-#     stopping". Watchdog: no first frame within 20 s of the Play, or no exit
-#     within 15 s of the quit, is a hang: the threads are dumped with
-#     eu-stack (or gdb) into the run folder, and the process is killed.
+#     stopping", and bigscreen must exit 0 (a crash after the stop line
+#     fails the round). Watchdog: no first frame within 20 s of the Play,
+#     or no exit within 15 s of the quit, is a hang: the threads are dumped
+#     with eu-stack (or gdb) into the run folder, and the process is killed.
 #
-# Prints a table per round; exit 0 when every round's stop ended, 1 on any
-# hang, abandon or failed round, 77 when DR can't be exercised, 2 on a setup
-# error.
+# Prints a table per round; exit 0 when every round's stop ended and every
+# round exited 0, 1 on any hang, abandon or failed round, 77 when DR can't
+# be exercised, 2 on a setup error.
 #
 # Usage: tools/check-mpv-dr.sh [--bin PATH] [--rounds N] [--cpus LIST|all]
 #            [--hold-ms MS] [--quit-hold-ms MS] [--stop-hold-ms MS] [--quit-after-ms MS]
@@ -268,17 +269,7 @@ for r in $(seq "$ROUNDS"); do
         stop="ABANDONED ($(grep -o "didn't finish stopping within [0-9.]* s" "$LOG" | head -1 | sed 's/.*within //'))"
     fi
     [ -z "$stop" ] && stop="no stop line"
-    verdict=ok
-    if [ -n "$hang" ]; then verdict="HANG: $hang (threads: stack-$r.txt)"
-    elif [[ $stop == ABANDONED* ]]; then verdict=ABANDON
-    elif [ -z "$tff" ]; then verdict="FAIL: no first frame"
-    elif [ -z "$tquit" ] || [ "$(awk -v a="$tff" -v b="$tquit" 'BEGIN{print (b > a)}')" != 1 ]; then verdict="FAIL: quit not during playback"
-    elif [ "$stop" = "no stop line" ]; then verdict="FAIL: no stop line"
-    elif [ "$HOLD_MS" -gt 0 ] && ! grep -q '^### loop_hold: .* at the display switch' "$LOG"; then
-        verdict="FAIL: the shim never held the loop at the display switch"
-    elif [ "$QUIT_HOLD_MS" -gt 0 ] && ! grep -q '^### loop_hold: .* at the closing stop' "$LOG"; then
-        verdict="FAIL: the shim never held the loop before the closing stop"
-    fi
+    mc_dr_verdict "$LOG" "$r"
     [ "$verdict" = ok ] && OKS=$((OKS + 1)) || FAILS=$((FAILS + 1))
     printf '%-5s %-5s %-4s %-11s %-10s %-26s %-6s %s\n' "$r" "$holds" "$dr" "$ff" "$qe" "$stop" "$code" "$verdict"
 done

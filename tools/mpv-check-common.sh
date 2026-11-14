@@ -1,5 +1,7 @@
 # Shared by tools/check-mpv-dr.sh and tools/check-mpv-wine.sh (sourced, not
-# run): the cached clip and the fixture library whose every file is that clip.
+# run): the cached clip and the fixture library whose every file is that clip,
+# and the verdicts (tests/tools/test_mpv_check_verdict.sh runs them on canned
+# logs).
 
 # mc_make_clip <cache dir>: sets CLIP to a 30 s 2160p HEVC 10-bit clip with
 # silent AAC, made once (about a minute) and kept in the cache folder.
@@ -78,4 +80,23 @@ hwdec = "no"
 vd-lavc-threads = 4
 EOF
     chmod 600 "$1"
+}
+
+# mc_dr_verdict <log> <round>: check-mpv-dr.sh's verdict on one round. Reads
+# hang, stop, tff, tquit, code (the Supervisor's exit status, "-" when the
+# watchdog killed it), HOLD_MS and QUIT_HOLD_MS; sets verdict ("ok" or why
+# not).
+mc_dr_verdict() {
+    verdict=ok
+    if [ -n "$hang" ]; then verdict="HANG: $hang (threads: stack-$2.txt)"
+    elif [[ $stop == ABANDONED* ]]; then verdict=ABANDON
+    elif [ -z "$tff" ]; then verdict="FAIL: no first frame"
+    elif [ -z "$tquit" ] || [ "$(awk -v a="$tff" -v b="$tquit" 'BEGIN{print (b > a)}')" != 1 ]; then verdict="FAIL: quit not during playback"
+    elif [ "$stop" = "no stop line" ]; then verdict="FAIL: no stop line"
+    elif [ "$code" != 0 ]; then verdict="FAIL: exit code $code" # a crash after the stop line
+    elif [ "$HOLD_MS" -gt 0 ] && ! grep -q '^### loop_hold: .* at the display switch' "$1"; then
+        verdict="FAIL: the shim never held the loop at the display switch"
+    elif [ "$QUIT_HOLD_MS" -gt 0 ] && ! grep -q '^### loop_hold: .* at the closing stop' "$1"; then
+        verdict="FAIL: the shim never held the loop before the closing stop"
+    fi
 }
