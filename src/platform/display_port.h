@@ -95,6 +95,16 @@ const bs_display_port *bs_display_adapter_port(bs_display_adapter *a);
 /* Starts (or with NULL stops) the watcher thread that calls `wake` when
  * the compositor has sent something. */
 void bs_display_adapter_set_wake(bs_display_adapter *a, void (*wake)(void));
+/* The loop's section timing (ticket 228, ui/loop_slow.h): `enter` and
+ * `leave` are called around each request to the backend for a switch or a
+ * put-back (a leftover marker's too), on the thread that asks. On Windows that call is
+ * ChangeDisplaySettingsExW, synchronous (about 1 s through an AVR), so the
+ * loop names it as its own section instead of the drain or event it ran
+ * in; on Wayland the call only sends the request. A WM_ENDSESSION inside
+ * it can ask a put-back in turn, so the calls may nest. NULL hooks: none.
+ * NULL adapter is fine. */
+void bs_display_adapter_set_timing(bs_display_adapter *a, void (*enter)(void *ctx), void (*leave)(void *ctx),
+                                   void *ctx);
 /* The loop saw one of SDL's display events (ticket 18): the backend reads
  * its Displays again where it can't watch them itself (Windows), and
  * queues any gone or back for the drain. The adapter reads its Display's
