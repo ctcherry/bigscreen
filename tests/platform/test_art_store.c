@@ -931,6 +931,133 @@ static void test_pack_cuts_a_record_with_a_bad_crc(void)
     drop_dirs(&d);
 }
 
+static uint32_t crc32_ieee(const unsigned char *p, size_t n)
+{
+    uint32_t c = 0xffffffffu;
+    while (n--) {
+        c ^= *p++;
+        for (int k = 0; k < 8; k++)
+            c = c & 1 ? 0xedb88320u ^ (c >> 1) : c >> 1;
+    }
+    return ~c;
+}
+
+/* Fuzz finding (tools/fuzz.sh art_pack, ticket 63): an idx entry whose
+ * offset is near the top of a 64-bit number overflowed the bounds check
+ * (off + header + key + bytes), which then passed, so the entry pointed far
+ * past the pack. Now the idx counts as damaged and the pack is read. */
+static void test_pack_rejects_an_index_entry_past_any_pack(void)
+{
+    dirs d = make_dirs();
+    char *idx = file_in(d.root, "art.v1.idx");
+    bs_art_store *s = open_pack(&d);
+    put_cards(s, "o", 0, 2);
+    bs_art_store_close(s);
+    size_t len = 0;
+    unsigned char *bytes = slurp(idx, &len);
+    CHECK(bytes != NULL && len > 48 + 24 + 4);
+    if (bytes && len > 48 + 24 + 4) {
+        /* The first entry's offset (idx header 48 bytes, the offset first
+         * in each entry), then the idx's CRC again so only the offset is
+         * wrong. */
+        static const unsigned char huge[8] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f};
+        memcpy(bytes + 48, huge, sizeof huge);
+        uint32_t crc = crc32_ieee(bytes, len - 4);
+        for (int i = 0; i < 4; i++)
+            bytes[len - 4 + i] = (unsigned char)(crc >> (8 * i));
+        restore(idx, bytes, len);
+    }
+    drop_art_files(&d);
+    s = open_store(&d, BS_ART_STORE_PACK, false);
+    int held, gone;
+    count_cards(s, "o", 0, 2, &held, &gone);
+    CHECK_INT(held, 2);
+    bs_art_store_stats st;
+    bs_art_store_read_stats(s, &st);
+    CHECK(!st.fell_back && st.kind == BS_ART_STORE_PACK);
+    bs_art_store_close(s);
+    free(bytes);
+    free(idx);
+    drop_dirs(&d);
+}
+
+/* Sets a JPEG's (SOF0) or PNG's (IHDR, its CRC taken again) size in place. */
+static void claim_size(unsigned char *data, size_t len, unsigned w, unsigned h)
+{
+    if (len > 24 && memcmp(data, "\x89PNG", 4) == 0) {
+        for (int i = 0; i < 4; i++) {
+            data[16 + i] = (unsigned char)(w >> (24 - 8 * i));
+            data[20 + i] = (unsigned char)(h >> (24 - 8 * i));
+        }
+        uint32_t crc = crc32_ieee(data + 12, 17);
+        for (int i = 0; i < 4; i++)
+            data[29 + i] = (unsigned char)(crc >> (24 - 8 * i));
+        return;
+    }
+    for (size_t i = 2; i + 9 <= len; i++) {
+        if (data[i] == 0xFF && data[i + 1] == 0xC0) {
+            data[i + 5] = (unsigned char)(h >> 8), data[i + 6] = (unsigned char)h;
+            data[i + 7] = (unsigned char)(w >> 8), data[i + 8] = (unsigned char)w;
+            return;
+        }
+    }
+    CHECK(!"no SOF0 or IHDR");
+}
+
+/* Fuzz finding (tools/fuzz.sh image_header, ticket 63): a few hundred bytes
+ * whose header claims 17730x22352 made the decoder allocate gigabytes (the
+ * image, and libjpeg's whole-image buffers for a progressive JPEG) before
+ * finding the data cut short; a truncated baseline JPEG even decoded, as
+ * grey. A header over 64 megapixels (8192x8192) is refused now. */
+static void test_an_image_whose_header_claims_a_huge_size_is_refused(void)
+{
+    for (int v = 0; v < 2; v++) {
+        size_t len = 0;
+        unsigned char *data = encoded(v ? BS_ART_LOGO : BS_ART_CARD, 1, &len);
+        if (!data)
+            continue;
+        claim_size(data, len, 9000, 9000); /* 81 megapixels */
+        bs_image img = {0};
+        char *error = NULL;
+        CHECK(!bs_image_decode(data, len, 0, 0, &img, &error));
+        CHECK(error && strstr(error, "too large"));
+        CHECK(!img.px);
+        bs_image_free(&img);
+        free(error);
+        /* At the limit it still decodes as before (the grey, or a PNG's
+         * error for its missing rows). */
+        claim_size(data, len, 8192, 8192);
+        error = NULL;
+        bool ok = bs_image_decode(data, len, 0, 0, &img, &error);
+        CHECK(v ? !ok : ok);
+        CHECK(!error || !strstr(error, "too large"));
+        bs_image_free(&img);
+        free(error);
+        free(data);
+    }
+    /* The fuzzer's input (partly minimised): a progressive JPEG claiming
+     * 17730x22352, decoded as the texture loader asks. */
+    static const unsigned char fuzzed[] = {
+        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x11, 0x00,
+        0x02, 0x11, 0x01, 0x03, 0x11, 0x00, 0xff, 0xff, 0xff, 0xff, 0xf7, 0x00, 0xdb, 0x63, 0x00, 0x43,
+        0x01, 0x03, 0x03, 0x04, 0x03, 0x04, 0x08, 0x04, 0x04, 0x08, 0x10, 0x0b, 0x09, 0x0b, 0x10, 0x10,
+        0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x71, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+        0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0xff, 0xc2, 0x00,
+        0x11, 0x08, 0x57, 0x45, 0x42, 0x50, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x11, 0x03, 0x13, 0xb2,
+        0x9b, 0xff, 0xc4, 0x00, 0x15, 0x10, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0xff, 0xda, 0x00, 0x11, 0x01, 0x01, 0x00, 0x00, 0xf0,
+        0xf1, 0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x01, 0x3f, 0x10, 0xb4, 0x32, 0x26, 0x8f, 0xff,
+        0xd9,
+    };
+    bs_image img = {0};
+    char *error = NULL;
+    bs_image_want want = {.rgba = true};
+    CHECK(!bs_image_decode_as(fuzzed, sizeof fuzzed, &want, &img, &error));
+    CHECK(error && strstr(error, "too large"));
+    bs_image_free(&img);
+    free(error);
+}
+
 /* Forgets leave dead bytes; idle copies the live records into the next
  * generation, a loader's handle follows, and the next launch takes the
  * newest generation and deletes the rest. */
@@ -1110,6 +1237,8 @@ int main(void)
     RUN(test_pack_reads_the_tail_past_an_older_index);
     RUN(test_pack_cuts_a_torn_tail);
     RUN(test_pack_cuts_a_record_with_a_bad_crc);
+    RUN(test_pack_rejects_an_index_entry_past_any_pack);
+    RUN(test_an_image_whose_header_claims_a_huge_size_is_refused);
     RUN(test_pack_compacts_into_a_new_generation);
     RUN(test_pack_cut_while_running_falls_back_for_the_run);
     RUN(test_copies_queued_before_a_break_are_freed);

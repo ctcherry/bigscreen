@@ -1,0 +1,11 @@
+# ALSA eld# keys (hda_eld.c).
+"eld_valid"
+"monitor_name"
+"speakers"
+"sad"
+"_coding_type"
+"_channels"
+"LPCM"
+"\x09"
+"31"
+"2147483648"
