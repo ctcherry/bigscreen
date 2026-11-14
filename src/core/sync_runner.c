@@ -558,8 +558,12 @@ static void finish_sonarr_sync(bs_sync_runner *r)
         int64_t committed = monotonic_now(r);
         ask_for_art(r, BS_SONARR, &before, result.changed.count);
         /* As for Radarr: the age counts from here, and a good sync clears
-         * the unreachable Notice. */
-        bs_catalog_record_sync(r->db, "sonarr", wall_now(r));
+         * the unreachable Notice. Not when some Series' Episodes couldn't
+         * be fetched (code review KD-05): those are as old as the last
+         * whole sync, so the age stays, and the Notice says so instead. */
+        bool whole = result.episodes_failed == 0;
+        if (whole)
+            bs_catalog_record_sync(r->db, "sonarr", wall_now(r));
         int64_t notified = monotonic_now(r);
         if (result.changed.count || result.repaired)
             r->cb.data_changed(r->cb.ctx);
@@ -569,7 +573,10 @@ static void finish_sonarr_sync(bs_sync_runner *r)
                  check_name(s->running), result.title_count, result.episodes_fetched, result.episodes_failed,
                  result.episode_count, result.changed.count, (long long)r->sonarr_parse_ms,
                  (long long)(committed - started), (long long)(monotonic_now(r) - notified));
-        r->cb.source_recovered(r->cb.ctx, BS_SONARR);
+        if (whole)
+            r->cb.source_recovered(r->cb.ctx, BS_SONARR);
+        else
+            r->cb.source_partial(r->cb.ctx, BS_SONARR, result.episodes_failed, result.episodes_error);
         r->cb.source_synced(r->cb.ctx, BS_SONARR);
     } else {
         const char *reason = result.error ? result.error : "Its Series couldn't be saved.";
