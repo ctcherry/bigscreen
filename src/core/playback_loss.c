@@ -43,7 +43,7 @@ static bool in_session(const bs_playback *p)
 
 /* Paused at the first frame without having played: the overlay starts and
  * comes up, as on any pause. Also for not presenting. */
-void bs_pb_pause_unstarted(bs_core *core, bs_playback *p)
+void bs_pb_pause_unstarted(bs_core *core, bs_playback *p, const char *why)
 {
     p->hold_waiting = false;
     p->hold_due_ms = -1;
@@ -51,7 +51,7 @@ void bs_pb_pause_unstarted(bs_core *core, bs_playback *p)
     p->begun = true;
     p->phase = BS_PLAYBACK_PLAYING;
     bs_pb_overlay_begin(core, p);
-    bs_pb_set_paused(core, p, true);
+    bs_pb_set_paused(core, p, true, why);
 }
 
 /* ---- Coming back inside the grace ------------------------------------------- */
@@ -92,7 +92,8 @@ static bool check_mode(bs_core *core, bs_playback *p)
         if (p->phase == BS_PLAYBACK_PLAYING) {
             const bs_player_port *player = bs_core_ports(core)->player;
             player->set_pause(player->self, true);
-            bs_pb_set_paused(core, p, true);
+            bs_pb_set_paused(core, p, true,
+                             "the Display came back at another rate: held for the switch again and its Settle");
         }
     }
     bs_pb_switch_hold_waiting(core, p);
@@ -115,9 +116,8 @@ bool bs_pb_loss_hold_over(bs_core *core, bs_playback *p)
         BS_LOG_I("display", "the re-switch hold is over: still paused");
         return true;
     }
-    BS_LOG_I("display", "the re-switch hold is over: playing on");
     player->set_pause(player->self, false);
-    bs_pb_set_paused(core, p, false);
+    bs_pb_set_paused(core, p, false, "the switch again and its Settle are over");
     return true;
 }
 
@@ -149,18 +149,23 @@ static void lose(bs_core *core, bs_playback *p, int64_t now)
     if (!in_session(p))
         return; /* away from playback: only the window hides */
     p->loss_paused = true;
+    char why[sizeof d->name + 64];
+    snprintf(why, sizeof why, "the Display is gone (%s)", d->name);
     if (p->phase == BS_PLAYBACK_PLAYING) {
         const bs_player_port *player = bs_core_ports(core)->player;
         player->set_pause(player->self, true);
-        bs_pb_set_paused(core, p, true); /* saves the Resume Point */
+        bs_pb_set_paused(core, p, true, why); /* saves the Resume Point */
     } else if (p->phase == BS_PLAYBACK_HOLD) {
         if (p->reswitch_hold) {
+            if (!p->reswitch_paused) /* paused on the way into the hold, and logged then */
+                BS_LOG_I("playback", "%s stays paused after the switch again: %s", p->key, why);
             p->reswitch_hold = false;
             p->hold_waiting = false;
             p->hold_due_ms = -1;
             p->phase = BS_PLAYBACK_PAUSED; /* paused on the way into the hold */
         } else {
-            bs_pb_pause_unstarted(core, p);
+            snprintf(why, sizeof why, "the Display is gone (%s), at the first frame", d->name);
+            bs_pb_pause_unstarted(core, p, why);
         }
     }
 }
@@ -277,9 +282,10 @@ bool bs_pb_loss_on_loaded(bs_core *core, bs_playback *p)
 {
     if (!p->display.lost)
         return false;
-    BS_LOG_I("display", "the first frame is ready but %s is gone: paused, nothing switched", p->display.name);
+    char why[sizeof p->display.name + 64];
+    snprintf(why, sizeof why, "the Display is gone (%s), at the first frame; nothing switched", p->display.name);
     p->loss_paused = true;
-    bs_pb_pause_unstarted(core, p);
+    bs_pb_pause_unstarted(core, p, why);
     return true;
 }
 

@@ -235,8 +235,14 @@ void bs_pb_show_failure(bs_core *core, bs_playback *p, char *message);
  * the periodic saves. */
 void bs_pb_begin_playing(bs_core *core, bs_playback *p);
 void bs_pb_start_saving(bs_core *core, bs_playback *p);
-/* Mirrors a pause or resume into the session (saves on pause). */
-void bs_pb_set_paused(bs_core *core, bs_playback *p, bool paused);
+/* Mirrors a pause or resume into the session (saves on pause). When the
+ * phase changes it logs one line, "paused <key>: <why>" or "playing <key>
+ * again: <why>", so every pause and resume says what caused it (ticket 254).
+ * `why` is for the log only. */
+void bs_pb_set_paused(bs_core *core, bs_playback *p, bool paused, const char *why);
+/* Play/Pause for `why` (the Household's press, Keep watching): pause or
+ * play; after a Display loss, the play-start switch first (ticket 17). */
+void bs_pb_toggle_pause_for(bs_core *core, bs_playback *p, const char *why);
 /* Closes an overlay over the playback screen (the track picker, "Stop
  * watching?"): the session ends or changes under it. */
 void bs_pb_close_overlays(bs_core *core);
@@ -303,8 +309,9 @@ void bs_pb_loss_settle_started(bs_playback *p);
  * True when taken (the start's own hold isn't). */
 bool bs_pb_loss_hold_over(bs_core *core, bs_playback *p);
 /* Paused at the first frame without having played: the overlay starts and
- * comes up, as on any pause (Display loss, not presenting). */
-void bs_pb_pause_unstarted(bs_core *core, bs_playback *p);
+ * comes up, as on any pause (Display loss, not presenting). `why` as for
+ * bs_pb_set_paused. */
+void bs_pb_pause_unstarted(bs_core *core, bs_playback *p, const char *why);
 
 /* Not presenting (playback_presenting.c, UL-3): the grace, the pause, the
  * hold of an auto-started file and the one-second return. */

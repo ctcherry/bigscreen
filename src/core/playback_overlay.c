@@ -340,7 +340,8 @@ static void ask_stop(bs_core *core, bs_playback *p, int64_t now)
 {
     bs_playback_note(core, p, "asked \"Stop watching?\"");
     bool was_playing = p->phase == BS_PLAYBACK_PLAYING;
-    BS_LOG_I("playback", "Stop watching? asked (%s)", was_playing ? "paused" : "already paused");
+    if (!was_playing)
+        BS_LOG_I("playback", "Stop watching? asked (already paused)"); /* else the pause's line says it */
     if (p->key_held)
         cancel_hold(p, now); /* the release would reach nobody (the core drops it for the dialog), so the hold must end here */
     p->shift = false;        /* likewise: no release will clear it */
@@ -348,7 +349,7 @@ static void ask_stop(bs_core *core, bs_playback *p, int64_t now)
     if (p->stop_resume) {
         const bs_player_port *player = bs_core_ports(core)->player;
         player->set_pause(player->self, true);
-        bs_pb_set_paused(core, p, true);
+        bs_pb_set_paused(core, p, true, "Stop watching? asked");
     }
     p->stop_asked = true;
     bs_core_push_screen(core, BS_SCREEN_exit_confirm, &(bs_confirm_params){.kind = BS_CONFIRM_STOP});
@@ -366,11 +367,12 @@ void bs_playback_answer_stop(bs_core *core, bs_playback *p, bool stop)
         bs_playback_stop(core, p);
         return;
     }
-    BS_LOG_I("playback", "Stop watching? Keep watching%s", resume ? ": playing on" : "");
+    if (!resume || p->phase != BS_PLAYBACK_PAUSED)
+        BS_LOG_I("playback", "Stop watching? Keep watching"); /* else the resume's line says it */
     if (p->phase != BS_PLAYBACK_PAUSED)
         return;
     if (resume) {
-        bs_playback_toggle_pause(core, p); /* after a Display loss, the switch first (ticket 17) */
+        bs_pb_toggle_pause_for(core, p, "Keep watching (Stop watching?)"); /* after a Display loss, the switch first (ticket 17) */
     } else {
         /* Someone is there: the burn-in counts from now. */
         p->dimmed = false;

@@ -309,11 +309,13 @@ static void start_playing(bs_core *core, bs_playback *p)
     /* Nobody can see the picture (UL-3): paused at the first frame, or an
      * auto-started file waits for presenting or the grace. */
     switch (bs_pb_presenting_start(p)) {
-    case BS_PB_START_PAUSED:
-        BS_LOG_I("playback", "the first frame is ready but the output isn't presenting (%s): paused",
+    case BS_PB_START_PAUSED: {
+        char why[160];
+        snprintf(why, sizeof why, "nobody can see the picture (%s), at the first frame",
                  p->presenting.why ? p->presenting.why : "?");
-        bs_pb_pause_unstarted(core, p);
+        bs_pb_pause_unstarted(core, p, why);
         return;
+    }
     case BS_PB_START_WAIT:
         BS_LOG_I("playback", "the output isn't presenting (%s): the next file waits for it",
                  p->presenting.why ? p->presenting.why : "?");

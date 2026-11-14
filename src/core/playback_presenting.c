@@ -11,6 +11,8 @@
  * Independent of Display loss: neither undoes the other. Timing is the
  * Clock's.
  */
+#include <stdio.h>
+
 #include "core/core_internal.h"
 #include "core/log.h"
 #include "core/playback.h"
@@ -130,16 +132,17 @@ static bool away(bs_core *core, bs_playback *p, int64_t now)
     if (!p->active)
         return false;
     const bs_player_port *player = bs_core_ports(core)->player;
+    char why[160];
     switch (p->phase) {
     case BS_PLAYBACK_PLAYING:
-        BS_LOG_I("playback", "nobody can see %s: paused", p->key);
+        snprintf(why, sizeof why, "nobody can see the picture (%s)", s->why ? s->why : "?");
         player->set_pause(player->self, true);
-        bs_pb_set_paused(core, p, true); /* saves the Resume Point, the overlay comes up */
+        bs_pb_set_paused(core, p, true, why); /* saves the Resume Point, the overlay comes up */
         return true;
     case BS_PLAYBACK_HOLD:
         if (p->start_waits_presenting) {
-            BS_LOG_I("playback", "nobody can see %s: it comes up paused at its first frame", p->key);
-            bs_pb_pause_unstarted(core, p);
+            snprintf(why, sizeof why, "nobody can see the picture (%s), at the first frame", s->why ? s->why : "?");
+            bs_pb_pause_unstarted(core, p, why);
             return true;
         }
         if (p->reswitch_hold && !p->reswitch_paused) {
