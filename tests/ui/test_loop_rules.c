@@ -171,6 +171,33 @@ static void test_a_real_wait_does(void)
     CHECK(bs_loop_resample_after_wait(41.7)); /* a refresh at 23.976 Hz */
 }
 
+/* Ticket 168: between the frame callback and the frame only input is
+ * read again; a due tick waits for the next pass (it made swaps miss
+ * KWin's latch on linuxbox). */
+static void test_a_press_after_the_wait_lands_in_this_frame(void)
+{
+    bs_loop_post_wait p = bs_loop_after_wait(5, false);
+    CHECK(p.poll);
+    /* The press moved the revision: the frame follows it. */
+    CHECK(bs_loop_update_after_wait(p.poll, true, 41, 42));
+    CHECK(bs_loop_update_after_wait(p.poll, false, 41, 41)); /* Try again: another core */
+    CHECK(!bs_loop_after_wait(0.2, false).poll);             /* no real wait: nothing to look at */
+}
+
+static void test_a_due_repeat_tick_after_the_wait_waits_for_the_next_pass(void)
+{
+    CHECK(!bs_loop_after_wait(5, true).tick);
+    CHECK(!bs_loop_after_wait(41.7, true).tick);
+    CHECK(bs_loop_after_wait(5, true).poll); /* input is still read */
+}
+
+static void test_nothing_new_after_the_wait_means_no_update(void)
+{
+    bs_loop_post_wait p = bs_loop_after_wait(5, true);
+    CHECK(!bs_loop_update_after_wait(p.poll, true, 42, 42));
+    CHECK(!bs_loop_update_after_wait(false, true, 41, 42)); /* not polled: nothing read after the wait */
+}
+
 int main(void)
 {
     RUN(test_nothing_to_do_sleeps_until_an_event);
@@ -188,5 +215,8 @@ int main(void)
     RUN(test_after_a_pump_with_nothing_more_keeps_the_deadline);
     RUN(test_a_wait_under_a_millisecond_needs_no_second_look);
     RUN(test_a_real_wait_does);
+    RUN(test_a_press_after_the_wait_lands_in_this_frame);
+    RUN(test_a_due_repeat_tick_after_the_wait_waits_for_the_next_pass);
+    RUN(test_nothing_new_after_the_wait_means_no_update);
     return test_report();
 }
