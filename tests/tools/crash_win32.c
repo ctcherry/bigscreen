@@ -25,9 +25,15 @@
  * calls with arguments go through a few bytes of x64 code written into
  * the target with their strings.
  *
- * Exits 0 once the thread is started, 1 if it can't be, 2 on bad usage.
+ * Exits 0 once the thread is started, 1 if it can't be, 2 on bad usage,
+ * 3 if starting it takes longer than STEP_MS (it names the step it was on,
+ * so a test under load fails with the reason instead of being killed).
  * Then it says how the target ended, or that it is still running (a
- * dialog may be holding it).
+ * dialog may be holding it). Each step is printed with its time.
+ *
+ * For its own test only: CRASH_STEP_MS shortens STEP_MS, and
+ * CRASH_STALL_AT=<step> sleeps at the step whose name starts so, as a
+ * stall under load would.
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -41,6 +47,36 @@
 
 /* How long to wait for the target to end before saying it hasn't. */
 #define WAIT_MS 10000
+/* How long finding the function and starting the thread may take. */
+#define STEP_MS 8000
+
+static ULONGLONG t_start;
+static int step_ms = STEP_MS;
+static const char *volatile step = "starting";
+static volatile LONG started; /* the thread is started: the watchdog stands down */
+
+static void say(const char *what)
+{
+    step = what;
+    printf("crash: %6llu ms: %s\n", (unsigned long long)(GetTickCount64() - t_start), what);
+    fflush(stdout);
+    const char *stall = getenv("CRASH_STALL_AT");
+    if (stall && *stall && strncmp(what, stall, strlen(stall)) == 0)
+        Sleep(60000);
+}
+
+/* Ends this process, naming the step, if the thread isn't started in time:
+ * every step talks to the target or the loader and can stall under load. */
+static DWORD WINAPI watchdog(void *arg)
+{
+    (void)arg;
+    Sleep((DWORD)step_ms);
+    if (InterlockedCompareExchange(&started, 0, 0))
+        return 0;
+    printf("crash: still at \"%s\" after %d ms; giving up\n", step, step_ms);
+    fflush(stdout);
+    ExitProcess(3);
+}
 
 /* The address of `name` in `module` as loaded in process `pid`, or NULL. */
 static void *remote_proc(DWORD pid, const wchar_t *module, const char *name)
@@ -63,7 +99,10 @@ static void *remote_proc(DWORD pid, const wchar_t *module, const char *name)
         fprintf(stderr, "crash: process %lu has no %ls loaded\n", (unsigned long)pid, module);
         return NULL;
     }
-    HMODULE here = LoadLibraryW(me.szExePath);
+    /* Mapped only for its export table: no DllMain, none of its imports
+     * (SDL3.dll pulls in user32, setupapi and more, whose start-up under
+     * Wine can stall), nothing run here. */
+    HMODULE here = LoadLibraryExW(me.szExePath, NULL, DONT_RESOLVE_DLL_REFERENCES);
     FARPROC fn = here ? GetProcAddress(here, name) : NULL;
     if (!fn) {
         fprintf(stderr, "crash: can't find %s in %ls\n", name, me.szExePath);
@@ -196,6 +235,14 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    t_start = GetTickCount64();
+    const char *ms = getenv("CRASH_STEP_MS");
+    if (ms && atoi(ms) > 0)
+        step_ms = atoi(ms);
+    HANDLE dog = CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
+    if (dog)
+        CloseHandle(dog);
+    say("opening the process");
     DWORD access = PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
                    PROCESS_VM_WRITE | PROCESS_VM_READ | SYNCHRONIZE;
     HANDLE process = OpenProcess(access, FALSE, (DWORD)pid);
@@ -206,10 +253,13 @@ int main(int argc, char **argv)
     /* No option: address 0, so the new thread faults on its first
      * instruction. */
     void *start = NULL;
+    if (how)
+        say("finding the function and writing the call");
     if (how && !(start = remote_start(process, (DWORD)pid, how))) {
         CloseHandle(process);
         return 1;
     }
+    say("starting the thread");
     HANDLE thread = CreateRemoteThread(process, NULL, 0, (LPTHREAD_START_ROUTINE)start, NULL, 0, NULL);
     if (!thread) {
         fprintf(stderr, "crash: can't start a thread in process %lu (Win32 error %lu)\n", pid,
@@ -218,6 +268,8 @@ int main(int argc, char **argv)
         return 1;
     }
     CloseHandle(thread);
+    InterlockedExchange(&started, 1);
+    ULONGLONG t_thread = GetTickCount64();
     if (how)
         printf("crash: started a thread calling %s in process %lu\n",
                strcmp(how, "--abort") == 0 ? "abort" : strcmp(how, "--assert") == 0 ? "_wassert" : "SDL_ReportAssertion",
@@ -229,7 +281,8 @@ int main(int argc, char **argv)
     if (WaitForSingleObject(process, WAIT_MS) == WAIT_OBJECT_0) {
         DWORD code = 0;
         GetExitCodeProcess(process, &code);
-        printf("crash: process %lu ended with exit code 0x%08lX\n", pid, (unsigned long)code);
+        printf("crash: process %lu ended with exit code 0x%08lX, %llu ms after the thread started\n", pid,
+               (unsigned long)code, (unsigned long long)(GetTickCount64() - t_thread));
     } else {
         printf("crash: process %lu is still running after %d s (a dialog may be holding it)\n", pid,
                WAIT_MS / 1000);
