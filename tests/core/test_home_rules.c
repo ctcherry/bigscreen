@@ -345,6 +345,54 @@ static void test_the_rules_give_the_wall_time_of_their_next_change(void)
     free(picks);
 }
 
+/* Codex R2S2: only a Recently Added card that is shown gives its window's
+ * end; the Titles beyond BS_HOME_ROW_CAP change nothing when they leave. */
+static void test_only_shown_recently_added_cards_give_their_window_end(void)
+{
+    enum { N = BS_HOME_ROW_CAP + 5 };
+    const int64_t now = 1794182400000LL, day = 24LL * 60 * 60 * 1000, hour = 60LL * 60 * 1000;
+    const int64_t window = BS_RECENTLY_ADDED_WINDOW_DAYS * day;
+    /* Arrivals an hour apart, the newest 10 days ago; the oldest shown is the cap's last. */
+    const int64_t oldest_shown = now - 10 * day - (BS_HOME_ROW_CAP - 1) * hour;
+    bs_home_movie_input movies[N];
+    bs_library_episode eps[N];
+    bs_home_times times[N];
+    bs_home_series_input series[N];
+    bool unplayable[N] = {false};
+    char keys[N][16];
+    for (int i = 0; i < N; i++) {
+        snprintf(keys[i], sizeof keys[i], "k%d", i);
+        times[i] = (bs_home_times){.arrival_ms = now - 10 * day - i * hour};
+        movies[i] = (bs_home_movie_input){keys[i], {0}, times[i], false};
+        eps[i] = (bs_library_episode){.key = keys[i], .season = 1, .number = 1, .air_ms = -1, .file_id = i + 1,
+                                      .status = BS_EPISODE_PLAYABLE};
+        series[i] = (bs_home_series_input){keys[i], BS_FOLLOW_AUTOMATIC, 0, &eps[i], &times[i], &unplayable[i], 1};
+    }
+    bs_home_picks *picks = bs_xcalloc(1, sizeof *picks);
+
+    bs_home_input in = {3 * day, movies, N, NULL, 0};
+    bs_home_decide(&in, now, picks);
+    CHECK_INT(picks->count[BS_HOME_RECENT_MOVIES], BS_HOME_ROW_CAP);
+    CHECK(picks->next_change_ms == oldest_shown + window + 1);
+
+    in = (bs_home_input){3 * day, NULL, 0, series, N};
+    bs_home_decide(&in, now, picks);
+    CHECK_INT(picks->count[BS_HOME_RECENT_EPISODES], BS_HOME_ROW_CAP);
+    CHECK(picks->next_change_ms == oldest_shown + window + 1);
+
+    /* A shown card's older Episode (counted in "+N more") still gives its end. */
+    bs_library_episode two[2] = {eps[0], eps[0]};
+    two[1].number = 2;
+    two[1].file_id = 100;
+    bs_home_times two_times[2] = {times[0], {.arrival_ms = now - 25 * day}};
+    bool two_unplayable[2] = {false, false};
+    series[0] = (bs_home_series_input){keys[0], BS_FOLLOW_AUTOMATIC, 0, two, two_times, two_unplayable, 2};
+    bs_home_decide(&in, now, picks);
+    CHECK_INT(picks->items[BS_HOME_RECENT_EPISODES][0].more, 1);
+    CHECK(picks->next_change_ms == now - 25 * day + window + 1);
+    free(picks);
+}
+
 static void begin(void)
 {
     root = harness_os_temp_root();
@@ -371,5 +419,6 @@ int main(void)
     RUN_IN_DIR(test_home_rows_equal_the_reference_gather_on_random_catalogs);
     RUN_IN_DIR(test_series_brief_equals_series_get_without_the_three_computed_fields);
     RUN(test_the_rules_give_the_wall_time_of_their_next_change);
+    RUN(test_only_shown_recently_added_cards_give_their_window_end);
     return test_report();
 }
