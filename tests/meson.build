@@ -717,6 +717,16 @@ if host_system == 'linux'
     suite: 'tools',
     timeout: 60,
   )
+  # tests/fixtures/serve_sources.py serves a --copies Movie's art from
+  # Radarr's folder, not Sonarr's (Codex BX-6). Only where python3 is.
+  python3 = find_program('python3', required: false)
+  if python3.found()
+    test('test_serve_sources', python3,
+      args: [files('tools/test_serve_sources.py'), files('fixtures/serve_sources.py')],
+      suite: 'tools',
+      timeout: 60,
+    )
+  endif
 
   smoke_sh = find_program('e2e/smoke.sh')
   foreach scenario : ['browse', 'play-stop', 'pointer-window']
