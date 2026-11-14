@@ -172,6 +172,81 @@ static void test_the_backend_answers_at_once_and_wakes(void)
     setup_free(&s);
 }
 
+/* Codex R3L-1: a restore run from inside the switch's own
+ * ChangeDisplaySettingsExW, as WM_ENDSESSION's Settle does
+ * (bs_ui_end_session). Windows sends WM_DISPLAYCHANGE to this thread's
+ * windows inside the call, so a window here runs the nested restore once,
+ * then fills the heap with blocks the size of find_mode's list, so a list
+ * the restore freed is reused and the outer switch would read 'X's (its
+ * answer then names no mode: "in 11 ms" before the fix). */
+static bs_display_os *nested_os;
+static bs_display_os_mode nested_first;
+static size_t nested_block;
+static int nested_runs;
+
+static LRESULT CALLBACK nested_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_DISPLAYCHANGE && nested_os && nested_runs == 0) {
+        nested_runs++;
+        bs_display_os_restore_desktop(nested_os, NULL, &nested_first);
+        enum { BLOCKS = 64 };
+        static void *blocks[BLOCKS];
+        for (int i = 0; i < BLOCKS; i++) {
+            blocks[i] = malloc(nested_block);
+            if (blocks[i])
+                memset(blocks[i], 'X', nested_block);
+        }
+        for (int i = 0; i < BLOCKS; i++)
+            free(blocks[i]); /* freed blocks keep the 'X's */
+        return 0;
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+static void test_a_restore_inside_the_switch_leaves_its_read_alone(void)
+{
+    setup s;
+    if (!setup_start(&s))
+        return;
+    WNDCLASSW wc = {.lpfnWndProc = nested_proc, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"bs_nested"};
+    RegisterClassW(&wc);
+    HWND w = CreateWindowExW(0, L"bs_nested", L"nested", WS_OVERLAPPEDWINDOW, 0, 0, 10, 10, NULL, NULL,
+                             wc.hInstance, NULL);
+    CHECK(w != NULL);
+    bs_display_answers q = {0};
+    char *error = NULL;
+    bs_display_os *os = bs_display_os_open(&q, &error);
+    CHECK(os != NULL);
+    free(error);
+    if (w && os) {
+        nested_os = os;
+        nested_first = s.first;
+        nested_block = s.list.count * sizeof(bs_display_win32);
+        nested_runs = 0;
+        bs_display_os_mode got;
+        CHECK(bs_display_os_find_mode(os, NULL, &s.other, &got)); /* the read set_mode uses */
+        uint32_t id = bs_display_os_set_mode(os, NULL, &got);
+        CHECK_INT(nested_runs, 1);
+        bs_display_answer a;
+        CHECK(id > 0 && bs_display_answers_take_id(&q, id, &a));
+        /* Wine sends WM_DISPLAYCHANGE once the mode is set, so the nested
+         * restore lands last; the answer names the mode the Display is at. */
+        bs_display_os_mode now = current_now();
+        char want[64];
+        snprintf(want, sizeof want, "now %dx%d@", (int)now.width, (int)now.height);
+        CHECK(a.applied);
+        CHECK_AT(strncmp(a.reason, want, strlen(want)) == 0, __FILE__, __LINE__,
+                 "reason \"%s\", expected \"%s...\"", a.reason, want);
+        nested_os = NULL;
+    }
+    if (os)
+        bs_display_os_close(os);
+    if (w)
+        DestroyWindow(w);
+    put_back(&s);
+    setup_free(&s);
+}
+
 static void test_the_backstop_puts_the_desktop_mode_back(void)
 {
     setup s;
@@ -276,6 +351,7 @@ int main(int argc, char **argv)
     }
     RUN(test_set_mode_changes_the_size_and_restore_puts_it_back);
     RUN(test_the_backend_answers_at_once_and_wakes);
+    RUN(test_a_restore_inside_the_switch_leaves_its_read_alone);
     RUN(test_the_backstop_puts_the_desktop_mode_back);
     RUN(test_a_mode_set_by_a_process_that_ends_is_put_back);
     return test_report();
