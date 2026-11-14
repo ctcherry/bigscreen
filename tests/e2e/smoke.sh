@@ -176,6 +176,12 @@ check_log() {
     if grep -q 'BIGSCREEN_ACTIONS: unknown action' "$log"; then
         fail "$what: unknown action in the script"; grep -n 'BIGSCREEN_ACTIONS: unknown' "$log" | head -5
     fi
+    # A screen drew a base-pass layer list the start-up warm-up doesn't
+    # link (src/ui/gfx.c's prewarm_sigs): after an update its first frame
+    # would compile a shader mid-frame (ticket 65/66). Debug level.
+    if grep -q 'not in the warm-up list' "$log"; then
+        fail "$what: a base program outside the warm-up list"; grep -n 'not in the warm-up list' "$log" | head -5
+    fi
 }
 
 # Sanitizers (a sanitizer build) print and exit with their own codes; the
