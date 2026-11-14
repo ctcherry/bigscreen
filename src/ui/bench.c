@@ -1252,7 +1252,7 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
             bs_textures_counts art;
             art_read(b, p, &art);
             if (art.return_frames > b->back_seen)
-                bs_bench_back_add(&p->back, continuous ? now - b->last_swap : -1, b->period_ms);
+                bs_bench_back_add(&p->back, continuous ? now - b->last_swap : -1, b->period_ms, b->burst, b->owns);
             b->back_seen = art.return_frames;
         }
     }
@@ -1430,6 +1430,7 @@ static void fill_results(bs_bench *b, bs_bench_results *r, const char *backend, 
         o->return_make_max_ms = p->return_make_max_ms;
         o->return_frame_max_ms = p->return_frame_max_ms;
         o->return_storage_ms = p->return_storage_ms;
+        bs_bench_back_end(&p->back); /* a run's first interval still waiting (ticket 167) */
         o->back_frames = p->back.frames;
         o->back_intervals = p->back.fr.intervals;
         o->back_missed = p->back.fr.missed;
@@ -1676,7 +1677,7 @@ bs_bench *bs_bench_fixture(const char *json_path)
     ret->return_frame_max_ms = 0.71;
     ret->return_storage_ms = 2.33;
     for (int k = 0; k < 180; k++)
-        bs_bench_back_add(&ret->back, k % 60 == 0 ? -1 : k == 97 ? per * 2.07 : per * 1.01, per);
+        bs_bench_back_add(&ret->back, k % 60 == 0 ? -1 : k == 97 ? per * 2.07 : per * 1.01, per, k % 60 + 1, b->owns);
     fixture_frames(&b->ph[P_HIDDEN], 137300, 5.8, 0, per, 0);
 
     /* Presentation feedback for the first frames of home-scroll and pages. */

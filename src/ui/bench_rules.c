@@ -468,14 +468,44 @@ double bs_bench_pct_with_zeros(double *v, size_t n, size_t zeros, double p)
     return v[i - zeros];
 }
 
-void bs_bench_back_add(bs_bench_back *b, double interval_ms, double period_ms)
+void bs_bench_back_end(bs_bench_back *b)
+{
+    if (b->pending)
+        bs_bench_frames_add(&b->fr, b->pending_period_ms, b->pending_ms, 0, false);
+    b->pending = false;
+}
+
+void bs_bench_back_add(bs_bench_back *b, double interval_ms, double period_ms, long run_place, bool frame_callback)
 {
     b->frames++;
+    bool span_end = b->pending && interval_ms >= 0 && frame_callback && run_place == 3;
+    if (!span_end)
+        bs_bench_back_end(b);
     if (interval_ms < 0)
         return;
-    bs_bench_frames_add(&b->fr, period_ms, interval_ms, 0, false);
     if (interval_ms > b->longest_ms)
         b->longest_ms = interval_ms;
+    if (span_end) {
+        /* The run's first two intervals as one span (ticket 167): both kept
+         * for the percentiles, the span's slots, and a miss only past 2. */
+        long slots = bs_bench_interval_slots(b->pending_ms + interval_ms, period_ms);
+        bs_bench_frames *f = &b->fr;
+        bs_bench_frames_add(f, period_ms, b->pending_ms, 0, false);
+        bs_bench_frames_add(f, period_ms, interval_ms, 0, false);
+        f->slots -= bs_bench_interval_slots(b->pending_ms, period_ms) + bs_bench_interval_slots(interval_ms, period_ms);
+        f->missed -= bs_bench_interval_missed(b->pending_ms, period_ms) + bs_bench_interval_missed(interval_ms, period_ms);
+        f->slots += slots;
+        f->missed += slots > 2 ? slots - 2 : 0;
+        b->pending = false;
+        return;
+    }
+    if (frame_callback && run_place == 2) {
+        b->pending = true;
+        b->pending_ms = interval_ms;
+        b->pending_period_ms = period_ms;
+        return;
+    }
+    bs_bench_frames_add(&b->fr, period_ms, interval_ms, 0, false);
 }
 
 static const char *const expect_names[BS_BENCH_EXPECT_COUNT] = {
