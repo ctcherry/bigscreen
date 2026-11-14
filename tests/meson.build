@@ -463,6 +463,15 @@ test_mpv_lazy = executable('test_mpv_lazy', files('ui/test_mpv_lazy.c', '../src/
   dependencies: [core_dep, osfile_dep, threads_dep, mpv_dep.partial_dependency(compile_args: true, includes: true)] +
                 (host_system == 'windows' ? [] : [dependency('dl')]),
 )
+# The same test in preload mode, a process of its own (the library opens
+# once per process); a compile-time switch, not an argument, so the Windows
+# test zip can run it (packaging/windows/test-manifest.py: no arguments).
+test_mpv_lazy_preload = executable('test_mpv_lazy_preload', files('ui/test_mpv_lazy.c', '../src/ui/mpv_lazy.c') + mpv_lazy_os,
+  include_directories: src_inc,
+  c_args: ['-DBS_TEST_MPV_LAZY_PRELOAD'],
+  dependencies: [core_dep, osfile_dep, threads_dep, mpv_dep.partial_dependency(compile_args: true, includes: true)] +
+                (host_system == 'windows' ? [] : [dependency('dl')]),
+)
 # The pad watcher thread (Linux only): pads removed while events arrive,
 # pipes for evdev nodes. Under -Db_sanitize=thread it is the UL-8 race check.
 if host_system == 'linux'
@@ -478,7 +487,7 @@ test('test_mpv_lazy', test_mpv_lazy, suite: 'ui',
   env: host_system == 'windows' ? {'WINEPATH': host_drive + (mpv_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
 )
 # Opened ahead of the first Play on its own thread (ticket 226).
-test('test_mpv_lazy_preload', test_mpv_lazy, suite: 'ui', args: ['preload'],
+test('test_mpv_lazy_preload', test_mpv_lazy_preload, suite: 'ui',
   env: host_system == 'windows' ? {'WINEPATH': host_drive + (mpv_dep.get_variable(pkgconfig: 'prefix') / 'bin')} : {},
 )
 

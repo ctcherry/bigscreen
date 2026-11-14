@@ -1,6 +1,6 @@
 /* libmpv opened on first use (src/ui/mpv_lazy.c): nothing is loaded until
  * mpv_create, which then finds the library the way the load-time import
- * did, and the handle works. With `preload` (its own process: the library
+ * did, and the handle works. Built as test_mpv_lazy_preload (its own process: the library
  * opens once per process), bs_mpv_lazy_preload opens it on a thread of its
  * own before any mpv_* call (ticket 226). No window and no playback. */
 #include "../test.h"
@@ -12,6 +12,7 @@
 
 #include "ui/mpv_lazy.h"
 
+#ifndef BS_TEST_MPV_LAZY_PRELOAD
 static void test_mpv_create_opens_libmpv_on_first_use(void)
 {
     mpv_handle *mpv = mpv_create();
@@ -23,7 +24,9 @@ static void test_mpv_create_opens_libmpv_on_first_use(void)
     CHECK_STR(mpv_error_string(MPV_ERROR_SUCCESS), "success");
     mpv_terminate_destroy(mpv);
 }
+#endif
 
+#ifdef BS_TEST_MPV_LAZY_PRELOAD
 static void test_preload_opens_libmpv_before_any_call_on_this_thread(void)
 {
     CHECK(!bs_mpv_lazy_tried());
@@ -40,12 +43,14 @@ static void test_preload_opens_libmpv_before_any_call_on_this_thread(void)
     CHECK((mpv_client_api_version() >> 16) == 2);
     mpv_terminate_destroy(mpv);
 }
+#endif
 
-int main(int argc, char **argv)
+int main(void)
 {
-    if (argc > 1 && strcmp(argv[1], "preload") == 0)
-        RUN(test_preload_opens_libmpv_before_any_call_on_this_thread);
-    else
-        RUN(test_mpv_create_opens_libmpv_on_first_use);
+#ifdef BS_TEST_MPV_LAZY_PRELOAD /* the test_mpv_lazy_preload build (tests/meson.build) */
+    RUN(test_preload_opens_libmpv_before_any_call_on_this_thread);
+#else
+    RUN(test_mpv_create_opens_libmpv_on_first_use);
+#endif
     return test_report();
 }
