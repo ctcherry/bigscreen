@@ -59,6 +59,13 @@
  * context and the workers exist (3 s, 1 s short). The idle phase starts
  * once no frame has been drawn for 3 s.
  *
+ * The library (ticket 250): headless and dev-box runs use
+ * tools/bench-fixture.sh, the bench library: 572 Movies and a Recently
+ * Added Movies row of 13, so home-scroll runs (bs_bench_scroll_row) and
+ * the grid phases measure a grid as long as winbox's
+ * (tests/core/test_bench_fixture.c). The 52-Movie default fixture skips
+ * home-scroll and gives an 8-row grid.
+ *
  * Environment (read here; the CLI only has --bench):
  *   BIGSCREEN_BENCH_JSON=<file>   where the JSON goes (default ./bigscreen-bench.json)
  *   BIGSCREEN_BENCH_STANDBY_S=<n> add a standby phase of n seconds: the operator turns
