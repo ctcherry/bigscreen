@@ -61,6 +61,12 @@ bool cli_os_mkdir(const char *path) { return mkdir(path, 0700) == 0 || errno == 
 
 void cli_os_chmod(const char *path, unsigned mode) { chmod(path, (mode_t)mode); }
 
+FILE *cli_os_fopen(const char *path, const char *mode) { return fopen(path, mode); }
+
+int cli_os_remove(const char *path) { return remove(path); }
+
+int cli_os_rename(const char *from, const char *to) { return rename(from, to); }
+
 void cli_os_sleep_ms(int ms)
 {
     struct timespec ts = {.tv_sec = ms / 1000, .tv_nsec = (long)(ms % 1000) * 1000000L};

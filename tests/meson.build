@@ -68,6 +68,10 @@ core_tests = [
   'test_tracks',
   'test_util',
 ]
+# The harness's own temp tree under a non-ASCII TEMP (Windows only).
+if host_system == 'windows'
+  core_tests += ['test_core_harness_win32']
+endif
 
 # Core tests that do much more work than the rest get longer than meson's
 # 30 s: under the sanitizers on a busy box (Wine beside them in check.sh)

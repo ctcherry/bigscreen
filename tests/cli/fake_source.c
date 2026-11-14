@@ -160,7 +160,7 @@ static bool read_request(cli_sock s, request *req)
 
 static void log_request(cli_source *src, const request *req)
 {
-    FILE *f = fopen(src->log, "ab");
+    FILE *f = cli_os_fopen(src->log, "ab");
     if (!f)
         return;
     fprintf(f, "%s %s key=%s\n", req->method, req->target, req->api_key ? req->api_key : "-");
@@ -180,7 +180,7 @@ static bool find_route(cli_source *src, const char *target, int *status, char **
     int count = atomic_load(&src->route_count);
     for (int i = count - 1; i >= 0; i--) {
         char *file = route_file(src, i);
-        FILE *f = fopen(file, "rb");
+        FILE *f = cli_os_fopen(file, "rb");
         free(file);
         if (!f)
             continue;
@@ -291,12 +291,12 @@ static void add_route(cli_source *source, const char *path, int status, const ch
     int i = atomic_load(&source->route_count);
     char *file = route_file(source, i);
     char *tmp = bs_xasprintf("%s.tmp", file);
-    FILE *out = fopen(tmp, "wb");
+    FILE *out = cli_os_fopen(tmp, "wb");
     if (!out)
         cli_die(tmp);
     fprintf(out, "%s %d\n", path, status);
     fwrite(body, 1, len, out);
-    if (fclose(out) != 0 || rename(tmp, file) != 0)
+    if (fclose(out) != 0 || cli_os_rename(tmp, file) != 0)
         cli_die(file);
     atomic_store(&source->route_count, i + 1);
     free(tmp);
@@ -310,7 +310,7 @@ void cli_source_route(cli_source *source, const char *path, int status, const ch
 
 void cli_source_route_file(cli_source *source, const char *path, int status, const char *body_file)
 {
-    FILE *in = fopen(body_file, "rb");
+    FILE *in = cli_os_fopen(body_file, "rb");
     if (!in)
         cli_die(body_file);
     size_t cap = 65536, len = 0, n;
