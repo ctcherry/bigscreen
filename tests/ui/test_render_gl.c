@@ -710,9 +710,15 @@ static bs_textures *full_with_a_waiting_prefetch(int *n)
 
 /* Pumps (as the loop does, at most `max`) until uploads stop counting as
  * pending; how many it took, or -1. */
+/* Pumps until uploads stop being pending: the number of pumps it took, or
+ * -1 if still pending after `max` pumps and 2 s. Time as well as a count:
+ * under the sanitizers on a loaded box, loads the case started can still be
+ * finishing after 10 pumps 2 ms apart (one run failed so), and each result
+ * is progress, not a pump that could do nothing. */
 static int pumps_until_idle(bs_textures *tc, int max)
 {
-    for (int i = 1; i <= max; i++) {
+    double t0 = now_ms();
+    for (int i = 1; i <= max || now_ms() - t0 < 2000; i++) {
         bs_textures_pump(tc, now_ms(), BS_UPLOAD_BUDGET_IDLE_MS);
         if (!bs_textures_uploads_pending(tc))
             return i;
