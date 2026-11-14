@@ -381,6 +381,74 @@ static void test_a_blip_at_an_episodes_end_only_delays_the_next(void)
     test_env_free(env);
 }
 
+/* An Episode at the film rate (switched to 23.976, settled) ends while the
+ * output isn't presenting: the next one, at the same rate, waits in HOLD
+ * for presenting. Then the Display blips and comes back at 60 Hz inside the
+ * loss grace, so the switch is asked again (ticket 233). */
+static void next_episode_waits_then_reswitch(test_env *env)
+{
+    bs_core *core = env->core;
+    CHECK(open_series(core, PINES));
+    press(core, BS_ACTION_SELECT);
+    loaded_at(core, DURATION, FILM);
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    time_pos(core, DURATION - 1);
+    stopped(env);
+    advance(env, 1000);
+    eof(core);
+    CHECK_INT(fake_player_count(&env->player, "load "), 2); /* Auto-play */
+    loaded_at(core, DURATION, FILM);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    size_t switches = calls(env, "switch");
+    gone(env);
+    advance(env, 1000);
+    back(env, &(bs_display_mode){3840, 2160, 60.0});
+    CHECK_INT(calls(env, "switch"), switches + 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+}
+
+static void test_presenting_back_during_a_reswitch_waits_for_its_answer_and_settle(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with(env, true);
+    next_episode_waits_then_reswitch(env);
+    size_t pause_no = player(env, "pause no");
+    shown(env);
+    advance(env, 1000); /* presenting counts: the switch is still in flight */
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(player(env, "pause no"), pause_no);
+    answer(env, true);
+    advance(env, 5400);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD); /* Settle */
+    advance(env, 100);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(player(env, "pause no"), pause_no + 1);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 23.976");
+    test_env_free(env);
+}
+
+static void test_presenting_back_during_a_reswitchs_settle_waits_for_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with(env, true);
+    next_episode_waits_then_reswitch(env);
+    size_t pause_no = player(env, "pause no");
+    answer(env, true);
+    advance(env, 1000);
+    shown(env);
+    advance(env, 1000); /* presenting counts, 2 s into Settle */
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(player(env, "pause no"), pause_no);
+    advance(env, 3400);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 100);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(player(env, "pause no"), pause_no + 1);
+    test_env_free(env);
+}
+
 static void test_the_next_episode_countdown_stops_with_the_pause(void)
 {
     test_env *env = test_env_new();
@@ -588,7 +656,7 @@ static bs_loop_tell loop_pass(test_env *env, bs_loop_told *told, bool window_hid
                          .hidden = window_hidden, .display_hidden = model(env->core)->display_gone,
                          .stalled = stalled, .core_ms = -1, .dev_ms = -1, .bench_ms = -1,
                          .devices_ms = -1, .window_check_ms = -1};
-    bs_loop_tell tell = bs_loop_presenting_tell(told, env->core, bs_loop_presenting(&in));
+    bs_loop_tell tell = bs_loop_presenting_tell(told, bs_core_id(env->core), bs_loop_presenting(&in));
     if (tell == BS_LOOP_TELL_PRESENTING)
         bs_core_on_presenting(env->core);
     else if (tell == BS_LOOP_TELL_NOT_PRESENTING)
@@ -624,6 +692,24 @@ static void test_the_loop_minimised_mid_film_pauses_it_and_restored_stays_paused
     CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
     CHECK(model(core)->playback.overlay);
     CHECK_INT(player(env, "pause no"), resumes); /* nothing resumed */
+    test_env_free(env);
+}
+
+/* Try again while minimised (ticket 234): the old core closes before the
+ * new one opens, as app_restart does, so the allocator may well hand back
+ * the same address. The new core starts out presenting and is told. */
+static void test_a_new_core_is_told_even_at_the_old_cores_address(void)
+{
+    test_env *env = test_env_new();
+    start(env);
+    bs_loop_told told = {0};
+    CHECK_INT(loop_for(env, &told, 500, true, false), 1); /* minimised: told once */
+    const void *old = env->core;
+    test_env_start(env); /* Try again */
+    if (env->core == old)
+        fprintf(stderr, "the new core has the old core's address\n");
+    CHECK_INT(loop_pass(env, &told, true, false), BS_LOOP_TELL_NOT_PRESENTING);
+    CHECK_INT(loop_for(env, &told, 500, true, false), 0);
     test_env_free(env);
 }
 
@@ -668,6 +754,8 @@ int main(void)
     RUN(test_presenting_for_a_second_ends_the_grace);
     RUN(test_auto_play_holds_the_next_episode_while_not_presenting);
     RUN(test_a_blip_at_an_episodes_end_only_delays_the_next);
+    RUN(test_presenting_back_during_a_reswitch_waits_for_its_answer_and_settle);
+    RUN(test_presenting_back_during_a_reswitchs_settle_waits_for_it);
     RUN(test_the_next_episode_countdown_stops_with_the_pause);
     RUN(test_a_film_started_while_away_comes_up_paused);
     RUN(test_a_film_started_by_hand_inside_the_grace_plays_and_is_paused_by_it);
@@ -677,6 +765,7 @@ int main(void)
     RUN(test_the_burn_in_stop_still_ends_the_paused_session_and_puts_the_display_back);
     RUN(test_away_from_playback_nothing_changes);
     RUN(test_the_loop_minimised_mid_film_pauses_it_and_restored_stays_paused);
+    RUN(test_a_new_core_is_told_even_at_the_old_cores_address);
     RUN(test_the_loop_reports_a_stall_but_not_the_cores_own_display_loss);
     return test_report();
 }

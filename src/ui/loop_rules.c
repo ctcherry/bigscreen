@@ -49,10 +49,10 @@ bool bs_loop_update_after_wait(bool polled, bool same_core, uint64_t revision_be
 
 bool bs_loop_presenting(const bs_loop_inputs *in) { return !in->stalled && !in->hidden; }
 
-bs_loop_tell bs_loop_presenting_tell(bs_loop_told *t, const void *core, bool presenting)
+bs_loop_tell bs_loop_presenting_tell(bs_loop_told *t, uint64_t core_id, bool presenting)
 {
-    if (core != t->core) {
-        t->core = core;
+    if (core_id != t->core_id) {
+        t->core_id = core_id;
         t->presenting = true;
     }
     if (presenting == t->presenting)

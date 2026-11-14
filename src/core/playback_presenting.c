@@ -100,6 +100,13 @@ static bool back(bs_core *core, bs_playback *p, int64_t now)
         return false;
     if (p->phase == BS_PLAYBACK_HOLD && p->start_waits_presenting) {
         p->start_waits_presenting = false;
+        if (p->hold_due_ms >= 0) {
+            /* A switch asked meanwhile (a Display back at another rate,
+             * ticket 233) owns the hold: its answer and Settle come first,
+             * then bs_pb_switch_tick starts the file, which presents now. */
+            BS_LOG_I("playback", "the waiting file starts once the mode change and its Settle are over");
+            return false;
+        }
         BS_LOG_I("playback", "the waiting file starts");
         bs_pb_switch_start_now(core, p);
         return true;

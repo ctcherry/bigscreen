@@ -51,6 +51,10 @@ typedef struct bs_core_init {
  * model's retry_requested; the platform loop then starts over (re-reads the
  * config, re-runs the blocking checks) and replaces the core. */
 bs_core *bs_core_open(const bs_core_init *init, bs_diags *diags);
+/* Which core this is: 1 for the first opened, counting up, never repeated
+ * (unlike its address, which a core opened after another closed may well
+ * reuse: ticket 234). 0 for NULL. */
+uint64_t bs_core_id(const bs_core *core);
 /* Opens the core for what startup found: the real core when the blocking
  * checks passed (and its stores opened), else one in error mode listing the
  * failures. Never NULL. `startup` (and its config) must outlive the core.
@@ -81,6 +85,11 @@ void bs_core_release_keys(bs_core *core);
  * PRESS now, REPEAT while held, RELEASE on up. `source` identifies the
  * button ("pad0:dpad_up"). Not for pad A, which sends a PRESS Action. */
 void bs_core_on_held_action(bs_core *core, const char *source, bs_action action, bool down);
+/* A held Action going down that its sender lets go of by watching the
+ * model between ticks (the bench's guarded holds, ticket 235): at most one
+ * REPEAT a tick (bs_input_mapper_on_held_watched). Let go with
+ * bs_core_on_held_action(..., false). */
+void bs_core_on_held_action_watched(bs_core *core, const char *source, bs_action action);
 
 /* Ticket 23. A gamepad event (pad_mapper.h has the fixed layout): held
  * buttons and the left stick go through the Input Mapper's repeat, A, B, Y,
