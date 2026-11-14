@@ -200,7 +200,7 @@ def place(path, what):
         rel = "bigscreen.exe"  # already there, stripped
     elif p == os.path.join(build, "src", "cli", "bigscreen.com"):
         rel = "bigscreen.com"
-    elif p.startswith(os.path.join(build, "tests") + os.sep) and p.endswith(".exe"):
+    elif p.startswith(os.path.join(build, "tests") + os.sep) and p.endswith((".exe", ".com")):
         rel = os.path.basename(p)
         shutil.copy2(p, os.path.join(dest, rel))
     elif p.startswith(os.path.join(repo, "tests", "fixtures") + os.sep):
@@ -235,7 +235,7 @@ with open(os.path.join(dest, "tests.json"), "w") as f:
     json.dump({"tests": tests}, f, indent=1)
 print("test zip: %d tests" % len(tests))
 PY
-llvm-strip --strip-all "$tests"/*.exe
+find "$tests" -maxdepth 1 -type f \( -iname '*.exe' -o -iname '*.com' \) -exec llvm-strip --strip-all {} +
 
 # 4b. No test exe holds a path on this box (the source tree or the build
 # folder, as Meson passes them, Z: or not): on the PC nothing is there, so
@@ -250,7 +250,7 @@ roots = {os.path.realpath(repo), os.path.abspath(repo), os.path.realpath(build),
 found = re.compile(r"(?<![.\w/])(?:[A-Za-z]:)?(?:%s)(?:[/\\][^\x00]*)?" % "|".join(re.escape(r) for r in roots))
 bad = 0
 for name in sorted(os.listdir(dest)):
-    if not name.lower().endswith(".exe") or name == "bigscreen.exe":
+    if not name.lower().endswith((".exe", ".com")) or name in ("bigscreen.exe", "bigscreen.com"):
         continue
     data = open(os.path.join(dest, name), "rb").read()
     texts = [m.group().decode("ascii") for m in re.finditer(rb"[\x20-\x7e]{6,}", data)]
