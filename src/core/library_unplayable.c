@@ -70,6 +70,11 @@ typedef struct mark {
 
 typedef struct mark_cache {
     bool valid;
+    /* The last read failed: the cache is empty, and read again after a
+     * write of any kind on the connection (`changes` moved), as before
+     * ticket 105, but not per lookup (Codex R2D5). */
+    bool failed;
+    sqlite3_int64 changes; /* sqlite3_total_changes64 when that read failed */
     int64_t writes;   /* bs_catalog_unplayable_writes when read */
     mark *items;      /* by kind, then key */
     size_t count;
@@ -144,8 +149,10 @@ static mark_cache *fresh_cache(sqlite3 *db)
     int64_t writes = bs_catalog_unplayable_writes(db);
     if (c->valid && c->writes == writes)
         return c;
+    if (c->failed && c->writes == writes && c->changes == sqlite3_total_changes64(db))
+        return c;
     cache_empty(c);
-    c->valid = true;
+    c->failed = false;
     c->writes = writes;
     c->refreshes++;
     sqlite3_stmt *st = NULL;
@@ -157,16 +164,21 @@ static mark_cache *fresh_cache(sqlite3 *db)
         sqlite3_finalize(st);
         st = NULL;
     }
-    if (!any)
+    if (!any) {
+        c->valid = true;
         return c;
+    }
     if (sqlite3_prepare_v2(db, marks_sql, -1, &st, NULL) != SQLITE_OK) {
         BS_LOG_E("library", "Unplayable query failed: %s", sqlite3_errmsg(db));
+        c->failed = true;
+        c->changes = sqlite3_total_changes64(db);
         return c;
     }
     sqlite3_bind_int(st, 1, BS_SUBJECT_MOVIE);
     sqlite3_bind_int(st, 2, BS_SUBJECT_EPISODE);
     size_t cap = 0;
-    while (sqlite3_step(st) == SQLITE_ROW) {
+    int rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
         if (c->count == cap) {
             cap = cap ? cap * 2 : 16;
             c->items = bs_xrealloc(c->items, cap * sizeof *c->items);
@@ -176,7 +188,16 @@ static mark_cache *fresh_cache(sqlite3 *db)
                                       .reason = bs_failure_from_id((const char *)sqlite3_column_text(st, 2)),
                                       .detail = bs_db_column_dup(st, 3)};
     }
+    if (rc != SQLITE_DONE) {
+        BS_LOG_E("library", "Unplayable query failed: %s", sqlite3_errmsg(db));
+        sqlite3_finalize(st);
+        cache_empty(c);
+        c->failed = true;
+        c->changes = sqlite3_total_changes64(db);
+        return c;
+    }
     sqlite3_finalize(st);
+    c->valid = true;
     if (c->count)
         qsort(c->items, c->count, sizeof *c->items, mark_cmp);
     return c;

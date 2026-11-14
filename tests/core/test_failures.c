@@ -933,6 +933,45 @@ static void test_marks_are_read_once_until_a_mark_or_a_prune_changes_them(void)
     test_env_free(env);
 }
 
+/* Refuses every read of the unplayable table. */
+static int refuse_marks(void *ctx, int action, const char *table, const char *column, const char *db,
+                        const char *trigger)
+{
+    (void)ctx, (void)column, (void)db, (void)trigger;
+    return action == SQLITE_READ && table && strcmp(table, "unplayable") == 0 ? SQLITE_DENY : SQLITE_OK;
+}
+
+/* A failed read of the marks is not kept as the truth: the next write of
+ * any kind (here a Watch State change) reads them again, as before
+ * ticket 105 (Codex R2D5, ticket 204). */
+static void test_a_failed_read_of_the_marks_is_read_again_after_the_next_write(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, 3);
+    sqlite3 *db = bs_core_library_db(core);
+    fail_movie(core, 0);
+    CHECK(grid_item(core, 0)->unplayable);
+    /* Movie 02 fails while the marks can't be read: the new mark is
+     * written, the read after it fails. */
+    sqlite3_set_authorizer(db, refuse_marks, NULL);
+    fail_movie(core, 1);
+    CHECK(!grid_item(core, 0)->unplayable && !grid_item(core, 1)->unplayable); /* unknown */
+    sqlite3_set_authorizer(db, NULL, NULL);
+    CHECK_INT(mark_count(env), 2);
+    CHECK(!grid_item(core, 0)->unplayable && !grid_item(core, 1)->unplayable);
+    /* Lookups with nothing written in between don't read again. */
+    size_t reads = bs_library_unplayable_refreshes(db);
+    CHECK(!bs_library_unplayable(db, BS_SUBJECT_MOVIE, "tmdb:1001", NULL));
+    CHECK_INT(bs_library_unplayable_refreshes(db), reads);
+    /* A Watch State change (Movie 03) is a write: the marks are read again. */
+    focus_poster(core, 2);
+    CHECK(menu_pick(core, "Mark watched"));
+    CHECK(grid_item(core, 2)->watched);
+    CHECK(grid_item(core, 0)->unplayable && grid_item(core, 1)->unplayable);
+    CHECK_INT(bs_library_unplayable_refreshes(db), reads + 1);
+    test_env_free(env);
+}
+
 /* ---- Partway through ------------------------------------------------------------------ */
 
 static void test_a_failure_partway_saves_stops_and_marks_only_damage(void)
@@ -1309,6 +1348,7 @@ int main(void)
     RUN(test_a_series_whose_fetch_failed_keeps_its_marks);
     RUN(test_a_changed_path_mapping_drops_the_marks_made_under_the_old_one);
     RUN(test_marks_are_read_once_until_a_mark_or_a_prune_changes_them);
+    RUN(test_a_failed_read_of_the_marks_is_read_again_after_the_next_write);
     RUN(test_a_failure_partway_saves_stops_and_marks_only_damage);
     RUN(test_an_early_end_after_a_read_error_is_a_stop_not_the_end);
     RUN(test_an_early_end_of_file_is_a_read_error_at_most);

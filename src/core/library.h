@@ -336,7 +336,9 @@ void bs_library_file_clear(bs_library_file *file);
  * reason's sentence (core/failure.h; malloc'd) or NULL. The marks are read
  * into a per-connection cache, again only after a mark was set or cleared,
  * a sync pruned some or changed a Series' Episodes
- * (bs_catalog_unplayable_writes), so asking for every card is cheap. */
+ * (bs_catalog_unplayable_writes), so asking for every card is cheap. A
+ * read that failed counts as no marks and is tried again after the next
+ * write of any kind on the connection. */
 bool bs_library_unplayable(sqlite3 *db, bs_subject_kind kind, const char *key, char **reason);
 /* For tests: how many times the marks were read on this connection. */
 size_t bs_library_unplayable_refreshes(sqlite3 *db);
