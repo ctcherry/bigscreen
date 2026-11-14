@@ -70,10 +70,10 @@ void bs_card_draw_marks(const bs_model_item *item, bs_rect r)
     }
 }
 
-double bs_card_draw_poster(bs_paint_ctx *ctx, const bs_model_item *item, bs_rect r)
+double bs_card_draw_poster(bs_paint_ctx *ctx, const bs_model_item *item, bs_rect r, bs_fit_kind fit)
 {
     double fade_end = -1;
-    const bs_texture *tex = bs_textures_get_card(ctx->textures, item->images[BS_IMAGE_POSTER], BS_ART_CARD);
+    const bs_texture *tex = bs_textures_get_card_fit(ctx->textures, item->images[BS_IMAGE_POSTER], BS_ART_CARD, fit);
     double t = tex ? (ctx->now_ms - tex->ready_ms) / BS_ART_FADE_MS : 0;
     float art = tex ? (float)bs_ease_out_cubic(t) : 0;
     if (art < 1)

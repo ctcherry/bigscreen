@@ -143,6 +143,7 @@ typedef enum entry_state {
 typedef struct entry {
     char *handle;
     bs_art_variant variant;
+    bs_fit_kind fit; /* with handle and variant, the key: Search's posters apart from the grids' (UR-15) */
     entry_state state;
     bs_texture tex;
     bs_image pixels;        /* E_DECODED; for the loop thread with its mip levels after (levels) */
@@ -162,6 +163,7 @@ typedef struct entry {
     size_t bytes;           /* pixels held while decoded; the texture's bytes while resident */
     double asked_ms;        /* a painter first asked for it to draw and it wasn't ready; 0 = not waiting */
     bool card;              /* asked_ms is a card's (bs_textures_get_card) */
+    bool borrowed;          /* a Search poster drawn with the grids' copy meanwhile: no fade-in once its own is up */
     bool soon;              /* E_QUEUED as a prefetch (BIGSCREEN_EXP_PREFETCH) */
     uint64_t queued_at;     /* frame number + 1 its load started */
     uint64_t near_at;       /* frame number + 1 it was last asked for as near (BIGSCREEN_EXP_PREFETCH_TIERS) */
@@ -331,25 +333,34 @@ struct bs_textures {
     bool first_logged[2];
 };
 
-static unsigned hash(const char *handle, bs_art_variant v)
+/* What a variant is decoded for when its painter doesn't say: a card file
+ * as the grids' and Home's cards (Search's results ask for
+ * BS_FIT_SEARCH_CARD through the _fit calls). */
+static bs_fit_kind fit_kind(bs_art_variant v)
 {
-    unsigned h = 2166136261u ^ (unsigned)v;
+    return v == BS_ART_BACKDROP ? BS_FIT_BACKDROP : v == BS_ART_LOGO ? BS_FIT_LOGO : BS_FIT_CARD;
+}
+
+static unsigned hash(const char *handle, bs_art_variant v, bs_fit_kind fit)
+{
+    unsigned h = 2166136261u ^ (unsigned)v ^ ((unsigned)fit << 8);
     for (const unsigned char *p = (const unsigned char *)handle; *p; p++)
         h = (h ^ *p) * 16777619u;
     return h % BUCKETS;
 }
 
-static entry *find(bs_textures *tc, const char *handle, bs_art_variant v, bool create)
+static entry *find(bs_textures *tc, const char *handle, bs_art_variant v, bs_fit_kind fit, bool create)
 {
-    entry **b = &tc->buckets[hash(handle, v)];
+    entry **b = &tc->buckets[hash(handle, v, fit)];
     for (entry *e = *b; e; e = e->next)
-        if (e->variant == v && strcmp(e->handle, handle) == 0)
+        if (e->variant == v && e->fit == fit && strcmp(e->handle, handle) == 0)
             return e;
     if (!create)
         return NULL;
     entry *e = bs_xcalloc(1, sizeof *e);
     e->handle = bs_xstrdup(handle);
     e->variant = v;
+    e->fit = fit;
     e->state = E_WANTED;
     e->io_slot = -1;
     e->next = *b;
@@ -384,11 +395,6 @@ static bs_art_io_kind io_kind(bs_art_variant v, int stored_w, int stored_h)
         return stored_w == BS_ART_FALLBACK_W && stored_h == BS_ART_FALLBACK_H ? BS_ART_IO_FALLBACK
                                                                                : BS_ART_IO_BACKDROP;
     }
-}
-
-static bs_fit_kind fit_kind(bs_art_variant v)
-{
-    return v == BS_ART_BACKDROP ? BS_FIT_BACKDROP : v == BS_ART_LOGO ? BS_FIT_LOGO : BS_FIT_CARD;
 }
 
 typedef struct fit_ctx {
@@ -443,7 +449,7 @@ static void *loader_main(void *arg)
         tc->deep_busy += deep;
         char key[BS_ART_KEY_MAX];
         bs_art_key(e->handle, key);
-        fit_ctx fit = {.kind = fit_kind(e->variant), .on = tc->fit, .fb_w = tc->load_fb_w, .fb_h = tc->load_fb_h};
+        fit_ctx fit = {.kind = e->fit, .on = tc->fit, .fb_w = tc->load_fb_w, .fb_h = tc->load_fb_h};
         pthread_mutex_unlock(&tc->lock);
         /* Only the loader touches e->pixels while E_QUEUED. JPEGs come
          * straight out as RGBA, at the size they are drawn. */
@@ -851,11 +857,12 @@ void bs_textures_destroy(bs_textures *tc)
 
 /* ---- Asking ------------------------------------------------------------------- */
 
-static entry *want(bs_textures *tc, const char *handle, bs_art_variant v, bs_ptr_list *list, bs_prefetch_tier tier)
+static entry *want(bs_textures *tc, const char *handle, bs_art_variant v, bs_fit_kind fit, bs_ptr_list *list,
+                   bs_prefetch_tier tier)
 {
     if (!tc->art_dir || !handle)
         return NULL;
-    entry *e = find(tc, handle, v, true);
+    entry *e = find(tc, handle, v, fit, true);
     /* Once a frame, on the list of its first ask; a visible ask after a
      * prefetch's also goes on want_now, or the prefetch would wait behind
      * it as art on screen (UR-9; dispatch skips what isn't E_WANTED). */
@@ -874,9 +881,9 @@ static entry *want(bs_textures *tc, const char *handle, bs_art_variant v, bs_ptr
     return e;
 }
 
-const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_variant v)
+static const bs_texture *get_fit(bs_textures *tc, const char *handle, bs_art_variant v, bs_fit_kind fit)
 {
-    entry *e = want(tc, handle, v, &tc->want_now, BS_TIER_VISIBLE);
+    entry *e = want(tc, handle, v, fit, &tc->want_now, BS_TIER_VISIBLE);
     if (e) {
         /* For the log: from a card coming on screen to its art being ready
          * while it still is. */
@@ -903,18 +910,42 @@ const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_va
     return e && e->state == E_READY ? &e->tex : NULL;
 }
 
-const bs_texture *bs_textures_get_card(bs_textures *tc, const char *handle, bs_art_variant v)
+const bs_texture *bs_textures_get(bs_textures *tc, const char *handle, bs_art_variant v)
+{
+    return get_fit(tc, handle, v, fit_kind(v));
+}
+
+const bs_texture *bs_textures_get_card_fit(bs_textures *tc, const char *handle, bs_art_variant v, bs_fit_kind fit)
 {
     bool waiting = false;
     if (tc->art_dir && handle) {
-        entry *e = find(tc, handle, v, false);
+        entry *e = find(tc, handle, v, fit, false);
         bool on = e && e->drawn && (e->drawn == tc->frame || e->drawn == tc->frame + 1); /* last frame, or this one */
         waiting = on && e->asked_ms > 0;
         tc->cards_shown += !on;
     }
-    const bs_texture *tex = bs_textures_get(tc, handle, v);
+    const bs_texture *tex = get_fit(tc, handle, v, fit);
+    if (tc->art_dir && handle && fit != fit_kind(v)) {
+        /* Search's poster while its own size loads: the grids' copy, if
+         * it is on the GPU, drawn a little soft until then rather than
+         * the placeholder, as when they shared one entry (before UR-15).
+         * It isn't asked for, so it goes when the grids stop wanting it.
+         * Its own then takes over without a second fade-in. */
+        entry *e = find(tc, handle, v, fit, false);
+        if (tex && e && e->borrowed) {
+            e->borrowed = false;
+            e->tex.ready_ms = 0;
+        } else if (!tex && e) {
+            entry *g = find(tc, handle, v, fit_kind(v), false);
+            if (g && g->state == E_READY) {
+                e->borrowed = true;
+                return &g->tex;
+            }
+            e->borrowed = false; /* the placeholder shows: its own fades in */
+        }
+    }
     if (!tex && tc->art_dir && handle) {
-        entry *e = find(tc, handle, v, false);
+        entry *e = find(tc, handle, v, fit, false);
         if (e && e->state != E_MISSING) {
             tc->card_frames_bare++;
             if (!waiting && e->asked_ms > 0) { /* came on screen without its art */
@@ -924,6 +955,11 @@ const bs_texture *bs_textures_get_card(bs_textures *tc, const char *handle, bs_a
         }
     }
     return tex;
+}
+
+const bs_texture *bs_textures_get_card(bs_textures *tc, const char *handle, bs_art_variant v)
+{
+    return bs_textures_get_card_fit(tc, handle, v, fit_kind(v));
 }
 
 void bs_textures_read_counts(bs_textures *tc, bs_textures_counts *out)
@@ -960,36 +996,55 @@ void bs_textures_set_artwork(bs_textures *tc, bs_artwork *artwork) { tc->artwork
 
 bool bs_textures_directed(const bs_textures *tc) { return tc->directed; }
 
-void bs_textures_ask(bs_textures *tc, const char *handle, bs_art_variant v)
+void bs_textures_ask_fit(bs_textures *tc, const char *handle, bs_art_variant v, bs_fit_kind fit)
 {
-    want(tc, handle, v, &tc->want_now, BS_TIER_VISIBLE);
+    want(tc, handle, v, fit, &tc->want_now, BS_TIER_VISIBLE);
 }
 
-void bs_textures_prefetch(bs_textures *tc, const char *handle, bs_art_variant v)
+void bs_textures_prefetch_fit(bs_textures *tc, const char *handle, bs_art_variant v, bs_fit_kind fit)
 {
-    want(tc, handle, v, &tc->want_soon, BS_TIER_DEEP);
+    want(tc, handle, v, fit, &tc->want_soon, BS_TIER_DEEP);
 }
 
-void bs_textures_prefetch_near(bs_textures *tc, const char *handle, bs_art_variant v)
+void bs_textures_prefetch_near_fit(bs_textures *tc, const char *handle, bs_art_variant v, bs_fit_kind fit)
 {
     if (!tc->tiers || !tc->directed) {
-        bs_textures_prefetch(tc, handle, v);
+        bs_textures_prefetch_fit(tc, handle, v, fit);
         return;
     }
-    entry *e = want(tc, handle, v, &tc->want_near, BS_TIER_NEAR);
+    entry *e = want(tc, handle, v, fit, &tc->want_near, BS_TIER_NEAR);
     if (e)
         e->near_at = tc->frame + 1;
 }
 
+void bs_textures_ask(bs_textures *tc, const char *handle, bs_art_variant v)
+{
+    bs_textures_ask_fit(tc, handle, v, fit_kind(v));
+}
+
+void bs_textures_prefetch(bs_textures *tc, const char *handle, bs_art_variant v)
+{
+    bs_textures_prefetch_fit(tc, handle, v, fit_kind(v));
+}
+
+void bs_textures_prefetch_near(bs_textures *tc, const char *handle, bs_art_variant v)
+{
+    bs_textures_prefetch_near_fit(tc, handle, v, fit_kind(v));
+}
+
+static void art_ready_entry(entry *e)
+{
+    if (e && e->state == E_MISSING)
+        e->state = E_WANTED;
+    else if (e && e->state == E_QUEUED)
+        e->recheck = true;
+}
+
 void bs_textures_art_ready(bs_textures *tc, const char *handle)
 {
-    for (int v = 0; v < BS_ART_VARIANT_COUNT; v++) {
-        entry *e = find(tc, handle, (bs_art_variant)v, false);
-        if (e && e->state == E_MISSING)
-            e->state = E_WANTED;
-        else if (e && e->state == E_QUEUED)
-            e->recheck = true;
-    }
+    for (int v = 0; v < BS_ART_VARIANT_COUNT; v++)
+        art_ready_entry(find(tc, handle, (bs_art_variant)v, fit_kind((bs_art_variant)v), false));
+    art_ready_entry(find(tc, handle, BS_ART_CARD, BS_FIT_SEARCH_CARD, false)); /* Search's own copy */
 }
 
 /* ---- Each frame ----------------------------------------------------------------- */
@@ -1461,7 +1516,7 @@ void bs_textures_first_frame_shown(bs_textures *tc)
 static void note_first_card(bs_textures *tc, const entry *e, bool made, double took)
 {
     for (int k = 0; k < 2; k++) {
-        if (e->variant != first_cards[k].variant || tc->first_logged[k])
+        if (e->variant != first_cards[k].variant || e->fit != BS_FIT_CARD || tc->first_logged[k])
             continue;
         tc->first_logged[k] = true;
         if (!made && tc->first_ids[k] && e->tex.id == tc->first_ids[k])
@@ -2237,7 +2292,7 @@ static bool fitted_too_small(const bs_textures *tc, const entry *e, int w)
     if (!tc->fit || !e->reduced || !tc->fb_w)
         return false;
     int min_w, min_h;
-    bs_fit_min_size(fit_kind(e->variant), e->stored_w, e->stored_h, tc->fb_w, tc->fb_h, &min_w, &min_h);
+    bs_fit_min_size(e->fit, e->stored_w, e->stored_h, tc->fb_w, tc->fb_h, &min_w, &min_h);
     return min_w > w;
 }
 
@@ -2365,7 +2420,7 @@ void bs_textures_set_framebuffer(bs_textures *tc, int fb_w, int fb_h)
             if ((e->state != E_READY && e->state != E_DECODED) || !e->reduced)
                 continue;
             int w = e->state == E_READY ? e->tex.w : e->pixels.w, min_w, min_h;
-            bs_fit_min_size(fit_kind(e->variant), e->stored_w, e->stored_h, fb_w, fb_h, &min_w, &min_h);
+            bs_fit_min_size(e->fit, e->stored_w, e->stored_h, fb_w, fb_h, &min_w, &min_h);
             if (min_w <= w)
                 continue;
             if (e->state == E_READY) {
