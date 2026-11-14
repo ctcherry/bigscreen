@@ -500,6 +500,7 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
     case BS_PLAYER_TIME_POS: {
         int64_t old_s = p->position_ms / 1000, old_ms = p->position_ms;
         p->position_ms = bs_pb_ms_of_s(e->number);
+        bs_pb_overlay_on_position(p); /* a seek it reached is over (Codex KP-7) */
         if (p->phase == BS_PLAYBACK_PLAYING)
             p->played = true;
         /* The hung-share watchdog sees it move (ticket 21). */
