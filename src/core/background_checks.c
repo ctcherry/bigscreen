@@ -58,6 +58,26 @@ void bs_core_source_empty(bs_core *core, bs_source_kind kind)
     free(key);
 }
 
+void bs_core_source_partial(bs_core *core, bs_source_kind kind, size_t failed, const char *reason)
+{
+    char *key = bs_xasprintf("source:%s", bs_source_key(kind));
+    if (!bs_core_notice_sentence(core, key)) {
+        int64_t last = 0;
+        sqlite3 *db = bs_core_library_db(core);
+        if (db && bs_catalog_last_sync(db, bs_source_key(kind), &last)) {
+            char age[48];
+            bs_format_age(bs_core_wall_ms(core) - last, age, sizeof age);
+            bs_core_notice_raise(core, key,
+                                 "Can't get the Episodes of %zu Series from %s. Showing your library as of %s. %s",
+                                 failed, bs_source_name(kind), age, reason);
+        } else {
+            bs_core_notice_raise(core, key, "Can't get the Episodes of %zu Series from %s. %s", failed,
+                                 bs_source_name(kind), reason);
+        }
+    }
+    free(key);
+}
+
 void bs_core_source_recovered(bs_core *core, bs_source_kind kind)
 {
     char *key = bs_xasprintf("source:%s", bs_source_key(kind));

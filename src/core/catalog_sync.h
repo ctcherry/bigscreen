@@ -39,6 +39,9 @@ typedef struct bs_sync_result {
     size_t episodes_fetched;
     size_t episodes_failed;
     size_t episode_count;
+    /* Sonarr only: why the first failed Episode fetch failed (one
+     * sentence), when episodes_failed > 0; else NULL. */
+    char *episodes_error;
     /* Radarr only: the reply was empty and is held (see "An empty reply"
      * below); !ok, nothing written but the note. */
     bool held_empty;
@@ -101,7 +104,8 @@ void bs_sync_radarr_commit(sqlite3 *db, const bs_movie_list *movies, int64_t now
  *      any order: parsed into memory at once. A failed fetch is logged and
  *      that Series keeps its old Episodes and is stored with no statistics,
  *      so every later sync (light or full, after a restart too) fetches it
- *      until one succeeds; it doesn't fail the sync.
+ *      until one succeeds; it doesn't fail the sync, but the result
+ *      counts it (episodes_failed) with the first reason (episodes_error).
  *   4. bs_sync_sonarr_commit once every answer is in: the Series list and
  *      the fetched Episodes, with Arrival, in one transaction. When it
  *      changed anything (or the stores disagree), it also writes the
