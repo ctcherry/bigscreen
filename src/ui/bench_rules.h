@@ -267,10 +267,29 @@ bool bs_bench_path_has(const char *path_list, const char *name, bool (*is_exec)(
  *   - the frame rate bar counts an interval only where
  *     bs_bench_fps_counts says (with the frame callback, from a run's
  *     (BS_BENCH_FPS_RUN_START + 2)th frame);
- *   - every interval is kept, for the percentiles.
+ *   - every interval is kept, for the percentiles;
+ *   - run starts (ticket 257): the misses of intervals ending at a run's
+ *     2nd to BS_BENCH_RUN_START_LAST frame are also counted apart, with
+ *     the runs (a run's 2nd frame starts one) and the runs with such a
+ *     miss, so the report can show the hitch at the start of a motion
+ *     after idle beside the steady state. Information only: `missed`
+ *     still counts every miss, and the missed-vsyncs bar is unchanged.
  */
+/* A run's start: its 2nd to 4th frames. linuxbox's KWin answers a run's
+ * first callback at once with an old stamp, so frame 2 swaps early (6.5 ms
+ * after frame 1) and frame 3 waits long (27 ms); ticket 43 saw the first
+ * one or two callbacks answered early, which can put frame 4 off the beat
+ * too. From frame 5 a run is on the display's beat (the frame rate bar
+ * counts from there, BS_BENCH_FPS_RUN_START + 2), and presentation
+ * feedback's run start is the same frames (BS_BENCH_PRESENT_RUN_START_LAST). */
+#define BS_BENCH_RUN_START_LAST 4
 typedef struct bs_bench_frames {
     long slots, missed;
+    long runs;          /* runs with a 2nd frame (ticket 257) */
+    long start_missed;  /* of `missed`, at a run's start */
+    long start_slots;   /* of `slots`, at a run's start */
+    long runs_start_missed; /* runs with a miss at their start */
+    bool run_flagged;   /* the current run already counted there */
     long intervals;       /* back-to-back intervals */
     double intervals_ms;  /* their sum */
     long fps_intervals;   /* of them, those the frame rate bar counts */
@@ -290,6 +309,9 @@ void bs_bench_frames_add(bs_bench_frames *f, double period_ms, double interval_m
  * 0 with none. */
 double bs_bench_frames_fps(const bs_bench_frames *f, bool fps_only);
 double bs_bench_frames_missed_pct(const bs_bench_frames *f);
+/* Whether an interval ending at a run's `run_place`th frame is at its
+ * start (2..BS_BENCH_RUN_START_LAST). */
+bool bs_bench_run_start(long run_place);
 void bs_bench_frames_free(bs_bench_frames *f);
 
 /* The percentile every bench number uses: nearest rank, the smallest value
@@ -453,6 +475,10 @@ typedef struct bs_bench_present_sum {
     double discarded_gpu_ms; /* GPU time spent on discarded frames */
     double start_discarded_gpu_ms;
     long msc_slots, msc_missed; /* between presented frames of one run: vblanks, and those with no new frame */
+    /* Runs whose start (frames 2..BS_BENCH_PRESENT_RUN_START_LAST) has a
+     * frame presented more than 1.5 refreshes after the frame before in
+     * the run: a vblank visibly lost (ticket 257). */
+    long start_lost_runs;
     double latency_p50_ms, latency_p95_ms; /* swap to presented */
 } bs_bench_present_sum;
 

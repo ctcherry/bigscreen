@@ -68,13 +68,13 @@ before); vsync = presented at a vblank;
 2-in-1 = presented in the refresh the frame before already was (an extra frame); run start = a
 run's frames 2-4 (KWin answers their callbacks early); missed = vblanks between frames of a run
 with no new frame, by the compositor's counter; light = swap to presented, p50/p95 ms:
- load presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
- home-scroll presentation: 21 presented, 3 discarded, zero-copy 62%, vsync 100%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 3 frames, 0 discarded, 0 2-in-1, GPU thrown away 0.00 ms/run; missed 3/23; light 8.0/9.5
- home-fanart presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
- movies-grid presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
- fast-scroll presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
- pages presentation: 15 presented, 1 discarded, zero-copy 60%, vsync 100%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 3 frames, 0 discarded, 0 2-in-1, GPU thrown away 0.00 ms/run; missed 2/16; light 8.4/9.5
- return presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
+ load presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, 0 with a lost vblank, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
+ home-scroll presentation: 21 presented, 3 discarded, zero-copy 62%, vsync 100%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 3 frames, 0 discarded, 0 2-in-1, 0 with a lost vblank, GPU thrown away 0.00 ms/run; missed 3/23; light 8.0/9.5
+ home-fanart presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, 0 with a lost vblank, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
+ movies-grid presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, 0 with a lost vblank, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
+ fast-scroll presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, 0 with a lost vblank, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
+ pages presentation: 15 presented, 1 discarded, zero-copy 60%, vsync 100%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 3 frames, 0 discarded, 0 2-in-1, 0 with a lost vblank, GPU thrown away 0.00 ms/run; missed 2/16; light 8.4/9.5
+ return presentation: 0 presented, 0 discarded, zero-copy 0%, vsync 0%, hw-clock 0%, hw-completion 0%, 2-in-1 0; run start: 0 frames, 0 discarded, 0 2-in-1, 0 with a lost vblank, GPU thrown away 0.00 ms/run; missed 0/0; light -1.0/-1.0
 
 capacity diagnostic (BIGSCREEN_BENCH_CAPACITY; ticket 60): the clock is pinned at 1150 MHz (i915; the top is 1150): each animating phase's "capacity" line in
 the bars is its CPU+GPU p95 at that clock. Undo the pin when done:
@@ -114,27 +114,33 @@ bars:
  PASS idle process CPU, share of one core 0.42% (limit 1.00%)
  PASS home-scroll frame CPU+GPU p95 within half the vsync budget (windowed) 7.16ms (limit 8.34ms)
  FAIL home-scroll missed vsyncs 1.15% (limit 1.00%)
+ info home-scroll missed vsyncs at run starts (frames 2-4): 1 of 86 runs (1 missed in 87 slots); steady state 4 missed in 348 slots, 1.15%
  info home-scroll capacity: frame CPU+GPU p95 at a pinned 1150 MHz 7.16ms (limit 8.34ms, not judged) [within half the budget; the clock did NOT hold (p50 610 MHz)]
  PASS home-scroll back-to-back frame rate within 2% of the display's 57.75 fps (limit 61.14 fps) [from each run's frame 5 on; 57.75 fps counting every interval]
  info home-fanart frame CPU+GPU p95 (fullscreen: information) 7.16ms (limit 8.34ms, not judged) [within half the budget at a GPU clock of 609/610 MHz mean/p50, top 1150]
  PASS home-fanart missed vsyncs 0.00% (limit 1.00%)
+ info home-fanart missed vsyncs at run starts (frames 2-4): 0 of 78 runs (0 missed in 78 slots); steady state 0 missed in 310 slots, 0.00%
  PASS home-fanart frame interval p99 within 1.5 refresh periods (fullscreen) 18.69ms (limit 25.03ms)
  info home-fanart capacity: frame CPU+GPU p95 at a pinned 1150 MHz 7.16ms (limit 8.34ms, not judged) [within half the budget; the clock did NOT hold (p50 610 MHz)]
  PASS home-fanart back-to-back frame rate within 2% of the display's 58.42 fps (limit 61.14 fps) [from each run's frame 5 on; 58.48 fps counting every interval]
  PASS movies-grid frame CPU+GPU p95 within half the vsync budget (windowed) 7.16ms (limit 8.34ms)
  PASS movies-grid missed vsyncs 0.50% (limit 1.00%)
+ info movies-grid missed vsyncs at run starts (frames 2-4): 1 of 201 runs (1 missed in 202 slots); steady state 4 missed in 805 slots, 0.50%
  info movies-grid capacity: frame CPU+GPU p95 at a pinned 1150 MHz 7.16ms (limit 8.34ms, not judged) [within half the budget; the clock did NOT hold (p50 610 MHz)]
  PASS movies-grid back-to-back frame rate within 2% of the display's 58.16 fps (limit 61.14 fps) [from each run's frame 5 on; 58.16 fps counting every interval]
  PASS fast-scroll frame CPU+GPU p95 within half the vsync budget (windowed) 7.16ms (limit 8.34ms)
  PASS fast-scroll missed vsyncs 0.00% (limit 1.00%)
+ info fast-scroll missed vsyncs at run starts (frames 2-4): 0 of 298 runs (0 missed in 298 slots); steady state 0 missed in 1190 slots, 0.00%
  info fast-scroll capacity: frame CPU+GPU p95 at a pinned 1150 MHz 7.16ms (limit 8.34ms, not judged) [within half the budget; the clock did NOT hold (p50 610 MHz)]
  PASS fast-scroll back-to-back frame rate within 2% of the display's 58.47 fps (limit 61.14 fps) [from each run's frame 5 on; 58.48 fps counting every interval]
  PASS pages frame CPU+GPU p95 within half the vsync budget (windowed) 7.16ms (limit 8.34ms)
  PASS pages missed vsyncs 0.00% (limit 1.00%)
+ info pages missed vsyncs at run starts (frames 2-4): 0 of 123 runs (0 missed in 123 slots); steady state 0 missed in 489 slots, 0.00%
  info pages capacity: frame CPU+GPU p95 at a pinned 1150 MHz 7.16ms (limit 8.34ms, not judged) [within half the budget; the clock did NOT hold (p50 610 MHz)]
  PASS pages back-to-back frame rate within 2% of the display's 58.49 fps (limit 61.14 fps) [from each run's frame 5 on; 58.47 fps counting every interval]
  PASS return frame CPU+GPU p95 within half the vsync budget (windowed) 7.16ms (limit 8.34ms)
  PASS return missed vsyncs 0.00% (limit 1.00%)
+ info return missed vsyncs at run starts (frames 2-4): 0 of 224 runs (0 missed in 224 slots); steady state 0 missed in 896 slots, 0.00%
  info return capacity: frame CPU+GPU p95 at a pinned 1150 MHz 7.16ms (limit 8.34ms, not judged) [within half the budget; the clock did NOT hold (p50 610 MHz)]
  PASS return back-to-back frame rate within 2% of the display's 58.49 fps (limit 61.14 fps) [from each run's frame 5 on; 58.48 fps counting every interval]
  PASS return new storage on the first frames back from playback 0.00 (limit 0.00)

@@ -138,6 +138,17 @@ static void phase_bars(bs_bench_results *r, bs_bench_phase_result *p)
                 fs ? BS_BENCH_BAR_INFO : fv.cost_ok ? BS_BENCH_BAR_PASS : BS_BENCH_BAR_FAIL, fs ? p->cost_note : NULL);
         add_bar(r, p->name, "missed vsyncs", fv.missed_pct, BS_BENCH_MISSED_BAR_PCT, "%",
                 fv.missed_ok ? BS_BENCH_BAR_PASS : BS_BENCH_BAR_FAIL, p->slots ? NULL : "no continuous frames were drawn");
+        /* Ticket 257: the run starts apart from the steady state, beside
+         * the bar above (information; the bar still counts every miss). */
+        if (p->slots) {
+            long steady_slots = p->slots - p->start_slots, steady_missed = p->missed - p->start_missed;
+            snprintf(p->run_start_note, sizeof p->run_start_note,
+                     "%ld of %ld runs (%ld missed in %ld slots); steady state %ld missed in %ld slots, %.2f%%",
+                     p->runs_start_missed, p->runs, p->start_missed, p->start_slots, steady_missed, steady_slots,
+                     steady_slots ? 100.0 * (double)steady_missed / (double)steady_slots : 0.0);
+            add_bar(r, p->name, "missed vsyncs at run starts (frames 2-4)", NAN, NAN, "", BS_BENCH_BAR_INFO,
+                    p->run_start_note);
+        }
         if (fv.interval_judged)
             add_bar(r, p->name, "frame interval p99 within 1.5 refresh periods (fullscreen)", p->i99,
                     fv.interval_limit_ms, "ms", fv.interval_ok ? BS_BENCH_BAR_PASS : BS_BENCH_BAR_FAIL,
@@ -418,11 +429,12 @@ void bs_bench_report_text(const bs_bench_results *r, FILE *out)
             double pp = ps->presented ? 100.0 / (double)ps->presented : 0;
             fprintf(out, "  %-12s presentation: %ld presented, %ld discarded%s, zero-copy %.0f%%, vsync %.0f%%, "
                          "hw-clock %.0f%%, hw-completion %.0f%%, 2-in-1 %ld; run start: %ld frames, %ld discarded, %ld "
-                         "2-in-1, GPU thrown away %.2f ms/run; missed %ld/%ld; light %.1f/%.1f\n",
+                         "2-in-1, %ld with a lost vblank, GPU thrown away %.2f ms/run; missed %ld/%ld; light %.1f/%.1f\n",
                     p->name, ps->presented, ps->discarded, ps->unanswered ? " (some unanswered)" : "",
                     pp * (double)ps->zero_copy, pp * (double)ps->vsync, pp * (double)ps->hw_clock,
                     pp * (double)ps->hw_completion, ps->same_refresh, ps->start_frames, ps->start_discarded,
-                    ps->start_same_refresh, ps->runs ? ps->start_discarded_gpu_ms / (double)ps->runs : 0,
+                    ps->start_same_refresh, ps->start_lost_runs,
+                    ps->runs ? ps->start_discarded_gpu_ms / (double)ps->runs : 0,
                     ps->msc_missed, ps->msc_slots, ps->latency_p50_ms, ps->latency_p95_ms);
         }
     }
@@ -615,6 +627,10 @@ static void json_phase(FILE *jf, const bs_bench_results *r, const bs_bench_phase
     json_num(jf, "swap_interval_p50_ms", p->i50, false);
     json_num(jf, "swap_interval_p99_ms", p->i99, false);
     json_num(jf, "missed_pct", p->missed_pct, false);
+    fprintf(jf, "\"run_starts\": %ld, \"runs_with_start_misses\": %ld, \"run_start_missed_vsyncs\": %ld, "
+                "\"run_start_slots\": %ld, \"steady_missed_vsyncs\": %ld, \"steady_slots\": %ld, ",
+            p->runs, p->runs_start_missed, p->start_missed, p->start_slots, p->missed - p->start_missed,
+            p->slots - p->start_slots);
     fprintf(jf, "\"callback_intervals\": %ld, \"back_to_back_fps\": %.2f, \"back_to_back_fps_all\": %.2f, "
                 "\"fps_intervals\": %ld, \"fps_from_run_frame\": %d, ",
             p->cb_intervals, p->fps, p->fps_all, p->fps_intervals, r->owns ? BS_BENCH_FPS_RUN_START + 2 : 2);
@@ -687,7 +703,8 @@ static void json_phase(FILE *jf, const bs_bench_results *r, const bs_bench_phase
         json_num(jf, "discarded_gpu_ms", ps->discarded_gpu_ms, false);
         json_num(jf, "run_start_discarded_gpu_ms_per_run", ps->runs ? ps->start_discarded_gpu_ms / (double)ps->runs : NAN,
                  false);
-        fprintf(jf, "\"msc_slots\": %ld, \"msc_missed\": %ld, ", ps->msc_slots, ps->msc_missed);
+        fprintf(jf, "\"msc_slots\": %ld, \"msc_missed\": %ld, \"run_start_lost_vblank_runs\": %ld, ", ps->msc_slots,
+                ps->msc_missed, ps->start_lost_runs);
         json_num(jf, "swap_to_present_p50_ms", ps->latency_p50_ms >= 0 ? ps->latency_p50_ms : NAN, false);
         json_num(jf, "swap_to_present_p95_ms", ps->latency_p95_ms >= 0 ? ps->latency_p95_ms : NAN, true);
         fprintf(jf, "}, ");
