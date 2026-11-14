@@ -1362,6 +1362,15 @@ static void case_every_row_of_every_level_arrives(void)
     uploader_free(&up);
 }
 
+/* glClientWaitSync through libepoxy's pointer: a fence that hasn't
+ * signalled yet, on any driver. */
+static PFNGLCLIENTWAITSYNCPROC real_wait;
+static GLenum GLAPIENTRY unsignalled_wait(GLsync s, GLbitfield flags, GLuint64 timeout)
+{
+    (void)s, (void)flags, (void)timeout;
+    return GL_TIMEOUT_EXPIRED;
+}
+
 static void case_an_image_is_not_finished_before_its_fence(void)
 {
     uploader up = uploader_new();
@@ -1380,14 +1389,32 @@ static void case_an_image_is_not_finished_before_its_fence(void)
     CHECK(!bs_upload_loop_busy(up.u));
     bs_upload_loop_end(up.u);
     CHECK_INT(bs_upload_loop_fences_out(up.u), 1);
+    /* Its fence not signalled: not finished. */
     int frames = 0;
-    /* The fence was never flushed: it can't have signalled. */
+    real_wait = epoxy_glClientWaitSync;
+    epoxy_glClientWaitSync = unsignalled_wait;
     CHECK(bs_upload_loop_retire(up.u, 8, &frames) == NULL);
+    epoxy_glClientWaitSync = real_wait;
     CHECK_INT(frames, 0);
-    glFinish();
-    CHECK(bs_upload_loop_retire(up.u, 8, &frames) == &l);
-    CHECK_INT(frames, 1);
+    CHECK_INT(bs_upload_loop_fences_out(up.u), 1);
+    /* GL doesn't promise that a fence nobody flushed is unsignalled (a
+     * driver may submit at glFenceSync or on its own; Mesa defers it), so
+     * the image may come back before glFinish or only after it (Codex
+     * R2T-3). Either way it comes back only with its fence's frame
+     * retired, and exactly once. */
+    bs_texture_load *back = bs_upload_loop_retire(up.u, 8, &frames);
+    bool early = back != NULL;
+    CHECK_INT(frames, early ? 1 : 0);
+    CHECK_INT(bs_upload_loop_fences_out(up.u), early ? 0 : 1);
+    if (!early) {
+        glFinish();
+        back = bs_upload_loop_retire(up.u, 8, &frames);
+        CHECK_INT(frames, 1);
+    }
+    CHECK(back == &l);
+    CHECK(back && !back->next);
     CHECK(bs_upload_loop_retire(up.u, 8, &frames) == NULL); /* reported once */
+    CHECK_INT(frames, 0);
     CHECK_INT(bs_upload_loop_fences_out(up.u), 0);
     GLuint id = l.tex.id;
     glDeleteTextures(1, &id);
