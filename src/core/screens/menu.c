@@ -20,10 +20,20 @@ typedef struct menu_state {
     int focus;
 } menu_state;
 
+/* Focus stays on the same command across a reload (Codex R2S1): a sync can
+ * add or drop rows above it ("Mark Series watched" appears once something
+ * is unwatched), and OK must not then run another command. The table's
+ * entries are static, so the pointer names the command. Gone: the same
+ * index, clamped. */
 static void load(const bs_core *core, menu_state *m)
 {
+    const bs_menu_entry *focused =
+        m->focus >= 0 && (size_t)m->focus < m->count ? m->entries[m->focus] : NULL;
     size_t n = bs_menu_entries_for(core, &m->subject, m->entries, BS_MENU_MAX_ENTRIES);
     m->count = n < BS_MENU_MAX_ENTRIES ? n : BS_MENU_MAX_ENTRIES;
+    for (size_t i = 0; focused && i < m->count; i++)
+        if (m->entries[i] == focused)
+            m->focus = (int)i;
     if (m->focus >= (int)m->count)
         m->focus = (int)m->count - 1;
     if (m->focus < 0)
