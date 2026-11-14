@@ -131,7 +131,7 @@ static void phase_bars(bs_bench_results *r, bs_bench_phase_result *p)
                          "%s half the budget at a GPU clock of %.0f/%.0f MHz mean/p50, top %.0f",
                          fv.cost_ok ? "within" : "over", p->mhz_mean, p->mhz_p50, r->gpu_max_mhz);
             else
-                snprintf(p->cost_note, sizeof p->cost_note, "%s half the budget; GPU clock unknown here",
+                snprintf(p->cost_note, sizeof p->cost_note, "%s half the budget; GPU clock n/a here",
                          fv.cost_ok ? "within" : "over");
         }
         add_bar(r, p->name, cost_what, fv.cost_ms, budget / 2, "ms",
@@ -391,9 +391,9 @@ void bs_bench_report_text(const bs_bench_results *r, FILE *out)
         /* Ticket 42: the GPU's governor clocks down when the GPU has little
          * to do (KWin not compositing us, for one), and the same frame then
          * takes longer: gpu ms are time, not work. */
-        fprintf(out, "\nGPU clock while each frame runs (sysfs, sampled at its swap), MHz mean and p50 of a %.0f top, beside\n"
+        fprintf(out, "\nGPU clock while each frame runs (%s, sampled at its swap), MHz mean and p50 of a %.0f top, beside\n"
                      "the GPU ms mean/p95 (the same work takes longer at a lower clock):\n",
-                r->gpu_max_mhz);
+                r->gpu_clock_source ? r->gpu_clock_source : "sysfs", r->gpu_max_mhz);
         for (int i = 0; i < n; i++) {
             const bs_bench_phase_result *p = &ph[i];
             if (p->ran && p->mhz_n)

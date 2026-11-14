@@ -42,6 +42,16 @@ double bs_bench_os_gpu_mhz(double *max_mhz)
 
 void bs_bench_os_gpu_clocks(bs_bench_gpu_clocks *out) { memset(out, 0, sizeof *out); }
 
+/* No clock is read on Windows (bs_bench_os_gpu_mhz: -1, the report's n/a),
+ * so no other card's either (ticket 251). */
+void bs_bench_os_gpu_select(const char *gl_vendor, const char *gl_renderer)
+{
+    (void)gl_vendor;
+    (void)gl_renderer;
+}
+
+const char *bs_bench_os_gpu_clock_source(void) { return "sysfs"; }
+
 const char bs_bench_os_gpu_clock_hint[] =
     "On Windows the bench reads no GPU clock and pins none. By hand, NVIDIA: in a second window\n"
     "  nvidia-smi --query-gpu=clocks.gr,clocks.max.gr,pstate --format=csv -lms 500\n"

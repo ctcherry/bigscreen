@@ -351,6 +351,92 @@ int bs_bench_pin_commands(const bs_bench_gpu_clocks *c, char *out, size_t n)
     return at;
 }
 
+/* ---- Ticket 251: the clock of the GPU that draws -------------------------- */
+
+static bool has_word(const char *s, const char *word)
+{
+    size_t n = strlen(word);
+    for (; s && *s; s++) {
+        size_t i = 0;
+        while (i < n && s[i] && (s[i] | 0x20) == (word[i] | 0x20))
+            i++;
+        if (i == n)
+            return true;
+    }
+    return false;
+}
+
+unsigned bs_bench_gl_pci_vendor(const char *gl_vendor, const char *gl_renderer)
+{
+    /* Mesa's software renderers name no hardware vendor's card. */
+    if (has_word(gl_renderer, "llvmpipe") || has_word(gl_renderer, "softpipe"))
+        return 0;
+    const char *s[2] = {gl_vendor, gl_renderer};
+    for (int i = 0; i < 2; i++) {
+        if (has_word(s[i], "NVIDIA"))
+            return BS_BENCH_PCI_NVIDIA;
+        if (has_word(s[i], "AMD") || has_word(s[i], "ATI Technologies") || has_word(s[i], "Radeon"))
+            return BS_BENCH_PCI_AMD;
+        if (has_word(s[i], "Intel"))
+            return BS_BENCH_PCI_INTEL;
+    }
+    return 0;
+}
+
+int bs_bench_gpu_card(int egl_card, unsigned gl_vendor, const unsigned *card_vendor, int n)
+{
+    if (egl_card >= 0 && egl_card < n && card_vendor[egl_card])
+        return egl_card;
+    if (!gl_vendor)
+        return -1;
+    int found = -1;
+    for (int i = 0; i < n; i++) {
+        if (card_vendor[i] != gl_vendor)
+            continue;
+        if (found >= 0)
+            return -1; /* two of that vendor's cards: which one draws isn't known */
+        found = i;
+    }
+    return found;
+}
+
+bs_bench_clock_kind bs_bench_gpu_clock_kind(const char *driver)
+{
+    if (!driver)
+        return BS_BENCH_CLOCK_NONE;
+    if (!strcmp(driver, "i915"))
+        return BS_BENCH_CLOCK_I915;
+    if (!strcmp(driver, "xe"))
+        return BS_BENCH_CLOCK_XE;
+    if (!strcmp(driver, "amdgpu"))
+        return BS_BENCH_CLOCK_AMDGPU;
+    if (!strcmp(driver, "nvidia"))
+        return BS_BENCH_CLOCK_NVML;
+    return BS_BENCH_CLOCK_NONE; /* nouveau, radeon, virtio, ...: n/a */
+}
+
+bool bs_bench_parse_dpm_sclk(const char *text, double *cur, double *top)
+{
+    bool marked = false;
+    *cur = *top = -1;
+    for (const char *line = text; line && *line;) {
+        const char *end = strchr(line, '\n');
+        size_t len = end ? (size_t)(end - line) : strlen(line);
+        int level;
+        double mhz;
+        if (sscanf(line, "%d: %lfMhz", &level, &mhz) == 2 || sscanf(line, "%d: %lfMHz", &level, &mhz) == 2) {
+            if (mhz > *top)
+                *top = mhz;
+            if (memchr(line, '*', len)) {
+                *cur = mhz;
+                marked = true;
+            }
+        }
+        line = end ? end + 1 : NULL;
+    }
+    return marked;
+}
+
 void bs_bench_stopped_note(char *out, size_t n, const char *phase, const char *last, size_t step, size_t steps,
                            const char *why)
 {

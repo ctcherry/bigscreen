@@ -1029,6 +1029,52 @@ static void test_the_one_percentile_is_nearest_rank(void)
     CHECK(s.latency_p50_ms == 8);
 }
 
+/* Ticket 251: the clock is the drawing GPU's, never another card's. On a
+ * PRIME laptop (card1 the Intel iGPU, card2 the NVIDIA dGPU that draws)
+ * the bench read card1's gt_act_freq_mhz, the first clock file it found. */
+static void test_the_clock_is_the_drawing_gpus(void)
+{
+    const unsigned prime[3] = {0, BS_BENCH_PCI_INTEL, BS_BENCH_PCI_NVIDIA}; /* card0 absent */
+    unsigned nv = bs_bench_gl_pci_vendor("NVIDIA Corporation", "NVIDIA GeForce GTX 1650/PCIe/SSE2");
+    CHECK(nv == BS_BENCH_PCI_NVIDIA);
+    CHECK(bs_bench_gl_pci_vendor("Intel", "Mesa Intel(R) UHD Graphics 630 (CFL GT2)") == BS_BENCH_PCI_INTEL);
+    CHECK(bs_bench_gl_pci_vendor("AMD", "AMD Radeon RX 6600 (radeonsi, navi23, LLVM 18)") == BS_BENCH_PCI_AMD);
+    CHECK(bs_bench_gl_pci_vendor("X.Org", "AMD Radeon Graphics (radeonsi)") == BS_BENCH_PCI_AMD);
+    CHECK(bs_bench_gl_pci_vendor("Mesa", "llvmpipe (LLVM 18.1.8, 256 bits)") == 0);
+    CHECK(bs_bench_gl_pci_vendor(NULL, NULL) == 0);
+    /* EGL's own DRM card wins; without it, the only card of GL's vendor. */
+    CHECK_INT(bs_bench_gpu_card(2, nv, prime, 3), 2);
+    CHECK_INT(bs_bench_gpu_card(-1, nv, prime, 3), 2);
+    CHECK_INT(bs_bench_gpu_card(-1, BS_BENCH_PCI_INTEL, prime, 3), 1);
+    /* Never the first card with a clock: unknown is -1 (n/a). */
+    CHECK_INT(bs_bench_gpu_card(-1, 0, prime, 3), -1);                   /* llvmpipe */
+    CHECK_INT(bs_bench_gpu_card(-1, BS_BENCH_PCI_AMD, prime, 3), -1);    /* no such card */
+    const unsigned two_nv[2] = {BS_BENCH_PCI_NVIDIA, BS_BENCH_PCI_NVIDIA};
+    CHECK_INT(bs_bench_gpu_card(-1, nv, two_nv, 2), -1);                 /* which of two? */
+    CHECK_INT(bs_bench_gpu_card(1, nv, two_nv, 2), 1);                   /* EGL says */
+    CHECK_INT(bs_bench_gpu_card(0, nv, prime, 3), 2);                    /* EGL named an absent card */
+    /* How each driver's clock is read; any other is n/a. */
+    CHECK(bs_bench_gpu_clock_kind("i915") == BS_BENCH_CLOCK_I915);
+    CHECK(bs_bench_gpu_clock_kind("xe") == BS_BENCH_CLOCK_XE);
+    CHECK(bs_bench_gpu_clock_kind("amdgpu") == BS_BENCH_CLOCK_AMDGPU);
+    CHECK(bs_bench_gpu_clock_kind("nvidia") == BS_BENCH_CLOCK_NVML);
+    CHECK(bs_bench_gpu_clock_kind("nouveau") == BS_BENCH_CLOCK_NONE);
+    CHECK(bs_bench_gpu_clock_kind(NULL) == BS_BENCH_CLOCK_NONE);
+}
+
+/* amdgpu's pp_dpm_sclk: the level marked '*' is the clock now. */
+static void test_amdgpus_current_level(void)
+{
+    double cur, top;
+    CHECK(bs_bench_parse_dpm_sclk("0: 500Mhz\n1: 1200Mhz *\n2: 2575Mhz\n", &cur, &top));
+    CHECK(cur == 1200 && top == 2575);
+    CHECK(bs_bench_parse_dpm_sclk("0: 700Mhz\n1: 1800Mhz\n2: 2400Mhz *\n", &cur, &top));
+    CHECK(cur == 2400 && top == 2400);
+    CHECK(!bs_bench_parse_dpm_sclk("0: 500Mhz\n1: 2575Mhz\n", &cur, &top)); /* none marked: n/a */
+    CHECK(cur < 0);
+    CHECK(!bs_bench_parse_dpm_sclk("", &cur, &top));
+}
+
 int main(void)
 {
     RUN(test_frame_accounting_on_time_and_a_run_start);
@@ -1079,5 +1125,7 @@ int main(void)
     RUN(test_home_scroll_takes_the_first_row_long_enough);
     RUN(test_the_grid_steps_hold_on_a_small_catalog);
     RUN(test_pin_commands_pin_max_first_and_undo_min_first);
+    RUN(test_the_clock_is_the_drawing_gpus);
+    RUN(test_amdgpus_current_level);
     return test_report();
 }
