@@ -247,19 +247,23 @@ static void wait_for_open_line(relay *r, unsigned char *buf, DWORD *have)
     LeaveCriticalSection(&shared_lock);
 }
 
-/* Whether the app's pipe has something to read within `ms`. False too
- * when the pipe has ended (the next read says so). */
-static bool more_within(HANDLE pipe, DWORD ms)
+/* What the app's pipe has within a wait: something to read, nothing yet,
+ * or its end (everything in it read, and the app's end closed). */
+typedef enum pipe_news { PIPE_MORE, PIPE_QUIET, PIPE_ENDED } pipe_news;
+
+/* Whether the app's pipe has something to read within `ms`, or has
+ * ended. */
+static pipe_news more_within(HANDLE pipe, DWORD ms)
 {
     DWORD start = GetTickCount();
     for (;;) {
         DWORD avail = 0;
         if (!PeekNamedPipe(pipe, NULL, 0, NULL, &avail, NULL))
-            return false;
+            return PIPE_ENDED;
         if (avail)
-            return true;
+            return PIPE_MORE;
         if (GetTickCount() - start >= ms)
-            return false;
+            return PIPE_QUIET;
         Sleep(1);
     }
 }
@@ -292,8 +296,16 @@ static DWORD WINAPI relay_main(void *arg)
         DWORD got = 0;
         bool timed_out = false; /* the kept start of a line goes out now */
         if (r->shared && kept) {
+            /* The pipe's end is seen here, not by ReadFile: a kept tail
+             * that is only the start of a character never goes out on a
+             * timeout (whole_utf8), so without this the loop would wait
+             * for the rest of it for ever (Codex R3L-2, ticket 199). */
             DWORD held = GetTickCount() - held_since;
-            timed_out = held >= PARTIAL_LINE_WAIT_MS || !more_within(r->from, PARTIAL_LINE_WAIT_MS - held);
+            pipe_news news = held >= PARTIAL_LINE_WAIT_MS ? PIPE_QUIET
+                                                          : more_within(r->from, PARTIAL_LINE_WAIT_MS - held);
+            if (news == PIPE_ENDED)
+                break;
+            timed_out = news == PIPE_QUIET;
         }
         if (!timed_out) {
             if (!ReadFile(r->from, buf + kept, sizeof buf - kept, &got, NULL) || got == 0)
