@@ -47,6 +47,7 @@
 #ifndef BS_PLATFORM_ARTWORK_H
 #define BS_PLATFORM_ARTWORK_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 #include "core/ports.h"
@@ -125,5 +126,11 @@ void bs_artwork_hurry(bs_artwork *art, const char *handle);
 void bs_artwork_remake(bs_artwork *art, const char *handle);
 /* Blocks until every queued job is done (for tests and headless runs). */
 void bs_artwork_wait_idle(bs_artwork *art);
+/* What bs_artwork_wait_idle waits for, without waiting (ticket 256: the
+ * bench waits for it before its idle phase): true while anything is
+ * queued, downloading or being made (downloads held back for playback
+ * don't count). `made`, when not NULL: images made so far this run. Any
+ * thread. */
+bool bs_artwork_busy(bs_artwork *art, size_t *made);
 
 #endif

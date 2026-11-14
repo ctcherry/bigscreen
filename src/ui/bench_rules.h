@@ -139,6 +139,38 @@ bool bs_bench_state_untouched(uint64_t before, uint64_t after);
  * message screen went away does not undo (Codex R2L-2). */
 bool bs_bench_return_skipped(size_t returns, bool script_skipped);
 
+/*
+ * The idle phase waits for the Artwork Pipeline (ticket 256; winbox's
+ * first run after an upgrade: 133 images made during idle, 225 own-thread
+ * wakeups/s and 96.7% CPU, where the next run measured 0.10/s). Before the
+ * script starts, the bench waits until the pipeline has nothing queued or
+ * in flight (bs_artwork_busy), for at most BS_BENCH_ART_WAIT_CAP_MS.
+ *
+ * Why 60 s: winbox's pipeline made 133 images inside the 10 s idle
+ * phase, about 13 a second, so a minute covers some 800, a whole grid's
+ * posters re-made; much longer and a cold cache (thousands of downloads
+ * over the LAN) would hold the bench for many minutes before it measures
+ * anything, which the cap exists to prevent.
+ */
+#define BS_BENCH_ART_WAIT_CAP_MS 60000.0
+typedef enum bs_bench_art_gate {
+    BS_BENCH_ART_WAIT, /* busy, under the cap: the script doesn't start yet */
+    BS_BENCH_ART_GO,   /* quiet (or no pipeline to ask): start */
+    BS_BENCH_ART_GO_BUSY, /* the cap reached while busy: start anyway (the idle bars say so if it made images) */
+} bs_bench_art_gate;
+/* `known`: there is a pipeline to ask; `busy`: bs_artwork_busy says so;
+ * `waited_ms`: since the bench began waiting for it. */
+bs_bench_art_gate bs_bench_art_gate_for(bool known, bool busy, double waited_ms);
+/* Whether the idle phase's bars are skipped, with the note
+ * "measured while artwork was busy: N images made": images were made
+ * during the phase. A skip, not a fail: the wakeups and CPU were the
+ * pipeline's real work (images made), not idle's, and a first run after
+ * an upgrade or on a cold cache must not fail the release for it. A real
+ * idle regression still fails: with no image made during the phase the
+ * bars are judged as before, so a loop, a timer or a pipeline busy without
+ * producing anything (stuck, spinning) is caught. */
+bool bs_bench_idle_art_busy(size_t images_made);
+
 /* Home's phases must not depend on how long the Household's rows are
  * (linuxbox, 2026-11-13: a Continue Watching row of a few cards). The
  * home-scroll's held Left is let go at the row's first card: held on, its

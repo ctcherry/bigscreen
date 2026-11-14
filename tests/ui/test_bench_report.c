@@ -611,6 +611,82 @@ static void test_a_return_phase_the_script_skipped_has_only_skip_bars(void)
     free(r);
 }
 
+/* Ticket 256: winbox's rc.3 run 1, idle with the Artwork Pipeline
+ * making 133 images: the idle bars are skipped with the cause, in the text
+ * and the JSON, with the wait before idle reported; the same numbers with
+ * artwork quiet still fail. */
+static void test_idle_measured_while_artwork_was_busy_is_skipped_with_the_cause(void)
+{
+    bs_bench_results *r = malloc(sizeof *r);
+    fixed_results(r);
+    bs_bench_phase_result *idle = &r->ph[1];
+    idle->cpu_pct = 96.7; /* over the 1% bar */
+    bs_bench_report_judge(r);
+    int idle_fails = 0;
+    for (int i = 0; i < r->nb; i++)
+        idle_fails += strcmp(r->bars[i].phase, "idle") == 0 && r->bars[i].v == BS_BENCH_BAR_FAIL;
+    CHECK(idle_fails >= 1); /* artwork quiet: a real idle regression fails */
+
+    idle->art_made = 133;
+    r->art_known = true;
+    r->art_capped = true;
+    r->art_waited_ms = 60000;
+    r->art_wait_made = 412;
+    bs_bench_report_judge(r);
+    int idle_bars = 0;
+    for (int i = 0; i < r->nb; i++) {
+        if (strcmp(r->bars[i].phase, "idle") != 0 || r->bars[i].v == BS_BENCH_BAR_INFO)
+            continue;
+        idle_bars++;
+        CHECK(r->bars[i].v == BS_BENCH_BAR_SKIP);
+        CHECK(r->bars[i].note && strcmp(r->bars[i].note, "measured while artwork was busy: 133 images made") == 0);
+    }
+    CHECK(idle_bars >= 3); /* frames drawn, wakeups, CPU at least */
+
+    char path[1024];
+    snprintf(path, sizeof path, "%s/bench-report-art.txt", out_dir);
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f) {
+        bs_bench_report_text(r, f);
+        fclose(f);
+        char *text = slurp(path);
+        CHECK(text && strstr(text, "[measured while artwork was busy: 133 images made]") != NULL);
+        CHECK(text && strstr(text, "idle was measured while artwork was busy (133 images made during it)") != NULL);
+        CHECK(text && strstr(text, "waited 60.0 s for the Artwork Pipeline to go quiet before idle (412 images made "
+                                   "meanwhile); it was still busy at the cap") != NULL);
+        free(text);
+    }
+    snprintf(path, sizeof path, "%s/bench-report-art.json", out_dir);
+    f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f) {
+        bs_bench_report_json(r, f);
+        fclose(f);
+        char *text = slurp(path);
+        jin in = {text, false};
+        jval *root = text ? jparse(&in) : NULL;
+        CHECK(root && !in.bad);
+        const jval *wait = root ? jget(root, "artwork_wait") : NULL;
+        CHECK(wait && jget(wait, "images_made") && jget(wait, "images_made")->num == 412);
+        CHECK(wait && jget(wait, "capped") && jget(wait, "capped")->b);
+        const jval *bars = root ? jget(root, "bars") : NULL;
+        int skips = 0;
+        for (size_t i = 0; bars && i < bars->n; i++) {
+            const jval *ph = jget(bars->items[i], "phase"), *res = jget(bars->items[i], "result"),
+                       *note = jget(bars->items[i], "note");
+            if (ph && strcmp(ph->str, "idle") == 0 && res && strcmp(res->str, "skip") == 0 && note &&
+                strcmp(note->str, "measured while artwork was busy: 133 images made") == 0)
+                skips++;
+        }
+        CHECK_INT(skips, idle_bars);
+        if (root)
+            jfree(root);
+        free(text);
+    }
+    free(r);
+}
+
 int main(void)
 {
     golden_dir = getenv("BENCH_GOLDEN_DIR");
@@ -623,6 +699,7 @@ int main(void)
     RUN(test_a_fixed_results_struct_renders_valid_json);
     RUN(test_a_query_done_at_its_swap_reaches_its_frame);
     RUN(test_a_skipped_home_scroll_is_a_skip_bar_not_a_failure);
+    RUN(test_idle_measured_while_artwork_was_busy_is_skipped_with_the_cause);
     RUN(test_a_return_phase_the_script_skipped_has_only_skip_bars);
     osfile_test_remove_dir(out_dir);
     free(out_dir);

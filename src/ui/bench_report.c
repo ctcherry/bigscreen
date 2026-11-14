@@ -150,12 +150,24 @@ static void phase_bars(bs_bench_results *r, bs_bench_phase_result *p)
                 p->fps <= r->hz * 1.02 ? BS_BENCH_BAR_PASS : BS_BENCH_BAR_FAIL, r->owns ? p->fps_note : NULL);
     }
     if (p->idle) {
+        int idle_first = r->nb;
         add_bar(r, p->name, "frames drawn", (double)p->frames, 0, "",
                 p->frames == 0 ? BS_BENCH_BAR_PASS : BS_BENCH_BAR_FAIL, NULL);
         idle_wakeup_bars(r, p);
         /* Ticket 83: a thread that spins never blocks, so only the CPU shows it. */
         add_bar(r, p->name, "process CPU, share of one core", p->cpu_pct, BS_BENCH_IDLE_CPU_BAR_PCT, "%",
                 bs_bench_idle_cpu_ok(p->cpu_pct) ? BS_BENCH_BAR_PASS : BS_BENCH_BAR_FAIL, NULL);
+        /* Ticket 256: the Artwork Pipeline made images during the phase,
+         * so its wakeups and CPU were that work, not idle's: skipped, with
+         * the cause (bs_bench_idle_art_busy). Information rows stay. */
+        if (bs_bench_idle_art_busy(p->art_made)) {
+            snprintf(p->art_note, sizeof p->art_note, "measured while artwork was busy: %zu images made", p->art_made);
+            for (int k = idle_first; k < r->nb; k++)
+                if (r->bars[k].v != BS_BENCH_BAR_INFO) {
+                    r->bars[k].v = BS_BENCH_BAR_SKIP;
+                    r->bars[k].note = p->art_note;
+                }
+        }
     }
     if (p->silent)
         add_bar(r, p->name, "frames drawn after the grace period", (double)p->late_frames, 0, "",
@@ -329,6 +341,15 @@ void bs_bench_report_text(const bs_bench_results *r, FILE *out)
     for (int i = 0; i < n; i++)
         if (!ph[i].ran && ph[i].skipped)
             fprintf(out, "\n%s was not measured: %s, so it and its bars are skipped\n", ph[i].name, ph[i].skipped);
+    if (r->art_known)
+        fprintf(out, "\nartwork: the bench waited %.1f s for the Artwork Pipeline to go quiet before idle (%zu images made "
+                     "meanwhile)%s\n",
+                r->art_waited_ms / 1000, r->art_wait_made,
+                r->art_capped ? "; it was still busy at the cap, so idle ran anyway" : "");
+    for (int i = 0; i < n; i++)
+        if (ph[i].ran && ph[i].idle && bs_bench_idle_art_busy(ph[i].art_made))
+            fprintf(out, "\n%s was measured while artwork was busy (%zu images made during it), so its bars are skipped\n",
+                    ph[i].name, ph[i].art_made);
     if (r->return_skipped)
         fprintf(out, "\nthe way back from playback (ticket 41) was not measured: Play showed a message (no Movie file\n"
                      "reachable through [[path_map]]), so the rest of the return phase and all of its bars are skipped\n");
@@ -806,7 +827,11 @@ void bs_bench_report_json(const bs_bench_results *r, FILE *jf)
     }
     if (json_bars)
         fprintf(jf, "\n");
-    fprintf(jf, "  ],\n  \"complete\": %s, ", r->complete ? "true" : "false");
+    fprintf(jf, "  ],\n");
+    if (r->art_known) /* ticket 256 */
+        fprintf(jf, "  \"artwork_wait\": {\"seconds\": %.1f, \"images_made\": %zu, \"capped\": %s},\n",
+                r->art_waited_ms / 1000, r->art_wait_made, r->art_capped ? "true" : "false");
+    fprintf(jf, "  \"complete\": %s, ", r->complete ? "true" : "false");
     if (!r->complete) {
         fprintf(jf, "\"stopped\": ");
         json_str(jf, r->stop_note ? r->stop_note : "");
