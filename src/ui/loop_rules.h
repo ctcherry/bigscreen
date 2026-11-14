@@ -80,6 +80,29 @@ bs_loop_decision bs_loop_after_pump(bs_loop_decision before, double now_ms, bool
 /* UL-11: the wait for the frame callback took this long; look at input
  * again before the frame is drawn? */
 bool bs_loop_resample_after_wait(double waited_ms);
+/* Decision 9 (UL-3): whether the output shows anything, for the core's
+ * bs_core_on_presenting / bs_core_on_not_presenting. Not stalled and not
+ * hidden. display_hidden is left out on purpose: it is the core's own
+ * Display loss coming back through bs_display_follow_hidden, and reporting
+ * it would tell the core of its own decision. */
+bool bs_loop_presenting(const bs_loop_inputs *in);
+
+/* What the core was last told, and which core: a new one (the first pass,
+ * or after Try again) starts out presenting. */
+typedef struct bs_loop_told {
+    const void *core;
+    bool presenting;
+} bs_loop_told;
+
+typedef enum bs_loop_tell {
+    BS_LOOP_TELL_NOTHING,         /* no change for this core */
+    BS_LOOP_TELL_PRESENTING,      /* bs_core_on_presenting */
+    BS_LOOP_TELL_NOT_PRESENTING,  /* bs_core_on_not_presenting */
+} bs_loop_tell;
+
+/* Once a pass, with bs_loop_presenting's answer: what to tell `core`, and
+ * `t` updated to it. */
+bs_loop_tell bs_loop_presenting_tell(bs_loop_told *t, const void *core, bool presenting);
 
 /* What the loop does between the frame callback and the frame, the window
  * before the compositor's latch (ticket 168). Only input is read again

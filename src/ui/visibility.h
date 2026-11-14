@@ -35,4 +35,9 @@ bool bs_visibility_hidden(const bs_visibility *v);
  * anything unknown counts as on, so drawing never stops on a guess. */
 bool bs_visibility_display_state_off(uint32_t state);
 
+/* Why the window can't be seen, for the log and the core's "not
+ * presenting" (a static string): "the display is off", "the window is
+ * minimised" or "the window is hidden", in that order of precedence. */
+const char *bs_visibility_why(const bs_visibility *v);
+
 #endif

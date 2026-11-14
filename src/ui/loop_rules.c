@@ -46,3 +46,17 @@ bool bs_loop_update_after_wait(bool polled, bool same_core, uint64_t revision_be
 {
     return polled && (!same_core || revision_before != revision_after);
 }
+
+bool bs_loop_presenting(const bs_loop_inputs *in) { return !in->stalled && !in->hidden; }
+
+bs_loop_tell bs_loop_presenting_tell(bs_loop_told *t, const void *core, bool presenting)
+{
+    if (core != t->core) {
+        t->core = core;
+        t->presenting = true;
+    }
+    if (presenting == t->presenting)
+        return BS_LOOP_TELL_NOTHING;
+    t->presenting = presenting;
+    return presenting ? BS_LOOP_TELL_PRESENTING : BS_LOOP_TELL_NOT_PRESENTING;
+}

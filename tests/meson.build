@@ -36,7 +36,6 @@ core_tests = [
   'test_fs_errors',
   'test_display_switch',
   'test_display_loss',
-  'test_not_presenting',
   'test_grid_sort_filter',
   'test_help',
   'test_input_mapper',
@@ -114,6 +113,16 @@ test('test_bench_home',
 # Ticket 163: the bench's movies-grid moves stay within next20's rows.
 test('test_bench_grid',
   executable('test_bench_grid', files('core/test_bench_grid.c'),
+    include_directories: src_inc,
+    link_with: test_support_core,
+    dependencies: [test_support_core_dep, sqlite_dep, ui_math_dep],
+  ),
+  suite: 'core',
+)
+# Ticket 166: not presenting, driven also through the loop's rule
+# (src/ui/loop_rules.c, pure) as loop.c calls the core.
+test('test_not_presenting',
+  executable('test_not_presenting', files('core/test_not_presenting.c'),
     include_directories: src_inc,
     link_with: test_support_core,
     dependencies: [test_support_core_dep, sqlite_dep, ui_math_dep],

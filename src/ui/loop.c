@@ -82,6 +82,7 @@ typedef struct loop {
     bool fixed;             /* BIGSCREEN_WINDOW_SIZE: a fixed-size window when windowed */
     bool ontop_told;        /* "can't keep it on top" is in the log */
     bs_core *toggles_core;  /* the core whose fullscreen_toggles were last seen */
+    bs_loop_told presenting; /* what the core was last told of the output (decision 9) */
     uint32_t toggles_seen;
     unsigned switches_seen; /* the Display adapter's applied switches and put-backs */
     bool text_input; /* SDL text input is on: the model's wants_text */
@@ -931,6 +932,24 @@ static void check_vsync_lie(loop *L, double now)
     }
 }
 
+/* Decision 9 (UL-3): tell the core when the output stops showing anything
+ * (stalled, or the window hidden, minimised or on a display that is off)
+ * and when it shows again, once per change. The core's own Display loss is
+ * not reported (bs_loop_presenting). A new core, after Try again, starts
+ * out presenting. */
+static void tell_presenting(loop *L, const bs_loop_inputs *in)
+{
+    bs_loop_tell tell = bs_loop_presenting_tell(&L->presenting, L->core, bs_loop_presenting(in));
+    if (tell == BS_LOOP_TELL_NOTHING)
+        return;
+    core_enter(L);
+    if (tell == BS_LOOP_TELL_PRESENTING)
+        bs_core_on_presenting(L->core);
+    else
+        bs_core_on_not_presenting(L->core, L->stalled ? "no frame callback" : bs_visibility_why(&L->vis));
+    core_leave(L);
+}
+
 static void run(loop *L)
 {
     running = L;
@@ -1023,6 +1042,7 @@ static void run(loop *L)
             .uploads_pending = bs_renderer_uploads_pending(L->renderer),
             .core_ms = -1, .dev_ms = -1, .bench_ms = -1, .devices_ms = -1, .window_check_ms = -1,
         };
+        tell_presenting(L, &in);
         bool drawing = bs_loop_draws(&in);
         /* Pads: updated every frame while drawing, else on the watcher's
          * wake or the HIDAPI poll; and the pointer's hiding. */
