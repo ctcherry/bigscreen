@@ -114,7 +114,9 @@ typedef struct loop {
     bs_loop_slow slow;      /* which section held the loop (loop_slow.h) */
     unsigned long wakes[11]; /* wakes per BS_WAKE_* bit, for the exit line */
     unsigned long art_frames; /* art wakes that asked for a frame */
-    double inner_ms;        /* time taken by sections inside the current EVENTS or TICK */
+    double inner_ms;        /* own time of the sections inside the current EVENTS or TICK */
+    int switch_depth;       /* inside the Display backend's switch or put-back (ticket 228); nests */
+    double switch_t0;       /* when the outermost one began */
 } loop;
 
 /* The loop while run() runs, for bs_ui_end_session (loop thread only). */
@@ -127,21 +129,40 @@ static void slow_feed(loop *L, bs_loop_section sec, double took, double now)
     bs_loop_slow_line line;
     if (!bs_loop_slow_feed(&L->slow, sec, took, now, &line))
         return;
-    if (line.skipped)
-        BS_LOG_W("ui", "the loop was held for %.0f ms in %s (window messages wait meanwhile); %u more over 100 ms "
-                       "since the last such line, the longest %.0f ms",
-                 took, bs_loop_section_name(sec), line.skipped, line.worst_ms);
-    else
-        BS_LOG_W("ui", "the loop was held for %.0f ms in %s (window messages wait meanwhile)", took,
-                 bs_loop_section_name(sec));
+    char text[256];
+    bs_loop_slow_format(text, sizeof text, sec, took, &line);
+    BS_LOG_W("ui", "%s", text);
 }
 
-/* A section that may run inside EVENTS or TICK (or alone), begun at t0. */
+/* A section that may run inside EVENTS or TICK (or alone), begun at t0;
+ * a display switch inside it is charged to itself, not to it. */
 static void sec_end(loop *L, bs_loop_section sec, double t0)
 {
-    double now = bs_mono_ms(), took = now - t0;
+    double now = bs_mono_ms(), own = bs_loop_slow_own(&L->slow, t0, now);
+    L->inner_ms += own;
+    slow_feed(L, sec, own, now);
+}
+
+/* The Display adapter's bracket around a switch or put-back asked of the
+ * backend (display_port.h, ticket 228): synchronous on Windows, so it is
+ * named as itself, wherever it ran (the file-probe drain at Play's early
+ * switch, SDL events at Stop's put-back). */
+static void switch_enter(void *ctx)
+{
+    loop *L = ctx;
+    if (L->switch_depth++ == 0)
+        L->switch_t0 = bs_mono_ms();
+}
+
+static void switch_leave(void *ctx)
+{
+    loop *L = ctx;
+    if (L->switch_depth <= 0 || --L->switch_depth > 0)
+        return;
+    double now = bs_mono_ms(), took = now - L->switch_t0;
+    bs_loop_slow_nested(&L->slow, L->switch_t0, took);
     L->inner_ms += took;
-    slow_feed(L, sec, took, now);
+    slow_feed(L, BS_SEC_DISPLAY_SWITCH, took, now);
 }
 
 /* EVENTS and TICK: their own time is what the sections inside them didn't
@@ -965,6 +986,7 @@ static void tell_presenting(loop *L, const bs_loop_inputs *in)
 static void run(loop *L)
 {
     running = L;
+    bs_display_adapter_set_timing(L->opt->display, switch_enter, switch_leave, L);
     while (!L->quit) {
         if (L->opt->poll_core) {
             double tc = bs_mono_ms();
@@ -1237,6 +1259,7 @@ static void run(loop *L)
         }
     }
     stop_for_closing(L);
+    bs_display_adapter_set_timing(L->opt->display, NULL, NULL, NULL);
     running = NULL;
     free(L->dev_actions);
     L->dev_actions = NULL;

@@ -32,6 +32,7 @@
 static struct fake {
     bool fail_open;
     bool can_switch;
+    double slow_ms;       /* each set_mode and restore_desktop takes this long on the test clock (Windows: ~1 s) */
     const char *name;     /* the one Display; also the default */
     bs_display_os_mode current;
     bs_display_os_mode modes[MAX_MODES];
@@ -227,6 +228,7 @@ bool bs_display_os_find_mode(bs_display_os *os, const char *display, const bs_di
 
 static uint32_t asked(const char *display, const bs_display_os_mode *mode)
 {
+    test_now += fake.slow_ms;
     if (fake.refuse)
         return 0;
     fake.last_asked = *mode;
@@ -505,6 +507,80 @@ static void test_answers_given_at_once_are_delivered_by_the_drain(void)
     CHECK_INT((int)drain(&w), 1);
     CHECK_INT(w.applied, 2);
     CHECK(!exists(w.marker));
+    world_end(&w);
+}
+
+/* Ticket 228: the loop's bracket around each request to the backend. */
+static struct timed {
+    int enters, leaves, depth;
+    int calls_at_enter, calls_inside; /* set_mode and restore_desktop calls, all told / inside the bracket */
+    double t_enter, inside_ms;
+} timed;
+
+static void timed_enter(void *ctx)
+{
+    CHECK(ctx == &timed);
+    timed.enters++;
+    if (timed.depth++ == 0) {
+        timed.t_enter = test_now;
+        timed.calls_at_enter = fake.sets + fake.restores;
+    }
+}
+
+static void timed_leave(void *ctx)
+{
+    CHECK(ctx == &timed);
+    timed.leaves++;
+    if (--timed.depth == 0) {
+        timed.inside_ms += test_now - timed.t_enter;
+        timed.calls_inside += fake.sets + fake.restores - timed.calls_at_enter;
+    }
+}
+
+static void test_a_slow_synchronous_switch_is_bracketed_for_the_loop(void)
+{
+    fake_reset();
+    fake.sync = true;     /* as Windows answers */
+    fake.slow_ms = 995;   /* ChangeDisplaySettingsExW through winbox's AVR */
+    timed = (struct timed){0};
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    bs_display_adapter_set_timing(w.a, timed_enter, timed_leave, &timed);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_INT(timed.enters, 1);
+    CHECK_INT(timed.leaves, 1);
+    CHECK_INT(timed.calls_inside, 1); /* the backend's call, inside the bracket */
+    CHECK_NUM(timed.inside_ms, 995, 0.001);
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(timed.enters, 1); /* the drain asks nothing of the backend */
+    /* Stop's put-back. */
+    CHECK(w.port->restore_mode(w.port->self, &DESKTOP));
+    CHECK_INT(timed.leaves, 2);
+    CHECK_INT(timed.calls_inside, 2);
+    CHECK_NUM(timed.inside_ms, 1990, 0.001);
+    drain(&w);
+    /* A leftover marker's put-back too (Settle here; the Display back). */
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    drain(&w);
+    bs_display_adapter_settle(w.a);
+    CHECK_INT(fake.restores, 2);
+    CHECK_INT(timed.leaves, 4);
+    CHECK_INT(timed.calls_inside, 4);
+    CHECK_NUM(timed.inside_ms, 4 * 995, 0.001);
+    CHECK_INT(timed.depth, 0);
+    world_end(&w);
+
+    /* Taken off: nothing is called. */
+    fake_reset();
+    timed = (struct timed){0};
+    world_begin(&w);
+    world_create(&w);
+    bs_display_adapter_set_timing(w.a, timed_enter, timed_leave, &timed);
+    bs_display_adapter_set_timing(w.a, NULL, NULL, NULL);
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_INT(timed.enters, 0);
+    bs_display_adapter_set_timing(NULL, timed_enter, timed_leave, &timed); /* NULL adapter: fine */
     world_end(&w);
 }
 
@@ -1792,6 +1868,7 @@ int main(void)
     RUN(test_no_switch_and_no_marker_when_the_mode_is_already_set_or_missing);
     RUN(test_nothing_is_switched_where_the_backend_cannot);
     RUN(test_answers_given_at_once_are_delivered_by_the_drain);
+    RUN(test_a_slow_synchronous_switch_is_bracketed_for_the_loop);
     RUN(test_answers_to_requests_not_in_flight_are_dropped);
     RUN(test_the_queue_keeps_order_and_drops_the_oldest_when_full);
     RUN(test_settle_waits_for_a_switch_in_flight_then_puts_the_mode_back);

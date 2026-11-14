@@ -84,6 +84,11 @@ struct bs_display_adapter {
     bs_display_os_mode seen;
     bool moved;
 
+    /* The loop's section timing around each backend request (ticket 228). */
+    void (*timing_enter)(void *ctx);
+    void (*timing_leave)(void *ctx);
+    void *timing_ctx;
+
     /* Opened beside the window (bs_display_adapter_create_beside): the
      * helper thread owns everything above until it is joined, once, by
      * the first call that needs the adapter (gate). */
@@ -215,6 +220,30 @@ static bool port_current_mode(void *self, bs_display_mode *mode)
     return info.current.refresh_mhz > 0;
 }
 
+/* The loop's bracket around a request to the backend (ticket 228). Copied
+ * at the start: a put-back nested inside the call (WM_ENDSESSION's Settle)
+ * leaves the same pair it entered. */
+typedef struct timing {
+    void (*leave)(void *ctx);
+    void *ctx;
+} timing;
+
+static timing timing_enter(const bs_display_adapter *a)
+{
+    timing t = {a->timing_leave, a->timing_ctx};
+    if (a->timing_enter && t.leave)
+        a->timing_enter(t.ctx);
+    else
+        t.leave = NULL;
+    return t;
+}
+
+static void timing_leave(const timing *t)
+{
+    if (t->leave)
+        t->leave(t->ctx);
+}
+
 static bool ask(bs_display_adapter *a, const bs_display_mode *mode, bool restore)
 {
     bs_display_os_info info;
@@ -255,8 +284,10 @@ static bool ask(bs_display_adapter *a, const bs_display_mode *mode, bool restore
             wrote = true;
         }
     }
+    timing t = timing_enter(a);
     uint32_t id = restore ? bs_display_os_restore_desktop(a->os, display, &pick)
                           : bs_display_os_set_mode(a->os, display, &pick);
+    timing_leave(&t);
     if (!id) {
         BS_LOG_W("display", "couldn't ask the compositor for %dx%d@%.3f Hz", mode->width, mode->height,
                  mode->refresh_hz);
@@ -350,6 +381,17 @@ void bs_display_adapter_set_wake(bs_display_adapter *a, void (*wake)(void))
         return;
     if (!bs_display_os_set_wake(a->os, wake))
         BS_LOG_E("display", "can't start the display watcher");
+}
+
+void bs_display_adapter_set_timing(bs_display_adapter *a, void (*enter)(void *ctx), void (*leave)(void *ctx),
+                                   void *ctx)
+{
+    if (!a)
+        return;
+    gate(a);
+    a->timing_enter = enter;
+    a->timing_leave = leave;
+    a->timing_ctx = ctx;
 }
 
 void bs_display_adapter_displays_changed(bs_display_adapter *a)
@@ -567,11 +609,13 @@ static bs_display_restore restore_leftover_as(bs_display_adapter *a, const char 
                      when, a->shown_marker);
         return BS_DISPLAY_RESTORE_NONE;
     }
+    timing t = timing_enter(a); /* the put-back, and on Wayland the wait for its answer */
     bs_display_restore r =
         unsure ? bs_display_restore_marker_unsure(a->os, &a->answers, a->marker_path, ANSWER_TIMEOUT_MS, detail,
                                                   sizeof detail)
                : bs_display_restore_marker(a->os, &a->answers, a->marker_path, ANSWER_TIMEOUT_MS, detail,
                                            sizeof detail);
+    timing_leave(&t);
     if (r == BS_DISPLAY_RESTORE_NONE)
         return r;
     if (r == BS_DISPLAY_RESTORE_FAILED)

@@ -12,6 +12,7 @@
 #define BS_UI_LOOP_SLOW_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #define BS_LOOP_SLOW_MS 100.0             /* a section this long is logged */
 #define BS_LOOP_SLOW_LOG_EVERY_MS 10000.0 /* per section: one line at most this often; the rest are counted */
@@ -34,8 +35,12 @@ typedef enum bs_loop_section {
     BS_SEC_DRAW,          /* bs_mpv_player_render + bs_renderer_draw */
     BS_SEC_SWAP,          /* bs_pacer_before_swap, SDL_GL_SwapWindow, bs_pacer_after_swap */
     BS_SEC_AFTER_SWAP,    /* the first frame's extras: target_display, bs_renderer_first_frame_shown */
+    BS_SEC_DISPLAY_SWITCH, /* the Display backend asked for a switch or put-back (ticket 228); runs inside any of the
+                            * above, which are not charged for it (bs_loop_slow_nested) */
     BS_SEC_COUNT
 } bs_loop_section;
+
+#define BS_LOOP_SLOW_NESTED_MAX 8 /* display switches remembered for the sections around them */
 
 typedef struct bs_loop_slow {
     struct {
@@ -43,6 +48,13 @@ typedef struct bs_loop_slow {
         unsigned skipped;   /* slow runs since that line */
         double worst_ms;    /* the longest of them */
     } s[BS_SEC_COUNT];
+    /* The last display switches (start, length), the oldest overwritten:
+     * a section that ended after one began, and began before it, leaves
+     * it out of its own time. */
+    struct {
+        double start_ms, took_ms;
+    } nested[BS_LOOP_SLOW_NESTED_MAX];
+    unsigned nested_next;
 } bs_loop_slow;
 
 typedef struct bs_loop_slow_line {
@@ -55,10 +67,29 @@ typedef struct bs_loop_slow_line {
  * BS_LOOP_SLOW_LOG_EVERY_MS old, or it has none); *line then says what was
  * skipped meanwhile. A slow run that isn't logged is counted. */
 bool bs_loop_slow_feed(bs_loop_slow *t, bs_loop_section sec, double took_ms, double now_ms, bs_loop_slow_line *line);
+/* A display switch ran from start_ms for took_ms, inside whatever section
+ * was running then (ticket 228: Windows' ChangeDisplaySettingsExW is
+ * synchronous, about 1 s through an AVR, and runs inside the file-probe
+ * drain at Play and inside SDL events at Stop). The caller feeds it as
+ * BS_SEC_DISPLAY_SWITCH; this keeps it out of the enclosing section's own
+ * time (bs_loop_slow_own). */
+void bs_loop_slow_nested(bs_loop_slow *t, double start_ms, double took_ms);
+/* A section begun at t0 ended at now_ms: its own time, less any display
+ * switch that began inside it. */
+double bs_loop_slow_own(const bs_loop_slow *t, double t0, double now_ms);
+/* The held-loop warning for a line bs_loop_slow_feed said is due:
+ * "the loop was held for 995 ms in the display switch (Windows changes the
+ * mode synchronously)", with the skipped runs after it when there were
+ * any. Returns snprintf's count. */
+int bs_loop_slow_format(char *out, size_t size, bs_loop_section sec, double took_ms, const bs_loop_slow_line *line);
+/* What the section's line says in parentheses: "window messages wait
+ * meanwhile", or for the display switch "Windows changes the mode
+ * synchronously". */
+const char *bs_loop_section_why(bs_loop_section sec);
 /* "SDL events", "start-up news", "the core's tick", "Try again", "the HTTP drain",
  * "the file-probe drain", "the art drain", "the Player drain", "the Display drain",
  * "the raise", "the pads", "the renderer's update", "prewarm", "the upload pump",
- * "the draw", "the swap", "after the first swap". */
+ * "the draw", "the swap", "after the first swap", "the display switch". */
 const char *bs_loop_section_name(bs_loop_section sec);
 
 #endif
