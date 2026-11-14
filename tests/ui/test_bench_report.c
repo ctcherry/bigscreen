@@ -18,11 +18,13 @@
 
 #include "../platform/osfile_test_os.h"
 #include "../test.h"
+#include "core/screen_model.h"
 #include "ui/bench.h"
 #include "ui/bench_os.h"
 #include "ui/bench_report.h"
 #include "ui/bench_testing.h"
 #include "ui/cold_start.h"
+#include "ui/pacer.h"
 
 /* The kept copies, from $BENCH_GOLDEN_DIR, and this run's temp folder. */
 static const char *golden_dir;
@@ -444,6 +446,59 @@ static void test_a_fixed_results_struct_renders_valid_json(void)
     free(r);
 }
 
+/* Codex UX5: frame hooks with timer queries answered by a fake. A frame's
+ * query may be done by its own swap (the swap waited for the screen) or
+ * only some swaps later; either way its GPU time must reach the frame's
+ * trace row and presentation record, so the discarded frames' GPU total
+ * counts it. */
+typedef struct fake_gpu {
+    int delay[4]; /* polls a frame's query answers "not yet" */
+    int asked[4];
+} fake_gpu;
+
+static double fake_ms(long frame) { return 1.0 + (double)frame; }
+
+static bool fake_result(void *ctx, long frame, double *ms)
+{
+    fake_gpu *f = ctx;
+    if (frame < 0 || frame >= 4)
+        return false;
+    if (f->asked[frame]++ < f->delay[frame])
+        return false;
+    *ms = fake_ms(frame);
+    return true;
+}
+
+static void test_a_query_done_at_its_swap_reaches_its_frame(void)
+{
+    fake_gpu f = {.delay = {0, 2, 0, 0}}; /* frame 1's query is late by two swaps */
+    bs_bench *b = bs_bench_hooks_fixture();
+    bs_bench_fake_queries(b, fake_result, &f);
+    bs_screen_model model;
+    memset(&model, 0, sizeof model);
+    double t = 1000;
+    for (int k = 0; k < 4; k++) {
+        bs_bench_frame_begin(b);
+        bs_bench_frame_end(b);
+        bs_bench_swapped(b, t += 16.7, &model);
+    }
+    CHECK_INT(bs_bench_rows(b), 4);
+    for (size_t k = 0; k < 4; k++)
+        CHECK(fabs(bs_bench_row_gpu(b, k) - fake_ms((long)k)) < 1e-6);
+    for (uint64_t k = 0; k < 4; k++) /* frames 0 and 1 discarded, 2 and 3 shown */
+        bs_bench_presented(b, &(bs_pacer_presented){.frame = k, .presented = k >= 2, .time_ms = -1});
+    size_t n = 0;
+    const bs_bench_present *pres = bs_bench_presents(b, &n);
+    CHECK_INT(n, 4);
+    for (size_t k = 0; k < n; k++)
+        CHECK(fabs(pres[k].gpu_ms - fake_ms((long)k)) < 1e-6);
+    bs_bench_present_sum sum;
+    bs_bench_present_summarize(pres, n, -1, &sum);
+    CHECK_INT(sum.discarded, 2);
+    CHECK(fabs(sum.discarded_gpu_ms - (fake_ms(0) + fake_ms(1))) < 1e-6);
+    bs_bench_destroy(b);
+}
+
 int main(void)
 {
     golden_dir = getenv("BENCH_GOLDEN_DIR");
@@ -454,6 +509,7 @@ int main(void)
     out_dir = osfile_test_temp_dir();
     RUN(test_the_report_of_a_fixed_run_is_unchanged);
     RUN(test_a_fixed_results_struct_renders_valid_json);
+    RUN(test_a_query_done_at_its_swap_reaches_its_frame);
     osfile_test_remove_dir(out_dir);
     free(out_dir);
     return test_report();

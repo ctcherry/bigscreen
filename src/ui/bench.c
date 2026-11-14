@@ -213,6 +213,9 @@ struct bs_bench {
     double rev_changed_at;
     bool timer_queries;
     bool no_gl; /* bs_bench_fixture: no GL objects were made */
+    /* bs_bench_fake_queries (tests): answers the timer queries instead of GL */
+    bool (*fake_q)(void *ctx, long frame, double *ms);
+    void *fake_ctx;
     bool layers; /* BIGSCREEN_BENCH_LAYERS: per-layer GPU timestamps */
     int ncols;   /* layers reported: the coarse ones, or all with BIGSCREEN_BENCH_LAYERS=2 */
     dv up_t0, up_t1; /* the upload thread's batches (CPU, ms since t_create), for the trace */
@@ -1027,7 +1030,8 @@ void bs_bench_frame_begin(bs_bench *b)
     if (b->layers)
         bs_gfx_prof_frame_begin(b->cur < 0 ? -1 : b->cur + P_COUNT * (int)b->trace_n); /* phase, trace index */
     if (b->timer_queries && !b->q[b->qi].busy) {
-        glBeginQuery(GL_TIME_ELAPSED, b->q[b->qi].id);
+        if (!b->fake_q)
+            glBeginQuery(GL_TIME_ELAPSED, b->q[b->qi].id);
         b->q_active = true;
     }
 }
@@ -1038,7 +1042,8 @@ void bs_bench_frame_end(bs_bench *b)
     if (b->layers)
         bs_gfx_prof_frame_end();
     if (b->q_active) {
-        glEndQuery(GL_TIME_ELAPSED);
+        if (!b->fake_q)
+            glEndQuery(GL_TIME_ELAPSED);
         b->q[b->qi].busy = true;
         b->q[b->qi].phase = b->fr_phase;
         b->q[b->qi].cpu = b->fr_cpu;
@@ -1095,12 +1100,19 @@ static void poll_queries(bs_bench *b)
         qslot *s = &b->q[i];
         if (!s->busy)
             continue;
-        GLint ready = 0;
-        glGetQueryObjectiv(s->id, GL_QUERY_RESULT_AVAILABLE, &ready);
-        if (!ready)
-            continue;
         GLuint64 ns = 0;
-        glGetQueryObjectui64v(s->id, GL_QUERY_RESULT, &ns);
+        if (b->fake_q) {
+            double ms = 0;
+            if (!b->fake_q(b->fake_ctx, s->frame, &ms))
+                continue;
+            ns = (GLuint64)(ms * 1e6 + 0.5);
+        } else {
+            GLint ready = 0;
+            glGetQueryObjectiv(s->id, GL_QUERY_RESULT_AVAILABLE, &ready);
+            if (!ready)
+                continue;
+            glGetQueryObjectui64v(s->id, GL_QUERY_RESULT, &ns);
+        }
         s->busy = false;
         if (b->trace_path && s->frame >= 0 && (size_t)s->frame < b->trace_n)
             b->trace[s->frame].gpu = (double)ns / 1e6;
@@ -1131,9 +1143,6 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
         b->q[b->last_q].mhz = bs_bench_os_gpu_mhz(&b->gpu_max_mhz);
         b->last_q = -1;
     }
-
-    if (b->timer_queries)
-        poll_queries(b);
 
     if (b->cold_ms < 0) {
         const bs_model_screen *top = top_screen(model);
@@ -1218,6 +1227,11 @@ void bs_bench_swapped(bs_bench *b, double now, const bs_screen_model *model)
         b->pres[b->pres_n++] = (bs_bench_present){.phase = b->cur, .run = b->cur >= 0 ? b->burst : continuous ? 2 : 1,
                                                   .swap_ms = now - b->t_create, .gpu_ms = -1, .time_ms = -1};
     }
+    /* After this frame's trace and presentation records exist, so a query
+     * already done at the swap (the swap waited for the screen) lands in
+     * them, and so do its layer times (Codex UX5). */
+    if (b->timer_queries)
+        poll_queries(b);
     b->swaps++;
     b->pending_input = -1;
     b->prev_continuous = b->have_prev && !b->slept;
@@ -1625,4 +1639,37 @@ bs_bench *bs_bench_fixture(const char *json_path)
         r->time_ms = r->state == BS_BENCH_PRESENT_SHOWN ? r->swap_ms + 7.3 + 0.37 * (double)(k % 7) : -1;
     }
     return b;
+}
+
+bs_bench *bs_bench_hooks_fixture(void)
+{
+    bs_bench *b = bs_xcalloc(1, sizeof *b);
+    b->hz = 60;
+    b->period_ms = 1000.0 / b->hz;
+    b->timer_queries = true;
+    b->no_gl = true;
+    b->cur = -1;
+    b->last_phase = -1;
+    b->last_q = -1;
+    b->cold_ms = 0; /* Home was seen: the swap hook reads no model */
+    b->trace_path = bs_xstrdup("unused"); /* rows kept; written only by bs_bench_finish */
+    b->pres_on = true;
+    b->t_create = bs_mono_ms();
+    return b;
+}
+
+void bs_bench_fake_queries(bs_bench *b, bool (*result)(void *ctx, long frame, double *ms), void *ctx)
+{
+    b->fake_q = result;
+    b->fake_ctx = ctx;
+}
+
+size_t bs_bench_rows(const bs_bench *b) { return b->trace_n; }
+
+double bs_bench_row_gpu(const bs_bench *b, size_t frame) { return frame < b->trace_n ? b->trace[frame].gpu : NAN; }
+
+const bs_bench_present *bs_bench_presents(const bs_bench *b, size_t *n)
+{
+    *n = b->pres_n;
+    return b->pres;
 }
