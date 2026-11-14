@@ -16,6 +16,7 @@
 #include <time.h>
 
 #include "../test.h"
+#include "core/core_internal.h"
 #include "core/timefmt.h"
 #include "core/tunables.h"
 #include "harness.h"
@@ -525,6 +526,35 @@ static void test_a_renamed_episode_file_has_its_new_path_after_the_next_quick_ch
     char *after = file_path_of(env, 11);
     CHECK_STR(after, "/tv/Show/S01E01 - Pilot.mkv");
     free(before);
+    free(after);
+    test_env_free(env);
+}
+
+/* The want-Series mark for a rename fails once: the quick check still
+ * moves past the record, so the next check is a full sweep, which fetches
+ * every Series' Episodes (Codex R2D2, ticket 201). */
+static void test_a_rename_whose_series_mark_failed_is_fetched_by_a_full_sweep(void)
+{
+    test_env *env = test_env_new();
+    const fake_episode eps[] = {{1, 1, 8101, "Pilot", "2025-01-01T02:00:00Z", 11, NULL, 45}};
+    const char *paths[] = {"/tv/Show/S01E01 - TBA.mkv"};
+    fake_series show[] = {
+        {.id = 1, .tvdb = 81, .title = "Show", .year = 2025, .episodes = eps, .episode_count = 1, .file_paths = paths}};
+    start_with(env, show, 1);
+    paths[0] = "/tv/Show/S01E01 - Pilot.mkv";
+    fake_sonarr_serve(&env->http, show, 1);
+    sqlite3 *db = bs_core_library_db(env->core);
+    CHECK(sqlite3_exec(db,
+                       "CREATE TEMP TRIGGER refuse_want BEFORE UPDATE ON main.series WHEN NEW.stats IS NULL"
+                       " BEGIN SELECT RAISE(FAIL, 'refused by the test'); END",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    sonarr_quick_check(env,
+                       "[{\"eventType\":\"episodeFileRenamed\",\"seriesId\":1,\"date\":\"2026-11-09T00:05:00Z\"}]");
+    CHECK(sqlite3_exec(db, "DROP TRIGGER temp.refuse_want", NULL, NULL, NULL) == SQLITE_OK);
+    advance(env, QUICK);
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), 2);
+    char *after = file_path_of(env, 11);
+    CHECK_STR(after, "/tv/Show/S01E01 - Pilot.mkv");
     free(after);
     test_env_free(env);
 }
@@ -1618,6 +1648,7 @@ int main(void)
     RUN(test_a_restart_after_a_partial_sweep_fetches_the_failed_series_at_start_up);
     RUN(test_an_unchanged_movie_reply_is_not_committed_again);
     RUN(test_a_renamed_episode_file_has_its_new_path_after_the_next_quick_check);
+    RUN(test_a_rename_whose_series_mark_failed_is_fetched_by_a_full_sweep);
     RUN(test_history_fetches_only_the_series_it_names);
     RUN(test_a_series_moved_to_another_folder_is_fetched_at_the_next_light_sync);
     RUN(test_a_record_without_a_series_id_escalates_and_names_nothing);

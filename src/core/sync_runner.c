@@ -413,8 +413,14 @@ static void finish_quick_check(bs_sync_runner *r, bs_source_kind kind, bs_http_r
          * catalog.db, so a light sync that fails, or waits past a restart,
          * still fetches them. */
         char *mark_error = NULL;
-        if (named.count && !bs_catalog_want_series(r->db, named.items, named.count, &mark_error))
-            BS_LOG_W("sync", "Sonarr: couldn't mark the Series history named: %s", mark_error);
+        if (named.count && !bs_catalog_want_series(r->db, named.items, named.count, &mark_error)) {
+            /* The check still moves past these records, so a light sync
+             * could skip the Series for good: a sweep fetches every one
+             * (Codex R2D2). */
+            BS_LOG_W("sync", "Sonarr: couldn't mark the Series history named, so a full sweep is next: %s",
+                     mark_error);
+            r->sources[kind].next = CHECK_FULL;
+        }
         free(mark_error);
         if (found && !r->sources[kind].next)
             r->sources[kind].next = CHECK_LIGHT; /* escalates at once */
