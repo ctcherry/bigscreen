@@ -100,3 +100,22 @@ mc_dr_verdict() {
         verdict="FAIL: the shim never held the loop before the closing stop"
     fi
 }
+
+# mc_wine_watchdog <t0> <tff> <tquit> <now>: check-mpv-wine.sh's watchdog,
+# times from `date +%s.%N` (tff and tquit empty until seen). Reads
+# FIRST_FRAME_S, EXIT_S and QUIT_AFTER_MS; sets hang (empty: keep waiting).
+# Every phase has a limit (before the first frame, between it and the quit,
+# after the quit), so a run ends within FIRST_FRAME_S + QUIT_AFTER_MS/1000 +
+# 2 * EXIT_S whatever it logs.
+mc_wine_watchdog() {
+    local up ff q
+    up=$(awk -v a="$1" -v b="$4" 'BEGIN { printf "%d", b - a }')
+    ff=$([ -n "$2" ] && awk -v a="$2" -v b="$4" 'BEGIN { printf "%d", b - a }')
+    q=$([ -n "$3" ] && awk -v a="$3" -v b="$4" 'BEGIN { printf "%d", b - a }')
+    hang=
+    if [ -z "$2" ] && [ "$up" -ge "$FIRST_FRAME_S" ]; then hang="no first frame within $FIRST_FRAME_S s"
+    elif [ -n "$3" ] && [ "$q" -ge "$EXIT_S" ]; then hang="no exit $EXIT_S s after the quit"
+    elif [ -n "$2" ] && [ -z "$3" ] && [ "$ff" -ge $((QUIT_AFTER_MS / 1000 + EXIT_S)) ]; then
+        hang="no quit within $((QUIT_AFTER_MS / 1000 + EXIT_S)) s of the first frame (loop stuck?)"
+    fi
+}

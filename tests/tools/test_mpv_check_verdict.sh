@@ -46,5 +46,26 @@ hang="no exit after quit" stop="no stop line" tff=100.5 tquit=107.5 code=-
 mc_dr_verdict "$LOG" 3
 expect "dr: a hang still says HANG" "HANG: no exit after quit (threads: stack-3.txt)" "$verdict"
 
+# ---- check-mpv-wine.sh: the watchdog (Codex BX-2) ---------------------------
+# Times in seconds from the start; the script's limits.
+FIRST_FRAME_S=40 EXIT_S=20 QUIT_AFTER_MS=7000
+wd() { # <tff> <tquit> <now>
+    mc_wine_watchdog 1000.0 "${1:+$(awk -v x="$1" 'BEGIN { print 1000 + x }')}" \
+        "${2:+$(awk -v x="$2" 'BEGIN { print 1000 + x }')}" "$(awk -v x="$3" 'BEGIN { print 1000 + x }')"
+    echo "$hang"
+}
+expect "wine: waiting for the first frame" "" "$(wd "" "" 39.9)"
+expect "wine: no first frame" "no first frame within 40 s" "$(wd "" "" 40.0)"
+expect "wine: playing, before the quit" "" "$(wd 10.0 "" 36.9)"
+expect "wine: quit, waiting for the exit" "" "$(wd 10.0 17.0 36.9)"
+expect "wine: no exit after the quit" "no exit 20 s after the quit" "$(wd 10.0 17.0 37.0)"
+# The first frame came, then the loop stalled before the screenshot: the
+# first-frame limit no longer applies and the exit limit hasn't started.
+expect "wine: no quit after the first frame" \
+    "no quit within 27 s of the first frame (loop stuck?)" "$(wd 10.0 "" 37.0)"
+expect "wine: stuck for good" \
+    "no quit within 27 s of the first frame (loop stuck?)" "$(wd 10.0 "" 3600)"
+expect "wine: the quit came before the first frame" "no exit 20 s after the quit" "$(wd "" 5.0 25.0)"
+
 if [ $fails -gt 0 ]; then echo "$fails failed"; exit 1; fi
 echo "all passed"
