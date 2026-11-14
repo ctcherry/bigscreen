@@ -151,6 +151,7 @@ test('test_switches',
 test('test_instance',
   executable('test_instance', files('platform/test_instance.c', '../src/platform/instance.c'),
     include_directories: src_inc,
+    dependencies: [core_dep, osfile_dep],
   ),
   suite: 'platform',
 )

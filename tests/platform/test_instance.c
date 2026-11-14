@@ -30,7 +30,11 @@ bool bs_instance_os_raise_listen_start(void (*cb)(const char *token))
 }
 void bs_instance_os_raise_listen_stop(void) { listener = NULL; }
 void bs_instance_os_raise_endpoint_remove(void) {}
-void bs_instance_os_say(const char *level, const char *msg) { (void)level, (void)msg; }
+bool bs_instance_os_paths(bs_paths *out)
+{
+    (void)out;
+    return false; /* bs_instance_say writes to stderr only */
+}
 void bs_instance_os_sleep_ms(int ms) { (void)ms; }
 
 static int wakes;
