@@ -37,3 +37,15 @@ bs_loop_decision bs_loop_after_pump(bs_loop_decision before, double now_ms, bool
 bool bs_loop_resample_after_wait(double waited_ms) { return waited_ms >= BS_LOOP_RESAMPLE_AFTER_WAIT_MS; }
 
 bool bs_loop_presenting(const bs_loop_inputs *in) { return !in->stalled && !in->hidden; }
+
+bs_loop_tell bs_loop_presenting_tell(bs_loop_told *t, const void *core, bool presenting)
+{
+    if (core != t->core) {
+        t->core = core;
+        t->presenting = true;
+    }
+    if (presenting == t->presenting)
+        return BS_LOOP_TELL_NOTHING;
+    t->presenting = presenting;
+    return presenting ? BS_LOOP_TELL_PRESENTING : BS_LOOP_TELL_NOT_PRESENTING;
+}

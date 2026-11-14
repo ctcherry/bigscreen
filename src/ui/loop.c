@@ -82,8 +82,7 @@ typedef struct loop {
     bool fixed;             /* BIGSCREEN_WINDOW_SIZE: a fixed-size window when windowed */
     bool ontop_told;        /* "can't keep it on top" is in the log */
     bs_core *toggles_core;  /* the core whose fullscreen_toggles were last seen */
-    bs_core *presenting_core; /* the core last told whether the output presents (decision 9) */
-    bool presenting_told;     /* what it was last told; a new core starts out presenting */
+    bs_loop_told presenting; /* what the core was last told of the output (decision 9) */
     uint32_t toggles_seen;
     unsigned switches_seen; /* the Display adapter's applied switches and put-backs */
     bool text_input; /* SDL text input is on: the model's wants_text */
@@ -933,18 +932,13 @@ static void check_vsync_lie(loop *L, double now)
  * out presenting. */
 static void tell_presenting(loop *L, const bs_loop_inputs *in)
 {
-    bool presenting = bs_loop_presenting(in);
-    if (L->core != L->presenting_core) {
-        L->presenting_core = L->core;
-        L->presenting_told = true;
-    }
-    if (presenting == L->presenting_told)
+    bs_loop_tell tell = bs_loop_presenting_tell(&L->presenting, L->core, bs_loop_presenting(in));
+    if (tell == BS_LOOP_TELL_NOTHING)
         return;
-    L->presenting_told = presenting;
     /* TODO(ticket 166): the core half (ticket 55, build/rv-pkg2) is not in
      * this branch yet; once merged, replace this line with
      *   core_enter(L);
-     *   if (presenting) bs_core_on_presenting(L->core);
+     *   if (tell == BS_LOOP_TELL_PRESENTING) bs_core_on_presenting(L->core);
      *   else bs_core_on_not_presenting(L->core, L->stalled ? "no frame callback" : bs_visibility_why(&L->vis));
      *   core_leave(L); */
     (void)bs_visibility_why;

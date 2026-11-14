@@ -194,6 +194,28 @@ static void test_a_lost_display_alone_is_not_reported(void)
     CHECK(bs_loop_presenting(&in));
 }
 
+static void test_the_core_is_told_once_per_change(void)
+{
+    int core;
+    bs_loop_told t = {0};
+    CHECK(bs_loop_presenting_tell(&t, &core, true) == BS_LOOP_TELL_NOTHING); /* starts out presenting */
+    CHECK(bs_loop_presenting_tell(&t, &core, false) == BS_LOOP_TELL_NOT_PRESENTING);
+    CHECK(bs_loop_presenting_tell(&t, &core, false) == BS_LOOP_TELL_NOTHING);
+    CHECK(bs_loop_presenting_tell(&t, &core, true) == BS_LOOP_TELL_PRESENTING);
+    CHECK(bs_loop_presenting_tell(&t, &core, true) == BS_LOOP_TELL_NOTHING);
+}
+
+static void test_a_new_core_starts_out_presenting(void)
+{
+    /* Try again while hidden: the new core is told, the old one's state
+     * is not carried over. */
+    int a, b, c;
+    bs_loop_told t = {0};
+    CHECK(bs_loop_presenting_tell(&t, &a, false) == BS_LOOP_TELL_NOT_PRESENTING); /* hidden from the first pass */
+    CHECK(bs_loop_presenting_tell(&t, &b, false) == BS_LOOP_TELL_NOT_PRESENTING);
+    CHECK(bs_loop_presenting_tell(&t, &c, true) == BS_LOOP_TELL_NOTHING);
+}
+
 int main(void)
 {
     RUN(test_nothing_to_do_sleeps_until_an_event);
@@ -213,5 +235,7 @@ int main(void)
     RUN(test_a_real_wait_does);
     RUN(test_stalled_or_hidden_is_not_presenting);
     RUN(test_a_lost_display_alone_is_not_reported);
+    RUN(test_the_core_is_told_once_per_change);
+    RUN(test_a_new_core_starts_out_presenting);
     return test_report();
 }
