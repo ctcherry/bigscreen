@@ -381,6 +381,74 @@ static void test_a_blip_at_an_episodes_end_only_delays_the_next(void)
     test_env_free(env);
 }
 
+/* An Episode at the film rate (switched to 23.976, settled) ends while the
+ * output isn't presenting: the next one, at the same rate, waits in HOLD
+ * for presenting. Then the Display blips and comes back at 60 Hz inside the
+ * loss grace, so the switch is asked again (ticket 233). */
+static void next_episode_waits_then_reswitch(test_env *env)
+{
+    bs_core *core = env->core;
+    CHECK(open_series(core, PINES));
+    press(core, BS_ACTION_SELECT);
+    loaded_at(core, DURATION, FILM);
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    time_pos(core, DURATION - 1);
+    stopped(env);
+    advance(env, 1000);
+    eof(core);
+    CHECK_INT(fake_player_count(&env->player, "load "), 2); /* Auto-play */
+    loaded_at(core, DURATION, FILM);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    size_t switches = calls(env, "switch");
+    gone(env);
+    advance(env, 1000);
+    back(env, &(bs_display_mode){3840, 2160, 60.0});
+    CHECK_INT(calls(env, "switch"), switches + 1);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+}
+
+static void test_presenting_back_during_a_reswitch_waits_for_its_answer_and_settle(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with(env, true);
+    next_episode_waits_then_reswitch(env);
+    size_t pause_no = player(env, "pause no");
+    shown(env);
+    advance(env, 1000); /* presenting counts: the switch is still in flight */
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(player(env, "pause no"), pause_no);
+    answer(env, true);
+    advance(env, 5400);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD); /* Settle */
+    advance(env, 100);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(player(env, "pause no"), pause_no + 1);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 23.976");
+    test_env_free(env);
+}
+
+static void test_presenting_back_during_a_reswitchs_settle_waits_for_it(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_with(env, true);
+    next_episode_waits_then_reswitch(env);
+    size_t pause_no = player(env, "pause no");
+    answer(env, true);
+    advance(env, 1000);
+    shown(env);
+    advance(env, 1000); /* presenting counts, 2 s into Settle */
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(player(env, "pause no"), pause_no);
+    advance(env, 3400);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 100);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(player(env, "pause no"), pause_no + 1);
+    test_env_free(env);
+}
+
 static void test_the_next_episode_countdown_stops_with_the_pause(void)
 {
     test_env *env = test_env_new();
@@ -668,6 +736,8 @@ int main(void)
     RUN(test_presenting_for_a_second_ends_the_grace);
     RUN(test_auto_play_holds_the_next_episode_while_not_presenting);
     RUN(test_a_blip_at_an_episodes_end_only_delays_the_next);
+    RUN(test_presenting_back_during_a_reswitch_waits_for_its_answer_and_settle);
+    RUN(test_presenting_back_during_a_reswitchs_settle_waits_for_it);
     RUN(test_the_next_episode_countdown_stops_with_the_pause);
     RUN(test_a_film_started_while_away_comes_up_paused);
     RUN(test_a_film_started_by_hand_inside_the_grace_plays_and_is_paused_by_it);
