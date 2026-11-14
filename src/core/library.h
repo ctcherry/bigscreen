@@ -274,6 +274,11 @@ double bs_library_file_fps(sqlite3 *db, bool episode, const char *key);
  * "tvdb:81189"), malloc'd; NULL if it isn't an Episode key. */
 char *bs_library_series_key_of(const char *episode_key);
 
+/* The key an Episode is known by now, malloc'd, when `key` is a fallback
+ * key ("tvdb:81189:s01e02") the catalog no longer has because the Episode
+ * got its tvdbId since ("tvdb:81189:ep:349232", Codex KD-02); else NULL. */
+char *bs_library_episode_key_now(sqlite3 *db, const char *key);
+
 bs_follow_state bs_library_follow_state(sqlite3 *db, const char *series_key);
 
 /* ---- What Home's rules read (home_rules.h) ----------------------------------- */

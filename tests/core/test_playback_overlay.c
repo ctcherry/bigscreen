@@ -281,6 +281,26 @@ static void test_left_and_right_seek_10_s_exactly_with_the_mini_bar(void)
     test_env_free(env);
 }
 
+/* Codex KP-7: once time-pos has reached a seek's target, the seek is over.
+ * Playback running on more than 1.5 s past the target within the 3 s
+ * settle doesn't bring the old target back as the position. */
+static void test_a_seek_that_arrived_stays_arrived_as_playback_moves_on(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 400);
+    tap(core, BS_ACTION_RIGHT);
+    CHECK_STR(last_seek(env), "seek 410 exact");
+    advance(env, 400);
+    play_to(core, 410); /* mpv is there */
+    advance(env, 1600);
+    play_to(core, 412); /* and plays on, 2 s later */
+    CHECK_INT(pb(core)->position_ms, 412000);
+    tap(core, BS_ACTION_RIGHT);
+    CHECK_STR(last_seek(env), "seek 422 exact");
+    test_env_free(env);
+}
+
 static void test_quick_taps_add_up(void)
 {
     test_env *env = test_env_new();
@@ -1224,6 +1244,7 @@ int main(void)
     RUN(test_back_hides_the_overlay_and_back_again_asks_to_stop);
     RUN(test_ends_at_is_now_plus_the_time_left_and_moves_on_while_paused);
     RUN(test_left_and_right_seek_10_s_exactly_with_the_mini_bar);
+    RUN(test_a_seek_that_arrived_stays_arrived_as_playback_moves_on);
     RUN(test_quick_taps_add_up);
     RUN(test_seeks_stop_at_the_ends);
     RUN(test_seeking_works_while_paused_and_keeps_it_paused);

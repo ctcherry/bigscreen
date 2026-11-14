@@ -118,35 +118,56 @@ bool bs_state_record_movie_sightings(sqlite3 *db, const bs_movie_list *movies, i
     return ok;
 }
 
-/* The tables whose rows an Episode's fallback key hands over to its tvdb
- * key. Ticket 13's track choices are per Series, so they never need it. */
-static const char *const episode_keyed_tables[] = {"watch_state", "episode_arrival"};
+/* What an Episode's fallback key hands over to its tvdb key, in order
+ * (?1 the tvdb key, ?2 the fallback key). Ticket 13's track choices are per
+ * Series, so they never need it.
+ *
+ * Watch State: when the tvdb key already has a row (a session that saved
+ * under the old key while the move happened, Codex KD-02), the two merge
+ * into it: Watched wins, with the earlier time it became Watched; the more
+ * recently played row gives the Resume Point, duration and last played
+ * time. The old row then goes, and a lone old row just moves.
+ *
+ * Arrival: if the tvdb key already has a row, it wins and the old row
+ * stays where it is. */
+#define OLD_IS_NEWER "coalesce(o.last_played_ms, -1) > coalesce(n.last_played_ms, -1)"
+static const char *const episode_key_moves[] = {
+    "UPDATE watch_state AS n SET"
+    " watched = max(n.watched, o.watched),"
+    " watched_at_ms = CASE WHEN n.watched AND o.watched"
+    "   THEN coalesce(min(n.watched_at_ms, o.watched_at_ms), n.watched_at_ms, o.watched_at_ms)"
+    "   WHEN n.watched THEN n.watched_at_ms WHEN o.watched THEN o.watched_at_ms END,"
+    " resume_ms = CASE WHEN " OLD_IS_NEWER " THEN o.resume_ms ELSE n.resume_ms END,"
+    " duration_ms = CASE WHEN " OLD_IS_NEWER " THEN coalesce(o.duration_ms, n.duration_ms)"
+    "   ELSE coalesce(n.duration_ms, o.duration_ms) END,"
+    " last_played_ms = CASE WHEN " OLD_IS_NEWER " THEN o.last_played_ms ELSE n.last_played_ms END"
+    " FROM watch_state AS o WHERE n.key = ?1 AND o.key = ?2",
+    "DELETE FROM watch_state WHERE key = ?2 AND EXISTS (SELECT 1 FROM watch_state WHERE key = ?1)",
+    "UPDATE watch_state SET key = ?1 WHERE key = ?2",
+    "UPDATE OR IGNORE episode_arrival SET key = ?1 WHERE key = ?2",
+};
+#undef OLD_IS_NEWER
 
 bool bs_state_record_episode_sightings(sqlite3 *db, const bs_episode_list *episodes, int64_t now_ms, char **error)
 {
     *error = NULL;
-    enum { TABLES = sizeof episode_keyed_tables / sizeof episode_keyed_tables[0] };
-    sqlite3_stmt *move[TABLES] = {0};
+    enum { MOVES = sizeof episode_key_moves / sizeof episode_key_moves[0] };
+    sqlite3_stmt *move[MOVES] = {0};
     bool ok = true;
-    for (size_t k = 0; ok && k < TABLES; k++) {
-        /* OR IGNORE: if the tvdb key already has a row, it wins and the old
-         * row stays where it is. */
-        char *sql = bs_xasprintf("UPDATE OR IGNORE %s SET key = ?1 WHERE key = ?2", episode_keyed_tables[k]);
-        ok = sqlite3_prepare_v2(db, sql, -1, &move[k], NULL) == SQLITE_OK;
-        free(sql);
-    }
+    for (size_t k = 0; ok && k < MOVES; k++)
+        ok = sqlite3_prepare_v2(db, episode_key_moves[k], -1, &move[k], NULL) == SQLITE_OK;
     for (size_t i = 0; ok && i < episodes->count; i++) {
         const bs_episode *e = &episodes->items[i];
         if (strcmp(e->key, e->fallback_key) == 0)
             continue;
-        for (size_t k = 0; ok && k < TABLES; k++) {
+        for (size_t k = 0; ok && k < MOVES; k++) {
             bs_db_bind_text(move[k], 1, e->key);
             bs_db_bind_text(move[k], 2, e->fallback_key);
             ok = sqlite3_step(move[k]) == SQLITE_DONE;
             sqlite3_reset(move[k]);
         }
     }
-    for (size_t k = 0; k < TABLES; k++)
+    for (size_t k = 0; k < MOVES; k++)
         sqlite3_finalize(move[k]);
     arrival_table t = {0};
     ok = ok && arrival_open(db, "episode_arrival", &t);

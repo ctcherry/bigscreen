@@ -16,6 +16,7 @@
 #include "core/core_internal.h"
 #include "core/log.h"
 #include "core/playback.h"
+#include "core/timefmt.h"
 
 #define FILM (24000.0 / 1001.0)
 #define DURATION 2700.0 /* 45 min */
@@ -1466,8 +1467,121 @@ static void test_a_mark_on_the_main_button_moves_the_season_to_plays(void)
     test_env_free(env);
 }
 
+/* ---- An Episode key moving during a pause (Codex KD-02) ------------------------- */
+
+/* Quiet Harbour (tvdb 800): no Episode has a tvdbId yet, so each is keyed
+ * by Season and number. S1·E1 file, S1·E2–E3 one file, S1·E4 file. */
+static fake_episode harbour_eps[] = {
+    {1, 1, 0, "Fog", "2025-02-01T02:00:00Z", 801, NULL, 45},
+    {1, 2, 0, "Tide I", "2025-02-08T02:00:00Z", 802, NULL, 45},
+    {1, 3, 0, "Tide II", "2025-02-08T02:00:00Z", 802, NULL, 45},
+    {1, 4, 0, "Lamp", "2025-02-15T02:00:00Z", 804, NULL, 45},
+};
+static fake_series harbour[] = {{.id = 8, .tvdb = 800, .title = "Quiet Harbour", .year = 2025,
+                                 .episodes = harbour_eps, .episode_count = 4}};
+#define HARBOUR "tvdb:800"
+#define SONARR_HISTORY "http://sonarr.test:8989/api/v3/history/since"
+
+/* Quiet Harbour alone, with a quick check every minute. */
+static bs_core *start_harbour(test_env *env)
+{
+    for (size_t i = 0; i < 4; i++)
+        harbour_eps[i].tvdb = 0;
+    harbour[0].stats = NULL;
+    char *toml = bs_xasprintf("quick_check_interval = \"1m\"\n%s[[path_map]]\nfrom = \"/tv\"\nto = \"%s\"\n",
+                              test_minimal_config, env->share_dir);
+    CHECK(test_env_load_config(env, toml)->config != NULL);
+    free(toml);
+    /* Every Episode's name, as start_with: the shared file may be named
+     * after either of its Episodes. */
+    for (size_t i = 0; i < 4; i++) {
+        char *rel = bs_xasprintf("share/Quiet Harbour/S01E%02d.mkv", harbour_eps[i].number);
+        test_env_write(env, rel, "not really a video", 0644);
+        free(rel);
+    }
+    fake_http_respond(&env->http, SONARR_HISTORY "*", 200, "[]");
+    return start_with_series(env, harbour, 1);
+}
+
+/* While paused: Sonarr learns every tvdbId, and the next quick check's
+ * light sync (a pause doesn't hold it) moves state.db to the new keys. */
+static void tvdb_ids_arrive_during_the_pause(test_env *env)
+{
+    for (size_t i = 0; i < 4; i++)
+        harbour_eps[i].tvdb = 8101 + (long long)i;
+    harbour[0].stats = "tvdb ids";
+    fake_sonarr_serve(&env->http, harbour, 1);
+    char date[32], answer[96];
+    bs_format_iso8601(env->clock.wall_ms + 30000, date, sizeof date);
+    snprintf(answer, sizeof answer, "[{\"eventType\":\"downloadFolderImported\",\"date\":\"%s\"}]", date);
+    fake_http_respond(&env->http, SONARR_HISTORY "*", 200, answer);
+    size_t fetched = fake_http_calls_to(&env->http, "http://sonarr.test:8989/api/v3/episode");
+    advance_s(env, 60);
+    bs_core_tick(env->core);
+    CHECK_INT(fake_http_calls_to(&env->http, "http://sonarr.test:8989/api/v3/episode"), fetched + 1);
+    fake_http_respond(&env->http, SONARR_HISTORY "*", 200, "[]");
+}
+
+static void test_a_key_moving_during_a_pause_takes_the_rest_of_the_session_along(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_harbour(env);
+    play_main(core, HARBOUR);
+    CHECK_STR(pb(core)->subject.key, "tvdb:800:s01e01");
+    loaded(core, 0);
+    play_to(core, 600);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PAUSED);
+    CHECK_INT(resume_of(env, "tvdb:800:s01e01"), 600000);
+    tvdb_ids_arrive_during_the_pause(env);
+    CHECK_INT(resume_of(env, "tvdb:800:ep:8101"), 600000);
+    CHECK_INT(resume_of(env, "tvdb:800:s01e01"), NO_ROW);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PAUSED);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    play_to(core, 900);
+    advance_s(env, 10); /* a periodic save */
+    CHECK_INT(resume_of(env, "tvdb:800:ep:8101"), 900000);
+    CHECK_INT(watched_of(env, "tvdb:800:s01e01"), NO_ROW);
+    play_to(core, DURATION - 8); /* Watched; the Next Episode prompt */
+    CHECK_INT(watched_of(env, "tvdb:800:ep:8101"), 1);
+    CHECK_INT(watched_of(env, "tvdb:800:s01e01"), NO_ROW);
+    CHECK(pb(core)->prompt);
+    eof(core); /* Auto-play: the next Episode under its new key */
+    CHECK_INT(fake_player_count(&env->player, "load "), 2); /* S1·E2–E3's file */
+    CHECK_STR(pb(core)->subject.key, "tvdb:800:ep:8102");
+    CHECK_STR(pb(core)->title, "S1·E2–E3 · Tide I");
+    test_env_free(env);
+}
+
+static void test_a_key_moving_during_a_pause_takes_every_episode_of_the_file_along(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_harbour(env);
+    play_row(core, HARBOUR, "Season 1", "S1·E2–E3");
+    loaded(core, 0);
+    play_to(core, 600);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK_INT(resume_of(env, "tvdb:800:s01e03"), 600000);
+    tvdb_ids_arrive_during_the_pause(env);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    play_to(core, 900);
+    advance_s(env, 10);
+    CHECK_INT(resume_of(env, "tvdb:800:ep:8102"), 900000);
+    CHECK_INT(resume_of(env, "tvdb:800:ep:8103"), 900000);
+    play_to(core, 2500);
+    eof(core);
+    CHECK_INT(watched_of(env, "tvdb:800:ep:8102"), 1);
+    CHECK_INT(watched_of(env, "tvdb:800:ep:8103"), 1);
+    CHECK_INT(watched_of(env, "tvdb:800:s01e02"), NO_ROW);
+    CHECK_INT(watched_of(env, "tvdb:800:s01e03"), NO_ROW);
+    test_env_free(env);
+}
+
 int main(void)
 {
+    RUN(test_a_key_moving_during_a_pause_takes_the_rest_of_the_session_along);
+    RUN(test_a_key_moving_during_a_pause_takes_every_episode_of_the_file_along);
     RUN(test_an_audio_choice_on_one_episode_carries_to_the_next);
     RUN(test_a_picker_left_open_closes_when_auto_play_moves_on);
     RUN(test_a_subtitle_pick_carries_across_the_series_and_auto_resets_it);

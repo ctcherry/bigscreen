@@ -290,6 +290,56 @@ static void test_an_episode_key_falls_back_and_carries_over_when_a_tvdb_id_arriv
     test_env_free(env);
 }
 
+/* Codex KD-02: when the tvdb key already has a row of its own, the two
+ * rows merge as the carry-over moves the old one: Watched wins (with when
+ * it first became Watched), the more recently played row gives the Resume
+ * Point and last played time, and no row is left on the old key. */
+static void test_a_carry_over_onto_an_existing_row_merges_the_two(void)
+{
+    test_env *env = test_env_new();
+    fake_episode eps[] = {
+        {1, 1, 0, "Pilot", "2025-01-10T02:00:00Z", 11, "2026-02-01T00:00:00Z", 0},
+        {1, 2, 0, "Second", "2025-01-17T02:00:00Z", 12, "2026-02-02T00:00:00Z", 0},
+    };
+    fake_series series[] = {{.tvdb = 100, .title = "North of Night", .episodes = eps, .episode_count = 2}};
+    start_with_series(env, series, 1);
+    /* key, watched, resume_ms, duration_ms, last_played_ms, watched_at_ms */
+    restart_with_state(env,
+                       "INSERT INTO watch_state (key, watched, resume_ms, duration_ms, last_played_ms, watched_at_ms)"
+                       " VALUES ('tvdb:100:s01e01', 1, NULL, 2700000, 5000, 5000),"
+                       " ('tvdb:100:ep:1001', 0, 300000, 2700000, 1000, NULL),"
+                       " ('tvdb:100:s01e02', 0, 600000, NULL, 9000, NULL),"
+                       " ('tvdb:100:ep:1002', 1, NULL, 2700000, 2000, 2000)",
+                       NULL);
+    bs_core_tick(env->core);
+    eps[0].tvdb = 1001;
+    eps[1].tvdb = 1002;
+    series[0].stats = "tvdb ids";
+    fake_sonarr_serve(&env->http, series, 1);
+    restart(env);
+    const char *sql[] = {"SELECT watched FROM watch_state WHERE key = ?1",
+                         "SELECT resume_ms FROM watch_state WHERE key = ?1",
+                         "SELECT duration_ms FROM watch_state WHERE key = ?1",
+                         "SELECT last_played_ms FROM watch_state WHERE key = ?1",
+                         "SELECT watched_at_ms FROM watch_state WHERE key = ?1"};
+    /* The old row was the newer one, and Watched. */
+    CHECK_INT(state_int(env, sql[0], "tvdb:100:ep:1001"), 1);
+    CHECK_INT(state_int(env, sql[1], "tvdb:100:ep:1001"), -1);
+    CHECK_INT(state_int(env, sql[2], "tvdb:100:ep:1001"), 2700000);
+    CHECK_INT(state_int(env, sql[3], "tvdb:100:ep:1001"), 5000);
+    CHECK_INT(state_int(env, sql[4], "tvdb:100:ep:1001"), 5000);
+    /* The old row was the newer one, a rewatch in progress; the new one
+     * Watched. */
+    CHECK_INT(state_int(env, sql[0], "tvdb:100:ep:1002"), 1);
+    CHECK_INT(state_int(env, sql[1], "tvdb:100:ep:1002"), 600000);
+    CHECK_INT(state_int(env, sql[2], "tvdb:100:ep:1002"), 2700000);
+    CHECK_INT(state_int(env, sql[3], "tvdb:100:ep:1002"), 9000);
+    CHECK_INT(state_int(env, sql[4], "tvdb:100:ep:1002"), 2000);
+    CHECK_INT(watched_of(env, "tvdb:100:s01e01"), NO_ROW);
+    CHECK_INT(watched_of(env, "tvdb:100:s01e02"), NO_ROW);
+    test_env_free(env);
+}
+
 /* ---- Artwork ------------------------------------------------------------------- */
 
 static void test_series_art_is_asked_for_through_sonarr(void)
@@ -552,6 +602,7 @@ int main(void)
     RUN(test_a_removed_series_leaves_the_grid_but_keeps_its_watch_state);
     RUN(test_episode_arrival_is_seeded_from_the_files_date_added);
     RUN(test_an_episode_key_falls_back_and_carries_over_when_a_tvdb_id_arrives);
+    RUN(test_a_carry_over_onto_an_existing_row_merges_the_two);
     RUN(test_series_art_is_asked_for_through_sonarr);
     RUN(test_one_sources_sync_never_forgets_the_others_art);
     RUN(test_a_sync_whose_state_half_was_lost_heals_at_the_next_sync);

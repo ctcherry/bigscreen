@@ -111,12 +111,30 @@ bool bs_pb_overlay_set_chapters(bs_playback *p, const bs_player_event *e)
 
 /* ---- Positions --------------------------------------------------------------- */
 
+/* time-pos this near a seek's target has caught up with it. */
+#define SEEK_ARRIVED_MS 1500
+
+static bool seek_arrived(const bs_playback *p)
+{
+    int64_t off = p->position_ms - p->seek_target_ms;
+    return p->position_ms >= 0 && off > -SEEK_ARRIVED_MS && off < SEEK_ARRIVED_MS;
+}
+
+/* A seek mpv hasn't caught up with: until time-pos reaches the target (then
+ * bs_pb_overlay_on_position ends it, so playback running on past the target
+ * doesn't bring it back, Codex KP-7), or BS_SEEK_SETTLE_MS for one that
+ * never arrives. */
 static bool seek_settling(const bs_playback *p, int64_t now)
 {
     if (p->seek_target_ms < 0 || now - p->seek_at_ms >= BS_SEEK_SETTLE_MS)
         return false;
-    int64_t off = p->position_ms - p->seek_target_ms;
-    return p->position_ms < 0 || off <= -1500 || off >= 1500;
+    return !seek_arrived(p);
+}
+
+void bs_pb_overlay_on_position(bs_playback *p)
+{
+    if (p->seek_target_ms >= 0 && seek_arrived(p))
+        p->seek_target_ms = -1;
 }
 
 /* Where playback is, counting a seek mpv hasn't caught up with yet. */

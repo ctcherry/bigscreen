@@ -166,6 +166,13 @@ bool bs_playback_active(const bs_playback *p);
  * sync or full sweep now (sync_runner.h). Paused, an end screen or a
  * message don't hold. */
 bool bs_playback_holds_sync(const bs_playback *p);
+/* The catalog's Titles changed (a sync committed, which a pause doesn't
+ * hold). An Episode that got its tvdbId since the session started has had
+ * its Watch State moved to its new key in that commit: the session's keys
+ * (the Episode, every Episode on the file, Auto-play's next one) move with
+ * it, so later saves and the Watched mark land on the new key (Codex
+ * KD-02). */
+void bs_playback_on_titles_changed(bs_core *core, bs_playback *p);
 /* Windows ticket 56: the first key of each session is logged at debug
  * with what took it. bs_playback_first_key is true once per session, for
  * its first key down, with the session's state then in `state`, and
