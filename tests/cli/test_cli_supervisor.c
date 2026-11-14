@@ -762,6 +762,13 @@ static void test_a_released_supervisor_leaves_a_newer_markers_display_alone(void
     cli_proc *p = cli_spawn(f.env, fake_bin(), extra, NULL);
     CHECK(cli_wait_for(f.app_log, "closing sent", 5000));
     CHECK(fc_wait_applies(c, 1, 5000));
+    /* The Supervisor puts the mode back (the apply above), then deletes the
+     * old marker, then lets go of the lock; a newer run can only start after
+     * that. Wait for the marker to go before writing the newer one, or its
+     * delete can land after the write (seen under ASan, 5 runs in 10). */
+    for (int i = 0; i < 500 && access(f.marker, F_OK) == 0; i++)
+        cli_os_sleep_ms(10);
+    CHECK(access(f.marker, F_OK) != 0);
     cli_write_file(f.marker, "version=1\noutput=HDMI-A-2\nwidth=3840\nheight=2160\nrefresh_mhz=59940\n", 0600);
     cli_result r = cli_proc_wait(p);
     CHECK_INT(r.exit_code, 7);
