@@ -15,7 +15,9 @@
 #                prerequisites are missing (it exits 77)
 #   4. windows   with --windows: the cross build and its suite under Wine,
 #                with at most 4 test processes and timeouts tripled (Wine on
-#                a loaded box otherwise times out at random)
+#                a loaded box otherwise times out at random), then the test
+#                zip's manifest step (packaging/windows/test-manifest.py
+#                --check): a test the zip can't carry fails "test-zip"
 #
 #   tools/check.sh [--windows] [--debug-only] [--keep] [--root DIR] [-j N]
 #
@@ -192,6 +194,19 @@ if ! $debug_only; then
             --cross-file "$win_root/x86_64/prefix.ini"; then
         win_procs=$(( jobs < 4 ? jobs : 4 ))
         run_suite windows "$root/windows" "$root/windows-test.log" "$win_procs" --suite bigscreen -t 3
+        # The test zip's manifest step (build-zip.sh step 4, without copying):
+        # a test whose environment the zip can't carry fails here, not at the
+        # release (tickets 67, 68, 69).
+        echo "== test-zip: packaging/windows/test-manifest.py --check"
+        if meson introspect --tests "$root/windows" > "$root/windows-tests.json" &&
+           python3 -I "$repo_root/packaging/windows/test-manifest.py" --check "$root/windows-tests.json" \
+               "$root/windows" "$repo_root" > "$root/test-zip.log" 2>&1; then
+            note test-zip "pass  ($(tail -n 1 "$root/test-zip.log"))"
+        else
+            cat "$root/test-zip.log"
+            note test-zip "FAIL  ($(tail -n 1 "$root/test-zip.log"))"
+            failed=true
+        fi
     else
         note windows "FAIL  (build; see above)"
         failed=true
