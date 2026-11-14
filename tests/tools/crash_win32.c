@@ -25,6 +25,12 @@
  * calls with arguments go through a few bytes of x64 code written into
  * the target with their strings.
  *
+ * Under Wine the target makes the thread itself, in a signal handler on its
+ * first thread; if that thread is inside malloc just then (bigscreen
+ * drawing a frame) the target hangs for good and this tool gives up at
+ * "starting the thread". So start it once the target is idle: its loop
+ * asleep in its wait (ticket 223). Windows makes the thread in the kernel.
+ *
  * Exits 0 once the thread is started, 1 if it can't be, 2 on bad usage,
  * 3 if starting it takes longer than STEP_MS (it names the step it was on,
  * so a test under load fails with the reason instead of being killed).
