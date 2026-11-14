@@ -1,19 +1,15 @@
 #include "core/background_checks.h"
 
-#include <errno.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/check_steps.h"
 #include "core/core_internal.h"
 #include "core/fs_errors.h"
 #include "core/log.h"
-#include "core/path_map.h"
-#include "core/sources/radarr.h"
-#include "core/sources/sample_files.h"
-#include "core/sources/sonarr.h"
 #include "core/store/catalog.h"
 #include "core/timefmt.h"
-#include "core/tunables.h"
 #include "core/util.h"
 
 /* ---- The Notice for a Catalog Source that can't be used --------------------- */
@@ -71,29 +67,18 @@ void bs_core_source_recovered(bs_core *core, bs_source_kind kind)
 
 /* ---- State ------------------------------------------------------------------- */
 
-typedef enum step {
-    STEP_IDLE,
-    STEP_STATUS,
-    STEP_FOLDERS,
-    STEP_WAIT_SYNC, /* folders known, waiting for the source's first good sync */
-    STEP_DONE,
-} step;
-
 typedef struct run {
     bs_source_kind kind;
-    step step;
-    uint64_t request; /* the HTTP request in flight; 0 = none */
-    bs_root_folders folders;
-    bs_sample_files samples;
-    bool synced; /* its catalog is stored */
+    bs_check_steps *steps; /* NULL: not started, or nothing to check with */
+    uint64_t request;      /* the GET that is out; 0 = none */
+    bool wants_paths;      /* the steps asked for the catalog's paths */
+    bool synced;           /* this source's catalog is stored */
 } run;
 
 typedef struct probe {
     uint64_t id;
     bs_source_kind kind;
     size_t folder;
-    char *mapped;     /* the Media Share path being opened */
-    char *share_root; /* the [[path_map]] rule's `to` */
 } probe;
 
 struct bs_bg_checks {
@@ -105,246 +90,141 @@ struct bs_bg_checks {
 
 bs_bg_checks *bs_bg_checks_new(void) { return bs_xcalloc(1, sizeof(bs_bg_checks)); }
 
-static void run_reset(run *r)
-{
-    bs_root_folders_clear(&r->folders);
-    bs_sample_files_clear(&r->samples);
-}
-
-static void probe_free(probe *p)
-{
-    free(p->mapped);
-    free(p->share_root);
-}
-
 void bs_bg_checks_free(bs_bg_checks *checks)
 {
     if (!checks)
         return;
     for (int i = 0; i < 2; i++)
-        run_reset(&checks->runs[i]);
-    for (size_t i = 0; i < checks->probe_count; i++)
-        probe_free(&checks->probes[i]);
+        bs_check_steps_free(checks->runs[i].steps);
     free(checks->probes);
     free(checks);
 }
 
-static bs_source_client client_of(const bs_core *core, bs_source_kind kind)
+static run *run_of(bs_bg_checks *checks, bs_source_kind kind) { return &checks->runs[kind == BS_SONARR ? 0 : 1]; }
+
+/* ---- Findings into Notices ------------------------------------------------------ */
+
+static void raise_or_clear(bs_core *core, bool raise, const char *sentence, const char *fmt, ...) BS_PRINTF(4, 5);
+
+static void raise_or_clear(bs_core *core, bool raise, const char *sentence, const char *fmt, ...)
 {
-    const bs_config *config = bs_core_config(core);
-    return kind == BS_SONARR ? bs_sonarr_client(NULL, &config->sonarr) : bs_radarr_client(NULL, &config->radarr);
-}
-
-static bs_source_scope scope_of(bs_source_kind kind) { return kind == BS_SONARR ? BS_SOURCE_SONARR : BS_SOURCE_RADARR; }
-
-/* ---- Asking ----------------------------------------------------------------------- */
-
-static const char *path_of(const run *r)
-{
-    switch (r->step) {
-    case STEP_STATUS:
-        return bs_path_system_status;
-    case STEP_FOLDERS:
-        return bs_path_root_folders;
-    default:
-        return "";
-    }
-}
-
-static void finish(run *r) { r->step = STEP_DONE; }
-
-/* Starts `path` for the run, now in step `next`. */
-static void ask(bs_core *core, run *r, step next, const char *path)
-{
-    const bs_http_port *http = bs_core_ports(core)->http;
-    if (!http || !http->start) {
-        finish(r);
-        return;
-    }
-    bs_source_client c = client_of(core, r->kind);
-    char *url = bs_source_url(&c, path);
-    r->step = next;
-    r->request = bs_core_next_request_id(core); /* before start: the answer may come inside it */
-    http->start(http->self, &(bs_http_request){.url = url, .api_key = c.config->api_key, .timeout_ms = BS_HTTP_TIMEOUT_MS},
-                r->request);
-    free(url);
-}
-
-/* ---- Sample files -------------------------------------------------------------- */
-
-static void probe_result(bs_core *core, const probe *p, const bs_fs_probe_result *r);
-
-static void start_probe(bs_core *core, bs_bg_checks *checks, run *r, size_t folder, const char *mapped,
-                        const char *share_root)
-{
-    const bs_fs_port *fs = bs_core_ports(core)->fs;
-    probe p = {.id = bs_core_next_request_id(core),
-               .kind = r->kind,
-               .folder = folder,
-               .mapped = bs_xstrdup(mapped),
-               .share_root = bs_xstrdup(share_root)};
-    if (!fs->probe_start) {
-        bs_fs_probe_result res = bs_fs_probe_classify(fs, mapped, share_root);
-        probe_result(core, &p, &res);
-        probe_free(&p);
-        return;
-    }
-    checks->probes = bs_xrealloc(checks->probes, (checks->probe_count + 1) * sizeof *checks->probes);
-    checks->probes[checks->probe_count++] = p;
-    fs->probe_start(fs->self, mapped, share_root, p.id); /* the answer may come inside it */
-}
-
-static void finish_samples(bs_core *core, bs_bg_checks *checks, run *r)
-{
-    const bs_config *config = bs_core_config(core);
-    bs_source_client c = client_of(core, r->kind);
-    for (size_t i = 0; i < r->folders.count; i++) {
-        const char *sample = r->samples.paths[i];
-        if (!sample)
-            continue; /* the folder has no files yet: nothing to check */
-        size_t rule = 0;
-        char *mapped = bs_path_map(config->path_map, config->path_map_count, scope_of(r->kind), sample, &rule);
-        char *key = bs_xasprintf("pathmap:%s:file:%s", bs_source_key(r->kind), r->folders.items[i].path);
-        if (!mapped) {
-            bs_core_notice_raise(core, key, "%s file %s has no path mapping. Run bigscreen paths on this machine.",
-                                 c.name, sample);
-        } else {
-            bs_core_notice_clear(core, key);
-            start_probe(core, checks, r, i, mapped, config->path_map[rule].to);
-        }
-        free(key);
-        free(mapped);
-    }
-    finish(r);
-}
-
-/* The sentence for a sample file that can't be read: wayfinder 18's reason
- * table, then the path the Household can look for. Whether the share is
- * up came with the answer (bs_fs_probe_classify, the same ladder as
- * Play's start check), so the share is asked nothing more here. */
-static void probe_result(bs_core *core, const probe *p, const bs_fs_probe_result *r)
-{
-    int err = r->err;
-    char *key = bs_xasprintf("sample:%s:%zu", bs_source_key(p->kind), p->folder);
-    if (!err) {
+    va_list ap;
+    va_start(ap, fmt);
+    char *key = bs_xvasprintf(fmt, ap);
+    va_end(ap);
+    if (raise)
+        bs_core_notice_raise(core, key, "%s", sentence);
+    else
         bs_core_notice_clear(core, key);
-        free(key);
-        return;
-    }
-    char *mapped = bs_core_shown_path(core, p->mapped);
-    BS_LOG_W("check", "%s sample file %s: %s", bs_source_name(p->kind), mapped, bs_fs_strerror(err));
-    if (!r->share_up) {
-        char *root = p->share_root ? bs_core_shown_path(core, p->share_root) : NULL;
-        bs_core_notice_clear(core, key);
-        bs_core_notice_raise(core, "media-share", "The Media Share isn't available at %s.", root ? root : "");
-        free(root);
-    } else if (err == ENOENT || err == ENOTDIR) {
-        bs_core_notice_raise(core, key, "This file isn't on the Media Share. Check the path mapping or %s. %s",
-                             bs_source_name(p->kind), mapped);
-    } else if (err == EACCES || err == EPERM) {
-        bs_core_notice_raise(core, key,
-                             "bigscreen isn't allowed to read this file. Check its permissions on the NAS. %s",
-                             mapped);
-    } else {
-        bs_core_notice_raise(core, key, "The Media Share couldn't read this file. %s", mapped);
-    }
-    free(mapped);
     free(key);
+}
+
+/* The only place a finding of the steps becomes a Notice. `ctx` is the core. */
+static void on_finding(void *ctx, const bs_check_finding *f)
+{
+    bs_core *core = ctx;
+    const char *key = bs_source_key(f->source);
+    bool fail = f->status != BS_CHECK_PASS;
+    switch (f->kind) {
+    case BS_CHECK_FINDING_SOURCE:
+        /* A source that doesn't answer properly: one Notice, and no more
+         * checks of it. */
+        if (fail)
+            bs_core_source_problem(core, f->source, f->notice);
+        break;
+    case BS_CHECK_FINDING_ROOT_FOLDERS:
+        raise_or_clear(core, true, f->notice, "rootfolders:%s", key);
+        break;
+    case BS_CHECK_FINDING_FOLDER:
+        raise_or_clear(core, fail, f->notice, "pathmap:%s:%s", key, f->folder_path);
+        break;
+    case BS_CHECK_FINDING_SAMPLE_RULE:
+        raise_or_clear(core, true, f->notice, "pathmap:%s:file:%s", key, f->folder_path);
+        break;
+    case BS_CHECK_FINDING_SAMPLE:
+        if (!fail) {
+            raise_or_clear(core, false, NULL, "pathmap:%s:file:%s", key, f->folder_path);
+            raise_or_clear(core, false, NULL, "sample:%s:%zu", key, f->folder);
+            break;
+        }
+        BS_LOG_W("check", "%s sample file %s: %s", bs_source_name(f->source), f->path, bs_fs_strerror(f->err));
+        if (f->media_share) {
+            raise_or_clear(core, false, NULL, "sample:%s:%zu", key, f->folder);
+            bs_core_notice_raise(core, "media-share", "%s", f->notice);
+        } else {
+            raise_or_clear(core, true, f->notice, "sample:%s:%zu", key, f->folder);
+        }
+        break;
+    }
+}
+
+/* ---- Driving the steps ------------------------------------------------------------ */
+
+static void pump(bs_core *core, bs_bg_checks *checks, run *r);
+
+static void answer_probe(bs_core *core, bs_bg_checks *checks, run *r, size_t folder, const bs_fs_probe_result *res)
+{
+    /* The share's state came with the answer (bs_fs_probe_classify, the
+     * same ladder as Play's start check), so it is asked nothing more. */
+    bs_check_steps_on_probe(r->steps, folder,
+                            &(bs_check_probe_answer){.err = res->err, .share_up = res->share_up, .unc_share_missing = false});
+    pump(core, checks, r);
 }
 
 /* The sample files from the catalog the source's first good sync stored:
  * Radarr's Movie files, Sonarr's lowest-numbered Episode file of each
  * Series, both in sort-title order. */
-static void catalog_samples(bs_core *core, bs_bg_checks *checks, run *r)
+static void give_paths(bs_core *core, bs_bg_checks *checks, run *r)
 {
+    r->wants_paths = false;
     bs_ptr_list paths = {0};
     if (r->kind == BS_RADARR)
         bs_catalog_movie_file_paths(bs_core_library_db(core), &paths);
     else
         bs_catalog_series_sample_paths(bs_core_library_db(core), &paths);
-    for (size_t i = 0; i < paths.count; i++)
-        if (bs_sample_files_offer(&r->folders, &r->samples, paths.items[i]))
-            break;
+    bs_check_steps_on_catalog_paths(r->steps, (char *const *)paths.items, paths.count);
     bs_ptr_list_clear(&paths, free);
-    finish_samples(core, checks, r);
+    pump(core, checks, r);
 }
 
-/* ---- Answers ------------------------------------------------------------------- */
-
-static void root_folders(bs_core *core, bs_bg_checks *checks, run *r, const bs_source_client *c)
+/* Starts whatever the steps want next, until they wait for an answer. The
+ * fakes answer inside `start` and `probe_start`, which re-enters here; the
+ * steps have moved on before they hand a want out, so that is safe. */
+static void pump(bs_core *core, bs_bg_checks *checks, run *r)
 {
-    const bs_config *config = bs_core_config(core);
-    char *key = bs_xasprintf("rootfolders:%s", bs_source_key(r->kind));
-    if (!r->folders.count) {
-        bs_core_notice_raise(core, key,
-                             "%s has no root folders, so there is nothing to map. Add one in %s's Settings > Media Management.",
-                             c->name, c->name);
-        free(key);
-        finish(r);
-        return;
-    }
-    bs_core_notice_clear(core, key);
-    free(key);
-    for (size_t i = 0; i < r->folders.count; i++) {
-        const char *folder = r->folders.items[i].path;
-        char *to = bs_path_map(config->path_map, config->path_map_count, scope_of(r->kind), folder, NULL);
-        char *nkey = bs_xasprintf("pathmap:%s:%s", bs_source_key(r->kind), folder);
-        if (!to)
-            bs_core_notice_raise(core, nkey, "%s root folder %s has no path mapping. Run bigscreen paths on this machine.",
-                                 c->name, folder);
-        else
-            bs_core_notice_clear(core, nkey);
-        free(nkey);
-        free(to);
-    }
-    bs_sample_files_init(&r->samples, r->folders.count);
-    if (r->synced)
-        catalog_samples(core, checks, r);
-    else
-        r->step = STEP_WAIT_SYNC;
-}
-
-static void on_answer(bs_core *core, bs_bg_checks *checks, run *r, bs_http_response *response)
-{
-    bs_source_client c = client_of(core, r->kind);
-    step was = r->step;
-    char *path = bs_xstrdup(path_of(r));
-    bs_source_reply reply;
-    bool ok = bs_source_reply_from_response(&c, path, BS_HTTP_TIMEOUT_MS, response, &reply);
-    if (ok) {
-        switch (was) {
-        case STEP_STATUS: {
-            bs_system_status st;
-            ok = bs_source_system_status_parse(&c, &st, &reply);
-            if (ok && st.app_name && bs_strcasecmp(st.app_name, c.name) != 0) {
-                free(reply.message);
-                reply.message = bs_xasprintf("%s.url %s points at %s, not %s. Fix %s.url.", c.key, c.config->url,
-                                             st.app_name, c.name, c.key);
-                reply.error = BS_SOURCE_BAD_REPLY;
-                ok = false;
+    const bs_ports *ports = bs_core_ports(core);
+    for (;;) {
+        bs_check_want w = bs_check_steps_next(r->steps);
+        switch (w.kind) {
+        case BS_CHECK_WANT_HTTP:
+            r->request = bs_core_next_request_id(core); /* before start: the answer may come inside it */
+            ports->http->start(ports->http->self,
+                               &(bs_http_request){.url = w.url, .api_key = w.api_key, .timeout_ms = w.timeout_ms},
+                               r->request);
+            free(w.url);
+            break;
+        case BS_CHECK_WANT_PROBE: {
+            const bs_fs_port *fs = ports->fs;
+            if (!fs->probe_start) {
+                bs_fs_probe_result res = bs_fs_probe_classify(fs, w.path, w.share_root);
+                answer_probe(core, checks, r, w.folder, &res);
+                break;
             }
-            bs_system_status_clear(&st);
-            if (ok)
-                ask(core, r, STEP_FOLDERS, bs_path_root_folders);
+            probe p = {.id = bs_core_next_request_id(core), .kind = r->kind, .folder = w.folder};
+            checks->probes = bs_xrealloc(checks->probes, (checks->probe_count + 1) * sizeof *checks->probes);
+            checks->probes[checks->probe_count++] = p;
+            fs->probe_start(fs->self, w.path, w.share_root, p.id); /* the answer may come inside it */
             break;
         }
-        case STEP_FOLDERS:
-            ok = bs_source_root_folders_parse(&c, &r->folders, &reply);
-            if (ok)
-                root_folders(core, checks, r, &c);
-            break;
-        default:
-            break;
+        case BS_CHECK_WANT_CATALOG:
+            r->wants_paths = true;
+            if (r->synced)
+                give_paths(core, checks, r);
+            return;
+        case BS_CHECK_WANT_NOTHING:
+            return;
         }
     }
-    if (!ok) {
-        /* A source that doesn't answer properly: one Notice, and no more
-         * checks of it. */
-        bs_core_source_problem(core, r->kind, reply.message ? reply.message : "It didn't answer.");
-        finish(r);
-    }
-    bs_source_reply_clear(&reply);
-    free(path);
 }
 
 /* ---- Entry points ------------------------------------------------------------------ */
@@ -354,13 +234,19 @@ void bs_bg_checks_start(bs_core *core, bs_bg_checks *checks)
     if (checks->started)
         return;
     checks->started = true;
-    if (!bs_core_config(core))
+    const bs_config *config = bs_core_config(core);
+    const bs_http_port *http = bs_core_ports(core)->http;
+    if (!config || !http || !http->start)
         return;
     for (int i = 0; i < 2; i++) {
         run *r = &checks->runs[i];
         r->kind = i == 0 ? BS_SONARR : BS_RADARR;
-        ask(core, r, STEP_STATUS, bs_path_system_status);
+        /* Both sources' sample files come from the catalog. */
+        r->steps = bs_check_steps_new(r->kind, config, bs_core_path_style(core), BS_CHECK_SAMPLES_FROM_CATALOG,
+                                      on_finding, core);
     }
+    for (int i = 0; i < 2; i++)
+        pump(core, checks, &checks->runs[i]);
 }
 
 bool bs_bg_checks_on_http(bs_core *core, bs_bg_checks *checks, uint64_t id, bs_http_response *response)
@@ -369,9 +255,10 @@ bool bs_bg_checks_on_http(bs_core *core, bs_bg_checks *checks, uint64_t id, bs_h
         return false;
     for (int i = 0; i < 2; i++) {
         run *r = &checks->runs[i];
-        if (r->request == id) {
+        if (r->steps && r->request == id) {
             r->request = 0;
-            on_answer(core, checks, r, response);
+            bs_check_steps_on_http(r->steps, response);
+            pump(core, checks, r);
             return true;
         }
     }
@@ -386,8 +273,7 @@ bool bs_bg_checks_on_fs(bs_core *core, bs_bg_checks *checks, uint64_t id, const 
         probe p = checks->probes[i];
         memmove(&checks->probes[i], &checks->probes[i + 1], (checks->probe_count - i - 1) * sizeof *checks->probes);
         checks->probe_count--;
-        probe_result(core, &p, result);
-        probe_free(&p);
+        answer_probe(core, checks, run_of(checks, p.kind), p.folder, result);
         return true;
     }
     return false;
@@ -395,8 +281,8 @@ bool bs_bg_checks_on_fs(bs_core *core, bs_bg_checks *checks, uint64_t id, const 
 
 void bs_bg_checks_on_synced(bs_core *core, bs_bg_checks *checks, bs_source_kind kind)
 {
-    run *r = &checks->runs[kind == BS_SONARR ? 0 : 1];
+    run *r = run_of(checks, kind);
     r->synced = true;
-    if (r->step == STEP_WAIT_SYNC)
-        catalog_samples(core, checks, r);
+    if (r->steps && r->wants_paths)
+        give_paths(core, checks, r);
 }

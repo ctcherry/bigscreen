@@ -106,15 +106,25 @@ static void set_mark(bs_core *core, const bs_playback *p, bs_failure reason, con
 }
 
 /* Shows the reason (and marks, raises the Notice, stops mid-play). `raw`
- * is the errno text or mpv's message, for the log and Unknown's detail. */
-static void fail(bs_core *core, bs_playback *p, bs_failure reason, const char *codec, const char *raw, bool mid_play)
+ * is the errno text or mpv's message, for the log and Unknown's detail.
+ * `err` is what the start check's open gave (0: not from it), for the
+ * media-share Notice's hint. */
+static void fail(bs_core *core, bs_playback *p, bs_failure reason, const char *codec, const char *raw, int err,
+                 bool mid_play)
 {
     char *shown = p->path ? bs_core_shown_path(core, p->path) : bs_xstrdup(p->key);
     char *shown_root = p->share_root ? bs_core_shown_path(core, p->share_root) : NULL;
     BS_LOG_W("playback", "%s %s: %s (%s)", mid_play ? "playback stopped:" : "couldn't play", shown,
              bs_failure_id(reason), raw && *raw ? raw : "no detail");
-    if (reason == BS_FAILURE_SHARE_UNAVAILABLE)
-        bs_core_notice_raise(core, "media-share", "The Media Share isn't available at %s.", shown_root);
+    if (reason == BS_FAILURE_SHARE_UNAVAILABLE) {
+        /* The start-up check's sentence for the same key (a UNC share's
+         * sign-in or server hint included), so it isn't raised again in
+         * other words. */
+        char *sentence = bs_fs_share_down_sentence(bs_core_path_style(core), p->share_root ? p->share_root : "",
+                                                   p->path, err);
+        bs_core_notice_raise(core, "media-share", "%s", sentence);
+        free(sentence);
+    }
     if (p->path && (mid_play ? bs_failure_marks_mid_play(reason) : bs_failure_marks_at_start(reason)))
         set_mark(core, p, reason, codec);
     const bs_player_port *player = bs_core_ports(core)->player;
@@ -169,7 +179,7 @@ static void on_answer(bs_core *core, bs_playback *p, const bs_fs_probe_result *r
     }
     if (r->share_up)
         bs_core_notice_clear(core, "media-share");
-    fail(core, p, bs_failure_from_errno(r->err, r->share_up), NULL, bs_fs_strerror(r->err), false);
+    fail(core, p, bs_failure_from_errno(r->err, r->share_up), NULL, bs_fs_strerror(r->err), r->err, false);
 }
 
 static void start_probe(bs_core *core, bs_playback *p)
@@ -292,7 +302,7 @@ bool bs_pb_fail_on_end(bs_core *core, bs_playback *p, const bs_player_event *e)
         reason = bs_failure_from_player(e->text, e->detail, &codec);
     char *raw = e->detail && *e->detail ? bs_xasprintf("%s%s%s", e->text ? e->text : "", e->text ? ": " : "", e->detail)
                                         : bs_xstrdup(e->text ? e->text : "");
-    fail(core, p, reason, codec, raw, mid_play);
+    fail(core, p, reason, codec, raw, 0, mid_play);
     free(raw);
     free(codec);
     return true;
@@ -338,7 +348,8 @@ bool bs_pb_fail_tick(bs_core *core, bs_playback *p, int64_t now_ms)
     if (stalled >= BS_PB_WAIT_GIVE_UP_MS) {
         bool mid_play = p->phase == BS_PLAYBACK_PLAYING;
         BS_LOG_W("playback", "%s: the Media Share didn't answer for %lld s", p->key, (long long)(stalled / 1000));
-        fail(core, p, BS_FAILURE_SHARE_UNAVAILABLE, NULL, "no answer for " BS_STR(BS_PB_WAIT_GIVE_UP_S) " s", mid_play);
+        fail(core, p, BS_FAILURE_SHARE_UNAVAILABLE, NULL, "no answer for " BS_STR(BS_PB_WAIT_GIVE_UP_S) " s", 0,
+             mid_play);
         return true;
     }
     if (stalled >= BS_PB_WAIT_SHOWN_MS && !p->waiting) {

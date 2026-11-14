@@ -1,30 +1,34 @@
 /*
  * The non-blocking startup checks, run in the background after the first
  * screen is up (spec, Contracts -> Startup checks): for each Catalog Source,
+ * the same steps `bigscreen --check` runs (check_steps.h):
  *   1. /system/status answers with its key, and is the right app;
  *   2. every root folder it lists has a [[path_map]] rule;
  *   3. one sample file per root folder exists and is readable after
  *      rewriting.
  * Any failure raises a Notice (core/notices.h); nothing here stops
- * browsing. The same checks run synchronously for `bigscreen --check`
- * (source_checks.c); this is their asynchronous form, so the window never
- * waits on a Catalog Source or a hung Media Share.
+ * browsing. This is the app's driver of those steps; `--check` has the
+ * blocking one (source_checks.c). Each finding carries its Notice sentence,
+ * so the two say the same thing in the same words.
  *
  * HTTP goes through the port's `start` (answers: bs_core_on_http_response
  * -> bs_bg_checks_on_http) and the sample-file probe through the fs port's
  * `probe_start` (answers: bs_core_on_fs_result -> bs_bg_checks_on_fs), whose
  * answer says whether the share is up too (bs_fs_probe_classify, the same
- * ladder as Play's start check), so the share is never asked synchronously.
- * Each source's sample files come from the catalog its first good sync
- * of the run stored (bs_bg_checks_on_synced): Radarr's Movie files, and
- * Sonarr's lowest-numbered Episode file of each Series, so /movie and
- * /series are not fetched twice. A source with no good sync in the run has
- * no sample checked (its own Notice is up).
+ * ladder as Play's start check), so the share is never asked synchronously
+ * and the window never waits on a Catalog Source or a hung Media Share.
+ * Without an asynchronous `start` no check is made. Each source's sample
+ * files come from the catalog its first good sync of the run stored
+ * (bs_bg_checks_on_synced): Radarr's Movie files, and Sonarr's
+ * lowest-numbered Episode file of each Series, so /movie and /series are
+ * not fetched twice. A source with no good sync in the run has no sample
+ * checked (its own Notice is up).
  *
  * Notice keys: "source:<sonarr|radarr>" (also used by a failed sync),
  * "rootfolders:<source>", "pathmap:<source>:<folder or file>",
  * "sample:<source>:<folder>", and "media-share" (the Media Share isn't
- * available; ticket 21's Play probe raises and clears the same key).
+ * available; ticket 21's Play probe raises and clears the same key, with
+ * the same sentence: bs_fs_share_down_sentence).
  */
 #ifndef BS_BACKGROUND_CHECKS_H
 #define BS_BACKGROUND_CHECKS_H
