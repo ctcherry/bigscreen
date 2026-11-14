@@ -653,6 +653,16 @@ void bs_display_adapter_settle(bs_display_adapter *a)
     if (a->pending_id) {
         bs_display_answer r;
         int rc = bs_display_wait_answer(a->os, &a->answers, a->pending_id, ANSWER_TIMEOUT_MS, &r);
+        /* The answer taken here never reaches the core (the loop has
+         * ended), so this is its only line in the log (ticket 240): a quit
+         * straight from a film asks the restore as the window closes. */
+        const char *what = a->pending_restore ? "restore" : "switch";
+        if (rc == 1)
+            BS_LOG_I("display", "at exit: %s applied", what);
+        else if (rc == 0)
+            BS_LOG_W("display", "at exit: %s failed%s%s", what, r.reason[0] ? ": " : "", r.reason);
+        else
+            BS_LOG_W("display", "at exit: the %s in flight got no answer within %d ms", what, ANSWER_TIMEOUT_MS);
         /* No answer is not a failure: the marker stays for the restore
          * below. Nor is the mode the Display reports then the last word
          * (PX-5): a switch the compositor holds may apply after it. */

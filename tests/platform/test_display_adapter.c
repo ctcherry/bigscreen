@@ -580,6 +580,50 @@ static void test_a_failed_restore_at_exit_keeps_the_marker(void)
     world_end(&w);
 }
 
+/* Ticket 240: a quit straight from a film asks the restore as the window
+ * closes, and nothing drains the answer for the core after that, so
+ * settle's line is the only record of how it went. Windows answers inside
+ * the request (fake.sync), as on winbox; then a failure, and no answer. */
+static void exit_answer_is_logged(bool sync, bool fails, bool silent, const char *line)
+{
+    fake_reset();
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    fake.sync = sync;
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    drain(&w);
+    CHECK_INT(fake.current.refresh_mhz, 23976);
+    fake.next_fails = fails;
+    fake.silent = silent;
+    CHECK(w.port->restore_mode(w.port->self, &DESKTOP)); /* bs_playback_close, as the window closes */
+    watch_log(line);
+    bs_display_adapter_settle(w.a); /* no drain in between */
+    CHECK_INT(log_seen, 1);
+    /* The backstop after it decides the marker as before: a failed restore
+     * is asked again and applies; one that applied silently is found at
+     * the desktop mode. */
+    CHECK(!exists(w.marker));
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+    world_end(&w);
+}
+
+static void test_settle_logs_a_restore_applied_at_exit(void)
+{
+    exit_answer_is_logged(true, false, false, "at exit: restore applied");
+    exit_answer_is_logged(false, false, false, "at exit: restore applied");
+}
+
+static void test_settle_logs_a_restore_failed_at_exit(void)
+{
+    exit_answer_is_logged(true, true, false, "at exit: restore failed: nope");
+}
+
+static void test_settle_logs_a_restore_with_no_answer_at_exit(void)
+{
+    exit_answer_is_logged(false, false, true, "at exit: the restore in flight got no answer within 3000 ms");
+}
+
 /* DC-1: a switch the compositor applies but never answers, then quit.
  * No answer is not a failure: the marker stays, so the Display is put back
  * now, or later by the Supervisor or the next start. */
@@ -1624,6 +1668,9 @@ int main(void)
     RUN(test_answers_to_requests_not_in_flight_are_dropped);
     RUN(test_the_queue_keeps_order_and_drops_the_oldest_when_full);
     RUN(test_settle_waits_for_a_switch_in_flight_then_puts_the_mode_back);
+    RUN(test_settle_logs_a_restore_applied_at_exit);
+    RUN(test_settle_logs_a_restore_failed_at_exit);
+    RUN(test_settle_logs_a_restore_with_no_answer_at_exit);
     RUN(test_destroy_puts_back_a_mode_still_switched);
     RUN(test_a_failed_restore_at_exit_keeps_the_marker);
     RUN(test_settle_keeps_the_marker_of_a_switch_that_got_no_answer);
