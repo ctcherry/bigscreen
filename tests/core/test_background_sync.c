@@ -1443,6 +1443,50 @@ static bs_core *start_playing(test_env *env, const char *intervals)
     return core;
 }
 
+/* Codex R3C-3: the want-Series mark for a rename fails during a film, so
+ * the full sweep it asks for waits, and the app quits before the film
+ * ends. The history cursor must not be stored past the rename: the next
+ * launch's quick check asks history from before it again, and fetches the
+ * Series. Sonarr's history here answers honestly by `since`. */
+static void test_a_rename_whose_mark_failed_during_a_film_is_fetched_after_a_restart(void)
+{
+    test_env *env = test_env_new();
+    start_playing(env, "");
+    const char *renamed[] = {"/tv/Show/S01E01 - Pilot.mkv", "/tv/Show/S01E02 - Second.mkv"};
+    char *before = file_path_of(env, 8101);
+    CHECK(before && strcmp(before, renamed[0]) != 0);
+    one_series[0].file_paths = renamed;
+    fake_sonarr_serve(&env->http, one_series, 1);
+    sqlite3 *db = bs_core_library_db(env->core);
+    CHECK(sqlite3_exec(db,
+                       "CREATE TEMP TRIGGER refuse_want BEFORE UPDATE ON main.series WHEN NEW.stats IS NULL"
+                       " BEGIN SELECT RAISE(FAIL, 'refused by the test'); END",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    /* Asked from before 00:05: the rename and a later import. From after
+     * it (the cursor a stored 00:10 record gives): the import only. */
+    fake_http_respond(&env->http, RADARR_HISTORY "*", 200, "[]");
+    fake_http_respond(&env->http, SONARR_HISTORY "*", 200,
+                      "[{\"eventType\":\"downloadFolderImported\",\"date\":\"2026-11-09T00:10:00Z\"}]");
+    fake_http_respond(&env->http, SONARR_HISTORY "?date=2026-11-08*", 200,
+                      "[{\"eventType\":\"episodeFileRenamed\",\"seriesId\":1,\"date\":\"2026-11-09T00:05:00Z\"},"
+                      "{\"eventType\":\"downloadFolderImported\",\"date\":\"2026-11-09T00:10:00Z\"}]");
+    size_t episodes = calls(env, FAKE_SONARR_EPISODES_URL);
+    advance(env, QUICK);
+    CHECK_INT(top_kind(env->core), BS_SCREEN_playback);
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), episodes); /* the sweep waits for the film */
+    CHECK(sqlite3_exec(db, "DROP TRIGGER temp.refuse_want", NULL, NULL, NULL) == SQLITE_OK);
+    /* Quit during the film, and launch again: the sweep was recent, so a
+     * light sync, which fetches no Series' Episodes (no statistics moved). */
+    restart(env);
+    CHECK_INT(calls(env, FAKE_SONARR_EPISODES_URL), episodes);
+    advance(env, QUICK);
+    char *after = file_path_of(env, 8101);
+    CHECK_STR(after, renamed[0]);
+    free(before);
+    free(after);
+    test_env_free(env);
+}
+
 /* A number from catalog.db (`sql` with ?1 = key), or NO_ROW. */
 static int64_t catalog_int(test_env *env, const char *sql, const char *key)
 {
@@ -1733,6 +1777,7 @@ int main(void)
     RUN(test_an_unchanged_movie_reply_is_not_committed_again);
     RUN(test_a_renamed_episode_file_has_its_new_path_after_the_next_quick_check);
     RUN(test_a_rename_whose_series_mark_failed_is_fetched_by_a_full_sweep);
+    RUN(test_a_rename_whose_mark_failed_during_a_film_is_fetched_after_a_restart);
     RUN(test_history_fetches_only_the_series_it_names);
     RUN(test_a_series_moved_to_another_folder_is_fetched_at_the_next_light_sync);
     RUN(test_a_record_without_a_series_id_escalates_and_names_nothing);
