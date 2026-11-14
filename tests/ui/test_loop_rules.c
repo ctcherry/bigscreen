@@ -171,6 +171,29 @@ static void test_a_real_wait_does(void)
     CHECK(bs_loop_resample_after_wait(41.7)); /* a refresh at 23.976 Hz */
 }
 
+/* Decision 9: what the core is told. */
+static void test_stalled_or_hidden_is_not_presenting(void)
+{
+    bs_loop_inputs in = quiet();
+    CHECK(bs_loop_presenting(&in));
+    in.stalled = true;
+    CHECK(!bs_loop_presenting(&in));
+    in.stalled = false;
+    in.hidden = true;
+    CHECK(!bs_loop_presenting(&in));
+    in.stalled = true;
+    CHECK(!bs_loop_presenting(&in));
+}
+
+static void test_a_lost_display_alone_is_not_reported(void)
+{
+    /* The core's own Display loss hides the window; telling it would
+     * report its own decision back to it. */
+    bs_loop_inputs in = quiet();
+    in.display_hidden = true;
+    CHECK(bs_loop_presenting(&in));
+}
+
 int main(void)
 {
     RUN(test_nothing_to_do_sleeps_until_an_event);
@@ -188,5 +211,7 @@ int main(void)
     RUN(test_after_a_pump_with_nothing_more_keeps_the_deadline);
     RUN(test_a_wait_under_a_millisecond_needs_no_second_look);
     RUN(test_a_real_wait_does);
+    RUN(test_stalled_or_hidden_is_not_presenting);
+    RUN(test_a_lost_display_alone_is_not_reported);
     return test_report();
 }

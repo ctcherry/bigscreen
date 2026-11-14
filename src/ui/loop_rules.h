@@ -79,5 +79,11 @@ bs_loop_decision bs_loop_after_pump(bs_loop_decision before, double now_ms, bool
 /* UL-11: the wait for the frame callback took this long; look at input and
  * the core's due deadline again before the frame is drawn? */
 bool bs_loop_resample_after_wait(double waited_ms);
+/* Decision 9 (UL-3): whether the output shows anything, for the core's
+ * bs_core_on_presenting / bs_core_on_not_presenting. Not stalled and not
+ * hidden. display_hidden is left out on purpose: it is the core's own
+ * Display loss coming back through bs_display_follow_hidden, and reporting
+ * it would tell the core of its own decision. */
+bool bs_loop_presenting(const bs_loop_inputs *in);
 
 #endif

@@ -5,6 +5,8 @@
 #include "../test.h"
 #include "ui/visibility.h"
 
+#include <string.h>
+
 static void test_seen_at_start(void)
 {
     bs_visibility v = {0};
@@ -61,6 +63,20 @@ static void test_console_display_states(void)
     CHECK(!bs_visibility_display_state_off(7));
 }
 
+static void test_why_names_the_display_then_minimised_then_hidden(void)
+{
+    bs_visibility v = {0};
+    bs_visibility_event(&v, false);
+    CHECK(!strcmp(bs_visibility_why(&v), "the window is hidden"));
+    v.minimized = true;
+    CHECK(!strcmp(bs_visibility_why(&v), "the window is minimised"));
+    v.display_off = true;
+    CHECK(!strcmp(bs_visibility_why(&v), "the display is off"));
+    v.minimized = false;
+    bs_visibility_event(&v, true);
+    CHECK(!strcmp(bs_visibility_why(&v), "the display is off"));
+}
+
 int main(void)
 {
     RUN(test_seen_at_start);
@@ -69,5 +85,6 @@ int main(void)
     RUN(test_display_off_hides_a_shown_window);
     RUN(test_display_on_again_keeps_an_event_hide);
     RUN(test_console_display_states);
+    RUN(test_why_names_the_display_then_minimised_then_hidden);
     return test_report();
 }
