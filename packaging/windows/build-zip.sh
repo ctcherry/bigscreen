@@ -221,6 +221,8 @@ for t in json.load(open(introspect)):
     for name, value in t["env"].items():
         if name == "WINEPATH":
             continue  # the DLLs sit beside the exes in the test zip
+        if name == "BIGSCREEN_WINE_DESKTOP":
+            continue  # meson/cross/wine-wrapper.sh's, for Wine's desktop (ticket 35): nothing on the PC
         env[name] = place(value, t["name"] + " " + name)
     tests.append({
         "name": t["name"],
