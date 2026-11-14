@@ -352,20 +352,9 @@ static void print_toml_string(const char *s)
         printf("'%s'", s);
         return;
     }
-    putchar('"');
-    for (const char *p = s; *p; p++) {
-        if (*p == '"' || *p == '\\')
-            printf("\\%c", *p);
-        else if (*p == '\n')
-            fputs("\\n", stdout);
-        else if (*p == '\t')
-            fputs("\\t", stdout);
-        else if (is_control((unsigned char)*p))
-            printf("\\u%04X", (unsigned)(unsigned char)*p);
-        else
-            putchar(*p);
-    }
-    putchar('"');
+    char *quoted = bs_toml_basic_string(s);
+    fputs(quoted, stdout);
+    free(quoted);
 }
 
 static const char *source_name(bs_source_scope s) { return s == BS_SOURCE_SONARR ? "Sonarr" : "Radarr"; }
@@ -572,8 +561,10 @@ static void deliver_http(void *ctx, uint64_t id, bs_http_response *response)
 
 /* --sync-once (dev): the startup light sync with no window, then the art it
  * asks for, then exit. Uses the same asynchronous port as the window, waiting
- * where the loop would sleep. */
-static void sync_headless(bs_core *core, bs_artwork *artwork)
+ * where the loop would sleep. True when every Catalog Source's sync was
+ * stored (bs_core_sync_ok; *why says what failed otherwise). Art that
+ * couldn't be fetched is only logged. */
+static bool sync_headless(bs_core *core, bs_artwork *artwork, const char **why)
 {
     bs_core_tick(core); /* starts the startup light sync */
     for (;;) {
@@ -583,6 +574,7 @@ static void sync_headless(bs_core *core, bs_artwork *artwork)
     }
     if (artwork)
         bs_artwork_wait_idle(artwork);
+    return bs_core_sync_ok(core, why);
 }
 
 /* What the window needs to start over: Try again on the Error page re-runs
@@ -832,10 +824,13 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
         /* --sync-once is headless: no background checks, no probes. */
         a.core = bs_core_open_for_startup(*startup, &a.ports, &paths->dirs, false);
         bs_cold_mark(BS_COLD_CORE);
-        if (a.core) {
-            sync_headless(a.core, artwork);
+        const char *why = NULL;
+        if (a.core && sync_headless(a.core, artwork, &why)) {
             BS_LOG_I("app", "--sync-once: catalog and art synced, exiting");
             rc = BS_EXIT_OK;
+        } else if (a.core) {
+            BS_LOG_E("app", "--sync-once: the catalog sync failed: %s", why);
+            printf("--sync-once: the catalog sync failed: %s\n", why);
         }
     } else {
         const bs_config_result *cr = (*startup)->config_result;

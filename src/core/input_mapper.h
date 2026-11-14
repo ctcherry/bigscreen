@@ -90,6 +90,10 @@ bool bs_input_mapper_lookup(const bs_input_mapper *m, const char *name, int kern
  * number bound, which may exceed `max`. For the keys
  * overlay (ticket 36). */
 size_t bs_input_mapper_keys_for(const bs_input_mapper *m, bs_action action, const char **out, size_t max);
+/* The [keys] line `bigscreen keys` suggests for a key (Codex UX8):
+ * `action = ["<name>"]`, the name as a TOML basic string, or
+ * `action = ["scancode:N"]` when `by_code` or the name is empty. Free it. */
+char *bs_keys_suggestion(const char *action, const char *name, int code, bool by_code);
 
 /* The text a key edits in text mode instead of acting, or NULL: "\b" for
  * the keyboard's Backspace held down (a press or an OS repeat). The caller

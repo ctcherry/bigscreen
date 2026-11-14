@@ -2,6 +2,7 @@
  * must fail cleanly with a sentence. --sync-once fills the catalog headless. */
 #include <dirent.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "../test.h"
@@ -161,6 +162,60 @@ static void test_sync_once_fetches_art_into_the_cache(void)
     sources_fixture_free(&f);
 }
 
+/* Codex PX-7: a Catalog Source that refuses the key (401 from the fake for
+ * a wrong X-Api-Key) fails --sync-once, with the reason. */
+static void test_sync_once_fails_when_a_source_refuses_the_key(void)
+{
+    sources_fixture f;
+    sources_fixture_init(&f);
+    char *toml = sources_fixture_sections(&f, "a1b2c3d4e5f60718293a4b5c6d7e8f90", "ffffffffffffffffffffffffffffffff");
+    cli_env_write_config(f.env, toml, 0600);
+    cli_result r = cli_run(f.env, "--sync-once", NULL);
+    CHECK_INT(r.exit_code, 1);
+    CHECK_CONTAINS(r.out, "--sync-once: the catalog sync failed: Radarr: ");
+    CHECK_CONTAINS(r.err, "--sync-once: the catalog sync failed");
+    CHECK_NOT_CONTAINS(r.err, "catalog and art synced");
+    cli_result_free(&r);
+    free(toml);
+    sources_fixture_free(&f);
+}
+
+/* Codex PX-7: a 500 from Sonarr's Series list fails it too. */
+static void test_sync_once_fails_on_a_server_error(void)
+{
+    sources_fixture f;
+    sources_fixture_init(&f);
+    cli_source_route(f.sonarr, "/api/v3/series", 500, "{\"message\":\"boom\"}");
+    char *toml = sources_fixture_sections(&f, "a1b2c3d4e5f60718293a4b5c6d7e8f90", "0f9e8d7c6b5a49382716f5e4d3c2b1a0");
+    cli_env_write_config(f.env, toml, 0600);
+    cli_result r = cli_run(f.env, "--sync-once", NULL);
+    CHECK_INT(r.exit_code, 1);
+    CHECK_CONTAINS(r.out, "--sync-once: the catalog sync failed: Sonarr: ");
+    cli_result_free(&r);
+    free(toml);
+    sources_fixture_free(&f);
+}
+
+/* Codex PX-7: catalog.db can't open (a folder holds its name), so the core
+ * is the Error page: --sync-once fails and says so. */
+static void test_sync_once_fails_when_the_store_cannot_open(void)
+{
+    sources_fixture f;
+    sources_fixture_init(&f);
+    char *rel = bs_xasprintf("%s/catalog.db", f.env->cache_dir + strlen(f.env->root) + 1);
+    free(cli_env_mkdir(f.env, rel));
+    char *toml = sources_fixture_sections(&f, "a1b2c3d4e5f60718293a4b5c6d7e8f90", "0f9e8d7c6b5a49382716f5e4d3c2b1a0");
+    cli_env_write_config(f.env, toml, 0600);
+    cli_result r = cli_run(f.env, "--sync-once", NULL);
+    CHECK_INT(r.exit_code, 1);
+    CHECK_CONTAINS(r.out, "--sync-once: the catalog sync failed: the stores didn't open");
+    CHECK_NOT_CONTAINS(r.err, "catalog and art synced");
+    cli_result_free(&r);
+    free(rel);
+    free(toml);
+    sources_fixture_free(&f);
+}
+
 static void test_sync_once_is_not_for_check_or_paths(void)
 {
     cli_env *env = cli_env_new();
@@ -179,6 +234,9 @@ int main(void)
     RUN(test_a_missing_share_folder_still_prints_its_sentence);
     RUN(test_sync_once_fills_the_catalog_without_a_window);
     RUN(test_sync_once_fetches_art_into_the_cache);
+    RUN(test_sync_once_fails_when_a_source_refuses_the_key);
+    RUN(test_sync_once_fails_on_a_server_error);
+    RUN(test_sync_once_fails_when_the_store_cannot_open);
     RUN(test_sync_once_is_not_for_check_or_paths);
     return test_report();
 }

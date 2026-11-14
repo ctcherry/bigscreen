@@ -65,6 +65,12 @@ struct bs_core {
     /* First launch (nothing ever synced): "Getting your library…" is the
      * root until Movies and the Series list are in. */
     bool first_launch;
+    /* For --sync-once (bs_core_sync_ok, Codex PX-7), by bs_source_kind: a
+     * sync of the source was stored since the core opened, and the last
+     * failed check's sentence (cleared by the next stored sync). */
+    bool synced[2];
+    char *sync_error[2];
+    char *sync_outcome; /* bs_core_sync_ok's *why */
     int64_t first_retry_due_ms; /* monotonic; the failed variant's 30 s retry; -1 = none */
 
     bs_playback *playback; /* the Playback Controller (playback.c) */
@@ -590,6 +596,9 @@ void bs_core_close(bs_core *core)
     bs_notices_free(core->notices);
     bs_bg_checks_free(core->checks);
     bs_sync_runner_free(core->sync);
+    free(core->sync_error[0]);
+    free(core->sync_error[1]);
+    free(core->sync_outcome);
     /* After the screens have left: Search dropped its own reference. */
     bs_search_builder_free(core->search_builder);
     bs_search_index_free(core->search_index);
@@ -1095,6 +1104,9 @@ static void sync_data_changed(void *ctx) { notify_data_changed(ctx, BS_CHANGE_TI
 static void sync_schedule_changed(void *ctx) { ((bs_core *)ctx)->model_dirty = true; }
 static void sync_source_problem(void *ctx, bs_source_kind kind, const char *reason)
 {
+    bs_core *core = ctx;
+    free(core->sync_error[kind]);
+    core->sync_error[kind] = bs_xstrdup(reason);
     bs_core_source_problem(ctx, kind, reason);
 }
 static void sync_source_recovered(void *ctx, bs_source_kind kind) { bs_core_source_recovered(ctx, kind); }
@@ -1102,6 +1114,9 @@ static void sync_source_empty(void *ctx, bs_source_kind kind) { bs_core_source_e
 static void sync_source_synced(void *ctx, bs_source_kind kind)
 {
     bs_core *core = ctx;
+    core->synced[kind] = true;
+    free(core->sync_error[kind]);
+    core->sync_error[kind] = NULL;
     bs_bg_checks_on_synced(core, core->checks, kind);
 }
 static void sync_first_step(void *ctx) { first_launch_progress(ctx); }
@@ -1305,6 +1320,27 @@ sqlite3 *bs_core_library_db(const bs_core *core) { return core->catalog; }
 /* ---- For --bench ------------------------------------------------------------------ */
 
 uint64_t bs_core_household_writes(const bs_core *core) { return core ? core->household_writes : 0; }
+
+bool bs_core_sync_ok(bs_core *core, const char **why)
+{
+    free(core->sync_outcome);
+    core->sync_outcome = NULL;
+    if (!core->config) {
+        core->sync_outcome = bs_xstrdup("the stores didn't open, so nothing was synced (the Error page).");
+    } else {
+        const bs_source_kind kinds[] = {BS_SONARR, BS_RADARR};
+        for (size_t i = 0; i < 2 && !core->sync_outcome; i++) {
+            bs_source_kind k = kinds[i];
+            if (core->sync_error[k])
+                core->sync_outcome = bs_xasprintf("%s: %s", bs_source_name(k), core->sync_error[k]);
+            else if (!core->synced[k])
+                core->sync_outcome = bs_xasprintf("%s: no sync was stored.", bs_source_name(k));
+        }
+    }
+    if (why)
+        *why = core->sync_outcome;
+    return !core->sync_outcome;
+}
 
 bool bs_core_grid_saved(bs_core *core, const char *grid, bool *az, const char **sort_label, bool *unwatched_only)
 {

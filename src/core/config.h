@@ -103,6 +103,12 @@ typedef struct bs_config_result {
 bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const char *account, const char *path);
 void bs_config_result_free(bs_config_result *result);
 
+/* `s` as a TOML basic string, quotes included: '"' and '\' escaped, a
+ * newline and a tab as \n and \t, other control characters as \uXXXX.
+ * Free it. For the config lines `bigscreen paths` and `bigscreen keys`
+ * print. */
+char *bs_toml_basic_string(const char *s);
+
 /* The fully commented first-launch template, its prose (folders, chmod,
  * examples) in the path style's terms. */
 const char *bs_config_template(bs_path_style style);
