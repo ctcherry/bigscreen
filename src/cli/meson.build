@@ -23,7 +23,7 @@ if host_system == 'windows'
   # message (instance_dep). app_os_win32.c has the Display, libmpv and the
   # Displays `display-modes` lists; app_window.c opens the window (src/ui/,
   # ui_dep), --bench included. wmain takes UTF-16 arguments (-municode).
-  version_parts = (meson.project_version() + '.0.0.0').split('.')
+  version_parts = (meson.project_version().split('-')[0] + '.0.0.0').split('.')
   version4 = '.'.join(version_parts[0], version_parts[1], version_parts[2], version_parts[3])
   version_conf = configuration_data({
     'VERSION4': version4,
