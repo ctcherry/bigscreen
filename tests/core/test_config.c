@@ -1242,7 +1242,10 @@ static void test_cf17_utf16_config_says_to_save_as_utf8_and_a_syntax_error_has_o
     const bs_diag *d = find_diag(r, BS_ERROR, "");
     if (d) {
         CHECK_NOT_CONTAINS(d->message, "invalid UTF8");
-        CHECK_NOT_CONTAINS(d->message, "line");
+        /* No line number: not "(line N)" in the text, and none attached.
+         * (The message holds the config's path, which may contain "line".) */
+        CHECK_NOT_CONTAINS(d->message, "(line");
+        CHECK_INT(d->line, 0);
     }
     bs_config_result_free(r);
     free(path);
