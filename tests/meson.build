@@ -713,6 +713,14 @@ if host_system == 'linux'
     suite: 'tools',
     timeout: 60,
   )
+  # The check-mpv scripts' verdicts on canned logs (Codex BX-1, BX-2) and
+  # check-mpv-dr.sh's private runtime dir (BX-7): the scripts themselves
+  # need a GPU, Wine and a nested KWin.
+  test('test_mpv_check_verdict', find_program('bash'),
+    args: [files('tools/test_mpv_check_verdict.sh'), meson.project_source_root() / 'tools' / 'mpv-check-common.sh'],
+    suite: 'tools',
+    timeout: 30,
+  )
 
   smoke_sh = find_program('e2e/smoke.sh')
   foreach scenario : ['browse', 'play-stop', 'pointer-window']

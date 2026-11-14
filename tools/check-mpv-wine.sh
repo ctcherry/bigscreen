@@ -31,7 +31,8 @@
 #     (select,select) and quits with BIGSCREEN_SCREENSHOT --quit-after-ms
 #     after the actions; checks "mpv: first frame" before the quit, "the
 #     stop ended" and no "didn't finish stopping", and exit code 0.
-#     Watchdog: no first frame within 40 s, or no exit 20 s after the quit.
+#     Watchdog: no first frame within 40 s, no quit within --quit-after-ms
+#     plus 20 s of the first frame, or no exit 20 s after the quit.
 #
 # Exit 0 pass, 1 fail, 2 setup error.
 # Usage: tools/check-mpv-wine.sh [--exe-dir DIR] [--quit-after-ms MS] [--keep] [--clean-cache]
@@ -133,14 +134,13 @@ env BIGSCREEN_WINDOW_SIZE=1280x720 BIGSCREEN_ACTIONS=select,select \
     "$WRAP" "$APP/bigscreen.com" --config "$(winpath "$CFG")" >"$LOG" 2>&1 &
 WP=$!
 now() { date +%s.%N; }
-since() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%d", b - a }'; }
 t0=$(now) tff= tquit= hang=
 while kill -0 "$WP" 2>/dev/null; do
     t=$(now)
     [ -z "$tff" ] && grep -q ' mpv: first frame' "$LOG" && tff=$t
     [ -z "$tquit" ] && grep -q ' ui: screenshot written' "$LOG" && tquit=$t
-    if [ -z "$tff" ] && [ "$(since "$t0" "$t")" -ge $FIRST_FRAME_S ]; then hang="no first frame within $FIRST_FRAME_S s"; break; fi
-    if [ -n "$tquit" ] && [ "$(since "$tquit" "$t")" -ge $EXIT_S ]; then hang="no exit $EXIT_S s after the quit"; break; fi
+    mc_wine_watchdog "$t0" "$tff" "$tquit" "$t"
+    [ -n "$hang" ] && break
     sleep 0.2
 done
 code=-
