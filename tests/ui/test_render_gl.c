@@ -1320,12 +1320,18 @@ static void case_an_image_is_not_finished_before_its_fence(void)
     bs_upload_loop_end(up.u);
     CHECK_INT(bs_upload_loop_fences_out(up.u), 1);
     int frames = 0;
-    /* The fence was never flushed: it can't have signalled. */
-    CHECK(bs_upload_loop_retire(up.u, 8, &frames) == NULL);
-    CHECK_INT(frames, 0);
+    /* Before glFinish the fence may or may not have signalled: GL lets a
+     * driver flush on its own, and Mesa sometimes has by now. So the image
+     * is either not reported yet or reported with its frame; either way
+     * only through its fence, and never twice. */
+    bs_texture_load *early = bs_upload_loop_retire(up.u, 8, &frames);
+    CHECK(early == NULL || early == &l);
+    CHECK_INT(frames, early ? 1 : 0);
     glFinish();
-    CHECK(bs_upload_loop_retire(up.u, 8, &frames) == &l);
-    CHECK_INT(frames, 1);
+    if (!early) {
+        CHECK(bs_upload_loop_retire(up.u, 8, &frames) == &l);
+        CHECK_INT(frames, 1);
+    }
     CHECK(bs_upload_loop_retire(up.u, 8, &frames) == NULL); /* reported once */
     CHECK_INT(bs_upload_loop_fences_out(up.u), 0);
     GLuint id = l.tex.id;
