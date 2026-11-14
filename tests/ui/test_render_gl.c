@@ -1468,6 +1468,35 @@ static void case_premade_storage_is_what_the_first_upload_takes(void)
     uploader_free(&up);
 }
 
+/* Eight 1920x1080 textures pooled at 4K (63 MB under its 96 MB cap), then
+ * the framebuffer shrinks to 1080p: the pool drops down to its 24 MB cap
+ * then, not at the next put (Codex R2T-2). */
+static void case_the_pool_shrinks_with_the_framebuffer(void)
+{
+    bs_texture_pool *p = bs_texture_pool_create();
+    bs_texture_pool_set_framebuffer(p, 3840, 2160);
+    for (int i = 0; i < 8; i++) {
+        GLuint id;
+        glGenTextures(1, &id);
+        glBindTexture(GL_TEXTURE_2D, id);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1920, 1080);
+        bs_texture_pool_put(p, (bs_texture){.id = id, .w = 1920, .h = 1080}, 1);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    size_t at_4k = bs_texture_pool_bytes(p);
+    bs_texture_pool_set_framebuffer(p, 1920, 1080);
+    size_t at_1080p = bs_texture_pool_bytes(p);
+    int n = 0;
+    size_t live = live_bytes_of(1920, 1080, &n);
+    fprintf(stderr, "  pooled at 4K: %.1f MB; at 1080p: %.1f MB (%d such textures still on the GPU)\n",
+            (double)at_4k / 1048576.0, (double)at_1080p / 1048576.0, n);
+    CHECK(at_4k > (48u << 20));
+    CHECK(at_1080p <= (24u << 20));
+    CHECK(at_1080p > 0); /* trimmed, not emptied */
+    CHECK(live <= (24u << 20));
+    bs_texture_pool_destroy(p);
+}
+
 /* ---- gfx_prof.c: per-layer GPU time (D-textures stage 2b) ------------------ */
 
 static double layer_ms[BS_GFX_LAYER_COUNT];
@@ -1612,6 +1641,7 @@ static const gl_case cases[] = {
     {"a_pooled_texture_is_taken_and_new_storage_is_reported", case_a_pooled_texture_is_taken_and_new_storage_is_reported,
      NULL},
     {"premade_storage_is_what_the_first_upload_takes", case_premade_storage_is_what_the_first_upload_takes, NULL},
+    {"the_pool_shrinks_with_the_framebuffer", case_the_pool_shrinks_with_the_framebuffer, NULL},
     {"layer_times", case_layer_times, NULL}, /* last: profiling stays on */
 };
 

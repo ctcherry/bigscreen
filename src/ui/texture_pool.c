@@ -63,14 +63,6 @@ static void unlock(bs_texture_pool *p)
         pthread_mutex_unlock(&p->lock);
 }
 
-void bs_texture_pool_set_framebuffer(bs_texture_pool *p, int fb_w, int fb_h)
-{
-    lock(p);
-    p->fb_w = fb_w;
-    p->fb_h = fb_h;
-    unlock(p);
-}
-
 static size_t cap(const bs_texture_pool *p) { return bs_fit_scale_cap(POOL_CAP_1080P, p->fb_w, p->fb_h, POOL_CAP_MAX_FACTOR); }
 
 static size_t held(const bs_texture_pool *p)
@@ -81,15 +73,12 @@ static size_t held(const bs_texture_pool *p)
     return bytes;
 }
 
-/* Keeps the GL calls inside the lock, as before the pool had a file: the
- * delete, the fence and its flush. */
-void bs_texture_pool_put(bs_texture_pool *p, bs_texture tex, int levels)
+/* Under the lock, GL context current: the oldest go (they may be a size
+ * nothing asks for now) until at most max_count are held and extra_bytes
+ * more fit under the cap. */
+static void trim(bs_texture_pool *p, int max_count, size_t extra_bytes)
 {
-    size_t bytes = bs_fit_texture_bytes(tex.w, tex.h, levels > 1);
-    lock(p);
-    bool fits = bytes <= cap(p); /* in an empty pool: else the pool isn't emptied for it */
-    while (fits && p->count && (p->count == POOL || held(p) + bytes > cap(p))) {
-        /* Full: the oldest goes (it may be a size nothing asks for now). */
+    while (p->count && (p->count > max_count || held(p) + extra_bytes > cap(p))) {
         GLuint old = p->tex[0].id;
         glDeleteTextures(1, &old);
         if (p->fence[0])
@@ -99,6 +88,28 @@ void bs_texture_pool_put(bs_texture_pool *p, bs_texture tex, int levels)
         memmove(p->fence, p->fence + 1, (size_t)p->count * sizeof p->fence[0]);
         memmove(p->levels, p->levels + 1, (size_t)p->count * sizeof p->levels[0]);
     }
+}
+
+/* A smaller framebuffer's smaller cap holds from now, not from the next
+ * put (Codex R2T-2). */
+void bs_texture_pool_set_framebuffer(bs_texture_pool *p, int fb_w, int fb_h)
+{
+    lock(p);
+    p->fb_w = fb_w;
+    p->fb_h = fb_h;
+    trim(p, POOL, 0);
+    unlock(p);
+}
+
+/* Keeps the GL calls inside the lock, as before the pool had a file: the
+ * delete, the fence and its flush. */
+void bs_texture_pool_put(bs_texture_pool *p, bs_texture tex, int levels)
+{
+    size_t bytes = bs_fit_texture_bytes(tex.w, tex.h, levels > 1);
+    lock(p);
+    bool fits = bytes <= cap(p); /* in an empty pool: else the pool isn't emptied for it */
+    if (fits)
+        trim(p, POOL - 1, bytes); /* full: room for it */
     bool kept = p->count < POOL && held(p) + bytes <= cap(p);
     if (kept) {
         GLsync fence = NULL;
