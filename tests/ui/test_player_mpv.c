@@ -181,6 +181,22 @@ static void test_a_file_loads_and_reports_its_first_frame(void)
     end();
 }
 
+/* Ticket 226: the library is opened ahead of the first Play, but no mpv is
+ * started for it, and once one has started there is nothing to open. */
+static void test_preload_opens_the_library_and_starts_no_mpv(void)
+{
+    begin(BS_LOG_INFO);
+    bs_mpv_player_preload(player);
+    CHECK_INT(fake_mpv.preloads, 1);
+    CHECK_INT(fake_mpv.creates, 0);
+    play("/films/a.mkv", 1);
+    CHECK_INT(fake_mpv.creates, 1);
+    bs_mpv_player_preload(player);
+    CHECK_INT(fake_mpv.preloads, 1);
+    bs_mpv_player_preload(NULL); /* no Player (--bench's stand-in) */
+    end();
+}
+
 static void test_time_pos_reaches_the_core_only_for_the_current_file(void)
 {
     begin(BS_LOG_INFO);
@@ -523,6 +539,7 @@ static void test_mpv_quitting_by_itself_ends_the_file_the_core_waits_on(void)
 int main(void)
 {
     RUN(test_a_file_loads_and_reports_its_first_frame);
+    RUN(test_preload_opens_the_library_and_starts_no_mpv);
     RUN(test_time_pos_reaches_the_core_only_for_the_current_file);
     RUN(test_after_a_stop_nothing_of_the_file_reaches_the_core);
     RUN(test_a_refused_loadfile_is_an_end_with_an_error);

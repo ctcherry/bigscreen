@@ -73,5 +73,9 @@ void bs_mpv_player_render(bs_mpv_player *p, int fb_w, int fb_h);
 void bs_mpv_player_set_subtitle_pos(bs_mpv_player *p, int percent);
 /* Right after the swap that showed it. */
 void bs_mpv_player_report_swap(bs_mpv_player *p);
+/* Opens libmpv ahead of the first Play, on a thread of its own
+ * (mpv_lazy.h, ticket 226), unless mpv has started or can't. The loop
+ * calls it once its first screen is up. Starts no mpv. */
+void bs_mpv_player_preload(bs_mpv_player *p);
 
 #endif

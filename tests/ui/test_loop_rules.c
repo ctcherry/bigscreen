@@ -110,6 +110,20 @@ static void test_prewarm_comes_after_a_frame_and_before_the_pump(void)
     CHECK_INT(bs_loop_decide(&in).step, BS_LOOP_DRAW);
 }
 
+/* Ticket 226: libmpv is opened ahead of the first Play, never before the
+ * first frame, then once the start-up has settled, or 5 s after the first
+ * frame whatever is going on. */
+static void test_libmpv_opens_after_the_start_up_settles_or_5_s_in(void)
+{
+    CHECK(!bs_loop_mpv_preload_due(0, true, false, false, 100000)); /* no frame yet */
+    CHECK(bs_loop_mpv_preload_due(1000, true, false, false, 1200));
+    CHECK(!bs_loop_mpv_preload_due(1000, false, false, false, 1200)); /* no Home with cards yet */
+    CHECK(!bs_loop_mpv_preload_due(1000, true, true, false, 1200));   /* drawing */
+    CHECK(!bs_loop_mpv_preload_due(1000, true, false, true, 1200));   /* art to upload */
+    CHECK(!bs_loop_mpv_preload_due(1000, false, true, true, 1000 + BS_LOOP_MPV_PRELOAD_LATEST_MS - 1));
+    CHECK(bs_loop_mpv_preload_due(1000, false, true, true, 1000 + BS_LOOP_MPV_PRELOAD_LATEST_MS));
+}
+
 static void test_uploads_pump_only_where_a_frame_could_follow(void)
 {
     bs_loop_inputs in = quiet();
@@ -252,6 +266,7 @@ int main(void)
     RUN(test_each_deadline_source_can_be_the_earliest);
     RUN(test_a_deadline_in_the_past_is_returned_as_it_is);
     RUN(test_prewarm_comes_after_a_frame_and_before_the_pump);
+    RUN(test_libmpv_opens_after_the_start_up_settles_or_5_s_in);
     RUN(test_uploads_pump_only_where_a_frame_could_follow);
     RUN(test_after_a_pump_art_on_screen_draws);
     RUN(test_after_a_pump_with_more_to_do_wakes_in_8_ms);

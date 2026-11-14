@@ -47,6 +47,7 @@ typedef struct fake_mpv_sent {
 
 typedef struct fake_mpv_state {
     int creates;         /* mpv_create calls */
+    int preloads;        /* bs_mpv_lazy_preload calls (mpv_lazy.h) */
     int destroys;        /* mpv_terminate_destroy calls */
     int render_frees;    /* mpv_render_context_free calls */
     bool hung;

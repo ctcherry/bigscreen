@@ -30,6 +30,7 @@
 
 #define BS_UPLOAD_PUMP_MS 8.0              /* between pumps */
 #define BS_LOOP_RESAMPLE_AFTER_WAIT_MS 1.0 /* a frame-callback wait at least this long: look at input again */
+#define BS_LOOP_MPV_PRELOAD_LATEST_MS 5000.0 /* libmpv opened ahead of the first Play by then (ticket 226) */
 
 typedef struct bs_loop_inputs {
     double now_ms;
@@ -119,6 +120,15 @@ typedef struct bs_loop_post_wait {
     bool tick; /* run the core's due tick */
 } bs_loop_post_wait;
 bs_loop_post_wait bs_loop_after_wait(double waited_ms, bool core_due);
+/* Ticket 226: libmpv is opened ahead of the first Play (mpv_lazy.h), on
+ * its own thread, so the first Play's start check answer doesn't open it
+ * on the loop thread (on Windows a 120 MB DLL that Defender scans). Not
+ * before the first frame, so the cold start never shares the disk or a
+ * core with it; then once the start-up's work is done (`settled`: the
+ * first Home frame with cards, with nothing to draw and no art to
+ * upload), or BS_LOOP_MPV_PRELOAD_LATEST_MS after the first frame at the
+ * latest. first_frame_ms 0: no frame yet. */
+bool bs_loop_mpv_preload_due(double first_frame_ms, bool settled, bool drawing, bool uploads_pending, double now_ms);
 /* After that poll: follow the model (after_input, the renderer's update)
  * only when it changed: another core (Try again), or its revision moved.
  * Otherwise the frame draws the model as it was. */

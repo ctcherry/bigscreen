@@ -19,6 +19,7 @@
 #include "ui/mpv_cache.h"
 #include "ui/mpv_files.h"
 #include "ui/mpv_last_error.h"
+#include "ui/mpv_lazy.h"
 #include "ui/mpv_setup.h"
 #include "ui/mpv_stop.h"
 
@@ -573,6 +574,12 @@ void bs_mpv_player_destroy(bs_mpv_player *p)
 }
 
 const bs_player_port *bs_mpv_player_port(bs_mpv_player *p) { return &p->port; }
+
+void bs_mpv_player_preload(bs_mpv_player *p)
+{
+    if (p && !p->mpv && !p->failed)
+        bs_mpv_lazy_preload();
+}
 
 void bs_mpv_player_attach(bs_mpv_player *p, SDL_Window *window)
 {
