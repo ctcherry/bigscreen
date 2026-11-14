@@ -52,7 +52,12 @@ static int64_t mono_ms(void)
 
 bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
 {
-    bs_display *d = bs_display_connect(NULL, error);
+    return bs_display_os_open_within(answers, -1, error);
+}
+
+bs_display_os *bs_display_os_open_within(bs_display_answers *answers, int timeout_ms, char **error)
+{
+    bs_display *d = bs_display_connect_within(NULL, timeout_ms, error);
     if (!d)
         return NULL;
     bs_display_os *os = calloc(1, sizeof *os);

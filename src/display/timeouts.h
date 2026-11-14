@@ -21,7 +21,8 @@
  * when the Display is back, the backstop's restore. */
 #define BS_DISPLAY_ADAPTER_ANSWER_MS 3000
 /* The Supervisor's wait for its restore, after "closing" or the app's
- * death (Linux). */
+ * death (Linux): connecting to the compositor and the restore's answer,
+ * one deadline for both (Codex PX-4). */
 #define BS_DISPLAY_SUPERVISOR_RESTORE_MS 10000
 /* The longest a closing app keeps the single-instance lock held: Settle
  * waits for the request in flight and then restores (two adapter waits)
@@ -30,8 +31,8 @@
 #define BS_DISPLAY_CLOSING_HOLD_MS (2 * BS_DISPLAY_ADAPTER_ANSWER_MS + BS_DISPLAY_SUPERVISOR_RESTORE_MS)
 /* How long a second launch waits for a closing app's lock before it gives
  * up (bs_instance_acquire). It must outlast the hold, with room for the
- * rest of the closing order (stopping the raise listener, the Supervisor
- * connecting to the compositor):
+ * rest of the closing order (stopping the raise listener; the
+ * Supervisor's connecting is inside its restore wait, PX-4):
  *
  *     BS_INSTANCE_LOCK_WAIT_MS > BS_DISPLAY_CLOSING_HOLD_MS
  *

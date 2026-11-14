@@ -91,6 +91,10 @@ typedef struct bs_display_os bs_display_os;
  * NULL with *error set to a malloc'd sentence when there is nothing to talk
  * to (no compositor). */
 bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error);
+/* The same, giving up (NULL, *error set) when the OS hasn't answered within
+ * timeout_ms (< 0: never). The Supervisor's open (Codex PX-4). A backend
+ * whose calls are synchronous OS calls (Windows) ignores the timeout. */
+bs_display_os *bs_display_os_open_within(bs_display_answers *answers, int timeout_ms, char **error);
 void bs_display_os_close(bs_display_os *os);
 
 /* "KDE (kde_output_management_v2 v21)", "wlroots (...)" or "none". */

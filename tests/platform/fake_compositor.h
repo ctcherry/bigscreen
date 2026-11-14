@@ -100,6 +100,13 @@ void fc_answer_held(fc *c, fc_answer answer, const char *reason);
 /* Ends every connection (the compositor closed it). */
 void fc_disconnect_clients(fc *c);
 
+/* A wedged compositor: fc_pause returns once the compositor's thread is
+ * held, and until fc_resume it reads nothing and answers nothing (new
+ * connections still land in the listen backlog). Nothing else may be
+ * called on `c` in between. */
+void fc_pause(fc *c);
+void fc_resume(fc *c);
+
 /* The barrier: returns once the compositor has handled everything any
  * client had sent before the call. */
 void fc_sync(fc *c);

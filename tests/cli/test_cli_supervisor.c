@@ -852,6 +852,31 @@ static void test_a_marker_for_another_display_stays(void)
     fixture_free(&f);
 }
 
+/* Codex PX-4: a wedged compositor (it accepts the connection, then answers
+ * nothing) ends the Supervisor's wait at its deadline, with the marker
+ * kept for the next start; the Supervisor no longer waits for ever while
+ * it holds the lock. */
+static void test_a_wedged_compositor_ends_the_restore_at_its_deadline_and_the_marker_stays(void)
+{
+    fixture f;
+    fixture_init(&f);
+    fc *c = start_compositor(&f, "HDMI-A-2", 3);
+    fc_pause(c);
+    const char *extra[] = {f.log_var, "WAYLAND_DISPLAY=wayland-fake", "FAKE_APP_MARKER=60000", "FAKE_APP_EXIT=kill",
+                           NULL};
+    cli_result r = cli_proc_wait(cli_spawn(f.env, fake_bin(), extra, NULL));
+    CHECK_INT(r.exit_code, 128 + SIGKILL); /* -1: the harness ended a Supervisor still waiting */
+    CHECK_CONTAINS(r.err, "supervisor: after the app exited: the display-mode marker names HDMI-A-2, which isn't "
+                          "connected; it stays for later; the Wayland compositor didn't answer within 10000 ms");
+    CHECK(access(f.marker, F_OK) == 0);
+    fc_resume(c);
+    fc_sync(c);
+    CHECK_INT(fc_counts_now(c).applies, 0);
+    cli_result_free(&r);
+    fc_stop(c);
+    fixture_free(&f);
+}
+
 /* "closing" (ADR 0006's amendment): the Supervisor puts the Display back
  * while the app still runs, and the restore at its exit is skipped (the
  * ticket-28 rule: after a release, a new instance may own the marker). */
@@ -939,6 +964,7 @@ int main(void)
     RUN(test_a_display_already_back_only_loses_its_marker);
     RUN(test_a_refused_restore_keeps_the_marker);
     RUN(test_a_marker_for_another_display_stays);
+    RUN(test_a_wedged_compositor_ends_the_restore_at_its_deadline_and_the_marker_stays);
     RUN(test_closing_puts_the_display_back_while_the_app_still_runs);
     RUN(test_a_released_supervisor_leaves_a_newer_markers_display_alone);
 #else

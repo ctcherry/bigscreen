@@ -67,6 +67,12 @@ bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
     return os;
 }
 
+bs_display_os *bs_display_os_open_within(bs_display_answers *answers, int timeout_ms, char **error)
+{
+    (void)timeout_ms; /* synchronous calls: nothing to wait for */
+    return bs_display_os_open(answers, error);
+}
+
 void bs_display_os_close(bs_display_os *os)
 {
     if (!os)
