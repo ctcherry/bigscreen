@@ -29,22 +29,6 @@ static const char *com_path(void)
     return com;
 }
 
-/* Writes a file at a UTF-8 path. (The harness's writer goes through
- * fopen, which reads paths in the test exe's ANSI code page.) */
-static void write_utf8_path(const char *path, const char *contents)
-{
-    wchar_t wpath[1024];
-    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024)) {
-        fprintf(stderr, "bad path %s\n", path);
-        exit(99);
-    }
-    FILE *f = _wfopen(wpath, L"wb");
-    if (!f || fputs(contents, f) < 0 || fclose(f) != 0) {
-        fprintf(stderr, "couldn't write %s\n", path);
-        exit(99);
-    }
-}
-
 /* The log lines in `text` without their leading "2026-11-10T01:24:24.123 "
  * times, so two runs a second apart compare equal. Free it. */
 static char *untimed(const char *text)
@@ -111,7 +95,7 @@ static void test_utf8_path_argument_opens_the_file(void)
     cli_env *env = cli_env_new();
     char *dir = cli_env_mkdir(env, "Fichiers t\xc3\xa9l\xc3\xa9");
     char *config = bs_xasprintf("%s/\xe8\xa8\xad\xe5\xae\x9a config.toml", dir); /* 設定 */
-    write_utf8_path(config, "[sonarr\n");
+    cli_write_file(config, "[sonarr\n", 0600);
     cli_result direct = cli_run(env, "--check", "--config", config, NULL);
     cli_result via = RUN_COM(env, "--check", "--config", config);
     CHECK_INT(direct.exit_code, 1);

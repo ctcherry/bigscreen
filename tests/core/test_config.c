@@ -3,6 +3,7 @@
 #include <stdlib.h>
 
 #include "../test.h"
+#include "core/input_mapper.h"
 #include "harness.h"
 #include "harness_os.h"
 
@@ -200,6 +201,33 @@ static void test_every_key_can_be_set(void)
         CHECK_STR(c->keys[1].keys[1], "scancode:158");
     }
     test_env_free(env);
+}
+
+/* Codex UX8: the [keys] line `bigscreen keys` suggests reads back as the
+ * same key name, for SDL's names that need escaping ("\\", "\"") as for a
+ * plain and a non-ASCII one. */
+static void test_ux8_suggested_keys_line_round_trips(void)
+{
+    const char *names[] = {"\\", "\"", "Return", "\xc3\xa9" /* é */};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        test_env *env = test_env_new();
+        char *line = bs_keys_suggestion("select", names[i], 0, false);
+        char *toml = bs_xasprintf(SOURCES "[keys]\n%s\n", line);
+        const bs_config_result *r = load(env, toml);
+        EXPECT_OK(r);
+        if (r->config) {
+            CHECK_INT(r->config->key_count, 1);
+            if (r->config->key_count == 1 && r->config->keys[0].key_count == 1) {
+                CHECK_STR(r->config->keys[0].action, "select");
+                CHECK_STR(r->config->keys[0].keys[0], names[i]);
+            } else {
+                CHECK_AT(false, __FILE__, __LINE__, "%s gave no single key", line);
+            }
+        }
+        free(toml);
+        free(line);
+        test_env_free(env);
+    }
 }
 
 /* ---- Catalog Sources ------------------------------------------------------- */
@@ -1481,5 +1509,6 @@ int main(void)
     RUN(test_cf12_tilde_needs_a_home_folder);
     RUN(test_cf13_mpv_floats_keep_their_precision);
     RUN(test_cf17_utf16_config_says_to_save_as_utf8_and_a_syntax_error_has_one_line);
+    RUN(test_ux8_suggested_keys_line_round_trips);
     return test_report();
 }

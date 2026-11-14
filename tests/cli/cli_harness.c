@@ -85,8 +85,8 @@ void cli_write_file(const char *path, const char *contents, unsigned mode)
     cli_mkdirs(dir);
     free(dir);
     cli_os_chmod(path, 0600); /* a test may have locked an earlier one */
-    remove(path);
-    FILE *f = fopen(path, "wb");
+    cli_os_remove(path);
+    FILE *f = cli_os_fopen(path, "wb");
     if (!f)
         cli_die(path);
     fputs(contents, f);
@@ -113,7 +113,7 @@ char *cli_env_mkdir(cli_env *env, const char *relpath)
 
 char *cli_read_file(const char *path)
 {
-    FILE *f = fopen(path, "rb");
+    FILE *f = cli_os_fopen(path, "rb");
     if (!f)
         return NULL;
     size_t cap = 4096, len = 0;

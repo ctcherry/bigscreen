@@ -73,6 +73,16 @@ static const char *canonical(const char *name)
     return found;
 }
 
+char *bs_keys_suggestion(const char *action, const char *name, int code, bool by_code)
+{
+    if (by_code || !name[0])
+        return bs_xasprintf("%s = [\"scancode:%d\"]", action, code);
+    char *quoted = bs_toml_basic_string(name);
+    char *line = bs_xasprintf("%s = [%s]", action, quoted);
+    free(quoted);
+    return line;
+}
+
 /* "scancode:N" -> N (> 0), else -1. */
 static int parse_scancode(const char *s)
 {

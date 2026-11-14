@@ -1540,6 +1540,8 @@ static bool upload_chunk(bs_textures *tc, struct up_frame *f, size_t max_bytes)
     return true;
 }
 
+static bool fitted_too_small(const bs_textures *tc, const entry *e, int w);
+
 /* Frames whose fence has signalled: their textures can be drawn, their
  * ring space reused, and their GPU time is known. */
 static void retire_frames(bs_textures *tc, double now_ms, int max)
@@ -1564,8 +1566,18 @@ static void retire_frames(bs_textures *tc, double now_ms, int max)
                 tc->gpu_ms_per_mib = 0.8 * tc->gpu_ms_per_mib + 0.2 * per_mib;
         }
         for (entry *e = f->done; e; e = e->job_next) {
-            became_ready(tc, e, now_ms);
             tc->loop_uploads++;
+            /* Its upload began before the framebuffer grew, so
+             * set_framebuffer passed it by: it loads again at the current
+             * size, as take_loads does with a small load (UR-5, Codex UG04). */
+            if (fitted_too_small(tc, e, e->tex.w)) {
+                drop_texture(tc, e, true);
+                e->state = E_WANTED;
+                e->gone = G_FB;
+                e->gone_frame = tc->frame;
+                continue;
+            }
+            became_ready(tc, e, now_ms);
         }
         tc->ring_used -= f->ring_bytes;
         if (!tc->ring_used)

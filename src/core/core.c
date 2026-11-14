@@ -65,6 +65,12 @@ struct bs_core {
     /* First launch (nothing ever synced): "Getting your library…" is the
      * root until Movies and the Series list are in. */
     bool first_launch;
+    /* For --sync-once (bs_core_sync_ok, Codex PX-7), by bs_source_kind: a
+     * sync of the source was stored since the core opened, and the last
+     * failed check's sentence (cleared by the next stored sync). */
+    bool synced[2];
+    char *sync_error[2];
+    char *sync_outcome; /* bs_core_sync_ok's *why */
     int64_t first_retry_due_ms; /* monotonic; the failed variant's 30 s retry; -1 = none */
 
     bs_playback *playback; /* the Playback Controller (playback.c) */
@@ -347,9 +353,14 @@ static void notify_data_changed(bs_core *core, unsigned changes)
         unsigned wanted = changes & ops_of(s)->reloads_on;
         if (!wanted || !ops_of(s)->on_data_changed)
             continue;
-        if (content > 0 && i >= content - 1)
+        if (content > 0 && i >= content - 1) {
+            /* Codex KS04: a pending edge scroll keeps a section index, which
+             * the reload may give to another row. Stop it; the next mouse
+             * move starts it again on the row under the pointer. */
+            if (i == content - 1)
+                bs_edge_scroll_stop(&core->edge, false);
             reload(core, s);
-        else
+        } else
             s->stale |= wanted;
     }
     for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
@@ -590,6 +601,9 @@ void bs_core_close(bs_core *core)
     bs_notices_free(core->notices);
     bs_bg_checks_free(core->checks);
     bs_sync_runner_free(core->sync);
+    free(core->sync_error[0]);
+    free(core->sync_error[1]);
+    free(core->sync_outcome);
     /* After the screens have left: Search dropped its own reference. */
     bs_search_builder_free(core->search_builder);
     bs_search_index_free(core->search_index);
@@ -1008,6 +1022,41 @@ static int64_t checks_deadline(const bs_core *core)
     return earliest(core->first_retry_due_ms, bs_sync_runner_next_deadline_ms(core->sync, hold));
 }
 
+/* Codex KS01: what a screen shows can change with only time passing (a
+ * Missing card's grace period ending, an Unaired Episode's air time). Each
+ * such screen gives the wall time of its next change; this is the earliest
+ * one. A screen already stale for it (hidden, or parked) reloads as it is
+ * shown again, so it is left out: its passed time would wake the loop over
+ * and over. */
+static int64_t screen_change_ms(const bs_screen *screen)
+{
+    const bs_screen_ops *ops = ops_of(screen);
+    if (!ops->next_change_ms || !(ops->reloads_on & BS_CHANGE_CLOCK) || (screen->stale & BS_CHANGE_CLOCK))
+        return -1;
+    return ops->next_change_ms(screen);
+}
+
+static int64_t clock_change_ms(const bs_core *core)
+{
+    int64_t next = -1;
+    for (size_t i = 0; i < core->screen_count; i++)
+        next = earliest(next, screen_change_ms(&core->screens[i]));
+    for (int k = 0; k < BS_SCREEN_KIND_COUNT; k++)
+        if (core->is_parked[k])
+            next = earliest(next, screen_change_ms(&core->parked[k]));
+    return next;
+}
+
+/* The wall time is checked again when the deadline comes, so a wall clock
+ * that jumped (back) costs one wake, never a reload too early; one that
+ * jumped forward is noticed at the next wake. */
+static void clock_tick(bs_core *core)
+{
+    int64_t at = clock_change_ms(core);
+    if (at >= 0 && wall_now(core) >= at)
+        notify_data_changed(core, BS_CHANGE_CLOCK);
+}
+
 int64_t bs_core_next_deadline_ms(const bs_core *core)
 {
     int64_t next = earliest(checks_deadline(core), bs_playback_next_deadline_ms(core->playback));
@@ -1016,6 +1065,11 @@ int64_t bs_core_next_deadline_ms(const bs_core *core)
     if (core->help_open)
         next = earliest(next, core->help_due_ms);
     next = earliest(next, bs_edge_scroll_deadline(&core->edge));
+    int64_t change = clock_change_ms(core); /* wall time, turned into the monotonic one */
+    if (change >= 0) {
+        int64_t wait = change - wall_now(core);
+        next = earliest(next, monotonic_now(core) + (wait > 0 ? wait : 0));
+    }
     /* A check to start, or a Search Index slice to run: tick again at once. */
     return core->checks_due || search_work_pending(core) ? monotonic_now(core) : next;
 }
@@ -1095,6 +1149,9 @@ static void sync_data_changed(void *ctx) { notify_data_changed(ctx, BS_CHANGE_TI
 static void sync_schedule_changed(void *ctx) { ((bs_core *)ctx)->model_dirty = true; }
 static void sync_source_problem(void *ctx, bs_source_kind kind, const char *reason)
 {
+    bs_core *core = ctx;
+    free(core->sync_error[kind]);
+    core->sync_error[kind] = bs_xstrdup(reason);
     bs_core_source_problem(ctx, kind, reason);
 }
 static void sync_source_recovered(void *ctx, bs_source_kind kind) { bs_core_source_recovered(ctx, kind); }
@@ -1102,6 +1159,9 @@ static void sync_source_empty(void *ctx, bs_source_kind kind) { bs_core_source_e
 static void sync_source_synced(void *ctx, bs_source_kind kind)
 {
     bs_core *core = ctx;
+    core->synced[kind] = true;
+    free(core->sync_error[kind]);
+    core->sync_error[kind] = NULL;
     bs_bg_checks_on_synced(core, core->checks, kind);
 }
 static void sync_first_step(void *ctx) { first_launch_progress(ctx); }
@@ -1227,6 +1287,7 @@ void bs_core_tick(bs_core *core)
     if (core->help_open && now >= core->help_due_ms)
         help_set(core, false); /* no input for BS_HELP_TIMEOUT_MS */
     bs_edge_scroll_tick(core, &core->edge, now);
+    clock_tick(core);
     search_index_tick(core);
 }
 
@@ -1305,6 +1366,27 @@ sqlite3 *bs_core_library_db(const bs_core *core) { return core->catalog; }
 /* ---- For --bench ------------------------------------------------------------------ */
 
 uint64_t bs_core_household_writes(const bs_core *core) { return core ? core->household_writes : 0; }
+
+bool bs_core_sync_ok(bs_core *core, const char **why)
+{
+    free(core->sync_outcome);
+    core->sync_outcome = NULL;
+    if (!core->config) {
+        core->sync_outcome = bs_xstrdup("the stores didn't open, so nothing was synced (the Error page).");
+    } else {
+        const bs_source_kind kinds[] = {BS_SONARR, BS_RADARR};
+        for (size_t i = 0; i < 2 && !core->sync_outcome; i++) {
+            bs_source_kind k = kinds[i];
+            if (core->sync_error[k])
+                core->sync_outcome = bs_xasprintf("%s: %s", bs_source_name(k), core->sync_error[k]);
+            else if (!core->synced[k])
+                core->sync_outcome = bs_xasprintf("%s: no sync was stored.", bs_source_name(k));
+        }
+    }
+    if (why)
+        *why = core->sync_outcome;
+    return !core->sync_outcome;
+}
 
 bool bs_core_grid_saved(bs_core *core, const char *grid, bool *az, const char **sort_label, bool *unwatched_only)
 {

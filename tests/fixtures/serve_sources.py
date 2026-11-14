@@ -31,7 +31,8 @@ clearlogo, Movie 3's poster is a WebP, Movie 7's fanart is smaller than the
 backdrop, and Movie 11's poster download fails (HTTP 500: the card keeps
 its placeholder). Series (Sonarr ids 101 and up) get sonarr/art/: their own
 poster (Borrowed Time has none, and Echo Valley's fails with HTTP 500), one
-of three landscape fanarts, and a clearlogo for four of them.
+of three landscape fanarts, and a clearlogo for four of them. An image is
+the Series' when its id is a Series id, else the Movie's (copies included).
 --slow-art <ms> delays each image, to watch posters fade in.
 
 /api/v3/history/since (the quick check) answers [] for both sources, so a
@@ -96,6 +97,9 @@ def main():
     art = os.path.join(HERE, "radarr", "art")
     sonarr_art = os.path.join(HERE, "sonarr", "art")
     series, episodes = sonarr_fixture.build()
+    # Told apart by membership, not by range: --copies gives Movies ids
+    # 1001 and up, above the Series' 101 and up.
+    series_ids = {s["id"] for s in series}
     episode_bodies = {sid: json.dumps(eps).encode() for sid, eps in episodes.items()}
 
     def series_art_file(series_id, kind):
@@ -152,7 +156,7 @@ def main():
                 if args.slow_art:
                     time.sleep(args.slow_art / 1000)
                 cover_id = int(cover.group(1))
-                if cover_id >= sonarr_fixture.FIRST_ID:
+                if cover_id in series_ids:
                     found = series_art_file(cover_id, cover.group(2))
                     folder, name = found if found else (None, None)
                 else:

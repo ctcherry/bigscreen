@@ -35,7 +35,10 @@
 #     flock -o $BIGSCREEN_BENCH_LOCK (default $XDG_RUNTIME_DIR/bigscreen-bench.lock);
 #   - writes a fixture config (hwdec=no, vd-lavc-threads=4, log_level debug)
 #     whose [[path_map]] sends every fixture file to the clip, in private XDG
-#     folders; never reads your config or media;
+#     folders; never reads your config or media; KWin and bigscreen get a
+#     private XDG_RUNTIME_DIR (0700, short for the socket path limit; only
+#     the audio sockets linked in), so a bigscreen already open on the
+#     desktop neither holds the run's instance lock nor gets raised;
 #   - runs bigscreen on the NVIDIA GPU through PRIME offload
 #     (__EGL_VENDOR_LIBRARY_FILENAMES) when there is one, else DRI_PRIME=1 on
 #     an AMD GPU; if the GL renderer is neither NVIDIA nor AMD, mpv never
@@ -46,13 +49,14 @@
 #     shim holds the loop at the display switch, the first frame comes, and
 #     BIGSCREEN_SCREENSHOT quits --quit-after-ms after the actions (during
 #     playback). The log must say "the stop ended", not "didn't finish
-#     stopping". Watchdog: no first frame within 20 s of the Play, or no exit
-#     within 15 s of the quit, is a hang: the threads are dumped with
-#     eu-stack (or gdb) into the run folder, and the process is killed.
+#     stopping", and bigscreen must exit 0 (a crash after the stop line
+#     fails the round). Watchdog: no first frame within 20 s of the Play,
+#     or no exit within 15 s of the quit, is a hang: the threads are dumped
+#     with eu-stack (or gdb) into the run folder, and the process is killed.
 #
-# Prints a table per round; exit 0 when every round's stop ended, 1 on any
-# hang, abandon or failed round, 77 when DR can't be exercised, 2 on a setup
-# error.
+# Prints a table per round; exit 0 when every round's stop ended and every
+# round exited 0, 1 on any hang, abandon or failed round, 77 when DR can't
+# be exercised, 2 on a setup error.
 #
 # Usage: tools/check-mpv-dr.sh [--bin PATH] [--rounds N] [--cpus LIST|all]
 #            [--hold-ms MS] [--quit-hold-ms MS] [--stop-hold-ms MS] [--quit-after-ms MS]
@@ -115,7 +119,7 @@ BIN=$(realpath "$BIN")
 # ---- The run folder and the teardown ----------------------------------------
 RUN=$(mktemp -d "${TMPDIR:-/tmp}/bigscreen-dr.XXXXXX") || die "can't make a temp folder"
 PIDS=$RUN/pids
-DRS= FX= BP=
+DRS= FX= BP= RT=
 kill_tree_of_run() { # bigscreen: the supervisor and its forked app
     [ -n "$BP" ] || return 0
     local c
@@ -134,6 +138,7 @@ cleanup() {
         wait "$DRS" 2>/dev/null
     fi
     if [ -n "$FX" ]; then kill "$FX" 2>/dev/null; wait "$FX" 2>/dev/null; fi
+    [ -n "$RT" ] && rm -rf "$RT"
     if [ $KEEP = 1 ]; then echo "check-mpv-dr: kept $RUN" >&2; else rm -rf "$RUN"; fi
     [ $CLEAN_CACHE = 1 ] && rm -rf "$CACHE"
 }
@@ -172,22 +177,24 @@ mc_start_fixture "$ROOT" "$RUN/fixture.log" || die "the fixture didn't start (se
 echo "fixture $FX" >>"$PIDS"
 X=$RUN/xdg
 mkdir -p "$X/config" "$X/data" "$X/cache" "$X/state" "$RUN/share"
+SOCK=bs-drcheck-$$
+mc_runtime_dir "$SOCK" || die "can't make a private runtime dir"
 CFG=$RUN/config.toml
 mc_config "$CFG" "$PORT" "$RUN/share/movies" "$RUN/share/tv"
 mc_link_share "$PORT" "$RUN/share" "$CLIP" || die "couldn't list the fixture's files"
-XDG_ENV=(XDG_CONFIG_HOME=$X/config XDG_DATA_HOME=$X/data XDG_CACHE_HOME=$X/cache XDG_STATE_HOME=$X/state)
+XDG_ENV=(XDG_CONFIG_HOME=$X/config XDG_DATA_HOME=$X/data XDG_CACHE_HOME=$X/cache XDG_STATE_HOME=$X/state
+         XDG_RUNTIME_DIR=$RT)
 env "${XDG_ENV[@]}" "$BIN" --config "$CFG" --sync-once >"$RUN/sync.log" 2>&1 || die "--sync-once failed (see $RUN/sync.log; --keep keeps it)"
 cp -a "$X/data" "$RUN/data.pristine"
 cp -a "$X/state" "$RUN/state.pristine"
 
 # ---- The nested KWin ------------------------------------------------------------
-SOCK=bs-drcheck-$$
-dbus-run-session -- sh -c 'exec env -u WAYLAND_DISPLAY -u DISPLAY kwin_wayland --virtual --width 1920 --height 1080 --socket "$1" --no-lockscreen' \
+XDG_RUNTIME_DIR=$RT dbus-run-session -- sh -c 'exec env -u WAYLAND_DISPLAY -u DISPLAY kwin_wayland --virtual --width 1920 --height 1080 --socket "$1" --no-lockscreen' \
     sh "$SOCK" >"$RUN/kwin.log" 2>&1 &
 DRS=$!
 echo "dbus-run-session $DRS" >>"$PIDS"
-for i in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/$SOCK" ] && break; sleep 0.1; done
-[ -S "$XDG_RUNTIME_DIR/$SOCK" ] || die "the nested KWin didn't start (see $RUN/kwin.log)"
+for i in $(seq 100); do [ -S "$RT/$SOCK" ] && break; sleep 0.1; done
+[ -S "$RT/$SOCK" ] || die "the nested KWin didn't start (see $RUN/kwin.log)"
 
 # ---- The rounds ------------------------------------------------------------------
 PIN=()
@@ -268,17 +275,7 @@ for r in $(seq "$ROUNDS"); do
         stop="ABANDONED ($(grep -o "didn't finish stopping within [0-9.]* s" "$LOG" | head -1 | sed 's/.*within //'))"
     fi
     [ -z "$stop" ] && stop="no stop line"
-    verdict=ok
-    if [ -n "$hang" ]; then verdict="HANG: $hang (threads: stack-$r.txt)"
-    elif [[ $stop == ABANDONED* ]]; then verdict=ABANDON
-    elif [ -z "$tff" ]; then verdict="FAIL: no first frame"
-    elif [ -z "$tquit" ] || [ "$(awk -v a="$tff" -v b="$tquit" 'BEGIN{print (b > a)}')" != 1 ]; then verdict="FAIL: quit not during playback"
-    elif [ "$stop" = "no stop line" ]; then verdict="FAIL: no stop line"
-    elif [ "$HOLD_MS" -gt 0 ] && ! grep -q '^### loop_hold: .* at the display switch' "$LOG"; then
-        verdict="FAIL: the shim never held the loop at the display switch"
-    elif [ "$QUIT_HOLD_MS" -gt 0 ] && ! grep -q '^### loop_hold: .* at the closing stop' "$LOG"; then
-        verdict="FAIL: the shim never held the loop before the closing stop"
-    fi
+    mc_dr_verdict "$LOG" "$r"
     [ "$verdict" = ok ] && OKS=$((OKS + 1)) || FAILS=$((FAILS + 1))
     printf '%-5s %-5s %-4s %-11s %-10s %-26s %-6s %s\n' "$r" "$holds" "$dr" "$ff" "$qe" "$stop" "$code" "$verdict"
 done

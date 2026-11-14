@@ -683,6 +683,55 @@ static void case_fb_grows_thread(void)
     rgl_upload_contexts = false;
 }
 
+/* The rest of UR-5 (Codex UG04), on the loop-upload path: the art's load
+ * is back and its upload has begun at 1280x720 when the framebuffer grows.
+ * A backdrop with a 1 ms budget is part way up (tc->cur); a poster with a
+ * 50 ms budget goes up whole and waits on that frame's fence. Either way it is neither E_READY nor
+ * E_DECODED, which set_framebuffer refits, and it must still end at the
+ * new size. */
+static void fb_grows_uploading(bs_art_variant v, double budget)
+{
+    bs_textures *tc = new_textures();
+    bs_textures_set_framebuffer(tc, 1280, 720);
+    bs_textures_begin_frame(tc, now_ms(), 3.0);
+    CHECK(bs_textures_get(tc, "in-flight", v) == NULL);
+    bs_textures_end_frame(tc);
+    glFinish();
+    /* the load comes back (no frame takes it yet) */
+    double t0 = now_ms();
+    while (!bs_textures_uploads_pending(tc) && now_ms() - t0 < 2000)
+        usleep(2000);
+    CHECK(bs_textures_uploads_pending(tc));
+    /* the frame that starts its upload, still at 1280x720 */
+    bs_textures_begin_frame(tc, now_ms(), budget);
+    CHECK(bs_textures_get(tc, "in-flight", v) == NULL);
+    bs_textures_end_frame(tc);
+    glFinish();
+    int w = 0, w_later = 0;
+    for (int f = 0; f < 120; f++) {
+        bs_textures_set_framebuffer(tc, 3840, 2160);
+        bs_textures_begin_frame(tc, now_ms(), 3.0);
+        const bs_texture *t = bs_textures_get(tc, "in-flight", v);
+        if (t)
+            w = t->w;
+        t = bs_textures_get(tc, "asked-at-3840", v);
+        if (t)
+            w_later = t->w;
+        bs_textures_end_frame(tc);
+        glFinish();
+        usleep(8000);
+    }
+    fprintf(stderr, "  budget %.0f ms: the art whose upload began at 1280x720 is %d px wide after 120 frames at "
+                    "3840x2160; one asked for at 3840x2160 is %d px\n",
+            budget, w, w_later);
+    CHECK(w_later > 0);
+    CHECK_INT(w, w_later);
+    bs_textures_destroy(tc);
+}
+
+static void case_fb_grows_uploading(void) { fb_grows_uploading(BS_ART_BACKDROP, 1.0); }
+static void case_fb_grows_fenced(void) { fb_grows_uploading(BS_ART_CARD, 50.0); }
+
 /* ---- textures.c: a file that won't decode vs no file (UR-13) ---------------- */
 
 static void case_bad_file(void)
@@ -836,6 +885,8 @@ static const gl_case cases[] = {
     {"atlas_full", case_atlas_full, NULL},
     {"fb_grows", case_fb_grows, NULL},
     {"fb_grows_thread", case_fb_grows_thread, NULL},
+    {"fb_grows_uploading", case_fb_grows_uploading, NULL},
+    {"fb_grows_fenced", case_fb_grows_fenced, NULL},
     {"bad_file", case_bad_file, NULL},
     {"pool_bytes", case_pool_bytes, NULL},
     {"home_shown_first", case_home_shown_first, NULL},

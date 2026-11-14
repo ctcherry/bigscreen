@@ -7,11 +7,16 @@
  * `bigscreen keys` (a window that runs until it is closed), writes its own
  * pid and temp folder to <file>, and exits at once without cleaning up, as
  * a failed CHECK's exit or a crash would. Then nothing it started may still
- * be running. */
+ * be running.
+ *
+ * A temp folder with a non-ASCII name (an account named "Zoë") works under
+ * any ANSI code page: the harness writes and reads its files by their
+ * UTF-8 names, and bigscreen opens the same file. */
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 #include <windows.h>
 #include <tlhelp32.h>
 
@@ -125,10 +130,79 @@ static void test_a_test_that_dies_takes_its_children_with_it(void)
     cli_env_free(env);
 }
 
+/* Points TMP and TEMP at <temp>\bigscreen-Zoë-<pid> (made here) and
+ * returns it; restore_temp undoes both. */
+static wchar_t old_tmp[MAX_PATH + 1], old_temp[MAX_PATH + 1];
+static DWORD had_tmp, had_temp;
+
+static wchar_t *non_ascii_temp(void)
+{
+    wchar_t base[MAX_PATH + 1];
+    DWORD n = GetTempPathW(MAX_PATH + 1, base);
+    if (n == 0 || n > MAX_PATH) {
+        fprintf(stderr, "GetTempPathW failed\n");
+        exit(99);
+    }
+    wchar_t *dir = bs_xmalloc((MAX_PATH + 1) * sizeof *dir);
+    swprintf(dir, MAX_PATH + 1, L"%lsbigscreen-Zo\u00eb-%lu", base, (unsigned long)GetCurrentProcessId());
+    if (!CreateDirectoryW(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        fprintf(stderr, "CreateDirectoryW failed: %lu\n", (unsigned long)GetLastError());
+        exit(99);
+    }
+    had_tmp = GetEnvironmentVariableW(L"TMP", old_tmp, MAX_PATH + 1);
+    had_temp = GetEnvironmentVariableW(L"TEMP", old_temp, MAX_PATH + 1);
+    SetEnvironmentVariableW(L"TMP", dir);
+    SetEnvironmentVariableW(L"TEMP", dir);
+    return dir;
+}
+
+static void restore_temp(wchar_t *dir)
+{
+    SetEnvironmentVariableW(L"TMP", had_tmp ? old_tmp : NULL);
+    SetEnvironmentVariableW(L"TEMP", had_temp ? old_temp : NULL);
+    RemoveDirectoryW(dir);
+    free(dir);
+}
+
+static bool exists_utf8(const char *path)
+{
+    wchar_t w[MAX_PATH * 2];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, MAX_PATH * 2))
+        return false;
+    for (wchar_t *p = w; *p; p++)
+        if (*p == L'/')
+            *p = L'\\';
+    return GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES;
+}
+
+static void test_a_non_ascii_temp_folder_works(void)
+{
+    fprintf(stderr, "ANSI code page %u\n", GetACP());
+    wchar_t *dir = non_ascii_temp();
+    cli_env *env = cli_env_new();
+    CHECK_CONTAINS(env->root, "bigscreen-Zo\xc3\xab-");
+    char *config = cli_env_write(env, "caf\xc3\xa9/r\xc3\xa9glages.toml", "[sonarr\n", 0600);
+    CHECK(exists_utf8(config)); /* under its own name, not its ANSI reading */
+    char *back = cli_read_file(config);
+    CHECK_STR(back, "[sonarr\n");
+    free(back);
+    cli_result r = cli_run(env, "--check", "--config", config, NULL);
+    CHECK_INT(r.exit_code, 1); /* bigscreen read the same file: a TOML error */
+    CHECK_CONTAINS(r.err, "r\xc3\xa9glages.toml");
+    cli_result_free(&r);
+    free(config);
+    char *root = bs_xstrdup(env->root);
+    cli_env_free(env);
+    CHECK(!exists_utf8(root));
+    free(root);
+    restore_temp(dir);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "--orphan") == 0)
         return orphan(argv[2]);
     RUN(test_a_test_that_dies_takes_its_children_with_it);
+    RUN(test_a_non_ascii_temp_folder_works);
     return test_report();
 }

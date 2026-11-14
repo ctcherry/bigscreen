@@ -1,13 +1,12 @@
 /*
  * The core test harness's OS calls on Windows; see harness_os.h. The fake
  * fs wraps the real Win32 fs port (src/platform/fs_win32.c). The temp tree
- * is the harness's own, with an ASCII name, so the UCRT's narrow _mkdir is
- * enough to make it.
+ * is found and made through the wide calls and named in UTF-8, as the fs
+ * port takes it, so a TEMP with a non-ASCII name (an account named "Zoë")
+ * works whatever the ANSI code page.
  */
 #include "harness_os.h"
 
-#include <direct.h>
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,11 +23,16 @@ static unsigned temp_counter;
 
 char *harness_os_temp_root(void)
 {
-    char base[MAX_PATH + 1];
-    DWORD n = GetTempPathA(sizeof base, base);
+    wchar_t wbase[MAX_PATH + 1];
+    DWORD n = GetTempPathW(MAX_PATH + 1, wbase);
     if (n == 0 || n > MAX_PATH) {
-        fprintf(stderr, "GetTempPathA failed\n");
+        fprintf(stderr, "GetTempPathW failed\n");
         exit(99); /* Meson treats 99 as a hard error */
+    }
+    char *base = bs_win32_utf8(wbase);
+    if (!base) {
+        fprintf(stderr, "temp path isn't UTF-16\n");
+        exit(99);
     }
     for (char *p = base; *p; p++)
         if (*p == '\\')
@@ -42,24 +46,30 @@ char *harness_os_temp_root(void)
      * into this tree. fs_win32 takes a drive-less path as Windows does. */
     const char *rooted = base;
     if (base[0] && base[1] == ':' && base[2] == '/') {
-        char drive[4] = {base[0], ':', '\\', '\0'};
-        if (!SetCurrentDirectoryA(drive)) {
-            fprintf(stderr, "SetCurrentDirectoryA %s failed\n", drive);
+        wchar_t drive[4] = {wbase[0], L':', L'\\', L'\0'};
+        if (!SetCurrentDirectoryW(drive)) {
+            fprintf(stderr, "SetCurrentDirectoryW %c: failed\n", base[0]);
             exit(99);
         }
         rooted = base + 2;
     }
+    DWORD err = 0;
     for (int attempt = 0; attempt < 100; attempt++) {
         char *root = bs_xasprintf("%sbigscreen-test-%lu-%u", rooted, (unsigned long)GetCurrentProcessId(),
                                   temp_counter++);
-        if (_mkdir(root) == 0)
+        wchar_t *w = bs_win32_wide_path(root);
+        BOOL made = w && CreateDirectoryW(w, NULL);
+        err = w ? GetLastError() : ERROR_INVALID_NAME;
+        free(w);
+        if (made) {
+            free(base);
             return root;
-        int err = errno;
+        }
         free(root);
-        if (err != EEXIST)
+        if (err != ERROR_ALREADY_EXISTS)
             break;
     }
-    perror("temp root");
+    fprintf(stderr, "temp root: Win32 error %lu\n", (unsigned long)err);
     exit(99);
 }
 

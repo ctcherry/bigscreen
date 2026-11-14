@@ -68,6 +68,10 @@ core_tests = [
   'test_tracks',
   'test_util',
 ]
+# The harness's own temp tree under a non-ASCII TEMP (Windows only).
+if host_system == 'windows'
+  core_tests += ['test_core_harness_win32']
+endif
 
 # Core tests that do much more work than the rest get longer than meson's
 # 30 s: under the sanitizers on a busy box (Wine beside them in check.sh)
@@ -713,6 +717,24 @@ if host_system == 'linux'
     suite: 'tools',
     timeout: 60,
   )
+  # The check-mpv scripts' verdicts on canned logs (Codex BX-1, BX-2) and
+  # check-mpv-dr.sh's private runtime dir (BX-7): the scripts themselves
+  # need a GPU, Wine and a nested KWin.
+  test('test_mpv_check_verdict', find_program('bash'),
+    args: [files('tools/test_mpv_check_verdict.sh'), meson.project_source_root() / 'tools' / 'mpv-check-common.sh'],
+    suite: 'tools',
+    timeout: 30,
+  )
+  # tests/fixtures/serve_sources.py serves a --copies Movie's art from
+  # Radarr's folder, not Sonarr's (Codex BX-6). Only where python3 is.
+  python3 = find_program('python3', required: false)
+  if python3.found()
+    test('test_serve_sources', python3,
+      args: ['-B', files('tools/test_serve_sources.py'), files('fixtures/serve_sources.py')],
+      suite: 'tools',
+      timeout: 60,
+    )
+  endif
 
   smoke_sh = find_program('e2e/smoke.sh')
   foreach scenario : ['browse', 'play-stop', 'pointer-window']

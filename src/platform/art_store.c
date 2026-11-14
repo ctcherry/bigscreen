@@ -175,12 +175,19 @@ static void enqueue(bs_art_store *s, const char *key, bs_art_variant v, const un
 }
 
 /* Imports items (data NULL: read from the file; else only if the file is
- * still there), under the import lock. False if the store refused them. */
+ * still there), under the import lock. False if the store refused them.
+ * Frees every item's data on every path, a fallen store's too: the callers
+ * have taken the items off the queue (Codex PX-8). */
 static bool import_items(bs_art_store *s, bs_art_item *items, size_t n)
 {
     bs_art_backend *b = live(s);
-    if (!b)
+    if (!b) {
+        for (size_t i = 0; i < n; i++) {
+            free(items[i].data);
+            items[i].data = NULL;
+        }
         return false;
+    }
     pthread_mutex_lock(&s->import_lock);
     size_t keep = 0;
     for (size_t i = 0; i < n; i++) {

@@ -2,6 +2,7 @@
  * with a ✓/✗ per root folder, against fake sources and a temp share tree.
  * The share discovery itself (mapped drives, host shares) is PC-only; the
  * core tests cover its policy with a fake list (test_path_suggest.c). */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -256,11 +257,22 @@ static void test_control_characters_in_a_root_folder(void)
  * sources' hosts' shares, a host given as an IP by its name first. Wine has
  * none to find, so this only proves the discovery runs and reports
  * cleanly; the PC run (skip notes for shares it can't open) is in the
- * hardware checklist. On Linux it would search the real /var/mnt, so it is skipped. */
+ * hardware checklist (W6). It looks at the account's real drives (the
+ * test's USERPROFILE and APPDATA don't hide them from WNetOpenEnum): on a
+ * PC with mapped or remembered shares it would probe and search them, with
+ * the OS's timeouts for one that is offline. So it runs only with
+ * BIGSCREEN_TEST_REAL_SHARES=1. On Linux it would search the real
+ * /var/mnt, so it is skipped there always. */
 static void test_without_share_root_on_windows(void)
 {
     if (cli_path_style() != BS_PATH_WINDOWS)
         return;
+    const char *real = getenv("BIGSCREEN_TEST_REAL_SHARES");
+    if (!real || strcmp(real, "1") != 0) {
+        fprintf(stderr, "skip test_without_share_root_on_windows: set BIGSCREEN_TEST_REAL_SHARES=1 to search "
+                        "this account's real shares\n");
+        return;
+    }
     sources_fixture f;
     sources_fixture_init(&f);
     write_sources_config(&f);

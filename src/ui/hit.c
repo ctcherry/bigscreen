@@ -57,15 +57,30 @@ static void add_hit(bs_pointer_target t, bs_rect r, int edge)
 
 static void add(bs_pointer_target t, bs_rect r) { add_hit(t, r, 0); }
 
+/* Which of the n sections at `sections` `section` is, or -1. Found by
+ * equality: comparing pointers into different arrays with < or >= is
+ * undefined in C (Codex UG08), and the overlay's sections are a separate
+ * allocation from the content's. There are at most a handful. */
+static int section_index(const bs_model_section *section, const bs_model_section *sections, size_t n)
+{
+    for (size_t i = 0; sections && i < n; i++)
+        if (section == &sections[i])
+            return (int)i;
+    return -1;
+}
+
 void bs_hit_item(const bs_screen_model *model, const bs_model_section *section, int item, bs_rect r)
 {
     if (!section || item < 0)
         return;
-    const bs_model_section *c = model->sections, *o = model->overlay.sections;
-    if (c && section >= c && section < c + model->section_count)
-        add((bs_pointer_target){.overlay = false, .section = (int)(section - c), .item = item}, r);
-    else if (o && section >= o && section < o + model->overlay.section_count)
-        add((bs_pointer_target){.overlay = true, .section = (int)(section - o), .item = item}, r);
+    int i = section_index(section, model->sections, model->section_count);
+    if (i >= 0) {
+        add((bs_pointer_target){.overlay = false, .section = i, .item = item}, r);
+        return;
+    }
+    i = section_index(section, model->overlay.sections, model->overlay.section_count);
+    if (i >= 0)
+        add((bs_pointer_target){.overlay = true, .section = i, .item = item}, r);
 }
 
 void bs_hit_rail(int entry, bs_rect r) { add((bs_pointer_target){.section = BS_TARGET_RAIL, .item = entry}, r); }
@@ -91,10 +106,10 @@ void bs_view_to_canvas(bs_view view, float px, float py, float *x, float *y)
 
 void bs_hit_edge(const bs_screen_model *model, const bs_model_section *section, int dir, int item, bs_rect r)
 {
-    const bs_model_section *c = model->sections;
-    if (!section || !dir || item < 0 || !c || section < c || section >= c + model->section_count)
+    int i = section ? section_index(section, model->sections, model->section_count) : -1;
+    if (!dir || item < 0 || i < 0)
         return;
-    add_hit((bs_pointer_target){.overlay = false, .section = (int)(section - c), .item = item}, r, dir < 0 ? -1 : 1);
+    add_hit((bs_pointer_target){.overlay = false, .section = i, .item = item}, r, dir < 0 ? -1 : 1);
 }
 
 bs_pointer_edge bs_hits_find_edge(float x, float y, bool overlay_active, uint64_t revision)

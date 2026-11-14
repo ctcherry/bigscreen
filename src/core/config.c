@@ -1033,6 +1033,33 @@ bs_config_result *bs_config_load(const bs_fs_port *fs, const char *home, const c
     return result;
 }
 
+char *bs_toml_basic_string(const char *s)
+{
+    /* Each byte takes at most 6 (\uXXXX), plus the quotes and the NUL. */
+    char *out = bs_xmalloc(6 * strlen(s) + 3), *q = out;
+    *q++ = '"';
+    for (const char *p = s; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '"' || c == '\\') {
+            *q++ = '\\';
+            *q++ = (char)c;
+        } else if (c == '\n') {
+            *q++ = '\\';
+            *q++ = 'n';
+        } else if (c == '\t') {
+            *q++ = '\\';
+            *q++ = 't';
+        } else if (c < 0x20 || c == 0x7f) {
+            q += snprintf(q, 7, "\\u%04X", (unsigned)c);
+        } else {
+            *q++ = (char)c;
+        }
+    }
+    *q++ = '"';
+    *q = '\0';
+    return out;
+}
+
 void bs_config_result_free(bs_config_result *result)
 {
     if (!result)
