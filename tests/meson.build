@@ -87,6 +87,18 @@ foreach name : core_tests
   test(name, exe, suite: 'core', timeout: core_test_timeouts.get(name, 30))
 endforeach
 
+# Ticket 168: after the frame-callback wait, a held key's repeat waits for
+# the next pass while a first press reaches the frame: the core driven
+# with loop_rules (src/ui/loop_rules.c, pure) as loop.c calls it.
+test('test_post_wait',
+  executable('test_post_wait', files('core/test_post_wait.c'),
+    include_directories: src_inc,
+    link_with: test_support_core,
+    dependencies: [test_support_core_dep, sqlite_dep, ui_math_dep],
+  ),
+  suite: 'core',
+)
+
 # Ticket 63: the core's focus moves through the Movies grid's motion
 # (src/ui/grid_motion.c, pure): at rest the ring sits exactly on a card.
 test('test_bench_home',
