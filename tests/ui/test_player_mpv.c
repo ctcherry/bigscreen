@@ -161,6 +161,9 @@ static void test_a_file_loads_and_reports_its_first_frame(void)
     CHECK_NUM(events[2].fps, 23.976, 0.0005);
     for (size_t i = 0; i < event_count; i++)
         CHECK_INT(events[i].load_id, 1); /* each says which load it is about */
+    fake_mpv_push_string("hwdec-current", "vaapi"); /* the first-frame line waits for it */
+    drain();
+    CHECK_INT(event_count, 3);
     CHECK_CONTAINS(log_text, "first frame: 1080p");
     CHECK_CONTAINS(log_text, "started in");
     fake_mpv_push_double("display-fps", 60.0);
@@ -344,10 +347,34 @@ static void test_the_first_frame_line_uses_the_observed_hwdec(void)
     CHECK_CONTAINS(log_text, "hwdec-current=vaapi-copy");
     CHECK_INT(fake_mpv_reads_of("hwdec-current"), 0);
     end();
-    /* None observed yet: "?". */
+    /* The value after the first frame (as under Wine): the line waits for
+     * it and carries it. */
     begin(BS_LOG_INFO);
     play("/films/a.mkv", 1);
-    CHECK_CONTAINS(log_text, "hwdec-current=?");
+    CHECK_INT(log_lines_with("first frame: "), 0);
+    fake_mpv_push_string("hwdec-current", "d3d11va-copy");
+    drain();
+    CHECK_INT(log_lines_with("first frame: "), 1);
+    CHECK_CONTAINS(log_text, "first frame: 1080p, transfer ");
+    CHECK_CONTAINS(log_text, "hwdec-current=d3d11va-copy, video-sync=display-resample");
+    /* The next file doesn't inherit it: its line waits for its own. */
+    CHECK_INT(load("/films/b.mkv"), 0);
+    loaded_as(2);
+    fake_mpv_push_playback_restart();
+    drain();
+    CHECK_INT(log_lines_with("first frame: "), 1);
+    fake_mpv_push_string("hwdec-current", "no");
+    drain();
+    CHECK_INT(log_lines_with("first frame: "), 2);
+    CHECK_CONTAINS(log_text, "hwdec-current=no, ");
+    end();
+    /* None ever observed: "?" at the file's end. */
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    fake_mpv_push_end_file(1, MPV_END_FILE_REASON_EOF, 0);
+    drain();
+    CHECK_INT(log_lines_with("first frame: "), 1);
+    CHECK_CONTAINS(log_text, "hwdec-current=?, ");
     end();
 }
 
