@@ -5,8 +5,12 @@
  * both upload paths (the loop thread, and the upload thread on a shared
  * EGL context). It checks nothing itself: it is for the sanitizer builds
  * (-Db_sanitize=address,undefined, or thread), which fail it on a memory
- * error, a leak in our code or a data race. Offscreen like test_render_gl
- * (render_gl_support.c); exits 77 (skipped) without an EGL device.
+ * error, a leak in our code or a data race. It checks only that the
+ * upload thread ran where it says so: its context made current and
+ * uploads on it, in every thread round and in the churn (Codex R2T-4);
+ * without EGL_KHR_surfaceless_context those are skipped, with a line.
+ * Offscreen like test_render_gl (render_gl_support.c); exits 77 (skipped)
+ * without an EGL device.
  *
  * Then 200 caches made and destroyed with the upload thread (its start-up
  * and shutdown). Arguments: rounds per upload path (default 3), then a
@@ -15,9 +19,11 @@
 #include <epoxy/gl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "core/log.h"
 #include "render_gl_support.h"
 #include "ui/textures.h"
 
@@ -26,6 +32,35 @@ static double now_ms(void)
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
+}
+
+/* Uploads on the upload thread, from the line each cache logs when it is
+ * destroyed. */
+static atomic_long thread_uploads;
+static void log_sink(void *self, bs_log_level level, const char *module, const char *message)
+{
+    (void)self;
+    const char *p = strstr(message, "uploads (with mipmaps), ");
+    long n = 0;
+    if (p && sscanf(p, "uploads (with mipmaps), %ld on the upload thread", &n) == 1)
+        atomic_fetch_add(&thread_uploads, n);
+    if (level <= BS_LOG_WARN)
+        fprintf(stderr, "[%s] %s\n", module, message);
+}
+
+static int failures;
+
+/* After a round or the churn with the upload thread: the thread started
+ * (its context made current) and uploaded, not a fallback to loop uploads. */
+static void check_thread_ran(const char *what, int contexts_before, long uploads_before)
+{
+    int contexts = atomic_load(&rgl_thread_contexts) - contexts_before;
+    long uploads = atomic_load(&thread_uploads) - uploads_before;
+    fprintf(stderr, "%s: %d upload contexts made current, %ld uploads on the upload thread\n", what, contexts, uploads);
+    if (contexts > 0 && uploads > 0)
+        return;
+    fprintf(stderr, "FAIL %s: the upload thread didn't run (fell back to loop uploads)\n", what);
+    failures++;
 }
 
 static void round_of(int r)
@@ -129,13 +164,31 @@ int main(int argc, char **argv)
         fprintf(stderr, "skipped: %s\n", why);
         return RGL_SKIP;
     }
+    bs_log_set_sink(log_sink, NULL);
+    bool thread = rgl_upload_thread_possible();
+    if (!thread)
+        fprintf(stderr, "upload thread rounds and the churn skipped: this EGL display has no "
+                        "EGL_KHR_surfaceless_context, so no upload thread\n");
     double t0 = now_ms();
+    char what[32];
     for (int r = 0; r < 2 * rounds; r++) {
         rgl_upload_contexts = r % 2 == 1; /* alternate: loop uploads, then the upload thread */
+        if (rgl_upload_contexts && !thread)
+            continue;
+        int contexts = atomic_load(&rgl_thread_contexts);
+        long uploads = atomic_load(&thread_uploads);
         round_of(r);
+        snprintf(what, sizeof what, "round %d", r);
+        if (rgl_upload_contexts)
+            check_thread_ran(what, contexts, uploads);
     }
-    churn();
+    if (thread) {
+        int contexts = atomic_load(&rgl_thread_contexts);
+        long uploads = atomic_load(&thread_uploads);
+        churn();
+        check_thread_ran("churn", contexts, uploads);
+    }
     rgl_close();
     fprintf(stderr, "%d rounds and the churn in %.1f s\n", 2 * rounds, (now_ms() - t0) / 1000);
-    return 0;
+    return failures ? 1 : 0;
 }

@@ -810,13 +810,36 @@ static void case_fb_grows(void)
     bs_textures_destroy(tc);
 }
 
+/* Whether the upload thread cases can run: without
+ * EGL_KHR_surfaceless_context textures.c falls back to loop uploads, so
+ * they say they are skipped instead of passing on the loop (Codex R2T-4). */
+static bool upload_thread_possible(void)
+{
+    if (rgl_upload_thread_possible())
+        return true;
+    fprintf(stderr, "  skipped: this EGL display has no EGL_KHR_surfaceless_context, so no upload thread\n");
+    return false;
+}
+
+/* After a cache made with the upload thread: its context was made current
+ * (the thread ran), not a fallback to loop uploads. */
+static void check_thread_ran(int contexts_before)
+{
+    int made = atomic_load(&rgl_thread_contexts) - contexts_before;
+    CHECK_AT(made > 0, __FILE__, __LINE__, "no upload context made current: the cache fell back to loop uploads");
+}
+
 /* The same with the upload thread (Linux's default): its finished uploads
  * come back as textures. */
 static void case_fb_grows_thread(void)
 {
+    if (!upload_thread_possible())
+        return;
+    int before = atomic_load(&rgl_thread_contexts);
     rgl_upload_contexts = true;
     case_fb_grows();
     rgl_upload_contexts = false;
+    check_thread_ran(before);
 }
 
 /* The rest of UR-5 (Codex UG04), on the loop-upload path: the art's load
@@ -959,7 +982,14 @@ static void too_small_load_asks_for_a_frame(bool thread)
 }
 
 static void case_too_small_load_asks_for_a_frame(void) { too_small_load_asks_for_a_frame(false); }
-static void case_too_small_load_asks_for_a_frame_thread(void) { too_small_load_asks_for_a_frame(true); }
+static void case_too_small_load_asks_for_a_frame_thread(void)
+{
+    if (!upload_thread_possible())
+        return;
+    int before = atomic_load(&rgl_thread_contexts);
+    too_small_load_asks_for_a_frame(true);
+    check_thread_ran(before);
+}
 
 /* Seven posters on screen in one frame: six with no file take the six
  * loader places, the seventh waits as E_WANTED. The six come back
