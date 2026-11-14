@@ -27,7 +27,8 @@
  * Notice keys: "source:<sonarr|radarr>" (also used by a failed sync),
  * "rootfolders:<source>", "pathmap:<source>:<folder or file>",
  * "sample:<source>:<folder>", and "media-share" (the Media Share isn't
- * available; ticket 21's Play probe raises and clears the same key).
+ * available; ticket 21's Play probe raises and clears the same key, with
+ * the same sentence: bs_fs_share_down_sentence).
  */
 #ifndef BS_BACKGROUND_CHECKS_H
 #define BS_BACKGROUND_CHECKS_H
