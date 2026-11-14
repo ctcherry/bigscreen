@@ -18,10 +18,21 @@
  *     refresh_mhz=60000
  *
  * `display` is the Display's name as the OS gives it (display_os.h): the
- * Wayland output name on Linux, the CCD friendly name on Windows. Markers
- * written before it was added carry `output=` (the Wayland output name)
- * instead, or no name at all; both are still read, and no name means the
- * default Display.
+ * Wayland output name on Linux, the CCD friendly name on Windows. Where
+ * the Display's id differs from it (Windows: the device), a `device=` line
+ * follows `display` with the id (Codex PX-3: two TVs of one model share a
+ * friendly name):
+ *
+ *     display=KYREL-AVR
+ *     device=\\.\DISPLAY2
+ *
+ * The Display is looked up by `device`, else (no such device any more, or
+ * a marker from before, with no `device` line) by `display`, which with
+ * two Displays of that name is the first Windows lists; putting a Display
+ * back that wasn't switched leaves it at its own desktop mode. Markers
+ * written before `display` was added carry `output=` (the Wayland output
+ * name) instead, or no name at all; both are still read, and no name means
+ * the default Display.
  *
  * Plain C over libc, like the rest of src/display/.
  */
@@ -37,6 +48,7 @@
 
 typedef struct bs_display_marker {
     char display[BS_DISPLAY_NAME_MAX]; /* "" = the default Display */
+    char device[BS_DISPLAY_NAME_MAX];  /* the Display's id where it differs from `display`; "" = none */
     int32_t width;
     int32_t height;
     int32_t refresh_mhz;

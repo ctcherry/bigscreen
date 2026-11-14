@@ -223,6 +223,57 @@ static void test_a_pump_that_loses_the_connection_while_waiting_says_lost(void)
     fc_stop(c);
 }
 
+/* Codex R2N-1: the read a mode request does first (ticket 128) takes in a
+ * removal of the very output it asks for, and the request then asks
+ * nothing. The removal must still reach the answer queue (and the loop's
+ * wake, when there is one), not wait in the library for later traffic. */
+static void test_a_failed_request_still_delivers_the_removal_it_read(void)
+{
+    fc *c = start_at("HDMI-A-2", 0);
+    bs_display_answers answers = {0};
+    bs_display_os *os = open_ok(&answers);
+    fc_output_remove(c, 0); /* in the socket, not read yet */
+    bs_display_os_mode m = {.width = 3840, .height = 2160, .refresh_mhz = 23976};
+    CHECK_INT(bs_display_os_set_mode(os, "HDMI-A-2", &m), 0);
+    bs_display_answer a = {0};
+    CHECK(bs_display_answers_take(&answers, &a) && a.kind == BS_DISPLAY_ANSWER_GONE);
+    CHECK_STR(a.display, "HDMI-A-2");
+    CHECK(!bs_display_answers_take(&answers, &a));
+    bs_display_os_close(os);
+    fc_stop(c);
+}
+
+/* Codex PX-4: an open with a deadline gives up on a compositor that
+ * accepts the connection and answers nothing, and works again once it
+ * answers. */
+static void test_an_open_with_a_deadline_gives_up_on_a_wedged_compositor(void)
+{
+    fc *c = start_at("HDMI-A-2", 0);
+    fc_pause(c);
+    setenv("WAYLAND_DISPLAY", sock, 1);
+    bs_display_answers answers = {0};
+    char *error = NULL;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    bs_display_os *os = bs_display_os_open_within(&answers, 200, &error);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+    CHECK(!os);
+    CHECK_STR(error ? error : "", "the Wayland compositor didn't answer within 200 ms");
+    CHECK(ms >= 200 && ms < 5000);
+    free(error);
+    bs_display_os_close(os);
+    fc_resume(c);
+    error = NULL;
+    os = bs_display_os_open_within(&answers, 5000, &error);
+    CHECK(os != NULL);
+    bs_display_os_info info;
+    CHECK(os && bs_display_os_current_mode(os, "HDMI-A-2", &info));
+    free(error);
+    bs_display_os_close(os);
+    fc_stop(c);
+}
+
 /* ---- The backstop over the real backend --------------------------------------- */
 
 /* A marker for HDMI-A-2 at 3840x2160@refresh_mhz in the run folder;
@@ -355,6 +406,8 @@ int main(void)
     RUN(test_wake_after_wakes_once_and_can_be_cancelled);
     RUN(test_a_pump_that_waits_returns_with_the_answer);
     RUN(test_a_pump_that_loses_the_connection_while_waiting_says_lost);
+    RUN(test_a_failed_request_still_delivers_the_removal_it_read);
+    RUN(test_an_open_with_a_deadline_gives_up_on_a_wedged_compositor);
     RUN(test_the_backstop_puts_a_leftover_mode_back);
     RUN(test_the_backstop_only_deletes_the_marker_when_the_mode_is_already_back);
     RUN(test_a_refused_restore_keeps_the_marker_and_gives_the_reason);

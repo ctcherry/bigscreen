@@ -52,7 +52,12 @@ static int64_t mono_ms(void)
 
 bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
 {
-    bs_display *d = bs_display_connect(NULL, error);
+    return bs_display_os_open_within(answers, -1, error);
+}
+
+bs_display_os *bs_display_os_open_within(bs_display_answers *answers, int timeout_ms, char **error)
+{
+    bs_display *d = bs_display_connect_within(NULL, timeout_ms, error);
     if (!d)
         return NULL;
     bs_display_os *os = calloc(1, sizeof *os);
@@ -92,6 +97,7 @@ bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_displ
     if (!bs_display_output_find(os->d, display, &o) || !o.enabled || o.current < 0)
         return false;
     *out = (bs_display_os_info){.mode_count = o.mode_count};
+    snprintf(out->id, sizeof out->id, "%s", o.name); /* the output name is both */
     snprintf(out->name, sizeof out->name, "%s", o.name);
     snprintf(out->description, sizeof out->description, "%s", o.description);
     const bs_display_os_mode *m = &o.modes[o.current];
@@ -113,9 +119,21 @@ bool bs_display_os_find_mode(bs_display_os *os, const char *display, const bs_di
     return true;
 }
 
+static size_t take_results(bs_display_os *os);
+
 uint32_t bs_display_os_set_mode(bs_display_os *os, const char *display, const bs_display_os_mode *mode)
 {
-    return bs_display_request_mode(os->d, display, mode->width, mode->height, mode->refresh_mhz);
+    uint32_t id = bs_display_request_mode(os->d, display, mode->width, mode->height, mode->refresh_mhz);
+    /* The request reads what has arrived first (ticket 128), and that may
+     * be our output going away, after which it asks nothing. The socket is
+     * then empty, so the watcher won't wake for it (Codex R2N-1): queue it
+     * now and wake the loop to drain it, on its next pass. */
+    if (take_results(os)) {
+        wake_fn wake = atomic_load(&os->wake);
+        if (wake)
+            wake();
+    }
+    return id;
 }
 
 /* KWin keeps no desktop mode of its own to go back to: ask for the one the
@@ -125,13 +143,16 @@ uint32_t bs_display_os_restore_desktop(bs_display_os *os, const char *display, c
     return bs_display_os_set_mode(os, display, old);
 }
 
-static void take_results(bs_display_os *os)
+/* Moves what the library has read into the answer queue; how many. */
+static size_t take_results(bs_display_os *os)
 {
+    size_t n = 0;
     bs_display_result r;
     while (bs_display_take_result(os->d, &r)) {
         bs_display_answer a = {.id = r.id, .applied = r.applied};
         snprintf(a.reason, sizeof a.reason, "%s", r.reason);
         bs_display_answers_push(os->answers, &a);
+        n++;
     }
     /* Outputs gone and back (ticket 17). */
     bs_display_change c;
@@ -139,7 +160,9 @@ static void take_results(bs_display_os *os)
         bs_display_answer a = {.kind = c.back ? BS_DISPLAY_ANSWER_BACK : BS_DISPLAY_ANSWER_GONE};
         snprintf(a.display, sizeof a.display, "%s", c.name);
         bs_display_answers_push(os->answers, &a);
+        n++;
     }
+    return n;
 }
 
 int bs_display_os_pump(bs_display_os *os, uint32_t wait_id, int timeout_ms)
