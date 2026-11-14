@@ -109,7 +109,7 @@ enum {
     BS_WAKE_PLAYER = 1u << 3,  /* mpv: events, a new frame, the audio sink's answer */
     BS_WAKE_DISPLAY = 1u << 4, /* the Display adapter: answers, Display gone or back */
     BS_WAKE_RAISE = 1u << 5,   /* a second launch */
-    BS_WAKE_PADS = 1u << 6,    /* the pad watcher; on Windows WM_DEVICECHANGE */
+    BS_WAKE_PADS = 1u << 6,    /* the pad watcher; on Windows a HID WM_DEVICECHANGE */
     BS_WAKE_LOADER = 1u << 7,  /* the texture loaders and the upload thread: results for the pump */
     BS_WAKE_STARTUP = 1u << 8, /* cli.c: the shares thread answered (poll_core asks) */
     BS_WAKE_WINDOW = 1u << 9,  /* the OS's say on the window changed (window_os_win32.c) */

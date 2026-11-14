@@ -15,10 +15,14 @@
  * the Display then drops (ticket 18).
  *
  * Pads arriving (review finding UL-1): the same subclass takes
- * WM_DEVICECHANGE (registered for every device interface class, and the
- * DBT_DEVNODES_CHANGED broadcast every top-level window gets) and tells
- * the pad watcher (pad_watcher_win32.c), which wakes the loop to look for
- * new pads; SDL itself only notices them inside SDL_UpdateJoysticks.
+ * WM_DEVICECHANGE, registered for HID device interfaces, and tells the pad
+ * watcher (pad_watcher_win32.c), which wakes the loop to look for new
+ * pads; SDL itself only notices them inside SDL_UpdateJoysticks. Only a
+ * HID interface arriving or going counts (bs_pad_device_change_is_pad,
+ * ticket 224): every top-level window also gets broadcasts (volumes,
+ * ports, DBT_DEVNODES_CHANGED), and a TV and AVR cycling sent enough of
+ * them, when every interface class was registered, to show "pads 17" in
+ * the wakes line with no pad connected.
  *
  * Icons: SDL_RegisterApp sets only the class's icons, so WM_GETICON on the
  * window answered 0 for ICON_BIG, ICON_SMALL and ICON_SMALL2 (winbox).
@@ -35,6 +39,7 @@
  * has a caption and frame. */
 #include "ui/window_os.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,11 +63,43 @@ static const GUID console_display_state = {0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x
 struct bs_window_os {
     HWND hwnd;
     HPOWERNOTIFY power;
-    HDEVNOTIFY devices; /* WM_DEVICECHANGE for every device interface */
+    HDEVNOTIFY devices; /* WM_DEVICECHANGE for HID device interfaces */
     bool subclassed;
     bool display_off;
     bool minimized; /* as last read, for the log */
 };
+
+/* A WM_DEVICECHANGE: a hot-plug for the pad watcher only if it may be a
+ * pad (pad_poll_rules.h); anything else is logged and wakes nothing. */
+static void on_device_change(WPARAM wp, LPARAM lp)
+{
+    bs_device_change change = wp == DBT_DEVICEARRIVAL          ? BS_DEVICE_ARRIVED
+                              : wp == DBT_DEVICEREMOVECOMPLETE ? BS_DEVICE_REMOVED
+                              : wp == DBT_DEVNODES_CHANGED     ? BS_DEVICE_NODES_CHANGED
+                                                               : BS_DEVICE_OTHER;
+    const DEV_BROADCAST_HDR *hdr = (const DEV_BROADCAST_HDR *)lp;
+    bool is_interface = (change == BS_DEVICE_ARRIVED || change == BS_DEVICE_REMOVED) && hdr &&
+                     hdr->dbch_devicetype == DBT_DEVTYP_DEVICEINTERFACE &&
+                     hdr->dbch_size >= offsetof(DEV_BROADCAST_DEVICEINTERFACE_W, dbcc_name);
+    bs_device_class cls = {0};
+    if (is_interface) {
+        const GUID *g = &((const DEV_BROADCAST_DEVICEINTERFACE_W *)lp)->dbcc_classguid;
+        cls.d1 = (uint32_t)g->Data1;
+        cls.d2 = g->Data2;
+        cls.d3 = g->Data3;
+        memcpy(cls.d4, g->Data4, sizeof cls.d4);
+    }
+    if (bs_pad_device_change_is_pad(change, is_interface, &cls)) {
+        BS_LOG_D("ui", "device change 0x%04lx (HID): looking for pads", (unsigned long)wp);
+        bs_pad_watcher_device_changed();
+    } else if (is_interface) {
+        BS_LOG_D("ui", "device change 0x%04lx (class {%08lX-%04X-%04X-...}): not a pad", (unsigned long)wp,
+                 (unsigned long)cls.d1, cls.d2, cls.d3);
+    } else {
+        BS_LOG_D("ui", "device change 0x%04lx (type %ld): not a pad", (unsigned long)wp,
+                 hdr && change != BS_DEVICE_NODES_CHANGED ? (long)hdr->dbch_devicetype : -1L);
+    }
+}
 
 static LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
 {
@@ -83,10 +120,8 @@ static LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         }
     }
     if (msg == WM_DEVICECHANGE &&
-        (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE || wp == DBT_DEVNODES_CHANGED)) {
-        BS_LOG_D("ui", "device change 0x%04lx: looking for pads", (unsigned long)wp);
-        bs_pad_watcher_device_changed();
-    }
+        (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE || wp == DBT_DEVNODES_CHANGED))
+        on_device_change(wp, lp);
     if (msg == WM_NCDESTROY) {
         bs_pad_watcher_device_listener(false);
         RemoveWindowSubclass(hwnd, subclass_proc, id);
@@ -165,10 +200,15 @@ bs_window_os *bs_window_os_attach(SDL_Window *window)
         BS_LOG_W("ui", "can't follow the display's power (error %lu): frames may be drawn while it is off",
                  (unsigned long)GetLastError());
     if (w->subclassed) {
+        /* HID only, as SDL's own joystick thread: no other class can show
+         * SDL a new pad (pad_poll_rules.h). */
         DEV_BROADCAST_DEVICEINTERFACE_W filter = {.dbcc_size = sizeof filter,
                                                   .dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE};
-        w->devices = RegisterDeviceNotificationW(hwnd, &filter,
-                                                 DEVICE_NOTIFY_WINDOW_HANDLE | DEVICE_NOTIFY_ALL_INTERFACE_CLASSES);
+        filter.dbcc_classguid.Data1 = bs_device_class_hid.d1;
+        filter.dbcc_classguid.Data2 = bs_device_class_hid.d2;
+        filter.dbcc_classguid.Data3 = bs_device_class_hid.d3;
+        memcpy(filter.dbcc_classguid.Data4, bs_device_class_hid.d4, sizeof filter.dbcc_classguid.Data4);
+        w->devices = RegisterDeviceNotificationW(hwnd, &filter, DEVICE_NOTIFY_WINDOW_HANDLE);
     }
     if (w->devices)
         bs_pad_watcher_device_listener(true);

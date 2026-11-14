@@ -70,3 +70,22 @@ double bs_pad_poll_next_ms(const bs_pad_poll *p, const bs_pad_poll_in *in)
         next = earliest(next, p->recheck_ms[i]);
     return next;
 }
+
+const bs_device_class bs_device_class_hid = {0x4D1E55B2u, 0xF16F, 0x11CF, {0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30}};
+
+static bool same_class(const bs_device_class *a, const bs_device_class *b)
+{
+    if (a->d1 != b->d1 || a->d2 != b->d2 || a->d3 != b->d3)
+        return false;
+    for (int i = 0; i < 8; i++)
+        if (a->d4[i] != b->d4[i])
+            return false;
+    return true;
+}
+
+bool bs_pad_device_change_is_pad(bs_device_change change, bool is_interface, const bs_device_class *cls)
+{
+    if (change != BS_DEVICE_ARRIVED && change != BS_DEVICE_REMOVED)
+        return false;
+    return is_interface && cls && same_class(cls, &bs_device_class_hid);
+}

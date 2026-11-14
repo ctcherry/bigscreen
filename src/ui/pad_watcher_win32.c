@@ -6,7 +6,8 @@
  * Hot-plug (review finding UL-1): SDL finds a new pad only inside
  * SDL_UpdateJoysticks, after its own thread has raised a "devices changed"
  * flag 300 ms and 2 s after Windows' device message. The window's subclass
- * (window_os_win32.c) takes WM_DEVICECHANGE and reports it here; the loop
+ * (window_os_win32.c) takes WM_DEVICECHANGE and reports a HID device
+ * interface arriving or going here (ticket 224: no other); the loop
  * wakes, and checks again 350 ms and 2.1 s later (pad_poll_rules.h). With
  * no pad open the loop sleeps until then. Without the subclass the loop
  * falls back to its 3 s backstop poll while no pad is open. */
