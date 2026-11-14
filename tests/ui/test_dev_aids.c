@@ -40,6 +40,23 @@ static void test_a_list_resumes_after_a_wait(void)
     CHECK(bs_dev_next_token(&next) == NULL);
 }
 
+/* "repeat" (a soak run): the tokenised list gets its script back and
+ * starts again from its first token. */
+static void test_a_list_starts_over_at_repeat(void)
+{
+    const char *script = "select,wait:3000,repeat";
+    char list[32];
+    strcpy(list, script);
+    char *next = list;
+    for (int round = 0; round < 3; round++) {
+        CHECK(strcmp(bs_dev_next_token(&next), "select") == 0);
+        CHECK(strcmp(bs_dev_next_token(&next), "wait:3000") == 0);
+        CHECK(strcmp(bs_dev_next_token(&next), BS_DEV_REPEAT) == 0);
+        bs_dev_rewind(list, script, &next);
+    }
+    CHECK(strcmp(list, script) == 0);
+}
+
 static void test_an_empty_list_has_no_tokens(void)
 {
     char list[] = " , ";
@@ -74,6 +91,7 @@ int main(void)
     RUN(test_actions_alone_turn_the_dev_aids_on);
     RUN(test_tokens_split_at_commas_and_spaces);
     RUN(test_a_list_resumes_after_a_wait);
+    RUN(test_a_list_starts_over_at_repeat);
     RUN(test_an_empty_list_has_no_tokens);
     RUN(test_the_shot_delay_applies_with_or_without_actions);
     RUN(test_a_run_ends_on_a_settled_frame_after_its_shot);

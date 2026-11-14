@@ -20,6 +20,12 @@ bool bs_dev_aids_wanted(const char *screenshot_path, const char *actions);
  * resumed after a "wait:" would then start over. */
 char *bs_dev_next_token(char **next);
 
+/* "repeat" (a soak run, tests/e2e/soak.sh): the list starts over. buf is
+ * the tokenised copy of script (as long as it), which gets script back;
+ * *next is its first token again. */
+#define BS_DEV_REPEAT "repeat"
+void bs_dev_rewind(char *buf, const char *script, char **next);
+
 /* Whether the screenshot is due: with a delay (>= 0) once that many ms have
  * passed since the anchor (the moment the actions were sent, or with none
  * the first settled frame), on every screen; with no delay (< 0) as soon as
