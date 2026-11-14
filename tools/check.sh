@@ -7,7 +7,9 @@
 #                run: GCC's optimiser finds warnings (-Wnull-dereference,
 #                -Wmaybe-uninitialized...) that the -O0 builds never see
 #   2. asan      -Db_sanitize=address,undefined -Dc_args=-fno-sanitize-recover=all
-#                and its suite
+#                plus -fsanitize=pointer-compare, and its suite with
+#                detect_invalid_pointer_pairs=1 (a < or >= between pointers
+#                into different objects is undefined: Codex UG08)
 #   3. e2e       the headless smoke test (suite e2e, setup e2e) against the
 #                asan build; "skip" when the tree has none or its
 #                prerequisites are missing (it exits 77)
@@ -138,9 +140,18 @@ if ! $debug_only; then
         failed=true
     fi
 
-    # 2. Address and UB sanitizers; any UB report ends the test.
+    # 2. Address and UB sanitizers; any UB report ends the test. ASan's
+    # pointer-compare also reports < or >= between pointers into different
+    # objects (Codex UG08) but only with detect_invalid_pointer_pairs. Meson
+    # adds its ASAN_OPTIONS defaults only when none is set, so they are
+    # repeated here. -fsanitize=address is given with it again: meson's
+    # compiler check uses c_args and c_link_args without b_sanitize, and
+    # pointer-compare alone does not build.
+    export ASAN_OPTIONS="${ASAN_OPTIONS:-halt_on_error=1:abort_on_error=1:print_summary=1}:detect_invalid_pointer_pairs=1"
     asan_built=false
-    if build asan "$root/asan" -Db_sanitize=address,undefined -Dc_args=-fno-sanitize-recover=all; then
+    if build asan "$root/asan" -Db_sanitize=address,undefined \
+        "-Dc_args=-fno-sanitize-recover=all -fsanitize=address -fsanitize=pointer-compare" \
+        "-Dc_link_args=-fsanitize=address -fsanitize=pointer-compare"; then
         asan_built=true
         run_suite asan "$root/asan" "$root/asan-test.log" "$jobs"
     else
