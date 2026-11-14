@@ -1427,6 +1427,42 @@ static void test_the_switch_is_logged_before_it_is_asked_and_timed(void)
     test_env_free(env);
 }
 
+/* Ticket 242: at the end of the film the display is no longer at the mode
+ * we set (rc.3: Windows put it back to 60 Hz mid-film), and the line says
+ * so instead of "60.000 Hz to 60.000 Hz". */
+static void restore_line_after_a_change_under_us(const bs_display_mode *now, const char *want)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, 23.976023);
+    answer(env, true);
+    advance(env, 5500);
+    env->display.current = *now; /* behind the core's back */
+    log_buf[0] = 0;
+    bs_log_set_sink(capture, env);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    bs_log_set_sink(NULL, NULL);
+    CHECK_CONTAINS(log_buf, want);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
+static void test_the_restore_line_says_when_the_display_is_already_back(void)
+{
+    restore_line_after_a_change_under_us(
+        &(bs_display_mode){3840, 2160, 60.0},
+        "[1] putting the display back to 60.000 Hz (it is at 60.000 Hz already, not the 23.976 Hz we set)\n");
+}
+
+static void test_the_restore_line_says_when_the_display_is_at_another_rate(void)
+{
+    restore_line_after_a_change_under_us(
+        &(bs_display_mode){3840, 2160, 50.0},
+        "[1] putting the display back to 60.000 Hz (it is at 50.000 Hz, not the 23.976 Hz we set)\n");
+}
+
 int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on Movies */
@@ -1488,6 +1524,8 @@ int main(void)
     RUN(test_a_file_that_fails_after_an_early_switch_puts_it_back);
     RUN(test_the_press_to_picture_model);
     RUN(test_the_switch_is_logged_before_it_is_asked_and_timed);
+    RUN(test_the_restore_line_says_when_the_display_is_already_back);
+    RUN(test_the_restore_line_says_when_the_display_is_at_another_rate);
     RUN(test_the_best_matching_rate);
     RUN(test_the_next_rate_when_one_is_refused);
     RUN(test_the_delay_by_direction);

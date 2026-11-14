@@ -9,6 +9,7 @@
  * session that asked has ended, and a new session that starts while the TV
  * is still re-locking after the last restore holds until it has.
  */
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +32,14 @@ static bool current_mode(const bs_core *core, bs_display_mode *out)
 }
 
 bool bs_pb_switch_current_mode(const bs_core *core, bs_display_mode *out) { return current_mode(core, out); }
+
+/* The same size and rate, as playback_loss.c compares them (within
+ * BS_DISPLAY_RATE_LOOSE of b's rate). */
+static bool same_mode(const bs_display_mode *a, const bs_display_mode *b)
+{
+    return a->width == b->width && a->height == b->height &&
+           fabs(a->refresh_hz - b->refresh_hz) <= b->refresh_hz * BS_DISPLAY_RATE_LOOSE;
+}
 
 /* ---- The hold screen's art ------------------------------------------------ */
 
@@ -596,7 +605,8 @@ static void ask_restore(bs_core *core, bs_playback *p)
     const bs_display_port *port = display_port(core);
     bs_display_mode now = d->to;
     bs_display_mode cur;
-    if (current_mode(core, &cur))
+    bool have_cur = current_mode(core, &cur);
+    if (have_cur)
         now = cur;
     if (!port || !port->restore_mode) {
         BS_LOG_W("display", "couldn't ask to put the display back to %.3f Hz; the marker stays for the next start",
@@ -604,7 +614,15 @@ static void ask_restore(bs_core *core, bs_playback *p)
         d->switched = false;
         return;
     }
-    BS_LOG_I("display", "putting the display back: %.3f Hz to %.3f Hz", now.refresh_hz, d->original.refresh_hz);
+    if (have_cur && !same_mode(&cur, &d->to)) {
+        /* Not at the mode we set (ticket 242): something else changed it,
+         * so say so rather than "from" a rate we didn't set. */
+        BS_LOG_I("display", "putting the display back to %.3f Hz (it is at %.3f Hz%s, not the %.3f Hz we set)",
+                 d->original.refresh_hz, cur.refresh_hz, same_mode(&cur, &d->original) ? " already" : "",
+                 d->to.refresh_hz);
+    } else {
+        BS_LOG_I("display", "putting the display back: %.3f Hz to %.3f Hz", now.refresh_hz, d->original.refresh_hz);
+    }
     d->asked_ms = bs_pb_monotonic_now(core);
     release_used(p);
     if (!port->restore_mode(port->self, &d->original)) {
