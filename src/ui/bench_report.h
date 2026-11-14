@@ -59,6 +59,9 @@ typedef struct bs_bench_phase_result {
     long frames, late_frames, fs_frames;
     /* Frames: swap to swap of back-to-back frames (bs_bench_frames). */
     long swap_intervals, slots, missed, fps_intervals;
+    /* Of them, at runs' starts (ticket 257, bs_bench_frames): the runs,
+     * those with a miss there, and the misses and slots there. */
+    long runs, runs_start_missed, start_missed, start_slots;
     double i50, i99, missed_pct, fps, fps_all;
     long cb_intervals;
     double cb50, cb99;
@@ -101,6 +104,7 @@ typedef struct bs_bench_phase_result {
      * and the idle bars' note when that skipped them. */
     size_t art_made;
     char art_note[64];
+    char run_start_note[160];
     char guard_what[160], guard_note[96], modules_note[512], cursor_note[48];
 } bs_bench_phase_result;
 

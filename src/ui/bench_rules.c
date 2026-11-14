@@ -232,6 +232,7 @@ void bs_bench_present_summarize(const bs_bench_present *recs, size_t n, int phas
     size_t nlat = 0;
     const bs_bench_present *prev = NULL; /* the last presented frame before this one */
     size_t prev_i = 0;
+    bool run_lost = false; /* the current run's start already counted a lost vblank */
     for (size_t i = 0; i < n; i++) {
         const bs_bench_present *r = &recs[i];
         bool mine = r->phase == phase;
@@ -239,6 +240,8 @@ void bs_bench_present_summarize(const bs_bench_present *recs, size_t n, int phas
             bool start = r->run >= 2 && r->run <= BS_BENCH_PRESENT_RUN_START_LAST;
             out->frames++;
             out->runs += r->run == 1;
+            if (r->run == 1)
+                run_lost = false;
             out->start_frames += start;
             if (r->state == BS_BENCH_PRESENT_DISCARDED) {
                 out->discarded++;
@@ -267,10 +270,22 @@ void bs_bench_present_summarize(const bs_bench_present *recs, size_t n, int phas
                 out->start_same_refresh += r->run >= 2 && r->run <= BS_BENCH_PRESENT_RUN_START_LAST;
             }
             /* Back to back in one run: every frame between was drawn straight on. */
-            if (prev && r->run >= 2 && r->run - prev->run == (long)(i - prev_i) && prev->msc && r->msc > prev->msc) {
+            bool same_run = prev && r->run >= 2 && r->run - prev->run == (long)(i - prev_i);
+            if (same_run && prev->msc && r->msc > prev->msc) {
                 long gap = (long)(r->msc - prev->msc);
                 out->msc_slots += gap;
                 out->msc_missed += gap - 1;
+            }
+            /* Ticket 257: a lost vblank at a run's start, by the present
+             * times (or the vblank counter without them). */
+            if (same_run && !run_lost && r->run <= BS_BENCH_PRESENT_RUN_START_LAST) {
+                bool lost = r->time_ms >= 0 && prev->time_ms >= 0 && r->refresh_ms > 0
+                                ? r->time_ms - prev->time_ms > 1.5 * r->refresh_ms
+                                : prev->msc && r->msc > prev->msc + 1;
+                if (lost) {
+                    out->start_lost_runs++;
+                    run_lost = true;
+                }
             }
         }
         prev = r;
@@ -518,7 +533,20 @@ void bs_bench_frames_add(bs_bench_frames *f, double period_ms, double interval_m
     }
     f->iv[f->iv_n++] = interval_ms;
     f->slots += bs_bench_interval_slots(interval_ms, period_ms);
-    f->missed += bs_bench_interval_missed(interval_ms, period_ms);
+    long missed = bs_bench_interval_missed(interval_ms, period_ms);
+    f->missed += missed;
+    if (run_place == 2) {
+        f->runs++;
+        f->run_flagged = false;
+    }
+    if (bs_bench_run_start(run_place))
+        f->start_slots += bs_bench_interval_slots(interval_ms, period_ms);
+    if (bs_bench_run_start(run_place) && missed) {
+        f->start_missed += missed;
+        if (!f->run_flagged)
+            f->runs_start_missed++;
+        f->run_flagged = true;
+    }
     f->intervals_ms += interval_ms;
     f->intervals++;
     if (bs_bench_fps_counts(frame_callback, run_place)) {
@@ -533,6 +561,8 @@ double bs_bench_frames_fps(const bs_bench_frames *f, bool fps_only)
     long n = fps_only ? f->fps_intervals : f->intervals;
     return ms > 0 ? 1000.0 * (double)n / ms : 0;
 }
+
+bool bs_bench_run_start(long run_place) { return run_place >= 2 && run_place <= BS_BENCH_RUN_START_LAST; }
 
 double bs_bench_frames_missed_pct(const bs_bench_frames *f)
 {

@@ -254,6 +254,60 @@ static void test_frame_rate_skips_a_runs_start_only_with_the_frame_callback(void
     CHECK(bs_bench_fps_counts(false, 500));
 }
 
+/* Ticket 257: run-start misses apart from the steady state (information;
+ * `missed` still counts them all). */
+static void test_run_start_misses_are_counted_apart(void)
+{
+    double p = 1000.0 / 60;
+    bs_bench_frames f = {0};
+    /* Run 1, linuxbox's start: frame 2 early, frame 3 late (one miss), then on time. */
+    bs_bench_frames_add(&f, p, 6.5, 2, true);
+    bs_bench_frames_add(&f, p, 27, 3, true);
+    for (long k = 4; k <= 8; k++)
+        bs_bench_frames_add(&f, p, p, k, true);
+    CHECK_INT(f.runs, 1);
+    CHECK_INT(f.missed, 1);
+    CHECK_INT(f.start_missed, 1);
+    CHECK_INT(f.runs_start_missed, 1);
+    CHECK_INT(f.start_slots, 1 + 2 + 1); /* frames 2, 3 (27 ms: 2 slots), 4 */
+    /* A steady-state miss later in run 1: counted, not at a start. */
+    bs_bench_frames_add(&f, p, 2.1 * p, 9, true);
+    CHECK_INT(f.missed, 2);
+    CHECK_INT(f.start_missed, 1);
+    /* A sleep, then run 2: two misses at its start, one run counted. */
+    bs_bench_frames_add(&f, p, 2.1 * p, 2, true);
+    bs_bench_frames_add(&f, p, 3.2 * p, 4, true);
+    bs_bench_frames_add(&f, p, p, 5, true);
+    CHECK_INT(f.runs, 2);
+    CHECK_INT(f.missed, 2 + 1 + 2);
+    CHECK_INT(f.start_missed, 1 + 1 + 2);
+    CHECK_INT(f.runs_start_missed, 2);
+    /* Run 3, clean: a run, no start miss. */
+    bs_bench_frames_add(&f, p, p, 2, true);
+    bs_bench_frames_add(&f, p, p, 3, true);
+    CHECK_INT(f.runs, 3);
+    CHECK_INT(f.runs_start_missed, 2);
+    CHECK(!bs_bench_run_start(1) && bs_bench_run_start(2) && bs_bench_run_start(4) && !bs_bench_run_start(5));
+    CHECK(!bs_bench_run_start(0)); /* the frames back's accounting passes no run place */
+    bs_bench_frames_free(&f);
+
+    /* Presentation: a run whose 3rd frame is shown 2.3 refreshes after
+     * its 1st (a lost vblank at the start), and one on time. */
+    const bs_bench_present r[] = {
+        {1, 1, 0, 2, BS_BENCH_PRESENT_SHOWN, 10, 16.7, 100, BS_BENCH_PRESENT_VSYNC},
+        {1, 2, 6, 2, BS_BENCH_PRESENT_DISCARDED, -1, 0, 0, 0},
+        {1, 3, 33, 2, BS_BENCH_PRESENT_SHOWN, 48.4, 16.7, 102, BS_BENCH_PRESENT_VSYNC},
+        {1, 4, 50, 2, BS_BENCH_PRESENT_SHOWN, 65.1, 16.7, 103, BS_BENCH_PRESENT_VSYNC},
+        {1, 1, 500, 2, BS_BENCH_PRESENT_SHOWN, 510, 16.7, 130, BS_BENCH_PRESENT_VSYNC},
+        {1, 2, 516, 2, BS_BENCH_PRESENT_SHOWN, 526.7, 16.7, 131, BS_BENCH_PRESENT_VSYNC},
+        {1, 3, 533, 2, BS_BENCH_PRESENT_SHOWN, 543.4, 16.7, 132, BS_BENCH_PRESENT_VSYNC},
+    };
+    bs_bench_present_sum s;
+    bs_bench_present_summarize(r, sizeof r / sizeof r[0], 1, &s);
+    CHECK_INT(s.runs, 2);
+    CHECK_INT(s.start_lost_runs, 1);
+}
+
 static void test_presentation_summary(void)
 {
     /* Phase 1, one run of 5 then a run of 2. KWin answers the run's first
@@ -288,6 +342,7 @@ static void test_presentation_summary(void)
     /* 100 -> 101 (over the discarded one), 101 -> 102, 102 -> 104. */
     CHECK(s.msc_slots == 4);
     CHECK(s.msc_missed == 1);
+    CHECK(s.start_lost_runs == 0); /* frame 5's late vblank is past the run's start */
     CHECK(s.latency_p50_ms == 20); /* 10, 26, 20, 33, 20 */
     /* Without a counter, by time: under half a period apart is the same refresh. */
     bs_bench_present a = {.state = BS_BENCH_PRESENT_SHOWN, .time_ms = 100, .refresh_ms = 16.7};
@@ -1148,6 +1203,7 @@ int main(void)
     RUN(test_rate_limit_is_a_quarter_over_plus_one);
     RUN(test_guard);
     RUN(test_presentation_summary);
+    RUN(test_run_start_misses_are_counted_apart);
     RUN(test_frame_rate_skips_a_runs_start_only_with_the_frame_callback);
     RUN(test_a_phase_is_fullscreen_only_when_every_frame_was);
     RUN(test_windowed_keeps_the_cost_bar);

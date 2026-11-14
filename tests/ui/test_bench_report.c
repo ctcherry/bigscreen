@@ -687,6 +687,63 @@ static void test_idle_measured_while_artwork_was_busy_is_skipped_with_the_cause(
     free(r);
 }
 
+/* Ticket 257: run-start misses on their own line beside the missed-vsyncs
+ * bar, and in the JSON; information only, the bar's verdict unchanged. */
+static void test_run_start_misses_are_reported_beside_the_bar(void)
+{
+    bs_bench_results *r = malloc(sizeof *r);
+    fixed_results(r);
+    bs_bench_phase_result *p = &r->ph[2]; /* home-scroll: 6 missed in 480 slots */
+    p->runs = 12;
+    p->runs_start_missed = 4;
+    p->start_missed = 5;
+    p->start_slots = 40;
+    bs_bench_report_judge(r);
+    int at = -1;
+    for (int i = 0; i < r->nb; i++)
+        if (strcmp(r->bars[i].phase, "home-scroll") == 0 && strcmp(r->bars[i].what, "missed vsyncs") == 0)
+            at = i;
+    CHECK(at >= 0 && r->bars[at].v == BS_BENCH_BAR_FAIL); /* 1.25%: the bar's rule unchanged */
+    CHECK(at >= 0 && at + 1 < r->nb && r->bars[at + 1].v == BS_BENCH_BAR_INFO &&
+          strcmp(r->bars[at + 1].what, "missed vsyncs at run starts (frames 2-4)") == 0);
+    const char *want = "4 of 12 runs (5 missed in 40 slots); steady state 1 missed in 440 slots, 0.23%";
+    CHECK(at >= 0 && r->bars[at + 1].note && strcmp(r->bars[at + 1].note, want) == 0);
+
+    char path[1024];
+    snprintf(path, sizeof path, "%s/bench-report-runstart.txt", out_dir);
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f) {
+        bs_bench_report_text(r, f);
+        fclose(f);
+        char *text = slurp(path);
+        CHECK(text && strstr(text, "info  home-scroll  missed vsyncs at run starts (frames 2-4): 4 of 12 runs") != NULL);
+        free(text);
+    }
+    snprintf(path, sizeof path, "%s/bench-report-runstart.json", out_dir);
+    f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f) {
+        bs_bench_report_json(r, f);
+        fclose(f);
+        char *text = slurp(path);
+        jin in = {text, false};
+        jval *root = text ? jparse(&in) : NULL;
+        CHECK(root && !in.bad);
+        const jval *phases = root ? jget(root, "phases") : NULL;
+        const jval *hs = phases && phases->n == 2 ? phases->items[1] : NULL;
+        CHECK(hs && jget(hs, "run_starts") && jget(hs, "run_starts")->num == 12);
+        CHECK(hs && jget(hs, "runs_with_start_misses") && jget(hs, "runs_with_start_misses")->num == 4);
+        CHECK(hs && jget(hs, "run_start_missed_vsyncs") && jget(hs, "run_start_missed_vsyncs")->num == 5);
+        CHECK(hs && jget(hs, "steady_missed_vsyncs") && jget(hs, "steady_missed_vsyncs")->num == 1);
+        CHECK(hs && jget(hs, "steady_slots") && jget(hs, "steady_slots")->num == 440);
+        if (root)
+            jfree(root);
+        free(text);
+    }
+    free(r);
+}
+
 int main(void)
 {
     golden_dir = getenv("BENCH_GOLDEN_DIR");
@@ -700,6 +757,7 @@ int main(void)
     RUN(test_a_query_done_at_its_swap_reaches_its_frame);
     RUN(test_a_skipped_home_scroll_is_a_skip_bar_not_a_failure);
     RUN(test_idle_measured_while_artwork_was_busy_is_skipped_with_the_cause);
+    RUN(test_run_start_misses_are_reported_beside_the_bar);
     RUN(test_a_return_phase_the_script_skipped_has_only_skip_bars);
     osfile_test_remove_dir(out_dir);
     free(out_dir);

@@ -1459,6 +1459,10 @@ static void fill_results(bs_bench *b, bs_bench_results *r, const char *backend, 
         o->swap_intervals = (long)p->fr.iv_n;
         o->slots = p->fr.slots;
         o->missed = p->fr.missed;
+        o->runs = p->fr.runs;
+        o->runs_start_missed = p->fr.runs_start_missed;
+        o->start_missed = p->fr.start_missed;
+        o->start_slots = p->fr.start_slots;
         o->fps_intervals = p->fr.fps_intervals;
         o->i50 = bs_bench_pct(p->fr.iv, p->fr.iv_n, 50);
         o->i99 = bs_bench_pct(p->fr.iv, p->fr.iv_n, 99);
