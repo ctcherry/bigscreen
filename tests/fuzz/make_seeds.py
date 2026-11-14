@@ -116,9 +116,19 @@ back = ["Escape", "BackSpace"]
 """)
 put("config", "bad.toml", '[sonarr\nurl = 3\n')
 
+# ---- A key's name for the suggested [keys] line (ticket 178) -------------------
+put("keys_line", "backslash", "\\")
+put("keys_line", "quote", '"')
+put("keys_line", "return", "Return")
+put("keys_line", "e-acute", "\u00e9")
+put("keys_line", "controls", "Keypad \x7f\t\n")
+
 # ---- The display-mode marker and the ELD --------------------------------------
 put("display_marker", "v1", "# bigscreen: the display mode to put back (ADR 0006)\nversion=1\n"
                             "display=HDMI-A-2\nwidth=3840\nheight=2160\nrefresh_mhz=60000\n")
+# Windows: the friendly name and the device it is kept by (ticket 186).
+put("display_marker", "device", "# bigscreen: the display mode to put back (ADR 0006)\nversion=1\n"
+                                "display=KYREL-AVR\ndevice=\\\\.\\DISPLAY2\nwidth=1920\nheight=1080\nrefresh_mhz=60000\n")
 put("display_marker", "old-output", "version=1\r\noutput=DP-1\r\nwidth=1920\r\nheight=1080\r\nrefresh_mhz=59940\r\n")
 put("hdmi_eld", "avr", "monitor_present\t\t1\neld_valid\t\t1\nmonitor_name\t\tKYREL-AVR\n"
                        "connection_type\t\tHDMI\nspeakers\t\t[0x4f] FL/FR LFE FC RL/RR RLC/RRC\nsad_count\t\t3\n"

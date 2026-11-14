@@ -62,7 +62,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 .key_file = (size & 2) != 0};
     bs_fs_port fs = {.self = &m, .stat = mem_stat, .read_file = mem_read,
                      .path_style = windows ? BS_PATH_WINDOWS : BS_PATH_POSIX};
-    bs_config_result *r = bs_config_load(&fs, windows ? "C:/Users/Fuzz" : "/home/fuzz", "HOST\\fuzz", m.path);
+    bs_config_result *r = bs_config_load(&fs, windows ? "C:/Users/Fuzz" : "/home/fuzz", "HOST\\fuzz", m.path,
+                                           false /* not the Flatpak */);
     for (size_t i = 0; i < r->diags.count; i++)
         if (strlen(r->diags.items[i].message) == 0 || !r->diags.items[i].key)
             abort();

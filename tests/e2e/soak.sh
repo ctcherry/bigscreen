@@ -7,7 +7,12 @@
 # LeakSanitizer's report at exit. Meant for a sanitizer build:
 #
 #   meson setup <dir> -Db_sanitize=address,undefined ...   (as tools/check.sh)
-#   tests/e2e/soak.sh <dir>/bigscreen . [seconds]
+#   tests/e2e/soak.sh <dir>/bigscreen . [seconds] [scenario]
+#
+# The scenario is `soak` (the default) or `soak-tv-off`, which adds the
+# output stopping and starting to present (the window hidden, during a
+# film too: it pauses) and Sonarr syncs that alternate between partial and
+# whole (see smoke.sh).
 #
 # Fails on any sanitizer or LSan report, an `error` line in the log, the app
 # not exiting 0 at the end, or RSS, fds or threads growing after the warm-up
@@ -19,4 +24,8 @@
 set -uo pipefail
 BIN=${1:?usage: soak.sh <bigscreen> <source root> [seconds]}
 SRC=${2:?usage: soak.sh <bigscreen> <source root> [seconds]}
-BS_SOAK_SECONDS=${3:-1800} exec "$(dirname "$0")/smoke.sh" "$BIN" "$SRC" soak
+case ${4:-soak} in
+soak | soak-tv-off) ;;
+*) echo "soak.sh: unknown scenario ${4}" >&2; exit 2 ;;
+esac
+BS_SOAK_SECONDS=${3:-1800} exec "$(dirname "$0")/smoke.sh" "$BIN" "$SRC" "${4:-soak}"

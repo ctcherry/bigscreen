@@ -26,6 +26,12 @@ char *bs_dev_next_token(char **next);
 #define BS_DEV_REPEAT "repeat"
 void bs_dev_rewind(char *buf, const char *script, char **next);
 
+/* "hide:<ms>" (the soak's not-presenting variant, tests/e2e/soak.sh): the
+ * window is hidden and shown again that many ms later, so the output stops
+ * presenting and starts again (the core's not-presenting rules, UL-3).
+ * The ms (> 0), or -1 when tok isn't such a token. */
+double bs_dev_hide_ms(const char *tok);
+
 /* Whether the screenshot is due: with a delay (>= 0) once that many ms have
  * passed since the anchor (the moment the actions were sent, or with none
  * the first settled frame), on every screen; with no delay (< 0) as soon as
