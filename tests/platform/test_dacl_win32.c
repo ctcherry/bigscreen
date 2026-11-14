@@ -16,6 +16,7 @@
 
 #include "../test.h"
 #include "core/util.h"
+#include "osfile/osfile.h"
 #include "osfile/osfile_win32.h"
 #include "osfile_test_os.h"
 #include "platform/dacl_win32.h"
@@ -240,6 +241,15 @@ static void test_private_files_and_folders_get_a_protected_dacl(void)
     CHECK_INT(fs->make_dirs(fs->self, folder, 0700), 0);
     CHECK(dacl_protected(folder, &readable));
     CHECK(!readable);
+    /* The log (XC-13): appended, created private. */
+    char *log = path_in("bigscreen.log");
+    FILE *f = bs_osfile_open_append(log, 0600);
+    CHECK(f != NULL);
+    if (f)
+        fclose(f);
+    CHECK(dacl_protected(log, &readable));
+    CHECK(!readable);
+    free(log);
     char *inherits = path_in("inherits.txt");
     CHECK_INT(fs->create_file(fs->self, inherits, "k", 1, 0644), 0);
     CHECK(!dacl_protected(inherits, &readable));

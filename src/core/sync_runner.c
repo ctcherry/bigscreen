@@ -107,6 +107,9 @@ struct bs_sync_runner {
     /* Radarr's /movie answer, taken whole while its commit waits
      * (sources[BS_RADARR].commit_waiting); parsed and committed then. */
     bs_http_response radarr_answer;
+
+    /* The art cache was told which handles to keep (once a run, PL-8). */
+    bool art_swept;
 };
 
 static int64_t monotonic_now(const bs_sync_runner *r) { return r->ports->clock->monotonic_ms(r->ports->clock->self); }
@@ -451,6 +454,13 @@ static void ask_for_art(bs_sync_runner *r, bs_source_kind kind, const bs_ptr_lis
         bs_artwork_request_library(r->db, &r->config->radarr, r->ports->artwork);
     else
         bs_artwork_request_series(r->db, &r->config->sonarr, r->ports->artwork);
+    /* Both sources' first good sync is in: what the catalog doesn't name
+     * is swept from the art cache, once (PL-8). Until then one source
+     * failed or held an empty reply, and its Titles' art must stay. */
+    if (!r->art_swept && r->sources[BS_RADARR].art_asked && r->sources[BS_SONARR].art_asked) {
+        r->art_swept = true;
+        bs_artwork_keep_catalog(r->db, r->ports->artwork);
+    }
 }
 
 /* The sync's answer is parsed and committed here on the core's thread,

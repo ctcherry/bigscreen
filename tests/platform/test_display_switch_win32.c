@@ -52,6 +52,7 @@ typedef struct setup {
     const bs_display_win32 *d;
     bs_display_os_mode first; /* the current mode at the start */
     bs_display_os_mode other;
+    int other_pick; /* its index in d->modes, as bs_display_win32_set_mode takes it (DC-14) */
 } setup;
 
 static bool setup_read(setup *s)
@@ -65,6 +66,7 @@ static bool setup_read(setup *s)
         const bs_display_os_mode *m = &s->d->modes[i];
         if (m->width != s->first.width || m->height != s->first.height) {
             s->other = *m;
+            s->other_pick = (int)i;
             return true;
         }
     }
@@ -116,7 +118,7 @@ static void test_set_mode_changes_the_size_and_restore_puts_it_back(void)
     if (!setup_start(&s))
         return;
     char reason[128], want[64];
-    CHECK(bs_display_win32_set_mode(s.d, &s.other, reason, sizeof reason));
+    CHECK(bs_display_win32_set_mode(s.d, s.other_pick, reason, sizeof reason));
     snprintf(want, sizeof want, "now %dx%d@", (int)s.other.width, (int)s.other.height);
     CHECK_AT(strncmp(reason, want, strlen(want)) == 0, __FILE__, __LINE__, "reason \"%s\", expected \"%s...\"",
              reason, want);
@@ -181,7 +183,7 @@ static void test_the_backstop_puts_the_desktop_mode_back(void)
     bs_display_marker m = {.width = s.first.width, .height = s.first.height, .refresh_mhz = s.first.refresh_mhz};
     snprintf(m.display, sizeof m.display, "%s", s.d->name);
     CHECK_INT(bs_display_marker_write(path, &m), 0);
-    CHECK(bs_display_win32_set_mode(s.d, &s.other, reason, sizeof reason));
+    CHECK(bs_display_win32_set_mode(s.d, s.other_pick, reason, sizeof reason));
 
     bs_display_answers q = {0};
     char *error = NULL;
@@ -246,7 +248,7 @@ static int set_and_exit(void)
 {
     setup s;
     char reason[128];
-    bool ok = setup_read(&s) && bs_display_win32_set_mode(s.d, &s.other, reason, sizeof reason);
+    bool ok = setup_read(&s) && bs_display_win32_set_mode(s.d, s.other_pick, reason, sizeof reason);
     if (ok)
         ok = current_now().width == s.other.width;
     setup_free(&s);

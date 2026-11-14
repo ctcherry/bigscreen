@@ -32,11 +32,4 @@ void bs_mpv_names_free(bs_mpv_names *n);
  * would only be read and dropped). */
 const char *bs_mpv_log_request(bool debug);
 
-/* mpv quit by itself (MPV_EVENT_SHUTDOWN; an [mpv] idle=no does it after
- * every file): the adapter lets that handle go, and the next Play starts a
- * fresh mpv. True when the core must also be told the file ended, because
- * it is still waiting on one (a load not yet started, or a file playing
- * whose END_FILE never came). */
-bool bs_mpv_shutdown_ends_file(bool awaiting_start, int64_t current_entry);
-
 #endif

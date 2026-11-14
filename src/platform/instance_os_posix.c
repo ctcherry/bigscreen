@@ -36,7 +36,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "osfile/osfile.h"
 
 static int lock_fd = -1;     /* the lock; a forked child holds a copy */
 static int listen_fd = -1;   /* the socket a second launch connects to */
@@ -50,36 +49,18 @@ static struct {
     void (*cb)(const char *token);
 } listener;
 
-/* $<var>/bigscreen, else $HOME/<fallback>/bigscreen (as core/paths.c). */
-static void xdg_dir(char *out, size_t size, const char *var, const char *fallback)
+static const char *env_get(void *ctx, const char *name)
 {
-    const char *v = getenv(var), *home = getenv("HOME");
-    if (v && v[0] == '/')
-        snprintf(out, size, "%s/bigscreen", v);
-    else
-        snprintf(out, size, "%s/%s/bigscreen", home && home[0] == '/' ? home : "/nonexistent", fallback);
+    (void)ctx;
+    return getenv(name);
 }
 
-/* One line to stderr and, if its folder exists, the log, as log_sink.c. */
-void bs_instance_os_say(const char *level, const char *msg)
+/* The core's rule over getenv, as folders_linux.c (which the Supervisor
+ * doesn't link: it brings the whole platform library). No account name. */
+bool bs_instance_os_paths(bs_paths *out)
 {
-    char stamp[32], log[4096];
-    struct timespec ts;
-    if (!timespec_get(&ts, TIME_UTC))
-        ts = (struct timespec){.tv_sec = time(NULL)};
-    time_t now = ts.tv_sec;
-    struct tm tm;
-    localtime_r(&now, &tm);
-    size_t n = strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &tm);
-    snprintf(stamp + n, sizeof stamp - n, ".%03ld", ts.tv_nsec / 1000000);
-    fprintf(stderr, "%s %-5s supervisor: %s\n", stamp, level, msg);
-    xdg_dir(log, sizeof log - 16, "XDG_STATE_HOME", ".local/state");
-    strcat(log, "/bigscreen.log");
-    FILE *f = bs_osfile_open_append(log);
-    if (f) {
-        fprintf(f, "%s %-5s supervisor: %s\n", stamp, level, msg);
-        fclose(f);
-    }
+    bs_env_lookup lookup = {.env = env_get};
+    return bs_paths_from_env(BS_HOST_LINUX, &lookup, NULL, out);
 }
 
 void bs_instance_os_sleep_ms(int ms)
@@ -223,8 +204,14 @@ static void *listen_main(void *arg)
         if (fds[1].revents)
             break;
         int c = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC);
-        if (c < 0)
+        if (c < 0) {
+            /* Out of descriptors (EMFILE, ENFILE) or memory: the connection
+             * stays queued and poll would say so again at once. Wait a
+             * little (still stoppable) rather than spin (PL-23). */
+            if (errno != EINTR && errno != ECONNABORTED && errno != EAGAIN)
+                poll(&fds[1], 1, 100);
             continue;
+        }
         char token[BS_INSTANCE_TOKEN_MAX];
         if (read_request(c, token)) {
             listener.cb(token);

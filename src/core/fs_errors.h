@@ -33,6 +33,20 @@ const char *bs_fs_strerror(int err);
 /* Is err one of the "can't reach it" codes (EHOSTUNREACH, ETIMEDOUT, ...)? */
 bool bs_fs_err_unreachable(int err);
 
+/* The start check and what it says of the share, in one go. Touches no
+ * core state: it calls only fs->probe_readable, fs->stat and
+ * fs->list_subdirs, so an fs adapter runs it on its probe thread
+ * (ports.h, probe_start).
+ *   1. err = probe_readable(path). 0: share_up, done.
+ *   2. bs_fs_err_unreachable(err): the share is down. No further call.
+ *   3. No share_root: down.
+ *   4. root_err = stat(share_root). An error, or not a folder: down.
+ *   5. err != ENOENT: up.
+ *   6. ENOENT: up if the file's own folder exists and is a folder; else up
+ *      if the root has at least one sub-folder (list_subdirs); else down
+ *      (an unmounted share's empty mount point, wayfinder 18). list_subdirs failing: down. */
+bs_fs_probe_result bs_fs_probe_classify(const bs_fs_port *fs, const char *path, const char *share_root);
+
 /* Which of the above `err` (not 0) on `path` is. For ENOENT below a UNC
  * share it asks `fs` about the share itself, so only call it once the
  * path has already answered. */

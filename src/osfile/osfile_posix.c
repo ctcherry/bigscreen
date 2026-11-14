@@ -1,5 +1,6 @@
 /* Platform file I/O on POSIX; see osfile.h. */
 #include "osfile/osfile.h"
+#include "osfile/osfile_os.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -8,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static FILE *open_stream(const char *path, int flags, unsigned mode, const char *fmode)
@@ -26,9 +28,9 @@ static FILE *open_stream(const char *path, int flags, unsigned mode, const char 
 
 FILE *bs_osfile_open_read(const char *path) { return open_stream(path, O_RDONLY, 0, "rb"); }
 
-FILE *bs_osfile_open_append(const char *path)
+FILE *bs_osfile_open_append(const char *path, unsigned mode)
 {
-    return open_stream(path, O_WRONLY | O_CREAT | O_APPEND, 0666, "ab");
+    return open_stream(path, O_WRONLY | O_CREAT | O_APPEND, mode, "ab");
 }
 
 FILE *bs_osfile_create_new(const char *path, unsigned mode)
@@ -73,6 +75,24 @@ static void release(bs_osfile_replace *r)
     *r = (bs_osfile_replace){0};
 }
 
+/* Makes a rename in path's folder durable: the folder's entry is what a
+ * power cut can lose once the file's data is synced (DC-16). A filesystem
+ * that can't sync a folder (EINVAL) has nothing more to do. */
+static int sync_parent(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    char *dir = slash ? strndup(path, slash == path ? 1 : (size_t)(slash - path)) : strdup(".");
+    if (!dir)
+        abort();
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    free(dir);
+    if (fd < 0)
+        return errno;
+    int err = fsync(fd) == 0 || errno == EINVAL ? 0 : errno;
+    close(fd);
+    return err;
+}
+
 int bs_osfile_replace_commit(bs_osfile_replace *r, bool sync)
 {
     int err = 0;
@@ -87,6 +107,8 @@ int bs_osfile_replace_commit(bs_osfile_replace *r, bool sync)
         err = errno;
     if (err)
         unlink(r->tmp);
+    else if (sync)
+        err = sync_parent(r->path);
     release(r);
     return err;
 }
@@ -122,7 +144,8 @@ int bs_osfile_dir_usage(const char *dir, size_t *files, long long *bytes)
         return errno;
     for (struct dirent *e; (e = readdir(d));) {
         struct stat st;
-        if (e->d_name[0] == '.' || fstatat(dirfd(d), e->d_name, &st, 0) != 0 || !S_ISREG(st.st_mode))
+        if (e->d_name[0] == '.' || bs_osfile_is_temp(e->d_name) || fstatat(dirfd(d), e->d_name, &st, 0) != 0 ||
+            !S_ISREG(st.st_mode))
             continue;
         (*files)++;
         *bytes += (long long)st.st_size;
@@ -256,3 +279,12 @@ int bs_osfile_fd_truncate(bs_osfile_fd *f, long long size)
 }
 
 int bs_osfile_fd_sync(bs_osfile_fd *f) { return fsync(f->fd) == 0 ? 0 : errno; }
+
+int64_t bs_osfile_os_mtime_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+int64_t bs_osfile_os_mtime_per_s(void) { return 1000000000; }

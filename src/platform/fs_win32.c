@@ -198,8 +198,16 @@ static int fs_probe_writable_dir(void *self, const char *path)
 static int fs_probe_readable(void *self, const char *path)
 {
     FILE *f = bs_osfile_open_read(path);
-    if (!f)
-        return errno;
+    if (!f) {
+        /* CreateFileW refuses a folder with access denied; POSIX says
+         * EISDIR, and so does this, so the same mistake reads the same on
+         * both OSes (PL-21). */
+        int err = errno;
+        bs_fs_stat st;
+        if (err == EACCES && fs_stat(NULL, path, &st) == 0 && st.is_dir)
+            err = EISDIR;
+        return err;
+    }
     char buf[4096];
     size_t n;
     int err = read_some(f, buf, sizeof buf, &n);
@@ -231,9 +239,13 @@ static int fs_list_subdirs(void *self, const char *path, char ***names, size_t *
     }
     size_t cap = 0;
     do {
-        /* Folders only: no "." or "..", and no links or junctions, as
-         * fs_posix skips symlinks. */
-        if (!(e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (e.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        /* Folders only: no "." or "..", and no symbolic links, as fs_posix
+         * skips symlinks. Other reparse points are listed: a DFS link or a
+         * junction is how a share's namespace reaches its folders (PL-21).
+         * FindExInfoBasic gives the tag in dwReserved0. */
+        if (!(e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            continue;
+        if ((e.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && e.dwReserved0 == IO_REPARSE_TAG_SYMLINK)
             continue;
         if (wcscmp(e.cFileName, L".") == 0 || wcscmp(e.cFileName, L"..") == 0)
             continue;
@@ -248,12 +260,19 @@ static int fs_list_subdirs(void *self, const char *path, char ***names, size_t *
     } while (FindNextFileW(h, &e));
     DWORD code = GetLastError();
     FindClose(h);
-    return code == ERROR_NO_MORE_FILES ? 0 : bs_win32_errno(code);
+    if (code == ERROR_NO_MORE_FILES)
+        return 0;
+    bs_fs_names_free(names, count); /* PL-14: an error lists nothing */
+    return bs_win32_errno(code);
 }
 
-static void fs_probe_start(void *self, const char *path, uint64_t id)
+static const bs_fs_port win32_fs;
+
+/* The start check on its own thread, over this port's members (fs_probe.c). */
+static void fs_probe_start(void *self, const char *path, const char *share_root, uint64_t id)
 {
-    bs_fs_probe_start(fs_probe_readable, path, id);
+    (void)self;
+    bs_fs_probe_start(&win32_fs, path, share_root, id);
 }
 
 static const bs_fs_port win32_fs = {

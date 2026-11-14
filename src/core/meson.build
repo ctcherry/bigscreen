@@ -25,11 +25,11 @@ core_sources = files(
   'playback.c',
   'playback_switch.c',
   'playback_loss.c',
+  'playback_presenting.c',
   'playback_overlay.c',
   'playback_tracks.c',
   'playback_failures.c',
   'playback_autoplay.c',
-  'paths.c',
   'ports.c',
   'rail.c',
   'screen_model.c',
@@ -37,7 +37,6 @@ core_sources = files(
   'startup.c',
   'timefmt.c',
   'track_rules.c',
-  'util.c',
   'watch_rules.c',
   'background_checks.c',
   'input_mapper.c',
@@ -76,7 +75,21 @@ core_sources = files(
   'sync_runner.c',
 )
 
-core_deps = [sqlite_dep, tomlc17_dep, yyjson_dep, utf8proc_dep, m_dep]
+# The folder rule (paths.c) and the helpers under it (util.c): libc only,
+# so the instance layer and the Supervisor, which must not bring the rest
+# of the core, find the log and the display-mode marker by the app's own
+# rule (ADR 0006, ADR 0012; code review XC-11, PL-19).
+bigscreen_core_paths = static_library('bigscreen_core_paths', files('paths.c', 'util.c'),
+  include_directories: src_inc,
+  c_args: ['-U_GNU_SOURCE'],
+)
+
+core_paths_dep = declare_dependency(
+  link_with: bigscreen_core_paths,
+  include_directories: src_inc,
+)
+
+core_deps = [core_paths_dep, sqlite_dep, tomlc17_dep, yyjson_dep, utf8proc_dep, m_dep]
 
 bigscreen_core = static_library('bigscreen_core', core_sources,
   include_directories: src_inc,

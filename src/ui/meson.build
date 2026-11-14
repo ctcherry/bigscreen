@@ -1,20 +1,20 @@
 # The Platform Loop and the Renderer: everything that needs SDL, GL,
 # HarfBuzz/FreeType or (on Linux) Wayland. Core tests never link it.
 
-# Pure layout and tween math (and the dev aids' parsing, the bench's idle wakeup rules, the loop's draw, prewarm, pump or sleep, which loop section held the loop, the mpv log's repeat counter, the end-file's detail, a fresh mpv's [mpv] names and log level, when a stopped mpv counts as stuck, what is kept awake, when to update the pads, whether the session's end waits for a call into the core), with no
+# Pure layout and tween math (and the dev aids' parsing, the bench's idle wakeup rules, the loop's draw, prewarm, pump or sleep, which loop section held the loop, the mpv log's repeat counter, the end-file's detail, a fresh mpv's [mpv] names and log level, which mpv event belongs to which load, when a stopped mpv counts as stuck, what is kept awake, when to update the pads, whether the session's end waits for a call into the core), with no
 # SDL or GL, so tests/ui/ can link it on its own.
 bigscreen_ui_math = static_library('bigscreen_ui_math',
   files('accent.c', 'atlas_alloc.c', 'backdrop.c', 'bench_rules.c', 'cold_start.c', 'core_calls.c', 'dev_aids.c', 'display_follow.c',
-        'face_table.c', 'grid_layout.c', 'grid_motion.c', 'hdmi_eld.c', 'hit.c', 'home_rows.c', 'icon_shape.c', 'keep_awake.c', 'list_scroll.c', 'log_repeat.c', 'loop_rules.c', 'loop_slow.c', 'model_find.c', 'mpv_cache.c', 'mpv_last_error.c', 'mpv_setup.c', 'mpv_stop.c', 'pace_rules.c', 'pad_poll_rules.c', 'page_layout.c', 'prefetch_rules.c', 'program_cache_rules.c', 'rail_layout.c', 'text_wrap.c', 'texture_rules.c', 'texture_sched.c', 'title_fit.c', 'tween.c', 'visibility.c',
+        'face_table.c', 'grid_layout.c', 'grid_motion.c', 'hdmi_eld.c', 'hit.c', 'home_rows.c', 'icon_shape.c', 'keep_awake.c', 'list_scroll.c', 'log_repeat.c', 'loop_rules.c', 'loop_slow.c', 'model_find.c', 'mpv_cache.c', 'mpv_files.c', 'mpv_last_error.c', 'mpv_setup.c', 'mpv_stop.c', 'pace_rules.c', 'pad_poll_rules.c', 'page_layout.c', 'prefetch_rules.c', 'program_cache_rules.c', 'rail_layout.c', 'text_wrap.c', 'texture_rules.c', 'texture_sched.c', 'title_fit.c', 'tween.c', 'visibility.c',
         'window_mode.c'),
   include_directories: src_inc,
-  dependencies: m_dep,
+  dependencies: [m_dep, osfile_dep], # osfile: the clock cold_start.c marks by (osfile/mono.h)
 )
 
 ui_math_dep = declare_dependency(
   link_with: bigscreen_ui_math,
   include_directories: src_inc,
-  dependencies: m_dep,
+  dependencies: [m_dep, osfile_dep],
 )
 
 # The `keys` window (keys_viewer.c) and what it draws with: the batch

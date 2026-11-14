@@ -172,7 +172,7 @@ static void ask(bs_core *core, run *r, step next, const char *path)
 
 /* ---- Sample files -------------------------------------------------------------- */
 
-static void probe_result(bs_core *core, const probe *p, int err);
+static void probe_result(bs_core *core, const probe *p, const bs_fs_probe_result *r);
 
 static void start_probe(bs_core *core, bs_bg_checks *checks, run *r, size_t folder, const char *mapped,
                         const char *share_root)
@@ -184,13 +184,14 @@ static void start_probe(bs_core *core, bs_bg_checks *checks, run *r, size_t fold
                .mapped = bs_xstrdup(mapped),
                .share_root = bs_xstrdup(share_root)};
     if (!fs->probe_start) {
-        probe_result(core, &p, fs->probe_readable(fs->self, mapped));
+        bs_fs_probe_result res = bs_fs_probe_classify(fs, mapped, share_root);
+        probe_result(core, &p, &res);
         probe_free(&p);
         return;
     }
     checks->probes = bs_xrealloc(checks->probes, (checks->probe_count + 1) * sizeof *checks->probes);
     checks->probes[checks->probe_count++] = p;
-    fs->probe_start(fs->self, mapped, p.id); /* the answer may come inside it */
+    fs->probe_start(fs->self, mapped, share_root, p.id); /* the answer may come inside it */
 }
 
 static void finish_samples(bs_core *core, bs_bg_checks *checks, run *r)
@@ -218,10 +219,12 @@ static void finish_samples(bs_core *core, bs_bg_checks *checks, run *r)
 }
 
 /* The sentence for a sample file that can't be read: wayfinder 18's reason
- * table, then the path the Household can look for. */
-static void probe_result(bs_core *core, const probe *p, int err)
+ * table, then the path the Household can look for. Whether the share is
+ * up came with the answer (bs_fs_probe_classify, the same ladder as
+ * Play's start check), so the share is asked nothing more here. */
+static void probe_result(bs_core *core, const probe *p, const bs_fs_probe_result *r)
 {
-    const bs_fs_port *fs = bs_core_ports(core)->fs;
+    int err = r->err;
     char *key = bs_xasprintf("sample:%s:%zu", bs_source_key(p->kind), p->folder);
     if (!err) {
         bs_core_notice_clear(core, key);
@@ -230,12 +233,10 @@ static void probe_result(bs_core *core, const probe *p, int err)
     }
     char *mapped = bs_core_shown_path(core, p->mapped);
     BS_LOG_W("check", "%s sample file %s: %s", bs_source_name(p->kind), mapped, bs_fs_strerror(err));
-    bs_fs_stat st;
-    bool share_up = p->share_root && fs->stat(fs->self, p->share_root, &st) == 0;
-    if (!share_up) {
+    if (!r->share_up) {
         char *root = p->share_root ? bs_core_shown_path(core, p->share_root) : NULL;
         bs_core_notice_clear(core, key);
-        bs_core_notice_raise(core, "media-share", "The Media Share isn't available at %s.", root);
+        bs_core_notice_raise(core, "media-share", "The Media Share isn't available at %s.", root ? root : "");
         free(root);
     } else if (err == ENOENT || err == ENOTDIR) {
         bs_core_notice_raise(core, key, "This file isn't on the Media Share. Check the path mapping or %s. %s",
@@ -377,7 +378,7 @@ bool bs_bg_checks_on_http(bs_core *core, bs_bg_checks *checks, uint64_t id, bs_h
     return false;
 }
 
-bool bs_bg_checks_on_fs(bs_core *core, bs_bg_checks *checks, uint64_t id, int err)
+bool bs_bg_checks_on_fs(bs_core *core, bs_bg_checks *checks, uint64_t id, const bs_fs_probe_result *result)
 {
     for (size_t i = 0; i < checks->probe_count; i++) {
         if (checks->probes[i].id != id)
@@ -385,7 +386,7 @@ bool bs_bg_checks_on_fs(bs_core *core, bs_bg_checks *checks, uint64_t id, int er
         probe p = checks->probes[i];
         memmove(&checks->probes[i], &checks->probes[i + 1], (checks->probe_count - i - 1) * sizeof *checks->probes);
         checks->probe_count--;
-        probe_result(core, &p, err);
+        probe_result(core, &p, result);
         probe_free(&p);
         return true;
     }

@@ -14,3 +14,7 @@ The Windows port (and later macOS) adds adapters behind these same ports, such a
 ## Amendment: long work on the core's thread runs in slices
 
 The core stays single-threaded. Work that cannot fit in a frame and need not finish at once (the Search Index: about 40 ms for 3,600 Titles) is cut into slices of a fixed amount of work, one per `bs_core_tick`. While a slice is pending the core's next deadline is "now", so the Platform Loop comes back between frames and events. No slice runs while a film is starting, in its display hold or playing (the same rule that holds a Catalog Sync). A caller that needs the result before the slices are done finishes them itself; the log says when that happened.
+
+## Amendment: the Media Share is only asked asynchronously while the window runs
+
+The fs port's `probe_start` takes the share root with the path and answers with the file's error and the share's state together (`bs_fs_probe_result`). The ladder that decides the state (`bs_fs_probe_classify`, `src/core/fs_errors.c`) is core code that the adapter runs on its probe thread; it touches no core state. When the file's error already says the server can't be reached, nothing more is asked. Play's start check and the background sample check use the same ladder. The core's thread makes no synchronous fs call on a Media Share path; the synchronous members remain for the config, the XDG dirs and the CLI's checks.

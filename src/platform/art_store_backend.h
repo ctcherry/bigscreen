@@ -13,7 +13,7 @@
 /* ---- The files (art_store_files.c) ------------------------------------------ */
 
 /* The variant's file read to the end, timed into ns (open, read, close) as
- * bs_image_load_as does. 0, or an errno (ENOENT: no file). */
+ * the texture loader's own reads were before the store. 0, or an errno (ENOENT: no file). */
 int bs_art_files_get(const char *art_dir, const char *key, bs_art_variant v, unsigned char **data, size_t *len,
                      uint64_t *ns);
 /* 0 and the size, or an errno. */

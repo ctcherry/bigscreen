@@ -87,15 +87,15 @@ void bs_display_os_lost_reason(bs_display_os *os, char *out, size_t size) { bs_d
 bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_display_os_info *out)
 {
     bs_display_output o;
-    if (!bs_display_output_find(os->d, display, &o))
+    /* A named output that is disabled is off, as display_os.h says (DC-19):
+     * the backstop then says it isn't connected. */
+    if (!bs_display_output_find(os->d, display, &o) || !o.enabled || o.current < 0)
         return false;
     *out = (bs_display_os_info){.mode_count = o.mode_count};
     snprintf(out->name, sizeof out->name, "%s", o.name);
     snprintf(out->description, sizeof out->description, "%s", o.description);
-    if (o.current >= 0) {
-        const bs_display_mode_info *m = &o.modes[o.current];
-        out->current = (bs_display_os_mode){.width = m->width, .height = m->height, .refresh_mhz = m->refresh_mhz};
-    }
+    const bs_display_os_mode *m = &o.modes[o.current];
+    out->current = (bs_display_os_mode){.width = m->width, .height = m->height, .refresh_mhz = m->refresh_mhz};
     return true;
 }
 
@@ -105,10 +105,10 @@ bool bs_display_os_find_mode(bs_display_os *os, const char *display, const bs_di
     bs_display_output o;
     if (!bs_display_output_find(os->d, display, &o))
         return false;
-    int pick = bs_display_pick_mode(o.modes, o.mode_count, want->width, want->height, want->refresh_mhz);
+    int pick = bs_display_modes_pick(o.modes, o.mode_count, want);
     if (pick < 0)
         return false;
-    const bs_display_mode_info *m = &o.modes[pick];
+    const bs_display_os_mode *m = &o.modes[pick];
     *out = (bs_display_os_mode){.width = m->width, .height = m->height, .refresh_mhz = m->refresh_mhz};
     return true;
 }

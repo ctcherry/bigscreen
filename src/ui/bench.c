@@ -1461,7 +1461,7 @@ static void fill_results(bs_bench *b, bs_bench_results *r, const char *backend, 
             o->layer_p95[l] = pct(&p->layer[l], 95);
         }
     }
-    bs_art_io_summarize_marks(0, BS_ART_IO_MAX, true, &r->io_all); /* the whole run, the pipeline's checks at start included */
+    bs_art_io_summarize_marks(0, SIZE_MAX, true, &r->io_all); /* the whole run, the pipeline's checks at start included */
     r->return_skipped = b->return_skipped;
     if (b->scroll_skipped) {
         snprintf(b->scroll_skip_note, sizeof b->scroll_skip_note, "no Home row with %d cards to scroll",

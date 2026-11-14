@@ -7,6 +7,12 @@
  * Displays going and coming back (ticket 18) are read again when the loop
  * hands over one of SDL's display events, and diffed by name against the
  * last read (presence.h).
+ *
+ * Every read of the Displays is a QueryDisplayConfig and an
+ * EnumDisplayDevicesW walk on the loop thread, and listing the modes one
+ * EnumDisplaySettingsExW call per mode (DC-14). A switch lists the modes
+ * once: find_mode keeps its read and its pick, and the set_mode right
+ * after it switches to that pick without reading them again.
  */
 #include "display/display_os.h"
 
@@ -22,7 +28,18 @@ struct bs_display_os {
     uint32_t next_id;
     void (*wake)(void);
     bs_display_presence present; /* the Displays at the last read */
+    /* find_mode's read, for the set_mode that follows it (one use). */
+    bs_display_win32_list found;
+    const bs_display_win32 *found_display; /* in `found`; NULL: nothing kept */
+    int found_pick;
+    bs_display_os_mode found_mode; /* what find_mode gave */
 };
+
+static void forget_found(bs_display_os *os)
+{
+    bs_display_win32_list_free(&os->found);
+    os->found_display = NULL;
+}
 
 /* Reads the Displays' names into `present`, queueing what changed when
  * `q` is set. How many changed. */
@@ -50,7 +67,13 @@ bs_display_os *bs_display_os_open(bs_display_answers *answers, char **error)
     return os;
 }
 
-void bs_display_os_close(bs_display_os *os) { free(os); }
+void bs_display_os_close(bs_display_os *os)
+{
+    if (!os)
+        return;
+    forget_found(os);
+    free(os);
+}
 
 const char *bs_display_os_label(bs_display_os *os)
 {
@@ -89,39 +112,66 @@ bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_displ
 bool bs_display_os_find_mode(bs_display_os *os, const char *display, const bs_display_os_mode *want,
                              bs_display_os_mode *out)
 {
-    (void)os;
-    bs_display_win32_list list;
-    bs_display_win32_list_read(&list);
-    const bs_display_win32 *d = bs_display_win32_find(&list, display);
+    forget_found(os);
+    bs_display_win32_list_read(&os->found);
+    const bs_display_win32 *d = bs_display_win32_find(&os->found, display);
     int pick = d ? bs_display_modes_pick(d->modes, d->mode_count, want) : -1;
-    if (pick >= 0) {
-        /* The current mode is reported at its exact rate, so the policy
-         * sees it as the one already set. */
-        *out = pick == d->current_index ? d->current : d->modes[pick];
+    if (pick < 0) {
+        forget_found(os);
+        return false;
     }
-    bs_display_win32_list_free(&list);
-    return pick >= 0;
+    /* The current mode is reported at its exact rate, so the policy sees
+     * it as the one already set. */
+    *out = pick == d->current_index ? d->current : d->modes[pick];
+    os->found_display = d;
+    os->found_pick = pick;
+    os->found_mode = *out;
+    return true;
 }
 
-/* Runs a switch (mode) or a restore (NULL) and queues its answer. */
+static bool same_mode(const bs_display_os_mode *x, const bs_display_os_mode *y)
+{
+    return x->width == y->width && x->height == y->height && x->refresh_mhz == y->refresh_mhz;
+}
+
+/* Runs a switch (mode) or a restore (NULL) and queues its answer. A switch
+ * to what find_mode just gave for the same Display uses its read; any
+ * other lists the modes here, once. A restore needs the names alone. */
 static uint32_t change(bs_display_os *os, const char *display, const bs_display_os_mode *mode)
 {
-    bs_display_win32_list list;
-    bs_display_win32_list_read_names(&list); /* set_mode reads the modes it picks from */
-    const bs_display_win32 *d = bs_display_win32_find(&list, display);
+    bs_display_win32_list list = {0};
+    const bs_display_win32 *d = NULL;
+    int pick = -1;
+    if (mode && os->found_display && same_mode(mode, &os->found_mode) &&
+        bs_display_win32_find(&os->found, display) == os->found_display) {
+        d = os->found_display;
+        pick = os->found_pick;
+    } else if (mode) {
+        bs_display_win32_list_read(&list);
+        d = bs_display_win32_find(&list, display);
+        pick = d ? bs_display_modes_pick(d->modes, d->mode_count, mode) : -1;
+    } else {
+        bs_display_win32_list_read_names(&list);
+        d = bs_display_win32_find(&list, display);
+    }
     uint32_t id = 0;
     if (d) {
         id = ++os->next_id;
         if (!id)
             id = ++os->next_id;
         bs_display_answer a = {.id = id};
-        a.applied = mode ? bs_display_win32_set_mode(d, mode, a.reason, sizeof a.reason)
-                         : bs_display_win32_restore(d, a.reason, sizeof a.reason);
+        if (mode && pick < 0)
+            snprintf(a.reason, sizeof a.reason, "%s has no %dx%d mode at %.3f Hz", d->name, (int)mode->width,
+                     (int)mode->height, mode->refresh_mhz / 1000.0);
+        else
+            a.applied = mode ? bs_display_win32_set_mode(d, pick, a.reason, sizeof a.reason)
+                             : bs_display_win32_restore(d, a.reason, sizeof a.reason);
         bs_display_answers_push(os->answers, &a);
         if (os->wake)
             os->wake();
     }
     bs_display_win32_list_free(&list);
+    forget_found(os);
     return id;
 }
 

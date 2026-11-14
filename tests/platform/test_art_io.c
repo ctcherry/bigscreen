@@ -143,16 +143,33 @@ static void test_recording_and_marks(void)
     bs_art_io_summarize_marks(m1, bs_art_io_mark(), true, &s);
     CHECK_INT((int)s.files[ALL], 1);
     CHECK_INT((int)s.files[BS_ART_IO_LOGO], 1);
-    /* Once full, loads are dropped and counted. */
+    /* PL-17: once full, the ring keeps the latest loads (a session's
+     * recent art, not its first hour); the older ones are overwritten and
+     * counted. */
     while (bs_art_io_mark() < BS_ART_IO_MAX)
-        bs_art_io_begin(BS_ART_IO_CARD);
-    CHECK_INT(bs_art_io_begin(BS_ART_IO_CARD), -1);
-    CHECK_INT(bs_art_io_begin(BS_ART_IO_CARD), -1);
-    bs_art_io_summarize_marks(0, BS_ART_IO_MAX, true, &s);
+        bs_art_io_begin(BS_ART_IO_CHECK);
+    size_t m2 = bs_art_io_mark();
+    int d = bs_art_io_begin(BS_ART_IO_CARD2);
+    CHECK_INT(d, 0); /* the first slot again, cleared */
+    bs_art_io_add(d, BS_ART_IO_READ, MS);
+    bs_art_io_begin(BS_ART_IO_CARD2);
+    bs_art_io_summarize_marks(0, SIZE_MAX, true, &s);
     CHECK_INT((int)s.dropped, 2);
     CHECK_INT((int)s.files[ALL], BS_ART_IO_MAX);
-    bs_art_io_summarize_marks(0, BS_ART_IO_MAX, false, &s);
+    CHECK_INT((int)s.files[BS_ART_IO_CARD2], 2);
+    CHECK_INT((int)s.files[BS_ART_IO_CARD], 0); /* a's slot was taken */
+    CHECK_INT((int)s.cell[BS_ART_IO_CARD2][BS_ART_IO_OPEN].n, 0); /* a's stages went with it */
+    CHECK(near(s.cell[BS_ART_IO_CARD2][BS_ART_IO_READ].total_ms, 1));
+    bs_art_io_summarize_marks(0, SIZE_MAX, false, &s);
     CHECK_INT((int)s.dropped, 0);
+    /* A phase marked after the wrap sees only its own. */
+    bs_art_io_summarize_marks(m2, bs_art_io_mark(), true, &s);
+    CHECK_INT((int)s.files[ALL], 2);
+    CHECK_INT((int)s.dropped, 0);
+    char head[256];
+    bs_art_io_summarize_marks(0, SIZE_MAX, true, &s);
+    bs_art_io_format_head(&s, head, sizeof head);
+    CHECK_CONTAINS(head, "; 2 older ones overwritten (these are the latest 16384)");
 }
 
 static uint64_t fixed_clock(void) { return 42; }

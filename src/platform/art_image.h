@@ -29,7 +29,9 @@ void bs_image_fit_size(int w, int h, int max_w, int max_h, int *out_w, int *out_
 
 /* Resampled to w x h with a triangle filter that widens when shrinking, so
  * downscaling averages every source pixel (no aliasing) and upscaling is
- * bilinear. Keeps the channel count. */
+ * bilinear. Keeps the channel count. With alpha, colour is weighted by it,
+ * so transparent pixels' colour doesn't bleed into the edges (where all
+ * the pixels summed are transparent, colour is the plain average). */
 bs_image bs_image_resize(const bs_image *src, int w, int h);
 /* Crops the centre to w:h, then resizes to w x h ("cover"). */
 bs_image bs_image_cover(const bs_image *src, int w, int h);
@@ -37,8 +39,6 @@ bs_image bs_image_cover(const bs_image *src, int w, int h);
 /* Three box-blur passes of the given radius (close to a Gaussian), in
  * place. Radius 0 does nothing. Edges clamp. */
 void bs_image_blur(bs_image *img, int radius);
-/* Multiplies the colour channels by `factor` (0..1), in place. */
-void bs_image_darken(bs_image *img, float factor);
 
 /* The fanart backdrop's look, baked in so the GPU draws it as-is (spec,
  * GPU headroom): dimmed overall to `base`, and darkened further toward the
@@ -61,8 +61,8 @@ size_t bs_image_mip_offset(int w, int h, int level);
 /* Appends the mip levels after an RGBA image's pixels (px grows to the
  * whole chain), each a 2x2 box average of the one before (rounded; at an
  * odd edge the last row or column is left out, at a size of 1 it is
- * repeated), so the renderer needn't make them on the GPU. Returns
- * bs_image_mip_levels. */
+ * repeated; colour weighted by alpha, as for bs_image_resize), so the
+ * renderer needn't make them on the GPU. Returns bs_image_mip_levels. */
 int bs_image_add_mips(bs_image *img);
 
 /* A vertical gradient from `top` to `bottom` (RGB), for generated cards. */

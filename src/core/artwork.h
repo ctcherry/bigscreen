@@ -20,6 +20,12 @@
  * catalog, Movies and Series, so one source's sync never forgets the
  * other's art. A Title that only lost its files keeps its art, so it isn't
  * fetched again when a file comes back.
+ *
+ * Once a run, after the first good sync of both sources, the port is told
+ * to keep only the catalog's handles (bs_artwork_keep_catalog), which
+ * sweeps what a forget missed (PL-8). Never with an empty or partly read
+ * catalog: a source that failed has not had its good sync yet, and one
+ * whose empty reply is held has not either.
  */
 #ifndef BS_CORE_ARTWORK_H
 #define BS_CORE_ARTWORK_H
@@ -38,13 +44,18 @@ char *bs_artwork_sonarr_handle(int64_t sonarr_id, const char *role, const char *
 char *bs_artwork_title_card_handle(const char *key, const char *title, int year);
 
 /* Every image handle the catalog's Movies and Series have now, in the
- * Library or not (char *, owned). */
-void bs_artwork_catalog_handles(sqlite3 *db, bs_ptr_list *out);
+ * Library or not (char *, owned). false if either list couldn't be read
+ * (*out then holds what could). */
+bool bs_artwork_catalog_handles(sqlite3 *db, bs_ptr_list *out);
 /* Asks the port for every Library Movie's art. No-op without a port. */
 void bs_artwork_request_library(sqlite3 *db, const bs_source_config *radarr, const bs_artwork_port *port);
 /* Asks the port for every Library Series' art, the same way. */
 void bs_artwork_request_series(sqlite3 *db, const bs_source_config *sonarr, const bs_artwork_port *port);
 /* Forgets each handle in `before` that isn't in `after`. */
 void bs_artwork_forget_gone(const bs_ptr_list *before, const bs_ptr_list *after, const bs_artwork_port *port);
+/* Tells the port to keep only the catalog's handles (keep_only). Nothing
+ * when the port has no keep_only, the catalog can't be read whole, or it
+ * names no handle at all. */
+void bs_artwork_keep_catalog(sqlite3 *db, const bs_artwork_port *port);
 
 #endif

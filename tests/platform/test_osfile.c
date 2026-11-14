@@ -142,7 +142,7 @@ static void test_append_creates_then_adds_to_the_end(void)
 {
     char *path = path_in("log");
     for (int i = 0; i < 2; i++) {
-        FILE *f = bs_osfile_open_append(path);
+        FILE *f = bs_osfile_open_append(path, 0644);
         CHECK(f != NULL);
         if (f) {
             fprintf(f, "line %d\n", i);
@@ -179,7 +179,7 @@ static void test_every_handle_is_non_inheritable(void)
         CHECK(!osfile_test_inheritable(f));
         fclose(f);
     }
-    f = bs_osfile_open_append(path);
+    f = bs_osfile_open_append(path, 0644);
     CHECK(f != NULL);
     if (f) {
         CHECK(!osfile_test_inheritable(f));
@@ -229,6 +229,51 @@ static void test_sizes_and_dir_usage(void)
     free(a);
     free(b);
     free(missing);
+}
+
+/* DC-16: a write killed between create and rename leaves
+ * `<file>.tmp-<pid>-<n>`. Such files don't count as the folder's usage, and
+ * the folder's owner sweeps them at start once they are old enough that no
+ * live write can own them; anything else stays. */
+static void test_stale_temp_files_are_swept_and_not_counted(void)
+{
+    CHECK(bs_osfile_is_temp("art.jpg.tmp-123-4"));
+    CHECK(bs_osfile_is_temp("display-mode.tmp-1-0"));
+    CHECK(!bs_osfile_is_temp("art.jpg"));
+    CHECK(!bs_osfile_is_temp("art.jpg.tmp-123"));
+    CHECK(!bs_osfile_is_temp("art.jpg.tmp-123-"));
+    CHECK(!bs_osfile_is_temp("art.jpg.tmp-12a-4"));
+    CHECK(!bs_osfile_is_temp("art.tmp-1-2.jpg"));
+    char *keep = path_in("a.jpg"), *old = path_in("a.jpg.tmp-123-4"), *fresh = path_in("b.jpg.tmp-456-0");
+    char *odd = path_in("c.tmp-1-2.jpg");
+    write_new(keep, "abc");
+    write_new(old, "partial");
+    write_new(fresh, "writing");
+    write_new(odd, "xy");
+    CHECK(osfile_test_make_old(old, 2 * 3600));
+    CHECK(osfile_test_make_old(keep, 2 * 3600));
+    CHECK(osfile_test_make_old(odd, 2 * 3600));
+    size_t files = 0;
+    long long bytes = 0;
+    CHECK_INT(bs_osfile_dir_usage(dir, &files, &bytes), 0);
+    CHECK_INT((int)files, 2);
+    CHECK(bytes == 5);
+    size_t removed = 0;
+    CHECK_INT(bs_osfile_sweep_temps(dir, BS_OSFILE_TEMP_STALE_S, &removed), 0);
+    CHECK_INT((int)removed, 1);
+    CHECK_INT(osfile_test_count_entries(dir), 3);
+    CHECK_INT(bs_osfile_size(old, &bytes), ENOENT);
+    CHECK_INT(bs_osfile_size(fresh, &bytes), 0); /* a live write's, maybe */
+    char *missing = path_in("missing");
+    CHECK_INT(bs_osfile_sweep_temps(missing, BS_OSFILE_TEMP_STALE_S, &removed), ENOENT);
+    CHECK_INT(bs_osfile_remove(keep), 0);
+    CHECK_INT(bs_osfile_remove(fresh), 0);
+    CHECK_INT(bs_osfile_remove(odd), 0);
+    free(missing);
+    free(keep);
+    free(old);
+    free(fresh);
+    free(odd);
 }
 
 static int by_name(const void *a, const void *b)
@@ -334,6 +379,7 @@ int main(void)
     RUN(test_non_ascii_names_round_trip);
     RUN(test_sizes_and_dir_usage);
     RUN(test_list_files);
+    RUN(test_stale_temp_files_are_swept_and_not_counted);
     RUN(test_positional_reads_and_writes);
     osfile_test_remove_dir(dir);
     free(dir);

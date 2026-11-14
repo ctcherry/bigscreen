@@ -48,10 +48,12 @@ static void clear_session(bs_playback *p)
     struct bs_pb_display display = p->display;
     struct bs_pb_chain chain = p->chain;
     struct bs_pb_probes probes = p->probes;
+    struct bs_pb_presenting presenting = p->presenting; /* UL-3 */
     *p = (bs_playback){0};
     p->display = display;
     p->chain = chain;
     p->probes = probes;
+    p->presenting = presenting;
 }
 
 /* The keys Watch State is saved under: every Episode on the file (ticket
@@ -277,14 +279,15 @@ void bs_pb_load(bs_core *core, bs_playback *p)
      * later, the first frame or Settle (playback_switch.c). */
     bs_pb_switch_early(core, p,
                        bs_library_file_fps(bs_core_library_db(core), p->kind == BS_SUBJECT_EPISODE, p->key));
-    int rc = player && player->load
-                 ? player->load(player->self, &(bs_player_load){.path = path,
-                                                                .start_s = (double)start_ms / 1000.0,
-                                                                .paused = true,
-                                                                .options = config->mpv,
-                                                                .option_count = config->mpv_count,
-                                                                .cache_mb = config->playback.cache_mb})
-                 : -1;
+    p->load_id = bs_core_next_request_id(core); /* events about this file carry it back */
+    int rc = player ? player->load(player->self, &(bs_player_load){.path = path,
+                                                                   .start_s = (double)start_ms / 1000.0,
+                                                                   .paused = true,
+                                                                   .options = config->mpv,
+                                                                   .option_count = config->mpv_count,
+                                                                   .cache_mb = config->playback.cache_mb,
+                                                                   .id = p->load_id})
+                    : -1;
     if (rc != 0) {
         bs_pb_switch_restore(core, p); /* an early switch, if any */
         p->early_fps = 0;
@@ -352,7 +355,7 @@ void bs_pb_finish(bs_core *core, bs_playback *p, bool stop_player, bool pop, con
     if (p->phase != BS_PLAYBACK_MESSAGE)
         bs_pb_save(core, p, why);
     const bs_player_port *player = bs_core_ports(core)->player;
-    if (stop_player && p->player_loaded && player && player->stop)
+    if (stop_player && p->player_loaded && player)
         player->stop(player->self);
     /* The file is stopped (or ended) before the restore below is asked;
      * with BIGSCREEN_EXP_AUDIO_AFTER_HOLD the restore also waits for the
@@ -475,6 +478,12 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
 {
     if (e->kind == BS_PLAYER_AUDIO_RELEASED) /* also between sessions (ticket 52c) */
         return bs_pb_switch_on_audio_released(core, p, e->number > 0);
+    if (e->load_id && e->load_id != p->load_id) {
+        /* An earlier file's: its end must not close this session. */
+        BS_LOG_D("playback", "Player event %d for load %llu dropped: the session is on %llu", (int)e->kind,
+                 (unsigned long long)e->load_id, (unsigned long long)p->load_id);
+        return false;
+    }
     if (!p->active || p->phase == BS_PLAYBACK_MESSAGE || !p->player_loaded)
         return false;
     switch (e->kind) {
@@ -553,6 +562,7 @@ int64_t bs_playback_next_deadline_ms(const bs_playback *p)
 {
     int64_t loss = bs_pb_loss_deadline(p); /* the Display's grace, also between sessions (ticket 17) */
     loss = bs_pb_min_deadline(loss, bs_pb_switch_restore_deadline(p)); /* also between sessions (ticket 52) */
+    loss = bs_pb_min_deadline(loss, bs_pb_presenting_deadline(p));     /* not presenting, also between sessions (UL-3) */
     if (!p->active)
         return loss;
     int64_t due = p->phase == BS_PLAYBACK_PLAYING ? p->save_due_ms : -1;
@@ -570,6 +580,7 @@ int64_t bs_playback_next_deadline_ms(const bs_playback *p)
 bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms)
 {
     bool changed = bs_pb_loss_tick(core, p, now_ms);  /* the Display's grace; may pause (ticket 17) */
+    changed |= bs_pb_presenting_tick(core, p, now_ms); /* not presenting; may pause or start (UL-3) */
     changed |= bs_pb_switch_tick(core, p, now_ms);     /* the hold ending (ticket 10) */
     changed |= bs_pb_overlay_tick(core, p, now_ms);    /* may end the session (ticket 12) */
     changed |= bs_pb_autoplay_tick(core, p, now_ms);   /* the countdown; may start the next Episode (ticket 14) */

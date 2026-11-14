@@ -1,11 +1,10 @@
 /*
  * A plain launch's surroundings on Linux (app_os.h): the Display Mode
  * Switcher over Wayland, the single instance's raise listener
- * (platform/instance.h), libmpv and the SDL window, and `display-modes`.
+ * (platform/instance.h), libmpv, and the outputs `display-modes` lists.
  */
 #include "cli/app_os.h"
 
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,17 +13,11 @@
 #include "core/log.h"
 #include "core/util.h"
 #include "display/display.h"
-#include "display/marker.h"
 #include "platform/display_port.h"
 #include "platform/instance.h"
 #include "platform/switches.h"
 #include "ui/mono.h"
 #include "ui/player_mpv.h"
-
-struct bs_app_os {
-    bs_display_adapter *display;
-    bs_mpv_player *player;
-};
 
 bs_app_os *bs_app_os_start(const bs_paths *paths)
 {
@@ -56,20 +49,6 @@ void bs_app_os_add_ports(bs_app_os *os, const char *font_dir, bs_ports *ports)
     ports->display = os->display ? bs_display_adapter_port(os->display) : NULL;
 }
 
-int bs_app_os_run_window(bs_app_os *os, bs_core *core, const bs_app_window *win)
-{
-    return bs_app_window_run(core, win, os->player, os->display);
-}
-
-/* The closing order's "put the Display back" (bs_instance_closing). */
-static void put_display_back(void *display)
-{
-    bs_display_adapter_settle(display);
-    BS_LOG_D("app", "closing: display put back, letting go of the lock and socket");
-}
-
-void bs_app_os_closing(bs_app_os *os) { bs_instance_closing(put_display_back, os->display); }
-
 void bs_app_os_free(bs_app_os *os)
 {
     if (!os)
@@ -80,21 +59,21 @@ void bs_app_os_free(bs_app_os *os)
     free(os);
 }
 
-/* `display-modes`: what the Display Mode Switcher sees, read-only. For
- * checking a machine (linuxbox) before and after a switch. */
-int bs_app_os_display_modes(const bs_paths *paths)
+/* `display-modes`' Displays (display_modes.c prints them): every output
+ * the compositor lists, with its modes. */
+void bs_app_os_list_displays(bs_display_listing *out)
 {
+    *out = (bs_display_listing){0};
     char *error = NULL;
     bs_display *d = bs_display_connect(NULL, &error);
     if (!d) {
-        printf("bigscreen %s: no refresh-rate switching.\n", error);
+        snprintf(out->error, sizeof out->error, "%s", error);
         free(error);
-        return BS_EXIT_FAILED;
+        return;
     }
-    printf("Output management: %s\n", bs_display_backend_label(d));
-    const char *wanted = bs_switch_text("BIGSCREEN_OUTPUT");
+    snprintf(out->backend, sizeof out->backend, "%s", bs_display_backend_label(d));
     bs_display_output chosen;
-    bool have_chosen = bs_display_output_find(d, wanted, &chosen);
+    bool have_chosen = bs_display_output_find(d, bs_switch_text("BIGSCREEN_OUTPUT"), &chosen);
     char chosen_name[BS_DISPLAY_NAME_MAX] = "";
     if (have_chosen)
         snprintf(chosen_name, sizeof chosen_name, "%s", chosen.name);
@@ -103,52 +82,21 @@ int bs_app_os_display_modes(const bs_paths *paths)
         bs_display_output o;
         if (!bs_display_output_at(d, i, &o))
             continue;
-        bool is_chosen = have_chosen && strcmp(o.name, chosen_name) == 0;
-        printf("\n%s%s%s%s, %s", o.name[0] ? o.name : "(unnamed)", o.description[0] ? " (" : "", o.description,
-               o.description[0] ? ")" : "", o.enabled ? "enabled" : "disabled");
-        if (o.has_priority)
-            printf(", priority %u", o.priority);
-        printf("%s\n", is_chosen ? ": bigscreen switches this one" : "");
-        for (size_t m = 0; m < o.mode_count; m++) {
-            const bs_display_mode_info *mi = &o.modes[m];
-            printf("  %5d x %-5d @ %8.3f Hz%s%s%s\n", (int)mi->width, (int)mi->height, mi->refresh_mhz / 1000.0,
-                   (int)m == o.current ? "  current" : "", mi->preferred ? "  preferred" : "",
-                   mi->interlaced ? "  interlaced" : "");
-        }
-        if (is_chosen && o.current >= 0) {
-            const bs_display_mode_info *cur = &o.modes[o.current];
-            static const struct {
-                const char *label;
-                int32_t mhz;
-            } rates[] = {{"23.976", 23976}, {"24", 24000}, {"25", 25000}, {"29.97", 29970},
-                         {"50", 50000},     {"59.94", 59940}, {"60", 60000}};
-            printf("  Rates bigscreen can switch to at %dx%d:", (int)cur->width, (int)cur->height);
-            for (size_t r = 0; r < sizeof rates / sizeof rates[0]; r++) {
-                int k = bs_display_pick_mode(o.modes, o.mode_count, cur->width, cur->height, rates[r].mhz);
-                printf(" %s %s", rates[r].label, k >= 0 ? "yes" : "no");
-                if (r + 1 < sizeof rates / sizeof rates[0])
-                    putchar(',');
-            }
-            putchar('\n');
-        }
+        bs_display_listed *l = bs_display_listing_add(out, o.modes, o.mode_count);
+        int len = snprintf(l->heading, sizeof l->heading, "%s%s%s%s, %s", o.name[0] ? o.name : "(unnamed)",
+                           o.description[0] ? " (" : "", o.description, o.description[0] ? ")" : "",
+                           o.enabled ? "enabled" : "disabled");
+        if (o.has_priority && len > 0 && (size_t)len < sizeof l->heading)
+            snprintf(l->heading + len, sizeof l->heading - (size_t)len, ", priority %u", o.priority);
+        l->chosen = have_chosen && strcmp(o.name, chosen_name) == 0;
+        l->current = o.current;
+        if (o.current >= 0)
+            l->now = o.modes[o.current];
     }
     if (!n)
-        printf("\nNo outputs listed.\n");
+        snprintf(out->notes[0], sizeof out->notes[0], "No outputs listed.");
     if (bs_display_backend_of(d) == BS_DISPLAY_BACKEND_NONE)
-        printf("\nThis compositor can't switch modes: bigscreen plays at the current rate.\n");
-    char *marker = bs_display_marker_path(paths->dirs.cache);
-    bs_display_marker mk;
-    int err = bs_display_marker_read(marker, &mk);
-    if (err == ENOENT)
-        printf("\nDisplay-mode marker: none (%s)\n", marker);
-    else if (err)
-        printf("\nDisplay-mode marker: %s is unreadable (%s); the next start deletes it\n", marker, strerror(err));
-    else
-        printf("\nDisplay-mode marker: %s, put %s back to %dx%d@%.3f Hz. bigscreen restores it when it exits, "
-               "or at the next start.\n",
-               marker, mk.display[0] ? mk.display : "the default output", (int)mk.width, (int)mk.height,
-               mk.refresh_mhz / 1000.0);
-    free(marker);
+        snprintf(out->notes[1], sizeof out->notes[1],
+                 "This compositor can't switch modes: bigscreen plays at the current rate.");
     bs_display_disconnect(d);
-    return BS_EXIT_OK;
 }

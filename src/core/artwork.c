@@ -44,18 +44,22 @@ static void push_handles(bs_ptr_list *out, const char *poster, const char *fanar
             bs_ptr_list_push(out, bs_xstrdup(h[r]));
 }
 
-void bs_artwork_catalog_handles(sqlite3 *db, bs_ptr_list *out)
+bool bs_artwork_catalog_handles(sqlite3 *db, bs_ptr_list *out)
 {
     *out = (bs_ptr_list){0};
     static const bs_subject_kind kinds[] = {BS_SUBJECT_MOVIE, BS_SUBJECT_SERIES};
+    bool ok = true;
     for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
         bs_library_titles titles;
-        if (!bs_library_titles_az(db, kinds[k], false, &titles))
+        if (!bs_library_titles_az(db, kinds[k], false, &titles)) {
+            ok = false;
             continue;
+        }
         for (size_t i = 0; i < titles.count; i++)
             push_handles(out, titles.items[i].poster, titles.items[i].fanart, titles.items[i].clearlogo);
         bs_library_titles_clear(&titles);
     }
+    return ok;
 }
 
 /* One Title's art, whichever source it's from. */
@@ -163,4 +167,17 @@ void bs_artwork_forget_gone(const bs_ptr_list *before, const bs_ptr_list *after,
     free(sorted);
     if (forgotten)
         BS_LOG_I("artwork", "forgot %zu images of removed Titles or replaced images", forgotten);
+}
+
+void bs_artwork_keep_catalog(sqlite3 *db, const bs_artwork_port *port)
+{
+    if (!port || !port->keep_only)
+        return;
+    bs_ptr_list all;
+    bool whole = bs_artwork_catalog_handles(db, &all);
+    if (!whole)
+        BS_LOG_W("artwork", "the catalog's images couldn't all be listed; no sweep of the art cache this run");
+    else if (all.count)
+        port->keep_only(port->self, (const char *const *)all.items, all.count);
+    bs_ptr_list_clear(&all, free);
 }

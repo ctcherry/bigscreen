@@ -3,7 +3,16 @@
 
 void bs_window_mode_init(bs_window_mode *m, bool fullscreen)
 {
-    *m = (bs_window_mode){.fullscreen = fullscreen, .reasserted_ms = -1, .checks = {-1, -1, -1}};
+    *m = (bs_window_mode){.fullscreen = fullscreen,
+                          .reasserted_ms = -1,
+                          .checks = {-1, -1, -1},
+                          .late_check_ms = BS_WINDOW_MODE_LATE_CHECK_MS};
+}
+
+void bs_window_mode_set_relock(bs_window_mode *m, double longest_relock_ms)
+{
+    m->late_check_ms =
+        longest_relock_ms <= 0 ? BS_WINDOW_MODE_LATE_CHECK_MS : longest_relock_ms + BS_WINDOW_MODE_LATE_MARGIN_MS;
 }
 
 /* On top exactly while fullscreen and focused: what to ask to get there. */
@@ -66,7 +75,7 @@ void bs_window_mode_display_changed(bs_window_mode *m, double now)
      * re-locked (several seconds after the switch returns). */
     m->checks[0] = now;
     m->checks[1] = now + BS_WINDOW_MODE_RECHECK_MS;
-    m->checks[2] = now + BS_WINDOW_MODE_LATE_CHECK_MS;
+    m->checks[2] = now + m->late_check_ms;
 }
 
 double bs_window_mode_next_check(const bs_window_mode *m)

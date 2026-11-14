@@ -184,6 +184,42 @@ static void test_first_log_line_names_the_build(void)
     cli_env_free(env);
 }
 
+/* PL-16, XC-13: a log grown past 4 MB is moved to bigscreen.log.1 at the
+ * next start (one generation, replacing an older .1), and the run logs to
+ * a fresh file. A small log is appended to (test_log_file_is_appended). */
+static void test_a_big_log_is_moved_aside_at_start(void)
+{
+    cli_env *env = cli_env_new();
+    cli_env_write_config(env, SOURCES, 0600);
+    size_t big = 4u * 1024 * 1024 + 4096;
+    char *junk = malloc(big + 1);
+    CHECK(junk != NULL);
+    if (!junk) {
+        cli_env_free(env);
+        return;
+    }
+    memset(junk, 'x', big);
+    junk[big - 1] = '\n';
+    junk[big] = '\0';
+    char *dir = bs_path_dirname(cli_path_style(), env->log_path);
+    cli_mkdirs(dir);
+    cli_write_file(env->log_path, junk, 0600);
+    char *old = bs_xasprintf("%s.1", env->log_path);
+    cli_write_file(old, "an older generation\n", 0600);
+    cli_result r = cli_run(env, "--check", NULL);
+    cli_result_free(&r);
+    char *log = cli_read_file(env->log_path);
+    char *aside = cli_read_file(old);
+    CHECK(log && strstr(log, "startup: bigscreen ") && strlen(log) < 256 * 1024 && log[0] != 'x');
+    CHECK(aside && strlen(aside) == big && aside[0] == 'x');
+    free(aside);
+    free(log);
+    free(old);
+    free(dir);
+    free(junk);
+    cli_env_free(env);
+}
+
 int main(void)
 {
     RUN(test_launch_logs_to_stderr_and_the_log_file);
@@ -193,5 +229,6 @@ int main(void)
     RUN(test_log_file_is_appended);
     RUN(test_log_lines_reach_the_file_while_running);
     RUN(test_first_log_line_names_the_build);
+    RUN(test_a_big_log_is_moved_aside_at_start);
     return test_report();
 }

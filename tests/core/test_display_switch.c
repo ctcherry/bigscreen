@@ -171,6 +171,47 @@ static void test_a_lost_answer_is_forgotten_and_the_next_play_does_not_wait_for_
     test_env_free(env);
 }
 
+/* ports.h: an adapter may leave every member it lists as optional NULL.
+ * The core then plays, switches, survives the Display going and coming
+ * back, stops and plays again, with no call through a NULL member. */
+static void test_every_optional_port_member_may_be_null(void)
+{
+    test_env *env = test_env_new();
+    env->fs.port.probe_start = NULL;
+    env->player.port.set_audio_track = NULL;
+    env->player.port.set_subtitle_track = NULL;
+    env->player.port.set_display_fps_override = NULL;
+    env->player.port.release_audio = NULL;
+    env->player.port.audio_release_ms = 6000; /* would ask release_audio, which is NULL */
+    env->display.port.restore_mode = NULL;
+    env->display.port.forget = NULL;
+    env->display.port.backstop = NULL;
+    env->artwork.port.forget = NULL;
+    env->artwork.port.set_paused = NULL;
+    env->artwork.port.keep_only = NULL;
+    bs_core *core = start(env, NULL);
+    play(core, 0);
+    loaded(core, FILM);
+    advance(env, 6000); /* the release timer, in place of release_audio */
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    advance(env, 10000); /* no answer: forgotten, with no forget to call */
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    fake_display_gone(&env->display, core);
+    advance(env, 1000);
+    fake_display_back(&env->display, core, NULL);
+    advance(env, 10000);
+    press(core, BS_ACTION_BACK);
+    test_answer_stop(core);
+    advance(env, 10000);
+    CHECK(top_kind(core) != BS_SCREEN_playback);
+    CHECK_INT(fake_player_count(&env->player, "display-fps-override"), 0);
+    CHECK_INT(fake_display_count(&env->display, "restore"), 0);
+    press(core, BS_ACTION_SELECT); /* Play again */
+    loaded(core, 0);
+    CHECK(top_kind(core) == BS_SCREEN_playback);
+    test_env_free(env);
+}
+
 /* PB-12: Back in the hold, Play again: the next film waits on the first
  * switch's answer. That switch fails, so nothing is put back, and the next
  * film decides at once instead of holding until the 10 s timeout. */
@@ -1340,6 +1381,11 @@ static void test_the_delay_by_direction(void)
     CHECK_INT(bs_display_relock_delay_ms(24, 59.94, &c), 4500);
     CHECK_INT(bs_display_relock_delay_ms(60, 59.94, &c), 4000);
     CHECK_INT(bs_display_relock_delay_ms(59.94, 60, &c), 4000);
+    CHECK_INT(bs_display_longest_relock_ms(&c), 5500);
+    c.relock_delay_60_ms = 30000; /* the most the config allows */
+    CHECK_INT(bs_display_longest_relock_ms(&c), 30000);
+    c.relock_delay_59_60_ms = 30001;
+    CHECK_INT(bs_display_longest_relock_ms(&c), 30001);
 }
 
 /* ---- Logging ------------------------------------------------------------------ */
@@ -1387,6 +1433,7 @@ int main(void)
     RUN(test_a_film_switches_holds_5_5_s_from_applied_then_starts_at_the_new_rate);
     RUN(test_no_answer_in_10_s_plays_at_the_current_rate);
     RUN(test_a_lost_answer_is_forgotten_and_the_next_play_does_not_wait_for_it);
+    RUN(test_every_optional_port_member_may_be_null);
     RUN(test_a_failed_switch_of_a_stopped_session_lets_the_next_play_decide_at_once);
     RUN(test_seeking_works_after_the_hold_and_not_during_it);
     RUN(test_back_to_60_holds_4_5_s);

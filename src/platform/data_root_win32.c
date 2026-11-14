@@ -32,10 +32,13 @@ char *bs_data_root_next_to_binary(void)
     free(exe);
     if (!utf8)
         return NULL;
-    /* "\\?\C:\..." when the loader used the long form: drop the prefix. */
-    const char *start = strncmp(utf8, "\\\\?\\", 4) == 0 && utf8[5] == ':' ? utf8 + 4 : utf8;
-    char *path = bs_path_internal(BS_PATH_WINDOWS, start);
+    /* "\\?\C:\..." or "\\?\UNC\server\share\..." when the loader used
+     * the long form: drop the prefix (PL-21: the UNC form was kept, and
+     * gave a data root that doesn't exist). */
+    char *start = bs_win32_short_form(utf8);
     free(utf8);
+    char *path = bs_path_internal(BS_PATH_WINDOWS, start);
+    free(start);
     char *root = bs_path_dirname(BS_PATH_WINDOWS, path);
     free(path);
     return root;

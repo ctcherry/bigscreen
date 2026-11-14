@@ -5,11 +5,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "compat.h"
 #include "core/log.h"
 #include "core/util.h"
+#include "osfile/mono.h"
 
 const char *const bs_art_io_kind_names[BS_ART_IO_KINDS] = {"card",     "card2", "backdrop", "fallback",
                                                            "logo",     "check", "convert"};
@@ -18,26 +18,24 @@ const char *const bs_art_io_stage_names[BS_ART_IO_STAGES] = {"stat",   "open",  
 
 /* ---- Recording ------------------------------------------------------------------- */
 
+/* A ring: record i (counted from the start) is recs[i % BS_ART_IO_MAX], so
+ * the buffer holds the latest BS_ART_IO_MAX, not the first (PL-17: the
+ * pipeline's checks filled it within an hour). */
 static bs_art_io_rec recs[BS_ART_IO_MAX];
-static size_t claimed; /* may pass BS_ART_IO_MAX: the rest are dropped */
+static size_t claimed; /* records claimed so far; may pass BS_ART_IO_MAX */
 
 uint64_t (*bs_art_io_clock)(void);
 
-uint64_t bs_art_io_now(void)
-{
-    if (bs_art_io_clock)
-        return bs_art_io_clock();
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
-}
+uint64_t bs_art_io_now(void) { return bs_art_io_clock ? bs_art_io_clock() : (uint64_t)bs_mono_ns(); }
 
 int bs_art_io_begin(bs_art_io_kind kind)
 {
-    size_t i = __atomic_fetch_add(&claimed, 1, __ATOMIC_RELAXED);
-    if (i >= BS_ART_IO_MAX)
-        return -1;
-    __atomic_store_n(&recs[i].kind, (uint8_t)kind, __ATOMIC_RELAXED);
+    size_t i = __atomic_fetch_add(&claimed, 1, __ATOMIC_RELAXED) % BS_ART_IO_MAX;
+    bs_art_io_rec *r = &recs[i];
+    for (int s = 0; s < BS_ART_IO_STAGES; s++)
+        __atomic_store_n(&r->ns[s], 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&r->has, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&r->kind, (uint8_t)kind, __ATOMIC_RELAXED);
     return (int)i;
 }
 
@@ -60,11 +58,7 @@ void bs_art_io_add(int slot, bs_art_io_stage stage, uint64_t ns)
     __atomic_fetch_or(&r->has, (uint8_t)(1u << stage), __ATOMIC_RELAXED);
 }
 
-size_t bs_art_io_mark(void)
-{
-    size_t n = __atomic_load_n(&claimed, __ATOMIC_RELAXED);
-    return n < BS_ART_IO_MAX ? n : BS_ART_IO_MAX;
-}
+size_t bs_art_io_mark(void) { return __atomic_load_n(&claimed, __ATOMIC_RELAXED); }
 
 /* ---- Summing up ------------------------------------------------------------------- */
 
@@ -126,14 +120,17 @@ void bs_art_io_summarize(const bs_art_io_rec *r, size_t n, bs_art_io_summary *ou
 void bs_art_io_summarize_marks(size_t from, size_t to, bool with_dropped, bs_art_io_summary *out)
 {
     size_t end = bs_art_io_mark();
+    size_t oldest = end > BS_ART_IO_MAX ? end - BS_ART_IO_MAX : 0; /* the ring's first */
     if (to > end)
         to = end;
     if (from > to)
         from = to;
+    size_t overwritten = from < oldest ? (to < oldest ? to : oldest) - from : 0;
+    from += overwritten;
     size_t n = to - from;
     bs_art_io_rec *copy = n ? bs_xmalloc(n * sizeof *copy) : NULL;
     for (size_t i = 0; i < n; i++) {
-        const bs_art_io_rec *r = &recs[from + i];
+        const bs_art_io_rec *r = &recs[(from + i) % BS_ART_IO_MAX];
         for (int s = 0; s < BS_ART_IO_STAGES; s++)
             copy[i].ns[s] = __atomic_load_n(&r->ns[s], __ATOMIC_RELAXED);
         copy[i].kind = __atomic_load_n(&r->kind, __ATOMIC_RELAXED);
@@ -141,9 +138,8 @@ void bs_art_io_summarize_marks(size_t from, size_t to, bool with_dropped, bs_art
     }
     bs_art_io_summarize(copy, n, out);
     free(copy);
-    size_t all = __atomic_load_n(&claimed, __ATOMIC_RELAXED);
-    if (with_dropped && all > BS_ART_IO_MAX)
-        out->dropped = all - BS_ART_IO_MAX;
+    if (with_dropped)
+        out->dropped = overwritten;
 }
 
 /* Appends to buf at *len, keeping snprintf's return rule (the length it
@@ -185,14 +181,14 @@ int bs_art_io_format_head(const bs_art_io_summary *s, char *buf, size_t size)
         "file I/O (stat, open, read, close) %.1f%%",
         s->files[BS_ART_IO_KINDS], s->total_ms, s->open_read_ms, 100.0 * s->open_read_share, 100.0 * s->file_io_share);
     if (s->dropped)
-        put(buf, size, &len, "; %zu more not timed (buffer full)", s->dropped);
+        put(buf, size, &len, "; %zu older ones overwritten (these are the latest %d)", s->dropped, BS_ART_IO_MAX);
     return len;
 }
 
 void bs_art_io_log(void)
 {
     bs_art_io_summary s;
-    bs_art_io_summarize_marks(0, BS_ART_IO_MAX, true, &s);
+    bs_art_io_summarize_marks(0, SIZE_MAX, true, &s);
     if (!s.files[BS_ART_IO_KINDS])
         return;
     char line[1024];

@@ -54,8 +54,11 @@ net_queue_dep = declare_dependency(
 
 # The Catalog Source HTTP port over libcurl, kept apart so core tests never
 # link libcurl.
+# The socket error's words are per OS (net_os_*.c): errno or Winsock.
+net_os_source = files(host_system == 'windows' ? 'net_os_win32.c' : 'net_os_posix.c')
+
 bigscreen_http_curl = static_library('bigscreen_http_curl',
-  files('http_curl.c', 'net_curl.c'),
+  files('http_curl.c', 'net_curl.c') + net_os_source,
   include_directories: src_inc,
   dependencies: [core_dep, net_queue_dep, curl_dep, threads_dep],
 )
@@ -87,13 +90,13 @@ art_image_dep = declare_dependency(
 bigscreen_art_io = static_library('bigscreen_art_io',
   files('art_io.c'),
   include_directories: src_inc,
-  dependencies: [core_dep],
+  dependencies: [core_dep, osfile_dep],
 )
 
 art_io_dep = declare_dependency(
   link_with: bigscreen_art_io,
   include_directories: src_inc,
-  dependencies: [core_dep],
+  dependencies: [core_dep, osfile_dep],
 )
 
 # The real Artwork port: workers, codecs (libjpeg, libwebp, libpng), title
@@ -117,8 +120,9 @@ artwork_dep = declare_dependency(
 )
 
 # Single instance, raise and closing (instance.h): the shared policy over
-# the per-OS primitives (instance_os.h; ADR 0011, ADR 0012). On Linux libc
-# and threads only, so main() runs it before SDL, GL or libmpv; linked by
+# the per-OS primitives (instance_os.h; ADR 0011, ADR 0012). On Linux libc,
+# threads, osfile and the core's libc-only folder rule (core_paths_dep)
+# only, so main() runs it before SDL, GL or libmpv; linked by
 # the binary, the loop and the watcher. On Windows a named mutex and a
 # window message (instance_os_win32.c), keyed by the data folder from the
 # folder lookup.
@@ -128,7 +132,7 @@ if host_system == 'windows'
                    cc.find_library('advapi32')]
 else
   instance_os_sources = files('instance_os_posix.c')
-  instance_deps = [threads_dep, osfile_dep]
+  instance_deps = [threads_dep, osfile_dep, core_paths_dep]
 endif
 
 bigscreen_instance = static_library('bigscreen_instance',

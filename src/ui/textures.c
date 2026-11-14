@@ -80,7 +80,7 @@ typedef struct entry {
     uint64_t listed_now;    /* frame number + 1 it went on want_now; 0 = never */
     uint64_t listed_soon;   /* frame number + 1 it went on want_soon; 0 = never */
     bool recheck;           /* art_ready came while queued: a miss isn't final */
-    bool bad;               /* its last load found a file that won't read or decode: logged once, never hurried */
+    bool bad;               /* its last load found a file that won't read or decode: logged once, made again */
     double hurried_ms;      /* monotonic ms it last asked the pipeline to hurry; 0 = never */
     struct entry *next;     /* bucket chain */
     struct entry *job_next; /* the jobs and results lists: under tc->lock while on one, else the loop's */
@@ -524,14 +524,19 @@ static const bs_texture *get_fit(bs_textures *tc, const char *handle, bs_art_var
         if (e->state != E_READY && e->state != E_MISSING)
             tc->shown_waiting++;
     }
-    if (e && e->state == E_MISSING && !e->bad && tc->artwork) {
+    if (e && e->state == E_MISSING && tc->artwork) {
         /* On screen and not made yet: ahead of the off-screen art. Again
          * now and then, in case the pipeline wasn't asked for it yet or
-         * its download failed and a later sync asks again. */
+         * its download failed and a later sync asks again. On file but
+         * won't decode: made again instead (once a run; the pipeline
+         * keeps count), and loaded when it is ready. */
         double now = bs_mono_ms();
         if (!e->hurried_ms || now - e->hurried_ms >= HURRY_EVERY_MS) {
             e->hurried_ms = now;
-            bs_artwork_hurry(tc->artwork, handle);
+            if (e->bad)
+                bs_artwork_remake(tc->artwork, handle);
+            else
+                bs_artwork_hurry(tc->artwork, handle);
         }
     }
     return e && e->state == E_READY ? &e->load.tex : NULL;

@@ -1,17 +1,11 @@
-/* The loop's clock: CLOCK_MONOTONIC in fractional ms, the same clock (and
- * origin) as the host's Clock port, so core deadlines and tween times
- * compare directly. On Windows, winpthreads' CLOCK_MONOTONIC is
- * QueryPerformanceCounter from its origin, as clock_win32.c. */
+/* The loop's clock in fractional ms: the one monotonic clock
+ * (osfile/mono.h), the same clock and origin as the host's Clock port, so
+ * core deadlines and tween times compare directly (XC-14). */
 #ifndef BS_UI_MONO_H
 #define BS_UI_MONO_H
 
-#include <time.h>
+#include "osfile/mono.h"
 
-static inline double bs_mono_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
-}
+static inline double bs_mono_ms(void) { return (double)bs_mono_ns() / 1e6; }
 
 #endif

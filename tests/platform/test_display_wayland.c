@@ -287,7 +287,7 @@ static void test_a_removed_mode_is_no_longer_offered(void)
     CHECK(bs_display_output_find(d, NULL, &o));
     CHECK_INT(o.mode_count, 2);
     CHECK_INT(o.current, 0);
-    CHECK_INT(bs_display_pick_mode(o.modes, o.mode_count, 3840, 2160, 23976), -1);
+    CHECK_INT(bs_display_modes_pick(o.modes, o.mode_count, &(bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 23976}), -1);
     CHECK_INT(bs_display_request_mode(d, NULL, 3840, 2160, 23976), 0);
     CHECK_INT(bs_display_request_mode(d, NULL, 3840, 2160, 24000), 0);
     /* The modes left still switch. */

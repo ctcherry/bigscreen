@@ -43,6 +43,9 @@ typedef struct bs_ui_options {
      * maximises nor tiles it (a true 16:9 frame for screenshots). Implies
      * windowed. 0 = the default window. */
     int window_w, window_h;
+    /* The longest re-lock hold the config sets (bs_display_longest_relock_ms):
+     * the fullscreen check after a switch waits past it. 0 unknown. */
+    double relock_ms;
     bool bench;           /* `--bench` (bench.h): run the scripted tour, report, end; rc 1 if a bar failed */
     /* Dev aids (BIGSCREEN_SCREENSHOT, BIGSCREEN_ACTIONS,
      * BIGSCREEN_SCREENSHOT_DELAY_MS): */
@@ -64,7 +67,8 @@ typedef struct bs_ui_options {
     struct bs_mpv_player *player;
     /* Try again on the Error page (ticket 20): when the Screen Model says
      * retry_requested the loop calls this to start over (re-read the
-     * config, re-run the blocking checks, open a new core) and carries on
+     * config and check the dirs at once, the Media Share's folders as at
+     * first launch, off the loop thread; open a new core) and carries on
      * with the core it returns, in the same window. The callback closes
      * `old` itself, since the new core may need what it was built from
      * replaced first. NULL return = give up: the loop ends. */

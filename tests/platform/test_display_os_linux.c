@@ -107,7 +107,7 @@ static void test_the_watcher_wakes_once_per_batch(void)
     bs_display_os *os = open_ok(&answers);
     watch_from_zero(os);
 
-    bs_display_os_mode want = {3840, 2160, 23976}, pick;
+    bs_display_os_mode want = {.width = 3840, .height = 2160, .refresh_mhz = 23976}, pick;
     CHECK(bs_display_os_find_mode(os, NULL, &want, &pick));
     CHECK_INT(pick.refresh_mhz, 23976);
     uint32_t id = bs_display_os_set_mode(os, NULL, &pick);
@@ -145,7 +145,7 @@ static void test_a_lost_connection_wakes_once_and_the_pump_says_lost(void)
     CHECK(wait_woke());
     CHECK_INT(bs_display_os_pump(os, 0, 0), -1);
     CHECK_INT(bs_display_os_pump(os, 0, 0), -1);
-    bs_display_os_mode m = {3840, 2160, 23976};
+    bs_display_os_mode m = {.width = 3840, .height = 2160, .refresh_mhz = 23976};
     CHECK_INT(bs_display_os_set_mode(os, NULL, &m), 0);
     CHECK(bs_display_os_set_wake(os, NULL)); /* the watcher had ended; this joins it */
     CHECK_INT(atomic_load(&wakes), 1);
@@ -183,7 +183,7 @@ static void test_a_pump_that_waits_returns_with_the_answer(void)
     fc *c = start_at("HDMI-A-2", 0);
     bs_display_answers answers = {0};
     bs_display_os *os = open_ok(&answers);
-    bs_display_os_mode m = {3840, 2160, 23976};
+    bs_display_os_mode m = {.width = 3840, .height = 2160, .refresh_mhz = 23976};
     uint32_t id = bs_display_os_set_mode(os, NULL, &m);
     CHECK(id > 0);
     CHECK_INT(bs_display_os_pump(os, id, 5000), 0);
@@ -214,7 +214,7 @@ static void test_a_pump_that_loses_the_connection_while_waiting_says_lost(void)
     fc_on_apply(c, FC_DISCONNECT, NULL);
     bs_display_answers answers = {0};
     bs_display_os *os = open_ok(&answers);
-    bs_display_os_mode m = {3840, 2160, 23976};
+    bs_display_os_mode m = {.width = 3840, .height = 2160, .refresh_mhz = 23976};
     uint32_t id = bs_display_os_set_mode(os, NULL, &m);
     CHECK(id > 0);
     CHECK_INT(bs_display_os_pump(os, id, 2000), -1);
