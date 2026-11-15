@@ -210,6 +210,16 @@ test('test_osfile',
   suite: 'platform',
 )
 
+# tests/platform/: the refresh-switch count since boot (refresh_count.c,
+# ticket 261), with the boot id passed in, so on every OS.
+test('test_refresh_count',
+  executable('test_refresh_count', files('platform/test_refresh_count.c') + osfile_test_os,
+    include_directories: src_inc,
+    dependencies: platform_dep,
+  ),
+  suite: 'platform',
+)
+
 # tests/platform/: the one monotonic clock (osfile/mono.h, XC-14) that the
 # Clock port and the loop both read, on every OS.
 test('test_mono_clock',
@@ -496,10 +506,11 @@ test('test_mpv_lazy_preload', test_mpv_lazy_preload, suite: 'ui',
 # fake also defines the four SDL functions the adapter calls, so neither
 # libmpv nor SDL is loaded and no window is opened.
 hdmi_eld_os = files(host_system == 'windows' ? '../src/ui/hdmi_eld_win32.c' : '../src/ui/hdmi_eld_linux.c')
+hdmi_audio_os = files(host_system == 'windows' ? '../src/ui/hdmi_audio_win32.c' : '../src/ui/hdmi_audio_linux.c')
 test('test_player_mpv',
   executable('test_player_mpv',
     files('ui/test_player_mpv.c', 'ui/fake_mpv.c', '../src/ui/player_mpv.c', '../src/ui/audio_sink_none.c') +
-    hdmi_eld_os,
+    hdmi_eld_os + hdmi_audio_os,
     include_directories: src_inc,
     dependencies: [core_dep, ui_math_dep, platform_dep, epoxy_dep, # platform: the switch table
                    sdl3_dep.partial_dependency(compile_args: true, includes: true),
@@ -689,7 +700,7 @@ test('test_display_presence',
 
 # tests/ui/: the renderer's pure layout and tween math, where the window
 # counts as hidden (the Display lost, minimised, the display off), fullscreen or a window (ticket 34), the
-# Windows pacer's vblank arithmetic, the art prefetch window, what Home does with a row below the screen, the title's fixed sizes and the font face table, the mpv cache options, the HDMI ELD's log line, the mpv log's repeat counter, the loop's draw, prewarm, pump or sleep (loop_rules.c), which loop section held the loop (loop_slow.c), the end-file's detail (mpv_last_error.c), a fresh mpv's [mpv] names, log level and hwdec interop (mpv_setup.c), when the loop updates the pads (pad_poll_rules.c), when a stopped mpv counts as stuck (mpv_stop.c), what is kept awake (playback, the bench), which saved GL programs to delete, the dev aids' parsing, the accent colour's shades, the rail's bar and focus ring, the vector icons' snapping and coverage, and the bench's
+# Windows pacer's vblank arithmetic, the art prefetch window, what Home does with a row below the screen, the title's fixed sizes and the font face table, the mpv cache options, the HDMI ELD's log line, the HDMI audio line (ticket 261), the mpv log's repeat counter, the loop's draw, prewarm, pump or sleep (loop_rules.c), which loop section held the loop (loop_slow.c), the end-file's detail (mpv_last_error.c), a fresh mpv's [mpv] names, log level and hwdec interop (mpv_setup.c), when the loop updates the pads (pad_poll_rules.c), when a stopped mpv counts as stuck (mpv_stop.c), what is kept awake (playback, the bench), which saved GL programs to delete, the dev aids' parsing, the accent colour's shades, the rail's bar and focus ring, the vector icons' snapping and coverage, and the bench's
 # idle wakeup rules, whether the session's end waits for a call into the core to return (no SDL, GL or display), on every OS. The drawing itself is checked by screenshot
 # (BIGSCREEN_SCREENSHOT), not here.
 ui_tests = [
@@ -702,6 +713,7 @@ ui_tests = [
   'test_dev_aids',
   'test_face_table',
   'test_display_follow',
+  'test_hdmi_audio',
   'test_hdmi_eld',
   'test_home_rows',
   'test_icon_shape',
