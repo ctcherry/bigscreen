@@ -8,7 +8,14 @@ It is a browser and player only: Sonarr and Radarr stay in charge of your librar
 
 Created in [T3 Code](https://t3.codes).
 
-<!-- SCREENSHOTS -->
+![Home: the information area over the backdrop, with the Recently Added rows below](docs/images/home.png)
+
+| | |
+|---|---|
+| ![A Movie page with Play and Mark watched](docs/images/movie-page.png) | ![A Series page with its Seasons and Episodes](docs/images/series-page.png) |
+| ![The Movies grid with the letter strip](docs/images/movies-grid.png) | ![Search with the on-screen keyboard and results](docs/images/search.png) |
+
+<sub>Screenshots of bigscreen's own frames, with the made-up library from the repository's test fixtures (stand-in artwork, not real posters).</sub>
 
 ## Features
 
@@ -66,6 +73,8 @@ The template explains every other setting, all optional: preferred audio and sub
 ## Controls
 
 Press **?** or **F1** at any time, during a film too, to see every key, including any you changed.
+
+![The on-screen list of keys](docs/images/keys.png)
 
 | To | Keyboard | Game controller (Xbox layout) |
 |---|---|---|
