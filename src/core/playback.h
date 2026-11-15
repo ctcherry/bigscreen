@@ -122,8 +122,9 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied);
  *     grace already running when an answer starts Settle waits for it
  *     again. Elsewhere the
  *     Display counts as gone only after BS_DISPLAY_LOSS_GRACE_MS absent. If
- *     it comes back sooner but no longer at the switched mode, the switch
- *     is asked again and playback holds for Settle, then carries on.
+ *     it comes back sooner but no longer at the switched mode, a playing
+ *     film is paused, the switch is asked again and playback holds for
+ *     the answer and Settle; then it stays paused until Play (ticket 260).
  *   - On loss: playback pauses (saving the Resume Point), a request in
  *     flight or a hold is cancelled (a late answer is ignored), the switch
  *     ends without a restore against the missing Display, the marker stays,
@@ -143,10 +144,13 @@ bool bs_playback_on_display_back(bs_core *core, bs_playback *p, const char *name
  *     or held; otherwise nothing is done.
  *   - During a request or its Settle the check waits until Settle is over.
  *   - At the mode we asked for, nothing; otherwise the switch is asked again
- *     with the re-switch hold of a Display back at another mode (paused
- *     until the answer and Settle, then as before).
- *   - At most BS_DISPLAY_MODE_RESWITCH_MAX times per file: past that the
- *     mode stays as the system set it, and mpv is told its rate.
+ *     with the re-switch hold of a Display back at another mode (a playing
+ *     film paused before asking; after the answer and Settle it stays
+ *     paused until Play, ticket 260). A first start's hold isn't paused and
+ *     starts as usual. An ask that fails leaves it paused, with no hold.
+ *   - At most BS_DISPLAY_MODE_RESWITCH_MAX asks per file, failed ones
+ *     included: past that the mode stays as the system set it, and mpv is
+ *     told its rate.
  * True when the Screen Model changed. */
 bool bs_playback_on_display_mode_changed(bs_core *core, bs_playback *p, const char *name,
                                          const bs_display_mode *mode);

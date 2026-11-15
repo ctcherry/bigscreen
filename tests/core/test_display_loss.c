@@ -10,7 +10,9 @@
  *   - loss away from playback only hides the window;
  *   - late answers are ignored;
  *   - the mode changed under us, with the Display there all along (ticket
- *     241): switched again with the same hold, after Settle, at most twice. */
+ *     241): switched again with the same hold, after Settle, at most twice;
+ *   - a switch again pauses before it asks, and the film stays paused
+ *     after its hold until Play (ticket 260). */
 #include <sqlite3.h>
 #include <stdlib.h>
 #include <string.h>
@@ -401,8 +403,8 @@ static void test_back_inside_the_grace_at_another_mode_switches_again_and_holds(
     advance(env, 5400);
     CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
     advance(env, 100);
-    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING); /* carries on */
-    CHECK_STR(fake_player_last(&env->player, "pause"), "pause no");
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED); /* stays paused until Play (ticket 260) */
+    CHECK_STR(fake_player_last(&env->player, "pause"), "pause yes");
     CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 23.976");
     CHECK(env->display.current.refresh_hz > FILM_MODE.refresh_hz - 0.001 &&
           env->display.current.refresh_hz < FILM_MODE.refresh_hz + 0.001);
@@ -447,6 +449,8 @@ static void test_a_key_held_into_a_re_switch_hold_does_not_scrub_after_it(void)
     bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_RIGHT, .phase = BS_ACTION_RELEASE});
     answer(env, true);
     advance(env, 5600);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED); /* until Play (ticket 260) */
+    press(core, BS_ACTION_PLAY_PAUSE);
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
     advance(env, 5000);
     CHECK(!model(core)->playback.scrubbing);
@@ -471,6 +475,8 @@ static void test_shift_held_into_a_re_switch_hold_is_let_go(void)
     bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_FAST_MODIFIER, .phase = BS_ACTION_RELEASE});
     answer(env, true);
     advance(env, 5600);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED); /* until Play (ticket 260) */
+    press(core, BS_ACTION_PLAY_PAUSE);
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
     bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_RIGHT, .phase = BS_ACTION_PRESS});
     bs_core_on_action(core, &(bs_action_event){.action = BS_ACTION_RIGHT, .phase = BS_ACTION_RELEASE});
@@ -603,7 +609,7 @@ static bool at_film_rate(test_env *env)
 /* The rc.3 film: the TV went off behind the AVR and came back on, and
  * Windows put the output back to 60 Hz with the Display present all along.
  * The switch is asked again, playback holds paused for the answer and
- * Settle, then plays on at the film rate. */
+ * Settle, then stays paused at the film rate until Play (ticket 260). */
 static void test_a_mode_changed_under_us_switches_again_and_holds(void)
 {
     test_env *env = test_env_new();
@@ -624,8 +630,8 @@ static void test_a_mode_changed_under_us_switches_again_and_holds(void)
     advance(env, 5400);
     CHECK_INT(phase(core), BS_PLAYBACK_HOLD); /* Settle */
     advance(env, 100);
-    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
-    CHECK_STR(fake_player_last(&env->player, "pause"), "pause no");
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK_STR(fake_player_last(&env->player, "pause"), "pause yes");
     CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 23.976");
     CHECK(at_film_rate(env));
     CHECK_INT(calls(env, "switch"), 2); /* one re-switch for one change */
@@ -689,6 +695,8 @@ static void test_a_third_change_leaves_the_mode_and_tells_mpv(void)
         CHECK_INT(calls(env, "switch"), (size_t)(2 + i));
         answer(env, true);
         advance(env, 5500);
+        CHECK_INT(phase(core), BS_PLAYBACK_PAUSED); /* until Play (ticket 260) */
+        press(core, BS_ACTION_PLAY_PAUSE);
         CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
     }
     log_buf[0] = 0;
@@ -729,6 +737,9 @@ static void test_a_mode_change_with_no_switch_does_nothing(void)
     test_env_free(env);
 }
 
+/* Paused long enough to dim, then the mode changes: after the hold it is
+ * still paused, with the overlay up and undimmed as after any hold (ticket
+ * 260), and nothing more was asked of mpv's pause. */
 static void test_a_mode_change_while_paused_stays_paused_after_the_hold(void)
 {
     test_env *env = test_env_new();
@@ -736,14 +747,176 @@ static void test_a_mode_change_while_paused_stays_paused_after_the_hold(void)
     playing_switched(env);
     press(core, BS_ACTION_PLAY_PAUSE);
     CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    advance(env, BS_BURN_IN_DIM_MS + 1000);
+    CHECK(model(core)->playback.dimmed);
+    size_t pauses = player(env, "pause");
     mode_changed(env, &DESKTOP);
     CHECK_INT(calls(env, "switch"), 2);
     CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    CHECK_INT(player(env, "pause"), pauses); /* already paused: no second pause asked */
     answer(env, true);
     advance(env, 5500);
     CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
     CHECK_INT(player(env, "pause no"), 1); /* only the first start */
+    CHECK(model(core)->playback.overlay);
+    CHECK(!model(core)->playback.dimmed);
     test_env_free(env);
+}
+
+/* ---- A switch again pauses first, and stays paused (ticket 260) -------------------- */
+
+/* The index in `order` of the first entry equal to `want`, or -1. */
+static int index_of(const bs_ptr_list *order, const char *want)
+{
+    for (size_t i = 0; i < order->count; i++)
+        if (strcmp(order->items[i], want) == 0)
+            return (int)i;
+    return -1;
+}
+
+/* winbox, rc.1: Windows' switch blocks inside the request for about a
+ * second, so the film has to be paused before it is asked, not after. Both
+ * ways in: the mode changed under us, and the Display back at another
+ * mode inside the grace. */
+static void test_a_switch_again_pauses_before_it_asks(void)
+{
+    for (int way = 0; way < 2; way++) {
+        test_env *env = test_env_new();
+        bs_core *core = start(env);
+        playing_switched(env);
+        bs_ptr_list order = {0};
+        env->player.order = &order;
+        env->display.order = &order;
+        if (way == 0) {
+            mode_changed(env, &DESKTOP);
+        } else {
+            gone(env);
+            advance(env, 500);
+            back(env, &DESKTOP);
+        }
+        CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+        int pause = index_of(&order, "player pause yes");
+        int ask = index_of(&order, "display switch 3840x2160@23.976");
+        CHECK(pause >= 0);
+        CHECK(ask >= 0);
+        CHECK(pause < ask);
+        env->player.order = NULL;
+        env->display.order = NULL;
+        bs_ptr_list_clear(&order, free);
+        test_env_free(env);
+    }
+}
+
+/* winbox, rc.1: the hold's end played the film on with the TV still
+ * off. Now it stays paused with the overlay up, mpv told the rate, and
+ * Play resumes it with nothing more asked of the Display. */
+static void test_after_the_hold_the_film_stays_paused_until_play(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    mode_changed(env, &DESKTOP);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    answer(env, true);
+    log_buf[0] = 0;
+    bs_log_set_sink(capture, NULL);
+    advance(env, 5500);
+    bs_log_set_sink(NULL, NULL);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK_CONTAINS(log_buf, "the re-switch hold is over: stays paused until Play");
+    CHECK(strstr(log_buf, "playing ") == NULL);
+    CHECK_INT(player(env, "pause no"), 1); /* only the first start */
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 23.976");
+    CHECK(model(core)->playback.overlay);
+    CHECK(!model(core)->playback.dimmed);
+    size_t asked = calls(env, "");
+    advance(env, 20000);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_STR(fake_player_last(&env->player, "pause"), "pause no");
+    CHECK_INT(calls(env, ""), asked); /* the hold already put the rate back */
+    test_env_free(env);
+}
+
+/* The Display can't be asked: the film paused before asking stays paused
+ * until Play, with no hold; Play resumes it at the rate there is. */
+static void test_a_switch_again_that_cant_be_asked_stays_paused(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    env->display.refuse = true;
+    log_buf[0] = 0;
+    bs_log_set_sink(capture, NULL);
+    mode_changed(env, &DESKTOP);
+    bs_log_set_sink(NULL, NULL);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    CHECK_STR(fake_player_last(&env->player, "pause"), "pause yes");
+    CHECK_CONTAINS(log_buf, "couldn't be asked for again: stays paused until Play");
+    CHECK(model(core)->playback.overlay);
+    advance(env, BS_DISPLAY_ANSWER_TIMEOUT_MS + 6000);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED); /* no hold to end */
+    env->display.refuse = false;
+    press(core, BS_ACTION_PLAY_PAUSE);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(calls(env, "switch"), 1);
+    test_env_free(env);
+}
+
+/* A failed ask counts toward BS_DISPLAY_MODE_RESWITCH_MAX: each one paused
+ * the film, and the limit caps how often a film is interrupted. */
+static void test_a_switch_again_that_cant_be_asked_counts_toward_the_limit(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    env->display.refuse = true;
+    log_buf[0] = 0;
+    bs_log_set_sink(capture, NULL);
+    for (int i = 0; i < BS_DISPLAY_MODE_RESWITCH_MAX; i++) {
+        mode_changed(env, &DESKTOP);
+        CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+        press(core, BS_ACTION_PLAY_PAUSE);
+        CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+        mode_changed(env, &FILM_MODE); /* back at ours meanwhile: nothing to do */
+    }
+    size_t pauses = player(env, "pause yes");
+    mode_changed(env, &DESKTOP);
+    bs_log_set_sink(NULL, NULL);
+    CHECK_CONTAINS(log_buf, "it stays as the system set it");
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING); /* not paused for an ask past the limit */
+    CHECK_INT(player(env, "pause yes"), pauses);
+    CHECK_STR(fake_player_last(&env->player, "display-fps-override"), "display-fps-override 60");
+    test_env_free(env);
+}
+
+/* A re-switch with no answer in time, or a failed answer: the line says it
+ * stays paused, and it does. */
+static void test_a_switch_again_unanswered_or_failed_stays_paused(void)
+{
+    for (int failed = 0; failed < 2; failed++) {
+        test_env *env = test_env_new();
+        bs_core *core = start(env);
+        playing_switched(env);
+        mode_changed(env, &DESKTOP);
+        CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+        log_buf[0] = 0;
+        bs_log_set_sink(capture, NULL);
+        if (failed)
+            answer(env, false);
+        else
+            advance(env, BS_DISPLAY_ANSWER_TIMEOUT_MS);
+        advance(env, 100);
+        bs_log_set_sink(NULL, NULL);
+        CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+        CHECK_INT(player(env, "pause no"), 1);
+        CHECK(strstr(log_buf, "playing at") == NULL);
+        CHECK(strstr(log_buf, "playing ") == NULL);
+        CHECK_CONTAINS(log_buf, failed ? "couldn't switch to 23.976 Hz" : "no answer from the compositor");
+        CHECK_CONTAINS(log_buf, "stays paused until Play");
+        test_env_free(env);
+    }
 }
 
 int main(void)
@@ -775,5 +948,10 @@ int main(void)
     RUN(test_a_third_change_leaves_the_mode_and_tells_mpv);
     RUN(test_a_mode_change_with_no_switch_does_nothing);
     RUN(test_a_mode_change_while_paused_stays_paused_after_the_hold);
+    RUN(test_a_switch_again_pauses_before_it_asks);
+    RUN(test_after_the_hold_the_film_stays_paused_until_play);
+    RUN(test_a_switch_again_that_cant_be_asked_stays_paused);
+    RUN(test_a_switch_again_that_cant_be_asked_counts_toward_the_limit);
+    RUN(test_a_switch_again_unanswered_or_failed_stays_paused);
     return test_report();
 }

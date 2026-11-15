@@ -161,6 +161,10 @@ typedef struct fake_player {
     int load_result; /* what load returns; 0 by default */
     int cache_mb;    /* the last load's cache_mb; -1 before any load */
     uint64_t last_load_id; /* the last load's id; 0 before any load */
+    /* When set (and shared with a fake_display's `order`), each command is
+     * also pushed here as "player <command>", so a test sees the order of
+     * the Player's and the Display's calls together (ticket 260). */
+    bs_ptr_list *order;
 } fake_player;
 
 void fake_player_init(fake_player *player);
@@ -200,6 +204,7 @@ typedef struct fake_display {
     bool marker;             /* the marker, kept as the adapter keeps it */
     bs_display_mode marker_mode;
     bool last_restore, last_wrote; /* the last request: a restore; it wrote the marker */
+    bs_ptr_list *order;      /* when set, each call is also pushed here as "display <call>" */
 } fake_display;
 
 void fake_display_init(fake_display *display);

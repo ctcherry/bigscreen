@@ -200,8 +200,9 @@ static void test_every_optional_port_member_may_be_null(void)
     advance(env, 1000);
     fake_display_back(&env->display, core, NULL);
     advance(env, 10000);
-    press(core, BS_ACTION_BACK);
-    test_answer_stop(core);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED); /* the re-switch hold ended paused, the overlay up (ticket 260) */
+    press(core, BS_ACTION_STOP);
+    ANSWER_STOP(core);
     advance(env, 10000);
     CHECK(top_kind(core) != BS_SCREEN_playback);
     CHECK_INT(fake_player_count(&env->player, "display-fps-override"), 0);

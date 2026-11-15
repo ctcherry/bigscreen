@@ -579,6 +579,40 @@ static void test_mpv_quitting_by_itself_ends_the_file_the_core_waits_on(void)
     end();
 }
 
+/* Ticket 260: what mpv confirms of its pause is logged, one line per real
+ * change. The value mpv sends when the property is first observed is not a
+ * change, whichever it is, and neither is the same value again. */
+static void test_pause_changes_mpv_confirms_are_logged_once_each(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    fake_mpv_push_flag("pause", false); /* the value on observing */
+    drain();
+    CHECK_INT(log_lines_with("pause confirmed"), 0);
+    fake_mpv_push_flag("pause", true);
+    drain();
+    CHECK_INT(log_lines_with("mpv: pause confirmed yes"), 1);
+    fake_mpv_push_flag("pause", true); /* the same again */
+    drain();
+    CHECK_INT(log_lines_with("pause confirmed"), 1);
+    fake_mpv_push_flag("pause", false);
+    drain();
+    CHECK_INT(log_lines_with("mpv: pause confirmed no"), 1);
+    CHECK_INT(log_lines_with("pause confirmed"), 2);
+    end();
+
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    fake_mpv_push_flag("pause", true); /* observed while loaded paused */
+    drain();
+    CHECK_INT(log_lines_with("pause confirmed"), 0);
+    fake_mpv_push_flag("pause", false);
+    drain();
+    CHECK_INT(log_lines_with("mpv: pause confirmed no"), 1);
+    CHECK_INT(log_lines_with("pause confirmed"), 1);
+    end();
+}
+
 int main(void)
 {
     RUN(test_a_file_loads_and_reports_its_first_frame);
@@ -597,5 +631,6 @@ int main(void)
     RUN(test_load_stop_load_before_any_event_is_read);
     RUN(test_quit_with_two_stops_out_abandons_a_hung_second_file);
     RUN(test_mpv_quitting_by_itself_ends_the_file_the_core_waits_on);
+    RUN(test_pause_changes_mpv_confirms_are_logged_once_each);
     return test_report();
 }

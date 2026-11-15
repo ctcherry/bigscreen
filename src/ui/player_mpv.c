@@ -124,6 +124,7 @@ struct bs_mpv_player {
     bs_audio_sink *sink;
     bool ao_open;          /* audio-out-params is set: mpv's AO is open */
     bool paused;           /* mpv's pause property */
+    bool pause_known;      /* `paused` holds this mpv's first value: a change after it is logged (ticket 260) */
     bool release_wanted;   /* release_audio asked; the sink not yet asked (the AO is open, playing) */
     int64_t release_wanted_ns;
     bool release_running;  /* the sink was asked, its answer not delivered yet */
@@ -314,6 +315,7 @@ static bool start_mpv(bs_mpv_player *p, const bs_player_load *load)
     mpv_observe_property(p->mpv, OBS_TIME_POS, "time-pos", MPV_FORMAT_DOUBLE);
     mpv_observe_property(p->mpv, OBS_DURATION, "duration", MPV_FORMAT_DOUBLE);
     mpv_observe_property(p->mpv, OBS_PERCENT_POS, "percent-pos", MPV_FORMAT_DOUBLE);
+    p->pause_known = false; /* the value sent on observing is not a change */
     mpv_observe_property(p->mpv, OBS_PAUSE, "pause", MPV_FORMAT_FLAG);
     mpv_observe_property(p->mpv, OBS_CACHE_IDLE, "demuxer-cache-idle", MPV_FORMAT_FLAG);
     mpv_observe_property(p->mpv, OBS_DISPLAY_FPS, "display-fps", MPV_FORMAT_DOUBLE);
@@ -1190,7 +1192,14 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
                 break;
             }
             if (ev->reply_userdata == OBS_PAUSE && prop->format == MPV_FORMAT_FLAG) {
-                p->paused = *(int *)prop->data != 0;
+                bool paused = *(int *)prop->data != 0;
+                /* What mpv confirms, once per real change (ticket 260): on
+                 * the TV it shows when the sound really stopped, beside a
+                 * blocking display switch. */
+                if (p->pause_known && paused != p->paused)
+                    BS_LOG_I("mpv", "pause confirmed %s", paused ? "yes" : "no");
+                p->pause_known = true;
+                p->paused = paused;
                 release_if_quiet(p);
             }
             uint64_t id = bs_mpv_files_current(&p->files); /* whose change this is */

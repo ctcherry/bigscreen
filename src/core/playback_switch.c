@@ -303,7 +303,7 @@ bool bs_pb_switch_on_audio_released(bs_core *core, bs_playback *p, bool closed)
 static void start_playing(bs_core *core, bs_playback *p)
 {
     if (bs_pb_loss_hold_over(core, p))
-        return; /* a re-switch's hold (ticket 17): carry on as before it */
+        return; /* a re-switch's hold (ticket 17): it stays paused until Play (ticket 260) */
     p->hold_waiting = false;
     p->hold_due_ms = -1;
     p->quiet_wait = false;
@@ -661,8 +661,9 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
             d->switched = d->switched_before;
             /* Neutral on every OS: the adapter's line before ("switch
              * failed: ...") gives the compositor's or Windows' reason. */
-            BS_LOG_W("display", "couldn't switch to %.3f Hz (answered in %lld ms): playing at %.3f Hz",
-                     d->to.refresh_hz, took, d->from.refresh_hz);
+            BS_LOG_W("display", "couldn't switch to %.3f Hz (answered in %lld ms): %s at %.3f Hz",
+                     d->to.refresh_hz, took, p->active && p->reswitch_hold ? "stays paused" : "playing",
+                     d->from.refresh_hz);
         }
         if (d->restore_when_answered) {
             d->restore_when_answered = false;
@@ -745,8 +746,8 @@ bool bs_pb_switch_tick(bs_core *core, bs_playback *p, int64_t now_ms)
     if (p->hold_waiting) {
         /* No answer: play at the rate the display has. A late answer is
          * still handled (the display state outlives the hold). */
-        BS_LOG_W("display", "no answer from the compositor in %d ms: playing at the current rate",
-                 BS_DISPLAY_ANSWER_TIMEOUT_MS);
+        BS_LOG_W("display", "no answer from the compositor in %d ms: %s at the current rate",
+                 BS_DISPLAY_ANSWER_TIMEOUT_MS, p->reswitch_hold ? "the re-switch hold ends" : "playing");
         forget_unanswered(core, p);
         start_playing(core, p);
         return true;

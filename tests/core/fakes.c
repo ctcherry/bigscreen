@@ -411,7 +411,12 @@ void fake_http_free(fake_http *http)
 
 /* ---- Player ---------------------------------------------------------------- */
 
-static void record(fake_player *p, char *command) { bs_ptr_list_push(&p->commands, command); }
+static void record(fake_player *p, char *command)
+{
+    bs_ptr_list_push(&p->commands, command);
+    if (p->order)
+        bs_ptr_list_push(p->order, bs_xasprintf("player %s", command));
+}
 
 static int player_load(void *self, const bs_player_load *load)
 {
@@ -477,6 +482,13 @@ const char *fake_player_last(const fake_player *player, const char *prefix)
 
 /* ---- Display Mode Switcher ---------------------------------------------- */
 
+static void display_record(fake_display *d, char *call)
+{
+    bs_ptr_list_push(&d->calls, call);
+    if (d->order)
+        bs_ptr_list_push(d->order, bs_xasprintf("display %s", call));
+}
+
 static bool display_current(void *self, bs_display_mode *out)
 {
     fake_display *d = self;
@@ -491,12 +503,11 @@ static bool display_ask(fake_display *d, const char *verb, const bs_display_mode
         return false;
     for (size_t i = 0; verb[0] == 's' && i < d->no_mode_count; i++) {
         if (fabs(mode->refresh_hz - d->no_mode_hz[i]) <= d->no_mode_hz[i] * 0.0005) {
-            bs_ptr_list_push(&d->calls,
-                             bs_xasprintf("refused switch %dx%d@%.5g", mode->width, mode->height, mode->refresh_hz));
+            display_record(d, bs_xasprintf("refused switch %dx%d@%.5g", mode->width, mode->height, mode->refresh_hz));
             return false;
         }
     }
-    bs_ptr_list_push(&d->calls, bs_xasprintf("%s %dx%d@%.5g", verb, mode->width, mode->height, mode->refresh_hz));
+    display_record(d, bs_xasprintf("%s %dx%d@%.5g", verb, mode->width, mode->height, mode->refresh_hz));
     d->last = *mode;
     d->unanswered++;
     d->last_restore = verb[0] == 'r';
@@ -515,7 +526,7 @@ static bool display_restore(void *self, const bs_display_mode *mode) { return di
 static void display_forget(void *self)
 {
     fake_display *d = self;
-    bs_ptr_list_push(&d->calls, bs_xstrdup("forget"));
+    display_record(d, bs_xstrdup("forget"));
     d->unanswered = 0; /* the request in flight is dropped, as the adapter drops it */
 }
 
@@ -523,16 +534,16 @@ static bool display_backstop(void *self, bs_display_mode *from, bs_display_mode 
 {
     fake_display *d = self;
     if (!d->marker || d->gone) {
-        bs_ptr_list_push(&d->calls, bs_xstrdup("backstop none"));
+        display_record(d, bs_xstrdup("backstop none"));
         return false;
     }
     d->marker = false;
     const bs_display_mode *m = &d->marker_mode;
     if (d->current.width == m->width && d->current.height == m->height && d->current.refresh_hz == m->refresh_hz) {
-        bs_ptr_list_push(&d->calls, bs_xstrdup("backstop already"));
+        display_record(d, bs_xstrdup("backstop already"));
         return false;
     }
-    bs_ptr_list_push(&d->calls, bs_xasprintf("backstop restore %dx%d@%.5g", m->width, m->height, m->refresh_hz));
+    display_record(d, bs_xasprintf("backstop restore %dx%d@%.5g", m->width, m->height, m->refresh_hz));
     *from = d->current;
     *to = *m;
     d->current = *m;

@@ -58,13 +58,30 @@ void bs_pb_pause_unstarted(bs_core *core, bs_playback *p, const char *why)
 
 /* The Display came back before it counted as gone, or its mode changed
  * under us (`under_us`, ticket 241). If it lost the mode we switched it to,
- * ask for it again and hold for Settle. */
-static bool check_mode(bs_core *core, bs_playback *p, bool under_us)
+ * ask for it again and hold for Settle.
+ *
+ * Ticket 260: a playing film is paused before the switch is asked, since on
+ * Windows the switch runs inside the request (a second or more) and the
+ * sound must stop first; after the hold it stays paused until Play
+ * (bs_pb_loss_hold_over). A first start's hold isn't paused (nothing plays
+ * yet) and starts as usual.
+ *
+ * Returns whether the Screen Model changed (the hold, or a pause whose ask
+ * then failed); `*asked` says whether the switch was asked for again,
+ * answered or not, which is what counts toward
+ * BS_DISPLAY_MODE_RESWITCH_MAX (mode_check): a failed ask counts too, as it
+ * paused the film all the same. */
+static bool check_mode(bs_core *core, bs_playback *p, bool under_us, bool *asked)
 {
     struct bs_pb_display *d = &p->display;
+    *asked = false;
     if (!d->switched || d->pending != BS_PB_DISPLAY_IDLE || !p->active)
         return false;
-    if (p->phase != BS_PLAYBACK_PLAYING && p->phase != BS_PLAYBACK_PAUSED && p->phase != BS_PLAYBACK_HOLD)
+    /* Read before anything changes: bs_pb_set_paused changes the phase. */
+    bool was_playing = p->phase == BS_PLAYBACK_PLAYING;
+    bool was_paused = p->phase == BS_PLAYBACK_PAUSED;
+    bool was_hold = p->phase == BS_PLAYBACK_HOLD;
+    if (!was_playing && !was_paused && !was_hold)
         return false;
     bs_display_mode cur;
     if (!bs_pb_switch_current_mode(core, &cur) || same_mode(&cur, &d->to))
@@ -73,6 +90,7 @@ static bool check_mode(bs_core *core, bs_playback *p, bool under_us)
     const char *how = under_us ? "is at" : "came back at";
     const char *why = under_us ? " (the mode changed under us)" : "";
     if (!port->request_mode) {
+        /* Nothing would block: nothing is paused. */
         BS_LOG_W("display", "%s %s %.3f Hz, not %.3f Hz%s, and the switch couldn't be asked for again", d->name, how,
                  cur.refresh_hz, d->to.refresh_hz, why);
         return false;
@@ -80,29 +98,37 @@ static bool check_mode(bs_core *core, bs_playback *p, bool under_us)
     /* Logged before asking, as the first switch is (playback_switch.c). */
     BS_LOG_I("display", "%s %s %.3f Hz, not %.3f Hz%s: switching again", d->name, how, cur.refresh_hz,
              d->to.refresh_hz, why);
+    if (was_playing) {
+        const bs_player_port *player = bs_core_ports(core)->player;
+        player->set_pause(player->self, true);
+        bs_pb_set_paused(core, p, true,
+                         under_us ? "the Display's mode changed under us: held for the switch again and its Settle"
+                                  : "the Display came back at another rate: held for the switch again and its Settle");
+    }
+    *asked = true;
     d->asked_ms = bs_pb_monotonic_now(core);
     if (!port->request_mode(port->self, &d->to)) {
-        BS_LOG_W("display", "%s: the switch to %.3f Hz couldn't be asked for again", d->name, d->to.refresh_hz);
-        return false;
+        if (was_hold) {
+            BS_LOG_W("display", "%s: the switch to %.3f Hz couldn't be asked for again", d->name, d->to.refresh_hz);
+            return false; /* the start's hold goes on as it was */
+        }
+        BS_LOG_W("display", "%s: the switch to %.3f Hz couldn't be asked for again: stays paused until Play", d->name,
+                 d->to.refresh_hz);
+        return was_playing;
     }
     d->switched_before = true;
     d->pending = BS_PB_DISPLAY_SWITCHING;
     d->from = cur;
-    if (p->phase != BS_PLAYBACK_HOLD) {
-        /* Hold paused for Settle, then carry on as before. */
-        p->reswitch_hold = true;
-        p->reswitch_paused = p->phase == BS_PLAYBACK_PAUSED;
-        if (p->phase == BS_PLAYBACK_PLAYING) {
-            const bs_player_port *player = bs_core_ports(core)->player;
-            player->set_pause(player->self, true);
-            bs_pb_set_paused(core, p, true,
-                             "the Display came back at another rate: held for the switch again and its Settle");
-        }
-    }
+    if (!was_hold)
+        p->reswitch_hold = true; /* paused for the answer and Settle, and after them */
     bs_pb_switch_hold_waiting(core, p);
     return true;
 }
 
+/* The re-switch hold is over (its Settle, no answer in time, or a failed
+ * answer): the film stays paused until Play, at the rate the Display has
+ * now, with the Playback Overlay up and undimmed as after a Display loss
+ * (ticket 260). Play then resumes it with nothing more asked. */
 bool bs_pb_loss_hold_over(bs_core *core, bs_playback *p)
 {
     if (!p->reswitch_hold)
@@ -110,17 +136,13 @@ bool bs_pb_loss_hold_over(bs_core *core, bs_playback *p)
     p->reswitch_hold = false;
     p->hold_waiting = false;
     p->hold_due_ms = -1;
-    p->phase = BS_PLAYBACK_PAUSED;
+    p->phase = BS_PLAYBACK_PAUSED; /* paused on the way into the hold, and logged then */
     bs_display_mode mode;
     const bs_player_port *player = bs_core_ports(core)->player;
     if (bs_pb_switch_current_mode(core, &mode) && player->set_display_fps_override)
         player->set_display_fps_override(player->self, mode.refresh_hz);
-    if (p->reswitch_paused) {
-        BS_LOG_I("display", "the re-switch hold is over: still paused");
-        return true;
-    }
-    player->set_pause(player->self, false);
-    bs_pb_set_paused(core, p, false, "the switch again and its Settle are over");
+    BS_LOG_I("display", "the re-switch hold is over: stays paused until Play");
+    bs_pb_overlay_paused_changed(core, p); /* the overlay, up and undimmed */
     return true;
 }
 
@@ -161,8 +183,7 @@ static void lose(bs_core *core, bs_playback *p, int64_t now)
         bs_pb_set_paused(core, p, true, why); /* saves the Resume Point */
     } else if (p->phase == BS_PLAYBACK_HOLD) {
         if (p->reswitch_hold) {
-            if (!p->reswitch_paused) /* paused on the way into the hold, and logged then */
-                BS_LOG_I("playback", "%s stays paused after the switch again: %s", p->key, why);
+            /* Paused on the way into the hold, and logged then. */
             p->reswitch_hold = false;
             p->hold_waiting = false;
             p->hold_due_ms = -1;
@@ -223,10 +244,12 @@ bool bs_playback_on_display_back(bs_core *core, bs_playback *p, const char *name
     /* Nothing of ours is switched or asked (lost, or a restore that
      * couldn't be asked while it was away): a marker left is settled now. */
     bool changed = false;
-    if (!d->switched && d->pending == BS_PB_DISPLAY_IDLE)
+    if (!d->switched && d->pending == BS_PB_DISPLAY_IDLE) {
         backstop(core, p, now);
-    else
-        changed = check_mode(core, p, false);
+    } else {
+        bool asked;
+        changed = check_mode(core, p, false, &asked);
+    }
     if (!was_lost)
         return changed;
     if (p->active && p->phase == BS_PLAYBACK_PAUSED)
@@ -248,7 +271,8 @@ static bool mode_watched(const bs_playback *p)
 
 /* The check, with no request in flight and Settle over: at another mode
  * than ours, switch again (check_mode's hold), at most
- * BS_DISPLAY_MODE_RESWITCH_MAX times per file. */
+ * BS_DISPLAY_MODE_RESWITCH_MAX times per file. Each ask counts, a failed
+ * one too (ticket 260): every one paused the film. */
 static bool mode_check(bs_core *core, bs_playback *p)
 {
     struct bs_pb_display *d = &p->display;
@@ -270,10 +294,11 @@ static bool mode_check(bs_core *core, bs_playback *p)
             player->set_display_fps_override(player->self, cur.refresh_hz);
         return false;
     }
-    if (!check_mode(core, p, true))
-        return false;
-    p->mode_reswitches++;
-    return true;
+    bool asked;
+    bool changed = check_mode(core, p, true, &asked);
+    if (asked)
+        p->mode_reswitches++;
+    return changed;
 }
 
 bool bs_playback_on_display_mode_changed(bs_core *core, bs_playback *p, const char *name,
