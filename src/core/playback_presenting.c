@@ -145,11 +145,9 @@ static bool away(bs_core *core, bs_playback *p, int64_t now)
             bs_pb_pause_unstarted(core, p, why);
             return true;
         }
-        if (p->reswitch_hold && !p->reswitch_paused) {
-            BS_LOG_I("playback", "nobody can see %s: the re-switch hold ends paused", p->key);
-            p->reswitch_paused = true;
-        }
-        return false; /* a first start's hold: start_playing asks bs_pb_presenting_start */
+        /* A re-switch hold ends paused anyway (ticket 260); a first
+         * start's hold: start_playing asks bs_pb_presenting_start. */
+        return false;
     default:
         return false; /* paused, starting, an end screen or a message */
     }

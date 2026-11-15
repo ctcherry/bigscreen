@@ -851,7 +851,7 @@ static void test_the_display_lost_at_the_first_frame_logs_its_pause(void)
     test_env_free(env);
 }
 
-static void test_the_display_back_at_another_rate_logs_its_pause_and_resume(void)
+static void test_the_display_back_at_another_rate_logs_its_pause_and_stays_paused(void)
 {
     test_env *env = test_env_new();
     bs_core *core = start(env);
@@ -864,8 +864,31 @@ static void test_the_display_back_at_another_rate_logs_its_pause_and_resume(void
     PAUSED_FOR(": the Display came back at another rate: held for the switch again and its Settle");
     answer(env, true);
     advance(env, 5600);
-    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
-    PLAYING_AGAIN_FOR(" again: the switch again and its Settle are over");
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED); /* stays paused until Play (ticket 260) */
+    int all;
+    CHECK_INT(lines("playing ", "", &all), 0);
+    PAUSED_FOR(": the Display came back at another rate"); /* still the one line */
+    test_env_free(env);
+}
+
+/* Ticket 260: the mode changed with the Display there all along gives its
+ * own reason, not "came back"; and the hold's end logs no second pause. */
+static void test_the_mode_changed_under_us_logs_its_own_pause(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_switched(env);
+    log_from_now();
+    fake_display_mode_changed(&env->display, core, &(bs_display_mode){3840, 2160, 60.0});
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    PAUSED_FOR(": the Display's mode changed under us: held for the switch again and its Settle");
+    CHECK(strstr(pb_log, "came back") == NULL);
+    answer(env, true);
+    advance(env, 5600);
+    CHECK_INT(phase(core), BS_PLAYBACK_PAUSED);
+    PAUSED_FOR(": the Display's mode changed under us");
+    int all;
+    CHECK_INT(lines("playing ", "", &all), 0);
     test_env_free(env);
 }
 
@@ -961,7 +984,8 @@ int main(void)
     RUN(test_the_loop_reports_a_stall_but_not_the_cores_own_display_loss);
     RUN(test_the_display_lost_mid_film_logs_its_pause);
     RUN(test_the_display_lost_at_the_first_frame_logs_its_pause);
-    RUN(test_the_display_back_at_another_rate_logs_its_pause_and_resume);
+    RUN(test_the_display_back_at_another_rate_logs_its_pause_and_stays_paused);
+    RUN(test_the_mode_changed_under_us_logs_its_own_pause);
     RUN(test_not_presenting_logs_its_pause);
     RUN(test_stop_watching_logs_its_pause_and_keep_watching_its_resume);
     RUN(test_play_pause_and_the_players_own_pause_log_theirs);

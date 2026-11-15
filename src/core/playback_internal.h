@@ -86,11 +86,11 @@ struct bs_playback {
 
     /* -- Display loss (ticket 17, playback_loss.c) -- */
     bool loss_paused;     /* paused by a loss: play runs the play-start switch again */
-    bool reswitch_hold;   /* HOLD re-applies the switch (the mode was lost inside the grace) */
-    bool reswitch_paused; /*   and it was paused before: it stays paused after */
+    bool reswitch_hold;   /* HOLD re-applies the switch (the mode was lost inside the grace, or
+                           * changed under us); paused, and it stays paused after (ticket 260) */
     /* Ticket 241: the mode changed under us. Per file (clear_session). */
     bool mode_check_due;  /* a change came during a request or its Settle: checked once Settle is over */
-    int mode_reswitches;  /* re-switches it asked for (BS_DISPLAY_MODE_RESWITCH_MAX) */
+    int mode_reswitches;  /* re-switches asked for, failed asks too (BS_DISPLAY_MODE_RESWITCH_MAX) */
 
     /* -- Not presenting (UL-3, playback_presenting.c) -- */
     /* Outlives sessions, as `display` does (clear_session keeps it). */
@@ -308,8 +308,8 @@ bool bs_pb_loss_resume(bs_core *core, bs_playback *p);
 /* An answer started a Settle window: a grace already running for a
  * Display that is gone waits for it again (PB-13). */
 void bs_pb_loss_settle_started(bs_playback *p);
-/* A re-switch hold is over: back to how it was before, paused or playing.
- * True when taken (the start's own hold isn't). */
+/* A re-switch hold is over: it stays paused until Play, the overlay up
+ * (ticket 260). True when taken (the start's own hold isn't). */
 bool bs_pb_loss_hold_over(bs_core *core, bs_playback *p);
 /* Paused at the first frame without having played: the overlay starts and
  * comes up, as on any pause (Display loss, not presenting). `why` as for
