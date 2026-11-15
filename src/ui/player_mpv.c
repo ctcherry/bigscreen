@@ -11,9 +11,11 @@
 
 #include "core/log.h"
 #include "core/util.h"
+#include "platform/refresh_count.h"
 #include "platform/switches.h"
 #include "osfile/mono.h"
 #include "ui/audio_sink.h"
+#include "ui/hdmi_audio.h"
 #include "ui/hdmi_eld.h"
 #include "ui/log_repeat.h"
 #include "ui/mpv_cache.h"
@@ -105,6 +107,11 @@ struct bs_mpv_player {
      * when audio first starts (after the hold). */
     char eld[512];
     bool audio_started;
+    /* Ticket 261: the HDMI audio line (hdmi_audio.h), taken a little after
+     * each Play and logged when it differs from the last one taken in
+     * this run (kept across files and mpv handles). */
+    bs_hdmi_audio_watch hdmi;
+    char ao_layout[72]; /* audio-out-params as "<channels> (<count> ch)", for that line */
     /* For the log, from what mpv sent by itself: hwdec-current's last
      * value ("" until one came), audio-out-params as "<rate> Hz <channels>
      * (<count> ch, <format>)", and current-ao's reply. */
@@ -381,6 +388,7 @@ static int port_load(void *self, const bs_player_load *load)
     }
     bs_mpv_files_loaded(&p->files, load->id); /* an earlier file is let go */
     p->audio_started = false;
+    bs_hdmi_audio_cancel(&p->hdmi);
     return 0;
 }
 
@@ -391,6 +399,12 @@ static void port_set_pause(void *self, bool paused)
         return;
     const char *v = paused ? "yes" : "no";
     mpv_set_property_async(p->mpv, 0, "pause", MPV_FORMAT_STRING, &v);
+    /* The HDMI audio line, a little after each Play (a switch again's
+     * too), from the drain (ticket 261). Paused first: not taken. */
+    if (!paused && bs_mpv_files_current(&p->files))
+        bs_hdmi_audio_arm(&p->hdmi, now_ns());
+    else if (paused)
+        bs_hdmi_audio_cancel(&p->hdmi);
     if (!paused && !p->audio_started && bs_mpv_files_current(&p->files)) {
         /* Audio starts (the hold is over): did the sink's ELD change since
          * the AO opened, a switch's link retrain in between? (ticket 52) */
@@ -433,6 +447,7 @@ static void port_stop(void *self)
     if (!p->mpv)
         return;
     /* Nothing more of this file reaches the core. */
+    bs_hdmi_audio_cancel(&p->hdmi);
     uint64_t load = bs_mpv_files_stopped(&p->files);
     if (!load && p->stop.pending_count)
         load = p->stop.pending[p->stop.pending_count - 1].load_id; /* no new file: the last stop again */
@@ -972,11 +987,24 @@ static void audio_out_opened(bs_mpv_player *p, const mpv_node *params)
         }
     }
     snprintf(p->ao_params, sizeof p->ao_params, "%s Hz %s (%s ch, %s)", rate, channels, count, format);
+    snprintf(p->ao_layout, sizeof p->ao_layout, "%s (%s ch)", channels, count);
     snprintf(p->ao_name, sizeof p->ao_name, "?");
     if (!bs_hdmi_eld_describe(p->eld, sizeof p->eld))
         snprintf(p->eld, sizeof p->eld, "none read");
     mpv_get_property_async(p->mpv, GET_CURRENT_AO, "current-ao", MPV_FORMAT_STRING);
     mpv_get_property_async(p->mpv, GET_AUDIO_CHANNELS, "audio-params/channels", MPV_FORMAT_STRING);
+}
+
+/* Ticket 261: the HDMI audio line once it is due (armed at Play), on
+ * Linux; logged the first time and then only when it differs from the
+ * last one, the switch count aside (hdmi_audio.h). PipeWire opens the ALSA
+ * PCM only once the sound flows, so it isn't read at the Play itself. */
+static void log_hdmi_audio(bs_mpv_player *p)
+{
+    char line[1100];
+    if (bs_hdmi_audio_poll(&p->hdmi, bs_hdmi_audio_os_reader(), now_ns(), p->ao_open ? p->ao_layout : NULL,
+                           bs_refresh_count_since_boot(), line, sizeof line))
+        BS_LOG_I("mpv", "HDMI audio: %s", line);
 }
 
 /* A string get's value, or "?". */
@@ -1081,6 +1109,7 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             if (bs_log_repeat_tick(&p->repeat, bs_mono_ns(), &r))
                 log_repeats(&r);
             log_cache_state(p);
+            log_hdmi_audio(p);
             break;
         }
         bs_mpv_stop_heard(&p->stop, now_ns()); /* mpv's core showed life (mpv_stop.h) */

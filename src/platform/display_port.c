@@ -20,6 +20,7 @@
 #include "osfile/mono.h"
 #include "osfile/osfile.h"
 #include "platform/platform.h"
+#include "platform/refresh_count.h"
 #include "platform/switches.h"
 
 /* The adapter's own wait for an answer, display/timeouts.h. The core gives
@@ -32,6 +33,7 @@ _Static_assert(BS_DISPLAY_ANSWER_TIMEOUT_MS >= ANSWER_TIMEOUT_MS,
 _Static_assert(PENDING_TIMEOUT_MS > BS_DISPLAY_ANSWER_TIMEOUT_MS, "the core's hold ends first");
 
 double (*bs_display_adapter_clock_hook)(void);
+const char *(*bs_display_adapter_boot_id_hook)(void);
 
 struct bs_display_adapter {
     bs_display_port port;
@@ -54,6 +56,7 @@ struct bs_display_adapter {
     bool pending_wrote_marker;
     double pending_since_ms;        /* when it was asked (clock_ms) */
     bs_display_os_mode pending_mode; /* the mode asked for */
+    unsigned pending_count;          /* its number since boot (0: the count is off), for the answer's line */
     /* A switch left without an answer (timed out, forgotten or lost with
      * the connection) and the Display not at its mode: the compositor may
      * still apply it, so the mode it reports is not the last word until a
@@ -63,6 +66,9 @@ struct bs_display_adapter {
      * not one inferred applied, not the Display-back backstop, not Settle. */
     bool switch_unsure;
     unsigned applied; /* switches and put-backs applied (ticket 34) */
+    /* Every mode request sent since boot, kept beside the marker, for the
+     * log (ticket 261): "switch applied (switch 53 since boot)". */
+    bs_refresh_count switches;
     /* Settled for "closing": the lock may be gone, and a newer instance
      * may own the marker, so the marker is never touched again (ADR 0006,
      * ticket 28). */
@@ -296,6 +302,7 @@ static bool ask(bs_display_adapter *a, const bs_display_mode *mode, bool restore
         return false;
     }
     a->pending_id = id;
+    a->pending_count = bs_refresh_count_bump(&a->switches);
     a->pending_restore = restore;
     a->pending_wrote_marker = wrote;
     a->pending_since_ms = clock_ms();
@@ -351,9 +358,12 @@ static void resolve_pending(bs_display_adapter *a, const char *why, void (*deliv
     bs_display_os_info info;
     bool applied = a->os && bs_display_os_current_mode(a->os, wanted(a), &info) &&
                    same_mode(&info.current, &a->pending_mode);
-    BS_LOG_W("display", "%s request %u got no answer (%s); the Display is %sat the mode asked for, so it counts as %s",
+    char count[48];
+    bs_refresh_count_suffix(a->pending_count, count, sizeof count);
+    BS_LOG_W("display",
+             "%s request %u got no answer (%s); the Display is %sat the mode asked for, so it counts as %s%s",
              a->pending_restore ? "restore" : "switch", a->pending_id, why, applied ? "" : "not ",
-             applied ? "applied" : "failed");
+             applied ? "applied" : "failed", count);
     if (applied) {
         settle_marker(a, true, false); /* a restore deletes the marker (unless switch_unsure); a switch keeps it */
         a->applied++;
@@ -543,8 +553,10 @@ size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx
                      r.applied ? "applied" : "failed");
             continue;
         }
-        BS_LOG_I("display", "%s %s%s%s", a->pending_restore ? "restore" : "switch", r.applied ? "applied" : "failed",
-                 r.reason[0] ? ": " : "", r.reason);
+        char count[48];
+        bs_refresh_count_suffix(a->pending_count, count, sizeof count);
+        BS_LOG_I("display", "%s %s%s%s%s", a->pending_restore ? "restore" : "switch",
+                 r.applied ? "applied" : "failed", r.reason[0] ? ": " : "", r.reason, count);
         settle_marker(a, r.applied, true);
         if (r.applied)
             a->applied++;
@@ -618,10 +630,16 @@ static bs_display_restore restore_leftover_as(bs_display_adapter *a, const char 
     timing_leave(&t);
     if (r == BS_DISPLAY_RESTORE_NONE)
         return r;
+    /* A put-back the compositor applied was a request too (ticket 261).
+     * One refused or unanswered isn't told apart from none asked, so it
+     * isn't counted. */
+    char count[48] = "";
+    if (r == BS_DISPLAY_RESTORE_DONE)
+        bs_refresh_count_suffix(bs_refresh_count_bump(&a->switches), count, sizeof count);
     if (r == BS_DISPLAY_RESTORE_FAILED)
         BS_LOG_W("display", "%s: %s", when, detail);
     else
-        BS_LOG_I("display", "%s: %s", when, detail);
+        BS_LOG_I("display", "%s: %s%s", when, detail, count);
     return r;
 }
 
@@ -701,6 +719,14 @@ static void adapter_open(bs_display_adapter *a)
     if (bs_osfile_sweep_temps(a->cache_dir, BS_OSFILE_TEMP_STALE_S, &swept) == 0 && swept)
         BS_LOG_I("display", "deleted %zu temp file%s a killed write left in the cache folder", swept,
                  swept == 1 ? "" : "s");
+    char boot_id[BS_BOOT_ID_MAX] = "";
+    if (bs_display_adapter_boot_id_hook) {
+        const char *id = bs_display_adapter_boot_id_hook();
+        snprintf(boot_id, sizeof boot_id, "%s", id ? id : "");
+    } else {
+        bs_boot_id_read(boot_id, sizeof boot_id);
+    }
+    bs_refresh_count_open(&a->switches, a->cache_dir, boot_id); /* before the backstop's put-back */
     char *error = NULL;
     double t0 = now_ms();
     a->os = bs_display_os_open(&a->answers, &error);
@@ -787,12 +813,15 @@ void bs_display_adapter_settle(bs_display_adapter *a)
          * ended), so this is its only line in the log (ticket 240): a quit
          * straight from a film asks the restore as the window closes. */
         const char *what = a->pending_restore ? "restore" : "switch";
+        char count[48];
+        bs_refresh_count_suffix(a->pending_count, count, sizeof count);
         if (rc == 1)
-            BS_LOG_I("display", "at exit: %s applied", what);
+            BS_LOG_I("display", "at exit: %s applied%s", what, count);
         else if (rc == 0)
-            BS_LOG_W("display", "at exit: %s failed%s%s", what, r.reason[0] ? ": " : "", r.reason);
+            BS_LOG_W("display", "at exit: %s failed%s%s%s", what, r.reason[0] ? ": " : "", r.reason, count);
         else
-            BS_LOG_W("display", "at exit: the %s in flight got no answer within %d ms", what, ANSWER_TIMEOUT_MS);
+            BS_LOG_W("display", "at exit: the %s in flight got no answer within %d ms%s", what, ANSWER_TIMEOUT_MS,
+                     count);
         /* No answer is not a failure: the marker stays for the restore
          * below. Nor is the mode the Display reports then the last word
          * (PX-5): a switch the compositor holds may apply after it. */
@@ -813,6 +842,7 @@ void bs_display_adapter_destroy(bs_display_adapter *a)
     bs_display_adapter_settle(a); /* joins the helper; does nothing after the quit path's settle */
     bs_display_os_close(a->os);
     pthread_mutex_destroy(&a->gate_lock);
+    bs_refresh_count_close(&a->switches);
     free(a->cache_dir);
     free(a->marker_path);
     free(a->shown_marker);

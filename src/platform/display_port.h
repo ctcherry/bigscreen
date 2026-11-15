@@ -140,4 +140,9 @@ size_t bs_display_adapter_drain(bs_display_adapter *a, void (*deliver)(void *ctx
  * monotonic ms. NULL = the real one. */
 extern double (*bs_display_adapter_clock_hook)(void);
 
+/* Tests: this boot's id for the refresh-switch count (platform/
+ * refresh_count.h, ticket 261), in place of the OS's: NULL or "" from it
+ * turns the count off. NULL = the OS's. */
+extern const char *(*bs_display_adapter_boot_id_hook)(void);
+
 #endif

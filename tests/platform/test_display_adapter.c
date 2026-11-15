@@ -24,6 +24,7 @@
 #include "display/marker.h"
 #include "display/presence.h"
 #include "platform/display_port.h"
+#include "platform/refresh_count.h"
 
 /* ---- The fake backend ------------------------------------------------------- */
 
@@ -86,18 +87,27 @@ static double test_clock(void) { return test_now; }
 /* Log lines containing `log_watch`, counted (and still printed). */
 static const char *log_watch;
 static int log_seen;
+static char log_match[512]; /* the last line that matched, whole */
 
 static void log_sink(void *self, bs_log_level level, const char *module, const char *message)
 {
     fprintf(stderr, "%s: %s: %s\n", bs_log_level_name(level), module, message);
-    if (log_watch && strstr(message, log_watch))
+    if (log_watch && strstr(message, log_watch)) {
         log_seen++;
+        snprintf(log_match, sizeof log_match, "%s", message);
+    }
 }
+
+/* The boot id the adapter reads for the switch count (ticket 261): none
+ * (the count off, as on Windows) unless a test sets one. */
+static const char *test_boot_id;
+static const char *boot_id_hook(void) { return test_boot_id; }
 
 static void watch_log(const char *text)
 {
     log_watch = text;
     log_seen = 0;
+    log_match[0] = '\0';
 }
 
 static void fake_reset(void)
@@ -1858,10 +1868,128 @@ static void test_a_display_that_came_back_while_the_connection_was_down_is_repor
     world_end(&w);
 }
 
+/* ---- The switch count since boot (ticket 261) --------------------------------- */
+
+static char *count_path(const world *w)
+{
+    size_t n = strlen(w->dir) + sizeof "/" BS_REFRESH_COUNT_FILE;
+    char *p = malloc(n);
+    snprintf(p, n, "%s/%s", w->dir, BS_REFRESH_COUNT_FILE);
+    return p;
+}
+
+static void read_text(const char *path, char *out, size_t size)
+{
+    out[0] = '\0';
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return;
+    size_t n = fread(out, 1, size - 1, f);
+    out[n] = '\0';
+    fclose(f);
+}
+
+/* One switch and its restore, answered on the next pump. */
+static void switch_and_back(world *w, const char *switch_line, const char *restore_line)
+{
+    CHECK(w->port->request_mode(w->port->self, &FILM));
+    watch_log("switch applied");
+    drain(w);
+    CHECK_STR(log_match, switch_line);
+    CHECK(w->port->restore_mode(w->port->self, &DESKTOP));
+    watch_log("restore applied");
+    drain(w);
+    CHECK_STR(log_match, restore_line);
+}
+
+static void test_with_no_boot_id_the_answer_lines_are_as_before_and_no_count_is_kept(void)
+{
+    fake_reset();
+    test_boot_id = NULL;
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    switch_and_back(&w, "switch applied", "restore applied");
+    CHECK_INT(bs_refresh_count_since_boot(), -1);
+    char *path = count_path(&w);
+    CHECK(!exists(path));
+    free(path);
+    world_end(&w);
+}
+
+static void test_every_request_sent_is_counted_on_its_answer_line(void)
+{
+    fake_reset();
+    test_boot_id = "boot-a";
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    CHECK_INT(bs_refresh_count_since_boot(), 0);
+    switch_and_back(&w, "switch applied (switch 1 since boot)", "restore applied (switch 2 since boot)");
+    CHECK_INT(bs_refresh_count_since_boot(), 2);
+    /* A failed one was sent too. */
+    fake.next_fails = true;
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    watch_log("switch failed");
+    drain(&w);
+    CHECK_STR(log_match, "switch failed: nope (switch 3 since boot)");
+    /* One refused before it was sent isn't. */
+    fake.refuse = true;
+    CHECK(!w.port->request_mode(w.port->self, &FILM));
+    fake.refuse = false;
+    CHECK_INT(bs_refresh_count_since_boot(), 3);
+    char *path = count_path(&w);
+    char text[128];
+    read_text(path, text, sizeof text);
+    CHECK_STR(text, "boot-a 3\n");
+    CHECK_INT(osfile_test_count_entries(w.dir), 1); /* the count alone: no marker, no temp file */
+
+    /* The next run in the same boot goes on from it. */
+    bs_display_adapter_destroy(w.a);
+    world_create(&w);
+    CHECK_INT(bs_refresh_count_since_boot(), 3);
+    switch_and_back(&w, "switch applied (switch 4 since boot)", "restore applied (switch 5 since boot)");
+
+    /* After a reboot it starts again. */
+    bs_display_adapter_destroy(w.a);
+    test_boot_id = "boot-b";
+    world_create(&w);
+    CHECK_INT(bs_refresh_count_since_boot(), 0);
+    switch_and_back(&w, "switch applied (switch 1 since boot)", "restore applied (switch 2 since boot)");
+    read_text(path, text, sizeof text);
+    CHECK_STR(text, "boot-b 2\n");
+    free(path);
+    world_end(&w);
+    test_boot_id = NULL;
+}
+
+/* The next-start backstop's put-back is a request too. */
+static void test_a_put_back_at_startup_is_counted(void)
+{
+    fake_reset();
+    test_boot_id = "boot-a";
+    world w;
+    world_begin(&w);
+    fake.current.refresh_mhz = 23976;
+    bs_display_marker m = {.width = 3840, .height = 2160, .refresh_mhz = 60000};
+    snprintf(m.display, sizeof m.display, "HDMI-A-2");
+    CHECK_INT(bs_display_marker_write(w.marker, &m), 0);
+    watch_log("at startup: put");
+    world_create(&w);
+    CHECK_INT(log_seen, 1);
+    CHECK_CONTAINS(log_match, "; marker deleted (switch 1 since boot)");
+    world_end(&w);
+    test_boot_id = NULL;
+}
+
 int main(void)
 {
     bs_log_set_sink(log_sink, NULL);
     bs_display_adapter_clock_hook = test_clock;
+    bs_display_adapter_boot_id_hook = boot_id_hook;
+    RUN(test_with_no_boot_id_the_answer_lines_are_as_before_and_no_count_is_kept);
+    RUN(test_every_request_sent_is_counted_on_its_answer_line);
+    RUN(test_a_put_back_at_startup_is_counted);
     RUN(test_a_switch_writes_the_display_and_old_mode_before_asking);
     RUN(test_a_marker_that_cannot_be_written_refuses_the_switch);
     RUN(test_a_failed_switch_deletes_the_marker_it_wrote);

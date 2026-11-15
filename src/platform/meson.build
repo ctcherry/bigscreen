@@ -7,13 +7,14 @@
 platform_deps = [core_dep, osfile_dep, threads_dep]
 
 # Per OS: the fs and clock ports, the folder lookup (folders_*.c), where
-# shipped data sits next to the binary (data_root_*.c) and where `paths`
-# looks for the Media Share (share_roots_*.c).
+# shipped data sits next to the binary (data_root_*.c), where `paths`
+# looks for the Media Share (share_roots_*.c) and this boot's id for the
+# refresh-switch count (refresh_count_*.c, ticket 261; none on Windows).
 if host_system == 'windows'
   # The fs port's stat reads the file's DACL (dacl_win32.c) for
   # others_can_read.
   platform_os_sources = files('clock_win32.c', 'dacl_win32.c', 'data_root_win32.c', 'environ_win32.c',
-                               'folders_win32.c', 'fs_win32.c', 'share_roots_win32.c')
+                               'folders_win32.c', 'fs_win32.c', 'share_roots_win32.c', 'refresh_count_win32.c')
   platform_os_args = []
   # SHGetKnownFolderPath, CoTaskMemFree, GetUserNameExW; WNetOpenEnumW,
   # NetShareEnum and getnameinfo.
@@ -21,12 +22,12 @@ if host_system == 'windows'
                     cc.find_library('mpr'), cc.find_library('netapi32'), cc.find_library('ws2_32')]
 else
   platform_os_sources = files('clock_posix.c', 'data_root_linux.c', 'environ_posix.c', 'folders_linux.c',
-                               'fs_posix.c', 'share_roots_linux.c')
+                               'fs_posix.c', 'share_roots_linux.c', 'refresh_count_linux.c')
   platform_os_args = ['-DBS_DATADIR="' + bs_data_dir + '"']
 endif
 
 bigscreen_platform = static_library('bigscreen_platform',
-  platform_os_sources + files('fs_probe.c', 'log_sink.c', 'switches.c'),
+  platform_os_sources + files('fs_probe.c', 'log_sink.c', 'refresh_count.c', 'switches.c'),
   include_directories: src_inc,
   c_args: platform_os_args,
   dependencies: platform_deps,
