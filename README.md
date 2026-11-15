@@ -2,16 +2,118 @@
 
 # bigscreen
 
+A 10-foot TV app for the films and series you already keep in [Sonarr](https://sonarr.tv) and [Radarr](https://radarr.video). It shows your library on the TV as rows and posters, remembers what the Household has watched and where you stopped, and plays the files straight from your Media Share (the network share or disk Sonarr and Radarr keep them on) through [libmpv](https://mpv.io), switching the TV to each film's frame rate. Drive it with a keyboard, a TV remote, a game controller or a mouse.
+
+It is a browser and player only: Sonarr and Radarr stay in charge of your library. bigscreen reads them and never changes anything there.
+
 Created in [T3 Code](https://t3.codes).
 
-Household admin: [installing on linuxbox or a Windows PC](docs/install.md).
+<!-- SCREENSHOTS -->
 
-## Controllers and Steam Input
+## Features
 
-The pad layout is fixed (Xbox): d-pad and left stick move, A selects (on press), B goes back, Y and ☰ open the Menu, View opens Search (on release; held 500 ms it shows the keys overlay), X deletes in Search, LB/RB page (a screen of cards, the Season on a Series page, ±60 s and the fast scrub in playback), LT/RT jump a letter in the grids or a chapter in playback. Any number of pads, keyboards, remotes and mice work at once. A pad only drives bigscreen while its window has focus (SDL's default).
+- **Home** with Continue Watching, Next Up, Recently Added Episodes and Recently Added Movies.
+- **Movies and Series grids**, sorted A–Z, by date added, by year or by rating, with a letter strip to jump through a big library and an "Unwatched only" filter.
+- **Search** with an on-screen keyboard (or type on a real one).
+- **Title pages** with artwork, an overview and, for a series, its Seasons and Episodes.
+- **Watch state and Resume Points**, kept on this machine. A film you stopped resumes a few seconds before where you left it.
+- **Auto-play** of the next Episode, with a "Still watching?" question after a few Episodes with no input.
+- **The Playback Overlay** for play and pause, seeking, chapters, and audio and subtitle tracks, with your preferred languages picked for you.
+- **Refresh-rate switching:** the TV changes to the film's frame rate (23.976 Hz, 25 Hz, ...) for the film and back afterwards, holding the picture for a few seconds while the TV and an AV receiver re-lock.
+- **Artwork** (posters, backdrops, clearlogos) fetched through Sonarr and Radarr and kept in a local cache.
+- **Keys you can change** in the config, and an on-screen list of them (**?** or **F1**).
 
-With Steam running, Steam Input may present a real pad twice: the pad itself and Steam's virtual pad, so every press counts double. SDL already skips Steam's virtual pad for apps Steam didn't launch; if doubling still shows, either list the device in `SDL_GAMECONTROLLER_IGNORE_DEVICES` (e.g. `flatpak override --user --env=SDL_GAMECONTROLLER_IGNORE_DEVICES=0x28de/0x11ff io.github.ctcherry.bigscreen`; SDL honours it), or turn Steam Input off for that controller, and check that Steam's Desktop Layout isn't also turning the pad into mouse and keyboard input while bigscreen is in front.
+## Requirements
+
+- **Sonarr and Radarr** (v3 or later), reachable over the network, and their API keys.
+- **Your media files readable from this machine**, on a network share or a local disk.
+- **Linux:** a Wayland desktop with Flatpak. Refresh-rate switching needs KDE Plasma (a wlroots compositor should work but is untested).
+- **Windows:** Windows 10 22H2 or later, 64-bit.
+- A GPU with OpenGL 3.3, and a TV or monitor. 1080p and 4K both work.
+
+## Install
+
+Download the latest build from [GitHub Releases](https://github.com/ctcherry/bigscreen/releases):
+
+- **Linux:** `bigscreen.flatpak`, then `flatpak install --user bigscreen.flatpak`.
+- **Windows:** `bigscreen-windows-x86_64.zip`, unpacked as `%LOCALAPPDATA%\Programs\bigscreen`.
+
+[docs/install.md](docs/install.md) walks through both step by step, including checking the download and updating safely.
+
+## First-run setup
+
+Run `bigscreen --check` once (in the Flatpak: `flatpak run io.github.ctcherry.bigscreen --check`). It changes nothing, but the first time it writes a commented config template:
+
+- Linux: `~/.config/bigscreen/config.toml`
+- Windows: `%APPDATA%\bigscreen\config.toml`
+
+Fill in your Sonarr and Radarr addresses and API keys (each shows its key in Settings > General):
+
+```toml
+[sonarr]
+url = "http://nas:8989"
+api_key = "paste-your-sonarr-api-key-here"
+
+[radarr]
+url = "http://nas:7878"
+api_key = "paste-your-radarr-api-key-here"
+```
+
+Then run `bigscreen paths`. It works out where your Media Share appears on this machine and prints `[[path_map]]` rules to paste into the config, so that the paths Sonarr and Radarr report become paths bigscreen can open. Run `bigscreen --check` again until it says "Startup checks passed", then start bigscreen from the application menu or with `bigscreen`.
+
+The template explains every other setting, all optional: preferred audio and subtitle languages, Auto-play, refresh-rate switching and how long to hold while the TV re-locks, the accent colour, fullscreen or a window, extra mpv options, and your own keys. To keep an API key out of the config, write `api_key_file = "sonarr.key"` instead of `api_key`; the file sits next to the config and holds just the key.
+
+## Controls
+
+Press **?** or **F1** at any time, during a film too, to see every key, including any you changed.
+
+| To | Keyboard | Game controller (Xbox layout) |
+|---|---|---|
+| Move | arrow keys | d-pad or left stick |
+| Select | Enter or Space | A |
+| Go back | Esc or Backspace | B |
+| Open the Menu (mark watched, audio and subtitles, ...) | M or the Menu key | Y or ☰ |
+| Search | / | View (a quick press) |
+| Show the keys | ? or F1 | View (hold for half a second) |
+| Page up and down | Page Up, Page Down | LB, RB |
+| Go to the first or last | Home, End | |
+| Jump a letter in a grid, or a chapter in a film | | LT, RT |
+| Switch between fullscreen and a window | F | |
+
+**During a film:** Enter or Space plays and pauses. Left and Right seek 10 seconds (hold them to scrub). Page Up and Page Down seek 60 seconds, as does Left or Right with Shift held. M opens the audio and subtitle choices. Esc or Backspace asks "Stop watching?" before it stops.
+
+**TV remotes** that send standard media keys work as they are (OK, Back, Home, Play/Pause, Stop, chapter skip, Channel Up and Down). Run `bigscreen keys` and press each button to see what it sends and what bigscreen does with it; the window prints a `[keys]` line to paste into the config if you want to change it. Any number of keyboards, remotes, controllers and mice work at once. A controller drives bigscreen only while its window has the focus.
+
+**Steam Input:** with Steam running, a controller may show up twice (the pad itself and Steam's virtual pad), so every press counts double. SDL already skips Steam's virtual pad for apps Steam didn't start; if presses still double, turn Steam Input off for that controller in Steam's settings, or add bigscreen to Steam as a non-Steam game and start it from Steam. On Linux you can also tell SDL to ignore Steam's virtual pad: `flatpak override --user --env=SDL_GAMECONTROLLER_IGNORE_DEVICES=0x28de/0x11ff io.github.ctcherry.bigscreen`. Check too that Steam's Desktop Layout isn't turning the pad into mouse and keyboard input while bigscreen is in front.
+
+## The TV and refresh-rate switching
+
+When a film starts, bigscreen switches the TV to the film's frame rate, holds the picture for a few seconds while the TV (and an AV receiver, if you have one) re-locks, then plays. When the film stops, the desktop's mode comes back. To turn this off, set `refresh_rate_switching = false` under `[playback]`.
+
+- If bigscreen is closed or crashes during a film, the old mode is put back. If even that can't happen (a power cut, say), the next start puts it back before its window opens.
+- If the TV or receiver goes away mid-film (turned off, unplugged), the film pauses. bigscreen switches the TV again when you press Play.
+- If nobody can see the picture for more than five seconds (the window minimised or hidden, or the screen no longer showing frames), the film pauses too.
+- Only one bigscreen runs at a time. Starting it again brings the running window to the front.
+
+## Troubleshooting
+
+- **`bigscreen --check`** checks the config, the connection to Sonarr and Radarr, and that the Media Share paths can be read, and says what to fix. It changes nothing.
+- **`bigscreen --version`** names the build: version, commit, date and build type.
+- **`bigscreen display-modes`** lists the screens and modes bigscreen can see, and any display mode it still has to put back. It changes nothing.
+- **The log** has the details. Its first line names the build, and pauses, display changes and failures are all there:
+  - Linux: `~/.local/state/bigscreen/bigscreen.log`
+  - Windows: `%LOCALAPPDATA%\bigscreen\bigscreen.log`
+
+[docs/install.md](docs/install.md) covers more: a Media Share outside `/var/mnt` on Linux, starting at login, a shortcut on Windows, capturing the screen on Windows, and muffled or misplaced surround sound after many refresh switches.
+
+## Known limits
+
+- bigscreen plays what Sonarr and Radarr already have. It doesn't download, request, transcode or stream to other devices, and it has no user profiles: the Household shares one watch history.
+- Refresh-rate switching needs KDE Plasma on Linux. Elsewhere, films play at the desktop's rate. cage and gamescope are untested, and gamescope can't switch at all.
+- On Linux, the Flatpak can read media only under `/var/mnt` until you grant it another folder (see [docs/install.md](docs/install.md)).
+- On Windows, Xbox Game Bar keeps the controller's Guide button for itself. bigscreen doesn't use it.
+- On KDE Plasma, some remotes' media keys never reach bigscreen, because Plasma takes them first. OK, Space and `/` do the same jobs.
 
 ## Development
 
-See [docs/development.md](docs/development.md) and [docs/environment.md](docs/environment.md).
+Building, testing, the Windows cross build, packaging and the code's layout are in [docs/development.md](docs/development.md), and the `BIGSCREEN_*` environment switches in [docs/environment.md](docs/environment.md). The design notes are in [docs/architecture/](docs/architecture/), the decisions in [docs/adr/](docs/adr/), and the words the code uses in [GLOSSARY.md](GLOSSARY.md).
