@@ -49,7 +49,7 @@ endif
 
 # One branch on the host OS (ADR 0012). Linux is the reference build and uses
 # system libraries. Windows is cross-built with llvm-mingw (meson/cross/,
-# see README.md): the libraries below come from the WrapDB wraps in
+# see docs/development.md): the libraries below come from the WrapDB wraps in
 # subprojects/ as static subprojects (the cross file sets forcefallback),
 # and SDL3, libepoxy and libmpv from the prefix packaging/windows/build-deps.sh
 # makes. The options below apply only to those subprojects.

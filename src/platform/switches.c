@@ -14,7 +14,7 @@
 #define N(name) {name, BS_SWITCH_NUMBER, false}
 #define T(name) {name, BS_SWITCH_TEXT, false}
 
-/* Every BIGSCREEN_* variable the code reads, sorted by name (README's
+/* Every BIGSCREEN_* variable the code reads, sorted by name (docs/environment.md's
  * table says what each does). */
 const bs_switch bs_switches[] = {
     T("BIGSCREEN_ACTIONS"),

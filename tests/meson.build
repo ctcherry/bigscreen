@@ -940,7 +940,7 @@ endif
 # It skips (77) when kwin_wayland or another program it needs is missing.
 if host_system == 'linux'
   # tools/check-switches.sh: every BIGSCREEN_* variable read through the
-  # one table in src/platform/switches.c, and README's table the same set
+  # one table in src/platform/switches.c, and docs/environment.md's table the same set
   # (XC-16).
   test('check_switches', find_program('bash'),
     args: [meson.project_source_root() / 'tools' / 'check-switches.sh', meson.project_source_root()],

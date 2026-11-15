@@ -8,16 +8,16 @@
 #   - anything in src/ calls getenv on a BIGSCREEN_ name outside switches.c;
 #   - a name passed to bs_switch_on, _auto or _text isn't in the table;
 #   - a BIGSCREEN_ name in src/ (code or comment) isn't in the table, so the
-#     README's `grep -rhoE 'BIGSCREEN_[A-Z0-9_]+' src` still lists exactly
+#     docs/environment.md's `grep -rhoE 'BIGSCREEN_[A-Z0-9_]+' src` still lists exactly
 #     what is read;
-#   - the table and README.md's "Environment switches" table name different
-#     sets.
+#   - the table and docs/environment.md's table name different sets.
 set -uo pipefail
 
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 cd "$root" || exit 2
 table_file=src/platform/switches.c
-[ -f "$table_file" ] && [ -f README.md ] || { echo "check-switches: run from the repo (or pass its root)"; exit 2; }
+doc=docs/environment.md
+[ -f "$table_file" ] && [ -f "$doc" ] || { echo "check-switches: run from the repo (or pass its root)"; exit 2; }
 
 fail=0
 complain() { echo "check-switches: $*"; fail=1; }
@@ -40,12 +40,12 @@ all_names=$(grep -rhoE 'BIGSCREEN_[A-Z0-9_]+' src | sort -u)
 stray=$(comm -23 <(printf '%s\n' "$all_names") <(printf '%s\n' "$table"))
 [ -z "$stray" ] || complain "named in src/ but not in the table (a removed or misspelt switch?): $stray"
 
-readme=$(sed -n '/^## Environment switches/,/^## /p' README.md | grep '^| `' | grep -oE '`[A-Z0-9_]+`' | tr -d '`' |
+readme=$(grep '^| `' "$doc" | grep -oE '`[A-Z0-9_]+`' | tr -d '`' |
     sed 's/^/BIGSCREEN_/' | sort -u)
 only_table=$(comm -23 <(printf '%s\n' "$table") <(printf '%s\n' "$readme"))
 only_readme=$(comm -13 <(printf '%s\n' "$table") <(printf '%s\n' "$readme"))
-[ -z "$only_table" ] || complain "in the table, not in README.md's: $only_table"
-[ -z "$only_readme" ] || complain "in README.md's table, not in the code's: $only_readme"
+[ -z "$only_table" ] || complain "in the table, not in $doc's: $only_table"
+[ -z "$only_readme" ] || complain "in $doc's table, not in the code's: $only_readme"
 
-[ "$fail" = 0 ] && echo "check-switches: $(printf '%s\n' "$table" | wc -l) switches, one table, README agrees"
+[ "$fail" = 0 ] && echo "check-switches: $(printf '%s\n' "$table" | wc -l) switches, one table, docs/environment.md agrees"
 exit "$fail"

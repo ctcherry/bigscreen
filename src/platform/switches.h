@@ -1,5 +1,5 @@
 /*
- * The environment switches (README "Environment switches"; XC-16): one
+ * The environment switches (docs/environment.md; XC-16): one
  * table of every BIGSCREEN_* variable the code reads, one rule for reading
  * them, and one start-up line that says which were set.
  *
@@ -13,7 +13,7 @@
  * The accessors take the full name as a string, so the call site shows the
  * variable and `grep -rhoE 'BIGSCREEN_[A-Z0-9_]+' src` lists them all. A
  * name not in the table logs an error once and reads as unset.
- * tools/check-switches.sh checks the table against the code and README.
+ * tools/check-switches.sh checks the table against the code and docs/environment.md.
  */
 #ifndef BS_PLATFORM_SWITCHES_H
 #define BS_PLATFORM_SWITCHES_H

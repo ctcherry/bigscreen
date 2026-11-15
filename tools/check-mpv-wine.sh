@@ -11,7 +11,7 @@
 # its stop at quit ends.
 #
 # What it does:
-#   - builds build-win (README's cross build: meson/cross/windows-x86_64.ini
+#   - builds build-win (docs/development.md's cross build: meson/cross/windows-x86_64.ini
 #     plus ~/.cache/bigscreen-win/x86_64/prefix.ini), or takes --exe-dir, a
 #     folder with bigscreen.exe and bigscreen.com (build-win/src/cli or an
 #     unzipped release), copied into the run folder with SDL3.dll and
