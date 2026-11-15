@@ -15,7 +15,7 @@ Created in [T3 Code](https://t3.codes).
 | ![A Movie page with Play and Mark watched](docs/images/movie-page.png) | ![A Series page with its Seasons and Episodes](docs/images/series-page.png) |
 | ![The Movies grid with the letter strip](docs/images/movies-grid.png) | ![Search with the on-screen keyboard and results](docs/images/search.png) |
 
-<sub>Screenshots of bigscreen's own frames, with the made-up library from the repository's test fixtures (stand-in artwork, not real posters).</sub>
+<sub>Screenshots of bigscreen's own frames, taken against the repository's test fixture: real film titles with made-up details and stand-in artwork, not real posters.</sub>
 
 ## Features
 
@@ -100,7 +100,7 @@ Press **?** or **F1** at any time, during a film too, to see every key, includin
 When a film starts, bigscreen switches the TV to the film's frame rate, holds the picture for a few seconds while the TV (and an AV receiver, if you have one) re-locks, then plays. When the film stops, the desktop's mode comes back. To turn this off, set `refresh_rate_switching = false` under `[playback]`.
 
 - If bigscreen is closed or crashes during a film, the old mode is put back. If even that can't happen (a power cut, say), the next start puts it back before its window opens.
-- If the TV or receiver goes away mid-film (turned off, unplugged), the film pauses. bigscreen switches the TV again when you press Play.
+- If the display disappears mid-film for more than two seconds (unplugged, or a TV or receiver that drops the connection when it is turned off), the film pauses, and bigscreen switches the TV again when you press Play. Some receivers keep the connection up in standby, so turning the TV off there doesn't pause anything.
 - If nobody can see the picture for more than five seconds (the window minimised or hidden, or the screen no longer showing frames), the film pauses too.
 - Only one bigscreen runs at a time. Starting it again brings the running window to the front.
 
@@ -118,7 +118,7 @@ When a film starts, bigscreen switches the TV to the film's frame rate, holds th
 ## Known limits
 
 - bigscreen plays what Sonarr and Radarr already have. It doesn't download, request, transcode or stream to other devices, and it has no user profiles: the Household shares one watch history.
-- Refresh-rate switching needs KDE Plasma on Linux. Elsewhere, films play at the desktop's rate. cage and gamescope are untested, and gamescope can't switch at all.
+- On Linux, refresh-rate switching is tested on KDE Plasma only. A wlroots compositor should work but is untested; gamescope can't switch at all, and on other desktops films play at the desktop's rate.
 - On Linux, the Flatpak can read media only under `/var/mnt` until you grant it another folder (see [docs/install.md](docs/install.md)).
 - On Windows, Xbox Game Bar keeps the controller's Guide button for itself. bigscreen doesn't use it.
 - On KDE Plasma, some remotes' media keys never reach bigscreen, because Plasma takes them first. OK, Space and `/` do the same jobs.
