@@ -20,16 +20,29 @@ the whole folder with the new one; don't unpack the zip over the old
 folder (for example Expand-Archive -Force into %LOCALAPPDATA%\Programs):
 that can leave the old build's files in place, BUILD.txt included.
 
-Quit bigscreen first. Then, in PowerShell, in the folder that holds the
-new zip and its SHA256SUMS, paste this whole block. It checks the zip,
-refuses while bigscreen is running, unpacks the zip into a new, empty
-bigscreen-new folder, renames the old bigscreen folder to bigscreen-old,
-moves the new one into its place, and only then deletes bigscreen-old.
-A step that fails leaves the old install whole:
+Releases are at https://github.com/ctcherry/bigscreen/releases, and their
+files carry the version in their names. In PowerShell, set $ver to the
+version you want (the release's tag without the "v") and download the zip
+and SHA256SUMS with curl.exe (a browser download makes Windows ask to
+"unblock" every file):
+
+  $ver = '0.4.0'
+  $rel = "https://github.com/ctcherry/bigscreen/releases/download/v$ver"
+  cd $env:TEMP
+  curl.exe -fLO "$rel/bigscreen-$ver-windows-x86_64.zip" -fLO "$rel/SHA256SUMS"
+
+Quit bigscreen first. Then, in the same PowerShell window, paste this
+whole block. It checks the zip, refuses while bigscreen is running,
+unpacks the zip into a new, empty bigscreen-new folder, renames the old
+bigscreen folder to bigscreen-old, moves the new one into its place, and
+only then deletes bigscreen-old. A step that fails leaves the old install
+whole:
 
   & {
       $ErrorActionPreference = 'Stop'
-      $zip = Join-Path $PWD.ProviderPath 'bigscreen-windows-x86_64.zip'
+      if (-not $ver) { Write-Host 'NOT UPDATED: set $ver first (the download lines do), then paste this block again. Nothing was changed.' -ForegroundColor Red; return }
+      $name = "bigscreen-$ver-windows-x86_64.zip"
+      $zip = Join-Path $PWD.ProviderPath $name
       $programs = "$env:LOCALAPPDATA\Programs"
       $cur = "$programs\bigscreen"
       $new = "$programs\bigscreen-new"
@@ -39,7 +52,7 @@ A step that fails leaves the old install whole:
 
       # Check the zip, refuse while bigscreen runs, unpack into a fresh bigscreen-new.
       try {
-          $want = ((Select-String -LiteralPath SHA256SUMS -Pattern ' bigscreen-windows-x86_64\.zip$').Line -split ' ')[0]
+          $want = ((Select-String -LiteralPath SHA256SUMS -Pattern (' ' + [regex]::Escape($name) + '$')).Line -split ' ')[0]
           $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip -ErrorAction Stop).Hash
           if ($got -ne $want) {
               Fail 'sha256 MISMATCH: this zip is not the one SHA256SUMS names. Nothing was changed; download both files again.'
@@ -106,8 +119,11 @@ It prints "sha256 OK", then the installed BUILD.txt's commit line and
 "bigscreen --version": both name the same commit. If it stops, it prints
 a red line starting "NOT UPDATED:" and leaves the old install as it was:
 
-  "sha256 MISMATCH: ..."          the zip is damaged or doesn't go with
-                                  SHA256SUMS; download both again.
+  "set $ver first ..."            $ver isn't set in this window: run the
+                                  download lines again, or set it by hand.
+  "sha256 MISMATCH: ..."          the zip is damaged, doesn't go with
+                                  SHA256SUMS, or $ver names another
+                                  version; download both again.
   "bigscreen is running (process id 1234). Quit bigscreen first, ..."
                                   quit it (and any bigscreen command in
                                   another terminal), paste again. The
