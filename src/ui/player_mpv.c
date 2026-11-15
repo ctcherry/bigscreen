@@ -1193,9 +1193,9 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             }
             if (ev->reply_userdata == OBS_PAUSE && prop->format == MPV_FORMAT_FLAG) {
                 bool paused = *(int *)prop->data != 0;
-                /* What mpv confirms, once per real change (ticket 260): on
-                 * the TV it shows when the sound really stopped, beside a
-                 * blocking display switch. */
+                /* What mpv confirms, once per real change (ticket 260).
+                 * The time is when the loop read the event: after a
+                 * blocking display switch, not when mpv paused. */
                 if (p->pause_known && paused != p->paused)
                     BS_LOG_I("mpv", "pause confirmed %s", paused ? "yes" : "no");
                 p->pause_known = true;
