@@ -1,5 +1,5 @@
 project('bigscreen', 'c',
-  version: '0.4.0-rc.2',
+  version: '0.4.1-dev',
   meson_version: '>= 1.4',
   default_options: [
     'c_std=c17',
