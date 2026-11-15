@@ -8,16 +8,20 @@ This is for the person who sets bigscreen up for the Household: Linux (a Flatpak
 
 ### 1. Download
 
-From the release, download `bigscreen.flatpak` and `SHA256SUMS` into one folder, then:
+The release's files carry its version in their names. Set `ver` to the version you want (the release's tag without the `v`), then download the bundle and `SHA256SUMS` into one folder and check them:
 
 ```sh
-sha256sum -c --ignore-missing SHA256SUMS      # the bigscreen.flatpak line must say OK
+ver=0.4.0
+mkdir -p ~/Downloads/bigscreen && cd ~/Downloads/bigscreen
+curl -fL -O "https://github.com/ctcherry/bigscreen/releases/download/v$ver/bigscreen-$ver.flatpak" \
+         -O "https://github.com/ctcherry/bigscreen/releases/download/v$ver/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS      # the bigscreen-$ver.flatpak line must say OK
 ```
 
 ### 2. Install or update
 
 ```sh
-flatpak install --user -y --reinstall bigscreen.flatpak
+flatpak install --user -y --reinstall bigscreen-$ver.flatpak
 ```
 
 The same command installs the first time and every update; your config, cache and watch state stay where they are. If the runtime is missing, Flatpak offers to fetch it from Flathub. `flatpak run io.github.ctcherry.bigscreen --version` names the build. To remove bigscreen: `flatpak uninstall --user io.github.ctcherry.bigscreen`.
@@ -153,22 +157,25 @@ On Windows, bigscreen is a plain folder: no installer, no admin rights, nothing 
 
 ### 1. Download
 
-From the release, download `bigscreen-windows-x86_64.zip` and `SHA256SUMS` into one folder. Use `curl.exe` in PowerShell, not a browser or `Invoke-WebRequest`: a browser download marks the zip as coming from the internet, and Windows then shows SmartScreen and "unblock" prompts for the exe and DLLs inside. For example, with the release's tag (such as `v0.4.0`) in place of `<tag>`:
+The release's files carry its version in their names. In PowerShell, set `$ver` to the version you want (the release's tag without the `v`) and download the zip and `SHA256SUMS` into one folder. Use `curl.exe`, not a browser or `Invoke-WebRequest`: a browser download marks the zip as coming from the internet, and Windows then shows SmartScreen and "unblock" prompts for the exe and DLLs inside.
 
 ```powershell
-$rel = 'https://github.com/ctcherry/bigscreen/releases/download/<tag>'
+$ver = '0.4.0'
+$rel = "https://github.com/ctcherry/bigscreen/releases/download/v$ver"
 cd $env:TEMP
-curl.exe -fLO "$rel/bigscreen-windows-x86_64.zip" -fLO "$rel/SHA256SUMS"
+curl.exe -fLO "$rel/bigscreen-$ver-windows-x86_64.zip" -fLO "$rel/SHA256SUMS"
 ```
 
 ### 2. Install or update (PowerShell)
 
-Quit bigscreen, and in the same PowerShell window (in the download folder) paste this whole block in one go. It checks the zip against `SHA256SUMS`, refuses while bigscreen is running, unpacks the zip into a new, empty `bigscreen-new` folder, renames the old `bigscreen` folder to `bigscreen-old`, moves the new one into its place, and only then deletes `bigscreen-old`. Nothing from the old build is left behind, and a step that fails leaves the old install whole:
+Quit bigscreen, and in the same PowerShell window (in the download folder, with `$ver` still set from the download) paste this whole block in one go. It checks the zip against `SHA256SUMS`, refuses while bigscreen is running, unpacks the zip into a new, empty `bigscreen-new` folder, renames the old `bigscreen` folder to `bigscreen-old`, moves the new one into its place, and only then deletes `bigscreen-old`. Nothing from the old build is left behind, and a step that fails leaves the old install whole:
 
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    $zip = Join-Path $PWD.ProviderPath 'bigscreen-windows-x86_64.zip'
+    if (-not $ver) { Write-Host 'NOT UPDATED: set $ver first (the download lines do), then paste this block again. Nothing was changed.' -ForegroundColor Red; return }
+    $name = "bigscreen-$ver-windows-x86_64.zip"
+    $zip = Join-Path $PWD.ProviderPath $name
     $programs = "$env:LOCALAPPDATA\Programs"
     $cur = "$programs\bigscreen"
     $new = "$programs\bigscreen-new"
@@ -178,7 +185,7 @@ Quit bigscreen, and in the same PowerShell window (in the download folder) paste
 
     # Check the zip, refuse while bigscreen runs, unpack into a fresh bigscreen-new.
     try {
-        $want = ((Select-String -LiteralPath SHA256SUMS -Pattern ' bigscreen-windows-x86_64\.zip$').Line -split ' ')[0]
+        $want = ((Select-String -LiteralPath SHA256SUMS -Pattern (' ' + [regex]::Escape($name) + '$')).Line -split ' ')[0]
         $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip -ErrorAction Stop).Hash
         if ($got -ne $want) {
             Fail 'sha256 MISMATCH: this zip is not the one SHA256SUMS names. Nothing was changed; download both files again.'
@@ -244,7 +251,8 @@ Quit bigscreen, and in the same PowerShell window (in the download folder) paste
 
 It prints `sha256 OK`, then the installed `BUILD.txt`'s `commit:` line and `bigscreen --version`; both must name the commit you expected. If it stops, it prints a red line starting `NOT UPDATED:`, leaves the old install as it was, and removes the `bigscreen-new` folder it made. What it says, and what to do:
 
-- `NOT UPDATED: sha256 MISMATCH: this zip is not the one SHA256SUMS names. Nothing was changed; download both files again.` The download is damaged or the two files are from different builds: run the download lines again.
+- `NOT UPDATED: set $ver first ...` The window doesn't have `$ver` (a new window, say): run the download lines again, or set `$ver = '0.4.0'` (your version) by hand.
+- `NOT UPDATED: sha256 MISMATCH: this zip is not the one SHA256SUMS names. Nothing was changed; download both files again.` The download is damaged, the two files are from different releases, or `$ver` names another version than the zip you have: run the download lines again.
 - `NOT UPDATED: bigscreen is running (process id 1234). Quit bigscreen first, then paste this block again. Nothing was changed.` Quit bigscreen (and any `bigscreen` command still running in another terminal) and paste the block again. It never closes bigscreen for you.
 - `NOT UPDATED: could not move C:\Users\<you>\AppData\Local\Programs\bigscreen aside: The process cannot access the file because it is being used by another process. Something still has a file in it open. ...` Something other than bigscreen has a file or the folder itself open: an Explorer or PowerShell window in that folder, an editor, sometimes a virus scan. Close it and paste the block again. The middle sentence is Windows' own text, so it can differ (for example `Access to the path '...' is denied.`).
 

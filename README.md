@@ -42,8 +42,10 @@ Created in [T3 Code](https://t3.codes).
 
 Download the latest build from [GitHub Releases](https://github.com/ctcherry/bigscreen/releases):
 
-- **Linux:** `bigscreen.flatpak`, then `flatpak install --user bigscreen.flatpak`.
-- **Windows:** `bigscreen-windows-x86_64.zip`, unpacked as `%LOCALAPPDATA%\Programs\bigscreen`.
+- **Linux:** `bigscreen-<version>.flatpak` (for example `bigscreen-0.4.0.flatpak`), then `flatpak install --user bigscreen-0.4.0.flatpak`.
+- **Windows:** `bigscreen-<version>-windows-x86_64.zip`, unpacked as `%LOCALAPPDATA%\Programs\bigscreen`.
+
+Each release also has `SHA256SUMS` to check the download against, and `BUILD-flatpak.txt` and `BUILD-windows.txt`, which name the commit each was built from.
 
 [docs/install.md](docs/install.md) walks through both step by step, including checking the download and updating safely.
 
@@ -100,7 +102,8 @@ Press **?** or **F1** at any time, during a film too, to see every key, includin
 When a film starts, bigscreen switches the TV to the film's frame rate, holds the picture for a few seconds while the TV (and an AV receiver, if you have one) re-locks, then plays. When the film stops, the desktop's mode comes back. To turn this off, set `refresh_rate_switching = false` under `[playback]`.
 
 - If bigscreen is closed or crashes during a film, the old mode is put back. If even that can't happen (a power cut, say), the next start puts it back before its window opens.
-- If the display disappears mid-film for more than two seconds (unplugged, or a TV or receiver that drops the connection when it is turned off), the film pauses, and bigscreen switches the TV again when you press Play. Some receivers keep the connection up in standby, so turning the TV off there doesn't pause anything.
+- If the display disappears mid-film for more than two seconds (unplugged, or a TV or receiver that drops the connection when it is turned off), the film pauses, and bigscreen switches the TV again when you press Play. On Linux, some receivers keep the connection up in standby, so turning the TV off behind one doesn't pause anything.
+- On Windows, turning the TV off or on behind a receiver makes Windows reset the refresh rate. bigscreen notices, pauses the film before it switches back, and leaves it paused with the Playback Overlay up until you press Play. So on Windows, turning the TV off pauses the film.
 - If nobody can see the picture for more than five seconds (the window minimised or hidden, or the screen no longer showing frames), the film pauses too.
 - Only one bigscreen runs at a time. Starting it again brings the running window to the front.
 

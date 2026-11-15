@@ -41,13 +41,13 @@ flatpak run --env=BIGSCREEN_SCREENSHOT=$HOME/.cache/bigscreen/shot.png io.github
 
 ## On linuxbox
 
-The dev box is `192.0.2.10`. The server runs only while someone on the dev box has `serve.sh` running.
+`<dev-box>` below is the dev box's LAN address. The server runs only while someone on the dev box has `serve.sh` running.
 
 ```sh
 mkdir -p ~/Downloads/bigscreen && cd ~/Downloads/bigscreen
-curl -f -O http://192.0.2.10:8787/bigscreen.flatpak \
-        -O http://192.0.2.10:8787/BUILD.txt \
-        -O http://192.0.2.10:8787/SHA256SUMS
+curl -f -O http://<dev-box>:8787/bigscreen.flatpak \
+        -O http://<dev-box>:8787/BUILD.txt \
+        -O http://<dev-box>:8787/SHA256SUMS
 sha256sum -c SHA256SUMS                       # both lines must say OK
 cat BUILD.txt                                 # which commit this is
 
