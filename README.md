@@ -6,8 +6,6 @@ A 10-foot TV app for the films and series you already keep in [Sonarr](https://s
 
 It is a browser and player only: Sonarr and Radarr stay in charge of your library. bigscreen reads them and never changes anything there.
 
-Created in [T3 Code](https://t3.codes).
-
 ![Home: the information area over the backdrop, with the Recently Added rows below](docs/images/home.png)
 
 | | |
