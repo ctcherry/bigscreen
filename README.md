@@ -114,7 +114,7 @@ When a film starts, bigscreen switches the TV to the film's frame rate, holds th
   - Linux: `~/.local/state/bigscreen/bigscreen.log`
   - Windows: `%LOCALAPPDATA%\bigscreen\bigscreen.log`
 
-[docs/install.md](docs/install.md) covers more: a Media Share outside `/var/mnt` on Linux, starting at login, a shortcut on Windows, capturing the screen on Windows, and muffled or misplaced surround sound after many refresh switches.
+[docs/install.md](docs/install.md) covers more: a Media Share outside `/var/mnt` on Linux, starting at login, a shortcut on Windows, capturing the screen on Windows, and muffled or misplaced surround sound on Intel HDMI audio.
 
 ## Known limits
 

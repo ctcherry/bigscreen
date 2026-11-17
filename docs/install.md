@@ -116,9 +116,9 @@ A logout or a power cut during a film is one case the supervisor can't cover: th
 
 `~/.local/state/bigscreen/bigscreen.log`. Check it first when something looks wrong. Each launch (and `--check`) logs the build as its first line, for example `startup: bigscreen 0.1.0 (commit 9bbda32, built 2026-11-10, debugoptimized), config ...`; `bigscreen --version` prints the same. The last word is the build type: `debug` is an unoptimised developer build. The commit is the one in the bundle's `BUILD.txt` (`+dirty` means the build had uncommitted changes), so a stale install shows there.
 
-### Voices muffled, or sound in the wrong speakers, after many refresh switches
+### Voices muffled, or sound in the wrong speakers
 
-On one test PC (Intel HDMI audio into an AVR), after about 15 refresh-rate switches the surround channels came out shifted by one speaker: the centre (dialogue) played from the subwoofer, so voices sounded muffled in every film, and a stereo film played from front-right and rear-left. Restarting PipeWire, changing the card's profile and turning the AVR off and on didn't clear it. **Reboot the PC**; that did.
+On one test PC (Intel HDMI audio into an AVR), the surround channels sometimes come out shifted by one speaker: the centre (dialogue) plays from the subwoofer, so voices sound muffled in every film, and a stereo film plays from front-right and rear-left. It has appeared after many refresh-rate switches, and also after only one switch following 30 hours of the screen sleeping and waking and the AVR being turned off and on, so screen sleep and HDMI reconnects are suspects too. Linux reports the same channel layout whether the sound is right or wrong, so the fault lies below it, in the graphics driver's HDMI audio or in the AVR. Restarting PipeWire, changing the card's profile, reloading the sound driver and turning the AVR off and on didn't clear it. **Reboot the PC**; that did.
 
 To check each speaker, quit bigscreen (or stop the film) and run this in a terminal on the host, not inside the Flatpak:
 
