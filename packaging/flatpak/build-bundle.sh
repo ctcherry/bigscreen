@@ -103,7 +103,7 @@ flatpak build-bundle \
 {
     echo "app:     $app_id"
     echo "commit:  $rev"
-    echo "built:   $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(hostname)"
+    echo "built:   $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "check:   $check_line"
     echo "runtime: org.freedesktop.Platform//26.08"
     echo "size:    $(stat -c %s "$out/bigscreen.flatpak") bytes"
