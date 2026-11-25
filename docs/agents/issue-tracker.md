@@ -2,6 +2,8 @@
 
 Issues and specs for this repo live as markdown files in `.scratch/`.
 
+`.scratch/` is git-ignored: the notes stay on this machine and are never committed or published, because they hold details of the household's own setup and library.
+
 ## Conventions
 
 - One feature per directory: `.scratch/<feature-slug>/`

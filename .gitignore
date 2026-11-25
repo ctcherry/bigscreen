@@ -5,3 +5,4 @@
 /.bigscreen-commit
 /bigscreen-bench.json
 __pycache__/
+/.scratch/
