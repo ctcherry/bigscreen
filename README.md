@@ -124,6 +124,12 @@ When a film starts, bigscreen switches the TV to the film's frame rate, holds th
 - On Windows, Xbox Game Bar keeps the controller's Guide button for itself. bigscreen doesn't use it.
 - On KDE Plasma, some remotes' media keys never reach bigscreen, because Plasma takes them first. OK, Space and `/` do the same jobs.
 
+## Licence
+
+bigscreen is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE).
+
+The Flatpak and the Windows zip include libmpv built with FFmpeg's GPL options, so those builds as a whole are under the GPL version 3. The bundled libraries' own licences ship with them: in the Flatpak under `/app/share/licenses/`, in the Windows zip in `THIRD-PARTY.txt` and `licenses/`. The Inter font is under the SIL Open Font License (`assets/fonts/OFL.txt`).
+
 ## Development
 
 Building, testing, the Windows cross build, packaging and the code's layout are in [docs/development.md](docs/development.md), and the `BIGSCREEN_*` environment switches in [docs/environment.md](docs/environment.md). The design notes are in [docs/architecture/](docs/architecture/), the decisions in [docs/adr/](docs/adr/), and the words the code uses in [GLOSSARY.md](GLOSSARY.md).

@@ -3,8 +3,9 @@ bigscreen for Windows
 
 A 10-foot media browser and player for a TV. This folder is the whole
 program: nothing is installed anywhere else, and it needs no admin rights.
-BUILD.txt says which build this is. THIRD-PARTY.txt lists the libraries
-it includes; their licences are in the licenses folder.
+BUILD.txt says which build this is. bigscreen is free software under the
+GNU General Public License, version 3 or later (LICENSE.txt). THIRD-PARTY.txt
+lists the libraries it includes; their licences are in the licenses folder.
 
 Requirements
 ------------

@@ -94,7 +94,8 @@ if [ -z "$installed_exe" ]; then
 fi
 bindir="$(dirname "$installed_exe")"
 
-# The product folder: both exes, both DLLs, fonts/, README.txt, BUILD.txt.
+# The product folder: both exes, both DLLs, fonts/, README.txt, LICENSE.txt
+# (bigscreen's own, the GPL), BUILD.txt.
 product="$stage/zip/bigscreen"
 mkdir -p "$product"
 cp "$bindir/bigscreen.exe" "$bindir/bigscreen.com" "$prefix/bin/SDL3.dll" "$prefix/bin/libmpv-2.dll" "$product/"
@@ -102,6 +103,7 @@ cp -r "$bindir/fonts" "$product/"
 # Our binaries lose their symbols (they are in the PDB); the DLLs ship as built.
 llvm-strip --strip-all "$product/bigscreen.exe" "$product/bigscreen.com"
 cp "$here/README.txt" "$product/"
+cp "$repo_root/LICENSE" "$product/LICENSE.txt"
 
 # The commit, as the exe logs it and prints it with --version (the same script).
 rev="$("$repo_root/meson/build-commit.sh" "$repo_root")"
@@ -157,7 +159,7 @@ fi
 
 # Nothing but the agreed layout goes in the zip (an install rule that adds
 # a file shows up here first).
-expected="BUILD.txt README.txt SDL3.dll THIRD-PARTY.txt bigscreen.com bigscreen.exe fonts libmpv-2.dll licenses"
+expected="BUILD.txt LICENSE.txt README.txt SDL3.dll THIRD-PARTY.txt bigscreen.com bigscreen.exe fonts libmpv-2.dll licenses"
 got="$(cd "$product" && LC_ALL=C ls | tr '\n' ' ' | sed 's/ $//')"
 if [ "$got" != "$expected" ]; then
     echo "build-zip.sh: the product folder holds [$got], expected [$expected]" >&2

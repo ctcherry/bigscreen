@@ -1,5 +1,7 @@
 project('bigscreen', 'c',
   version: '0.4.1-dev',
+  license: 'GPL-3.0-or-later',
+  license_files: 'LICENSE',
   meson_version: '>= 1.4',
   default_options: [
     'c_std=c17',
