@@ -25,6 +25,7 @@ It is a browser and player only: Sonarr and Radarr stay in charge of your librar
 - **Auto-play** of the next Episode, with a "Still watching?" question after a few Episodes with no input.
 - **The Playback Overlay** for play and pause, seeking, chapters, and audio and subtitle tracks, with your preferred languages picked for you.
 - **Refresh-rate switching:** the TV changes to the film's frame rate (23.976 Hz, 25 Hz, ...) for the film and back afterwards, holding the picture for a few seconds while the TV and an AV receiver re-lock.
+- **HDR10 output (Linux, KDE Plasma):** an HDR film goes to the TV as HDR10 when Plasma's HDR is on, and with `hdr_switching = true` in the config bigscreen turns Plasma's HDR on for an HDR film and back off afterwards, with the frame-rate switch. The overlay's HDR item turns it off for a title you'd rather watch in SDR. Windows stays SDR.
 - **Artwork** (posters, backdrops, clearlogos) fetched through Sonarr and Radarr and kept in a local cache.
 - **Keys you can change** in the config, and an on-screen list of them (**?** or **F1**).
 
@@ -40,7 +41,7 @@ It is a browser and player only: Sonarr and Radarr stay in charge of your librar
 
 Download the latest build from [GitHub Releases](https://github.com/ctcherry/bigscreen/releases):
 
-- **Linux:** `bigscreen-<version>.flatpak` (for example `bigscreen-0.4.0.flatpak`), then `flatpak install --user bigscreen-0.4.0.flatpak`.
+- **Linux:** `bigscreen-<version>.flatpak` (for example `bigscreen-0.5.0.flatpak`), then `flatpak install --user bigscreen-0.5.0.flatpak`.
 - **Windows:** `bigscreen-<version>-windows-x86_64.zip`, unpacked as `%LOCALAPPDATA%\Programs\bigscreen`.
 
 Each release also has `SHA256SUMS` to check the download against, and `BUILD-flatpak.txt` and `BUILD-windows.txt`, which name the commit each was built from.
