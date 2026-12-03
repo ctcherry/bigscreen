@@ -2,6 +2,7 @@
  * mpv (fake_mpv.h): what reaches the core for which file, and which calls
  * the adapter makes on mpv's core. */
 #include "../test.h"
+#include "fake_hdr_surface.h"
 #include "fake_mpv.h"
 
 #include <stdlib.h>
@@ -137,6 +138,135 @@ static void play(const char *path, int64_t entry)
     loaded_as(entry);
     fake_mpv_push_playback_restart();
     drain();
+}
+
+/* ---- HDR output (.scratch/hdr-output) ---------------------------------------------- */
+
+/* The last value the adapter set on a property, "" if none. */
+static const char *last_set(const char *name)
+{
+    const fake_mpv_sent *s = fake_mpv_find(FAKE_MPV_SET, name, 0);
+    return s ? s->text : "";
+}
+
+/* A 2160p PQ file with its mastering data, on a 10-bit window whose
+ * surface can be tagged and whose desktop is in HDR. */
+static void begin_hdr(void)
+{
+    begin(BS_LOG_INFO);
+    fake_hdr = (fake_hdr_state){.available = true};
+    fake_mpv.desktop_hdr = true;
+    bs_mpv_player_set_fb_bits(player, 10);
+    fake_mpv_set_property("video-params/h", "2160");
+    fake_mpv_set_property("video-params/gamma", "pq");
+    fake_mpv_set_property("video-params/max-luma", "4000");
+    fake_mpv_set_property("video-params/min-luma", "0.005");
+    fake_mpv_set_property("video-params/max-cll", "1200");
+    fake_mpv_set_property("video-params/max-fall", "300");
+}
+
+static int load_hdr(const char *path, bool allowed)
+{
+    return port->load(port->self,
+                      &(bs_player_load){.path = path, .paused = true, .id = ++next_load_id, .hdr_allowed = allowed});
+}
+
+static void play_hdr(bool allowed)
+{
+    CHECK_INT(load_hdr("/films/hdr.mkv", allowed), 0);
+    loaded_as((int64_t)next_load_id);
+    fake_mpv_push_playback_restart();
+    fake_mpv_push_string("hwdec-current", "vaapi");
+    drain();
+}
+
+static void test_an_hdr10_file_goes_out_as_hdr10_with_its_metadata(void)
+{
+    begin_hdr();
+    play_hdr(true);
+    CHECK_STR(last_set("target-trc"), "pq");
+    CHECK_STR(last_set("target-prim"), "bt.2020");
+    CHECK_STR(last_set("tone-mapping"), "auto");
+    CHECK_STR(last_set("vf"), "format:dolbyvision=no"); /* DV plays its HDR10 base layer */
+    CHECK_INT(fake_hdr.pq_calls, 1);
+    CHECK_INT(fake_hdr.last_meta.max_lum, 4000);
+    CHECK_INT(fake_hdr.last_meta.max_cll, 1200);
+    CHECK_INT(fake_hdr.last_meta.max_fall, 300);
+    CHECK(bs_mpv_player_hdr_frame(player));
+    CHECK_CONTAINS(log_text, "HDR10 out (mastering 4000 cd/m², MaxCLL 1200)");
+    /* Stopped: the surface is SDR again, and mpv's target back to auto. */
+    port->stop(port->self);
+    CHECK_INT(fake_hdr.sdr_calls, 1);
+    CHECK_STR(last_set("target-trc"), "auto");
+    CHECK(!bs_mpv_player_hdr_frame(player));
+    end();
+}
+
+static void test_a_desktop_in_sdr_keeps_todays_clip(void)
+{
+    begin_hdr();
+    fake_mpv.desktop_hdr = false;
+    play_hdr(true);
+    CHECK_STR(last_set("target-trc"), "auto");
+    CHECK_STR(last_set("tone-mapping"), "clip");
+    CHECK_INT(fake_hdr.pq_calls, 0);
+    CHECK(!bs_mpv_player_hdr_frame(player));
+    CHECK_CONTAINS(log_text, "HDR clipped to SDR (desktop SDR)");
+    /* Plasma's HDR goes on while it plays: HDR10 from then on. */
+    fake_mpv.desktop_hdr = true;
+    bs_mpv_player_desktop_hdr_changed(player);
+    CHECK_STR(last_set("target-trc"), "pq");
+    CHECK_INT(fake_hdr.pq_calls, 1);
+    CHECK(bs_mpv_player_hdr_frame(player));
+    end();
+}
+
+static void test_the_titles_choice_turns_it_off_and_on_live(void)
+{
+    begin_hdr();
+    play_hdr(false);
+    CHECK_CONTAINS(log_text, "(HDR off)");
+    CHECK_INT(fake_hdr.creates, 0); /* nothing made for a file that may not use it */
+    port->set_hdr_allowed(port->self, true);
+    CHECK_STR(last_set("target-trc"), "pq");
+    CHECK(bs_mpv_player_hdr_frame(player));
+    port->set_hdr_allowed(port->self, false);
+    CHECK_STR(last_set("target-trc"), "auto");
+    CHECK_STR(last_set("tone-mapping"), "clip");
+    CHECK_INT(fake_hdr.sdr_calls, 1);
+    CHECK(!bs_mpv_player_hdr_frame(player));
+    end();
+}
+
+static void test_an_8_bit_window_or_no_tag_stays_sdr(void)
+{
+    begin_hdr();
+    bs_mpv_player_set_fb_bits(player, 8);
+    play_hdr(true);
+    CHECK_INT(fake_hdr.creates, 0);
+    CHECK_CONTAINS(log_text, "8 bits a channel");
+    CHECK_STR(last_set("tone-mapping"), "clip");
+    end();
+    begin_hdr();
+    fake_hdr.available = false;
+    play_hdr(true);
+    CHECK_INT(fake_hdr.creates, 1);
+    CHECK_CONTAINS(log_text, "(no HDR surface here)");
+    CHECK(!bs_mpv_player_hdr_frame(player));
+    end();
+}
+
+static void test_an_sdr_file_on_an_hdr_desktop_stays_sdr(void)
+{
+    begin_hdr();
+    fake_mpv_set_property("video-params/gamma", "bt.1886");
+    play_hdr(true);
+    CHECK_INT(fake_hdr.creates, 0);
+    CHECK_INT(fake_hdr.pq_calls, 0);
+    CHECK_STR(last_set("target-trc"), "auto");
+    CHECK(!bs_mpv_player_hdr_frame(player));
+    CHECK(strstr(log_text, "HDR10 out") == NULL);
+    end();
 }
 
 /* ---- Tests ----------------------------------------------------------------------- */
@@ -632,5 +762,10 @@ int main(void)
     RUN(test_quit_with_two_stops_out_abandons_a_hung_second_file);
     RUN(test_mpv_quitting_by_itself_ends_the_file_the_core_waits_on);
     RUN(test_pause_changes_mpv_confirms_are_logged_once_each);
+    RUN(test_an_hdr10_file_goes_out_as_hdr10_with_its_metadata);
+    RUN(test_a_desktop_in_sdr_keeps_todays_clip);
+    RUN(test_the_titles_choice_turns_it_off_and_on_live);
+    RUN(test_an_8_bit_window_or_no_tag_stays_sdr);
+    RUN(test_an_sdr_file_on_an_hdr_desktop_stays_sdr);
     return test_report();
 }

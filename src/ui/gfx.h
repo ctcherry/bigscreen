@@ -56,6 +56,9 @@ void bs_gfx_set_program_cache(const char *cache_dir);
 bool bs_gfx_init(char **error);
 void bs_gfx_shutdown(void);
 
+/* The framebuffer the frames from the next begin are drawn into: 0, the
+ * window's (the default), or HDR10's UI layer (hdr_compose.h). */
+void bs_gfx_set_target(unsigned fbo);
 void bs_gfx_begin(int fb_w, int fb_h, bs_view view, bs_color clear);
 /* The same, drawing over what is in the framebuffer (the video). */
 void bs_gfx_begin_over(int fb_w, int fb_h, bs_view view);

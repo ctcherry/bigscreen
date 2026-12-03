@@ -66,6 +66,7 @@ typedef struct fake_mpv_state {
     fake_mpv_sent sent[FAKE_MPV_SENT];
     size_t sent_count;
     int64_t now_ns;
+    bool desktop_hdr;    /* SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN */
 } fake_mpv_state;
 
 extern fake_mpv_state fake_mpv;

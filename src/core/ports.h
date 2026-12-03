@@ -190,6 +190,10 @@ typedef struct bs_player_load {
     /* The core's id for this load, never 0 (bs_core_next_request_id). Every
      * event about this file carries it back as bs_player_event.load_id. */
     uint64_t id;
+    /* HDR output (.scratch/hdr-output): false when [playback] hdr = "off"
+     * or the title's own choice is off; then an HDR file goes out as SDR,
+     * as before. True lets the adapter send HDR10 where it can. */
+    bool hdr_allowed;
 } bs_player_load;
 
 /*
@@ -240,6 +244,10 @@ typedef struct bs_player_port {
      * asks it only with audio_release_ms > 0, before a mode change, and
      * keeps audio_release_ms as the cap and the fallback. */
     void (*release_audio)(void *self);
+    /* HDR output (.scratch/hdr-output; NULL: no HDR output): the Playback
+     * Overlay's HDR choice for the playing file, applied at once (as
+     * bs_player_load.hdr_allowed for the next file). */
+    void (*set_hdr_allowed)(void *self, bool allowed);
 } bs_player_port;
 
 typedef enum bs_player_event_kind {

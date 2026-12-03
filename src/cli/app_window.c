@@ -34,6 +34,7 @@ int bs_app_os_run_window(bs_app_os *os, bs_core *core, const bs_app_window *win)
         .windowed = win->windowed || bs_switch_on("BIGSCREEN_WINDOWED"),
         .bench = win->bench,
         .relock_ms = win->relock_ms,
+        .hdr_output = win->hdr_output,
         .screenshot_path = bs_switch_text("BIGSCREEN_SCREENSHOT"),
         .actions = bs_switch_text("BIGSCREEN_ACTIONS"),
         .screenshot_delay_ms = delay ? atof(delay) : -1,

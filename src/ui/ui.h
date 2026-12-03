@@ -46,6 +46,9 @@ typedef struct bs_ui_options {
     /* The longest re-lock hold the config sets (bs_display_longest_relock_ms):
      * the fullscreen check after a switch waits past it. 0 unknown. */
     double relock_ms;
+    /* [playback] hdr_output: on Wayland the window asks for a 10-bit
+     * framebuffer, for HDR10 frames (.scratch/hdr-output). */
+    bool hdr_output;
     bool bench;           /* `--bench` (bench.h): run the scripted tour, report, end; rc 1 if a bar failed */
     /* Dev aids (BIGSCREEN_SCREENSHOT, BIGSCREEN_ACTIONS,
      * BIGSCREEN_SCREENSHOT_DELAY_MS): */

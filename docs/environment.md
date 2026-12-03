@@ -25,6 +25,7 @@ Every `BIGSCREEN_*` variable the code reads (`grep -rhoE 'BIGSCREEN_[A-Z0-9_]+' 
 | `EXP_ART_STORE` | `files` | art as files, `sqlite` or `pack` | 37b |
 | `EXP_AUDIO_AFTER_HOLD` | off | before a mode change, close the HDMI audio device (PipeWire suspends idle outputs) or wait for it: 1 waits up to 6 s, a number above 1 is that wait in ms (at most 60000) | 52 |
 | `EXP_PREFETCH` | on at or below 1.25x 1080p | direction-aware prefetch | 31 |
+| `EXP_HDR_DESKTOP` | the desktop's own HDR state | HDR output: 1 treats the window's output as in HDR and 0 as SDR, whatever Plasma says (a nested KWin has no HDR output) | dev aid, hdr-output |
 | `EXP_PROGRAM_CACHE`, `EXP_GLYPH_PREWARM`, `EXP_LATE_PADS`, `EXP_DISPLAY_BESIDE` | on | performance work; `=0` turns each off | 27, perf |
 | `EXP_MPV_PRELOAD` | on | libmpv opened on its own thread once the first screen is up, not by the first Play on the loop thread; `=0` as before | 226 |
 | `EXP_PREMIX_MIN` | 1.5 | premix area threshold (1 = as before) | perf |
