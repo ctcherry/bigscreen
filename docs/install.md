@@ -11,7 +11,7 @@ This is for the person who sets bigscreen up for the Household: Linux (a Flatpak
 The release's files carry its version in their names. Set `ver` to the version you want (the release's tag without the `v`), then download the bundle and `SHA256SUMS` into one folder and check them:
 
 ```sh
-ver=0.4.0
+ver=0.5.0
 mkdir -p ~/Downloads/bigscreen && cd ~/Downloads/bigscreen
 curl -fL -O "https://github.com/ctcherry/bigscreen/releases/download/v$ver/bigscreen-$ver.flatpak" \
          -O "https://github.com/ctcherry/bigscreen/releases/download/v$ver/SHA256SUMS"
@@ -160,7 +160,7 @@ On Windows, bigscreen is a plain folder: no installer, no admin rights, nothing 
 The release's files carry its version in their names. In PowerShell, set `$ver` to the version you want (the release's tag without the `v`) and download the zip and `SHA256SUMS` into one folder. Use `curl.exe`, not a browser or `Invoke-WebRequest`: a browser download marks the zip as coming from the internet, and Windows then shows SmartScreen and "unblock" prompts for the exe and DLLs inside.
 
 ```powershell
-$ver = '0.4.0'
+$ver = '0.5.0'
 $rel = "https://github.com/ctcherry/bigscreen/releases/download/v$ver"
 cd $env:TEMP
 curl.exe -fLO "$rel/bigscreen-$ver-windows-x86_64.zip" -fLO "$rel/SHA256SUMS"
@@ -251,7 +251,7 @@ Quit bigscreen, and in the same PowerShell window (in the download folder, with 
 
 It prints `sha256 OK`, then the installed `BUILD.txt`'s `commit:` line and `bigscreen --version`; both must name the commit you expected. If it stops, it prints a red line starting `NOT UPDATED:`, leaves the old install as it was, and removes the `bigscreen-new` folder it made. What it says, and what to do:
 
-- `NOT UPDATED: set $ver first ...` The window doesn't have `$ver` (a new window, say): run the download lines again, or set `$ver = '0.4.0'` (your version) by hand.
+- `NOT UPDATED: set $ver first ...` The window doesn't have `$ver` (a new window, say): run the download lines again, or set `$ver = '0.5.0'` (your version) by hand.
 - `NOT UPDATED: sha256 MISMATCH: this zip is not the one SHA256SUMS names. Nothing was changed; download both files again.` The download is damaged, the two files are from different releases, or `$ver` names another version than the zip you have: run the download lines again.
 - `NOT UPDATED: bigscreen is running (process id 1234). Quit bigscreen first, then paste this block again. Nothing was changed.` Quit bigscreen (and any `bigscreen` command still running in another terminal) and paste the block again. It never closes bigscreen for you.
 - `NOT UPDATED: could not move C:\Users\<you>\AppData\Local\Programs\bigscreen aside: The process cannot access the file because it is being used by another process. Something still has a file in it open. ...` Something other than bigscreen has a file or the folder itself open: an Explorer or PowerShell window in that folder, an editor, sometimes a virus scan. Close it and paste the block again. The middle sentence is Windows' own text, so it can differ (for example `Access to the path '...' is denied.`).

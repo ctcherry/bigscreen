@@ -27,7 +27,7 @@ version you want (the release's tag without the "v") and download the zip
 and SHA256SUMS with curl.exe (a browser download makes Windows ask to
 "unblock" every file):
 
-  $ver = '0.4.0'
+  $ver = '0.5.0'
   $rel = "https://github.com/ctcherry/bigscreen/releases/download/v$ver"
   cd $env:TEMP
   curl.exe -fLO "$rel/bigscreen-$ver-windows-x86_64.zip" -fLO "$rel/SHA256SUMS"
