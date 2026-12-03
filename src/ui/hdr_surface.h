@@ -10,10 +10,10 @@
  * MaxCLL/MaxFALL; an SDR one carries none (the compositor's sRGB default).
  * Elsewhere (hdr_surface_none.c, Windows and X11): none can be made.
  *
- * All calls on the loop's thread. Nothing blocks: the compositor's answer
- * (the description ready, or failed) is read by bs_hdr_surface_pump, which
- * the loop calls before each frame it draws, and the tag takes effect at the
- * swap after that.
+ * All calls on the loop's thread. A file's description is made once, at
+ * its first frame (one round trip); the loop then sets the tag frame by
+ * frame, on exactly the frames that carry PQ (bs_hdr_surface_show_pq,
+ * before the swap), so no frame goes out under the wrong tag.
  */
 #ifndef BS_UI_HDR_SURFACE_H
 #define BS_UI_HDR_SURFACE_H
@@ -31,14 +31,16 @@ typedef struct bs_hdr_surface bs_hdr_surface;
 bs_hdr_surface *bs_hdr_surface_create(SDL_Window *window);
 void bs_hdr_surface_destroy(bs_hdr_surface *s);
 
-/* Tag the surface PQ/BT.2020 with this metadata (asked now, in effect once
- * the compositor has made the description). */
-void bs_hdr_surface_set_pq(bs_hdr_surface *s, const bs_hdr_meta *meta);
-/* Back to the compositor's default (sRGB). */
-void bs_hdr_surface_set_sdr(bs_hdr_surface *s);
-/* Reads the compositor's answers: 1 when the surface is tagged PQ now, 0
- * while the description is still being made, -1 when it isn't tagged PQ
- * (SDR, or the compositor refused the description). */
-int bs_hdr_surface_pump(bs_hdr_surface *s);
+/* Has the compositor make the PQ/BT.2020 description with this metadata
+ * (a round trip; nothing if it is the description already made). The tag
+ * itself is bs_hdr_surface_show_pq's. */
+void bs_hdr_surface_describe(bs_hdr_surface *s, const bs_hdr_meta *meta);
+/* The description is made and can be shown: 1; still being made: 0;
+ * refused, or none asked: -1. */
+int bs_hdr_surface_ready(bs_hdr_surface *s);
+/* Tags the surface with the description (true) or the compositor's default,
+ * sRGB (false), from the next commit; nothing if it already is. True with
+ * no ready description tags nothing. Returns whether it is tagged PQ. */
+bool bs_hdr_surface_show_pq(bs_hdr_surface *s, bool pq);
 
 #endif

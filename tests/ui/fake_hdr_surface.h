@@ -9,10 +9,13 @@
 
 typedef struct fake_hdr_state {
     bool available; /* bs_hdr_surface_create succeeds */
+    bool refuse;    /* the compositor refuses the description */
     int creates;
-    int pq_calls, sdr_calls;
-    bool tagged; /* the last ask was PQ */
+    int describes;  /* descriptions made (a new one each time the metadata changes) */
+    bool described;
     bs_hdr_meta last_meta;
+    bool shown;     /* tagged PQ now */
+    int tag_changes;
 } fake_hdr_state;
 
 extern fake_hdr_state fake_hdr;

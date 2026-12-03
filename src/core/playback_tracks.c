@@ -65,9 +65,8 @@ static void set_tracks(bs_playback *p, const bs_player_event *e)
 
 /* ---- Choosing and remembering --------------------------------------------------- */
 
-/* What choices are remembered under: the Series for an Episode, else the
- * Movie. Episode keys are "tvdb:<series>:..." (library.h). */
-static char *scope_key(const bs_playback *p)
+/* Episode keys are "tvdb:<series>:..." (library.h). */
+char *bs_pb_scope_key(const bs_playback *p)
 {
     char *series = bs_library_series_key_of(p->key);
     return series ? series : bs_xstrdup(p->key);
@@ -86,7 +85,7 @@ static bs_track_prefs prefs_of(const bs_core *core)
 
 static bool memory_of(bs_core *core, const bs_playback *p, bs_track_memory *out)
 {
-    char *scope = scope_key(p);
+    char *scope = bs_pb_scope_key(p);
     bool found = bs_state_track_memory(bs_core_library_db(core), scope, out);
     free(scope);
     return found;
@@ -194,7 +193,7 @@ void bs_playback_pick_track(bs_core *core, bs_playback *p, bool audio, const bs_
     if (!running(p) || entry->more)
         return;
     sqlite3 *db = bs_core_library_db(core);
-    char *scope = scope_key(p);
+    char *scope = bs_pb_scope_key(p);
     char *error = NULL;
     bool remember = entry->kind != BS_TRACK_COMMENTARY; /* a commentary is for this time only */
     if (entry->is_auto) {

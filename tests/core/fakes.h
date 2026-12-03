@@ -156,7 +156,8 @@ typedef struct fake_player {
     /* char *, in call order:
      *   "load <path> start=<seconds>[ paused][ options=<n>]"
      *   "pause yes|no", "seek <s> exact|keyframe", "aid <id>", "sid <id>|no",
-     *   "stop", "display-fps-override <fps>", "release audio" */
+     *   "stop", "display-fps-override <fps>", "release audio", "hdr on|off";
+     * a load whose hdr_allowed is false ends " hdr-off" */
     bs_ptr_list commands;
     int load_result; /* what load returns; 0 by default */
     int cache_mb;    /* the last load's cache_mb; -1 before any load */

@@ -79,6 +79,14 @@ const bs_migration bs_state_migrations[] = {
     {7, "track choices: explicit picks only",
      "UPDATE track_choice SET sub_lang = NULL, sub_kind = NULL;"
      "DELETE FROM track_choice WHERE audio_lang IS NULL"},
+    /* HDR output (ADR 0014): the Playback Overlay's HDR choice per Movie
+     * ('tmdb:603') and per Series ('tvdb:81189'), as track choices are.
+     * Only "off" is kept: a row means the title goes out as SDR; turning
+     * HDR back on deletes it. */
+    {8, "hdr choices",
+     "CREATE TABLE hdr_choice ("
+     "  key TEXT PRIMARY KEY"
+     ")"},
 };
 
 const size_t bs_state_migration_count = sizeof bs_state_migrations / sizeof bs_state_migrations[0];

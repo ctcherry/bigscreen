@@ -27,6 +27,7 @@
 #include "core/playback.h"
 #include "core/playback_internal.h"
 #include "core/screens/exit_confirm.h"
+#include "core/store/state.h"
 #include "core/tunables.h"
 #include "core/util.h"
 
@@ -38,6 +39,7 @@ typedef enum button {
     BTN_AUDIO,
     BTN_SUBTITLES,
     BTN_NEXT_EPISODE,
+    BTN_HDR, /* HDR output (ADR 0014): "HDR On"/"HDR Off", last, for an HDR file that could go out as HDR */
 } button;
 
 static bool running(const bs_playback *p)
@@ -49,7 +51,42 @@ static bool running(const bs_playback *p)
  * button (playback_autoplay.c). */
 static bool has_next_episode(const bs_playback *p) { return bs_pb_autoplay_button_label(p) != NULL; }
 
-static int button_count(const bs_playback *p) { return has_next_episode(p) ? 4 : 3; }
+/* The buttons shown, left to right; returns how many. */
+static int button_list(const bs_playback *p, button out[5])
+{
+    int n = 0;
+    out[n++] = BTN_PLAY_PAUSE;
+    out[n++] = BTN_AUDIO;
+    out[n++] = BTN_SUBTITLES;
+    if (has_next_episode(p))
+        out[n++] = BTN_NEXT_EPISODE;
+    if (p->hdr_offer)
+        out[n++] = BTN_HDR;
+    return n;
+}
+
+static int button_count(const bs_playback *p)
+{
+    button list[5];
+    return button_list(p, list);
+}
+
+/* HDR output (ADR 0014): the title's HDR on or off, at once, and
+ * remembered for the Movie or the Series. */
+static void toggle_hdr(bs_core *core, bs_playback *p)
+{
+    p->hdr_on = !p->hdr_on;
+    const bs_player_port *player = bs_core_ports(core)->player;
+    if (player && player->set_hdr_allowed)
+        player->set_hdr_allowed(player->self, p->hdr_on);
+    char *scope = bs_pb_scope_key(p);
+    char *error = NULL;
+    if (!bs_state_remember_hdr(bs_core_library_db(core), scope, !p->hdr_on, &error))
+        BS_LOG_E("playback", "%s", error);
+    BS_LOG_I("playback", "%s: HDR %s (remembered)", scope, p->hdr_on ? "on" : "off");
+    free(error);
+    free(scope);
+}
 
 /* ---- Lifecycle ----------------------------------------------------------------- */
 
@@ -415,7 +452,11 @@ static bool seek_key(const bs_playback *p, bs_action a, int *dir, bool *fast)
 
 static void press_button(bs_core *core, bs_playback *p)
 {
-    switch ((button)p->ov_focus) {
+    button list[5];
+    int n = button_list(p, list);
+    if (p->ov_focus < 0 || p->ov_focus >= n)
+        return;
+    switch (list[p->ov_focus]) {
     case BTN_PLAY_PAUSE:
         bs_playback_toggle_pause(core, p);
         break;
@@ -427,6 +468,9 @@ static void press_button(bs_core *core, bs_playback *p)
         break;
     case BTN_NEXT_EPISODE:
         bs_pb_autoplay_next_now(core, p); /* ticket 14 */
+        break;
+    case BTN_HDR:
+        toggle_hdr(core, p);
         break;
     }
 }
@@ -654,17 +698,27 @@ void bs_pb_overlay_build_model(const bs_playback *p, bs_screen_model *model, bs_
     if (!p->ov_visible)
         return;
     int section = bs_model_add_section(model, BS_SECTION_BUTTONS, NULL, 0);
-    static const char *const labels[] = {[BTN_AUDIO] = "Audio", [BTN_SUBTITLES] = "Subtitles",
-                                         [BTN_NEXT_EPISODE] = "Next Episode"};
-    for (int i = 0; i < button_count(p); i++) {
+    button list[5];
+    int n = button_list(p, list);
+    for (int i = 0; i < n; i++) {
         bs_model_item *item = bs_model_add_item(model, section, BS_CARD_TEXT, BS_SUBJECT_NONE, NULL);
-        if (i == BTN_PLAY_PAUSE) {
+        switch (list[i]) {
+        case BTN_PLAY_PAUSE:
             bs_model_item_set_line(item, 0, "%s", p->phase == BS_PLAYBACK_PAUSED ? "Play" : "Pause");
             item->primary = true;
-        } else if (i == BTN_NEXT_EPISODE) {
+            break;
+        case BTN_AUDIO:
+            bs_model_item_set_line(item, 0, "Audio");
+            break;
+        case BTN_SUBTITLES:
+            bs_model_item_set_line(item, 0, "Subtitles");
+            break;
+        case BTN_NEXT_EPISODE:
             bs_model_item_set_line(item, 0, "%s", bs_pb_autoplay_button_label(p)); /* or "S3·E1" (ticket 14) */
-        } else {
-            bs_model_item_set_line(item, 0, "%s", labels[i]);
+            break;
+        case BTN_HDR:
+            bs_model_item_set_line(item, 0, "%s", p->hdr_on ? "HDR On" : "HDR Off");
+            break;
         }
     }
     model->focus = p->ov_focus >= 0 ? (bs_focus){section, p->ov_focus} : (bs_focus){-1, -1};

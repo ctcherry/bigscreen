@@ -18,10 +18,13 @@ struct bs_hdr_surface {
     struct wp_color_management_surface_v1 *cm_surface; /* made on the first tag */
     uint32_t features, tfs, primaries, intents; /* bit per enum value */
     bool done;
-    /* The description asked for and not yet answered, and the one set. */
-    struct wp_image_description_v1 *pending;
-    struct wp_image_description_v1 *current;
-    bool pending_failed;
+    /* The current file's description, made by describe: state 0 while the
+     * compositor makes it, 1 ready, -1 refused. `shown`: the surface
+     * carries it now. */
+    struct wp_image_description_v1 *desc;
+    bs_hdr_meta meta;
+    int state;
+    bool shown;
 };
 
 static void mgr_intent(void *d, struct wp_color_manager_v1 *m, uint32_t v)
@@ -74,10 +77,8 @@ void bs_hdr_surface_destroy(bs_hdr_surface *s)
 {
     if (!s)
         return;
-    if (s->pending)
-        wp_image_description_v1_destroy(s->pending);
-    if (s->current)
-        wp_image_description_v1_destroy(s->current);
+    if (s->desc)
+        wp_image_description_v1_destroy(s->desc);
     if (s->cm_surface)
         wp_color_management_surface_v1_destroy(s->cm_surface);
     if (s->manager)
@@ -140,49 +141,42 @@ bs_hdr_surface *bs_hdr_surface_create(SDL_Window *window)
 static void desc_failed(void *d, struct wp_image_description_v1 *desc, uint32_t cause, const char *msg)
 {
     bs_hdr_surface *s = d;
-    if (desc != s->pending)
+    if (desc != s->desc)
         return;
-    BS_LOG_W("hdr", "the compositor refused the PQ description (%u: %s); this film goes out as it is drawn", cause,
+    BS_LOG_W("hdr", "the compositor refused the PQ description (%u: %s); HDR films go out as SDR", cause,
              msg ? msg : "");
-    s->pending_failed = true;
-}
-
-static void set_ready(bs_hdr_surface *s, struct wp_image_description_v1 *desc)
-{
-    if (desc != s->pending)
-        return;
-    if (!s->cm_surface)
-        s->cm_surface = wp_color_manager_v1_get_surface(s->manager, s->surface);
-    wp_color_management_surface_v1_set_image_description(s->cm_surface, desc,
-                                                         WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL);
-    if (s->current)
-        wp_image_description_v1_destroy(s->current);
-    s->current = desc;
-    s->pending = NULL;
+    s->state = -1;
 }
 
 static void desc_ready(void *d, struct wp_image_description_v1 *desc, uint32_t identity)
 {
+    bs_hdr_surface *s = d;
     (void)identity;
-    set_ready(d, desc);
+    if (desc == s->desc)
+        s->state = 1;
 }
 
 static void desc_ready2(void *d, struct wp_image_description_v1 *desc, uint32_t hi, uint32_t lo)
 {
     (void)hi, (void)lo;
-    set_ready(d, desc);
+    desc_ready(d, desc, 0);
 }
 
 static const struct wp_image_description_v1_listener desc_listener = {desc_failed, desc_ready, desc_ready2};
 
-void bs_hdr_surface_set_pq(bs_hdr_surface *s, const bs_hdr_meta *m)
+void bs_hdr_surface_describe(bs_hdr_surface *s, const bs_hdr_meta *m)
 {
-    if (!s)
+    if (!s || (s->desc && s->state >= 0 && memcmp(&s->meta, m, sizeof *m) == 0))
         return;
-    if (s->pending)
-        wp_image_description_v1_destroy(s->pending);
-    s->pending = NULL;
-    s->pending_failed = false;
+    /* A shown description stays valid on the surface after its object goes
+     * (the protocol copies it), but the tag must change with it: untag,
+     * then tag again with the new one when the loop next asks. */
+    bool shown = s->shown;
+    bs_hdr_surface_show_pq(s, false);
+    if (s->desc)
+        wp_image_description_v1_destroy(s->desc);
+    s->meta = *m;
+    s->state = 0;
     /* The manager is on our queue, so the creator and the description are too. */
     struct wp_image_description_creator_params_v1 *c = wp_color_manager_v1_create_parametric_creator(s->manager);
     wp_image_description_creator_params_v1_set_tf_named(c, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ);
@@ -196,40 +190,41 @@ void bs_hdr_surface_set_pq(bs_hdr_surface *s, const bs_hdr_meta *m)
         if (m->max_fall)
             wp_image_description_creator_params_v1_set_max_fall(c, m->max_fall);
     }
-    s->pending = wp_image_description_creator_params_v1_create(c); /* destroys the creator */
-    wp_image_description_v1_add_listener(s->pending, &desc_listener, s);
+    s->desc = wp_image_description_creator_params_v1_create(c); /* destroys the creator */
+    wp_image_description_v1_add_listener(s->desc, &desc_listener, s);
     /* KWin answers at once; one round trip (at a file's first frame, still
-     * paused) so the tag is in by the first frame shown. A later answer is
-     * read by the pump. */
+     * paused) so it is ready by the first PQ frame. A later answer is read
+     * by bs_hdr_surface_ready. */
     wl_display_roundtrip_queue(s->display, s->queue);
+    if (shown)
+        bs_hdr_surface_show_pq(s, true);
 }
 
-void bs_hdr_surface_set_sdr(bs_hdr_surface *s)
+int bs_hdr_surface_ready(bs_hdr_surface *s)
 {
-    if (!s)
-        return;
-    if (s->pending)
-        wp_image_description_v1_destroy(s->pending);
-    s->pending = NULL;
-    s->pending_failed = false;
-    if (s->current) {
-        wp_color_management_surface_v1_unset_image_description(s->cm_surface);
-        wp_image_description_v1_destroy(s->current);
-        s->current = NULL;
-        wl_display_flush(s->display);
-    }
-}
-
-int bs_hdr_surface_pump(bs_hdr_surface *s)
-{
-    if (!s)
+    if (!s || !s->desc)
         return -1;
-    /* SDL reads the display; our events wait on our queue. */
-    if (s->pending)
+    if (s->state == 0) /* SDL reads the display; our events wait on our queue */
         wl_display_dispatch_queue_pending(s->display, s->queue);
-    if (s->pending && s->pending_failed) {
-        wp_image_description_v1_destroy(s->pending);
-        s->pending = NULL;
+    return s->state;
+}
+
+bool bs_hdr_surface_show_pq(bs_hdr_surface *s, bool pq)
+{
+    if (!s)
+        return false;
+    pq = pq && bs_hdr_surface_ready(s) == 1;
+    if (pq == s->shown)
+        return pq;
+    if (pq) {
+        if (!s->cm_surface)
+            s->cm_surface = wp_color_manager_v1_get_surface(s->manager, s->surface);
+        wp_color_management_surface_v1_set_image_description(s->cm_surface, s->desc,
+                                                             WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL);
+    } else {
+        wp_color_management_surface_v1_unset_image_description(s->cm_surface);
     }
-    return s->current ? 1 : s->pending ? 0 : -1;
+    s->shown = pq;
+    BS_LOG_I("hdr", "the window is tagged %s from its next frame", pq ? "PQ/BT.2020" : "sRGB (the default)");
+    return pq;
 }

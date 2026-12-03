@@ -424,7 +424,8 @@ static int player_load(void *self, const bs_player_load *load)
     char options[32] = "";
     if (load->option_count)
         snprintf(options, sizeof options, " options=%zu", load->option_count);
-    record(p, bs_xasprintf("load %s start=%g%s%s", load->path, load->start_s, load->paused ? " paused" : "", options));
+    record(p, bs_xasprintf("load %s start=%g%s%s%s", load->path, load->start_s, load->paused ? " paused" : "", options,
+                           load->hdr_allowed ? "" : " hdr-off"));
     p->cache_mb = load->cache_mb;
     p->last_load_id = load->id;
     return p->load_result;
@@ -441,6 +442,7 @@ static void player_set_sub(void *self, int64_t id)
 }
 static void player_stop(void *self) { record(self, bs_xstrdup("stop")); }
 static void player_fps(void *self, double fps) { record(self, bs_xasprintf("display-fps-override %g", fps)); }
+static void player_hdr(void *self, bool allowed) { record(self, bs_xasprintf("hdr %s", allowed ? "on" : "off")); }
 void fake_player_release_audio(void *self) { record(self, bs_xstrdup("release audio")); }
 
 void fake_player_init(fake_player *player)
@@ -457,6 +459,7 @@ void fake_player_init(fake_player *player)
                 .set_subtitle_track = player_set_sub,
                 .stop = player_stop,
                 .set_display_fps_override = player_fps,
+                .set_hdr_allowed = player_hdr,
             },
     };
 }

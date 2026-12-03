@@ -226,6 +226,60 @@ static void test_on_the_buttons_left_and_right_move_focus_without_wrapping(void)
     test_env_free(env);
 }
 
+/* HDR output (ADR 0014): an HDR file the Player could send as HDR gets an
+ * "HDR On" button, last; pressing it turns HDR off at once and for the
+ * Movie's next play, and pressing again turns it back on. */
+static void test_the_hdr_button_turns_hdr_off_and_on_for_the_title(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    tap(core, BS_ACTION_SELECT); /* the page */
+    tap(core, BS_ACTION_SELECT); /* Play */
+    CHECK(strstr(fake_player_last(&env->player, "load"), "hdr-off") == NULL);
+    event(core, BS_PLAYER_DURATION, FILM_S);
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 2160, .hdr_offer = true});
+    play_to(core, 100);
+    tap(core, BS_ACTION_DOWN);
+    const bs_model_section *s = buttons(core);
+    CHECK(s && s->item_count == 4);
+    if (s && s->item_count == 4)
+        CHECK_STR(s->items[3].lines[0], "HDR On");
+    for (int i = 0; i < 3; i++)
+        tap(core, BS_ACTION_RIGHT);
+    CHECK_STR(focused_button(core), "HDR On");
+    tap(core, BS_ACTION_SELECT);
+    CHECK_STR(fake_player_last(&env->player, "hdr"), "hdr off");
+    CHECK_STR(focused_button(core), "HDR Off");
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING); /* it doesn't pause */
+    /* Stopped and played again: it starts with HDR off. */
+    tap(core, BS_ACTION_STOP);
+    tap(core, BS_ACTION_RIGHT); /* "Stop watching?": Stop */
+    tap(core, BS_ACTION_SELECT);
+    tap(core, BS_ACTION_SELECT); /* Play again */
+    CHECK_CONTAINS(fake_player_last(&env->player, "load"), "hdr-off");
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 2160, .hdr_offer = true});
+    play_to(core, 100);
+    tap(core, BS_ACTION_DOWN);
+    for (int i = 0; i < 3; i++)
+        tap(core, BS_ACTION_RIGHT);
+    CHECK_STR(focused_button(core), "HDR Off");
+    tap(core, BS_ACTION_SELECT);
+    CHECK_STR(fake_player_last(&env->player, "hdr"), "hdr on");
+    test_env_free(env);
+}
+
+/* An SDR file, or one the Player can't send as HDR: no HDR button. */
+static void test_no_hdr_button_without_the_players_offer(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    playing_at(env, 100);
+    tap(core, BS_ACTION_DOWN);
+    const bs_model_section *s = buttons(core);
+    CHECK(s && s->item_count == 3);
+    test_env_free(env);
+}
+
 static void test_back_hides_the_overlay_and_back_again_asks_to_stop(void)
 {
     test_env *env = test_env_new();
@@ -1234,6 +1288,8 @@ int main(void)
 {
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests start on Movies */
     RUN(test_the_overlay_starts_hidden);
+    RUN(test_the_hdr_button_turns_hdr_off_and_on_for_the_title);
+    RUN(test_no_hdr_button_without_the_players_offer);
     RUN(test_toggle_fullscreen_works_during_playback);
     RUN(test_the_keys_overlay_over_a_film_takes_the_keys);
     RUN(test_ok_pauses_and_shows_the_overlay_on_the_bar);

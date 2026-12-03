@@ -76,10 +76,12 @@ bool bs_mpv_player_frame_ready(bs_mpv_player *p);
  * HDR10's video layer, hdr_compose.h), without waiting for its target time. */
 void bs_mpv_player_render(bs_mpv_player *p, unsigned fbo, int fb_w, int fb_h);
 /* HDR output (.scratch/hdr-output): before each frame with video. True
- * when this frame goes out as HDR10 (mpv writes PQ/BT.2020 and the surface
- * is tagged so): the loop then draws through hdr_compose.h. Reads the
- * compositor's answer to the tag. */
+ * when mpv renders PQ/BT.2020 now (as it confirmed) and the surface's PQ
+ * description is ready: the loop then draws through hdr_compose.h. */
 bool bs_mpv_player_hdr_frame(bs_mpv_player *p);
+/* Before every swap, video or not: whether this frame was composed in PQ.
+ * The surface is tagged PQ exactly then, sRGB otherwise. */
+void bs_mpv_player_hdr_shown(bs_mpv_player *p, bool pq);
 /* SDL_EVENT_WINDOW_HDR_STATE_CHANGED: the desktop's HDR went on or off;
  * the playing file is decided again. */
 void bs_mpv_player_desktop_hdr_changed(bs_mpv_player *p);

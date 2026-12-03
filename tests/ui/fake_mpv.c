@@ -218,6 +218,13 @@ void fake_mpv_push_command_reply(uint64_t reply, int error, int64_t entry)
     e->ev.data = &e->cmd;
 }
 
+void fake_mpv_push_set_reply(uint64_t reply, int error)
+{
+    fake_event *e = push(MPV_EVENT_SET_PROPERTY_REPLY);
+    e->ev.reply_userdata = reply;
+    e->ev.error = error;
+}
+
 void fake_mpv_push_playback_restart(void) { push(MPV_EVENT_PLAYBACK_RESTART); }
 void fake_mpv_push_shutdown(void) { push(MPV_EVENT_SHUTDOWN); }
 

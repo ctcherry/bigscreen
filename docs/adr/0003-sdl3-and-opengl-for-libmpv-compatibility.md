@@ -4,7 +4,7 @@ bigscreen uses SDL3 for windowing and input and draws its UI with OpenGL 3.3 cor
 
 ## Consequences
 
-Embedded playback uses mpv's older OpenGL renderer, so there's no HDR passthrough; HDR would require a separate mpv process (see the mpv integration ticket). Revisit if libmpv gains a Vulkan or gpu-next render API.
+Embedded playback uses mpv's older OpenGL renderer, so there's no HDR passthrough; HDR would require a separate mpv process (see the mpv integration ticket). *Superseded by ADR 0014:* HDR10 goes out from the embedded player on Wayland, through compositor colour management. Revisit if libmpv gains a Vulkan or gpu-next render API.
 
 ## Amendment: libmpv's D3D11 render API was considered and the GL UI kept (Windows port)
 

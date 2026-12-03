@@ -211,7 +211,9 @@ typedef struct bs_player_load {
  * end can never close a new session.
  * `options` are the config's [mpv] overrides: the adapter applies them
  * after its own defaults, and never overrides them with its own per-file
- * settings (video-sync, the 2160p HDR clip settings, display-fps-override).
+ * settings (video-sync, the 2160p HDR clip settings, HDR output's
+ * target-trc/target-prim, display-fps-override; an [mpv] target-trc or
+ * target-prim keeps a file SDR, ADR 0014).
  * `cache_mb` sizes the read-ahead cache (ticket 30): applied after the
  * defaults and before `options`, so [mpv] can still change any of it.
  */
@@ -326,6 +328,11 @@ typedef struct bs_player_event {
      * failure (core/failure.h). Also set on an EOF, which a read error can
      * cause partway through. Valid only during the call. */
     const char *detail;
+    /* LOADED (appended for HDR output, ADR 0014): the file is HDR (PQ or
+     * HLG) and could go out as HDR10 here (a 10-bit window, a compositor
+     * that takes PQ, no [mpv] target of the user's), whether or not it does
+     * now: the Playback Overlay offers its HDR item. */
+    bool hdr_offer;
     /* The load this event is about (bs_player_load.id). 0 = about no file
      * (AUDIO_RELEASED, DISPLAY_FPS), or from a Player that doesn't say (the
      * test fake, the bench's stand-in): then it is taken as the current

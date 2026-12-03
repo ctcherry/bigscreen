@@ -48,7 +48,8 @@ typedef struct bs_hdr_meta {
 } bs_hdr_meta;
 
 /* mpv's video-params values as read (NaN or <= 0 = absent): prim[8] the
- * mastering display's red, green, blue and white x/y; min_luma, max_luma
+ * mastering display's red, green, blue and white x/y (NULL: not known;
+ * mpv 0.42 doesn't give them); min_luma, max_luma
  * in cd/m²; max_cll, max_fall. Absent or nonsense mastering data becomes
  * P3-D65 at 0.005-1000 cd/m², the common HDR10 mastering; MaxCLL/MaxFALL
  * stay 0 when absent. */
