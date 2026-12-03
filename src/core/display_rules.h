@@ -17,7 +17,9 @@
  *   - The re-lock hold after the compositor's applied() depends on the
  *     direction (wayfinder 15): between 59.94 and 60, relock_delay_59_60;
  *     back to 59.94/60, relock_delay_60; anything else (into a film rate),
- *     relock_delay_film. All three come from the config.
+ *     relock_delay_film. When the Display's HDR changes as well, the hold
+ *     is at least relock_delay_hdr (the TV changes picture mode and the AVR
+ *     re-locks its audio; ticket 03). All come from the config.
  */
 #ifndef BS_DISPLAY_RULES_H
 #define BS_DISPLAY_RULES_H

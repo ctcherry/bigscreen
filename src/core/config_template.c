@@ -95,6 +95,9 @@
     "#relock_delay_film = \"5.5s\"\n" \
     "#relock_delay_60 = \"4.5s\"\n" \
     "#relock_delay_59_60 = \"4s\"\n" \
+    "# The hold when hdr_switching turns the TV's HDR on or off as well: the\n" \
+    "# TV changes picture mode and the AVR re-locks its audio (0s-30s).\n" \
+    "#relock_delay_hdr = \"8s\"\n" \
     "# How far ahead mpv reads the file into memory, in MiB (0-4096), for\n" \
     "# every file, local or on the Media Share. 0 leaves it to mpv, which\n" \
     "# reads only about a second ahead unless it counts the file as a\n" \

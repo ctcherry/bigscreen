@@ -45,6 +45,7 @@ typedef struct bs_hdr_meta {
     unsigned max_lum;   /* cd/m² */
     unsigned max_cll;   /* 0 = unknown */
     unsigned max_fall;  /* 0 = unknown */
+    unsigned lum_assumed; /* 1: the mastering luminance is the default, mpv gave none that fits */
 } bs_hdr_meta;
 
 /* mpv's video-params values as read (NaN or <= 0 = absent): prim[8] the

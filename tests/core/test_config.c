@@ -90,6 +90,7 @@ static void test_minimal_config_is_fully_defaulted(void)
         CHECK_INT(c->playback.relock_delay_film_ms, 5500);
         CHECK_INT(c->playback.relock_delay_60_ms, 4500);
         CHECK_INT(c->playback.relock_delay_59_60_ms, 4000);
+        CHECK_INT(c->playback.relock_delay_hdr_ms, 8000);
         CHECK_INT(c->playback.cache_mb, 500);
         CHECK(is_default_accent(c->ui.accent));
         CHECK_INT(c->mpv_count, 0);

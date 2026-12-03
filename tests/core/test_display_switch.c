@@ -1064,7 +1064,7 @@ static void test_an_hdr_film_turns_hdr_on_with_the_rate_and_back(void)
     answer(env, true);
     CHECK_INT(env->display.current.hdr, BS_DISPLAY_HDR_ON);
     loaded_hdr(core, 23.976023, true);
-    advance(env, 5500);
+    advance(env, 8000);
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
     CHECK_INT(fake_display_count(&env->display, "switch"), 1);
     press(core, BS_ACTION_BACK);
@@ -1127,9 +1127,9 @@ static void test_hdr_switches_alone_when_the_rate_stays(void)
     CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@60 hdr on");
     answer(env, true);
     loaded_hdr(core, 23.976023, true);
-    /* The TV changes picture modes: the longest re-lock (5.5 s), not the
-     * 4 s a 60 Hz mode change alone gets. */
-    advance(env, 5499);
+    /* The TV changes picture modes and the AVR re-locks its audio:
+     * relock_delay_hdr (8 s), not the 4 s a 60 Hz mode change gets. */
+    advance(env, 7999);
     CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
     advance(env, 1);
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
@@ -1185,7 +1185,7 @@ static void test_an_unknown_range_turns_hdr_on_at_the_first_frame(void)
     CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976 hdr on");
     CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
     answer(env, true);
-    advance(env, 5500);
+    advance(env, 8000);
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
     press(core, BS_ACTION_BACK);
     ANSWER_STOP(core);
@@ -1205,7 +1205,7 @@ static void test_a_window_that_cant_send_hdr_turns_it_back_off_and_not_again(voi
     loaded_hdr(core, 23.976023, false);
     CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976 hdr off");
     answer(env, true);
-    advance(env, 5500);
+    advance(env, 8000);
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
     press(core, BS_ACTION_BACK);
     ANSWER_STOP(core);
@@ -1582,6 +1582,10 @@ static void test_the_delay_by_direction(void)
     CHECK_INT(bs_display_longest_relock_ms(&c), 30000);
     c.relock_delay_59_60_ms = 30001;
     CHECK_INT(bs_display_longest_relock_ms(&c), 30001);
+    c.relock_delay_hdr_ms = 30002; /* counts only with hdr_switching */
+    CHECK_INT(bs_display_longest_relock_ms(&c), 30001);
+    c.hdr_switching = true;
+    CHECK_INT(bs_display_longest_relock_ms(&c), 30002);
 }
 
 /* ---- Logging ------------------------------------------------------------------ */

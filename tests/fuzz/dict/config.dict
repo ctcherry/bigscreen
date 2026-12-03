@@ -36,6 +36,7 @@
 "relock_delay_film"
 "relock_delay_60"
 "relock_delay_59_60"
+"relock_delay_hdr"
 "cache_mb"
 "ui"
 "accent"

@@ -81,13 +81,14 @@ static bs_display_hdr hdr_change(const bs_core *core, const bs_playback *p, cons
 }
 
 /* How long the TV/AVR takes to re-lock after the change in flight: by the
- * rates, and the longest of them when HDR changed too (the TV switches
- * picture modes; ticket 03). */
+ * rates, and at least relock_delay_hdr when HDR changed too (the TV
+ * switches picture modes and the AVR re-locks its audio; ticket 03). */
 static int64_t relock_ms(const struct bs_pb_display *d, const bs_playback_config *config)
 {
-    if (d->from.hdr && d->to.hdr && d->from.hdr != d->to.hdr)
-        return bs_display_longest_relock_ms(config);
-    return bs_display_relock_delay_ms(d->from.refresh_hz, d->to.refresh_hz, config);
+    int64_t ms = bs_display_relock_delay_ms(d->from.refresh_hz, d->to.refresh_hz, config);
+    if (d->from.hdr && d->to.hdr && d->from.hdr != d->to.hdr && config->relock_delay_hdr_ms > ms)
+        ms = config->relock_delay_hdr_ms;
+    return ms;
 }
 
 /* ---- The hold screen's art ------------------------------------------------ */
