@@ -30,7 +30,8 @@ static float cap_w(bs_text *text, const char *s) { return bs_text_width(text, BS
 
 static void draw_cap(bs_text *text, float x, float top, float w, const char *s, bool dim)
 {
-    bs_gfx_rrect((bs_rect){x, top, w, CAP_H}, 10, (bs_color){0.22f, 0.22f, 0.25f, 1}, (bs_color){0.15f, 0.15f, 0.17f, 1});
+    /* Flat: the keys overlay opens over the Player too (playback_overlay.c). */
+    bs_gfx_rrect((bs_rect){x, top, w, CAP_H}, 10, (bs_color){0.19f, 0.19f, 0.21f, 1}, (bs_color){0.19f, 0.19f, 0.21f, 1});
     bs_text_draw(text, BS_FONT_MEDIUM, CAP_SIZE, x + CAP_PAD, top + CAP_H / 2 + CAP_SIZE * 0.36f, s,
                  dim ? BS_COLOR_TEXT_DIM : BS_COLOR_TEXT);
 }
