@@ -89,9 +89,9 @@ static void draw_prompt(bs_prompt_paint *o, const bs_model_playback *p, bs_paint
     float lift = (float)bs_tween_value(&o->lift, ctx->now_ms);
     float y = CARD_Y + (CARD_Y_LIFTED - CARD_Y) * lift;
     bs_rect card = {CARD_X, y, CARD_W, CARD_H};
-    bs_gfx_soft_rect(card, CARD_RADIUS, 24, faded((bs_color){0, 0, 0, 0.5f}, a));
-    bs_gfx_rrect(card, CARD_RADIUS, faded((bs_color){0.11f, 0.11f, 0.12f, 0.94f}, a),
-                 faded((bs_color){0.07f, 0.07f, 0.08f, 0.94f}, a));
+    /* Flat, no shadow: gradients band in 8-bit PQ (see playback_overlay.c). */
+    bs_color fill = faded((bs_color){0.09f, 0.09f, 0.10f, 0.94f}, a);
+    bs_gfx_rrect(card, CARD_RADIUS, fill, fill);
 
     /* "Next episode · S2·E6 · Title": the kicker, then the Episode. */
     const char *label = p->prompt_label;
@@ -122,7 +122,7 @@ static void draw_prompt(bs_prompt_paint *o, const bs_model_playback *p, bs_paint
     bs_rect track = {x, y + 130, w, 5};
     bs_gfx_rrect(track, 2.5f, faded((bs_color){1, 1, 1, 0.18f}, a), faded((bs_color){1, 1, 1, 0.18f}, a));
     if (f > 0)
-        bs_gfx_rrect((bs_rect){x, y + 130, w * f, 5}, 2.5f, faded(bs_accent(), a), faded(bs_accent_low(), a));
+        bs_gfx_rrect((bs_rect){x, y + 130, w * f, 5}, 2.5f, faded(bs_accent(), a), faded(bs_accent(), a));
 }
 
 /* ---- The end screens ----------------------------------------------------------- */
@@ -153,12 +153,12 @@ static void draw_end(bs_prompt_paint *o, const bs_screen_model *m, bs_paint_ctx 
     float w = lw + 2 * END_BTN_PAD;
     bs_rect r = {(BS_CANVAS_W - w) / 2, END_BTN_Y, w, END_BTN_H};
     bs_hit_item(m, b, 0, r);
-    bs_gfx_rrect(r, END_BTN_RADIUS, bs_accent(), bs_accent_low());
+    bs_gfx_rrect(r, END_BTN_RADIUS, bs_accent(), bs_accent());
     bs_text_draw(ctx->text, BS_FONT_MEDIUM, END_LABEL, r.x + END_BTN_PAD, END_BTN_Y + END_BTN_H / 2 + 12, label,
                  bs_accent_on());
     if (m->focus.section >= 0) {
         bs_rect ring = {r.x - 6, r.y - 6, r.w + 12, r.h + 12};
-        bs_gfx_ring(ring, END_BTN_RADIUS + 6, 4, 12, bs_accent());
+        bs_gfx_ring(ring, END_BTN_RADIUS + 6, 4, 0, bs_accent());
     }
 }
 

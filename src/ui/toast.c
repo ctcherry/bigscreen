@@ -22,8 +22,9 @@ void bs_toast_draw(bs_text *text, const bs_screen_model *model)
     int lines = bs_text_width(text, BS_FONT_MEDIUM, TEXT_SIZE, sentence) > text_w ? 2 : 1;
     float h = 2 * PAD_Y + (float)lines * LINE_H - 6;
     bs_rect r = {BS_CONTENT_RIGHT - TOAST_W, BS_SAFE_Y + 10, TOAST_W, h}; /* right edge on the content's */
-    bs_gfx_soft_rect((bs_rect){r.x - 30, r.y - 10, r.w + 60, r.h + 50}, 40, 30, (bs_color){0, 0, 0, 0.55f});
-    bs_gfx_rrect(r, 22, (bs_color){0.15f, 0.15f, 0.17f, 0.98f}, (bs_color){0.10f, 0.10f, 0.12f, 0.98f});
+    /* Flat, no shadow: toasts show over the Player too, where gradients band
+     * in 8-bit PQ (playback_overlay.c). */
+    bs_gfx_rrect(r, 22, (bs_color){0.13f, 0.13f, 0.15f, 0.98f}, (bs_color){0.13f, 0.13f, 0.15f, 0.98f});
     bs_gfx_rrect((bs_rect){r.x + PAD_X, r.y + PAD_Y + 8, DOT, DOT}, DOT / 2, bs_accent(), bs_accent());
     bs_text_draw_wrapped(text, BS_FONT_MEDIUM, TEXT_SIZE, r.x + text_x_off, r.y + PAD_Y + 29, text_w, LINE_H, 2,
                          BS_ALIGN_LEFT, sentence, BS_COLOR_TEXT);

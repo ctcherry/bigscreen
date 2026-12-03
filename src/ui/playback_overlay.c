@@ -118,7 +118,7 @@ static void draw_bar(const bs_model_playback *p, bs_paint_ctx *ctx, float y, flo
     float played = fraction(p->position_ms, p->duration_ms) * BAR_W;
     if (played > 0)
         bs_gfx_rrect((bs_rect){EDGE_X, y, played < h ? h : played, h}, h / 2, faded(bs_accent(), alpha),
-                     faded(bs_accent_low(), alpha));
+                     faded(bs_accent(), alpha));
     for (size_t i = 0; i < p->chapter_count; i++) {
         float f = fraction(p->chapter_ms[i], p->duration_ms);
         if (f <= 0.002f || f >= 0.998f)
@@ -132,7 +132,7 @@ static void draw_bar(const bs_model_playback *p, bs_paint_ctx *ctx, float y, flo
         bs_rect head = {head_x - r, y + h / 2 - r, 2 * r, 2 * r};
         bs_gfx_rrect(head, r, faded(BS_COLOR_TEXT, alpha), faded(BS_COLOR_TEXT, alpha));
         if (focused)
-            bs_gfx_ring(head, r, 3, 10, faded(bs_accent(), alpha));
+            bs_gfx_ring(head, r, 3, 0, faded(bs_accent(), alpha));
     }
     if (p->scrubbing && p->preview_ms >= 0 && p->duration_ms > 0) {
         float px = EDGE_X + fraction(p->preview_ms, p->duration_ms) * BAR_W;
@@ -147,8 +147,8 @@ static void draw_bar(const bs_model_playback *p, bs_paint_ctx *ctx, float y, flo
             lx = EDGE_X;
         if (lx + lw > EDGE_X + BAR_W)
             lx = EDGE_X + BAR_W - lw;
-        bs_gfx_soft_rect((bs_rect){lx - 14, label_y - 8 - PREVIEW_SIZE, lw + 28, PREVIEW_SIZE + 18}, 10, 8,
-                         faded((bs_color){0, 0, 0, 0.55f}, alpha));
+        bs_color plate = faded((bs_color){0, 0, 0, 0.6f}, alpha);
+        bs_gfx_rrect((bs_rect){lx - 14, label_y - 8 - PREVIEW_SIZE, lw + 28, PREVIEW_SIZE + 18}, 10, plate, plate);
         bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, PREVIEW_SIZE, lx, label_y, label, faded(BS_COLOR_TEXT, alpha));
     }
 }
@@ -199,11 +199,11 @@ static void draw_buttons(bs_overlay_paint *o, const bs_screen_model *m, bs_paint
             bs_hit_item(m, b, (int)i, r);
         bs_color text = BS_COLOR_TEXT;
         if (item->primary) {
-            bs_gfx_rrect(r, BTN_RADIUS, faded(bs_accent(), alpha), faded(bs_accent_low(), alpha));
+            bs_gfx_rrect(r, BTN_RADIUS, faded(bs_accent(), alpha), faded(bs_accent(), alpha));
             text = bs_accent_on();
         } else {
-            bs_gfx_rrect(r, BTN_RADIUS, faded((bs_color){0.16f, 0.16f, 0.18f, 0.82f}, alpha),
-                         faded((bs_color){0.09f, 0.09f, 0.10f, 0.82f}, alpha));
+            bs_color fill = faded((bs_color){0.14f, 0.14f, 0.16f, 0.86f}, alpha);
+            bs_gfx_rrect(r, BTN_RADIUS, fill, fill);
         }
         bs_text_draw(ctx->text, BS_FONT_MEDIUM, BTN_LABEL, x + (w - lw) / 2, BTN_Y + BTN_H / 2 + 11, label,
                      faded(text, alpha));
@@ -222,7 +222,7 @@ static void draw_buttons(bs_overlay_paint *o, const bs_screen_model *m, bs_paint
     }
     bs_rect ring = {(float)bs_tween_value(&o->ring_x, ctx->now_ms) - RING_GAP, BTN_Y - RING_GAP,
                     (float)bs_tween_value(&o->ring_w, ctx->now_ms) + 2 * RING_GAP, BTN_H + 2 * RING_GAP};
-    bs_gfx_ring(ring, BTN_RADIUS + RING_GAP, 4, 10, faded(bs_accent(), alpha));
+    bs_gfx_ring(ring, BTN_RADIUS + RING_GAP, 4, 0, faded(bs_accent(), alpha));
 }
 
 /* ---- Drawing ------------------------------------------------------------------- */
@@ -240,8 +240,8 @@ void bs_overlay_paint_draw(bs_overlay_paint *o, const bs_screen_model *m, bs_pai
     float mini = (float)bs_tween_value(&o->mini, now);
     if (mini > 0) {
         /* A quiet strip at the bottom: the bar, the time, and the preview. */
-        bs_gfx_rrect((bs_rect){0, MINI_Y - 110, BS_CANVAS_W, BS_CANVAS_H - MINI_Y + 110}, 0,
-                     (bs_color){0, 0, 0, 0}, (bs_color){0, 0, 0, 0.6f * mini});
+        bs_color strip = {0, 0, 0, 0.45f * mini};
+        bs_gfx_rrect((bs_rect){0, MINI_Y - 110, BS_CANVAS_W, BS_CANVAS_H - MINI_Y + 110}, 0, strip, strip);
         draw_bar(p, ctx, MINI_Y, MINI_H, false, false, MINI_Y - 74, mini);
         draw_times(p, ctx, MINI_Y - 22, 28, false, mini);
     }
@@ -249,10 +249,12 @@ void bs_overlay_paint_draw(bs_overlay_paint *o, const bs_screen_model *m, bs_pai
     float a = (float)bs_tween_value(&o->shown, now);
     if (a <= 0)
         return;
-    /* Scrims, top and bottom, so text reads over any picture (no panels). */
-    bs_gfx_rrect((bs_rect){0, 0, BS_CANVAS_W, 260}, 0, (bs_color){0, 0, 0, 0.6f * a}, (bs_color){0, 0, 0, 0});
-    bs_gfx_rrect((bs_rect){0, BAR_Y - 260, BS_CANVAS_W, BS_CANVAS_H - BAR_Y + 260}, 0, (bs_color){0, 0, 0, 0},
-                 (bs_color){0, 0, 0, 0.78f * a});
+    /* Scrims, top and bottom, so text reads over any picture (no panels).
+     * Flat, as everything in the Player: a fade bands in 8-bit PQ (an HDR
+     * film at 4K60 over an 18 Gbps link), and dithering was declined. */
+    bs_color top = {0, 0, 0, 0.45f * a}, bottom = {0, 0, 0, 0.6f * a};
+    bs_gfx_rrect((bs_rect){0, 0, BS_CANVAS_W, 200}, 0, top, top);
+    bs_gfx_rrect((bs_rect){0, BAR_Y - 200, BS_CANVAS_W, BS_CANVAS_H - BAR_Y + 200}, 0, bottom, bottom);
     if (p->title)
         bs_text_draw_wrapped(ctx->text, BS_FONT_SEMIBOLD, TITLE_SIZE, EDGE_X, TITLE_BASELINE, BAR_W, 64, 1,
                              BS_ALIGN_LEFT, p->title, faded(BS_COLOR_TEXT, a));

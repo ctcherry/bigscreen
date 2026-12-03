@@ -29,7 +29,6 @@
 #define TITLE_BASELINE 130.0f
 #define LIST_TOP 170.0f
 #define LIST_BOTTOM 990.0f
-#define SCRIM_SOFT 120.0f
 #define DOT 16.0f
 #define BADGE 28.0f /* "Chosen" */
 
@@ -91,9 +90,9 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     float visible = list_height(m) < LIST_BOTTOM - LIST_TOP ? list_height(m) : LIST_BOTTOM - LIST_TOP;
     float scrim_top = TITLE_BASELINE - 90;
     float scrim_bottom = LIST_TOP + visible + 40;
-    bs_gfx_soft_rect((bs_rect){x - 160 - SCRIM_SOFT, scrim_top - SCRIM_SOFT, ROW_W + 2 * (160 + SCRIM_SOFT),
-                               scrim_bottom - scrim_top + 2 * SCRIM_SOFT},
-                     SCRIM_SOFT * 2, SCRIM_SOFT, (bs_color){0, 0, 0, 0.88f});
+    /* Flat, in the Player: gradients band in 8-bit PQ (playback_overlay.c). */
+    bs_color scrim = {0, 0, 0, 0.85f};
+    bs_gfx_rrect((bs_rect){x - 160, scrim_top, ROW_W + 2 * 160, scrim_bottom - scrim_top}, 32, scrim, scrim);
     if (m->overlay.title)
         bs_text_draw_wrapped(ctx->text, BS_FONT_SEMIBOLD, TITLE, x, TITLE_BASELINE, ROW_W, 60, 1, BS_ALIGN_CENTER,
                              m->overlay.title, BS_COLOR_TEXT);
@@ -113,7 +112,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
             bs_rect r = {x, y, ROW_W, ROW_H};
             if (y >= LIST_TOP - 6 && y + ROW_H <= LIST_BOTTOM + 6) /* inside the scrolling window */
                 bs_hit_item(m, s, (int)i, r);
-            bs_gfx_rrect(r, RADIUS, (bs_color){0.17f, 0.17f, 0.19f, 1}, (bs_color){0.11f, 0.11f, 0.13f, 1});
+            bs_gfx_rrect(r, RADIUS, (bs_color){0.15f, 0.15f, 0.17f, 1}, (bs_color){0.15f, 0.15f, 0.17f, 1});
             const bs_model_item *item = &s->items[i];
             const char *label = item->lines[0] ? item->lines[0] : "";
             float tx = r.x + 56;
@@ -140,7 +139,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         bs_hit_clip(&reach);
         float y = LIST_TOP + (float)bs_tween_value(&p->ring_y, ctx->now_ms) - (float)scroll;
         bs_rect r = {x - BS_RING_GAP, y - BS_RING_GAP, ROW_W + 2 * BS_RING_GAP, ROW_H + 2 * BS_RING_GAP};
-        bs_gfx_ring(r, RADIUS + BS_RING_GAP, BS_RING_WIDTH, BS_RING_GLOW, bs_accent());
+        bs_gfx_ring(r, RADIUS + BS_RING_GAP, BS_RING_WIDTH, 0, bs_accent());
     }
     bs_gfx_clip(NULL);
     bs_hit_clip(NULL);
