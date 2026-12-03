@@ -94,7 +94,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     for (size_t i = 0; i < count; i++) {
         bs_rect r = {x, entry_y(count, (int)i), ENTRY_W, ENTRY_H};
         bs_hit_item(m, s, (int)i, r);
-        bs_gfx_rrect(r, RADIUS, (bs_color){0.17f, 0.17f, 0.19f, 1}, (bs_color){0.11f, 0.11f, 0.13f, 1});
+        bs_gfx_rrect(r, RADIUS, (bs_color){0.15f, 0.15f, 0.17f, 1}, (bs_color){0.15f, 0.15f, 0.17f, 1});
         const char *label = s->items[i].lines[0] ? s->items[i].lines[0] : "";
         float lw = bs_text_width(ctx->text, BS_FONT_MEDIUM, LABEL, label);
         bs_text_draw(ctx->text, BS_FONT_MEDIUM, LABEL, r.x + (r.w - lw) / 2, r.y + ENTRY_H / 2 + 13, label,
@@ -102,7 +102,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     }
     if (count && m->overlay.focus.item >= 0) {
         bs_rect r = {x - 5, (float)bs_tween_value(&p->ring_y, ctx->now_ms) - 5, ENTRY_W + 10, ENTRY_H + 10};
-        bs_gfx_ring(r, RADIUS + 5, 4, 10, bs_accent());
+        bs_gfx_ring(r, RADIUS + 5, 4, 0, bs_accent());
     }
 }
 
