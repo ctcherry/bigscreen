@@ -18,6 +18,9 @@
 /* Layout, in canvas units (1920x1080), inside the overscan-safe margins.
  * The title and bar start where the pages' content does (ticket 29), so
  * the title stays put from the Movie page into playback. */
+/* The flat dim behind the overlay: about half the darkness of the old
+ * flat bands (0.45 top, 0.6 bottom), so the picture stays clear. */
+#define SCRIM_ALPHA 0.26f
 #define EDGE_X BS_CONTENT_LEFT
 #define BAR_W (BS_CONTENT_RIGHT - EDGE_X)
 #define TITLE_BASELINE 128.0f
@@ -238,23 +241,25 @@ void bs_overlay_paint_draw(bs_overlay_paint *o, const bs_screen_model *m, bs_pai
     }
 
     float mini = (float)bs_tween_value(&o->mini, now);
+    float a = (float)bs_tween_value(&o->shown, now);
+    /* One flat dim over the whole picture while the overlay or the mini bar
+     * is up, fading with them, so text reads over any picture. Flat, as
+     * everything in the Player: a fade bands in 8-bit PQ (an HDR film at
+     * 4K60 over an 18 Gbps link), and dithering was declined at the TV,
+     * as were flat bands top and bottom. */
+    float veil = a > mini ? a : mini;
+    if (veil > 0) {
+        bs_color c = {0, 0, 0, SCRIM_ALPHA * veil};
+        bs_gfx_rrect((bs_rect){0, 0, BS_CANVAS_W, BS_CANVAS_H}, 0, c, c);
+    }
     if (mini > 0) {
-        /* A quiet strip at the bottom: the bar, the time, and the preview. */
-        bs_color strip = {0, 0, 0, 0.45f * mini};
-        bs_gfx_rrect((bs_rect){0, MINI_Y - 110, BS_CANVAS_W, BS_CANVAS_H - MINI_Y + 110}, 0, strip, strip);
+        /* The bar, the time, and the preview. */
         draw_bar(p, ctx, MINI_Y, MINI_H, false, false, MINI_Y - 74, mini);
         draw_times(p, ctx, MINI_Y - 22, 28, false, mini);
     }
 
-    float a = (float)bs_tween_value(&o->shown, now);
     if (a <= 0)
         return;
-    /* Scrims, top and bottom, so text reads over any picture (no panels).
-     * Flat, as everything in the Player: a fade bands in 8-bit PQ (an HDR
-     * film at 4K60 over an 18 Gbps link), and dithering was declined. */
-    bs_color top = {0, 0, 0, 0.45f * a}, bottom = {0, 0, 0, 0.6f * a};
-    bs_gfx_rrect((bs_rect){0, 0, BS_CANVAS_W, 200}, 0, top, top);
-    bs_gfx_rrect((bs_rect){0, BAR_Y - 200, BS_CANVAS_W, BS_CANVAS_H - BAR_Y + 200}, 0, bottom, bottom);
     if (p->title)
         bs_text_draw_wrapped(ctx->text, BS_FONT_SEMIBOLD, TITLE_SIZE, EDGE_X, TITLE_BASELINE, BAR_W, 64, 1,
                              BS_ALIGN_LEFT, p->title, faded(BS_COLOR_TEXT, a));

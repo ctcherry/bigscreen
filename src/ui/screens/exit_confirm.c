@@ -64,15 +64,17 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         if (lw + 2 * LABEL_PAD > bw)
             bw = lw + 2 * LABEL_PAD;
     }
-    /* A scrim behind the question, full strength 120 units inside its edge. */
-    float sw = (tw > 2 * bw + BTN_GAP ? tw : 2 * bw + BTN_GAP) + 2 * (100 + 120);
-    float top = 440 - 72 - 40 - 120, bottom = BTN_Y + BTN_H + 40 + 120;
-    bs_gfx_soft_rect((bs_rect){(BS_CANVAS_W - sw) / 2, top, sw, bottom - top}, 240, 120, (bs_color){0, 0, 0, 0.85f});
+    /* A flat panel behind the question: this dialog is the Player's "Stop
+     * watching?" too, where gradients band in 8-bit PQ (playback_overlay.c). */
+    float sw = (tw > 2 * bw + BTN_GAP ? tw : 2 * bw + BTN_GAP) + 2 * 100;
+    float top = 440 - 72 - 40, bottom = BTN_Y + BTN_H + 40;
+    bs_color scrim = {0, 0, 0, 0.85f};
+    bs_gfx_rrect((bs_rect){(BS_CANVAS_W - sw) / 2, top, sw, bottom - top}, 32, scrim, scrim);
     bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, 72, (BS_CANVAS_W - tw) / 2, 440, title, BS_COLOR_TEXT);
     for (size_t i = 0; i < s->item_count; i++) {
         bs_rect r = {button_x((double)i, bw), BTN_Y, bw, BTN_H};
         bs_hit_item(m, s, (int)i, r);
-        bs_gfx_rrect(r, 20, (bs_color){0.17f, 0.17f, 0.19f, 1}, (bs_color){0.11f, 0.11f, 0.13f, 1});
+        bs_gfx_rrect(r, 20, (bs_color){0.15f, 0.15f, 0.17f, 1}, (bs_color){0.15f, 0.15f, 0.17f, 1});
         const char *label = s->items[i].lines[0] ? s->items[i].lines[0] : "";
         float lw = bs_text_width(ctx->text, BS_FONT_MEDIUM, 40, label);
         bs_text_draw(ctx->text, BS_FONT_MEDIUM, 40, r.x + (r.w - lw) / 2, r.y + BTN_H / 2 + 14, label,
@@ -80,7 +82,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     }
     if (m->overlay.focus.item >= 0) {
         bs_rect r = {button_x(bs_tween_value(&p->ring, ctx->now_ms), bw) - 5, BTN_Y - 5, bw + 10, BTN_H + 10};
-        bs_gfx_ring(r, 25, 4, 10, bs_accent());
+        bs_gfx_ring(r, 25, 4, 0, bs_accent());
     }
 }
 
