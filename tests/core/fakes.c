@@ -917,8 +917,12 @@ char *fake_sonarr_episodes_json(const fake_series *series, size_t index)
             appendf(&json, "\",\"size\":1000,\"dateAdded\":\"%s\"",
                     e->date_added ? e->date_added : "2026-01-01T00:00:00Z");
         }
-        if (e->file && s->fps > 0)
-            appendf(&json, ",\"mediaInfo\":{\"videoCodec\":\"x265\",\"videoFps\":%g}", s->fps);
+        if (e->file && s->fps > 0) {
+            appendf(&json, ",\"mediaInfo\":{\"videoCodec\":\"x265\",\"videoFps\":%g", s->fps);
+            if (s->dynamic_ranges && s->dynamic_ranges[i])
+                appendf(&json, ",\"videoDynamicRangeType\":\"%s\"", s->dynamic_ranges[i]);
+            appendf(&json, "}");
+        }
         if (e->file)
             appendf(&json, "}");
         appendf(&json, "}");

@@ -492,6 +492,36 @@ static void test_turning_hdr_on_records_it_in_the_marker_and_the_restore_puts_it
     world_end(&w);
 }
 
+/* A restore that only turns HDR back off and gets no answer: the Display
+ * is at the mode asked for, but HDR is still on, so it failed and the
+ * marker stays (ticket 03). */
+static void test_an_unanswered_hdr_restore_with_hdr_still_on_keeps_the_marker(void)
+{
+    fake_reset();
+    fake.hdr_capable = true;
+    fake.current.hdr = BS_DISPLAY_FLAG_OFF;
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    bs_display_mode hdr_on = DESKTOP;
+    hdr_on.hdr = BS_DISPLAY_HDR_ON;
+    CHECK(w.port->request_mode(w.port->self, &hdr_on));
+    drain(&w);
+    CHECK_INT(fake.current.hdr, BS_DISPLAY_FLAG_ON);
+    fake.drop = true;
+    bs_display_mode back = DESKTOP;
+    back.hdr = BS_DISPLAY_HDR_OFF;
+    CHECK(w.port->restore_mode(w.port->self, &back));
+    test_now += 12000;
+    CHECK_INT((int)drain(&w), 1);
+    CHECK_INT(w.failed, 1);
+    CHECK(exists(w.marker));
+    bs_display_marker m;
+    CHECK_INT(bs_display_marker_read(w.marker, &m), 0);
+    CHECK_INT(m.hdr, BS_DISPLAY_FLAG_OFF);
+    world_end(&w);
+}
+
 static void test_a_marker_that_cannot_be_written_refuses_the_switch(void)
 {
     fake_reset();
@@ -2053,6 +2083,7 @@ int main(void)
     RUN(test_a_put_back_at_startup_is_counted);
     RUN(test_a_switch_writes_the_display_and_old_mode_before_asking);
     RUN(test_turning_hdr_on_records_it_in_the_marker_and_the_restore_puts_it_back);
+    RUN(test_an_unanswered_hdr_restore_with_hdr_still_on_keeps_the_marker);
     RUN(test_a_marker_that_cannot_be_written_refuses_the_switch);
     RUN(test_a_failed_switch_deletes_the_marker_it_wrote);
     RUN(test_no_switch_and_no_marker_when_the_mode_is_already_set_or_missing);

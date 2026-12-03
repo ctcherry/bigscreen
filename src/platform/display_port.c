@@ -385,8 +385,10 @@ static void settle_marker(bs_display_adapter *a, bool applied, bool answered)
 static void resolve_pending(bs_display_adapter *a, const char *why, void (*deliver)(void *ctx, bool applied), void *ctx)
 {
     bs_display_os_info info;
+    /* HDR (ticket 03): a request that set it counts only with it so. */
     bool applied = a->os && bs_display_os_current_mode(a->os, wanted(a), &info) &&
-                   same_mode(&info.current, &a->pending_mode);
+                   same_mode(&info.current, &a->pending_mode) &&
+                   (!a->pending_mode.hdr || info.current.hdr == a->pending_mode.hdr);
     char count[48];
     bs_refresh_count_suffix(a->pending_count, count, sizeof count);
     BS_LOG_W("display",

@@ -331,6 +331,9 @@ typedef struct fake_series {
      * entry) = "/tv/<title>/SxxEyy.mkv". Kept here, not on fake_episode,
      * because tests initialise fake_episode by position. */
     const char *const *file_paths;
+    /* Each Episode's mediaInfo.videoDynamicRangeType (with fps), by the
+     * same index; NULL (or a NULL entry) = none (ticket 03). */
+    const char *const *dynamic_ranges;
 } fake_series;
 
 char *fake_sonarr_series_json(const fake_series *series, size_t count);

@@ -67,7 +67,7 @@ static bs_display_hdr hdr_wanted(const bs_core *core, const bs_playback *p, cons
     if (hdr_file == 1 && p->hdr_on)
         return BS_DISPLAY_HDR_ON;
     /* SDR (or the title's HDR off): put back what we turned on. */
-    if (d->switched && d->original.hdr == BS_DISPLAY_HDR_OFF)
+    if (d->switched && d->hdr_ours && d->original.hdr == BS_DISPLAY_HDR_OFF)
         return BS_DISPLAY_HDR_OFF;
     return BS_DISPLAY_HDR_KEEP;
 }
@@ -78,6 +78,16 @@ static bs_display_hdr hdr_change(const bs_core *core, const bs_playback *p, cons
 {
     bs_display_hdr want = hdr_wanted(core, p, cur, first_frame);
     return want != BS_DISPLAY_HDR_KEEP && want != cur->hdr ? want : BS_DISPLAY_HDR_KEEP;
+}
+
+/* How long the TV/AVR takes to re-lock after the change in flight: by the
+ * rates, and the longest of them when HDR changed too (the TV switches
+ * picture modes; ticket 03). */
+static int64_t relock_ms(const struct bs_pb_display *d, const bs_playback_config *config)
+{
+    if (d->from.hdr && d->to.hdr && d->from.hdr != d->to.hdr)
+        return bs_display_longest_relock_ms(config);
+    return bs_display_relock_delay_ms(d->from.refresh_hz, d->to.refresh_hz, config);
 }
 
 /* ---- The hold screen's art ------------------------------------------------ */
@@ -463,6 +473,8 @@ static bool ask_switch(bs_core *core, bs_playback *p, const bs_display_mode *cur
     d->to = want;
     if (hdr == BS_DISPLAY_HDR_KEEP)
         d->to.hdr = cur->hdr;
+    else
+        d->hdr_ours = hdr == BS_DISPLAY_HDR_ON;
     return true;
 }
 
@@ -692,14 +704,15 @@ static void ask_restore(bs_core *core, bs_playback *p)
                  d->to.refresh_hz);
     } else {
         BS_LOG_I("display", "putting the display back: %.3f Hz to %.3f Hz%s", now.refresh_hz, d->original.refresh_hz,
-                 d->original.hdr == BS_DISPLAY_HDR_OFF && now.hdr == BS_DISPLAY_HDR_ON ? ", HDR off" : "");
+                 d->hdr_ours && d->original.hdr == BS_DISPLAY_HDR_OFF && now.hdr == BS_DISPLAY_HDR_ON ? ", HDR off" : "");
     }
     d->asked_ms = bs_pb_monotonic_now(core);
     release_used(p);
     /* HDR back only where it differs (ticket 03). */
     bs_display_mode back = d->original;
-    if (have_cur && cur.hdr == back.hdr)
-        back.hdr = BS_DISPLAY_HDR_KEEP;
+    if ((have_cur && cur.hdr == back.hdr) || !d->hdr_ours)
+        back.hdr = BS_DISPLAY_HDR_KEEP; /* only HDR we turned on goes back */
+    d->hdr_ours = false;
     if (!port->restore_mode(port->self, &back)) {
         BS_LOG_W("display", "couldn't ask to put the display back to %.3f Hz; the marker stays for the next start",
                  d->original.refresh_hz);
@@ -725,7 +738,7 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
         if (!applied && p->early_fps > 0)
             p->early_failed = true; /* the first frame plays at the current rate */
         if (applied) {
-            int64_t delay = bs_display_relock_delay_ms(d->from.refresh_hz, d->to.refresh_hz, &config->playback);
+            int64_t delay = relock_ms(d, &config->playback);
             d->settled_ms = now + delay;
             bs_pb_loss_settle_started(p);
             BS_LOG_I("display", "applied %.3f Hz in %lld ms; holding %lld ms for the TV/AVR to re-lock",
@@ -770,7 +783,7 @@ bool bs_playback_on_display_result(bs_core *core, bs_playback *p, bool applied)
     if (pending == BS_PB_DISPLAY_RESTORING) {
         d->switched = false;
         if (applied) {
-            int64_t delay = bs_display_relock_delay_ms(d->from.refresh_hz, d->to.refresh_hz, &config->playback);
+            int64_t delay = relock_ms(d, &config->playback);
             d->settled_ms = now + delay;
             bs_pb_loss_settle_started(p);
             BS_LOG_I("display", "put back to %.3f Hz in %lld ms", d->to.refresh_hz, took);
