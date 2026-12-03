@@ -23,7 +23,8 @@ void bs_accent_use(bs_rgb accent);
 bs_color bs_accent(void);
 /* The accent at `alpha` (the grid header's selected filter: 0.22). */
 bs_color bs_accent_tint(float alpha);
-/* The lower stop of a filled accent's gradient (buttons, progress bars). */
+/* A darker shade of the accent. Buttons and bars were its gradient's lower
+ * stop until they went flat (HDR banding); nothing draws with it now. */
 bs_color bs_accent_low(void);
 /* Text and icons drawn on a filled accent: dark or light, whichever
  * stands out more (bs_accent_on_of). */

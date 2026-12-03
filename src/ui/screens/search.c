@@ -187,7 +187,7 @@ static double animations_end(const void *state, double now)
 static void draw_query(bs_paint_ctx *ctx, const bs_screen_model *m)
 {
     bs_rect r = {LEFT, FIELD_Y, KEYS_W, FIELD_H};
-    bs_gfx_rrect(r, KEY_RADIUS, (bs_color){0.12f, 0.12f, 0.14f, 0.9f}, (bs_color){0.07f, 0.07f, 0.08f, 0.9f});
+    bs_gfx_rrect(r, KEY_RADIUS, (bs_color){0.10f, 0.10f, 0.11f, 0.9f}, (bs_color){0.10f, 0.10f, 0.11f, 0.9f});
     const bs_model_section *row = section_of(m, BS_SECTION_ROW);
     const char *q = row && row->item_count ? row->items[0].lines[0] : NULL;
     float left = r.x + QUERY_PAD, inner_w = r.w - 2 * QUERY_PAD, baseline = r.y + r.h / 2 + 14;
@@ -212,7 +212,7 @@ static void draw_keyboard(bs_paint_ctx *ctx, const bs_screen_model *m, const bs_
     for (size_t i = 0; i < kb->item_count; i++) {
         bs_rect r = key_rect((int)i);
         bs_hit_item(m, kb, (int)i, r);
-        bs_gfx_rrect(r, KEY_RADIUS, (bs_color){0.16f, 0.16f, 0.18f, 0.88f}, (bs_color){0.09f, 0.09f, 0.10f, 0.88f});
+        bs_gfx_rrect(r, KEY_RADIUS, (bs_color){0.14f, 0.14f, 0.16f, 0.88f}, (bs_color){0.14f, 0.14f, 0.16f, 0.88f});
         const char *label = kb->items[i].lines[0] ? kb->items[i].lines[0] : "";
         bool word = i >= 36;
         float size = word ? 30.0f : 36.0f;
@@ -335,7 +335,9 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
                      (float)bs_tween_value(&p->ring_y, ctx->now_ms) - gap,
                      (float)bs_tween_value(&p->ring_w, ctx->now_ms) + 2 * gap,
                      (float)bs_tween_value(&p->ring_h, ctx->now_ms) + 2 * gap};
-        bs_gfx_ring(r, (focus_in(m, g) ? BS_CARD_RADIUS : KEY_RADIUS) + gap, RING_WIDTH, RING_GLOW, bs_accent());
+        /* The keys are buttons: flat, no glow; the cards keep theirs. */
+        bs_gfx_ring(r, (focus_in(m, g) ? BS_CARD_RADIUS : KEY_RADIUS) + gap, RING_WIDTH, focus_in(m, g) ? RING_GLOW : 0,
+                    bs_accent());
     }
 }
 

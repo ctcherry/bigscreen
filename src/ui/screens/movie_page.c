@@ -141,10 +141,10 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         bs_hit_item(m, b, (int)i, r);
         bs_color text = BS_COLOR_TEXT;
         if (item->primary && !item->disabled) {
-            bs_gfx_rrect(r, BTN_RADIUS, bs_accent(), bs_accent_low());
+            bs_gfx_rrect(r, BTN_RADIUS, bs_accent(), bs_accent()); /* flat, as every button */
             text = bs_accent_on();
         } else {
-            bs_gfx_rrect(r, BTN_RADIUS, (bs_color){0.16f, 0.16f, 0.18f, 0.88f}, (bs_color){0.09f, 0.09f, 0.10f, 0.88f});
+            bs_gfx_rrect(r, BTN_RADIUS, (bs_color){0.14f, 0.14f, 0.16f, 0.88f}, (bs_color){0.14f, 0.14f, 0.16f, 0.88f});
             if (item->disabled)
                 text = BS_COLOR_TEXT_DIM;
         }
@@ -164,7 +164,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     }
     bs_rect ring = {(float)bs_tween_value(&p->ring_x, ctx->now_ms) - RING_GAP, btn_y - RING_GAP,
                     (float)bs_tween_value(&p->ring_w, ctx->now_ms) + 2 * RING_GAP, BTN_H + 2 * RING_GAP};
-    bs_gfx_ring(ring, BTN_RADIUS + RING_GAP, 4, 10, bs_accent());
+    bs_gfx_ring(ring, BTN_RADIUS + RING_GAP, 4, 0, bs_accent());
 }
 
 const bs_painter bs_painter_movie_page = {

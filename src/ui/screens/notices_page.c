@@ -66,7 +66,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     for (size_t i = (size_t)first; i < s->item_count && i < (size_t)first + VISIBLE_ROWS; i++) {
         bs_rect r = {ROW_X, ROWS_TOP + (float)((int)i - first) * (ROW_H + ROW_GAP), ROW_W, ROW_H};
         bs_hit_item(m, s, (int)i, r);
-        bs_gfx_rrect(r, 18, (bs_color){0.14f, 0.14f, 0.16f, 1}, (bs_color){0.10f, 0.10f, 0.12f, 1});
+        bs_gfx_rrect(r, 18, (bs_color){0.12f, 0.12f, 0.14f, 1}, (bs_color){0.12f, 0.12f, 0.14f, 1});
         bs_gfx_rrect((bs_rect){r.x + 30, r.y + ROW_H / 2 - 7, 14, 14}, 7, bs_accent(), bs_accent());
         const char *text = s->items[i].lines[0] ? s->items[i].lines[0] : "";
         float avail = r.w - 74 - 30;
@@ -78,7 +78,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     }
     /* After every row, so the next row doesn't cover its glow (ticket 39). */
     if (focus >= first && focus < first + VISIBLE_ROWS && (size_t)focus < s->item_count)
-        bs_gfx_ring(bs_rect_outset(ring, BS_RING_GAP), 18 + BS_RING_GAP, BS_RING_WIDTH, BS_RING_GLOW, bs_accent());
+        bs_gfx_ring(bs_rect_outset(ring, BS_RING_GAP), 18 + BS_RING_GAP, BS_RING_WIDTH, 0, bs_accent());
 }
 
 const bs_painter bs_painter_notices_page = {

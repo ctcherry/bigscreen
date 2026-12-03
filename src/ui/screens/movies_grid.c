@@ -147,7 +147,7 @@ static void draw_header(bs_paint_ctx *ctx, const bs_screen_model *m, const bs_gr
     /* After every button, so the next one along doesn't cover its glow
      * (ticket 39). */
     if (focus >= 0 && (size_t)focus < n)
-        bs_gfx_ring(ring, HEADER_H / 2 + 4, RING_WIDTH, RING_GLOW, bs_accent());
+        bs_gfx_ring(ring, HEADER_H / 2 + 4, RING_WIDTH, 0, bs_accent()); /* a button: no glow */
 }
 
 /* The letter strip: '#' and A-Z down the right edge, evenly spaced from the
