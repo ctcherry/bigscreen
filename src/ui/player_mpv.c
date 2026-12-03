@@ -155,6 +155,7 @@ struct bs_mpv_player {
      * whether it may go out as HDR10, and what goes out now. */
     bs_hdr_surface *hdr_surface;
     bool hdr_tried;
+    int desktop_hdr_said; /* the desktop's HDR as last logged: -1 never, 0 off, 1 on */
     int fb_bits;          /* the window's bits a channel (bs_mpv_player_set_fb_bits) */
     bool hdr_allowed;
     bool hdr_file;        /* the current file's first frame is in (transfer and meta hold) */
@@ -608,6 +609,7 @@ bs_mpv_player *bs_mpv_player_create(const char *font_dir, const char *hwdec)
     bs_mpv_player *p = bs_xcalloc(1, sizeof *p);
     p->font_dir = font_dir ? bs_xstrdup(font_dir) : NULL;
     p->hwdec = bs_xstrdup(hwdec);
+    p->desktop_hdr_said = -1;
     p->port = (bs_player_port){
         .self = p,
         .load = port_load,
@@ -1540,7 +1542,12 @@ void bs_mpv_player_hdr_shown(bs_mpv_player *p, bool pq) { bs_hdr_surface_show_pq
 
 void bs_mpv_player_desktop_hdr_changed(bs_mpv_player *p)
 {
-    BS_LOG_I("hdr", "the desktop's HDR is %s", desktop_hdr(p) ? "on" : "off");
+    /* SDL also sends this when only the headroom or SDR white changes:
+     * log the state when it changed, reapply (a no-op then) either way. */
+    int on = desktop_hdr(p) ? 1 : 0;
+    if (on != p->desktop_hdr_said)
+        BS_LOG_I("hdr", "the desktop's HDR is %s", on ? "on" : "off");
+    p->desktop_hdr_said = on;
     hdr_reapply(p, "the desktop's HDR changed");
 }
 
