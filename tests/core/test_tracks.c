@@ -688,7 +688,7 @@ static void test_migration_7_keeps_audio_and_watch_state_and_drops_old_subtitles
     sqlite3_close(db);
 
     start(env, NULL);
-    CHECK_INT(state_int(env, "PRAGMA user_version"), 7);
+    CHECK(state_int(env, "PRAGMA user_version") >= 7); /* 7 ran (later ones may follow) */
     char *r = remembered(env, "tmdb:1891");
     CHECK_STR(r, "en|-|-");
     free(r);

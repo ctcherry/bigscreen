@@ -4,7 +4,7 @@ bigscreen plays video with libmpv's OpenGL render API inside its own window, not
 
 ## Consequences
 
-- SDR only: the OpenGL render path can't output HDR, so HDR sources are tone-mapped (HDR is off on the TV today). If HDR is wanted later, a separate `mpv --vo=gpu-next` process for HDR titles is the way back, and ADR 0003 kept that open.
+- SDR only: the OpenGL render path can't output HDR, so HDR sources are tone-mapped (HDR is off on the TV today). If HDR is wanted later, a separate `mpv --vo=gpu-next` process for HDR titles is the way back, and ADR 0003 kept that open. *Superseded by ADR 0014:* on Wayland the embedded player sends HDR10 by tagging the window's surface PQ/BT.2020, and no separate process is needed.
 - An mpv crash takes bigscreen down, so Resume Points are saved periodically during playback, not only on stop.
 - bigscreen drives mpv's frames: while playing, it renders and calls `mpv_render_context_report_swap` on every vsync, paced as in ADR 0004 (its own frame callback on Wayland). libmpv can't measure the display, so `display-fps-override` must always equal the real refresh rate, including after a refresh-rate switch. When renders fall below the display rate, display-resample keeps the audio clock but drops and mistimes frames.
 - bigscreen bundles libmpv (and its FFmpeg). The libmpv in the mpv Flatpak's runtime already worked with VA-API zero-copy decoding.

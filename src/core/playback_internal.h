@@ -149,6 +149,10 @@ struct bs_playback {
     bool audio_auto, subtitles_auto;
     bool audio_chosen, subtitles_chosen;
 
+    /* -- HDR output (ADR 0014) -- */
+    bool hdr_on;    /* HDR allowed for this title: [playback] hdr_output and no remembered "off" */
+    bool hdr_offer; /* the Player says the file could go out as HDR: the overlay's HDR item shows */
+
     /* -- Episodes, Auto-play, Next Episode prompt (ticket 14) -- */
     bs_subject_kind kind;       /* MOVIE or EPISODE */
     /* Episodes, from bs_pb_autoplay_on_start: */
@@ -408,5 +412,9 @@ void bs_pb_fail_build_model(const bs_playback *p, bs_model_playback *out);
 /* Frees the session's part (from clear_session), and the probes list. */
 void bs_pb_fail_clear(bs_playback *p);
 void bs_pb_fail_free_probes(bs_playback *p);
+
+/* What per-title choices (tracks, HDR) are remembered under: the Series
+ * for an Episode, else the Movie. The caller frees it. */
+char *bs_pb_scope_key(const bs_playback *p);
 
 #endif

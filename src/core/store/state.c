@@ -404,6 +404,34 @@ bool bs_state_forget_audio(sqlite3 *db, const char *key, char **error)
     return forget(db, key, "UPDATE track_choice SET audio_lang = NULL WHERE key = ?1", "audio", error);
 }
 
+bool bs_state_hdr_off(sqlite3 *db, const char *key)
+{
+    sqlite3_stmt *st;
+    if (sqlite3_prepare_v2(db, "SELECT 1 FROM hdr_choice WHERE key = ?1", -1, &st, NULL) != SQLITE_OK)
+        return false;
+    bs_db_bind_text(st, 1, key);
+    bool off = sqlite3_step(st) == SQLITE_ROW;
+    sqlite3_finalize(st);
+    return off;
+}
+
+bool bs_state_remember_hdr(sqlite3 *db, const char *key, bool off, char **error)
+{
+    sqlite3_stmt *st;
+    bool ok = sqlite3_prepare_v2(db,
+                                 off ? "INSERT INTO hdr_choice (key) VALUES (?1) ON CONFLICT(key) DO NOTHING"
+                                     : "DELETE FROM hdr_choice WHERE key = ?1",
+                                 -1, &st, NULL) == SQLITE_OK;
+    if (ok) {
+        bs_db_bind_text(st, 1, key);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+        sqlite3_finalize(st);
+    }
+    if (!ok)
+        *error = bs_xasprintf("state.db: remembering HDR %s for %s: %s", off ? "off" : "on", key, sqlite3_errmsg(db));
+    return ok;
+}
+
 bool bs_state_forget_subtitles(sqlite3 *db, const char *key, char **error)
 {
     return forget(db, key, "UPDATE track_choice SET sub_lang = NULL, sub_kind = NULL WHERE key = ?1", "subtitles",

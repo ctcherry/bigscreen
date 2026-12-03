@@ -51,6 +51,11 @@ enum {
 enum { GET_CURRENT_AO = 200, GET_AUDIO_CHANNELS, GET_CACHE_STATE };
 /* A stop's file probe (mpv_stop.h): this plus the probe's number. */
 #define PROBE_REPLY_BASE 0x10000
+/* HDR output: the reply to a target-trc set, this plus its number (and
+ * TARGET_PQ_FLAG when it was "pq"), so mpv's confirmation says what it
+ * renders now. */
+#define TARGET_REPLY_BASE 0x80000000ULL
+#define TARGET_PQ_FLAG 0x40000000ULL
 
 /* Subtitles: text subtitles (SRT) in Inter at 10-foot size with a soft
  * shadow. The size is mpv's, in units of a 720-line screen. */
@@ -156,7 +161,12 @@ struct bs_mpv_player {
     char transfer[16];
     bool uhd;
     bs_hdr_meta meta;
-    bs_hdr_out hdr_out;
+    bs_hdr_out hdr_out;   /* the decision */
+    /* What mpv renders, as it confirmed: PQ/BT.2020 (target-trc=pq
+     * applied) or SDR. The loop composes and tags frames by this, not by
+     * the decision, so a frame's pixels and its tag always agree. */
+    bool mpv_pq;
+    uint64_t target_sent; /* the latest target-trc set's number */
 };
 
 static void flush_repeats(bs_mpv_player *p);
@@ -182,6 +192,7 @@ static void abandon(bs_mpv_player *p, const char *why, const bs_mpv_stop_wait_re
     bs_mpv_stop_abandoned(&p->stop, now_ns(), why, wait);
     bs_mpv_files_reset(&p->files); /* its files go with it */
     p->ao_open = false; /* the next mpv's is closed */
+    p->hdr_file = false, p->hdr_out = BS_HDR_OUT_SDR, p->mpv_pq = false; /* the next mpv starts SDR */
 }
 
 /* ---- Setup ---------------------------------------------------------------- */
@@ -773,6 +784,7 @@ void bs_mpv_player_detach(bs_mpv_player *p)
     flush_repeats(p);
     p->hdr_file = false;
     p->hdr_out = BS_HDR_OUT_SDR;
+    p->mpv_pq = false;
     bs_hdr_surface_destroy(p->hdr_surface);
     p->hdr_surface = NULL;
     p->hdr_tried = false;
@@ -834,37 +846,73 @@ static bool hdr_platform(bs_mpv_player *p)
     return p->hdr_surface != NULL;
 }
 
-/* What goes out for the current file, applied: mpv's target and tone
- * mapping, and the surface's tag. Returns why it is SDR ("" for HDR10). */
-static const char *hdr_apply(bs_mpv_player *p)
+/* target-trc, last, after the settings that go with it: its reply says
+ * mpv renders by all of them. Not when [mpv] sets it (then the decision is
+ * never HDR10). */
+static void set_target_trc(bs_mpv_player *p, bool pq)
+{
+    if (bs_mpv_names_has(&p->user, "target-trc"))
+        return;
+    const char *v = pq ? "pq" : "auto";
+    p->target_sent++;
+    mpv_set_property_async(p->mpv, TARGET_REPLY_BASE + (pq ? TARGET_PQ_FLAG : 0) + p->target_sent, "target-trc",
+                           MPV_FORMAT_STRING, &v);
+}
+
+/* mpv's answer to a target-trc set: the latest one says what it renders. */
+static void target_replied(bs_mpv_player *p, const mpv_event *ev)
+{
+    uint64_t n = ev->reply_userdata - TARGET_REPLY_BASE;
+    bool pq = (n & TARGET_PQ_FLAG) != 0;
+    if ((n & ~TARGET_PQ_FLAG) != p->target_sent)
+        return; /* overtaken by a later set */
+    if (ev->error < 0) {
+        BS_LOG_W("hdr", "mpv refused target-trc=%s: %s", pq ? "pq" : "auto", mpv_error_string(ev->error));
+        return;
+    }
+    p->mpv_pq = pq;
+}
+
+/* What should go out for the current file, and why not HDR10 ("" if it is). */
+static bs_hdr_out hdr_decide(bs_mpv_player *p, const char **why)
 {
     bool source = bs_hdr_source(p->transfer);
     bs_hdr_inputs in = {
         .allowed = p->hdr_allowed,
-        .platform = source && p->hdr_allowed && hdr_platform(p),
+        .platform = source && hdr_platform(p),
         .desktop_hdr = desktop_hdr(p),
         .transfer = p->transfer,
         .user_target = bs_mpv_names_has(&p->user, "target-trc") || bs_mpv_names_has(&p->user, "target-prim"),
     };
-    const char *why = "";
-    bs_hdr_out out = bs_hdr_decide(&in, &why);
+    return bs_hdr_decide(&in, why);
+}
+
+/* Applies a decision: mpv's target and tone mapping, and the surface's
+ * description (the tag itself follows the frames: bs_mpv_player_hdr_shown). */
+static void hdr_send(bs_mpv_player *p, bs_hdr_out out)
+{
     bool hdr10 = out == BS_HDR_OUT_HDR10;
     /* 2160p HDR on an SDR output: the cheap clip tone mapping. In HDR10
      * the GL renderer can't reshape Dolby Vision either: profiles 7 and 8
      * play their HDR10 base layer. Reset for everything else, since the
      * last file may have been HDR. */
-    bool clip = !hdr10 && p->uhd && source;
+    bool clip = !hdr10 && p->uhd && bs_hdr_source(p->transfer);
     set_property(p, "vf", clip || hdr10 ? "format:dolbyvision=no" : "");
     set_property(p, "tone-mapping", clip ? "clip" : "auto");
     set_property(p, "gamut-mapping-mode", clip ? "clip" : "auto");
-    set_property(p, "target-trc", hdr10 ? "pq" : "auto");
-    set_property(p, "target-prim", hdr10 ? "bt.2020" : "auto");
     if (hdr10)
-        bs_hdr_surface_set_pq(p->hdr_surface, &p->meta);
-    else if (p->hdr_out == BS_HDR_OUT_HDR10)
-        bs_hdr_surface_set_sdr(p->hdr_surface);
+        bs_hdr_surface_describe(p->hdr_surface, &p->meta); /* before mpv renders PQ */
+    set_property(p, "target-prim", hdr10 ? "bt.2020" : "auto");
+    set_target_trc(p, hdr10);
     p->hdr_out = out;
-    return why;
+}
+
+/* The overlay's HDR item: an HDR file that could go out as HDR10 here,
+ * whatever the title's choice and the desktop's state are now. */
+static bool hdr_offer(bs_mpv_player *p)
+{
+    return bs_hdr_source(p->transfer) && hdr_platform(p) && !bs_mpv_names_has(&p->user, "target-trc") &&
+           !bs_mpv_names_has(&p->user, "target-prim");
 }
 
 /* The file is over (stopped, ended, replaced): back to SDR. */
@@ -874,10 +922,9 @@ static void hdr_reset(bs_mpv_player *p)
     if (p->hdr_out != BS_HDR_OUT_HDR10)
         return;
     p->hdr_out = BS_HDR_OUT_SDR;
-    bs_hdr_surface_set_sdr(p->hdr_surface);
     if (p->mpv) {
-        set_property(p, "target-trc", "auto");
         set_property(p, "target-prim", "auto");
+        set_target_trc(p, false); /* frames are SDR again once mpv says so */
     }
 }
 
@@ -886,11 +933,13 @@ static void hdr_reapply(bs_mpv_player *p, const char *what)
 {
     if (!p->hdr_file || !p->mpv || !bs_hdr_source(p->transfer))
         return;
-    bs_hdr_out was = p->hdr_out;
-    const char *why = hdr_apply(p);
-    if (p->hdr_out != was)
-        BS_LOG_I("hdr", "%s: now %s%s%s%s", what, p->hdr_out == BS_HDR_OUT_HDR10 ? "HDR10 out" : "SDR out",
-                 *why ? " (" : "", why, *why ? ")" : "");
+    const char *why = "";
+    bs_hdr_out out = hdr_decide(p, &why);
+    if (out == p->hdr_out)
+        return; /* nothing changes: nothing sent */
+    hdr_send(p, out);
+    BS_LOG_I("hdr", "%s: now %s%s%s%s", what, out == BS_HDR_OUT_HDR10 ? "HDR10 out" : "SDR out", *why ? " (" : "",
+             why, *why ? ")" : "");
 }
 
 static double get_double(bs_mpv_player *p, const char *name)
@@ -901,18 +950,12 @@ static double get_double(bs_mpv_player *p, const char *name)
     return v;
 }
 
-/* The file's mastering display and light levels (video-params). */
+/* The file's mastering luminance and light levels (video-params). mpv
+ * gives no mastering primaries (only the container's, bt.2020), so those
+ * are hdr_rules.h's P3-D65, as most HDR10 masters. */
 static void read_hdr_meta(bs_mpv_player *p)
 {
-    static const char *const prim_names[8] = {
-        "video-params/prim-red-x",   "video-params/prim-red-y",   "video-params/prim-green-x",
-        "video-params/prim-green-y", "video-params/prim-blue-x",  "video-params/prim-blue-y",
-        "video-params/prim-white-x", "video-params/prim-white-y",
-    };
-    double prim[8];
-    for (int i = 0; i < 8; i++)
-        prim[i] = get_double(p, prim_names[i]);
-    bs_hdr_meta_from_mpv(prim, get_double(p, "video-params/min-luma"), get_double(p, "video-params/max-luma"),
+    bs_hdr_meta_from_mpv(NULL, get_double(p, "video-params/min-luma"), get_double(p, "video-params/max-luma"),
                          get_double(p, "video-params/max-cll"), get_double(p, "video-params/max-fall"), &p->meta);
 }
 
@@ -932,7 +975,8 @@ static int configure_for_video(bs_mpv_player *p)
     if (hdr)
         read_hdr_meta(p);
     p->hdr_file = true;
-    const char *why = hdr_apply(p);
+    const char *why = "";
+    hdr_send(p, hdr_decide(p, &why));
     bool hdr10 = p->hdr_out == BS_HDR_OUT_HDR10;
     char hdr_note[96] = "";
     if (hdr10 && p->meta.max_cll)
@@ -1244,6 +1288,7 @@ static bool mpv_quit_by_itself(bs_mpv_player *p, void (*deliver)(void *ctx, cons
     p->mpv = NULL;
     bs_mpv_files_reset(&p->files);
     p->ao_open = false;
+    p->hdr_file = false, p->hdr_out = BS_HDR_OUT_SDR, p->mpv_pq = false; /* the next mpv starts SDR */
     atomic_store(&p->frame_flag, false);
     if (tell)
         deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_ERROR,
@@ -1276,6 +1321,10 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
         switch (ev->event_id) {
         case MPV_EVENT_LOG_MESSAGE:
             log_message(p, ev->data);
+            break;
+        case MPV_EVENT_SET_PROPERTY_REPLY:
+            if (ev->reply_userdata > TARGET_REPLY_BASE && ev->reply_userdata < LOAD_REPLY_BASE)
+                target_replied(p, ev);
             break;
         case MPV_EVENT_GET_PROPERTY_REPLY:
             if (probe_answer(p, ev))
@@ -1355,7 +1404,7 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
                     delivered++;
                 }
                 out = (bs_player_event){.kind = BS_PLAYER_LOADED, .number = configure_for_video(p),
-                                        .fps = content_fps(p), .load_id = id};
+                                        .fps = content_fps(p), .hdr_offer = hdr_offer(p), .load_id = id};
                 send = true;
             }
             break;
@@ -1473,21 +1522,21 @@ void bs_mpv_player_render(bs_mpv_player *p, unsigned fbo_id, int fb_w, int fb_h)
 
 bool bs_mpv_player_hdr_frame(bs_mpv_player *p)
 {
-    if (p->hdr_out != BS_HDR_OUT_HDR10)
+    if (!p->mpv_pq)
         return false;
-    int tagged = bs_hdr_surface_pump(p->hdr_surface);
-    if (tagged < 0) {
-        /* The compositor refused the description: SDR, as drawn. */
-        p->hdr_out = BS_HDR_OUT_SDR;
-        BS_LOG_W("hdr", "the surface couldn't be tagged PQ: SDR out");
+    int ready = bs_hdr_surface_ready(p->hdr_surface);
+    if (ready < 0 && p->hdr_out == BS_HDR_OUT_HDR10) {
+        /* The compositor refused the description: this file goes out as
+         * SDR (the frames are composed in PQ until mpv says it isn't). */
         bool allowed = p->hdr_allowed;
         p->hdr_allowed = false;
-        hdr_reapply(p, "no PQ tag");
+        hdr_reapply(p, "the PQ description was refused");
         p->hdr_allowed = allowed;
-        return false;
     }
-    return true;
+    return ready == 1;
 }
+
+void bs_mpv_player_hdr_shown(bs_mpv_player *p, bool pq) { bs_hdr_surface_show_pq(p->hdr_surface, pq); }
 
 void bs_mpv_player_desktop_hdr_changed(bs_mpv_player *p)
 {

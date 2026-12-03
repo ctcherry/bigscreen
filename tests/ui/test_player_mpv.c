@@ -19,6 +19,7 @@ typedef struct got {
     bool flag;
     bs_player_end_reason end_reason;
     uint64_t load_id;
+    bool hdr_offer;
     char text[128];
 } got;
 
@@ -32,7 +33,7 @@ static void deliver(void *ctx, const bs_player_event *e)
         return;
     got *g = &events[event_count++];
     *g = (got){.kind = e->kind, .number = e->number, .fps = e->fps, .flag = e->flag, .end_reason = e->end_reason,
-              .load_id = e->load_id};
+              .load_id = e->load_id, .hdr_offer = e->hdr_offer};
     snprintf(g->text, sizeof g->text, "%s", e->text ? e->text : "");
 }
 
@@ -149,6 +150,25 @@ static const char *last_set(const char *name)
     return s ? s->text : "";
 }
 
+/* mpv confirms the latest target-trc set (in order, as mpv answers). */
+static void confirm_target(void)
+{
+    const fake_mpv_sent *t = fake_mpv_find(FAKE_MPV_SET, "target-trc", 0);
+    CHECK(t != NULL);
+    if (t)
+        fake_mpv_push_set_reply(t->reply, 0);
+    drain();
+}
+
+/* A frame as the loop draws it: composed in PQ when the Player says so,
+ * then tagged. Returns whether it was PQ. */
+static bool frame(void)
+{
+    bool pq = bs_mpv_player_hdr_frame(player);
+    bs_mpv_player_hdr_shown(player, pq);
+    return pq;
+}
+
 /* A 2160p PQ file with its mastering data, on a 10-bit window whose
  * surface can be tagged and whose desktop is in HDR. */
 static void begin_hdr(void)
@@ -188,17 +208,47 @@ static void test_an_hdr10_file_goes_out_as_hdr10_with_its_metadata(void)
     CHECK_STR(last_set("target-prim"), "bt.2020");
     CHECK_STR(last_set("tone-mapping"), "auto");
     CHECK_STR(last_set("vf"), "format:dolbyvision=no"); /* DV plays its HDR10 base layer */
-    CHECK_INT(fake_hdr.pq_calls, 1);
+    CHECK_INT(fake_hdr.describes, 1);
     CHECK_INT(fake_hdr.last_meta.max_lum, 4000);
     CHECK_INT(fake_hdr.last_meta.max_cll, 1200);
     CHECK_INT(fake_hdr.last_meta.max_fall, 300);
-    CHECK(bs_mpv_player_hdr_frame(player));
     CHECK_CONTAINS(log_text, "HDR10 out (mastering 4000 cd/m², MaxCLL 1200)");
-    /* Stopped: the surface is SDR again, and mpv's target back to auto. */
+    end();
+}
+
+/* The frames follow what mpv renders, not the decision: PQ only once mpv
+ * has confirmed target-trc=pq, SDR again only once it confirms auto. */
+static void test_frames_and_tag_follow_what_mpv_confirmed(void)
+{
+    begin_hdr();
+    play_hdr(true);
+    CHECK(!frame()); /* decided, but mpv may still render SDR */
+    CHECK(!fake_hdr.shown);
+    confirm_target();
+    CHECK(frame());
+    CHECK(fake_hdr.shown);
+    CHECK(frame());
+    CHECK_INT(fake_hdr.tag_changes, 1);
     port->stop(port->self);
-    CHECK_INT(fake_hdr.sdr_calls, 1);
     CHECK_STR(last_set("target-trc"), "auto");
-    CHECK(!bs_mpv_player_hdr_frame(player));
+    CHECK(frame()); /* until mpv says it renders SDR */
+    confirm_target();
+    CHECK(!frame());
+    CHECK(!fake_hdr.shown);
+    end();
+}
+
+/* A set overtaken by a later one says nothing about what mpv renders. */
+static void test_an_overtaken_target_reply_is_ignored(void)
+{
+    begin_hdr();
+    play_hdr(true);
+    const fake_mpv_sent *first = fake_mpv_find(FAKE_MPV_SET, "target-trc", 0);
+    uint64_t pq_reply = first ? first->reply : 0;
+    port->set_hdr_allowed(port->self, false); /* auto sent after pq */
+    fake_mpv_push_set_reply(pq_reply, 0);
+    drain();
+    CHECK(!frame());
     end();
 }
 
@@ -209,15 +259,29 @@ static void test_a_desktop_in_sdr_keeps_todays_clip(void)
     play_hdr(true);
     CHECK_STR(last_set("target-trc"), "auto");
     CHECK_STR(last_set("tone-mapping"), "clip");
-    CHECK_INT(fake_hdr.pq_calls, 0);
-    CHECK(!bs_mpv_player_hdr_frame(player));
+    CHECK_INT(fake_hdr.describes, 0);
+    confirm_target();
+    CHECK(!frame());
     CHECK_CONTAINS(log_text, "HDR clipped to SDR (desktop SDR)");
     /* Plasma's HDR goes on while it plays: HDR10 from then on. */
     fake_mpv.desktop_hdr = true;
     bs_mpv_player_desktop_hdr_changed(player);
     CHECK_STR(last_set("target-trc"), "pq");
-    CHECK_INT(fake_hdr.pq_calls, 1);
-    CHECK(bs_mpv_player_hdr_frame(player));
+    confirm_target();
+    CHECK(frame());
+    end();
+}
+
+/* A change that changes nothing (SDL's HDR event as the window appears)
+ * sends nothing: no vf reset, no round trip mid-film. */
+static void test_reapplying_the_same_decision_sends_nothing(void)
+{
+    begin_hdr();
+    play_hdr(true);
+    size_t sent = fake_mpv.sent_count;
+    bs_mpv_player_desktop_hdr_changed(player);
+    CHECK_INT(fake_mpv.sent_count, sent);
+    CHECK_INT(fake_hdr.describes, 1);
     end();
 }
 
@@ -226,15 +290,18 @@ static void test_the_titles_choice_turns_it_off_and_on_live(void)
     begin_hdr();
     play_hdr(false);
     CHECK_CONTAINS(log_text, "(HDR off)");
-    CHECK_INT(fake_hdr.creates, 0); /* nothing made for a file that may not use it */
+    const got *l = find_event(BS_PLAYER_LOADED);
+    CHECK(l && l->hdr_offer); /* the overlay offers to turn it on */
     port->set_hdr_allowed(port->self, true);
     CHECK_STR(last_set("target-trc"), "pq");
-    CHECK(bs_mpv_player_hdr_frame(player));
+    confirm_target();
+    CHECK(frame());
     port->set_hdr_allowed(port->self, false);
     CHECK_STR(last_set("target-trc"), "auto");
     CHECK_STR(last_set("tone-mapping"), "clip");
-    CHECK_INT(fake_hdr.sdr_calls, 1);
-    CHECK(!bs_mpv_player_hdr_frame(player));
+    confirm_target();
+    CHECK(!frame());
+    CHECK(!fake_hdr.shown);
     end();
 }
 
@@ -252,7 +319,19 @@ static void test_an_8_bit_window_or_no_tag_stays_sdr(void)
     play_hdr(true);
     CHECK_INT(fake_hdr.creates, 1);
     CHECK_CONTAINS(log_text, "(no HDR surface here)");
-    CHECK(!bs_mpv_player_hdr_frame(player));
+    end();
+}
+
+/* The compositor refuses the description: back to SDR, never a PQ frame. */
+static void test_a_refused_description_goes_back_to_sdr(void)
+{
+    begin_hdr();
+    fake_hdr.refuse = true;
+    play_hdr(true);
+    confirm_target(); /* mpv renders PQ */
+    CHECK(!frame());
+    CHECK(!fake_hdr.shown);
+    CHECK_STR(last_set("target-trc"), "auto");
     end();
 }
 
@@ -262,10 +341,11 @@ static void test_an_sdr_file_on_an_hdr_desktop_stays_sdr(void)
     fake_mpv_set_property("video-params/gamma", "bt.1886");
     play_hdr(true);
     CHECK_INT(fake_hdr.creates, 0);
-    CHECK_INT(fake_hdr.pq_calls, 0);
+    CHECK_INT(fake_hdr.describes, 0);
     CHECK_STR(last_set("target-trc"), "auto");
-    CHECK(!bs_mpv_player_hdr_frame(player));
     CHECK(strstr(log_text, "HDR10 out") == NULL);
+    const got *l = find_event(BS_PLAYER_LOADED);
+    CHECK(l && !l->hdr_offer);
     end();
 }
 
@@ -763,9 +843,13 @@ int main(void)
     RUN(test_mpv_quitting_by_itself_ends_the_file_the_core_waits_on);
     RUN(test_pause_changes_mpv_confirms_are_logged_once_each);
     RUN(test_an_hdr10_file_goes_out_as_hdr10_with_its_metadata);
+    RUN(test_frames_and_tag_follow_what_mpv_confirmed);
+    RUN(test_an_overtaken_target_reply_is_ignored);
     RUN(test_a_desktop_in_sdr_keeps_todays_clip);
+    RUN(test_reapplying_the_same_decision_sends_nothing);
     RUN(test_the_titles_choice_turns_it_off_and_on_live);
     RUN(test_an_8_bit_window_or_no_tag_stays_sdr);
+    RUN(test_a_refused_description_goes_back_to_sdr);
     RUN(test_an_sdr_file_on_an_hdr_desktop_stays_sdr);
     return test_report();
 }

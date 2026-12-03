@@ -87,6 +87,8 @@ void fake_mpv_push_end_file(int64_t entry, mpv_end_file_reason reason, int error
 /* A command's reply; entry > 0 gives it loadfile's result map. */
 void fake_mpv_push_command_reply(uint64_t reply, int error, int64_t entry);
 void fake_mpv_push_playback_restart(void);
+/* mpv's answer to an mpv_set_property_async with this reply id. */
+void fake_mpv_push_set_reply(uint64_t reply, int error);
 void fake_mpv_push_shutdown(void);
 void fake_mpv_push_log(const char *prefix, mpv_log_level level, const char *text);
 /* An observed property's change, by name (the reply id the adapter observed it with). */

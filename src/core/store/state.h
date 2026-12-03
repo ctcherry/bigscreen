@@ -91,6 +91,12 @@ bool bs_state_remember_subtitles(sqlite3 *db, const char *key, const char *lang,
 bool bs_state_forget_audio(sqlite3 *db, const char *key, char **error);
 bool bs_state_forget_subtitles(sqlite3 *db, const char *key, char **error);
 
+/* HDR output (ADR 0014): whether the Household turned HDR off for this
+ * Movie or Series (the Playback Overlay's HDR item), and remembering that
+ * choice. Written from the Action alone. */
+bool bs_state_hdr_off(sqlite3 *db, const char *key);
+bool bs_state_remember_hdr(sqlite3 *db, const char *key, bool off, char **error);
+
 /* A value in state.db's store_info (state.store_info, through the catalog
  * connection's attach): malloc'd, or NULL when there is none (or on a read
  * error). Setting NULL deletes the entry; false on a write error. */

@@ -280,6 +280,10 @@ void bs_pb_load(bs_core *core, bs_playback *p)
     bs_pb_switch_early(core, p,
                        bs_library_file_fps(bs_core_library_db(core), p->kind == BS_SUBJECT_EPISODE, p->key));
     p->load_id = bs_core_next_request_id(core); /* events about this file carry it back */
+    /* HDR output (ADR 0014): on unless the config or the title says off. */
+    char *scope = bs_pb_scope_key(p);
+    p->hdr_on = config->playback.hdr_output && !bs_state_hdr_off(bs_core_library_db(core), scope);
+    free(scope);
     int rc = player ? player->load(player->self, &(bs_player_load){.path = path,
                                                                    .start_s = (double)start_ms / 1000.0,
                                                                    .paused = true,
@@ -287,7 +291,7 @@ void bs_pb_load(bs_core *core, bs_playback *p)
                                                                    .option_count = config->mpv_count,
                                                                    .cache_mb = config->playback.cache_mb,
                                                                    .id = p->load_id,
-                                                                   .hdr_allowed = config->playback.hdr_output})
+                                                                   .hdr_allowed = p->hdr_on})
                     : -1;
     if (rc != 0) {
         bs_pb_switch_restore(core, p); /* an early switch, if any */
@@ -494,6 +498,7 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
         if (p->loaded)
             return false;
         p->loaded = true;
+        p->hdr_offer = e->hdr_offer && bs_core_config(core)->playback.hdr_output;
         bs_pb_fail_on_loaded(core, p); /* it plays: the Unplayable mark goes (ticket 21) */
         clear_failure_notice(core, p); /* and a timed-out message's Notice (PB-2) */
         bs_pb_tracks_on_loaded(core, p); /* the tracks, before anything starts (ticket 13) */

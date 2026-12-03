@@ -1223,6 +1223,8 @@ static void run(loop *L)
         bs_gfx_set_target(0);
         if (ui_fbo)
             bs_hdr_compose_finish(L->fb_w, L->fb_h);
+        if (L->opt->player)
+            bs_mpv_player_hdr_shown(L->opt->player, hdr); /* this frame's tag, before its swap */
         if (hdr != L->hdr_frames) {
             if (!hdr)
                 bs_hdr_compose_release();
