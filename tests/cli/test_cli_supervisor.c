@@ -755,10 +755,10 @@ static void test_the_waiting_app_ends_when_its_test_is_gone(void)
 static fc *start_compositor(const fixture *f, const char *output, int current)
 {
     static const fc_mode tv[] = {
-        {3840, 2160, 60000, true, false},
-        {3840, 2160, 59940, false, false},
-        {3840, 2160, 24000, false, false},
-        {3840, 2160, 23976, false, false},
+        {.width = 3840, .height = 2160, .refresh_mhz = 60000, .preferred = true, .interlaced = false},
+        {.width = 3840, .height = 2160, .refresh_mhz = 59940, .preferred = false, .interlaced = false},
+        {.width = 3840, .height = 2160, .refresh_mhz = 24000, .preferred = false, .interlaced = false},
+        {.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false},
     };
     char *sock = bs_path_join(BS_PATH_POSIX, f->env->runtime_dir, "wayland-fake");
     fc *c = fc_start(sock, &(fc_options){.shape = FC_KDE_REGISTRY});

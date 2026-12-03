@@ -227,7 +227,7 @@ static void test_on_the_buttons_left_and_right_move_focus_without_wrapping(void)
 }
 
 /* HDR output (ADR 0014): an HDR file the Player could send as HDR gets an
- * "HDR On" button, last; pressing it turns HDR off at once and for the
+ * "HDR: On" button, last; pressing it turns HDR off at once and for the
  * Movie's next play, and pressing again turns it back on. */
 static void test_the_hdr_button_turns_hdr_off_and_on_for_the_title(void)
 {
@@ -243,13 +243,13 @@ static void test_the_hdr_button_turns_hdr_off_and_on_for_the_title(void)
     const bs_model_section *s = buttons(core);
     CHECK(s && s->item_count == 4);
     if (s && s->item_count == 4)
-        CHECK_STR(s->items[3].lines[0], "HDR On");
+        CHECK_STR(s->items[3].lines[0], "HDR: On");
     for (int i = 0; i < 3; i++)
         tap(core, BS_ACTION_RIGHT);
-    CHECK_STR(focused_button(core), "HDR On");
+    CHECK_STR(focused_button(core), "HDR: On");
     tap(core, BS_ACTION_SELECT);
     CHECK_STR(fake_player_last(&env->player, "hdr"), "hdr off");
-    CHECK_STR(focused_button(core), "HDR Off");
+    CHECK_STR(focused_button(core), "HDR: Off");
     CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING); /* it doesn't pause */
     /* Stopped and played again: it starts with HDR off. */
     tap(core, BS_ACTION_STOP);
@@ -262,7 +262,7 @@ static void test_the_hdr_button_turns_hdr_off_and_on_for_the_title(void)
     tap(core, BS_ACTION_DOWN);
     for (int i = 0; i < 3; i++)
         tap(core, BS_ACTION_RIGHT);
-    CHECK_STR(focused_button(core), "HDR Off");
+    CHECK_STR(focused_button(core), "HDR: Off");
     tap(core, BS_ACTION_SELECT);
     CHECK_STR(fake_player_last(&env->player, "hdr"), "hdr on");
     test_env_free(env);

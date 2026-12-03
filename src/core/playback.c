@@ -277,13 +277,16 @@ void bs_pb_load(bs_core *core, bs_playback *p)
     /* The switch first, from the catalog's frame rate: the TV re-locks while
      * libmpv starts and opens the file. The start waits for whichever is
      * later, the first frame or Settle (playback_switch.c). */
-    bs_pb_switch_early(core, p,
-                       bs_library_file_fps(bs_core_library_db(core), p->kind == BS_SUBJECT_EPISODE, p->key));
-    p->load_id = bs_core_next_request_id(core); /* events about this file carry it back */
-    /* HDR output (ADR 0014): on unless the config or the title says off. */
+    /* HDR output (ADR 0014): on unless the config or the title says off;
+     * the catalog's dynamic range lets the early switch turn the Display's
+     * HDR on too (ticket 03). */
     char *scope = bs_pb_scope_key(p);
     p->hdr_on = config->playback.hdr_output && !bs_state_hdr_off(bs_core_library_db(core), scope);
     free(scope);
+    p->file_hdr = bs_library_file_hdr(bs_core_library_db(core), p->kind == BS_SUBJECT_EPISODE, p->key);
+    bs_pb_switch_early(core, p,
+                       bs_library_file_fps(bs_core_library_db(core), p->kind == BS_SUBJECT_EPISODE, p->key));
+    p->load_id = bs_core_next_request_id(core); /* events about this file carry it back */
     int rc = player ? player->load(player->self, &(bs_player_load){.path = path,
                                                                    .start_s = (double)start_ms / 1000.0,
                                                                    .paused = true,

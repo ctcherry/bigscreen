@@ -193,7 +193,9 @@ typedef struct fake_display {
     size_t no_mode_count;
     bs_display_mode current; /* 3840x2160@60 by default */
     /* char *, in call order: "switch <w>x<h>@<hz>" and "restore <w>x<h>@<hz>",
-     * hz printed with %g (23.976 as 23.976). */
+     * hz printed with %g (23.976 as 23.976), then " hdr on|off" when the
+     * request sets HDR (ticket 03; `current.hdr`/`hdr_capable` say the
+     * Display's, KEEP and false by default). */
     bs_ptr_list calls;
     bs_display_mode last;    /* the mode last asked for */
     size_t unanswered;       /* asked, not yet answered */
@@ -279,6 +281,7 @@ typedef struct fake_movie {
     const char *const *alternates;
     double rating; /* IMDb rating; 0 = none */
     double fps;    /* movieFile.mediaInfo.videoFps; 0 = no mediaInfo */
+    const char *dynamic_range; /* mediaInfo.videoDynamicRangeType (with fps); NULL = none */
 } fake_movie;
 
 /* A Radarr-shaped JSON array (title strings are not escaped). */

@@ -65,6 +65,7 @@ typedef struct fc_apply {
     int mode; /* index as given to fc_output_add / fc_mode_add; -1: none named */
     int32_t width, height, refresh_mhz;
     bool interlaced;
+    int hdr, wcg; /* KDE: what set_high_dynamic_range / set_wide_color_gamut sent; -1 = not sent */
 } fc_apply;
 
 typedef struct fc_counts {
@@ -92,6 +93,10 @@ int fc_mode_add(fc *c, int output, const fc_mode *mode);
  * destroyed at once, as the XML says. wlr: `finished`. */
 void fc_mode_remove(fc *c, int output, int mode);
 void fc_output_set_current(fc *c, int output, int mode);
+/* KDE: the output's HDR capability and its HDR and wide colour gamut,
+ * sent (device v3+) to every client and to later ones; an applied
+ * configuration that sets them changes them. */
+void fc_output_hdr(fc *c, int output, bool capable, bool hdr, bool wcg);
 
 /* What every later apply gets (default FC_APPLIED). */
 void fc_on_apply(fc *c, fc_answer answer, const char *reason);

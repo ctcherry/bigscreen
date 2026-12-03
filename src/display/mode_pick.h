@@ -30,7 +30,19 @@ typedef struct bs_display_os_mode {
     int32_t refresh_mhz;
     bool preferred;
     bool interlaced;
+    /* HDR output (ADR 0014, ticket 03): the output's HDR and wide colour
+     * gamut, BS_DISPLAY_FLAG_*. A Display's current mode carries its
+     * state where the OS says (KDE); in a request KEEP leaves it as it is.
+     * The listed modes and the pick ignore them. */
+    uint8_t hdr;
+    uint8_t wcg;
 } bs_display_os_mode;
+
+enum {
+    BS_DISPLAY_FLAG_KEEP = 0, /* in a request: leave it; in a state: not known */
+    BS_DISPLAY_FLAG_OFF = 1,
+    BS_DISPLAY_FLAG_ON = 2,
+};
 
 /* The index of the mode of `want`'s size whose rate is nearest want's,
  * within 0.5% of it; on a tie the preferred one, else the first. -1 when

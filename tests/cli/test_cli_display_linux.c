@@ -18,10 +18,10 @@
 
 /* The TV: 3840x2160 at 60 (preferred), 59.94, 24 and 23.976. */
 static const fc_mode TV[] = {
-    {3840, 2160, 60000, true, false},
-    {3840, 2160, 59940, false, false},
-    {3840, 2160, 24000, false, false},
-    {3840, 2160, 23976, false, false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 60000, .preferred = true, .interlaced = false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 59940, .preferred = false, .interlaced = false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 24000, .preferred = false, .interlaced = false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false},
 };
 
 static const char *const WITH_COMPOSITOR[] = {"WAYLAND_DISPLAY=wayland-fake", NULL};
@@ -124,9 +124,9 @@ static void test_display_modes_marks_an_interlaced_mode(void)
     fc *c = fc_start(sock, &(fc_options){.shape = FC_KDE_REGISTRY});
     free(sock);
     const fc_mode modes[] = {
-        {1920, 1080, 60000, true, false},
-        {1920, 1080, 50000, false, true},
-        {1920, 1080, 50000, false, false},
+        {.width = 1920, .height = 1080, .refresh_mhz = 60000, .preferred = true, .interlaced = false},
+        {.width = 1920, .height = 1080, .refresh_mhz = 50000, .preferred = false, .interlaced = true},
+        {.width = 1920, .height = 1080, .refresh_mhz = 50000, .preferred = false, .interlaced = false},
     };
     fc_output_add(c, "HDMI-A-1", "LG", "TV", 1, modes, 3, 0);
     cli_result r = cli_proc_wait(cli_spawn(env, NULL, WITH_COMPOSITOR, "display-modes", NULL));

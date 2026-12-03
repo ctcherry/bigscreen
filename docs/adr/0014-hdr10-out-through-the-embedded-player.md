@@ -33,4 +33,13 @@ Otherwise it goes out as before: SDR, with 2160p HDR clipped. Everything else th
 - **Windows and X11 stay SDR.** WGL has no way to say a surface holds PQ. On Windows the way to HDR would be the D3D11 render API (mpv 0.42 or later) with a DXGI HDR swap chain; that hasn't been tried.
 - **mpv after 0.42** offers gpu-next through the render API (`MPV_RENDER_PARAM_RENDERER`), which is ADR 0003's revisit trigger. It would bring better tone mapping and Dolby Vision reshaping, and it changes nothing here.
 
+## Turning the Display's HDR on (ticket 03)
+
+With `[playback] hdr_switching = true` (off by default until it has run at the TV), an HDR film on an SDR desktop turns the Display's HDR on (KDE's `set_high_dynamic_range`, management v4 or later, on an output whose capabilities include HDR). It goes in the same configuration as the refresh-rate switch, so the TV re-locks once; on linuxbox's TV, behind its AVR, that is one blank each way (measured 2026-12-02 with `kscreen-doctor`). Plasma's calibration (peak, SDR brightness, gamut wideness) is kept across the change. Wide colour gamut is a separate switch that HDR doesn't flip; bigscreen leaves it alone and records it only to put back.
+
+- **When.** Early, with the catalog's frame rate, when Radarr's or Sonarr's `videoDynamicRangeType` names HDR ("HDR10", "HDR10Plus", "PQ", "HLG", "DV HDR10", ...). "DV" alone (profile 5, no HDR10 base layer) and a missing field are unknown: the first frame decides from the Player's `hdr_offer`. At the first frame a mismatch is put right like a wrong catalog frame rate. If the catalog said HDR but the window can't send it (no 10-bit window, no colour management), HDR goes back off, and later plays don't turn it on early.
+- **Never off.** bigscreen only turns HDR on, and puts back what it turned on: at the end of playback, for an SDR Episode that follows an HDR one in Auto-play, or when the first frame says the file isn't HDR. HDR that the Household has on stays on.
+- **The overlay's HDR item doesn't change the Display mid-film.** That would retrain HDMI with audio running (ticket 52's hazard) and blank the TV. Off changes the pixels; the remembered Off means the title isn't turned on next time.
+- **Crash safety:** the display-mode marker records HDR and WCG (ADR 0006's amendment).
+
 This supersedes ADR 0005's "SDR only" consequence and ADR 0003's "no HDR passthrough".

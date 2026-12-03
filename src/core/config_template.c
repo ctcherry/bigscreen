@@ -104,6 +104,10 @@
     "# HDR (Linux, Plasma's HDR switch for the TV). false tone-maps them to\n" \
     "# SDR, as the Playback Overlay's HDR item does for one title.\n" \
     "#hdr_output = true\n" \
+    "# Turn the TV's HDR on for an HDR film when the desktop is in SDR, with\n" \
+    "# the refresh-rate switch, and back off when it ends (Linux, Plasma).\n" \
+    "# Needs hdr_output. A title whose HDR item is off stays SDR.\n" \
+    "#hdr_switching = false\n" \
     "\n" \
     "# ---- Look and window ---------------------------------------------------------\n" \
     "\n" \

@@ -43,6 +43,9 @@ struct dout {
     bool enabled;
     bool has_priority;
     uint32_t priority;
+    uint32_t caps;    /* KDE capabilities (device v3+) */
+    bool hdr, wcg;    /* KDE high_dynamic_range, wide_color_gamut (device v3+) */
+    bool hdr_known;   /* the compositor said (the events came) */
     dmode **modes;
     size_t mode_count;
     dmode *current;
@@ -279,6 +282,13 @@ static int kde_device_dispatch(const void *impl, void *target, uint32_t opcode, 
     } else if (strcmp(e, "priority") == 0) {
         o->has_priority = true;
         o->priority = args[0].u;
+    } else if (strcmp(e, "capabilities") == 0) {
+        o->caps = (uint32_t)args[0].i;
+    } else if (strcmp(e, "high_dynamic_range") == 0) {
+        o->hdr = args[0].u != 0;
+        o->hdr_known = true;
+    } else if (strcmp(e, "wide_color_gamut") == 0) {
+        o->wcg = args[0].u != 0;
     } else if (strcmp(e, "done") == 0) {
         out_done(o);
     } else if (strcmp(e, "removed") == 0) {
@@ -546,6 +556,16 @@ const char *bs_display_backend_label(const bs_display *d) { return d->label; }
 
 /* ---- Outputs, read ---------------------------------------------------------- */
 
+/* KDE: the output says it can do HDR (capability 0x8) and its state, and
+ * the management can set it (v4+). */
+#define KDE_CAP_HDR 0x8u
+#define KDE_CAP_WCG 0x10u
+static bool hdr_switchable(const dout *o)
+{
+    return o->d->backend == BS_DISPLAY_BACKEND_KDE && o->d->kde_management_version >= 4 && o->hdr_known &&
+           (o->caps & KDE_CAP_HDR);
+}
+
 static void snapshot(dout *o, bs_display_output *out)
 {
     free(o->snapshot);
@@ -565,6 +585,9 @@ static void snapshot(dout *o, bs_display_output *out)
         .modes = o->snapshot,
         .mode_count = o->mode_count,
         .current = o->enabled ? current : -1,
+        .hdr_capable = hdr_switchable(o),
+        .hdr = o->hdr_known ? (o->hdr ? BS_DISPLAY_FLAG_ON : BS_DISPLAY_FLAG_OFF) : BS_DISPLAY_FLAG_KEEP,
+        .wcg = o->hdr_known ? (o->wcg ? BS_DISPLAY_FLAG_ON : BS_DISPLAY_FLAG_OFF) : BS_DISPLAY_FLAG_KEEP,
     };
 }
 
@@ -680,6 +703,12 @@ static dreq *req_new(bs_display *d, struct wl_proxy *config)
 uint32_t bs_display_request_mode(bs_display *d, const char *output, int32_t width, int32_t height,
                                  int32_t refresh_mhz)
 {
+    return bs_display_request(d, output, width, height, refresh_mhz, BS_DISPLAY_FLAG_KEEP, BS_DISPLAY_FLAG_KEEP);
+}
+
+uint32_t bs_display_request(bs_display *d, const char *output, int32_t width, int32_t height, int32_t refresh_mhz,
+                            uint8_t hdr, uint8_t wcg)
+{
     if (d->lost || d->backend == BS_DISPLAY_BACKEND_NONE)
         return 0;
     /* Read what has arrived before naming any object (DC-6): below device
@@ -699,6 +728,9 @@ uint32_t bs_display_request_mode(bs_display *d, const char *output, int32_t widt
     if (index < 0)
         return 0;
     dmode *mode = o->modes[index];
+    bool set_hdr = hdr != BS_DISPLAY_FLAG_KEEP, set_wcg = wcg != BS_DISPLAY_FLAG_KEEP;
+    if ((set_hdr || set_wcg) && !hdr_switchable(o))
+        return 0; /* HDR asked of an output (or a backend) that can't */
     dreq *r;
     if (d->backend == BS_DISPLAY_BACKEND_KDE) {
         struct kde_output_configuration_v2 *config =
@@ -706,6 +738,13 @@ uint32_t bs_display_request_mode(bs_display *d, const char *output, int32_t widt
         r = req_new(d, (struct wl_proxy *)config);
         kde_output_configuration_v2_mode(config, (struct kde_output_device_v2 *)o->proxy,
                                          (struct kde_output_device_mode_v2 *)mode->proxy);
+        /* One configuration: the TV re-locks once for the rate and HDR. */
+        if (set_hdr)
+            kde_output_configuration_v2_set_high_dynamic_range(config, (struct kde_output_device_v2 *)o->proxy,
+                                                               hdr == BS_DISPLAY_FLAG_ON);
+        if (set_wcg && (o->caps & KDE_CAP_WCG))
+            kde_output_configuration_v2_set_wide_color_gamut(config, (struct kde_output_device_v2 *)o->proxy,
+                                                             wcg == BS_DISPLAY_FLAG_ON);
         kde_output_configuration_v2_apply(config);
     } else {
         if (!d->wlr_manager)

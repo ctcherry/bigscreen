@@ -222,7 +222,11 @@ static bool port_current_mode(void *self, bs_display_mode *mode)
         return false;
     *mode = (bs_display_mode){.width = info.current.width,
                               .height = info.current.height,
-                              .refresh_hz = info.current.refresh_mhz / 1000.0};
+                              .refresh_hz = info.current.refresh_mhz / 1000.0,
+                              .hdr = info.current.hdr == BS_DISPLAY_FLAG_ON    ? BS_DISPLAY_HDR_ON
+                                     : info.current.hdr == BS_DISPLAY_FLAG_OFF ? BS_DISPLAY_HDR_OFF
+                                                                               : BS_DISPLAY_HDR_KEEP,
+                              .hdr_capable = info.hdr_capable};
     return info.current.refresh_mhz > 0;
 }
 
@@ -264,8 +268,23 @@ static bool ask(bs_display_adapter *a, const bs_display_mode *mode, bool restore
                  mode->height, mode->refresh_hz);
         return false;
     }
+    /* HDR (ticket 03): asked only of a Display that can, and only as a
+     * change. */
+    uint8_t hdr = !info.hdr_capable                ? BS_DISPLAY_FLAG_KEEP
+                  : mode->hdr == BS_DISPLAY_HDR_ON  ? BS_DISPLAY_FLAG_ON
+                  : mode->hdr == BS_DISPLAY_HDR_OFF ? BS_DISPLAY_FLAG_OFF
+                                                    : BS_DISPLAY_FLAG_KEEP;
+    if (hdr && hdr == info.current.hdr)
+        hdr = BS_DISPLAY_FLAG_KEEP;
+    pick.hdr = hdr;
+    if (restore && info.hdr_capable) {
+        bs_display_marker recorded;
+        if (bs_display_marker_read(a->marker_path, &recorded) == 0 && recorded.wcg &&
+            recorded.wcg != info.current.wcg)
+            pick.wcg = recorded.wcg; /* as it was before we turned HDR on */
+    }
     if (!restore) {
-        if (same_mode(&pick, &info.current)) {
+        if (same_mode(&pick, &info.current) && !hdr) {
             /* The nearest mode is the one already set (no exact one): no
              * switch, so no blank screen for nothing. */
             BS_LOG_I("display", "%s has no mode nearer %.3f Hz than its current one", info.name, mode->refresh_hz);
@@ -273,21 +292,30 @@ static bool ask(bs_display_adapter *a, const bs_display_mode *mode, bool restore
         }
         bs_display_marker existing;
         int err = bs_display_marker_read(a->marker_path, &existing);
-        if (err) {
+        bool add_hdr = !err && hdr && !existing.hdr;
+        if (err || add_hdr) {
             /* None yet (or an unreadable one): record the Display and the
-             * mode to put back. */
+             * mode to put back. Turning HDR on for the first time records
+             * the HDR and WCG to put back too, keeping the mode an earlier
+             * switch recorded. */
             bs_display_marker m = {
                 .width = info.current.width, .height = info.current.height, .refresh_mhz = info.current.refresh_mhz};
             snprintf(m.display, sizeof m.display, "%s", info.name);
             if (strcmp(info.id, info.name) != 0)
                 snprintf(m.device, sizeof m.device, "%s", info.id); /* the id, where the name isn't one */
+            if (add_hdr)
+                m = existing;
+            if (hdr) {
+                m.hdr = info.current.hdr;
+                m.wcg = info.current.wcg;
+            }
             int werr = bs_display_marker_write(a->marker_path, &m);
             if (werr) {
                 BS_LOG_E("display", "can't write the display-mode marker %s (%s), so the display isn't switched",
                          a->shown_marker, strerror(werr));
                 return false;
             }
-            wrote = true;
+            wrote = !add_hdr; /* a marker that was there stays if this fails */
         }
     }
     timing t = timing_enter(a);
@@ -308,8 +336,9 @@ static bool ask(bs_display_adapter *a, const bs_display_mode *mode, bool restore
     a->pending_since_ms = clock_ms();
     a->pending_mode = pick;
     bs_display_os_wake_after(a->os, PENDING_TIMEOUT_MS + PENDING_WAKE_SLACK_MS);
-    BS_LOG_D("display", "asked %s for %dx%d@%.3f Hz (request %u%s)", info.name, mode->width, mode->height,
-             mode->refresh_hz, id, wrote ? ", marker written" : "");
+    BS_LOG_D("display", "asked %s for %dx%d@%.3f Hz%s (request %u%s)", info.name, mode->width, mode->height,
+             mode->refresh_hz, pick.hdr == BS_DISPLAY_FLAG_ON ? ", HDR on" : pick.hdr ? ", HDR off" : "", id,
+             wrote ? ", marker written" : "");
     return true;
 }
 
@@ -685,8 +714,8 @@ static bool port_backstop(void *self, bs_display_mode *from, bs_display_mode *to
         seen_now(a); /* our put-back, not a change under us */
     if (r != BS_DISPLAY_RESTORE_DONE || !known || !marked)
         return false;
-    *from = (bs_display_mode){info.current.width, info.current.height, info.current.refresh_mhz / 1000.0};
-    *to = (bs_display_mode){m.width, m.height, m.refresh_mhz / 1000.0};
+    *from = (bs_display_mode){.width = info.current.width, .height = info.current.height, .refresh_hz = info.current.refresh_mhz / 1000.0};
+    *to = (bs_display_mode){.width = m.width, .height = m.height, .refresh_hz = m.refresh_mhz / 1000.0};
     return true;
 }
 

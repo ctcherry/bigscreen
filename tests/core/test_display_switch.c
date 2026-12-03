@@ -8,12 +8,14 @@
  * display answers and Clock advances in; the Player's and the display's
  * recorded commands and the Screen Model out. The pure rate rules
  * (core/display_rules.h) are checked as a table at the end. */
+#include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "../test.h"
 #include "core/display_rules.h"
+#include "core/store/state.h"
 #include "harness.h"
 
 #define FILM 24000.0 / 1001.0
@@ -25,6 +27,10 @@
 static bs_core *start_fps(test_env *env, const char *playback, double alien_fps);
 static bs_core *start(test_env *env, const char *playback) { return start_fps(env, playback, 0); }
 
+/* Alien's mediaInfo.videoDynamicRangeType for the next start (HDR output's
+ * ticket 03; with a frame rate only). */
+static const char *alien_range;
+
 /* As start, with Radarr's mediaInfo.videoFps for Alien (0 = none). */
 static bs_core *start_fps(test_env *env, const char *playback, double alien_fps)
 {
@@ -35,7 +41,8 @@ static bs_core *start_fps(test_env *env, const char *playback, double alien_fps)
     free(toml);
     fake_movie movies[] = {
         {.tmdb = 1001, .title = "Alien", .year = 1979, .file = "/movies/alien.mkv",
-         .date_added = "2026-01-01T00:00:00Z", .fanart = "9", .clearlogo = "5", .fps = alien_fps},
+         .date_added = "2026-01-01T00:00:00Z", .fanart = "9", .clearlogo = "5", .fps = alien_fps,
+         .dynamic_range = alien_range},
         {.tmdb = 1002, .title = "Brazil", .year = 1985, .file = "/movies/brazil.mkv",
          .date_added = "2026-01-01T00:00:00Z"},
     };
@@ -1022,6 +1029,172 @@ static void test_with_release_back_while_the_early_switch_waits_switches_nothing
 /* Radarr's mediaInfo says 23.976: the switch is asked before the file
  * loads, the session stays starting (mpv paused, the hold screen up), and
  * the first frame holds only for what is left of the Settle hold. */
+/* ---- The Display's HDR (HDR output's ticket 03) ------------------------------ */
+
+/* A start with hdr_switching on, Alien's catalog saying `range` at 23.976
+ * fps, and a Display that can turn HDR on (`hdr` now). */
+static bs_core *start_hdr(test_env *env, const char *extra, const char *range, bs_display_hdr hdr)
+{
+    char *playback = bs_xasprintf("hdr_switching = true\n%s", extra ? extra : "");
+    alien_range = range;
+    bs_core *core = start_fps(env, playback, 23.976);
+    alien_range = NULL;
+    free(playback);
+    env->display.current.hdr = hdr;
+    env->display.current.hdr_capable = true;
+    return core;
+}
+
+/* mpv's first frame, with the Player's word on HDR. */
+static void loaded_hdr(bs_core *core, double fps, bool offer)
+{
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_DURATION, .number = 7000});
+    bs_core_on_player_event(core,
+                            &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 2160, .fps = fps, .hdr_offer = offer});
+}
+
+/* An HDR film on an SDR desktop: HDR goes on with the early rate switch,
+ * in one request (one re-lock), and back off with the restore. */
+static void test_an_hdr_film_turns_hdr_on_with_the_rate_and_back(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_hdr(env, NULL, "HDR10", BS_DISPLAY_HDR_OFF);
+    play(core, 0);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976 hdr on");
+    answer(env, true);
+    CHECK_INT(env->display.current.hdr, BS_DISPLAY_HDR_ON);
+    loaded_hdr(core, 23.976023, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 1);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60 hdr off");
+    test_env_free(env);
+}
+
+/* HDR the Household has on stays on, for HDR and SDR alike; with
+ * hdr_switching off (the default) nothing asks for HDR. */
+static void test_hdr_already_on_or_switching_off_asks_no_hdr(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_hdr(env, NULL, "HDR10", BS_DISPLAY_HDR_ON);
+    play(core, 0);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    answer(env, true);
+    loaded_hdr(core, 23.976023, true);
+    advance(env, 5500);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+
+    env = test_env_new();
+    alien_range = "HDR10";
+    core = start_fps(env, NULL, 23.976);
+    alien_range = NULL;
+    env->display.current.hdr = BS_DISPLAY_HDR_OFF;
+    env->display.current.hdr_capable = true;
+    play(core, 0);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    test_env_free(env);
+}
+
+/* With rate switching off, or the rate already right, HDR goes on alone. */
+static void test_hdr_switches_alone_when_the_rate_stays(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_hdr(env, "refresh_rate_switching = false\n", "DV HDR10", BS_DISPLAY_HDR_OFF);
+    play(core, 0);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@60 hdr on");
+    answer(env, true);
+    loaded_hdr(core, 23.976023, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 1);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60 hdr off");
+    test_env_free(env);
+}
+
+/* An SDR film, or a title whose HDR item is off, asks no HDR. */
+static void test_sdr_films_and_titles_with_hdr_off_ask_no_hdr(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_hdr(env, NULL, "", BS_DISPLAY_HDR_OFF);
+    play(core, 0);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    answer(env, true);
+    loaded_hdr(core, 23.976023, false);
+    advance(env, 5500);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 1);
+    test_env_free(env);
+
+    env = test_env_new();
+    core = start_hdr(env, NULL, "HDR10", BS_DISPLAY_HDR_OFF);
+    char *path = bs_dirs_state_db(&env->dirs);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open(path, &db) == SQLITE_OK);
+    char *error = NULL;
+    CHECK(bs_state_remember_hdr(db, "tmdb:1001", true, &error));
+    free(error);
+    sqlite3_close(db);
+    free(path);
+    play(core, 0);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    answer(env, true);
+    loaded_hdr(core, 23.976023, true);
+    advance(env, 5500);
+    CHECK_INT(fake_display_count(&env->display, "switch"), 1);
+    test_env_free(env);
+}
+
+/* Dolby Vision alone (no HDR10 base layer) is unknown to the catalog: the
+ * rate goes early, HDR at the first frame if the Player can send it. */
+static void test_an_unknown_range_turns_hdr_on_at_the_first_frame(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_hdr(env, NULL, "DV", BS_DISPLAY_HDR_OFF);
+    play(core, 0);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    answer(env, true);
+    loaded_hdr(core, 23.976023, true);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976 hdr on");
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60 hdr off");
+    test_env_free(env);
+}
+
+/* The catalog says HDR but this window can't send it (8-bit): HDR goes
+ * back off at the first frame, and the next play doesn't turn it on early. */
+static void test_a_window_that_cant_send_hdr_turns_it_back_off_and_not_again(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_hdr(env, NULL, "HDR10", BS_DISPLAY_HDR_OFF);
+    play(core, 0);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976 hdr on");
+    answer(env, true);
+    loaded_hdr(core, 23.976023, false);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976 hdr off");
+    answer(env, true);
+    advance(env, 5500);
+    CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    answer(env, true);
+    advance(env, 10000);
+    play(core, 0);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    test_env_free(env);
+}
+
 static void test_a_catalog_frame_rate_switches_before_the_first_frame(void)
 {
     test_env *env = test_env_new();
@@ -1453,14 +1626,14 @@ static void restore_line_after_a_change_under_us(const bs_display_mode *now, con
 static void test_the_restore_line_says_when_the_display_is_already_back(void)
 {
     restore_line_after_a_change_under_us(
-        &(bs_display_mode){3840, 2160, 60.0},
+        &(bs_display_mode){.width = 3840, .height = 2160, .refresh_hz = 60.0},
         "[1] putting the display back to 60.000 Hz (it is at 60.000 Hz already, not the 23.976 Hz we set)\n");
 }
 
 static void test_the_restore_line_says_when_the_display_is_at_another_rate(void)
 {
     restore_line_after_a_change_under_us(
-        &(bs_display_mode){3840, 2160, 50.0},
+        &(bs_display_mode){.width = 3840, .height = 2160, .refresh_hz = 50.0},
         "[1] putting the display back to 60.000 Hz (it is at 50.000 Hz, not the 23.976 Hz we set)\n");
 }
 
@@ -1512,6 +1685,12 @@ int main(void)
     RUN(test_with_release_closing_mid_release_puts_it_back_at_once);
     RUN(test_with_release_back_while_the_early_switch_waits_switches_nothing);
     RUN(test_a_catalog_frame_rate_switches_before_the_first_frame);
+    RUN(test_an_hdr_film_turns_hdr_on_with_the_rate_and_back);
+    RUN(test_hdr_already_on_or_switching_off_asks_no_hdr);
+    RUN(test_hdr_switches_alone_when_the_rate_stays);
+    RUN(test_sdr_films_and_titles_with_hdr_off_ask_no_hdr);
+    RUN(test_an_unknown_range_turns_hdr_on_at_the_first_frame);
+    RUN(test_a_window_that_cant_send_hdr_turns_it_back_off_and_not_again);
     RUN(test_the_first_frame_before_the_early_answer_holds_for_it);
     RUN(test_a_first_frame_after_settle_starts_at_once);
     RUN(test_mpv_disagreeing_switches_again);

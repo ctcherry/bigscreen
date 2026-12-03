@@ -43,14 +43,14 @@ static void make_run_dir(void)
 }
 
 static const fc_mode TV[] = {
-    {3840, 2160, 60000, true, false},
-    {3840, 2160, 59940, false, false},
-    {3840, 2160, 24000, false, false},
-    {3840, 2160, 23976, false, false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 60000, .preferred = true, .interlaced = false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 59940, .preferred = false, .interlaced = false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 24000, .preferred = false, .interlaced = false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false},
 };
 
-static const bs_display_mode FILM = {3840, 2160, 23.976};
-static const bs_display_mode PAL = {3840, 2160, 24};
+static const bs_display_mode FILM = {.width = 3840, .height = 2160, .refresh_hz = 23.976};
+static const bs_display_mode PAL = {.width = 3840, .height = 2160, .refresh_hz = 24};
 
 /* Log lines containing `log_watch`, counted (and still printed). */
 static const char *log_watch;

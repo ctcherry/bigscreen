@@ -510,7 +510,10 @@ static bool display_ask(fake_display *d, const char *verb, const bs_display_mode
             return false;
         }
     }
-    display_record(d, bs_xasprintf("%s %dx%d@%.5g", verb, mode->width, mode->height, mode->refresh_hz));
+    display_record(d, bs_xasprintf("%s %dx%d@%.5g%s", verb, mode->width, mode->height, mode->refresh_hz,
+                                   mode->hdr == BS_DISPLAY_HDR_ON    ? " hdr on"
+                                   : mode->hdr == BS_DISPLAY_HDR_OFF ? " hdr off"
+                                                                     : ""));
     d->last = *mode;
     d->unanswered++;
     d->last_restore = verb[0] == 'r';
@@ -587,8 +590,13 @@ void fake_display_answer(fake_display *display, bs_core *core, bool applied)
     if (!display->unanswered)
         return;
     display->unanswered--;
-    if (applied)
+    if (applied) {
+        bs_display_hdr hdr = display->last.hdr ? display->last.hdr : display->current.hdr;
+        bool capable = display->current.hdr_capable;
         display->current = display->last;
+        display->current.hdr = hdr; /* KEEP leaves it */
+        display->current.hdr_capable = capable;
+    }
     /* The marker as the adapter keeps it: gone once a restore applied, or
      * when a failed switch wrote it. */
     if ((applied && display->last_restore) || (!applied && display->last_wrote))
@@ -736,9 +744,12 @@ char *fake_radarr_movies_json(const fake_movie *movies, size_t count)
         const fake_movie *m = &movies[i];
         long long id = m->id ? m->id : (long long)i + 1;
         char *sort = m->sort_title ? bs_xstrdup(m->sort_title) : lowered(m->title);
-        char media[96] = "";
+        char media[192] = "", range[96] = "";
+        if (m->dynamic_range)
+            snprintf(range, sizeof range, ",\"videoDynamicRangeType\":\"%s\"", m->dynamic_range);
         if (m->fps > 0)
-            snprintf(media, sizeof media, ",\"mediaInfo\":{\"videoCodec\":\"x265\",\"videoFps\":%g}", m->fps);
+            snprintf(media, sizeof media, ",\"mediaInfo\":{\"videoCodec\":\"x265\",\"videoFps\":%g%s}", m->fps,
+                     range);
         char *file = m->file ? bs_xasprintf(",\"movieFile\":{\"id\":%lld,\"movieId\":%lld,\"path\":\"%s\","
                                             "\"size\":%lld,\"dateAdded\":\"%s\"%s}",
                                             id * 10, id, m->file, m->size, m->date_added ? m->date_added : "", media)

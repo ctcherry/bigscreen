@@ -51,8 +51,9 @@ typedef struct bs_display_os_info {
     char id[BS_DISPLAY_NAME_MAX];   /* unique among the Displays attached (above) */
     char name[BS_DISPLAY_NAME_MAX]; /* for people: the log and the marker; "" if the OS gives none */
     char description[128];          /* make and model, for the log */
-    bs_display_os_mode current;
+    bs_display_os_mode current;     /* with its hdr and wcg where the OS says (KDE) */
     size_t mode_count;              /* 0 when the backend didn't list them (Windows) */
+    bool hdr_capable;               /* set_mode can turn its HDR on and off (ticket 03; KDE only) */
 } bs_display_os_info;
 
 /* ---- The answer queue (shared, answers.c) ------------------------------------ */
@@ -119,11 +120,14 @@ bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_displ
  * none. */
 bool bs_display_os_find_mode(bs_display_os *os, const char *display, const bs_display_os_mode *want,
                              bs_display_os_mode *out);
-/* Asks for `mode` (as find_mode picks it). The request id, or 0. */
+/* Asks for `mode` (as find_mode picks it), and its hdr and wcg unless
+ * KEEP (only on an hdr_capable Display; 0 otherwise). The request id, or
+ * 0. */
 uint32_t bs_display_os_set_mode(bs_display_os *os, const char *display, const bs_display_os_mode *mode);
 /* Puts the Display back to its desktop mode. `old` is the mode the marker
- * recorded: the Wayland backend asks for it; an OS that keeps the desktop
- * mode itself (Windows' registry mode) may ignore it. The request id, or 0. */
+ * recorded, with the HDR and WCG to put back (KEEP: leave them): the
+ * Wayland backend asks for it; an OS that keeps the desktop mode itself
+ * (Windows' registry mode) may ignore it. The request id, or 0. */
 uint32_t bs_display_os_restore_desktop(bs_display_os *os, const char *display, const bs_display_os_mode *old);
 
 /* Reads in what has arrived, without blocking, into the answer queue; with

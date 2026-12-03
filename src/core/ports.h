@@ -342,10 +342,22 @@ typedef struct bs_player_event {
 
 /* ---- Display Mode Switcher ------------------------------------------------- */
 
+typedef enum bs_display_hdr {
+    BS_DISPLAY_HDR_KEEP = 0, /* in a request: leave it; from current_mode: not known */
+    BS_DISPLAY_HDR_OFF,
+    BS_DISPLAY_HDR_ON,
+} bs_display_hdr;
+
 typedef struct bs_display_mode {
     int width;
     int height;
     double refresh_hz;
+    /* Appended by HDR output's ticket 03 (ADR 0014): the Display's HDR
+     * (current_mode: its state, KEEP where the OS doesn't say; a request:
+     * what to set it to, KEEP leaves it, in the same change as the rate),
+     * and whether the adapter can set it (current_mode only). */
+    bs_display_hdr hdr;
+    bool hdr_capable;
 } bs_display_mode;
 
 /*

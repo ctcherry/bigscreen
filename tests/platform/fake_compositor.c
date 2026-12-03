@@ -33,6 +33,7 @@ typedef struct fc_out {
     size_t mode_count;
     int current;
     struct wl_global *global; /* FC_KDE_GLOBALS */
+    bool hdr_capable, hdr, wcg; /* KDE device v3+: capabilities, high_dynamic_range, wide_color_gamut */
 } fc_out;
 
 /* One client's view of one output: its device (KDE) or head (wlr), and
@@ -59,6 +60,7 @@ typedef struct fc_cfg {
     struct wl_resource *res;
     int output, mode;
     uint32_t serial;              /* wlr: the serial the client created it with */
+    int hdr, wcg;                 /* KDE: set_high_dynamic_range / set_wide_color_gamut; -1 = not sent */
     bool named[FC_MAX_OUTPUTS];   /* wlr: heads enabled or disabled in it */
 } fc_cfg;
 
@@ -214,6 +216,17 @@ static void send_current(fc_dev *d)
 /* Everything a newly made device or head says of itself, in KWin's order
  * (outputdevice_v2.cpp): geometry, name, the modes, current_mode, enabled,
  * priority, done. */
+/* KDE device v3+: what HDR the output can do and has. */
+static void send_hdr(fc_dev *d)
+{
+    const fc_out *o = &d->c->outs[d->output];
+    if (d->wlr || (uint32_t)wl_resource_get_version(d->res) < KDE_OUTPUT_DEVICE_V2_HIGH_DYNAMIC_RANGE_SINCE_VERSION)
+        return;
+    kde_output_device_v2_send_capabilities(d->res, o->hdr_capable ? 0x8 | 0x10 : 0);
+    kde_output_device_v2_send_high_dynamic_range(d->res, o->hdr);
+    kde_output_device_v2_send_wide_color_gamut(d->res, o->wcg);
+}
+
 static void dev_describe(fc_dev *d)
 {
     const fc_out *o = &d->c->outs[d->output];
@@ -242,6 +255,7 @@ static void dev_describe(fc_dev *d)
     kde_output_device_v2_send_enabled(d->res, o->current >= 0);
     if (v >= KDE_OUTPUT_DEVICE_V2_PRIORITY_SINCE_VERSION)
         kde_output_device_v2_send_priority(d->res, o->priority);
+    send_hdr(d);
     kde_output_device_v2_send_done(d->res);
 }
 
@@ -319,6 +333,18 @@ static void cfg_destroyed(struct wl_resource *res)
 
 static void cfg_destroy(struct wl_client *client, struct wl_resource *res) { wl_resource_destroy(res); }
 
+static void kde_cfg_hdr(struct wl_client *client, struct wl_resource *res, struct wl_resource *device, uint32_t on)
+{
+    fc_cfg *cfg = wl_resource_get_user_data(res);
+    cfg->hdr = on != 0;
+}
+
+static void kde_cfg_wcg(struct wl_client *client, struct wl_resource *res, struct wl_resource *device, uint32_t on)
+{
+    fc_cfg *cfg = wl_resource_get_user_data(res);
+    cfg->wcg = on != 0;
+}
+
 static void kde_cfg_mode(struct wl_client *client, struct wl_resource *res, struct wl_resource *device,
                          struct wl_resource *mode)
 {
@@ -357,6 +383,15 @@ static void answer_cfg(fc *c, fc_cfg *cfg, fc_answer answer, const char *reason)
 {
     switch (answer) {
     case FC_APPLIED:
+        if (cfg->output >= 0 && (cfg->hdr >= 0 || cfg->wcg >= 0)) {
+            fc_out *o = &c->outs[cfg->output];
+            if (cfg->hdr >= 0)
+                o->hdr = cfg->hdr;
+            if (cfg->wcg >= 0)
+                o->wcg = cfg->wcg;
+            fc_dev *d;
+            wl_list_for_each(d, &c->devs, link) if (d->output == cfg->output) send_hdr(d);
+        }
         if (cfg->output >= 0 && cfg->mode >= 0) {
             c->outs[cfg->output].current = cfg->mode;
             current_changed(c, cfg->output);
@@ -400,7 +435,7 @@ static void cfg_apply(struct wl_client *client, struct wl_resource *res)
     pthread_mutex_lock(&c->lock);
     if (c->counts.applies < FC_MAX_APPLIES) {
         fc_apply *a = &c->applies[c->counts.applies];
-        *a = (fc_apply){.mode = cfg->mode};
+        *a = (fc_apply){.mode = cfg->mode, .hdr = cfg->hdr, .wcg = cfg->wcg};
         if (cfg->output >= 0) {
             const fc_out *o = &c->outs[cfg->output];
             memcpy(a->output, o->name, sizeof a->output);
@@ -435,6 +470,8 @@ static void cfg_apply(struct wl_client *client, struct wl_resource *res)
 
 static const struct kde_output_configuration_v2_interface kde_cfg_impl = {
     .mode = kde_cfg_mode,
+    .set_high_dynamic_range = kde_cfg_hdr,
+    .set_wide_color_gamut = kde_cfg_wcg,
     .apply = cfg_apply,
     .destroy = cfg_destroy,
 };
@@ -446,6 +483,7 @@ static fc_cfg *cfg_new(fc *c, bool wlr, struct wl_resource *res, const void *imp
     cfg->wlr = wlr;
     cfg->res = res;
     cfg->output = cfg->mode = -1;
+    cfg->hdr = cfg->wcg = -1;
     wl_resource_set_implementation(res, impl, cfg, cfg_destroyed);
     return cfg;
 }
@@ -911,6 +949,34 @@ static void do_set_current(fc *c, void *arg)
     mode_args *a = arg;
     c->outs[a->output].current = a->mode;
     current_changed(c, a->output);
+}
+
+typedef struct hdr_args {
+    int output;
+    bool capable, hdr, wcg;
+} hdr_args;
+
+static void do_output_hdr(fc *c, void *arg)
+{
+    hdr_args *a = arg;
+    fc_out *o = &c->outs[a->output];
+    o->hdr_capable = a->capable;
+    o->hdr = a->hdr;
+    o->wcg = a->wcg;
+    fc_dev *d;
+    wl_list_for_each(d, &c->devs, link)
+    {
+        if (d->output != a->output || d->wlr)
+            continue;
+        send_hdr(d);
+        kde_output_device_v2_send_done(d->res);
+    }
+}
+
+void fc_output_hdr(fc *c, int output, bool capable, bool hdr, bool wcg)
+{
+    hdr_args a = {output, capable, hdr, wcg};
+    fc_run(c, do_output_hdr, &a);
 }
 
 void fc_output_set_current(fc *c, int output, int mode)
