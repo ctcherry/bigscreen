@@ -63,6 +63,7 @@ typedef struct bs_playback_config {
     int64_t relock_delay_59_60_ms; /* between 59.94 and 60 */
     int cache_mb;                  /* mpv's read-ahead cache, MiB; 0 = mpv's own (cache=auto) */
     bool hdr_output; /* HDR films go out as HDR10 where the desktop is in HDR (.scratch/hdr-output) */
+    bool hdr_switching; /* turn the Display's HDR on for an HDR film, and back (ticket 03) */
 } bs_playback_config;
 
 /* [ui] (Windows tickets 33 and 34). */

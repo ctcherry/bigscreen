@@ -96,12 +96,13 @@ bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_displ
      * the backstop then says it isn't connected. */
     if (!bs_display_output_find(os->d, display, &o) || !o.enabled || o.current < 0)
         return false;
-    *out = (bs_display_os_info){.mode_count = o.mode_count};
+    *out = (bs_display_os_info){.mode_count = o.mode_count, .hdr_capable = o.hdr_capable};
     snprintf(out->id, sizeof out->id, "%s", o.name); /* the output name is both */
     snprintf(out->name, sizeof out->name, "%s", o.name);
     snprintf(out->description, sizeof out->description, "%s", o.description);
     const bs_display_os_mode *m = &o.modes[o.current];
-    out->current = (bs_display_os_mode){.width = m->width, .height = m->height, .refresh_mhz = m->refresh_mhz};
+    out->current = (bs_display_os_mode){
+        .width = m->width, .height = m->height, .refresh_mhz = m->refresh_mhz, .hdr = o.hdr, .wcg = o.wcg};
     return true;
 }
 
@@ -123,7 +124,8 @@ static size_t take_results(bs_display_os *os);
 
 uint32_t bs_display_os_set_mode(bs_display_os *os, const char *display, const bs_display_os_mode *mode)
 {
-    uint32_t id = bs_display_request_mode(os->d, display, mode->width, mode->height, mode->refresh_mhz);
+    uint32_t id =
+        bs_display_request(os->d, display, mode->width, mode->height, mode->refresh_mhz, mode->hdr, mode->wcg);
     /* The request reads what has arrived first (ticket 128), and that may
      * be our output going away, after which it asks nothing. The socket is
      * then empty, so the watcher won't wake for it (Codex R2N-1): queue it

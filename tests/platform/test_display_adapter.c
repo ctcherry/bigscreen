@@ -47,6 +47,7 @@ static struct fake {
     int wake_after_ms;    /* the last bs_display_os_wake_after */
     const char *lost_reason;
     bool refuse;          /* set_mode and restore_desktop ask nothing */
+    bool hdr_capable;     /* HDR output's ticket 03: the Display can turn HDR on (current.hdr/wcg its state) */
     bool next_fails;      /* the next answer is "failed" */
     bool gone;            /* the Display is unplugged (ticket 17) */
     bool reads_on_change; /* gone/back found by reading again when told (Windows, ticket 18) */
@@ -117,11 +118,11 @@ static void fake_reset(void)
     fake = (struct fake){
         .can_switch = true,
         .name = "HDMI-A-2",
-        .current = {3840, 2160, 60000, false, false},
-        .modes = {{3840, 2160, 60000, false, false},
-                  {3840, 2160, 59940, false, false},
-                  {3840, 2160, 24000, false, false},
-                  {3840, 2160, 23976, false, false}},
+        .current = {.width = 3840, .height = 2160, .refresh_mhz = 60000, .preferred = false, .interlaced = false},
+        .modes = {{.width = 3840, .height = 2160, .refresh_mhz = 60000, .preferred = false, .interlaced = false},
+                  {.width = 3840, .height = 2160, .refresh_mhz = 59940, .preferred = false, .interlaced = false},
+                  {.width = 3840, .height = 2160, .refresh_mhz = 24000, .preferred = false, .interlaced = false},
+                  {.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false}},
         .mode_count = 4,
         .next_id = 1,
     };
@@ -214,7 +215,7 @@ bool bs_display_os_current_mode(bs_display_os *os, const char *display, bs_displ
     if (!names_ours(display))
         return false;
     int slot = slot_of(display);
-    *out = (bs_display_os_info){.current = fake.current, .mode_count = fake.mode_count};
+    *out = (bs_display_os_info){.current = fake.current, .mode_count = fake.mode_count, .hdr_capable = fake.hdr_capable};
     snprintf(out->id, sizeof out->id, "%s", slot_id(slot));
     snprintf(out->name, sizeof out->name, "%s", slot_name(slot));
     snprintf(out->description, sizeof out->description, "Fake TV");
@@ -249,8 +250,14 @@ static uint32_t asked(const char *display, const bs_display_os_mode *mode)
         return id;
     bool applied = !fake.next_fails;
     fake.next_fails = false;
-    if (applied)
+    if (applied) {
+        bs_display_os_mode was = fake.current;
         fake.current = *mode;
+        if (!mode->hdr)
+            fake.current.hdr = was.hdr; /* KEEP leaves it */
+        if (!mode->wcg)
+            fake.current.wcg = was.wcg;
+    }
     if (fake.silent)
         return id;
     bs_display_answer a = {.id = id, .applied = applied};
@@ -388,8 +395,8 @@ static void hotplug(bool back, const char *display)
     bs_display_answers_push(fake.answers, &a);
 }
 
-static const bs_display_mode FILM = {3840, 2160, 23.976};
-static const bs_display_mode DESKTOP = {3840, 2160, 60};
+static const bs_display_mode FILM = {.width = 3840, .height = 2160, .refresh_hz = 23.976};
+static const bs_display_mode DESKTOP = {.width = 3840, .height = 2160, .refresh_hz = 60};
 
 /* ---- The marker rules ------------------------------------------------------- */
 
@@ -417,7 +424,7 @@ static void test_a_switch_writes_the_display_and_old_mode_before_asking(void)
     CHECK_INT(w.applied, 1);
     CHECK(exists(w.marker)); /* switched: the marker stays until the restore */
     /* A second switch keeps the mode from before the first. */
-    bs_display_mode pal = {3840, 2160, 24};
+    bs_display_mode pal = {.width = 3840, .height = 2160, .refresh_hz = 24};
     CHECK(w.port->request_mode(w.port->self, &pal));
     drain(&w);
     CHECK_INT(bs_display_marker_read(w.marker, &m), 0);
@@ -428,6 +435,60 @@ static void test_a_switch_writes_the_display_and_old_mode_before_asking(void)
     CHECK_INT((int)drain(&w), 1);
     CHECK(!exists(w.marker));
     CHECK_INT(fake.current.refresh_mhz, 60000);
+    world_end(&w);
+}
+
+/* HDR output's ticket 03: turning HDR on records the HDR and WCG to put
+ * back, also into a marker an earlier rate switch wrote (keeping its
+ * mode); the restore puts both back. HDR alone is a switch too. */
+static void test_turning_hdr_on_records_it_in_the_marker_and_the_restore_puts_it_back(void)
+{
+    fake_reset();
+    fake.hdr_capable = true;
+    fake.current.hdr = BS_DISPLAY_FLAG_OFF;
+    fake.current.wcg = BS_DISPLAY_FLAG_OFF;
+    world w;
+    world_begin(&w);
+    world_create(&w);
+    bs_display_mode now;
+    CHECK(w.port->current_mode(w.port->self, &now));
+    CHECK(now.hdr_capable);
+    CHECK_INT(now.hdr, BS_DISPLAY_HDR_OFF);
+    /* A rate switch first: no HDR in the marker. */
+    CHECK(w.port->request_mode(w.port->self, &FILM));
+    CHECK_INT(fake.last_asked.hdr, BS_DISPLAY_FLAG_KEEP);
+    drain(&w);
+    bs_display_marker m;
+    CHECK_INT(bs_display_marker_read(w.marker, &m), 0);
+    CHECK_INT(m.hdr, BS_DISPLAY_FLAG_KEEP);
+    /* Then HDR on alone, at the rate it has: the marker gains it. */
+    bs_display_mode hdr_on = FILM;
+    hdr_on.hdr = BS_DISPLAY_HDR_ON;
+    CHECK(w.port->request_mode(w.port->self, &hdr_on));
+    CHECK_INT(fake.last_asked.hdr, BS_DISPLAY_FLAG_ON);
+    CHECK_INT(fake.last_asked.refresh_mhz, 23976);
+    drain(&w);
+    CHECK_INT(bs_display_marker_read(w.marker, &m), 0);
+    CHECK_INT(m.refresh_mhz, 60000); /* the mode from before the first switch */
+    CHECK_INT(m.hdr, BS_DISPLAY_FLAG_OFF);
+    CHECK_INT(m.wcg, BS_DISPLAY_FLAG_OFF);
+    CHECK_INT(fake.current.hdr, BS_DISPLAY_FLAG_ON);
+    /* As KWin may: WCG went on with HDR. The restore puts both back. */
+    fake.current.wcg = BS_DISPLAY_FLAG_ON;
+    bs_display_mode back = DESKTOP;
+    back.hdr = BS_DISPLAY_HDR_OFF;
+    CHECK(w.port->restore_mode(w.port->self, &back));
+    CHECK_INT(fake.last_asked.hdr, BS_DISPLAY_FLAG_OFF);
+    CHECK_INT(fake.last_asked.wcg, BS_DISPLAY_FLAG_OFF);
+    drain(&w);
+    CHECK(!exists(w.marker));
+    CHECK_INT(fake.current.hdr, BS_DISPLAY_FLAG_OFF);
+    CHECK_INT(fake.current.refresh_mhz, 60000);
+    /* A Display that can't: HDR is dropped, and HDR alone asks nothing. */
+    fake.hdr_capable = false;
+    bs_display_mode just_hdr = DESKTOP;
+    just_hdr.hdr = BS_DISPLAY_HDR_ON;
+    CHECK(!w.port->request_mode(w.port->self, &just_hdr));
     world_end(&w);
 }
 
@@ -470,7 +531,7 @@ static void test_no_switch_and_no_marker_when_the_mode_is_already_set_or_missing
     world_begin(&w);
     world_create(&w);
     CHECK(!w.port->request_mode(w.port->self, &DESKTOP)); /* already there */
-    bs_display_mode none = {1920, 1080, 50};
+    bs_display_mode none = {.width = 1920, .height = 1080, .refresh_hz = 50};
     CHECK(!w.port->request_mode(w.port->self, &none)); /* no such mode */
     CHECK_INT(fake.sets, 0);
     CHECK(!exists(w.marker));
@@ -760,7 +821,7 @@ static void test_settle_keeps_the_marker_when_a_switch_got_no_answer_and_no_mode
     CHECK_INT(log_seen, 1);
     CHECK_INT(fake.restores, 0);
     /* The held switch applies after all: the marker still puts it back. */
-    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false};
     bs_display_marker m = {0};
     CHECK_INT(bs_display_marker_read(w.marker, &m), 0);
     CHECK_INT(m.refresh_mhz, 60000);
@@ -824,7 +885,7 @@ static void test_a_later_answer_ends_the_doubt_about_an_unanswered_switch(void)
     CHECK_INT(w.applied, 1);
     /* The Household puts it back by hand: the Display reports the desktop
      * mode, and the backstop deletes the marker. */
-    fake.current = (bs_display_os_mode){3840, 2160, 60000, false, false};
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 60000, .preferred = false, .interlaced = false};
     watch_log("a switch got no answer; the marker stays");
     bs_display_adapter_settle(w.a);
     CHECK(!exists(w.marker));
@@ -865,7 +926,7 @@ static void a_restore_after_an_unanswered_switch(bool fails)
     CHECK_INT(log_seen, 1);
     CHECK_INT(fake.restores, 1); /* Stop's only */
     /* The held switch applies after all: the marker still puts it back. */
-    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false};
     bs_display_marker m = {0};
     CHECK_INT(bs_display_marker_read(w.marker, &m), 0);
     CHECK_INT(m.refresh_mhz, 60000);
@@ -930,7 +991,7 @@ static void test_an_answered_restore_ends_the_doubt_about_an_unanswered_switch(v
     CHECK_INT((int)drain(&w), 1);
     CHECK_INT(w.applied, 2);
     CHECK(exists(w.marker));
-    fake.current = (bs_display_os_mode){3840, 2160, 60000, false, false};
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 60000, .preferred = false, .interlaced = false};
     watch_log("a switch got no answer; the marker stays");
     bs_display_adapter_settle(w.a);
     CHECK(!exists(w.marker));
@@ -955,7 +1016,7 @@ static void test_destroy_after_settle_leaves_a_newer_instances_marker(void)
     /* The newer instance switches and writes its marker. */
     bs_display_marker m = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
     CHECK_INT(bs_display_marker_write(w.marker, &m), 0);
-    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false};
     bs_display_adapter_destroy(w.a);
     w.a = NULL;
     CHECK(exists(w.marker));
@@ -969,7 +1030,7 @@ static void test_destroy_after_settle_leaves_a_newer_instances_marker(void)
 static void test_the_next_start_restores_a_leftover_marker(void)
 {
     fake_reset();
-    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false}; /* left switched by a crash */
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false}; /* left switched by a crash */
     world w;
     world_begin(&w);
     bs_display_marker m = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
@@ -1001,19 +1062,19 @@ static void test_the_backstop_over_a_fake_backend(void)
     CHECK(!exists(path));
 
     /* Switched: put back, answered at once or on the next pump. */
-    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false};
     CHECK_INT(bs_display_marker_write(path, &m), 0);
     CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_DONE);
     CHECK_CONTAINS(detail, "put HDMI-A-2 back to 3840x2160@60.000 Hz");
     CHECK(!exists(path));
     fake.sync = true;
-    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false};
     CHECK_INT(bs_display_marker_write(path, &m), 0);
     CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_DONE);
     CHECK(!exists(path));
 
     /* Refused, or no answer: the marker stays. */
-    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false};
     CHECK_INT(bs_display_marker_write(path, &m), 0);
     fake.next_fails = true;
     CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_FAILED);
@@ -1136,7 +1197,7 @@ static void test_displays_changed_reads_again_and_drains_gone_and_back(void)
 static int test_wakes;
 static void test_wake(void) { test_wakes++; }
 
-static const bs_display_os_mode OS_DESKTOP = {3840, 2160, 60000, false, false};
+static const bs_display_os_mode OS_DESKTOP = {.width = 3840, .height = 2160, .refresh_mhz = 60000, .preferred = false, .interlaced = false};
 
 /* Windows: the TV behind the AVR came back on and Windows put the output
  * back to 60 Hz, the Display present all along. The adapter reads its
@@ -1356,7 +1417,7 @@ static void test_the_backstop_finds_a_markers_display_by_device_else_by_name(voi
     fake.windows_ids = true;
     fake.name = "SONY TV";
     fake.other = "SONY TV";
-    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false};
     world w;
     world_begin(&w);
     bs_display_marker m = {.display = "SONY TV", .device = "\\\\.\\DISPLAY2", .width = 3840, .height = 2160,
@@ -1372,7 +1433,7 @@ static void test_the_backstop_finds_a_markers_display_by_device_else_by_name(voi
     fake.windows_ids = true;
     fake.name = "SONY TV";
     fake.other = "SONY TV";
-    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false};
     world_begin(&w);
     write_text(w.marker, "version=1\ndisplay=sony tv\nwidth=3840\nheight=2160\nrefresh_mhz=60000\n");
     world_create(&w);
@@ -1385,7 +1446,7 @@ static void test_the_backstop_finds_a_markers_display_by_device_else_by_name(voi
     fake_reset();
     fake.windows_ids = true;
     fake.name = "SONY TV";
-    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false};
     world_begin(&w);
     bs_display_marker moved = {.display = "SONY TV", .device = "\\\\.\\DISPLAY7", .width = 3840, .height = 2160,
                                .refresh_mhz = 60000};
@@ -1448,7 +1509,7 @@ static void test_the_backstop_on_return_restores_or_deletes_the_marker(void)
     /* Came back at the desktop mode ("already"). */
     CHECK(w.port->request_mode(w.port->self, &FILM));
     drain(&w);
-    fake.current = (bs_display_os_mode){3840, 2160, 60000, false, false};
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 60000, .preferred = false, .interlaced = false};
     int restores = fake.restores;
     CHECK(!w.port->backstop(w.port->self, &from, &to));
     CHECK_INT(fake.restores, restores);
@@ -1470,7 +1531,7 @@ static void test_an_old_format_marker_is_still_honoured(void)
     char *path = bs_display_marker_path(dir);
     char detail[256];
 
-    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false};
     write_text(path, "# bigscreen: the display mode to put back (ADR 0006)\n"
                      "version=1\noutput=HDMI-A-2\nwidth=3840\nheight=2160\nrefresh_mhz=60000\n");
     CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_DONE);
@@ -1478,7 +1539,7 @@ static void test_an_old_format_marker_is_still_honoured(void)
     CHECK_INT(fake.current.refresh_mhz, 60000);
     CHECK(!exists(path));
 
-    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false};
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false};
     write_text(path, "version=1\nwidth=3840\nheight=2160\nrefresh_mhz=60000\n");
     CHECK_INT(bs_display_restore_marker(os, &q, path, 100, detail, sizeof detail), BS_DISPLAY_RESTORE_DONE);
     CHECK_STR(fake.last_display, ""); /* the default Display */
@@ -1571,7 +1632,7 @@ static void test_every_entry_point_joins_the_helper_first(void)
 static void test_with_a_marker_the_backstop_runs_before_create_beside_returns(void)
 {
     fake_reset();
-    fake.current = (bs_display_os_mode){3840, 2160, 23976, false, false}; /* left switched by a crash */
+    fake.current = (bs_display_os_mode){.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false}; /* left switched by a crash */
     world w;
     world_begin(&w);
     bs_display_marker m = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000};
@@ -1670,7 +1731,7 @@ static void test_a_switch_that_never_happened_counts_as_failed_and_keeps_its_mar
     CHECK_INT(w.failed, 1);
     CHECK(exists(w.marker));
     fake.drop = false;
-    bs_display_mode pal = {3840, 2160, 24};
+    bs_display_mode pal = {.width = 3840, .height = 2160, .refresh_hz = 24};
     CHECK(w.port->request_mode(w.port->self, &pal));
     CHECK_INT(fake.sets, 2);
     bs_display_marker m;
@@ -1991,6 +2052,7 @@ int main(void)
     RUN(test_every_request_sent_is_counted_on_its_answer_line);
     RUN(test_a_put_back_at_startup_is_counted);
     RUN(test_a_switch_writes_the_display_and_old_mode_before_asking);
+    RUN(test_turning_hdr_on_records_it_in_the_marker_and_the_restore_puts_it_back);
     RUN(test_a_marker_that_cannot_be_written_refuses_the_switch);
     RUN(test_a_failed_switch_deletes_the_marker_it_wrote);
     RUN(test_no_switch_and_no_marker_when_the_mode_is_already_set_or_missing);

@@ -270,6 +270,15 @@ bool bs_library_episode_file(sqlite3 *db, const char *key, char **path);
  * before mpv has opened it. 0 when unknown. */
 double bs_library_file_fps(sqlite3 *db, bool episode, const char *key);
 
+/* HDR output's ticket 03: whether Radarr's or Sonarr's
+ * mediaInfo.videoDynamicRangeType names an HDR file, so the display's HDR
+ * can go on with the early switch. 1 HDR ("HDR10", "HDR10Plus", "PQ",
+ * "HLG", "DV HDR10", ...), 0 SDR ("" or "DV SDR"), -1 unknown (NULL, or
+ * "DV" alone: Dolby Vision with no HDR10 base layer; mpv's first frame
+ * decides). */
+int bs_library_dynamic_range_hdr(const char *type);
+int bs_library_file_hdr(sqlite3 *db, bool episode, const char *key);
+
 /* The Series an Episode key belongs to ("tvdb:81189:ep:349232" ->
  * "tvdb:81189"), malloc'd; NULL if it isn't an Episode key. */
 char *bs_library_series_key_of(const char *episode_key);

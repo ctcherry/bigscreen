@@ -48,20 +48,37 @@ static bs_display_restore restore_marker(bs_display_os *os, bs_display_answers *
                  name);
         return BS_DISPLAY_RESTORE_FAILED;
     }
-    const bs_display_os_mode old = {.width = m.width, .height = m.height, .refresh_mhz = m.refresh_mhz};
+    const bs_display_os_mode old = {
+        .width = m.width, .height = m.height, .refresh_mhz = m.refresh_mhz, .hdr = m.hdr, .wcg = m.wcg};
+    /* HDR (ticket 03): a flag the marker records counts where the Display
+     * says its state; one it can't set any more is left as it is. */
+    bool flags_ok = (!old.hdr || !info.current.hdr || info.current.hdr == old.hdr) &&
+                    (!old.wcg || !info.current.wcg || info.current.wcg == old.wcg);
+    bs_display_os_mode ask = old;
+    if (!info.hdr_capable) {
+        ask.hdr = ask.wcg = BS_DISPLAY_FLAG_KEEP;
+        flags_ok = true;
+    }
+    if (ask.hdr == info.current.hdr)
+        ask.hdr = BS_DISPLAY_FLAG_KEEP; /* only what differs */
+    if (ask.wcg == info.current.wcg)
+        ask.wcg = BS_DISPLAY_FLAG_KEEP;
+    char hdr_note[24] = "";
+    if (old.hdr)
+        snprintf(hdr_note, sizeof hdr_note, ", HDR %s", old.hdr == BS_DISPLAY_FLAG_ON ? "on" : "off");
     if (info.current.width == old.width && info.current.height == old.height &&
-        info.current.refresh_mhz == old.refresh_mhz) {
+        info.current.refresh_mhz == old.refresh_mhz && flags_ok) {
         if (unsure) {
             snprintf(detail, detail_size, "%s reports %dx%d@%.3f Hz, but a switch got no answer; the marker stays",
                      name, (int)m.width, (int)m.height, m.refresh_mhz / 1000.0);
             return BS_DISPLAY_RESTORE_FAILED;
         }
         bs_display_marker_remove(path);
-        snprintf(detail, detail_size, "%s is already at %dx%d@%.3f Hz; marker deleted", name, (int)m.width,
-                 (int)m.height, m.refresh_mhz / 1000.0);
+        snprintf(detail, detail_size, "%s is already at %dx%d@%.3f Hz%s; marker deleted", name, (int)m.width,
+                 (int)m.height, m.refresh_mhz / 1000.0, hdr_note);
         return BS_DISPLAY_RESTORE_ALREADY;
     }
-    uint32_t id = bs_display_os_restore_desktop(os, display, &old);
+    uint32_t id = bs_display_os_restore_desktop(os, display, &ask);
     if (!id) {
         snprintf(detail, detail_size, "can't put %s back to %dx%d@%.3f Hz (no such mode, or the compositor can't "
                  "switch); the marker stays", name, (int)m.width, (int)m.height, m.refresh_mhz / 1000.0);
@@ -71,8 +88,8 @@ static bs_display_restore restore_marker(bs_display_os *os, bs_display_answers *
     int rc = bs_display_wait_answer(os, answers, id, timeout_ms, &answer);
     if (rc == 1) {
         bs_display_marker_remove(path);
-        snprintf(detail, detail_size, "put %s back to %dx%d@%.3f Hz; marker deleted", name, (int)m.width,
-                 (int)m.height, m.refresh_mhz / 1000.0);
+        snprintf(detail, detail_size, "put %s back to %dx%d@%.3f Hz%s; marker deleted", name, (int)m.width,
+                 (int)m.height, m.refresh_mhz / 1000.0, hdr_note);
         return BS_DISPLAY_RESTORE_DONE;
     }
     snprintf(detail, detail_size, "putting %s back to %dx%d@%.3f Hz %s%s%s; the marker stays", name, (int)m.width,

@@ -20,9 +20,16 @@ char *bs_display_marker_path(const char *cache_dir)
 
 char *bs_display_marker_format(const bs_display_marker *m)
 {
-    char buf[512], device[BS_DISPLAY_NAME_MAX + 8] = "";
+    char buf[512], device[BS_DISPLAY_NAME_MAX + 8] = "", flags[32] = "";
     if (m->device[0])
         snprintf(device, sizeof device, "device=%s\n", m->device);
+    if (m->hdr || m->wcg) {
+        int k = 0;
+        if (m->hdr)
+            k += snprintf(flags + k, sizeof flags - (size_t)k, "hdr=%s\n", m->hdr == BS_DISPLAY_FLAG_ON ? "on" : "off");
+        if (m->wcg)
+            snprintf(flags + k, sizeof flags - (size_t)k, "wcg=%s\n", m->wcg == BS_DISPLAY_FLAG_ON ? "on" : "off");
+    }
     int n = snprintf(buf, sizeof buf,
                      "# bigscreen: the display mode to put back (ADR 0006)\n"
                      "version=1\n"
@@ -30,8 +37,9 @@ char *bs_display_marker_format(const bs_display_marker *m)
                      "%s"
                      "width=%d\n"
                      "height=%d\n"
-                     "refresh_mhz=%d\n",
-                     m->display, device, (int)m->width, (int)m->height, (int)m->refresh_mhz);
+                     "refresh_mhz=%d\n"
+                     "%s",
+                     m->display, device, (int)m->width, (int)m->height, (int)m->refresh_mhz, flags);
     char *out = malloc((size_t)n + 1);
     if (!out)
         abort();
@@ -96,6 +104,14 @@ int bs_display_marker_parse(const char *text, bs_display_marker *out)
         } else if (strcmp(key, "refresh_mhz") == 0) {
             if (!(refresh = parse_int(value, &out->refresh_mhz)))
                 return EINVAL;
+        } else if (strcmp(key, "hdr") == 0 || strcmp(key, "wcg") == 0) {
+            uint8_t v = strcmp(value, "on") == 0    ? BS_DISPLAY_FLAG_ON
+                        : strcmp(value, "off") == 0 ? BS_DISPLAY_FLAG_OFF
+                                                    : BS_DISPLAY_FLAG_KEEP; /* unreadable: leave it */
+            if (key[0] == 'h')
+                out->hdr = v;
+            else
+                out->wcg = v;
         }
     }
     if (!version || !width || !height || !refresh || out->width <= 0 || out->height <= 0 || out->refresh_mhz <= 0)

@@ -57,3 +57,8 @@ Two names above are stale. The Supervisor's code is no longer `src/cli/superviso
 The adapter gives a request 12 s, which is after the core's 10 s hold has given up. With no answer by then it reads the Display's mode: at the mode asked for, the request counts as applied; otherwise as failed. No answer never deletes a marker. If the display library's own connection is lost, the adapter closes it and opens a new one, once per run, on the loop thread; a second loss ends refresh-rate switching until the next start. The Supervisor always opens its own connection, so its restore is not affected.
 
 The restore paths now run in the test suite against a fake compositor (`tests/platform/fake_compositor.c`): the library, the backend's pump and watcher, the adapter over them, the Supervisor after a killed app, and the app's start-up backstop.
+
+## Amendment: the marker also puts HDR back (HDR output's ticket 03, ADR 0014)
+
+With `[playback] hdr_switching`, bigscreen turns the Display's HDR on for an HDR film, in the same KDE configuration as the refresh-rate switch. Before the first HDR change the marker records the output's HDR and wide colour gamut as `hdr=` and `wcg=` lines (on or off), keeping the mode an earlier rate switch recorded. Every restore, the app's or the Supervisor's or the next start's, puts back what is recorded, only what differs, in one configuration with the mode. A marker without those lines (from before, or from a switch of the rate alone) leaves HDR as it is, and older readers ignore the lines. The backstop counts the Display as "already back" only when the recorded HDR matches too.
+

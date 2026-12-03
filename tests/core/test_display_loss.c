@@ -25,8 +25,8 @@
 #define FILM 24000.0 / 1001.0
 #define NO_ROW -2
 
-static const bs_display_mode DESKTOP = {3840, 2160, 60.0};
-static const bs_display_mode FILM_MODE = {3840, 2160, 23.976};
+static const bs_display_mode DESKTOP = {.width = 3840, .height = 2160, .refresh_hz = 60.0};
+static const bs_display_mode FILM_MODE = {.width = 3840, .height = 2160, .refresh_hz = 23.976};
 
 /* ---- Driving it ------------------------------------------------------------ */
 

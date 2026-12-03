@@ -717,7 +717,7 @@ void bs_pb_overlay_build_model(const bs_playback *p, bs_screen_model *model, bs_
             bs_model_item_set_line(item, 0, "%s", bs_pb_autoplay_button_label(p)); /* or "S3·E1" (ticket 14) */
             break;
         case BTN_HDR:
-            bs_model_item_set_line(item, 0, "%s", p->hdr_on ? "HDR On" : "HDR Off");
+            bs_model_item_set_line(item, 0, "%s", p->hdr_on ? "HDR: On" : "HDR: Off");
             break;
         }
     }

@@ -40,10 +40,10 @@ static void make_run_dir(void)
 
 /* The TV: 3840x2160 at 60 (preferred), 59.94, 24 and 23.976. */
 static const fc_mode TV[] = {
-    {3840, 2160, 60000, true, false},
-    {3840, 2160, 59940, false, false},
-    {3840, 2160, 24000, false, false},
-    {3840, 2160, 23976, false, false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 60000, .preferred = true, .interlaced = false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 59940, .preferred = false, .interlaced = false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 24000, .preferred = false, .interlaced = false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false},
 };
 
 static fc *start_with(const fc_options *o)
@@ -143,6 +143,63 @@ static void test_the_default_output_is_the_enabled_one_with_the_lowest_priority(
     CHECK_STR(fc_apply_at(c, 0).output, "HDMI-A-2");
     CHECK_INT(fc_output_current(c, 0).refresh_mhz, 60000);
     CHECK_INT(fc_output_current(c, 1).refresh_mhz, 23976);
+    bs_display_disconnect(d);
+    fc_stop(c);
+}
+
+/* HDR output's ticket 03: an HDR-capable output reports its HDR, and a
+ * request sets the rate and HDR in one configuration. */
+static void test_hdr_goes_with_the_mode_in_one_configuration(void)
+{
+    fc *c = start(FC_KDE_REGISTRY, 0);
+    fc_output_hdr(c, 0, true, false, true);
+    bs_display *d = connect_ok();
+    bs_display_output o;
+    CHECK(bs_display_output_find(d, NULL, &o));
+    CHECK(o.hdr_capable);
+    CHECK_INT(o.hdr, BS_DISPLAY_FLAG_OFF);
+    CHECK_INT(o.wcg, BS_DISPLAY_FLAG_ON);
+    uint32_t id = bs_display_request(d, NULL, 3840, 2160, 23976, BS_DISPLAY_FLAG_ON, BS_DISPLAY_FLAG_KEEP);
+    bs_display_result r;
+    CHECK_INT(bs_display_wait(d, id, 5000, &r), 1);
+    CHECK_INT(fc_counts_now(c).applies, 1);
+    fc_apply a = fc_apply_at(c, 0);
+    CHECK_INT(a.refresh_mhz, 23976);
+    CHECK_INT(a.hdr, 1);
+    CHECK_INT(a.wcg, -1); /* left alone */
+    fc_sync(c);
+    bs_display_dispatch(d);
+    CHECK(bs_display_output_find(d, NULL, &o));
+    CHECK_INT(o.hdr, BS_DISPLAY_FLAG_ON);
+    /* A plain mode request leaves HDR alone. */
+    id = bs_display_request_mode(d, NULL, 3840, 2160, 60000);
+    CHECK_INT(bs_display_wait(d, id, 5000, &r), 1);
+    CHECK_INT(fc_apply_at(c, 1).hdr, -1);
+    bs_display_disconnect(d);
+    fc_stop(c);
+}
+
+/* HDR is asked only of an output that says it can do it, through a
+ * management that can set it (v4+). */
+static void test_hdr_is_not_asked_of_an_output_that_cant(void)
+{
+    fc *c = start(FC_KDE_REGISTRY, 0);
+    bs_display *d = connect_ok();
+    bs_display_output o;
+    CHECK(bs_display_output_find(d, NULL, &o));
+    CHECK(!o.hdr_capable);
+    CHECK_INT(bs_display_request(d, NULL, 3840, 2160, 23976, BS_DISPLAY_FLAG_ON, BS_DISPLAY_FLAG_KEEP), 0);
+    CHECK_INT(fc_counts_now(c).applies, 0);
+    bs_display_disconnect(d);
+    fc_stop(c);
+
+    c = start_with(&(fc_options){.shape = FC_KDE_REGISTRY, .management_version = 3});
+    fc_output_hdr(c, 0, true, false, false);
+    d = connect_ok();
+    CHECK(bs_display_output_find(d, NULL, &o));
+    CHECK(!o.hdr_capable);
+    CHECK_INT(o.hdr, BS_DISPLAY_FLAG_OFF); /* still reported */
+    CHECK_INT(bs_display_request(d, NULL, 3840, 2160, 23976, BS_DISPLAY_FLAG_ON, BS_DISPLAY_FLAG_KEEP), 0);
     bs_display_disconnect(d);
     fc_stop(c);
 }
@@ -517,9 +574,9 @@ static void test_an_answer_read_with_the_loss_is_still_returned(void)
 
 /* 1080i50 listed before 1080p50, both 1920x1080 at 50 Hz (DC-9). */
 static const fc_mode I50_FIRST[] = {
-    {1920, 1080, 60000, true, false},
-    {1920, 1080, 50000, false, true},
-    {1920, 1080, 50000, false, false},
+    {.width = 1920, .height = 1080, .refresh_mhz = 60000, .preferred = true, .interlaced = false},
+    {.width = 1920, .height = 1080, .refresh_mhz = 50000, .preferred = false, .interlaced = true},
+    {.width = 1920, .height = 1080, .refresh_mhz = 50000, .preferred = false, .interlaced = false},
 };
 
 /* From device version 24 the cvt event's flags mark the interlaced mode,
@@ -690,6 +747,8 @@ int main(void)
     RUN(test_outputs_as_globals_are_listed_and_a_removed_global_is_gone);
     RUN(test_the_default_output_is_the_enabled_one_with_the_lowest_priority);
     RUN(test_a_disabled_output_has_no_current_mode);
+    RUN(test_hdr_goes_with_the_mode_in_one_configuration);
+    RUN(test_hdr_is_not_asked_of_an_output_that_cant);
     RUN(test_an_apply_is_answered_step_by_step);
     RUN(test_failed_carries_the_compositors_reason);
     RUN(test_silence_times_the_wait_out);

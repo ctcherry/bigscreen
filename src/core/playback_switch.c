@@ -41,6 +41,45 @@ static bool same_mode(const bs_display_mode *a, const bs_display_mode *b)
            fabs(a->refresh_hz - b->refresh_hz) <= b->refresh_hz * BS_DISPLAY_RATE_LOOSE;
 }
 
+/* ---- The Display's HDR (HDR output's ticket 03, ADR 0014) ------------------ */
+
+static const char *hdr_word(bs_display_hdr h) { return h == BS_DISPLAY_HDR_ON ? "on" : "off"; }
+
+/* The HDR this session wants the Display in: ON for an HDR file the
+ * window can send as HDR (at the first frame, the Player's hdr_offer;
+ * before it, the catalog's dynamic range), unless the title's HDR item is
+ * off; back to the original for anything else, where bigscreen turned it
+ * on; KEEP when it doesn't care or can't tell yet. Never turns off an HDR
+ * the Household had on. */
+static bs_display_hdr hdr_wanted(const bs_core *core, const bs_playback *p, const bs_display_mode *cur,
+                                 bool first_frame)
+{
+    const bs_config *config = bs_core_config(core);
+    const struct bs_pb_display *d = &p->display;
+    if (!config->playback.hdr_switching || !config->playback.hdr_output || !cur->hdr_capable ||
+        cur->hdr == BS_DISPLAY_HDR_KEEP)
+        return BS_DISPLAY_HDR_KEEP;
+    int hdr_file = first_frame ? (p->hdr_offer ? 1 : 0) : p->file_hdr;
+    if (!first_frame && hdr_file == 1 && d->hdr_unable)
+        hdr_file = -1; /* this window couldn't send it last time: the first frame decides */
+    if (hdr_file < 0)
+        return BS_DISPLAY_HDR_KEEP;
+    if (hdr_file == 1 && p->hdr_on)
+        return BS_DISPLAY_HDR_ON;
+    /* SDR (or the title's HDR off): put back what we turned on. */
+    if (d->switched && d->original.hdr == BS_DISPLAY_HDR_OFF)
+        return BS_DISPLAY_HDR_OFF;
+    return BS_DISPLAY_HDR_KEEP;
+}
+
+/* The change to ask for: hdr_wanted, unless the Display is already so. */
+static bs_display_hdr hdr_change(const bs_core *core, const bs_playback *p, const bs_display_mode *cur,
+                                 bool first_frame)
+{
+    bs_display_hdr want = hdr_wanted(core, p, cur, first_frame);
+    return want != BS_DISPLAY_HDR_KEEP && want != cur->hdr ? want : BS_DISPLAY_HDR_KEEP;
+}
+
 /* ---- The hold screen's art ------------------------------------------------ */
 
 void bs_pb_switch_on_play(bs_core *core, bs_playback *p)
@@ -393,17 +432,24 @@ static void start_at_current_rate(bs_core *core, bs_playback *p, const char *why
 /* Asks the display for `target` Hz (for `fps`), from `cur`, and records the
  * switch in flight. False when it couldn't be asked. */
 static bool ask_switch(bs_core *core, bs_playback *p, const bs_display_mode *cur, double target, double fps,
-                       const char *note)
+                       bs_display_hdr hdr, const char *note)
 {
     struct bs_pb_display *d = &p->display;
     const bs_display_port *port = display_port(core);
-    bs_display_mode want = {.width = cur->width, .height = cur->height, .refresh_hz = target};
+    bs_display_mode want = {.width = cur->width, .height = cur->height, .refresh_hz = target, .hdr = hdr};
     if (!port->request_mode)
         return false;
     /* Before asking: on Windows the switch itself runs inside the request
      * (about a second), and the answer's line says how long it took. */
-    BS_LOG_I("display", "%.3f fps%s: switching %dx%d@%.3f Hz to %.3f Hz", fps, note, cur->width, cur->height,
-             cur->refresh_hz, target);
+    char hdr_note[24] = "";
+    if (hdr != BS_DISPLAY_HDR_KEEP)
+        snprintf(hdr_note, sizeof hdr_note, ", HDR %s", hdr_word(hdr));
+    if (target == cur->refresh_hz)
+        BS_LOG_I("display", "%.3f fps%s: turning HDR %s at %dx%d@%.3f Hz", fps, note, hdr_word(hdr), cur->width,
+                 cur->height, cur->refresh_hz);
+    else
+        BS_LOG_I("display", "%.3f fps%s: switching %dx%d@%.3f Hz to %.3f Hz%s", fps, note, cur->width, cur->height,
+                 cur->refresh_hz, target, hdr_note);
     d->asked_ms = bs_pb_monotonic_now(core);
     release_used(p);
     if (!port->request_mode(port->self, &want))
@@ -415,6 +461,8 @@ static bool ask_switch(bs_core *core, bs_playback *p, const bs_display_mode *cur
     d->pending = BS_PB_DISPLAY_SWITCHING;
     d->from = *cur;
     d->to = want;
+    if (hdr == BS_DISPLAY_HDR_KEEP)
+        d->to.hdr = cur->hdr;
     return true;
 }
 
@@ -422,11 +470,13 @@ static bool ask_switch(bs_core *core, bs_playback *p, const bs_display_mode *cur
  * has no such mode), the next that also plays the content evenly, 50 for
  * 25 say (PB-8). The rate asked for, else 0. */
 static double ask_switch_or_next(bs_core *core, bs_playback *p, const bs_display_mode *cur, double target,
-                                 double fps, const char *note)
+                                 double fps, bs_display_hdr hdr, const char *note)
 {
     double refused[8];
     size_t refused_count = 0;
-    while (!ask_switch(core, p, cur, target, fps, note)) {
+    if (target <= 0) /* HDR alone, at the rate it has */
+        return ask_switch(core, p, cur, cur->refresh_hz, fps, hdr, note) ? cur->refresh_hz : 0;
+    while (!ask_switch(core, p, cur, target, fps, hdr, note)) {
         refused[refused_count++] = target;
         double next = refused_count < sizeof refused / sizeof refused[0]
                           ? bs_display_switch_target_except(cur->refresh_hz, fps, refused, refused_count)
@@ -454,20 +504,18 @@ static void decide(bs_core *core, bs_playback *p)
         start_at_current_rate(core, p, "this display can't switch");
         return;
     }
-    if (!config->playback.refresh_rate_switching) {
-        start_at_current_rate(core, p, "refresh_rate_switching is off");
-        return;
-    }
-    if (p->content_fps <= 0) {
-        start_at_current_rate(core, p, "the frame rate is unknown");
-        return;
-    }
-    double target = bs_display_switch_target(cur.refresh_hz, p->content_fps);
-    if (target <= 0) {
-        char why[96];
+    bs_display_hdr hdr = hdr_change(core, p, &cur, true);
+    double target = 0;
+    char why[96] = "";
+    if (!config->playback.refresh_rate_switching)
+        snprintf(why, sizeof why, "refresh_rate_switching is off");
+    else if (p->content_fps <= 0)
+        snprintf(why, sizeof why, "the frame rate is unknown");
+    else if ((target = bs_display_switch_target(cur.refresh_hz, p->content_fps)) <= 0)
         snprintf(why, sizeof why, "%.3f fps %s %.3f Hz", p->content_fps,
                  bs_display_rate_matches(cur.refresh_hz, p->content_fps) ? "already matches" : "has no better rate than",
                  cur.refresh_hz);
+    if (target <= 0 && hdr == BS_DISPLAY_HDR_KEEP) {
         start_at_current_rate(core, p, why);
         return;
     }
@@ -481,9 +529,11 @@ static void decide(bs_core *core, bs_playback *p)
         p->quiet_wait = true;
         return;
     }
-    if (!ask_switch_or_next(core, p, &cur, target, p->content_fps, "")) {
-        BS_LOG_W("display", "couldn't ask for %dx%d@%.3f Hz for %.3f fps: playing at %.3f Hz", cur.width,
-                 cur.height, target, p->content_fps, cur.refresh_hz);
+    if (!ask_switch_or_next(core, p, &cur, target, p->content_fps, hdr, "")) {
+        BS_LOG_W("display", "couldn't ask for %dx%d@%.3f Hz%s for %.3f fps: playing at %.3f Hz", cur.width,
+                 cur.height, target > 0 ? target : cur.refresh_hz,
+                 hdr == BS_DISPLAY_HDR_KEEP ? "" : hdr == BS_DISPLAY_HDR_ON ? " with HDR on" : " with HDR off",
+                 p->content_fps, cur.refresh_hz);
         start_at_current_rate(core, p, "the switch couldn't be asked for");
         return;
     }
@@ -504,13 +554,16 @@ static void early_switch(bs_core *core, bs_playback *p, double catalog_fps)
 {
     struct bs_pb_display *d = &p->display;
     if (catalog_fps <= 0 || !p->active || p->phase != BS_PLAYBACK_STARTING || d->pending != BS_PB_DISPLAY_IDLE ||
-        d->absent || d->lost || !bs_core_config(core)->playback.refresh_rate_switching)
+        d->absent || d->lost)
         return;
     bs_display_mode cur;
     if (!current_mode(core, &cur))
         return;
-    double target = bs_display_switch_target(cur.refresh_hz, catalog_fps);
-    if (target <= 0)
+    double target = bs_core_config(core)->playback.refresh_rate_switching
+                        ? bs_display_switch_target(cur.refresh_hz, catalog_fps)
+                        : 0;
+    bs_display_hdr hdr = hdr_change(core, p, &cur, false);
+    if (target <= 0 && hdr == BS_DISPLAY_HDR_KEEP)
         return; /* it matches (or nothing fits): the first frame decides */
     int64_t quiet_at = 0;
     if (!audio_quiet(core, p, &quiet_at)) {
@@ -521,8 +574,8 @@ static void early_switch(bs_core *core, bs_playback *p, double catalog_fps)
             p->early_wait_fps = catalog_fps;
         return;
     }
-    if (!ask_switch_or_next(core, p, &cur, target, catalog_fps, " (the catalog's, before the first frame)")) {
-        BS_LOG_D("display", "couldn't ask early for %.3f Hz: the first frame decides", target);
+    if (!ask_switch_or_next(core, p, &cur, target, catalog_fps, hdr, " (the catalog's, before the first frame)")) {
+        BS_LOG_D("display", "couldn't ask early for %.3f Hz: the first frame decides", target > 0 ? target : cur.refresh_hz);
         return;
     }
     p->early_fps = catalog_fps;
@@ -553,11 +606,20 @@ static void early_check(bs_core *core, bs_playback *p)
         return;
     }
     bs_display_mode cur;
-    if (!d->switched || !current_mode(core, &cur) || !bs_core_config(core)->playback.refresh_rate_switching) {
+    if (!d->switched || !current_mode(core, &cur)) {
         decide(core, p); /* lost and back, or the like: decide afresh */
         return;
     }
-    if (bs_display_switch_target(d->original.refresh_hz, p->content_fps) <= 0) {
+    bool rates = bs_core_config(core)->playback.refresh_rate_switching;
+    bs_display_hdr hdr_want = hdr_wanted(core, p, &cur, true);
+    bool hdr_kept = hdr_want == BS_DISPLAY_HDR_ON && d->original.hdr == BS_DISPLAY_HDR_OFF;
+    if (p->file_hdr == 1 && !p->hdr_offer && p->hdr_on && !d->hdr_unable) {
+        BS_LOG_I("hdr", "the catalog says HDR, but this window can't send it: no early HDR from now on");
+        d->hdr_unable = true;
+    }
+    if ((!rates || bs_display_switch_target(d->original.refresh_hz, p->content_fps) <= 0) &&
+        !same_mode(&cur, &d->original) && !hdr_kept) {
+        /* Neither the rate nor HDR is wanted any more: all of it back. */
         BS_LOG_I("display", "mpv's frame rate is %.3f fps, not the catalog's %.3f: putting the display back",
                  p->content_fps, catalog);
         ask_restore(core, p);
@@ -567,10 +629,16 @@ static void early_check(bs_core *core, bs_playback *p)
             start_at_current_rate(core, p, "the display couldn't be put back");
         return;
     }
-    if (!bs_display_rate_matches(cur.refresh_hz, p->content_fps)) {
+    if (rates && !bs_display_rate_matches(cur.refresh_hz, p->content_fps) &&
+        bs_display_switch_target(cur.refresh_hz, p->content_fps) > 0) {
         BS_LOG_I("display", "mpv's frame rate is %.3f fps, not the catalog's %.3f: switching again", p->content_fps,
                  catalog);
         decide(core, p);
+        return;
+    }
+    if (hdr_change(core, p, &cur, true) != BS_DISPLAY_HDR_KEEP) {
+        BS_LOG_I("hdr", "the first frame wants the display's HDR %s", hdr_word(hdr_want));
+        decide(core, p); /* the rate is right: HDR alone */
         return;
     }
     char why[64];
@@ -623,11 +691,16 @@ static void ask_restore(bs_core *core, bs_playback *p)
                  d->original.refresh_hz, cur.refresh_hz, same_mode(&cur, &d->original) ? " already" : "",
                  d->to.refresh_hz);
     } else {
-        BS_LOG_I("display", "putting the display back: %.3f Hz to %.3f Hz", now.refresh_hz, d->original.refresh_hz);
+        BS_LOG_I("display", "putting the display back: %.3f Hz to %.3f Hz%s", now.refresh_hz, d->original.refresh_hz,
+                 d->original.hdr == BS_DISPLAY_HDR_OFF && now.hdr == BS_DISPLAY_HDR_ON ? ", HDR off" : "");
     }
     d->asked_ms = bs_pb_monotonic_now(core);
     release_used(p);
-    if (!port->restore_mode(port->self, &d->original)) {
+    /* HDR back only where it differs (ticket 03). */
+    bs_display_mode back = d->original;
+    if (have_cur && cur.hdr == back.hdr)
+        back.hdr = BS_DISPLAY_HDR_KEEP;
+    if (!port->restore_mode(port->self, &back)) {
         BS_LOG_W("display", "couldn't ask to put the display back to %.3f Hz; the marker stays for the next start",
                  d->original.refresh_hz);
         d->switched = false;

@@ -43,13 +43,13 @@ static void test_the_mode_list_has_no_duplicates_and_is_sorted(void)
 {
     bs_display_os_mode modes[4];
     size_t n = 0;
-    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1280, 720, 60000, false, false}));
-    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 60000, false, false}));
-    CHECK(!bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 60000, false, false})); /* 16 and 32 bpp */
-    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 23976, false, false}));
-    CHECK(!bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 0, false, false}));
-    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 59940, false, false}));
-    CHECK(!bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){1920, 1080, 24000, false, false})); /* full */
+    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){.width = 1280, .height = 720, .refresh_mhz = 60000}));
+    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){.width = 1920, .height = 1080, .refresh_mhz = 60000}));
+    CHECK(!bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){.width = 1920, .height = 1080, .refresh_mhz = 60000})); /* 16 and 32 bpp */
+    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){.width = 1920, .height = 1080, .refresh_mhz = 23976}));
+    CHECK(!bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){.width = 1920, .height = 1080, .refresh_mhz = 0}));
+    CHECK(bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){.width = 1920, .height = 1080, .refresh_mhz = 59940}));
+    CHECK(!bs_display_modes_add(modes, &n, 4, &(bs_display_os_mode){.width = 1920, .height = 1080, .refresh_mhz = 24000})); /* full */
     CHECK_INT((int)n, 4);
     bs_display_modes_sort(modes, n);
     CHECK_INT(modes[0].width, 1920);
@@ -69,39 +69,39 @@ static void test_the_mode_list_has_no_duplicates_and_is_sorted(void)
 
 /* linuxbox's 4K TV as KWin lists it (the first is preferred). */
 static const bs_display_os_mode linuxbox[] = {
-    {3840, 2160, 60000, true, false},  {3840, 2160, 59940, false, false}, {3840, 2160, 50000, false, false}, {3840, 2160, 30000, false, false},
-    {3840, 2160, 29970, false, false}, {3840, 2160, 25000, false, false}, {3840, 2160, 24000, false, false}, {3840, 2160, 23976, false, false},
-    {1920, 1080, 60000, false, false}, {1920, 1080, 23976, false, false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 60000, .preferred = true, .interlaced = false},  {.width = 3840, .height = 2160, .refresh_mhz = 59940, .preferred = false, .interlaced = false}, {.width = 3840, .height = 2160, .refresh_mhz = 50000, .preferred = false, .interlaced = false}, {.width = 3840, .height = 2160, .refresh_mhz = 30000, .preferred = false, .interlaced = false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 29970, .preferred = false, .interlaced = false}, {.width = 3840, .height = 2160, .refresh_mhz = 25000, .preferred = false, .interlaced = false}, {.width = 3840, .height = 2160, .refresh_mhz = 24000, .preferred = false, .interlaced = false}, {.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false},
+    {.width = 1920, .height = 1080, .refresh_mhz = 60000, .preferred = false, .interlaced = false}, {.width = 1920, .height = 1080, .refresh_mhz = 23976, .preferred = false, .interlaced = false},
 };
 /* winbox's KYREL-AVR: 1080p at six rates, no 25/50 (Windows marks no
  * mode preferred). */
 static const bs_display_os_mode kyrel[] = {
-    {1920, 1080, 23976, false, false}, {1920, 1080, 24000, false, false}, {1920, 1080, 29970, false, false}, {1920, 1080, 30000, false, false},
-    {1920, 1080, 59940, false, false}, {1920, 1080, 60000, false, false}, {1280, 720, 60000, false, false},
+    {.width = 1920, .height = 1080, .refresh_mhz = 23976, .preferred = false, .interlaced = false}, {.width = 1920, .height = 1080, .refresh_mhz = 24000, .preferred = false, .interlaced = false}, {.width = 1920, .height = 1080, .refresh_mhz = 29970, .preferred = false, .interlaced = false}, {.width = 1920, .height = 1080, .refresh_mhz = 30000, .preferred = false, .interlaced = false},
+    {.width = 1920, .height = 1080, .refresh_mhz = 59940, .preferred = false, .interlaced = false}, {.width = 1920, .height = 1080, .refresh_mhz = 60000, .preferred = false, .interlaced = false}, {.width = 1280, .height = 720, .refresh_mhz = 60000, .preferred = false, .interlaced = false},
 };
 /* A panel whose rates are a little off. */
-static const bs_display_os_mode panel[] = {{3840, 2160, 59997, true, false}, {1920, 1080, 59963, false, false}};
+static const bs_display_os_mode panel[] = {{.width = 3840, .height = 2160, .refresh_mhz = 59997, .preferred = true, .interlaced = false}, {.width = 1920, .height = 1080, .refresh_mhz = 59963, .preferred = false, .interlaced = false}};
 /* No film mode but 24: 23.976 is 0.1% off it. */
-static const bs_display_os_mode no_film[] = {{3840, 2160, 60000, true, false}, {3840, 2160, 24000, false, false}};
+static const bs_display_os_mode no_film[] = {{.width = 3840, .height = 2160, .refresh_mhz = 60000, .preferred = true, .interlaced = false}, {.width = 3840, .height = 2160, .refresh_mhz = 24000, .preferred = false, .interlaced = false}};
 /* A variable-rate mode never matches. */
-static const bs_display_os_mode variable[] = {{3840, 2160, 0, false, false}};
+static const bs_display_os_mode variable[] = {{.width = 3840, .height = 2160, .refresh_mhz = 0, .preferred = false, .interlaced = false}};
 /* Two modes equally near 23.976: the preferred one wins wherever it is,
  * and with none preferred the first does. */
-static const bs_display_os_mode tie_preferred_second[] = {{3840, 2160, 24024, false, false}, {3840, 2160, 23928, true, false}};
-static const bs_display_os_mode tie_none_preferred[] = {{3840, 2160, 24024, false, false}, {3840, 2160, 23928, false, false}};
+static const bs_display_os_mode tie_preferred_second[] = {{.width = 3840, .height = 2160, .refresh_mhz = 24024, .preferred = false, .interlaced = false}, {.width = 3840, .height = 2160, .refresh_mhz = 23928, .preferred = true, .interlaced = false}};
+static const bs_display_os_mode tie_none_preferred[] = {{.width = 3840, .height = 2160, .refresh_mhz = 24024, .preferred = false, .interlaced = false}, {.width = 3840, .height = 2160, .refresh_mhz = 23928, .preferred = false, .interlaced = false}};
 
 /* DC-9: 1080i50 and 1080p50 (or 1080p at 49.95) have one size and nearly
  * one rate; the progressive one is taken, nearer or not, preferred or not.
  * Among progressive modes the rule is as before: the nearest. An
  * interlaced mode is taken when it is the only one within 0.5%. */
-static const bs_display_os_mode interlaced_nearer[] = {{1920, 1080, 50000, false, true}, {1920, 1080, 49950, false, false}};
-static const bs_display_os_mode interlaced_preferred[] = {{1920, 1080, 50000, true, true},
-                                                          {1920, 1080, 50000, false, false}};
+static const bs_display_os_mode interlaced_nearer[] = {{.width = 1920, .height = 1080, .refresh_mhz = 50000, .preferred = false, .interlaced = true}, {.width = 1920, .height = 1080, .refresh_mhz = 49950, .preferred = false, .interlaced = false}};
+static const bs_display_os_mode interlaced_preferred[] = {{.width = 1920, .height = 1080, .refresh_mhz = 50000, .preferred = true, .interlaced = true},
+                                                          {.width = 1920, .height = 1080, .refresh_mhz = 50000, .preferred = false, .interlaced = false}};
 static const bs_display_os_mode interlaced_three[] = {
-    {1920, 1080, 50000, false, true}, {1920, 1080, 49950, false, false}, {1920, 1080, 50000, false, false}};
-static const bs_display_os_mode interlaced_only[] = {{1920, 1080, 60000, true, false}, {1920, 1080, 50000, false, true}};
-static const bs_display_os_mode interlaced_progressive_far[] = {{1920, 1080, 50000, false, true},
-                                                                {1920, 1080, 49000, false, false}};
+    {.width = 1920, .height = 1080, .refresh_mhz = 50000, .preferred = false, .interlaced = true}, {.width = 1920, .height = 1080, .refresh_mhz = 49950, .preferred = false, .interlaced = false}, {.width = 1920, .height = 1080, .refresh_mhz = 50000, .preferred = false, .interlaced = false}};
+static const bs_display_os_mode interlaced_only[] = {{.width = 1920, .height = 1080, .refresh_mhz = 60000, .preferred = true, .interlaced = false}, {.width = 1920, .height = 1080, .refresh_mhz = 50000, .preferred = false, .interlaced = true}};
+static const bs_display_os_mode interlaced_progressive_far[] = {{.width = 1920, .height = 1080, .refresh_mhz = 50000, .preferred = false, .interlaced = true},
+                                                                {.width = 1920, .height = 1080, .refresh_mhz = 49000, .preferred = false, .interlaced = false}};
 
 #define MODES(a) a, sizeof a / sizeof a[0]
 

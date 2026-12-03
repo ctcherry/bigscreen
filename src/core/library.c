@@ -965,6 +965,36 @@ double bs_library_file_fps(sqlite3 *db, bool episode, const char *key)
     return fps > 0 && fps < 1000 ? fps : 0;
 }
 
+int bs_library_dynamic_range_hdr(const char *type)
+{
+    if (!type)
+        return -1;
+    if (!type[0] || strcmp(type, "DV SDR") == 0)
+        return 0;
+    if (strcmp(type, "DV") == 0)
+        return -1;
+    return 1;
+}
+
+int bs_library_file_hdr(sqlite3 *db, bool episode, const char *key)
+{
+    const char *sql = episode ? "SELECT json_extract(f.raw_json, '$.mediaInfo.videoDynamicRangeType') FROM episode e"
+                                " JOIN episode_file f ON f.sonarr_id = e.episode_file_id WHERE e.key = ?1"
+                              : "SELECT json_extract(raw_json, '$.movieFile.mediaInfo.videoDynamicRangeType')"
+                                " FROM movie WHERE key = ?1";
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK) {
+        BS_LOG_D("library", "dynamic range query failed: %s", sqlite3_errmsg(db));
+        return -1;
+    }
+    bs_db_bind_text(st, 1, key);
+    int hdr = -1;
+    if (sqlite3_step(st) == SQLITE_ROW)
+        hdr = bs_library_dynamic_range_hdr((const char *)sqlite3_column_text(st, 0));
+    sqlite3_finalize(st);
+    return hdr;
+}
+
 /* ---- Episode playback (ticket 14) ------------------------------------------ */
 
 bool bs_library_episode_file(sqlite3 *db, const char *key, char **path)

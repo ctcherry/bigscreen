@@ -79,6 +79,31 @@ static void test_the_marker_round_trips_as_key_value_lines(void)
     free(text);
 }
 
+/* HDR output's ticket 03: hdr= and wcg= lines only when recorded. */
+static void test_a_marker_records_hdr_and_wcg_only_when_set(void)
+{
+    bs_display_marker m = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000,
+                           .hdr = BS_DISPLAY_FLAG_OFF, .wcg = BS_DISPLAY_FLAG_ON};
+    char *text = bs_display_marker_format(&m);
+    CHECK_CONTAINS(text, "hdr=off\n");
+    CHECK_CONTAINS(text, "wcg=on\n");
+    bs_display_marker back;
+    CHECK_INT(bs_display_marker_parse(text, &back), 0);
+    CHECK_INT(back.hdr, BS_DISPLAY_FLAG_OFF);
+    CHECK_INT(back.wcg, BS_DISPLAY_FLAG_ON);
+    free(text);
+    m.hdr = m.wcg = BS_DISPLAY_FLAG_KEEP;
+    text = bs_display_marker_format(&m);
+    CHECK_NOT_CONTAINS(text, "hdr=");
+    CHECK_NOT_CONTAINS(text, "wcg=");
+    CHECK_INT(bs_display_marker_parse(text, &back), 0);
+    CHECK_INT(back.hdr, BS_DISPLAY_FLAG_KEEP);
+    free(text);
+    /* Something else in a line: leave it. */
+    CHECK_INT(bs_display_marker_parse("version=1\nwidth=1\nheight=1\nrefresh_mhz=1\nhdr=maybe\n", &back), 0);
+    CHECK_INT(back.hdr, BS_DISPLAY_FLAG_KEEP);
+}
+
 static void test_a_marker_parse_ignores_comments_unknown_keys_and_crlf(void)
 {
     bs_display_marker m;
@@ -224,6 +249,7 @@ int main(void)
 {
     RUN(test_the_marker_lives_in_the_cache_dir);
     RUN(test_the_marker_round_trips_as_key_value_lines);
+    RUN(test_a_marker_records_hdr_and_wcg_only_when_set);
     RUN(test_a_marker_parse_ignores_comments_unknown_keys_and_crlf);
     RUN(test_an_old_format_marker_still_parses);
     RUN(test_a_marker_carries_the_device_where_the_name_is_not_the_id);

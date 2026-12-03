@@ -44,10 +44,10 @@ static void make_run_dir(void)
 
 /* The TV: 3840x2160 at 60 (preferred), 59.94, 24 and 23.976. */
 static const fc_mode TV[] = {
-    {3840, 2160, 60000, true, false},
-    {3840, 2160, 59940, false, false},
-    {3840, 2160, 24000, false, false},
-    {3840, 2160, 23976, false, false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 60000, .preferred = true, .interlaced = false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 59940, .preferred = false, .interlaced = false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 24000, .preferred = false, .interlaced = false},
+    {.width = 3840, .height = 2160, .refresh_mhz = 23976, .preferred = false, .interlaced = false},
 };
 
 static fc *start_at(const char *name, int current)
@@ -322,6 +322,38 @@ static void test_the_backstop_puts_a_leftover_mode_back(void)
     fc_stop(c);
 }
 
+/* HDR output's ticket 03: a marker that recorded HDR off puts HDR back
+ * off with the mode, in one configuration; one already at the mode with
+ * HDR still on is not "already back". */
+static void test_the_backstop_puts_hdr_back_with_the_mode(void)
+{
+    for (int at = 3; at >= 0; at -= 3) { /* left at 23.976, then at 60 */
+        fc *c = start_at("HDMI-A-2", at);
+        fc_output_hdr(c, 0, true, true, true); /* HDR left on by a killed app */
+        char dir[200];
+        snprintf(dir, sizeof dir, "%s/cache", run_dir);
+        mkdir(dir, 0700);
+        char *marker = bs_display_marker_path(dir);
+        bs_display_marker m = {.display = "HDMI-A-2", .width = 3840, .height = 2160, .refresh_mhz = 60000,
+                               .hdr = BS_DISPLAY_FLAG_OFF, .wcg = BS_DISPLAY_FLAG_ON};
+        CHECK_INT(bs_display_marker_write(marker, &m), 0);
+        bs_display_answers answers = {0};
+        bs_display_os *os = open_ok(&answers);
+        char detail[256];
+        CHECK_INT(bs_display_restore_marker(os, &answers, marker, 5000, detail, sizeof detail),
+                  BS_DISPLAY_RESTORE_DONE);
+        CHECK_STR(detail, "put HDMI-A-2 back to 3840x2160@60.000 Hz, HDR off; marker deleted");
+        CHECK_INT(fc_counts_now(c).applies, 1);
+        CHECK_INT(fc_apply_at(c, 0).hdr, 0);
+        CHECK_INT(fc_apply_at(c, 0).wcg, -1); /* already as recorded */
+        CHECK_INT(fc_output_current(c, 0).refresh_mhz, 60000);
+        CHECK(!exists(marker));
+        bs_display_os_close(os);
+        remove_marker(marker);
+        fc_stop(c);
+    }
+}
+
 static void test_the_backstop_only_deletes_the_marker_when_the_mode_is_already_back(void)
 {
     fc *c = start_at("HDMI-A-2", 0);
@@ -409,6 +441,7 @@ int main(void)
     RUN(test_a_failed_request_still_delivers_the_removal_it_read);
     RUN(test_an_open_with_a_deadline_gives_up_on_a_wedged_compositor);
     RUN(test_the_backstop_puts_a_leftover_mode_back);
+    RUN(test_the_backstop_puts_hdr_back_with_the_mode);
     RUN(test_the_backstop_only_deletes_the_marker_when_the_mode_is_already_back);
     RUN(test_a_refused_restore_keeps_the_marker_and_gives_the_reason);
     RUN(test_a_restore_with_no_answer_keeps_the_marker);

@@ -26,6 +26,13 @@
  *     display=KYREL-AVR
  *     device=\\.\DISPLAY2
  *
+ * When bigscreen turns HDR on (ticket 03, ADR 0014), `hdr=` and `wcg=`
+ * lines (on or off) record the output's HDR and wide colour gamut to put
+ * back; without them the restore leaves both as they are:
+ *
+ *     hdr=off
+ *     wcg=off
+ *
  * The Display is looked up by `device`, else (no such device any more, or
  * a marker from before, with no `device` line) by `display`, which with
  * two Displays of that name is the first Windows lists; putting a Display
@@ -52,6 +59,11 @@ typedef struct bs_display_marker {
     int32_t width;
     int32_t height;
     int32_t refresh_mhz;
+    /* HDR output (ticket 03): the HDR and wide colour gamut to put back,
+     * BS_DISPLAY_FLAG_ON/OFF; KEEP (0) when bigscreen didn't change them
+     * (no line: markers from before, and switches of the rate alone). */
+    uint8_t hdr;
+    uint8_t wcg;
 } bs_display_marker;
 
 /* <cache_dir>/display-mode, malloc'd. */

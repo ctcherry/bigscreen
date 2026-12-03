@@ -309,8 +309,8 @@ static void test_the_adapter_delivers_a_mode_set_behind_its_back_once(void)
     const bs_display_port *port = bs_display_adapter_port(a);
     bs_display_adapter_set_wake(a, adapter_wake);
     moves = 0;
-    bs_display_mode other = {(int)s.other.width, (int)s.other.height, s.other.refresh_mhz / 1000.0};
-    bs_display_mode first = {(int)s.first.width, (int)s.first.height, s.first.refresh_mhz / 1000.0};
+    bs_display_mode other = {.width = (int)s.other.width, .height = (int)s.other.height, .refresh_hz = s.other.refresh_mhz / 1000.0};
+    bs_display_mode first = {.width = (int)s.first.width, .height = (int)s.first.height, .refresh_hz = s.first.refresh_mhz / 1000.0};
     CHECK(port->request_mode(port->self, &other));
     bs_display_adapter_displays_changed(a); /* its WM_DISPLAYCHANGE, before the drain */
     CHECK_INT((int)drain_adapter(a), 1);

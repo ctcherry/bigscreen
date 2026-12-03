@@ -407,7 +407,7 @@ static void next_episode_waits_then_reswitch(test_env *env)
     size_t switches = calls(env, "switch");
     gone(env);
     advance(env, 1000);
-    back(env, &(bs_display_mode){3840, 2160, 60.0});
+    back(env, &(bs_display_mode){.width = 3840, .height = 2160, .refresh_hz = 60.0});
     CHECK_INT(calls(env, "switch"), switches + 1);
     CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
 }
@@ -859,7 +859,7 @@ static void test_the_display_back_at_another_rate_logs_its_pause_and_stays_pause
     log_from_now();
     gone(env);
     advance(env, 200);
-    back(env, &(bs_display_mode){3840, 2160, 60.0}); /* inside the grace: switch again and hold */
+    back(env, &(bs_display_mode){.width = 3840, .height = 2160, .refresh_hz = 60.0}); /* inside the grace: switch again and hold */
     CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
     PAUSED_FOR(": the Display came back at another rate: held for the switch again and its Settle");
     answer(env, true);
@@ -879,7 +879,7 @@ static void test_the_mode_changed_under_us_logs_its_own_pause(void)
     bs_core *core = start(env);
     playing_switched(env);
     log_from_now();
-    fake_display_mode_changed(&env->display, core, &(bs_display_mode){3840, 2160, 60.0});
+    fake_display_mode_changed(&env->display, core, &(bs_display_mode){.width = 3840, .height = 2160, .refresh_hz = 60.0});
     CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
     PAUSED_FOR(": the Display's mode changed under us: held for the switch again and its Settle");
     CHECK(strstr(pb_log, "came back") == NULL);

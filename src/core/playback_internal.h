@@ -71,6 +71,10 @@ struct bs_playback {
         enum { BS_PB_RELEASE_NONE, BS_PB_RELEASE_ASKED, BS_PB_RELEASE_CLOSED, BS_PB_RELEASE_FAILED } release;
         bool release_stale;          /* audio played since it was asked: the answer doesn't count */
         int64_t release_asked_ms;    /* monotonic */
+        /* HDR output's ticket 03: a file the catalog called HDR came with
+         * no hdr_offer (this window can't send HDR: 8-bit, no colour
+         * management), so the catalog no longer turns HDR on early. */
+        bool hdr_unable;
     } display;
     double content_fps;     /* from LOADED; 0 = unknown */
     /* An early switch, asked while the file loads from the catalog's frame
@@ -78,6 +82,7 @@ struct bs_playback {
      * it against mpv's, else 0. */
     double early_fps;
     bool early_failed;      /*   and it was answered failed() */
+    int file_hdr;           /* the catalog's dynamic range: 1 HDR, 0 SDR, -1 unknown (ticket 03) */
     double early_wait_fps;  /* an early switch waiting for the audio device to close (ticket 52c); 0 = none */
     bool hold_waiting;      /* HOLD: waiting for the display's answer */
     int64_t hold_due_ms;    /* HOLD, not waiting: when audio and video start */

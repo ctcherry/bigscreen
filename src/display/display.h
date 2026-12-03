@@ -51,6 +51,11 @@ typedef struct bs_display_output {
     const bs_display_os_mode *modes; /* with the compositor's `preferred` */
     size_t mode_count;
     int current; /* index into modes, -1 = none (disabled) */
+    /* HDR output (ticket 03): KDE only. Whether bs_display_request can set
+     * HDR on it (the output's capability, management v4+), and its HDR
+     * and wide colour gamut now (BS_DISPLAY_FLAG_*; KEEP: not known). */
+    bool hdr_capable;
+    uint8_t hdr, wcg;
 } bs_display_output;
 
 typedef struct bs_display bs_display;
@@ -84,6 +89,13 @@ bool bs_display_output_find(bs_display *d, const char *name, bs_display_output *
  * the connection is gone. */
 uint32_t bs_display_request_mode(bs_display *d, const char *output, int32_t width, int32_t height,
                                  int32_t refresh_mhz);
+/* The same, also setting the output's HDR and wide colour gamut
+ * (BS_DISPLAY_FLAG_ON/OFF; KEEP leaves one as it is) in the same
+ * configuration, so the TV re-locks once. 0 when HDR or WCG is asked of an
+ * output that isn't hdr_capable. WCG is left alone where the output has no
+ * such capability. */
+uint32_t bs_display_request(bs_display *d, const char *output, int32_t width, int32_t height, int32_t refresh_mhz,
+                            uint8_t hdr, uint8_t wcg);
 
 /* Whether the connection is gone (every call then gives 0, false or -1). */
 bool bs_display_lost(const bs_display *d);
