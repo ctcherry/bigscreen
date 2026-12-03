@@ -1100,6 +1100,24 @@ static void test_hdr_already_on_or_switching_off_asks_no_hdr(void)
     test_env_free(env);
 }
 
+/* HDR the Household turns on by hand during an SDR film stays on at the
+ * restore: only HDR bigscreen turned on goes back. */
+static void test_hdr_turned_on_by_hand_stays_on_at_the_restore(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start_hdr(env, NULL, "", BS_DISPLAY_HDR_OFF);
+    play(core, 0);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976");
+    answer(env, true);
+    loaded_hdr(core, 23.976023, false);
+    advance(env, 5500);
+    env->display.current.hdr = BS_DISPLAY_HDR_ON; /* Plasma's switch, by hand */
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
 /* With rate switching off, or the rate already right, HDR goes on alone. */
 static void test_hdr_switches_alone_when_the_rate_stays(void)
 {
@@ -1109,7 +1127,11 @@ static void test_hdr_switches_alone_when_the_rate_stays(void)
     CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@60 hdr on");
     answer(env, true);
     loaded_hdr(core, 23.976023, true);
-    advance(env, 5500);
+    /* The TV changes picture modes: the longest re-lock (5.5 s), not the
+     * 4 s a 60 Hz mode change alone gets. */
+    advance(env, 5499);
+    CHECK_INT(phase(core), BS_PLAYBACK_HOLD);
+    advance(env, 1);
     CHECK_INT(phase(core), BS_PLAYBACK_PLAYING);
     CHECK_INT(fake_display_count(&env->display, "switch"), 1);
     press(core, BS_ACTION_BACK);
@@ -1688,6 +1710,7 @@ int main(void)
     RUN(test_an_hdr_film_turns_hdr_on_with_the_rate_and_back);
     RUN(test_hdr_already_on_or_switching_off_asks_no_hdr);
     RUN(test_hdr_switches_alone_when_the_rate_stays);
+    RUN(test_hdr_turned_on_by_hand_stays_on_at_the_restore);
     RUN(test_sdr_films_and_titles_with_hdr_off_ask_no_hdr);
     RUN(test_an_unknown_range_turns_hdr_on_at_the_first_frame);
     RUN(test_a_window_that_cant_send_hdr_turns_it_back_off_and_not_again);

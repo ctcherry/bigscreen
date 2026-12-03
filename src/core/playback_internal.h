@@ -75,6 +75,9 @@ struct bs_playback {
          * no hdr_offer (this window can't send HDR: 8-bit, no colour
          * management), so the catalog no longer turns HDR on early. */
         bool hdr_unable;
+        /* bigscreen asked for the Display's HDR on and hasn't put it back:
+         * only then does it turn HDR off (HDR the Household turned on stays). */
+        bool hdr_ours;
     } display;
     double content_fps;     /* from LOADED; 0 = unknown */
     /* An early switch, asked while the file loads from the catalog's frame

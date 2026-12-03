@@ -1080,6 +1080,46 @@ static void test_no_display_restore_between_auto_played_episodes_and_one_at_the_
     test_env_free(env);
 }
 
+/* HDR output's ticket 03: an HDR Episode turns the Display's HDR on with
+ * the rate; the SDR Episode Auto-play goes on to turns it back off (the
+ * rate stays), and the end puts the rate back. */
+static void test_an_sdr_episode_after_an_hdr_one_turns_hdr_back_off(void)
+{
+    test_env *env = test_env_new();
+    static const char *ranges[sizeof pines_eps / sizeof pines_eps[0]]; /* by index into pines_eps */
+    ranges[1] = "HDR10"; /* S1·E1 */
+    ranges[2] = "";      /* S1·E2 */
+    library[0].fps = 23.976;
+    library[0].dynamic_ranges = (const char *const *)ranges;
+    bs_core *core = start(env, "hdr_switching = true");
+    library[0].fps = 0;
+    library[0].dynamic_ranges = NULL;
+    env->display.current.hdr = BS_DISPLAY_HDR_OFF;
+    env->display.current.hdr_capable = true;
+    play_main(core, PINES);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976 hdr on");
+    fake_display_answer(&env->display, core, true);
+    advance(env, 700);
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_DURATION, .number = DURATION});
+    bs_core_on_player_event(core,
+                            &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 2160, .fps = FILM, .hdr_offer = true});
+    advance(env, 4800);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    play_to(core, DURATION - 1);
+    eof(core);
+    CHECK_STR(fake_display_last(&env->display), "switch 3840x2160@23.976 hdr off");
+    fake_display_answer(&env->display, core, true);
+    CHECK_INT(env->display.current.hdr, BS_DISPLAY_HDR_OFF);
+    loaded_full(core, 0, FILM);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_HOLD); /* the TV re-locks for HDR off */
+    advance(env, 5500);
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    press(core, BS_ACTION_BACK);
+    ANSWER_STOP(core);
+    CHECK_STR(fake_display_last(&env->display), "restore 3840x2160@60");
+    test_env_free(env);
+}
+
 /* Sonarr's mediaInfo.videoFps switches the display while the Episode
  * loads; the next Episode, at the same rate, asks for nothing. */
 static void test_sonarrs_frame_rate_switches_early_and_once_across_auto_play(void)
@@ -1623,6 +1663,7 @@ int main(void)
     RUN(test_the_next_episode_button_is_hidden_when_the_next_one_cannot_play);
     RUN(test_no_display_restore_between_auto_played_episodes_and_one_at_the_end);
     RUN(test_sonarrs_frame_rate_switches_early_and_once_across_auto_play);
+    RUN(test_an_sdr_episode_after_an_hdr_one_turns_hdr_back_off);
     RUN(test_the_display_is_restored_when_an_end_screen_returns_to_the_page);
     RUN(test_focus_returns_to_the_main_button_which_names_the_next_episode);
     RUN(test_focus_returns_to_the_row_started_from);
