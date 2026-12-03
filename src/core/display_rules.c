@@ -104,5 +104,7 @@ int64_t bs_display_longest_relock_ms(const bs_playback_config *config)
         ms = config->relock_delay_60_ms;
     if (config->relock_delay_59_60_ms > ms)
         ms = config->relock_delay_59_60_ms;
+    if (config->hdr_switching && config->relock_delay_hdr_ms > ms)
+        ms = config->relock_delay_hdr_ms;
     return ms;
 }

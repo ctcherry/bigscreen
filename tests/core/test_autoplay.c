@@ -1103,7 +1103,7 @@ static void test_an_sdr_episode_after_an_hdr_one_turns_hdr_back_off(void)
     bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_DURATION, .number = DURATION});
     bs_core_on_player_event(core,
                             &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 2160, .fps = FILM, .hdr_offer = true});
-    advance(env, 4800);
+    advance(env, 7300);
     CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
     play_to(core, DURATION - 1);
     eof(core);
@@ -1112,7 +1112,7 @@ static void test_an_sdr_episode_after_an_hdr_one_turns_hdr_back_off(void)
     CHECK_INT(env->display.current.hdr, BS_DISPLAY_HDR_OFF);
     loaded_full(core, 0, FILM);
     CHECK_INT(pb(core)->phase, BS_PLAYBACK_HOLD); /* the TV re-locks for HDR off */
-    advance(env, 5500);
+    advance(env, 8000);
     CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
     press(core, BS_ACTION_BACK);
     ANSWER_STOP(core);

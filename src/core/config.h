@@ -61,6 +61,7 @@ typedef struct bs_playback_config {
     int64_t relock_delay_film_ms;  /* into 23.976/24/25 */
     int64_t relock_delay_60_ms;    /* back to 60/59.94 */
     int64_t relock_delay_59_60_ms; /* between 59.94 and 60 */
+    int64_t relock_delay_hdr_ms;   /* when the Display's HDR changes too (ticket 03) */
     int cache_mb;                  /* mpv's read-ahead cache, MiB; 0 = mpv's own (cache=auto) */
     bool hdr_output; /* HDR films go out as HDR10 where the desktop is in HDR (.scratch/hdr-output) */
     bool hdr_switching; /* turn the Display's HDR on for an HDR film, and back (ticket 03) */

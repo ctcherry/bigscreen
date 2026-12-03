@@ -162,6 +162,7 @@ struct bs_mpv_player {
     char transfer[16];
     bool uhd;
     bs_hdr_meta meta;
+    double raw_max_luma; /* video-params/max-luma as mpv gave it, for the log */
     bs_hdr_out hdr_out;   /* the decision */
     /* What mpv renders, as it confirmed: PQ/BT.2020 (target-trc=pq
      * applied) or SDR. The loop composes and tags frames by this, not by
@@ -957,7 +958,8 @@ static double get_double(bs_mpv_player *p, const char *name)
  * are hdr_rules.h's P3-D65, as most HDR10 masters. */
 static void read_hdr_meta(bs_mpv_player *p)
 {
-    bs_hdr_meta_from_mpv(NULL, get_double(p, "video-params/min-luma"), get_double(p, "video-params/max-luma"),
+    p->raw_max_luma = get_double(p, "video-params/max-luma");
+    bs_hdr_meta_from_mpv(NULL, get_double(p, "video-params/min-luma"), p->raw_max_luma,
                          get_double(p, "video-params/max-cll"), get_double(p, "video-params/max-fall"), &p->meta);
 }
 
@@ -980,12 +982,15 @@ static int configure_for_video(bs_mpv_player *p)
     const char *why = "";
     hdr_send(p, hdr_decide(p, &why));
     bool hdr10 = p->hdr_out == BS_HDR_OUT_HDR10;
-    char hdr_note[96] = "";
+    char hdr_note[128] = "";
+    char assumed[48] = "";
+    if (p->meta.lum_assumed) /* the default: mpv gave no mastering peak that fits */
+        snprintf(assumed, sizeof assumed, " assumed, mpv gave %g", p->raw_max_luma);
     if (hdr10 && p->meta.max_cll)
-        snprintf(hdr_note, sizeof hdr_note, ", HDR10 out (mastering %u cd/m², MaxCLL %u)", p->meta.max_lum,
-                 p->meta.max_cll);
+        snprintf(hdr_note, sizeof hdr_note, ", HDR10 out (mastering %u cd/m²%s, MaxCLL %u)", p->meta.max_lum,
+                 assumed, p->meta.max_cll);
     else if (hdr10)
-        snprintf(hdr_note, sizeof hdr_note, ", HDR10 out (mastering %u cd/m²)", p->meta.max_lum);
+        snprintf(hdr_note, sizeof hdr_note, ", HDR10 out (mastering %u cd/m²%s)", p->meta.max_lum, assumed);
     else if (hdr)
         snprintf(hdr_note, sizeof hdr_note, "%s (%s)", p->uhd ? ", HDR clipped to SDR" : ", HDR tone-mapped to SDR",
                  why);

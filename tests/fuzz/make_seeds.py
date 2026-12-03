@@ -99,6 +99,7 @@ refresh_rate_switching = true
 relock_delay_film = "5.5s"
 relock_delay_60 = "4.5s"
 relock_delay_59_60 = "4s"
+relock_delay_hdr = "8s"
 cache_mb = 500
 
 [ui]

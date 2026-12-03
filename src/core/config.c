@@ -30,6 +30,7 @@
 #define DEFAULT_RELOCK_FILM_MS 5500
 #define DEFAULT_RELOCK_60_MS 4500
 #define DEFAULT_RELOCK_59_60_MS 4000
+#define DEFAULT_RELOCK_HDR_MS 8000
 #define DEFAULT_CACHE_MB 500
 #define DEFAULT_FULLSCREEN true
 
@@ -94,6 +95,7 @@ static const key_spec playback_keys[] = {
     {"relock_delay_film", KEY_DURATION, AT(playback.relock_delay_film_ms), 0, 30000, "5.5s", NULL},
     {"relock_delay_60", KEY_DURATION, AT(playback.relock_delay_60_ms), 0, 30000, "4.5s", NULL},
     {"relock_delay_59_60", KEY_DURATION, AT(playback.relock_delay_59_60_ms), 0, 30000, "4s", NULL},
+    {"relock_delay_hdr", KEY_DURATION, AT(playback.relock_delay_hdr_ms), 0, 30000, "8s", NULL},
     {"cache_mb", KEY_INT, AT(playback.cache_mb), 0, 4096, "500",
      "Set it to 500, or 0 to leave the cache to mpv (cache=auto)."},
     {"hdr_output", KEY_BOOL, AT(playback.hdr_output), 0, 0, NULL, NULL},
@@ -938,6 +940,7 @@ static void set_defaults(bs_config *c)
     c->playback.relock_delay_film_ms = DEFAULT_RELOCK_FILM_MS;
     c->playback.relock_delay_60_ms = DEFAULT_RELOCK_60_MS;
     c->playback.relock_delay_59_60_ms = DEFAULT_RELOCK_59_60_MS;
+    c->playback.relock_delay_hdr_ms = DEFAULT_RELOCK_HDR_MS;
     c->playback.cache_mb = DEFAULT_CACHE_MB;
     c->playback.hdr_output = DEFAULT_HDR_OUTPUT;
     c->playback.hdr_switching = DEFAULT_HDR_SWITCHING;

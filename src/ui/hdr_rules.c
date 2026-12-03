@@ -51,6 +51,7 @@ void bs_hdr_meta_from_mpv(const double prim[8], double min_luma, double max_luma
     double max_l = lum_ok ? max_luma : 1000.0;
     double min_l = isfinite(min_luma) && min_luma >= 0 && min_luma < max_l && lum_ok ? min_luma : 0.005;
     out->max_lum = (unsigned)lround(max_l);
+    out->lum_assumed = !lum_ok;
     out->min_lum = (unsigned)lround(min_l * 1e4);
     /* The protocol wants MaxCLL/MaxFALL within the mastering range and
      * MaxFALL <= MaxCLL; leave out what doesn't fit. */

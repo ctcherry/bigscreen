@@ -62,6 +62,7 @@ static void test_the_files_mastering_data_is_passed_on(void)
     CHECK_INT(m.white_x, 312700);
     CHECK_INT(m.min_lum, 1);
     CHECK_INT(m.max_lum, 4000);
+    CHECK(!m.lum_assumed);
     CHECK_INT(m.max_cll, 1500);
     CHECK_INT(m.max_fall, 400);
 }
@@ -73,6 +74,7 @@ static void test_missing_mastering_data_is_p3_at_1000_nits(void)
     CHECK_INT(m.red_x, 680000);
     CHECK_INT(m.blue_y, 60000);
     CHECK_INT(m.max_lum, 1000);
+    CHECK(m.lum_assumed);
     CHECK_INT(m.min_lum, 50);
     CHECK_INT(m.max_cll, 0);
     CHECK_INT(m.max_fall, 0);
