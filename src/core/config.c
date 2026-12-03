@@ -25,6 +25,7 @@
 #define DEFAULT_CREDITS_FALLBACK_MS 15000 /* ticket 48: Auto-play at the end of the file, never before */
 #define DEFAULT_SUBTITLE_LANGUAGE "en"
 #define DEFAULT_REFRESH_RATE_SWITCHING true
+#define DEFAULT_HDR_OUTPUT true
 #define DEFAULT_RELOCK_FILM_MS 5500
 #define DEFAULT_RELOCK_60_MS 4500
 #define DEFAULT_RELOCK_59_60_MS 4000
@@ -94,6 +95,7 @@ static const key_spec playback_keys[] = {
     {"relock_delay_59_60", KEY_DURATION, AT(playback.relock_delay_59_60_ms), 0, 30000, "4s", NULL},
     {"cache_mb", KEY_INT, AT(playback.cache_mb), 0, 4096, "500",
      "Set it to 500, or 0 to leave the cache to mpv (cache=auto)."},
+    {"hdr_output", KEY_BOOL, AT(playback.hdr_output), 0, 0, NULL, NULL},
 };
 
 static const key_spec ui_keys[] = {
@@ -935,6 +937,7 @@ static void set_defaults(bs_config *c)
     c->playback.relock_delay_60_ms = DEFAULT_RELOCK_60_MS;
     c->playback.relock_delay_59_60_ms = DEFAULT_RELOCK_59_60_MS;
     c->playback.cache_mb = DEFAULT_CACHE_MB;
+    c->playback.hdr_output = DEFAULT_HDR_OUTPUT;
     c->ui.fullscreen = DEFAULT_FULLSCREEN;
     c->ui.accent = BS_ACCENT_DEFAULT;
 }

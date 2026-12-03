@@ -5,7 +5,7 @@
 # SDL or GL, so tests/ui/ can link it on its own.
 bigscreen_ui_math = static_library('bigscreen_ui_math',
   files('accent.c', 'atlas_alloc.c', 'backdrop.c', 'bench_rules.c', 'cold_start.c', 'core_calls.c', 'dev_aids.c', 'display_follow.c',
-        'face_table.c', 'grid_layout.c', 'grid_motion.c', 'hdmi_audio.c', 'hdmi_eld.c', 'help_layout.c', 'hit.c', 'home_rows.c', 'icon_shape.c', 'keep_awake.c', 'list_scroll.c', 'log_repeat.c', 'loop_rules.c', 'loop_slow.c', 'model_find.c', 'mpv_cache.c', 'mpv_files.c', 'mpv_last_error.c', 'mpv_setup.c', 'mpv_stop.c', 'pace_rules.c', 'pad_poll_rules.c', 'page_layout.c', 'prefetch_rules.c', 'program_cache_rules.c', 'rail_layout.c', 'text_wrap.c', 'texture_rules.c', 'texture_sched.c', 'title_fit.c', 'tween.c', 'visibility.c',
+        'face_table.c', 'grid_layout.c', 'grid_motion.c', 'hdmi_audio.c', 'hdmi_eld.c', 'hdr_rules.c', 'help_layout.c', 'hit.c', 'home_rows.c', 'icon_shape.c', 'keep_awake.c', 'list_scroll.c', 'log_repeat.c', 'loop_rules.c', 'loop_slow.c', 'model_find.c', 'mpv_cache.c', 'mpv_files.c', 'mpv_last_error.c', 'mpv_setup.c', 'mpv_stop.c', 'pace_rules.c', 'pad_poll_rules.c', 'page_layout.c', 'prefetch_rules.c', 'program_cache_rules.c', 'rail_layout.c', 'text_wrap.c', 'texture_rules.c', 'texture_sched.c', 'title_fit.c', 'tween.c', 'visibility.c',
         'window_mode.c'),
   include_directories: src_inc,
   dependencies: [m_dep, osfile_dep], # osfile: the clock cold_start.c marks by (osfile/mono.h)
@@ -60,6 +60,7 @@ if host_system == 'windows'
   ui_os_sources = files(
     'audio_sink_none.c',
     'bench_os_win32.c',
+    'hdr_surface_none.c',
     'display_target_win32.c',
     'dynlib_win32.c',
     'hdmi_audio_win32.c',
@@ -78,6 +79,8 @@ else
   ui_protocol_xml = meson.project_source_root() / 'protocols' / 'xdg-activation-v1.xml'
   # presentation-time (pacer_linux.c): whether each frame reached the screen, for the bench.
   ui_presentation_xml = meson.project_source_root() / 'protocols' / 'presentation-time.xml'
+  # color-management-v1 (hdr_surface_wayland.c): the window tagged PQ/BT.2020 for HDR output.
+  ui_color_xml = meson.project_source_root() / 'protocols' / 'color-management-v1.xml'
   libpulse_dep = dependency('libpulse', required: false)
   ui_os_sources = files(
     libpulse_dep.found() ? 'audio_sink_pulse.c' : 'audio_sink_none.c',
@@ -86,6 +89,7 @@ else
     'dynlib_posix.c',
     'hdmi_audio_linux.c',
     'hdmi_eld_linux.c',
+    'hdr_surface_wayland.c',
     'keep_awake_linux.c',
     'locale_posix.c',
     'pacer_linux.c',
@@ -114,6 +118,16 @@ else
       output: 'presentation-time-protocol.c',
       command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'],
     ),
+    custom_target('color-management-v1-client-header',
+      input: ui_color_xml,
+      output: 'color-management-v1-client-protocol.h',
+      command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'],
+    ),
+    custom_target('color-management-v1-code',
+      input: ui_color_xml,
+      output: 'color-management-v1-protocol.c',
+      command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'],
+    ),
   ]
   ui_os_deps = [wayland_client_dep, dependency('dl'),
                 libpulse_dep.partial_dependency(compile_args: true, includes: true)]
@@ -135,6 +149,7 @@ bigscreen_ui = static_library('bigscreen_ui',
     'cards.c',
     'devices.c',
     'info_area.c',
+    'hdr_compose.c',
     'loop.c',
     'mpv_lazy.c',
     'playback_hold.c',

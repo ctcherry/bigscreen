@@ -100,6 +100,10 @@
     "# reads only about a second ahead unless it counts the file as a\n" \
     "# network stream. Up to this much RAM is used while playing.\n" \
     "#cache_mb = 500\n" \
+    "# Send HDR films (HDR10, HLG) to the TV as HDR10 when the desktop is in\n" \
+    "# HDR (Linux, Plasma's HDR switch for the TV). false tone-maps them to\n" \
+    "# SDR, as the Playback Overlay's HDR item does for one title.\n" \
+    "#hdr_output = true\n" \
     "\n" \
     "# ---- Look and window ---------------------------------------------------------\n" \
     "\n" \

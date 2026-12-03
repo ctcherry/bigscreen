@@ -843,6 +843,7 @@ static int run_app(const bs_paths *paths, bs_startup **startup, const char *conf
             .bench = g_bench,
             .windowed = cr && cr->config && !cr->config->ui.fullscreen,
             .relock_ms = cr && cr->config ? (double)bs_display_longest_relock_ms(&cr->config->playback) : 0,
+            .hdr_output = cr && cr->config ? cr->config->playback.hdr_output : false,
             .artwork = artwork,
             .art_dir = art_dir,
             .art_store = art_store,

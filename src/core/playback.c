@@ -286,7 +286,8 @@ void bs_pb_load(bs_core *core, bs_playback *p)
                                                                    .options = config->mpv,
                                                                    .option_count = config->mpv_count,
                                                                    .cache_mb = config->playback.cache_mb,
-                                                                   .id = p->load_id})
+                                                                   .id = p->load_id,
+                                                                   .hdr_allowed = config->playback.hdr_output})
                     : -1;
     if (rc != 0) {
         bs_pb_switch_restore(core, p); /* an early switch, if any */

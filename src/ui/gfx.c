@@ -135,6 +135,11 @@ static struct {
 } T;
 
 
+/* Where frames are drawn (bs_gfx_set_target): 0, the window's. */
+static GLuint target_fbo;
+
+void bs_gfx_set_target(unsigned fbo) { target_fbo = fbo; }
+
 static const char *vs_src =
     "#version 330 core\n"
     "layout(location=0) in vec2 aPos; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aCol;\n"
@@ -435,7 +440,7 @@ static void begin(int fb_w, int fb_h, bs_view view)
     glViewport(0, 0, fb_w, fb_h);
     glDisable(GL_SCISSOR_TEST);
     /* libmpv's render may have left other state behind. */
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, target_fbo);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_DEPTH_TEST);
@@ -774,7 +779,7 @@ static void premix(void)
         glDisable(GL_BLEND);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glEnable(GL_BLEND);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, target_fbo);
         glViewport(0, 0, G.fb_w, G.fb_h);
         glUseProgram(G.prog);
         bs_gfx_prof_mark(BS_GFX_LAYER_PREMIX);

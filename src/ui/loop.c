@@ -33,6 +33,7 @@
 #include "ui/player_mpv.h"
 #include "ui/renderer.h"
 #include "ui/screenshot.h"
+#include "ui/hdr_compose.h"
 #include "ui/ui.h"
 #include "ui/visibility.h"
 #include "ui/window_mode.h"
@@ -117,6 +118,7 @@ typedef struct loop {
     double inner_ms;        /* own time of the sections inside the current EVENTS or TICK */
     int switch_depth;       /* inside the Display backend's switch or put-back (ticket 228); nests */
     double switch_t0;       /* when the outermost one began */
+    bool hdr_frames; /* the last frame went out as HDR10 (hdr_compose.h) */
 } loop;
 
 /* The loop while run() runs, for bs_ui_end_session (loop thread only). */
@@ -551,6 +553,12 @@ static void handle_event_in_core(loop *L, const SDL_Event *e)
         break;
     case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
         on_window_display_changed(L);
+        break;
+    case SDL_EVENT_WINDOW_HDR_STATE_CHANGED:
+        /* Plasma's HDR switch for the window's output (.scratch/hdr-output). */
+        if (L->opt->player)
+            bs_mpv_player_desktop_hdr_changed(L->opt->player);
+        L->dirty = true;
         break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
     case SDL_EVENT_WINDOW_FOCUS_LOST:
@@ -1197,9 +1205,30 @@ static void run(loop *L)
         if (L->bench)
             bs_bench_frame_begin(L->bench);
         double td = bs_mono_ms();
+        /* HDR10 (.scratch/hdr-output): the video and the UI drawn apart,
+         * then put together in PQ (hdr_compose.h). */
+        bool hdr = video && bs_mpv_player_hdr_frame(L->opt->player);
+        unsigned video_fbo = 0, ui_fbo = 0;
+        if (hdr) {
+            video_fbo = bs_hdr_compose_video_target(L->fb_w, L->fb_h);
+            ui_fbo = video_fbo ? bs_hdr_compose_ui_target(L->fb_w, L->fb_h) : 0;
+            if (!ui_fbo)
+                video_fbo = 0;
+            hdr = ui_fbo != 0;
+        }
         if (video)
-            bs_mpv_player_render(L->opt->player, L->fb_w, L->fb_h);
+            bs_mpv_player_render(L->opt->player, video_fbo, L->fb_w, L->fb_h);
+        bs_gfx_set_target(ui_fbo);
         bs_renderer_draw(L->renderer, model, L->fb_w, L->fb_h, now);
+        bs_gfx_set_target(0);
+        if (ui_fbo)
+            bs_hdr_compose_finish(L->fb_w, L->fb_h);
+        if (hdr != L->hdr_frames) {
+            if (!hdr)
+                bs_hdr_compose_release();
+            BS_LOG_I("hdr", "frames %s", hdr ? "go out as HDR10 (PQ, BT.2020)" : "back to SDR");
+            L->hdr_frames = hdr;
+        }
         sec_end(L, BS_SEC_DRAW, td);
         if (L->bench)
             bs_bench_frame_end(L->bench);
@@ -1347,6 +1376,15 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     /* No alpha channel: the compositor then knows the window is opaque, so
      * it neither blends it nor draws what is behind it (ticket 27). */
     SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
+    /* HDR output (.scratch/hdr-output): PQ needs 10 bits a channel, so on
+     * Wayland the window asks for them (still no alpha); a driver without
+     * such a config gets the 8-bit one, and HDR films stay SDR. */
+    bool ten_bit = opt->hdr_output && SDL_strcmp(SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "", "wayland") == 0;
+    if (ten_bit) {
+        SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 10);
+        SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 10);
+        SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 10);
+    }
 
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     int w = 1920, h = 1080;
@@ -1383,6 +1421,19 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
     bs_window_mode_init(&L.mode, (flags & SDL_WINDOW_FULLSCREEN) != 0);
     bs_window_mode_set_relock(&L.mode, opt->relock_ms);
     L.window = SDL_CreateWindow("bigscreen", w, h, flags);
+    if (!L.window && ten_bit) {
+        BS_LOG_W("ui", "no 10-bit window (%s): 8-bit, so HDR films stay SDR", SDL_GetError());
+        ten_bit = false;
+        SDL_GL_ResetAttributes();
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+        SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
+        L.window = SDL_CreateWindow("bigscreen", w, h, flags);
+    }
     if (!L.window) {
         *error = bs_xasprintf("bigscreen couldn't open its window (%s).", SDL_GetError());
         goto out;
@@ -1456,8 +1507,17 @@ int bs_ui_run(bs_core *core, const bs_ui_options *opt, char **error)
         bs_bench_set_textures(L.bench, bs_renderer_textures(L.renderer));
     if (L.bench) /* ticket 256: idle waits for the Artwork Pipeline to go quiet */
         bs_bench_set_artwork(L.bench, opt->artwork);
-    if (opt->player)
+    if (opt->player) {
+        /* HDR10 needs a 10-bit framebuffer (.scratch/hdr-output). */
+        GLint fb_bits = 0;
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_BACK_LEFT, GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE,
+                                              &fb_bits);
+        if (ten_bit)
+            BS_LOG_I("ui", "the window's framebuffer: %d bits a channel (10 asked, for HDR output)", (int)fb_bits);
+        bs_mpv_player_set_fb_bits(opt->player, (int)fb_bits);
         bs_mpv_player_attach(opt->player, L.window);
+    }
     /* Not under --bench: its Player is a stand-in, and the library's
      * open would only take a core and the disk from the phases it times.
      * BIGSCREEN_EXP_MPV_PRELOAD=0: opened by the first Play, as before. */

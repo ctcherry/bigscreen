@@ -4,6 +4,7 @@
 #include <epoxy/gl.h>
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
+#include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,8 @@
 #include "ui/audio_sink.h"
 #include "ui/hdmi_audio.h"
 #include "ui/hdmi_eld.h"
+#include "ui/hdr_rules.h"
+#include "ui/hdr_surface.h"
 #include "ui/log_repeat.h"
 #include "ui/mpv_cache.h"
 #include "ui/mpv_files.h"
@@ -122,7 +125,7 @@ struct bs_mpv_player {
      * "?" at the file's end if it never does. */
     bool first_frame_pending;
     char first_frame_head[96];
-    char first_frame_tail[96];
+    char first_frame_tail[160];
     char ao_params[160];
     char ao_name[32];
     /* Ticket 52c (BIGSCREEN_EXP_AUDIO_AFTER_HOLD): closing the audio device
@@ -141,11 +144,26 @@ struct bs_mpv_player {
     /* Ticket 51: a run of identical mpv lines is logged once, then counted. */
     bs_log_repeat repeat;
     char quit_name[BS_MPV_STOP_NAME]; /* the wait at quit's latest event, named (quit_next) */
+    /* HDR output (.scratch/hdr-output, hdr_rules.h). The surface tag is
+     * made at the first HDR file's first frame (hdr_tried), on Wayland
+     * with a 10-bit framebuffer. The current file's transfer, metadata and
+     * whether it may go out as HDR10, and what goes out now. */
+    bs_hdr_surface *hdr_surface;
+    bool hdr_tried;
+    int fb_bits;          /* the window's bits a channel (bs_mpv_player_set_fb_bits) */
+    bool hdr_allowed;
+    bool hdr_file;        /* the current file's first frame is in (transfer and meta hold) */
+    char transfer[16];
+    bool uhd;
+    bs_hdr_meta meta;
+    bs_hdr_out hdr_out;
 };
 
 static void flush_repeats(bs_mpv_player *p);
 static void log_message(bs_mpv_player *p, const mpv_event_log_message *m);
 static void on_sink_done(void *ctx, const bs_audio_sink_result *result);
+static void hdr_reset(bs_mpv_player *p);
+static void hdr_reapply(bs_mpv_player *p, const char *what);
 
 static int64_t now_ns(void) { return bs_mono_ns(); } /* osfile/mono.h, as the loop's clock */
 
@@ -372,6 +390,8 @@ static int port_load(void *self, const bs_player_load *load)
     if (p->release_on && !p->sink)
         p->sink = bs_audio_sink_create(on_sink_done, p); /* connected on the first Play (ticket 52c) */
     bs_mpv_last_error_reset(&p->last_error);
+    hdr_reset(p); /* the last file's; this one's is decided at its first frame */
+    p->hdr_allowed = load->hdr_allowed;
     /* display-fps-override comes from the core once the hold is over
      * (core/playback_switch.c), at the rate the display has then. */
     char start[32];
@@ -448,6 +468,7 @@ static void port_stop(void *self)
         return;
     /* Nothing more of this file reaches the core. */
     bs_hdmi_audio_cancel(&p->hdmi);
+    hdr_reset(p);
     uint64_t load = bs_mpv_files_stopped(&p->files);
     if (!load && p->stop.pending_count)
         load = p->stop.pending[p->stop.pending_count - 1].load_id; /* no new file: the last stop again */
@@ -456,6 +477,15 @@ static void port_stop(void *self)
     /* Until its end-file, or a probe finds no file to end: mpv_stop.h. */
     uint64_t probe = bs_mpv_stop_sent(&p->stop, load, now_ns());
     mpv_get_property_async(p->mpv, PROBE_REPLY_BASE + probe, "path", MPV_FORMAT_STRING);
+}
+
+static void port_set_hdr_allowed(void *self, bool allowed)
+{
+    bs_mpv_player *p = self;
+    if (p->hdr_allowed == allowed)
+        return;
+    p->hdr_allowed = allowed;
+    hdr_reapply(p, allowed ? "HDR allowed for this title" : "HDR off for this title");
 }
 
 static void port_fps(void *self, double fps)
@@ -576,6 +606,7 @@ bs_mpv_player *bs_mpv_player_create(const char *font_dir, const char *hwdec)
         .set_subtitle_track = port_set_sub,
         .stop = port_stop,
         .set_display_fps_override = port_fps,
+        .set_hdr_allowed = port_set_hdr_allowed,
         .audio_release_ms = audio_release_from_env(),
     };
     if (p->port.audio_release_ms) {
@@ -740,12 +771,19 @@ void bs_mpv_player_detach(bs_mpv_player *p)
         p->mpv = NULL;
     }
     flush_repeats(p);
+    p->hdr_file = false;
+    p->hdr_out = BS_HDR_OUT_SDR;
+    bs_hdr_surface_destroy(p->hdr_surface);
+    p->hdr_surface = NULL;
+    p->hdr_tried = false;
     p->window = NULL;
     bs_mpv_files_reset(&p->files);
     p->ao_open = false;
 }
 
 void bs_mpv_player_set_wake(bs_mpv_player *p, void (*wake)(void)) { atomic_store(&p->wake, wake); }
+
+void bs_mpv_player_set_fb_bits(bs_mpv_player *p, int bits) { p->fb_bits = bits; }
 
 /* ---- The loop's side ---------------------------------------------------------- */
 
@@ -767,6 +805,117 @@ static void log_first_frame(bs_mpv_player *p, const char *hwdec)
     BS_LOG_I("mpv", "%s, hwdec-current=%s, %s", p->first_frame_head, hwdec, p->first_frame_tail);
 }
 
+/* ---- HDR output (.scratch/hdr-output, hdr_rules.h) ---------------------------- */
+
+/* The window's output is in HDR (Plasma's HDR switch), as SDL reads it
+ * from the compositor; BIGSCREEN_EXP_HDR_DESKTOP=1/0 says so instead (dev:
+ * a nested KWin has no HDR output). */
+static bool desktop_hdr(const bs_mpv_player *p)
+{
+    int forced = bs_switch_auto("BIGSCREEN_EXP_HDR_DESKTOP");
+    if (forced >= 0)
+        return forced == 1;
+    return SDL_GetBooleanProperty(SDL_GetWindowProperties(p->window), SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN, false);
+}
+
+/* The surface tag, made the first time an HDR file could use it: a
+ * 10-bit framebuffer (loop.c asks for one on Wayland) and a compositor
+ * that takes PQ/BT.2020. */
+static bool hdr_platform(bs_mpv_player *p)
+{
+    if (!p->hdr_tried && p->window) {
+        p->hdr_tried = true;
+        if (p->fb_bits < 10)
+            BS_LOG_I("hdr", "HDR output: the window's framebuffer has %d bits a channel, not 10; HDR films are "
+                     "tone-mapped to SDR", p->fb_bits);
+        else
+            p->hdr_surface = bs_hdr_surface_create(p->window); /* logs whether it can */
+    }
+    return p->hdr_surface != NULL;
+}
+
+/* What goes out for the current file, applied: mpv's target and tone
+ * mapping, and the surface's tag. Returns why it is SDR ("" for HDR10). */
+static const char *hdr_apply(bs_mpv_player *p)
+{
+    bool source = bs_hdr_source(p->transfer);
+    bs_hdr_inputs in = {
+        .allowed = p->hdr_allowed,
+        .platform = source && p->hdr_allowed && hdr_platform(p),
+        .desktop_hdr = desktop_hdr(p),
+        .transfer = p->transfer,
+        .user_target = bs_mpv_names_has(&p->user, "target-trc") || bs_mpv_names_has(&p->user, "target-prim"),
+    };
+    const char *why = "";
+    bs_hdr_out out = bs_hdr_decide(&in, &why);
+    bool hdr10 = out == BS_HDR_OUT_HDR10;
+    /* 2160p HDR on an SDR output: the cheap clip tone mapping. In HDR10
+     * the GL renderer can't reshape Dolby Vision either: profiles 7 and 8
+     * play their HDR10 base layer. Reset for everything else, since the
+     * last file may have been HDR. */
+    bool clip = !hdr10 && p->uhd && source;
+    set_property(p, "vf", clip || hdr10 ? "format:dolbyvision=no" : "");
+    set_property(p, "tone-mapping", clip ? "clip" : "auto");
+    set_property(p, "gamut-mapping-mode", clip ? "clip" : "auto");
+    set_property(p, "target-trc", hdr10 ? "pq" : "auto");
+    set_property(p, "target-prim", hdr10 ? "bt.2020" : "auto");
+    if (hdr10)
+        bs_hdr_surface_set_pq(p->hdr_surface, &p->meta);
+    else if (p->hdr_out == BS_HDR_OUT_HDR10)
+        bs_hdr_surface_set_sdr(p->hdr_surface);
+    p->hdr_out = out;
+    return why;
+}
+
+/* The file is over (stopped, ended, replaced): back to SDR. */
+static void hdr_reset(bs_mpv_player *p)
+{
+    p->hdr_file = false;
+    if (p->hdr_out != BS_HDR_OUT_HDR10)
+        return;
+    p->hdr_out = BS_HDR_OUT_SDR;
+    bs_hdr_surface_set_sdr(p->hdr_surface);
+    if (p->mpv) {
+        set_property(p, "target-trc", "auto");
+        set_property(p, "target-prim", "auto");
+    }
+}
+
+/* A change while the file plays (the desktop's HDR, the overlay's choice). */
+static void hdr_reapply(bs_mpv_player *p, const char *what)
+{
+    if (!p->hdr_file || !p->mpv || !bs_hdr_source(p->transfer))
+        return;
+    bs_hdr_out was = p->hdr_out;
+    const char *why = hdr_apply(p);
+    if (p->hdr_out != was)
+        BS_LOG_I("hdr", "%s: now %s%s%s%s", what, p->hdr_out == BS_HDR_OUT_HDR10 ? "HDR10 out" : "SDR out",
+                 *why ? " (" : "", why, *why ? ")" : "");
+}
+
+static double get_double(bs_mpv_player *p, const char *name)
+{
+    double v = NAN;
+    if (mpv_get_property(p->mpv, name, MPV_FORMAT_DOUBLE, &v) < 0)
+        return NAN;
+    return v;
+}
+
+/* The file's mastering display and light levels (video-params). */
+static void read_hdr_meta(bs_mpv_player *p)
+{
+    static const char *const prim_names[8] = {
+        "video-params/prim-red-x",   "video-params/prim-red-y",   "video-params/prim-green-x",
+        "video-params/prim-green-y", "video-params/prim-blue-x",  "video-params/prim-blue-y",
+        "video-params/prim-white-x", "video-params/prim-white-y",
+    };
+    double prim[8];
+    for (int i = 0; i < 8; i++)
+        prim[i] = get_double(p, prim_names[i]);
+    bs_hdr_meta_from_mpv(prim, get_double(p, "video-params/min-luma"), get_double(p, "video-params/max-luma"),
+                         get_double(p, "video-params/max-cll"), get_double(p, "video-params/max-fall"), &p->meta);
+}
+
 /* Once the first frame is decoded (still paused): the per-file settings
  * that depend on the video. */
 static int configure_for_video(bs_mpv_player *p)
@@ -774,21 +923,30 @@ static int configure_for_video(bs_mpv_player *p)
     int64_t height = 0;
     mpv_get_property(p->mpv, "video-params/h", MPV_FORMAT_INT64, &height);
     char *gamma = mpv_get_property_string(p->mpv, "video-params/gamma");
-    bool hdr = gamma && (strcmp(gamma, "pq") == 0 || strcmp(gamma, "hlg") == 0);
-    bool uhd = height > 1080;
+    snprintf(p->transfer, sizeof p->transfer, "%s", gamma ? gamma : "");
+    bool hdr = bs_hdr_source(p->transfer);
+    p->uhd = height > 1080;
     /* Smooth at 60 Hz on linuxbox: resample up to 1080p, audio above
      * (wayfinder 07). */
-    set_property(p, "video-sync", uhd ? "audio" : "display-resample");
-    /* 2160p HDR on an SDR output: the cheap clip tone mapping. Reset for
-     * everything else, since the last file may have been HDR. */
-    bool clip = uhd && hdr;
-    set_property(p, "vf", clip ? "format:dolbyvision=no" : "");
-    set_property(p, "tone-mapping", clip ? "clip" : "auto");
-    set_property(p, "gamut-mapping-mode", clip ? "clip" : "auto");
+    set_property(p, "video-sync", p->uhd ? "audio" : "display-resample");
+    if (hdr)
+        read_hdr_meta(p);
+    p->hdr_file = true;
+    const char *why = hdr_apply(p);
+    bool hdr10 = p->hdr_out == BS_HDR_OUT_HDR10;
+    char hdr_note[96] = "";
+    if (hdr10 && p->meta.max_cll)
+        snprintf(hdr_note, sizeof hdr_note, ", HDR10 out (mastering %u cd/m², MaxCLL %u)", p->meta.max_lum,
+                 p->meta.max_cll);
+    else if (hdr10)
+        snprintf(hdr_note, sizeof hdr_note, ", HDR10 out (mastering %u cd/m²)", p->meta.max_lum);
+    else if (hdr)
+        snprintf(hdr_note, sizeof hdr_note, "%s (%s)", p->uhd ? ", HDR clipped to SDR" : ", HDR tone-mapped to SDR",
+                 why);
     snprintf(p->first_frame_head, sizeof p->first_frame_head, "first frame: %lldp, transfer %s", (long long)height,
              gamma ? gamma : "?");
-    snprintf(p->first_frame_tail, sizeof p->first_frame_tail, "video-sync=%s%s", uhd ? "audio" : "display-resample",
-             clip ? ", HDR clipped to SDR" : "");
+    snprintf(p->first_frame_tail, sizeof p->first_frame_tail, "video-sync=%s%s", p->uhd ? "audio" : "display-resample",
+             hdr_note);
     p->first_frame_pending = true;
     if (p->hwdec_now[0])
         log_first_frame(p, p->hwdec_now);
@@ -1157,6 +1315,7 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
             flush_repeats(p);    /* a run's count before the file's end */
             if (!tell)
                 break; /* a file the core has already let go of, or not one of ours */
+            hdr_reset(p);
             out = (bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = end_reason(ef->reason),
                                     .text = ef->reason == MPV_END_FILE_REASON_ERROR ? mpv_error_string(ef->error)
                                                                                      : NULL,
@@ -1291,7 +1450,7 @@ bool bs_mpv_player_frame_ready(bs_mpv_player *p)
     return (mpv_render_context_update(p->gl) & MPV_RENDER_UPDATE_FRAME) != 0;
 }
 
-void bs_mpv_player_render(bs_mpv_player *p, int fb_w, int fb_h)
+void bs_mpv_player_render(bs_mpv_player *p, unsigned fbo_id, int fb_w, int fb_h)
 {
     if (!p->gl)
         return;
@@ -1300,7 +1459,8 @@ void bs_mpv_player_render(bs_mpv_player *p, int fb_w, int fb_h)
     /* render_gl.h: GL state at its defaults on entry. The UI blends
      * (gfx.c's begin() turns it on again for the frame drawn over this). */
     glDisable(GL_BLEND);
-    mpv_opengl_fbo fbo = {.fbo = 0, .w = fb_w, .h = fb_h};
+    /* HDR10 renders into hdr_compose's 10-bit texture; mpv dithers to its depth. */
+    mpv_opengl_fbo fbo = {.fbo = (int)fbo_id, .w = fb_w, .h = fb_h, .internal_format = fbo_id ? GL_RGB10_A2 : 0};
     int flip = 1, block = 0;
     mpv_render_param params[] = {
         {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
@@ -1309,6 +1469,30 @@ void bs_mpv_player_render(bs_mpv_player *p, int fb_w, int fb_h)
         {MPV_RENDER_PARAM_INVALID, NULL},
     };
     mpv_render_context_render(p->gl, params);
+}
+
+bool bs_mpv_player_hdr_frame(bs_mpv_player *p)
+{
+    if (p->hdr_out != BS_HDR_OUT_HDR10)
+        return false;
+    int tagged = bs_hdr_surface_pump(p->hdr_surface);
+    if (tagged < 0) {
+        /* The compositor refused the description: SDR, as drawn. */
+        p->hdr_out = BS_HDR_OUT_SDR;
+        BS_LOG_W("hdr", "the surface couldn't be tagged PQ: SDR out");
+        bool allowed = p->hdr_allowed;
+        p->hdr_allowed = false;
+        hdr_reapply(p, "no PQ tag");
+        p->hdr_allowed = allowed;
+        return false;
+    }
+    return true;
+}
+
+void bs_mpv_player_desktop_hdr_changed(bs_mpv_player *p)
+{
+    BS_LOG_I("hdr", "the desktop's HDR is %s", desktop_hdr(p) ? "on" : "off");
+    hdr_reapply(p, "the desktop's HDR changed");
 }
 
 void bs_mpv_player_report_swap(bs_mpv_player *p)

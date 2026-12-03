@@ -615,6 +615,14 @@ void *SDL_GetPointerProperty(SDL_PropertiesID props_id, const char *name, void *
     return default_value;
 }
 
+bool SDL_GetBooleanProperty(SDL_PropertiesID props_id, const char *name, bool default_value)
+{
+    (void)props_id;
+    if (strcmp(name, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN) == 0)
+        return fake_mpv.desktop_hdr;
+    return default_value;
+}
+
 SDL_FunctionPointer SDL_GL_GetProcAddress(const char *proc)
 {
     (void)proc;

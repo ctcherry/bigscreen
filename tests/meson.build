@@ -509,7 +509,8 @@ hdmi_eld_os = files(host_system == 'windows' ? '../src/ui/hdmi_eld_win32.c' : '.
 hdmi_audio_os = files(host_system == 'windows' ? '../src/ui/hdmi_audio_win32.c' : '../src/ui/hdmi_audio_linux.c')
 test('test_player_mpv',
   executable('test_player_mpv',
-    files('ui/test_player_mpv.c', 'ui/fake_mpv.c', '../src/ui/player_mpv.c', '../src/ui/audio_sink_none.c') +
+    files('ui/test_player_mpv.c', 'ui/fake_mpv.c', '../src/ui/player_mpv.c', '../src/ui/audio_sink_none.c',
+          'ui/fake_hdr_surface.c') +
     hdmi_eld_os + hdmi_audio_os,
     include_directories: src_inc,
     dependencies: [core_dep, ui_math_dep, platform_dep, epoxy_dep, # platform: the switch table
@@ -715,6 +716,7 @@ ui_tests = [
   'test_display_follow',
   'test_hdmi_audio',
   'test_hdmi_eld',
+  'test_hdr_rules',
   'test_home_rows',
   'test_icon_shape',
   'test_keep_awake',
