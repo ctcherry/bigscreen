@@ -744,12 +744,14 @@ char *fake_radarr_movies_json(const fake_movie *movies, size_t count)
         const fake_movie *m = &movies[i];
         long long id = m->id ? m->id : (long long)i + 1;
         char *sort = m->sort_title ? bs_xstrdup(m->sort_title) : lowered(m->title);
-        char media[192] = "", range[96] = "";
+        char media[1024] = "", range[96] = "";
         if (m->dynamic_range)
             snprintf(range, sizeof range, ",\"videoDynamicRangeType\":\"%s\"", m->dynamic_range);
         if (m->fps > 0)
             snprintf(media, sizeof media, ",\"mediaInfo\":{\"videoCodec\":\"x265\",\"videoFps\":%g%s}", m->fps,
                      range);
+        if (m->media_info)
+            snprintf(media, sizeof media, ",\"mediaInfo\":%s", m->media_info);
         char *file = m->file ? bs_xasprintf(",\"movieFile\":{\"id\":%lld,\"movieId\":%lld,\"path\":\"%s\","
                                             "\"size\":%lld,\"dateAdded\":\"%s\"%s}",
                                             id * 10, id, m->file, m->size, m->date_added ? m->date_added : "", media)
@@ -907,6 +909,8 @@ char *fake_sonarr_episodes_json(const fake_series *series, size_t index)
             appendf(&json, "Episode %d", e->number);
         appendf(&json, "\"%s,\"runtime\":%d,\"hasFile\":%s,\"monitored\":true,\"id\":%lld", air,
                 e->runtime ? e->runtime : 45, e->file ? "true" : "false", id * 10000 + (long long)i + 1);
+        if (s->overviews && s->overviews[i])
+            appendf(&json, ",\"overview\":\"%s\"", s->overviews[i]);
         if (e->file) {
             appendf(&json, ",\"episodeFile\":{\"id\":%lld,\"seriesId\":%lld,\"seasonNumber\":%d,\"path\":\"", e->file,
                     id, e->season);
@@ -914,10 +918,12 @@ char *fake_sonarr_episodes_json(const fake_series *series, size_t index)
                 appendf(&json, "%s", s->file_paths[i]);
             else
                 appendf(&json, "/tv/%s/S%02dE%02d.mkv", s->title, e->season, e->number);
-            appendf(&json, "\",\"size\":1000,\"dateAdded\":\"%s\"",
+            appendf(&json, "\",\"size\":%lld,\"dateAdded\":\"%s\"", s->sizes && s->sizes[i] ? s->sizes[i] : 1000,
                     e->date_added ? e->date_added : "2026-01-01T00:00:00Z");
         }
-        if (e->file && s->fps > 0) {
+        if (e->file && s->media_infos && s->media_infos[i]) {
+            appendf(&json, ",\"mediaInfo\":%s", s->media_infos[i]);
+        } else if (e->file && s->fps > 0) {
             appendf(&json, ",\"mediaInfo\":{\"videoCodec\":\"x265\",\"videoFps\":%g", s->fps);
             if (s->dynamic_ranges && s->dynamic_ranges[i])
                 appendf(&json, ",\"videoDynamicRangeType\":\"%s\"", s->dynamic_ranges[i]);

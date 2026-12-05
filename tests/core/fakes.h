@@ -282,6 +282,7 @@ typedef struct fake_movie {
     double rating; /* IMDb rating; 0 = none */
     double fps;    /* movieFile.mediaInfo.videoFps; 0 = no mediaInfo */
     const char *dynamic_range; /* mediaInfo.videoDynamicRangeType (with fps); NULL = none */
+    const char *media_info;    /* movieFile.mediaInfo as a JSON object, in place of fps's; NULL = none */
 } fake_movie;
 
 /* A Radarr-shaped JSON array (title strings are not escaped). */
@@ -334,6 +335,12 @@ typedef struct fake_series {
     /* Each Episode's mediaInfo.videoDynamicRangeType (with fps), by the
      * same index; NULL (or a NULL entry) = none (ticket 03). */
     const char *const *dynamic_ranges;
+    /* Media Facts, by the same index (NULL or a NULL entry = none): each
+     * Episode's overview (not escaped), its file's mediaInfo as a JSON
+     * object (in place of fps's), and its file's size (0 = 1000). */
+    const char *const *overviews;
+    const char *const *media_infos;
+    const long long *sizes;
 } fake_series;
 
 char *fake_sonarr_series_json(const fake_series *series, size_t count);

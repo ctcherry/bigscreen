@@ -74,6 +74,37 @@ import sonarr_fixture
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+# Media Facts: made-up files, by Movie id (every fifth one unmeasured).
+MOVIE_MEDIA = [
+    ({"resolution": "3840x1600", "videoDynamicRangeType": "HDR10", "videoCodec": "HEVC", "videoBitDepth": 10,
+      "audioCodec": "TrueHD Atmos", "audioChannels": 7.1, "audioStreamCount": 6, "subtitles": "eng/fre/ger/spa",
+      "videoFps": 23.976}, 58),
+    ({"resolution": "3840x2160", "videoDynamicRangeType": "DV HDR10", "videoCodec": "x265", "videoBitDepth": 10,
+      "audioCodec": "EAC3 Atmos", "audioChannels": 5.1, "audioStreamCount": 2, "subtitles": "eng",
+      "videoFps": 23.976}, 21),
+    ({"resolution": "1920x800", "videoDynamicRangeType": "", "videoCodec": "x264", "videoBitDepth": 8,
+      "audioCodec": "DTS-HD MA", "audioChannels": 5.1, "audioStreamCount": 3, "subtitles": "eng/eng",
+      "videoFps": 23.976}, 14),
+    ({"resolution": "1280x720", "videoDynamicRangeType": "", "videoCodec": "h264", "videoBitDepth": 8,
+      "audioCodec": "AAC", "audioChannels": 2, "audioStreamCount": 1, "subtitles": "", "videoFps": 24}, 3),
+    None,
+]
+
+
+def movie_media(m):
+    """The movieFile's mediaInfo and size for MOVIE_MEDIA's entry."""
+    entry = MOVIE_MEDIA[m["id"] % len(MOVIE_MEDIA)]
+    if not entry:
+        m["movieFile"].setdefault("size", 1800000000)
+        return
+    info, gb = entry
+    info = dict(info)
+    runtime = m.get("runtime") or 110
+    info["runTime"] = "%d:%02d:%02d" % (runtime // 60, runtime % 60, 12)
+    m["movieFile"]["mediaInfo"] = info
+    m["movieFile"]["size"] = int(gb * 1024 ** 3 * runtime / 120)
+
+
 def build_movies(copies, recent, now):
     """The /movie answer: radarr/movie.json `copies` times, varied by id
     (above), the first `recent` Movies with a file arrived in the hours
@@ -104,6 +135,8 @@ def build_movies(copies, recent, now):
         if i % 4 == 0:
             images.append({"coverType": "clearlogo", "url": "/MediaCover/%d/clearlogo.png?lastWrite=1700000000" % i})
         m["images"] = images
+        if m.get("movieFile"):
+            movie_media(m)
     recent_left = recent
     for m in catalog:
         if recent_left <= 0:

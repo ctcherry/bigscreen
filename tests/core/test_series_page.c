@@ -46,9 +46,24 @@ static const fake_episode unlucky_eps[] = {
     {1, 3, 3103, "Third", "2025-02-15T02:00:00Z", 43, NULL, 40},
 };
 
+/* North of Night's Media Facts, by north_eps' index: S1·E1 a 1080p file,
+ * S1·E2 a 4K one; the rest have none measured. */
+static const char *const north_overviews[] = {NULL, "The outpost goes quiet.", NULL, NULL, NULL,
+                                              NULL, "Nobody came.",            NULL, NULL, NULL};
+static const char *const north_media[] = {
+    NULL,
+    "{\"resolution\":\"1920x1080\",\"videoCodec\":\"x265\",\"videoBitDepth\":10,\"audioCodec\":\"EAC3\","
+    "\"audioChannels\":5.1,\"audioStreamCount\":1,\"subtitles\":\"eng\",\"runTime\":\"52:00\"}",
+    "{\"resolution\":\"3840x2160\",\"videoDynamicRangeType\":\"HDR10\",\"videoCodec\":\"HEVC\","
+    "\"videoBitDepth\":10,\"audioCodec\":\"TrueHD Atmos\",\"audioChannels\":7.1,\"runTime\":\"49:00\"}",
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+};
+static const long long north_sizes[] = {0, 2LL * 1024 * 1024 * 1024, 0, 0, 0, 0, 0, 0, 0, 0};
+
 static fake_series library[] = {
     {.id = 1, .tvdb = 100, .title = "North of Night", .year = 2025, .poster = "p", .fanart = "f", .clearlogo = "c",
-     .episodes = north_eps, .episode_count = sizeof north_eps / sizeof north_eps[0]},
+     .episodes = north_eps, .episode_count = sizeof north_eps / sizeof north_eps[0], .overviews = north_overviews,
+     .media_infos = north_media, .sizes = north_sizes},
     {.id = 2, .tvdb = 200, .title = "Double Feature", .year = 2025, .episodes = double_eps,
      .episode_count = sizeof double_eps / sizeof double_eps[0]},
     {.id = 3, .tvdb = 300, .title = "Unlucky", .year = 2025, .episodes = unlucky_eps,
@@ -85,6 +100,63 @@ static void test_the_page_shows_the_series_information(void)
     CHECK_STR(m->info.images[BS_IMAGE_FANART], "sonarr:1:fanart:f");
     CHECK_STR(m->info.images[BS_IMAGE_CLEARLOGO], "sonarr:1:clearlogo:c");
     CHECK(m->info.tag == NULL); /* Automatic */
+    test_env_free(env);
+}
+
+/* Media Facts: each row's line, and the Episode panel following focus
+ * (the main button's Episode, none on the tabs, the focused row's). */
+static void test_rows_carry_media_facts_and_the_episode_panel_follows_focus(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    CHECK(open_series(core, "tvdb:100"));
+    const bs_screen_model *m = model(core);
+    const bs_model_section *list = bs_model_find_section(m, BS_SECTION_EPISODE_LIST);
+    CHECK_STR(list->items[0].media, "1080p · 5.1");
+    CHECK_STR(list->items[1].media, "4K · HDR10 · Atmos");
+    CHECK(list->items[2].media == NULL); /* a file nobody measured */
+    /* Focus starts on Play S1·E1: the panel describes it. */
+    CHECK(m->info.episode.present);
+    CHECK_STR(m->info.episode.heading, "S1·E1 · The Last Outpost");
+    CHECK_STR(m->info.episode.meta, "Jan 10, 2025 · 52 min");
+    CHECK_STR(m->info.episode.overview, "The outpost goes quiet.");
+    CHECK_STR(m->info.media_badges[0], "1080p");
+    CHECK_STR(m->info.media_badges[1], "DD+ 5.1");
+    CHECK(m->info.media_badges[2] == NULL);
+    CHECK_STR(m->info.media, "HEVC 10-bit · 1 subtitle · 2.0 GB · 5.5 Mb/s");
+    CHECK_STR(m->info.title, "North of Night"); /* the information area stays the Series' */
+    press(core, BS_ACTION_DOWN); /* the tabs */
+    CHECK(!model(core)->info.episode.present);
+    CHECK(model(core)->info.media_badges[0] == NULL);
+    press(core, BS_ACTION_DOWN); /* S1·E1 */
+    press(core, BS_ACTION_DOWN); /* S1·E2 */
+    m = model(core);
+    CHECK_STR(m->info.episode.heading, "S1·E2 · A Voice in the Snow");
+    CHECK(m->info.episode.overview == NULL);
+    CHECK_STR(m->info.media_badges[0], "4K");
+    CHECK_STR(m->info.media_badges[1], "HDR10");
+    CHECK_STR(m->info.media_badges[2], "TrueHD Atmos 7.1");
+    test_env_free(env);
+}
+
+static void test_a_missing_episodes_panel_says_so_without_media_facts(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env);
+    CHECK(open_series(core, "tvdb:100"));
+    press(core, BS_ACTION_DOWN); /* the tabs */
+    press(core, BS_ACTION_RIGHT); /* Season 2 */
+    press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_DOWN);
+    press(core, BS_ACTION_DOWN); /* S2·E3, Missing */
+    const bs_screen_model *m = model(core);
+    CHECK_STR(m->info.episode.heading, "S2·E3 · Beyond the Pass");
+    CHECK_STR(m->info.episode.meta, "Missing");
+    CHECK_STR(m->info.episode.overview, "Nobody came.");
+    CHECK(m->info.media_badges[0] == NULL);
+    CHECK(m->info.media == NULL);
+    const bs_model_section *list = bs_model_find_section(m, BS_SECTION_EPISODE_LIST);
+    CHECK(list->items[2].media == NULL);
     test_env_free(env);
 }
 
@@ -480,6 +552,8 @@ static void test_the_grid_ticks_a_series_once_every_regular_episode_with_a_file_
 int main(void)
 {
     RUN(test_the_page_shows_the_series_information);
+    RUN(test_rows_carry_media_facts_and_the_episode_panel_follows_focus);
+    RUN(test_a_missing_episodes_panel_says_so_without_media_facts);
     RUN(test_season_tabs_put_specials_last_and_list_that_seasons_episodes);
     RUN(test_specials_without_files_get_no_tab);
     RUN(test_missing_and_unaired_rows_are_dimmed_and_say_why);
