@@ -10,6 +10,12 @@
  *
  * One amber focus ring slides between the button, the tabs and the rows;
  * the list scrolls to keep the focused row in view.
+ *
+ * Media Facts: each row with a measured file carries its line ("4K ·
+ * HDR10 · Atmos") between the air date and the runtime, and a flat panel
+ * top right describes the Episode focus is on (or the main button plays):
+ * its number and title, air date and runtime, overview, and the file's
+ * badges and details line. On the tabs the panel isn't drawn.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,8 +64,22 @@
 #define ROW_LEFT LEFT
 #define COL_NUMBER (ROW_LEFT + 46.0f)
 #define COL_TITLE (ROW_LEFT + 152.0f)
-#define COL_DATE (ROW_LEFT + 862.0f)
-#define COL_RUNTIME (ROW_LEFT + 1252.0f)
+#define COL_DATE (ROW_LEFT + 742.0f)
+#define COL_MEDIA (ROW_LEFT + 982.0f) /* Media Facts' row line */
+#define COL_RUNTIME (ROW_LEFT + 1302.0f)
+#define ROW_MEDIA_TEXT 30.0f
+/* The Episode panel (Media Facts), top right, clear of the logo and the
+ * main button, above the tabs. */
+#define PANEL_X 1040.0f
+#define PANEL_Y 64.0f
+#define PANEL_BOTTOM_MAX 430.0f
+#define PANEL_PAD 30.0f
+#define PANEL_RADIUS 18.0f
+#define PANEL_HEADING 32.0f
+#define PANEL_META 26.0f
+#define PANEL_OVERVIEW 26.0f
+#define PANEL_OVERVIEW_LINE 36.0f
+#define PANEL_MEDIA 24.0f
 #define COL_MARK (RIGHT - 104.0f) /* centre: a Resume Point bar ends inside the row */
 #define RING_GAP 5.0f
 #define RING_RADIUS 16.0f
@@ -218,12 +238,72 @@ static void draw_row(bs_paint_ctx *ctx, const bs_model_item *item, float top)
     if (item->lines[2])
         bs_text_draw(ctx->text, BS_FONT_MEDIUM, ROW_DIM_TEXT, COL_DATE, base, item->lines[2],
                      item->disabled ? BS_COLOR_TEXT_DIM : BS_COLOR_TEXT);
+    if (item->media)
+        bs_text_draw_wrapped(ctx->text, BS_FONT_MEDIUM, ROW_MEDIA_TEXT, COL_MEDIA, base, COL_RUNTIME - COL_MEDIA - 30,
+                             ROW_H, 1, BS_ALIGN_LEFT, item->media, BS_COLOR_TEXT_DIM);
     if (item->runtime_min > 0) {
         char rt[32];
         snprintf(rt, sizeof rt, "%d min", item->runtime_min);
         bs_text_draw(ctx->text, BS_FONT_MEDIUM, ROW_DIM_TEXT, COL_RUNTIME, base, rt, text);
     }
     draw_mark(item, top + ROW_H / 2);
+}
+
+/* The Episode panel (Media Facts): laid out top down, then drawn over its
+ * own flat background sized to what it holds. */
+static void draw_episode_panel(bs_paint_ctx *ctx, const bs_model_info *info)
+{
+    if (!info->present || !info->episode.present)
+        return;
+    float x = PANEL_X + PANEL_PAD, w = RIGHT - PANEL_X - 2 * PANEL_PAD;
+    float y = PANEL_Y + PANEL_PAD + PANEL_HEADING * 0.8f;
+    /* Where each part's baseline falls. */
+    float heading_y = y;
+    y += PANEL_META + 18;
+    float meta_y = info->episode.meta ? y : 0;
+    if (info->episode.meta)
+        y += PANEL_META * 0.5f;
+    bool badges = info->media_badges[0] != NULL, media = info->media && info->media[0];
+    float tail = (badges ? PANEL_MEDIA * 1.55f + 20 : 0) + (media ? PANEL_MEDIA + 16 : 0);
+    float overview_y = 0;
+    int overview_lines = 0;
+    if (info->episode.overview && info->episode.overview[0]) {
+        overview_y = y + PANEL_OVERVIEW + 14;
+        float room = PANEL_BOTTOM_MAX - PANEL_PAD - tail - overview_y;
+        overview_lines = room < 0 ? 0 : 1 + (int)(room / PANEL_OVERVIEW_LINE);
+        if (overview_lines > 4)
+            overview_lines = 4;
+    }
+    int drawn_lines = 0;
+    if (overview_lines > 0) {
+        drawn_lines = bs_text_wrapped_lines(ctx->text, BS_FONT_REGULAR, PANEL_OVERVIEW, w, overview_lines,
+                                            info->episode.overview);
+        y = overview_y + PANEL_OVERVIEW_LINE * (float)(drawn_lines > 0 ? drawn_lines - 1 : 0) + PANEL_OVERVIEW * 0.3f;
+    }
+    float badge_y = 0, media_y = 0;
+    if (badges) {
+        y += PANEL_MEDIA * 1.55f + 14;
+        badge_y = y - PANEL_MEDIA * 0.2f;
+    }
+    if (media) {
+        y += PANEL_MEDIA + 16;
+        media_y = y;
+    }
+    float bottom = y + PANEL_PAD;
+    bs_color bg = {0.06f, 0.06f, 0.07f, 0.80f};
+    bs_gfx_rrect((bs_rect){PANEL_X, PANEL_Y, RIGHT - PANEL_X, bottom - PANEL_Y}, PANEL_RADIUS, bg, bg);
+    bs_text_draw_wrapped(ctx->text, BS_FONT_SEMIBOLD, PANEL_HEADING, x, heading_y, w, 0, 1, BS_ALIGN_LEFT,
+                         info->episode.heading, BS_COLOR_TEXT);
+    if (info->episode.meta)
+        bs_text_draw(ctx->text, BS_FONT_MEDIUM, PANEL_META, x, meta_y, info->episode.meta, BS_COLOR_TEXT_DIM);
+    if (drawn_lines > 0)
+        bs_text_draw_wrapped(ctx->text, BS_FONT_REGULAR, PANEL_OVERVIEW, x, overview_y, w, PANEL_OVERVIEW_LINE,
+                             overview_lines, BS_ALIGN_LEFT, info->episode.overview, BS_COLOR_TEXT);
+    if (badges)
+        bs_media_badges_draw(info, ctx, x, badge_y, PANEL_MEDIA);
+    if (media)
+        bs_text_draw_wrapped(ctx->text, BS_FONT_MEDIUM, PANEL_MEDIA, x, media_y, w, 0, 1, BS_ALIGN_LEFT, info->media,
+                             BS_COLOR_TEXT_DIM);
 }
 
 /* Moves (or snaps) the focus ring to `r`. */
@@ -258,6 +338,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         .overview_lines = 0, /* the reference shows none: the list is the page */
     };
     bs_info_area_draw(&m->info, &layout, ctx, &p->fade_end);
+    draw_episode_panel(ctx, &m->info);
 
     sections s = find(m);
     bool have_ring = false;

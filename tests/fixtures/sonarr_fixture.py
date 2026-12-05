@@ -35,6 +35,23 @@ WORDS = ("Signal Outpost Lantern Harbour Ember Frost Cinder Echo Hollow Meridian
          "Orchard Passage Tide Comet Rook Willow Thorn Ashes Mirror Drift Harbor Quarry Lodestar Vigil").split()
 
 
+
+# Media Facts: made-up files varied by Episode, so a Season mixes 4K HDR,
+# 1080p and 720p.
+def episode_media(season, number):
+    info = {"audioCodec": "EAC3", "audioChannels": 5.1, "audioLanguages": "eng", "audioStreamCount": 1,
+            "videoCodec": "x265", "videoBitDepth": 8, "videoFps": 23.976, "resolution": "1920x1080",
+            "videoDynamicRangeType": "", "runTime": "45:00", "subtitles": "eng"}
+    kind = (season + number) % 4
+    if kind == 0:
+        info.update(resolution="3840x2160", videoDynamicRangeType="HDR10", videoBitDepth=10,
+                    audioCodec="TrueHD Atmos", audioChannels=7.1, audioStreamCount=3, subtitles="eng/fre/spa")
+    elif kind == 2:
+        info.update(audioCodec="EAC3 Atmos")
+    elif kind == 3:
+        info.update(resolution="1280x720", videoCodec="x264", audioCodec="AAC", audioChannels=2, subtitles="")
+    return info
+
 def episode_title(series_index, season, number):
     a = WORDS[(series_index * 7 + season * 3 + number) % len(WORDS)]
     b = WORDS[(series_index * 11 + season * 5 + number * 2 + 3) % len(WORDS)]
@@ -168,9 +185,7 @@ def build(today=None):
                             "dateAdded": iso(min(air + DAY, now - dt.timedelta(hours=1))),
                             "releaseGroup": "FIXTURE",
                             "quality": {"quality": {"id": 7, "name": "Bluray-1080p", "resolution": 1080}},
-                            "mediaInfo": {"audioCodec": "EAC3", "audioChannels": 5.1, "audioLanguages": "eng",
-                                          "videoCodec": "x265", "videoFps": 23.976, "resolution": "1920x1080",
-                                          "runTime": "45:00", "subtitles": "eng"},
+                            "mediaInfo": episode_media(season, number),
                             "id": this_file,
                         }
                     ep["episodeFile"] = files[this_file]

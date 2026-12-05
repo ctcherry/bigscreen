@@ -12,6 +12,7 @@ core_sources = files(
   'diag.c',
   'display_rules.c',
   'duration.c',
+  'media_facts.c',
   'home_rules.c',
   'library.c',
   'library_unplayable.c',

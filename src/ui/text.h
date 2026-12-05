@@ -53,5 +53,8 @@ int bs_text_draw_wrapped(bs_text *text, bs_font_weight weight, float size, float
  * first frame), so new titles mostly find their glyphs there. True while
  * there is more to do. */
 bool bs_text_prewarm(bs_text *text, double budget_ms);
+/* How many lines bs_text_draw_wrapped would draw, drawing nothing (the
+ * wrap is cached, so drawing it after costs no second wrap). */
+int bs_text_wrapped_lines(bs_text *text, bs_font_weight weight, float size, float width, int max_lines, const char *s);
 
 #endif

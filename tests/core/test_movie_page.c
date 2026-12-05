@@ -204,6 +204,44 @@ static void test_the_information_area_has_the_movies_details_and_art(void)
     CHECK_STR(info->images[BS_IMAGE_POSTER], "radarr:7:poster:638431234");
     CHECK_STR(info->images[BS_IMAGE_FANART], "radarr:7:fanart:638431999");
     CHECK_STR(info->images[BS_IMAGE_CLEARLOGO], "radarr:7:clearlogo:55");
+    CHECK(info->media_badges[0] == NULL); /* no mediaInfo: only the size */
+    CHECK_STR(info->media, "7.6 GB");
+    test_env_free(env);
+}
+
+/* Media Facts: the badges and details line from the file's mediaInfo and
+ * size; a file Radarr hasn't measured shows only its size. */
+static void test_the_information_area_has_the_files_media_facts(void)
+{
+    test_env *env = test_env_new();
+    fake_movie movies[] = {
+        {.tmdb = 1, .title = "Measured", .year = 2000, .file = "/m/a.mkv", .date_added = "2026-01-01T00:00:00Z",
+         .size = 63470LL * 1024 * 1024,
+         .media_info = "{\"resolution\":\"3840x1600\",\"videoDynamicRangeType\":\"DV HDR10\","
+                       "\"videoCodec\":\"x265\",\"videoBitDepth\":10,\"audioCodec\":\"TrueHD Atmos\","
+                       "\"audioChannels\":7.1,\"audioStreamCount\":3,\"subtitles\":\"eng/fre\","
+                       "\"runTime\":\"2:16:18\",\"videoFps\":23.976}"},
+        {.tmdb = 2, .title = "Unmeasured", .year = 2000, .file = "/m/b.mkv", .date_added = "2026-01-01T00:00:00Z",
+         .size = 700LL * 1024 * 1024},
+    };
+    fake_radarr_serve_movies(&env->http, movies, 2);
+    bs_core *core = test_env_start(env);
+    bs_core_tick(core);
+    press(core, BS_ACTION_SELECT);
+    const bs_model_info *info = &model(core)->info;
+    CHECK_STR(info->title, "Measured");
+    CHECK_STR(info->media_badges[0], "4K");
+    CHECK_STR(info->media_badges[1], "DV HDR10");
+    CHECK_STR(info->media_badges[2], "TrueHD Atmos 7.1");
+    CHECK_STR(info->media, "HEVC 10-bit · 3 audio tracks · 2 subtitles · 62 GB · 65 Mb/s");
+    CHECK(!info->episode.present);
+    press(core, BS_ACTION_BACK);
+    press(core, BS_ACTION_RIGHT);
+    press(core, BS_ACTION_SELECT);
+    info = &model(core)->info;
+    CHECK_STR(info->title, "Unmeasured");
+    CHECK(info->media_badges[0] == NULL);
+    CHECK_STR(info->media, "700 MB");
     test_env_free(env);
 }
 
@@ -586,6 +624,7 @@ int main(void)
     test_start_section = BS_RAIL_MOVIES; /* Home is the start screen; these tests are about Movies */
     RUN(test_select_on_a_poster_opens_its_movie_page);
     RUN(test_the_information_area_has_the_movies_details_and_art);
+    RUN(test_the_information_area_has_the_files_media_facts);
     RUN(test_rating_falls_back_to_tmdb_and_missing_details_are_empty);
     RUN(test_an_unstarted_movie_offers_play_with_focus_on_it);
     RUN(test_a_resume_point_offers_resume_and_play_from_start);

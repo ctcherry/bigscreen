@@ -66,6 +66,7 @@ static void free_item(bs_model_item *item)
     for (int i = 0; i < BS_MODEL_MAX_LINES; i++)
         free(item->lines[i]);
     free(item->badge);
+    free(item->media);
     for (int i = 0; i < BS_IMAGE_ROLE_COUNT; i++)
         free(item->images[i]);
 }
@@ -94,6 +95,12 @@ static void free_info(bs_model_info *info)
     free(info->unplayable);
     for (int i = 0; i < BS_IMAGE_ROLE_COUNT; i++)
         free(info->images[i]);
+    for (int i = 0; i < BS_MODEL_MEDIA_BADGES; i++)
+        free(info->media_badges[i]);
+    free(info->media);
+    free(info->episode.heading);
+    free(info->episode.meta);
+    free(info->episode.overview);
 }
 
 static void free_playback(bs_model_playback *p)

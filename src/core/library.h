@@ -18,6 +18,7 @@
 #include <sqlite3.h>
 
 #include "core/config.h"
+#include "core/media_facts.h"
 #include "core/screen_model.h"
 #include "core/util.h"
 
@@ -241,6 +242,26 @@ void bs_library_episodes_clear(bs_library_episodes *episodes);
 /* Every Episode of a Series, by Season then episode number (Season 0
  * first, as numbered), with its status at wall time `now_ms`. */
 bool bs_library_series_episodes(sqlite3 *db, const char *series_key, int64_t now_ms, bs_library_episodes *out);
+
+/* What only the Series page shows of each Episode (Media Facts): its
+ * overview and its file's facts. Kept out of bs_library_episode so Home,
+ * which lists every Series' Episodes, doesn't read the files' JSON. */
+typedef struct bs_library_episode_extra {
+    char *overview;       /* NULL = none */
+    bs_media_facts media; /* all zero without a file */
+} bs_library_episode_extra;
+
+/* One extra per Episode of `eps` (bs_library_series_episodes' list for
+ * `series_key`), in its order; *out is NULL when the query fails or the
+ * Episodes changed between the two queries. Free with
+ * bs_library_episode_extras_free(*out, eps->count). */
+void bs_library_series_episode_extras(sqlite3 *db, const char *series_key, const bs_library_episodes *eps,
+                                      bs_library_episode_extra **out);
+void bs_library_episode_extras_free(bs_library_episode_extra *extras, size_t count);
+
+/* A Movie's Media Facts, from its file's; false (all zero) for a Movie
+ * with no file or not in the Library. */
+bool bs_library_movie_media(sqlite3 *db, const char *key, bs_media_facts *out);
 /* The earliest wall time after `now_ms` at which one of these Episodes'
  * status changes with only time passing (an Unaired Episode's air time,
  * when it turns Missing); -1 = none (Codex KS01). */

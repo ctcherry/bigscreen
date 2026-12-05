@@ -995,6 +995,114 @@ int bs_library_file_hdr(sqlite3 *db, bool episode, const char *key)
     return hdr;
 }
 
+/* ---- Media Facts -------------------------------------------------------------- */
+
+/* The columns read_media reads, from the raw JSON `J` with the file at
+ * path `P` ("$.movieFile" in a Movie's, "$" in an Episode file's). */
+#define MEDIA_COLUMNS(J, P)                                                                                         \
+    "json_type(" J ", '" P ".mediaInfo'), json_extract(" J ", '" P ".mediaInfo.resolution'),"                     \
+    " json_extract(" J ", '" P ".mediaInfo.videoDynamicRangeType'), json_extract(" J ", '" P ".mediaInfo.videoCodec'),"  \
+    " json_extract(" J ", '" P ".mediaInfo.videoBitDepth'), json_extract(" J ", '" P ".mediaInfo.audioCodec'),"   \
+    " json_extract(" J ", '" P ".mediaInfo.audioChannels'), json_extract(" J ", '" P ".mediaInfo.audioStreamCount'),"   \
+    " json_extract(" J ", '" P ".mediaInfo.subtitles'), json_extract(" J ", '" P ".mediaInfo.runTime'),"          \
+    " json_extract(" J ", '" P ".size')"
+
+static char *column_text_dup(sqlite3_stmt *st, int col)
+{
+    return sqlite3_column_type(st, col) == SQLITE_TEXT ? bs_db_column_dup(st, col) : NULL;
+}
+
+static void read_media(sqlite3_stmt *st, int col, bs_media_facts *f)
+{
+    *f = (bs_media_facts){0};
+    int64_t size = column_int_or_zero(st, col + 10);
+    f->size = size > 0 ? size : 0;
+    if (sqlite3_column_type(st, col) != SQLITE_TEXT ||
+        strcmp((const char *)sqlite3_column_text(st, col), "object") != 0)
+        return;
+    f->measured = true;
+    bs_media_parse_resolution((const char *)sqlite3_column_text(st, col + 1), &f->width, &f->height);
+    f->range = column_text_dup(st, col + 2);
+    f->video_codec = column_text_dup(st, col + 3);
+    f->bit_depth = (int)column_int_or_zero(st, col + 4);
+    f->audio_codec = column_text_dup(st, col + 5);
+    f->channels = sqlite3_column_type(st, col + 6) == SQLITE_NULL ? 0 : sqlite3_column_double(st, col + 6);
+    f->audio_tracks = (int)column_int_or_zero(st, col + 7);
+    f->subtitle_tracks = bs_media_count_list((const char *)sqlite3_column_text(st, col + 8));
+    f->runtime_s = bs_media_parse_runtime((const char *)sqlite3_column_text(st, col + 9));
+}
+
+bool bs_library_movie_media(sqlite3 *db, const char *key, bs_media_facts *out)
+{
+    *out = (bs_media_facts){0};
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+                           "SELECT " MEDIA_COLUMNS("raw_json", "$.movieFile")
+                           " FROM movie WHERE key = ?1 AND json_type(raw_json, '$.movieFile') = 'object'",
+                           -1, &st, NULL) != SQLITE_OK) {
+        BS_LOG_D("library", "media facts query failed: %s", sqlite3_errmsg(db));
+        return false;
+    }
+    bs_db_bind_text(st, 1, key);
+    bool found = sqlite3_step(st) == SQLITE_ROW;
+    if (found)
+        read_media(st, 0, out);
+    sqlite3_finalize(st);
+    return found;
+}
+
+void bs_library_episode_extras_free(bs_library_episode_extra *extras, size_t count)
+{
+    if (!extras)
+        return;
+    for (size_t i = 0; i < count; i++) {
+        free(extras[i].overview);
+        bs_media_facts_clear(&extras[i].media);
+    }
+    free(extras);
+}
+
+void bs_library_series_episode_extras(sqlite3 *db, const char *series_key, const bs_library_episodes *eps,
+                                      bs_library_episode_extra **out)
+{
+    *out = NULL;
+    sqlite3_stmt *st = NULL;
+    /* The order bs_library_series_episodes lists them in. */
+    if (sqlite3_prepare_v2(db,
+                           "SELECT e.key, e.overview, " MEDIA_COLUMNS("f.raw_json", "$")
+                           " FROM episode e LEFT JOIN episode_file f ON f.sonarr_id = e.episode_file_id"
+                           " WHERE e.series_key = ?1 ORDER BY e.season, e.number, e.key",
+                           -1, &st, NULL) != SQLITE_OK) {
+        BS_LOG_D("library", "Episode extras query failed: %s", sqlite3_errmsg(db));
+        return;
+    }
+    bs_db_bind_text(st, 1, series_key);
+    bs_library_episode_extra *extras = eps->count ? bs_xcalloc(eps->count, sizeof *extras) : NULL;
+    size_t n = 0;
+    bool same = true;
+    while (same && sqlite3_step(st) == SQLITE_ROW) {
+        const char *key = (const char *)sqlite3_column_text(st, 0);
+        if (n >= eps->count || !key || strcmp(key, eps->items[n].key) != 0) {
+            same = false;
+            break;
+        }
+        extras[n].overview = column_text_dup(st, 1);
+        if (extras[n].overview && !extras[n].overview[0]) {
+            free(extras[n].overview);
+            extras[n].overview = NULL;
+        }
+        if (eps->items[n].file_id)
+            read_media(st, 2, &extras[n].media);
+        n++;
+    }
+    sqlite3_finalize(st);
+    if (!same || n != eps->count) {
+        bs_library_episode_extras_free(extras, eps->count);
+        return;
+    }
+    *out = extras;
+}
+
 /* ---- Episode playback (ticket 14) ------------------------------------------ */
 
 bool bs_library_episode_file(sqlite3 *db, const char *key, char **path)
