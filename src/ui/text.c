@@ -608,6 +608,15 @@ int bs_text_draw_wrapped(bs_text *t, bs_font_weight weight, float size, float x,
     return n;
 }
 
+int bs_text_wrapped_lines(bs_text *t, bs_font_weight weight, float size, float width, int max_lines, const char *s)
+{
+    int len = (int)strlen(s);
+    int face = face_for(t, weight, px_for(size));
+    if (face < 0 || max_lines <= 0)
+        return 0;
+    return wrap_of(t, face, shape_face(t, face, s, len), s, len, width, max_lines)->n;
+}
+
 bool bs_text_prewarm(bs_text *t, double budget_ms)
 {
     double t0 = bs_mono_ms();

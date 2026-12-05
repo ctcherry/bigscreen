@@ -42,6 +42,10 @@ A single playable instalment of a Series, identified by its Season and episode n
 The poster bigscreen makes itself, from a Title's name and year, when the Catalog Source has no poster for it. It is cached and fades in like any other art.
 _Avoid_: placeholder (the plain card shown until a Title's art arrives)
 
+**Media Facts**:
+What a Movie's or Episode's file is, as the Catalog Source measured it: resolution, HDR type, video codec, the first audio track's codec and channels, how many audio and subtitle tracks, size and average bitrate. Shown before Play on the Movie page and the Series page; read from the catalog, never from the file.
+_Avoid_: Media info, tech specs, file details
+
 ## Viewing
 
 **Household**:

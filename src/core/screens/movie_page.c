@@ -6,6 +6,9 @@
  *   no Resume Point:  [Play]                              [Mark watched]
  *   Resume Point:     [Resume from 1:12:40] [Play from start] [Mark watched]
  *
+ * The information area also carries the file's Media Facts
+ * (core/media_facts.h): badges and a details line, loaded with the Movie.
+ *
  * The first is the primary action and holds focus when the page opens;
  * "Mark unwatched" replaces "Mark watched" on a Watched Movie. Play and
  * Resume reach bs_core_play (the Playback Controller, core/playback.h).
@@ -34,6 +37,7 @@ typedef struct page_state {
     bool gone; /* no longer in the Library */
     bs_library_movie movie;
     bs_library_movie_details details;
+    bs_media_facts media; /* Media Facts, loaded with the Movie */
     button buttons[3];
     int count;
     int focus;
@@ -49,6 +53,8 @@ static void load(bs_core *core, page_state *p)
         p->movie = movie;
         p->details = details;
         p->gone = false;
+        bs_media_facts_clear(&p->media);
+        bs_library_movie_media(bs_core_library_db(core), p->key, &p->media);
     } else {
         p->gone = true; /* keep showing what was last known */
     }
@@ -85,6 +91,7 @@ static void leave(bs_core *core, bs_screen *screen)
     free(p->key);
     bs_library_movie_free(&p->movie);
     bs_library_movie_details_clear(&p->details);
+    bs_media_facts_clear(&p->media);
     free(p);
     screen->state = NULL;
 }
@@ -140,6 +147,7 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     bs_title_facts facts = bs_title_facts_of_movie(m, &p->details);
     facts.key = p->key; /* the Movie struct is empty when the page opened on a Movie that had left */
     bs_model_info *info = bs_title_info(model, &facts);
+    bs_title_info_set_media(info, &p->media);
 
     /* The Unplayable reason line above the buttons (ticket 21). */
     if (!p->gone)

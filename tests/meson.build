@@ -39,6 +39,7 @@ core_tests = [
   'test_grid_sort_filter',
   'test_help',
   'test_input_mapper',
+  'test_media_facts',
   'test_pad_mouse',
   'test_edge_scroll',
   'test_movie_page',

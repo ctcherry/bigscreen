@@ -30,6 +30,13 @@
  * Season count and a "Following" / "Ignored" tag when the Follow State
  * isn't Automatic.
  *
+ * Media Facts (core/media_facts.h): each row with a measured file has its
+ * short line (bs_model_item.media), and the information area's `episode`
+ * panel describes the Episode focus is on: the focused row's, or the main
+ * button's while focus is on it; none on the tabs. Its badges and details
+ * line are that Episode's file's. Overviews and facts are loaded with the
+ * Episodes (bs_library_series_episode_extras), not per build.
+ *
  * If the Series leaves the Library while the page is open, the page keeps
  * what it showed with a disabled "No longer in the Library" in place of the
  * main button (wayfinder 18). Back is the core's: pop one level.
@@ -37,6 +44,7 @@
 #include "core/screens/series_page.h"
 #include "core/screens/title_model.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -65,6 +73,7 @@ typedef struct page_state {
     bs_library_series series;
     bs_library_series_details details;
     bs_library_episodes eps;
+    bs_library_episode_extra *extras; /* one per Episode of eps (Media Facts); NULL = none known */
     season_tab *tabs;
     size_t tab_count;
     int target;           /* the Episode the main button names; -1 = none */
@@ -248,8 +257,10 @@ static bool load(bs_core *core, page_state *p)
     p->details = details;
     p->gone = false;
     p->now_ms = bs_core_wall_ms(core);
+    bs_library_episode_extras_free(p->extras, p->eps.count);
     bs_library_episodes_clear(&p->eps);
     bs_library_series_episodes(db, p->key, p->now_ms, &p->eps);
+    bs_library_series_episode_extras(db, p->key, &p->eps, &p->extras);
     p->next_change_ms = bs_library_episodes_next_status_change(&p->eps, p->now_ms);
     build_tabs(p);
     p->target = main_target(p);
@@ -294,6 +305,7 @@ static void leave(bs_core *core, bs_screen *screen)
     free(p->played_target);
     bs_library_series_free(&p->series);
     bs_library_series_details_clear(&p->details);
+    bs_library_episode_extras_free(p->extras, p->eps.count);
     bs_library_episodes_clear(&p->eps);
     free_tabs(p);
     free(p);
@@ -551,9 +563,50 @@ static void add_row(const bs_core *core, const page_state *p, const row *rw, bs_
     item->watched = watched;
     item->progress = watched ? 0 : bs_watch_progress(&e->watch, e->runtime_min);
     item->runtime_min = runtime;
+    /* Media Facts: the row's file at a glance. */
+    if (p->extras && e->file_id) {
+        char media[96];
+        bs_media_short(&p->extras[rw->first].media, media, sizeof media);
+        if (media[0])
+            item->media = bs_xstrdup(media);
+    }
     /* The can't-play mark (ticket 21): the file is the row's. */
     item->unplayable = e->status == BS_EPISODE_PLAYABLE &&
                        bs_library_unplayable(bs_core_library_db(core), BS_SUBJECT_EPISODE, e->key, NULL);
+}
+
+/* Media Facts: the Episode panel, for the row at Episode `first` (the
+ * focused row, or the main button's). A multi-episode row is one file: its
+ * facts, its first Episode's overview. */
+static void set_episode_panel(const page_state *p, size_t first, bs_model_info *info)
+{
+    const bs_library_episode *e = &p->eps.items[first];
+    size_t t, r;
+    const row *rw = locate(p, first, &t, &r) ? &p->tabs[t].rows[r] : NULL;
+    char *code = rw ? row_code(p, rw) : bs_xasprintf("S%d·E%d", e->season, e->number);
+    info->episode.present = true;
+    info->episode.heading = e->title ? bs_xasprintf("%s · %s", code, e->title) : bs_xstrdup(code);
+    free(code);
+    char meta[96] = "";
+    char *status = status_text(p, e);
+    if (status)
+        snprintf(meta, sizeof meta, "%s", status);
+    else
+        bs_format_air_date(e->air_date, meta, sizeof meta);
+    free(status);
+    int runtime = 0;
+    for (size_t i = first; i < first + (rw ? rw->n : 1); i++)
+        runtime += p->eps.items[i].runtime_min;
+    if (runtime > 0 && e->status == BS_EPISODE_PLAYABLE) {
+        size_t len = strlen(meta);
+        snprintf(meta + len, sizeof meta - len, "%s%d min", len ? " · " : "", runtime);
+    }
+    bs_model_info_set_text(&info->episode.meta, meta[0] ? meta : NULL);
+    if (p->extras) {
+        bs_model_info_set_text(&info->episode.overview, p->extras[first].overview);
+        if (e->file_id)
+            bs_title_info_set_media(info, &p->extras[first].media);
+    }
 }
 
 static void build_stack_entry(const bs_core *core, const bs_screen *screen, bs_screen_model *model)
@@ -591,6 +644,13 @@ static void build_model(const bs_core *core, const bs_screen *screen, bs_screen_
     if (p->tab < p->tab_count)
         for (size_t r = 0; r < p->tabs[p->tab].count; r++)
             add_row(core, p, &p->tabs[p->tab].rows[r], model, list);
+
+    /* The Episode panel follows focus: the main button's Episode, or the
+     * focused row's; none on the tabs. */
+    if (!p->gone && p->area == AREA_BUTTON && p->target >= 0)
+        set_episode_panel(p, (size_t)p->target, info);
+    else if (p->area == AREA_LIST && p->tab < p->tab_count && p->row < p->tabs[p->tab].count)
+        set_episode_panel(p, p->tabs[p->tab].rows[p->row].first, info);
 
     switch (p->area) {
     case AREA_BUTTON:

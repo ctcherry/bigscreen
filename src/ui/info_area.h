@@ -24,7 +24,18 @@ typedef struct bs_info_layout {
     /* Appended by ticket 15: scales the type and spacing (Home's smaller
      * information area); 0 = 1. */
     float scale;
+    /* Appended by Media Facts: draw the file's badges after the details
+     * line and its details line below it (the Movie page); the overview
+     * moves down by BS_INFO_MEDIA_LINE. Search and Home leave it off, so
+     * info_extent.h's numbers hold for them. */
+    bool media;
 } bs_info_layout;
+
+#define BS_INFO_MEDIA_LINE 50.0f /* the details baseline to the media line's, at scale 1 */
+
+/* Media Facts' badges as quiet filled pills from `x` on `baseline`, at
+ * `size` type; returns the x after the last (x when there are none). */
+float bs_media_badges_draw(const bs_model_info *info, bs_paint_ctx *ctx, float x, float baseline, float size);
 
 /* Returns the canvas y just below what it drew (the overview's last line).
  * *fade_end is raised to the end of a logo fade still running. */

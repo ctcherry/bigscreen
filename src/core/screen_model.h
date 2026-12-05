@@ -75,6 +75,7 @@ typedef enum bs_image_role {
 } bs_image_role;
 
 #define BS_MODEL_MAX_LINES 3
+#define BS_MODEL_MEDIA_BADGES 3 /* bs_model_info.media_badges */
 
 typedef struct bs_model_item {
     bs_subject subject;
@@ -104,6 +105,9 @@ typedef struct bs_model_item {
      * information area describes and that focus is on or returns to, whether
      * focus is on the keyboard or in the results. None with no results. */
     int span;
+    /* Appended by Media Facts: an Episode row's file at a glance, "4K ·
+     * HDR10 · Atmos" (core/media_facts.h); NULL = nothing known. */
+    char *media;
 } bs_model_item;
 
 typedef enum bs_section_kind {
@@ -215,6 +219,23 @@ typedef struct bs_model_info {
     /* Appended by ticket 21: the Unplayable reason line, quiet, above the
      * page's buttons ("This file looks damaged."); NULL = none. */
     char *unplayable;
+    /* Appended by Media Facts (core/media_facts.h): the file as measured.
+     * The Movie page's are its Movie's; the Series page's describe
+     * `episode`. Badges "4K", "HDR10", "TrueHD Atmos 7.1" (NULL after the
+     * last); `media` the quieter details line; NULL = nothing known. */
+    char *media_badges[BS_MODEL_MEDIA_BADGES];
+    char *media;
+    /* Also by Media Facts, the Series page only: the Episode its panel
+     * describes (the focused row's, or the main button's when focus is
+     * on it); present = false while focus is on the tabs. `heading` is
+     * "S2·E5 · The Long Night", `meta` "Sep 24, 2026 · 54 min" or
+     * "Missing", `overview` the Episode's (NULL = none). */
+    struct {
+        bool present;
+        char *heading;
+        char *meta;
+        char *overview;
+    } episode;
 } bs_model_info;
 
 /* Playback (appended by ticket 09): what the playback screen shows. It is

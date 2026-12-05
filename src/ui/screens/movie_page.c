@@ -2,6 +2,7 @@
  * The Movie page (visual reference A-movie-detail): the backdrop full
  * screen (backdrop.h: fanart, else the blurred poster; cross-fading), the
  * information area over it (info_area.h: clearlogo or styled title,
+ * details line with the Media Facts badges after it, the Media Facts
  * details line, overview), and one row of rounded buttons. The primary
  * button is filled amber even when not focused; the others are dark and
  * neutral; the focus ring slides between them. A disabled button (the
@@ -29,7 +30,7 @@
 #define OVERVIEW_LINES 5
 #define BTN_GAP_ABOVE 84.0f /* the last overview baseline to the buttons' top */
 #define BTN_Y_MIN 560.0f
-#define BTN_Y_MAX 790.0f
+#define BTN_Y_MAX 830.0f /* room for the Media Facts line above a full overview */
 #define BTN_H 92.0f
 #define BTN_PAD 46.0f
 #define BTN_MIN_W 200.0f
@@ -114,6 +115,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
         .logo_max_h = LOGO_MAX_H,
         .width = TEXT_W,
         .overview_lines = OVERVIEW_LINES,
+        .media = true,
     };
     /* The buttons follow the overview, as in the reference, within limits
      * so a short or missing overview doesn't pull them up too far. */

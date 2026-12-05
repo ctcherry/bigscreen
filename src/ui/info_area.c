@@ -1,5 +1,6 @@
 #include "ui/info_area.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -58,6 +59,22 @@ void bs_info_details_line(const bs_model_info *info, char *buf, size_t size)
         snprintf(part, sizeof part, "★ %.1f", info->rating);
         append(buf, size, part);
     }
+}
+
+float bs_media_badges_draw(const bs_model_info *info, bs_paint_ctx *ctx, float x, float baseline, float size)
+{
+    float pad = size * 0.62f, h = size * 1.55f, gap = size * 0.42f;
+    bs_color fill = {0.94f, 0.92f, 0.88f, 0.16f};
+    for (int i = 0; i < BS_MODEL_MEDIA_BADGES && info->media_badges[i]; i++) {
+        const char *b = info->media_badges[i];
+        float w = bs_text_width(ctx->text, BS_FONT_SEMIBOLD, size, b) + 2 * pad;
+        /* Centred on the type's x-height band, as the Follow tag. */
+        bs_rect pill = {x, baseline - size * 0.36f - h / 2, w, h};
+        bs_gfx_rrect(pill, size * 0.36f, fill, fill);
+        bs_text_draw(ctx->text, BS_FONT_SEMIBOLD, size, x + pad, baseline, b, BS_COLOR_TEXT);
+        x += w + gap;
+    }
+    return x;
 }
 
 /* The title as styled text, sitting on `bottom`: one line, or two when it
@@ -127,7 +144,18 @@ float bs_info_area_draw(const bs_model_info *info, const bs_info_layout *L, bs_p
         bs_gfx_ring(pill, pill.h / 2, 2, 0, edge);
         bs_text_draw(ctx->text, BS_FONT_MEDIUM, TAG_SIZE, tag_x + TAG_PAD, y - 1 * S, info->tag, BS_COLOR_TEXT);
     }
-    if (!details[0] && !(info->tag && info->tag[0]))
+    if (L->media) {
+        float bx = details[0] || (info->tag && info->tag[0]) ? tag_x : L->x;
+        if (info->tag && info->tag[0])
+            bx += bs_text_width(ctx->text, BS_FONT_MEDIUM, TAG_SIZE, info->tag) + 2 * TAG_PAD + 28 * S;
+        bs_media_badges_draw(info, ctx, bx, y, 28 * S);
+        if (info->media && info->media[0]) {
+            y += BS_INFO_MEDIA_LINE * S;
+            bs_text_draw_wrapped(ctx->text, BS_FONT_MEDIUM, 28 * S, L->x, y, L->width + 400 * S, 0, 1, BS_ALIGN_LEFT,
+                                 info->media, BS_COLOR_TEXT_DIM);
+        }
+    }
+    if (!details[0] && !(info->tag && info->tag[0]) && !(L->media && info->media_badges[0]))
         y -= DETAILS_GAP / 2;
     if (info->overview && info->overview[0] && L->overview_lines > 0) {
         y += OVERVIEW_GAP;

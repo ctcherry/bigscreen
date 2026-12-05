@@ -37,4 +37,8 @@ bs_model_info *bs_title_info(bs_screen_model *model, const bs_title_facts *facts
  * three images. Returns the item for the caller's own fields. */
 bs_model_item *bs_title_poster_item(bs_screen_model *model, int section, const bs_title_facts *facts);
 
+/* Media Facts into the information area: the badges and the details line
+ * (core/media_facts.h); clears them when nothing is known. */
+void bs_title_info_set_media(bs_model_info *info, const bs_media_facts *media);
+
 #endif

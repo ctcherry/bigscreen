@@ -53,6 +53,19 @@ bs_model_info *bs_title_info(bs_screen_model *model, const bs_title_facts *f)
     return info;
 }
 
+_Static_assert(BS_MEDIA_BADGES <= BS_MODEL_MEDIA_BADGES, "the model holds every badge");
+
+void bs_title_info_set_media(bs_model_info *info, const bs_media_facts *media)
+{
+    char badges[BS_MEDIA_BADGES][BS_MEDIA_BADGE_SIZE];
+    int n = bs_media_badges(media, badges);
+    for (int i = 0; i < BS_MODEL_MEDIA_BADGES; i++)
+        bs_model_info_set_text(&info->media_badges[i], i < n ? badges[i] : NULL);
+    char details[256];
+    bs_media_details(media, details, sizeof details);
+    bs_model_info_set_text(&info->media, details[0] ? details : NULL);
+}
+
 bs_model_item *bs_title_poster_item(bs_screen_model *model, int section, const bs_title_facts *f)
 {
     bs_model_item *item = bs_model_add_item(model, section, BS_CARD_POSTER, f->kind, f->key);
