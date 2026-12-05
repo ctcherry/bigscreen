@@ -1,5 +1,5 @@
 project('bigscreen', 'c',
-  version: '0.5.0',
+  version: '0.6.0',
   license: 'GPL-3.0-or-later',
   license_files: 'LICENSE',
   meson_version: '>= 1.4',
