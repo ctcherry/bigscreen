@@ -544,6 +544,8 @@ bool bs_playback_on_player_event(bs_core *core, bs_playback *p, const bs_player_
     case BS_PLAYER_CACHE_STATE:
         bs_pb_fail_on_cache(p, e->flag);
         return false;
+    case BS_PLAYER_STATS:
+        return bs_pb_info_on_stats(p, e);
     case BS_PLAYER_END_FILE:
         /* Before the first frame it never started (Watch State stays as it
          * was); after it, an error or an early end with a read error
@@ -585,6 +587,7 @@ int64_t bs_playback_next_deadline_ms(const bs_playback *p)
      * (10: the hold; 12: overlay hide, scrub, burn-in). */
     due = bs_pb_min_deadline(due, bs_pb_switch_deadline(p));
     due = bs_pb_min_deadline(due, bs_pb_overlay_next_deadline_ms(p));
+    due = bs_pb_min_deadline(due, bs_pb_info_deadline(p));
     due = bs_pb_min_deadline(due, bs_pb_autoplay_next_deadline_ms(p));
     due = bs_pb_min_deadline(due, bs_pb_fail_deadline(p)); /* the watchdog (ticket 21) */
     due = bs_pb_min_deadline(due, still_deadline(p));      /* an end screen or a message (PB-2) */
@@ -597,6 +600,7 @@ bool bs_playback_tick(bs_core *core, bs_playback *p, int64_t now_ms)
     changed |= bs_pb_presenting_tick(core, p, now_ms); /* not presenting; may pause or start (UL-3) */
     changed |= bs_pb_switch_tick(core, p, now_ms);     /* the hold ending (ticket 10) */
     changed |= bs_pb_overlay_tick(core, p, now_ms);    /* may end the session (ticket 12) */
+    changed |= bs_pb_info_tick(core, p, now_ms);       /* the Info Panel's next ask */
     changed |= bs_pb_autoplay_tick(core, p, now_ms);   /* the countdown; may start the next Episode (ticket 14) */
     changed |= bs_pb_fail_tick(core, p, now_ms);       /* the watchdog; may stop (ticket 21) */
     changed |= still_tick(core, p, now_ms);            /* may end the session (PB-2) */
@@ -741,6 +745,7 @@ void bs_playback_build_model(const bs_playback *p, bs_screen_model *model)
     bs_model_info_set_text(&out->message, p->message);
     bs_pb_switch_build_model(p, model); /* the hold screen's art (ticket 10) */
     bs_pb_overlay_build_model(p, model, out);
+    bs_pb_info_build_model(p, out);
     bs_pb_autoplay_build_model(p, model, out); /* the prompt and the end screens (ticket 14) */
     bs_pb_fail_build_model(p, out);            /* the heading, detail and waiting (ticket 21) */
 }

@@ -49,6 +49,55 @@ enum {
  * ignores them). Nothing after an mpv has started is read synchronously
  * except at a file's first frame (ADR 0005's amendment). */
 enum { GET_CURRENT_AO = 200, GET_AUDIO_CHANNELS, GET_CACHE_STATE };
+/* The Info Panel's gets (port_request_stats): this plus the index into
+ * stats_props, also below PROBE_REPLY_BASE. */
+#define STATS_REPLY_BASE 300
+
+/* What the Info Panel asks mpv for, each time, in this order (replies come
+ * in request order: the last one completes the batch). The rest of
+ * bs_player_stats is what the adapter already holds. */
+enum {
+    ST_CODEC,
+    ST_W,
+    ST_H,
+    ST_HW_PIXFMT,
+    ST_PIXFMT,
+    ST_PRIMARIES,
+    ST_DISPLAY_FPS,
+    ST_VIDEO_SYNC,
+    ST_VIDEO_BITRATE,
+    ST_AUDIO_BITRATE,
+    ST_DROPPED,
+    ST_DECODER_DROPPED,
+    ST_MISTIMED,
+    ST_AVSYNC,
+    ST_CACHE_S,
+    ST_CACHE_STATE,
+    ST_CACHE_SPEED,
+    STATS_COUNT
+};
+static const struct {
+    const char *name;
+    mpv_format format;
+} stats_props[STATS_COUNT] = {
+    [ST_CODEC] = {"current-tracks/video/codec", MPV_FORMAT_STRING},
+    [ST_W] = {"video-params/w", MPV_FORMAT_INT64},
+    [ST_H] = {"video-params/h", MPV_FORMAT_INT64},
+    [ST_HW_PIXFMT] = {"video-params/hw-pixelformat", MPV_FORMAT_STRING},
+    [ST_PIXFMT] = {"video-params/pixelformat", MPV_FORMAT_STRING},
+    [ST_PRIMARIES] = {"video-params/primaries", MPV_FORMAT_STRING},
+    [ST_DISPLAY_FPS] = {"display-fps", MPV_FORMAT_DOUBLE},
+    [ST_VIDEO_SYNC] = {"video-sync", MPV_FORMAT_STRING},
+    [ST_VIDEO_BITRATE] = {"video-bitrate", MPV_FORMAT_DOUBLE},
+    [ST_AUDIO_BITRATE] = {"audio-bitrate", MPV_FORMAT_DOUBLE},
+    [ST_DROPPED] = {"frame-drop-count", MPV_FORMAT_INT64},
+    [ST_DECODER_DROPPED] = {"decoder-frame-drop-count", MPV_FORMAT_INT64},
+    [ST_MISTIMED] = {"mistimed-frame-count", MPV_FORMAT_INT64},
+    [ST_AVSYNC] = {"avsync", MPV_FORMAT_DOUBLE},
+    [ST_CACHE_S] = {"demuxer-cache-duration", MPV_FORMAT_DOUBLE},
+    [ST_CACHE_STATE] = {"demuxer-cache-state", MPV_FORMAT_NODE},
+    [ST_CACHE_SPEED] = {"cache-speed", MPV_FORMAT_DOUBLE},
+};
 /* A stop's file probe (mpv_stop.h): this plus the probe's number. */
 #define PROBE_REPLY_BASE 0x10000
 /* HDR output: the reply to a target-trc set, this plus its number (and
@@ -170,6 +219,17 @@ struct bs_mpv_player {
      * the decision, so a frame's pixels and its tag always agree. */
     bool mpv_pq;
     uint64_t target_sent; /* the latest target-trc set's number */
+    const char *hdr_why;  /* the latest decision's reason for SDR (hdr_rules.h; static), "" for HDR10 */
+    /* The Info Panel (port_request_stats): a batch of gets out, for which
+     * file, and the answers so far, by stats_props index. */
+    bool stats_out;
+    uint64_t stats_file;
+    struct stats_answer {
+        bool ok;
+        char text[48];
+        int64_t integer;
+        double number;
+    } stats[STATS_COUNT];
 };
 
 static void flush_repeats(bs_mpv_player *p);
@@ -196,6 +256,7 @@ static void abandon(bs_mpv_player *p, const char *why, const bs_mpv_stop_wait_re
     bs_mpv_files_reset(&p->files); /* its files go with it */
     p->ao_open = false; /* the next mpv's is closed */
     p->hdr_file = false, p->hdr_out = BS_HDR_OUT_SDR, p->mpv_pq = false; /* the next mpv starts SDR */
+    p->stats_out = false; /* its answers never come */
 }
 
 /* ---- Setup ---------------------------------------------------------------- */
@@ -502,6 +563,22 @@ static void port_set_hdr_allowed(void *self, bool allowed)
     hdr_reapply(p, allowed ? "HDR allowed for this title" : "HDR off for this title");
 }
 
+/* The Info Panel: every stats_props get, asynchronously; the answers come
+ * through bs_mpv_player_drain (stats_replied). One batch at a time. */
+static void port_request_stats(void *self)
+{
+    bs_mpv_player *p = self;
+    uint64_t file = p->mpv ? bs_mpv_files_current(&p->files) : 0;
+    if (!file || p->stats_out)
+        return;
+    p->stats_out = true;
+    p->stats_file = file;
+    for (int i = 0; i < STATS_COUNT; i++) {
+        p->stats[i].ok = false;
+        mpv_get_property_async(p->mpv, STATS_REPLY_BASE + (uint64_t)i, stats_props[i].name, stats_props[i].format);
+    }
+}
+
 static void port_fps(void *self, double fps)
 {
     bs_mpv_player *p = self;
@@ -622,6 +699,7 @@ bs_mpv_player *bs_mpv_player_create(const char *font_dir, const char *hwdec)
         .stop = port_stop,
         .set_display_fps_override = port_fps,
         .set_hdr_allowed = port_set_hdr_allowed,
+        .request_stats = port_request_stats,
         .audio_release_ms = audio_release_from_env(),
     };
     if (p->port.audio_release_ms) {
@@ -795,6 +873,7 @@ void bs_mpv_player_detach(bs_mpv_player *p)
     p->window = NULL;
     bs_mpv_files_reset(&p->files);
     p->ao_open = false;
+    p->stats_out = false;
 }
 
 void bs_mpv_player_set_wake(bs_mpv_player *p, void (*wake)(void)) { atomic_store(&p->wake, wake); }
@@ -888,7 +967,9 @@ static bs_hdr_out hdr_decide(bs_mpv_player *p, const char **why)
         .transfer = p->transfer,
         .user_target = bs_mpv_names_has(&p->user, "target-trc") || bs_mpv_names_has(&p->user, "target-prim"),
     };
-    return bs_hdr_decide(&in, why);
+    bs_hdr_out out = bs_hdr_decide(&in, why);
+    p->hdr_why = *why;
+    return out;
 }
 
 /* Applies a decision: mpv's target and tone mapping, and the surface's
@@ -1244,12 +1325,9 @@ static void log_cache_state(bs_mpv_player *p)
     mpv_get_property_async(p->mpv, GET_CACHE_STATE, "demuxer-cache-state", MPV_FORMAT_NODE);
 }
 
-static void log_cache_reply(const mpv_event *ev)
+/* demuxer-cache-state's numbers; -1 for those it doesn't have. */
+static void cache_numbers(const mpv_node *state, double *fw_out, double *total_out, double *end_out, double *rd_out)
 {
-    const mpv_event_property *prop = ev->data;
-    if (ev->error < 0 || !prop || prop->format != MPV_FORMAT_NODE)
-        return;
-    const mpv_node *state = prop->data;
     double fw = -1, total = -1, end = -1, rd = -1;
     if (state->format == MPV_FORMAT_NODE_MAP) {
         for (int i = 0; i < state->u.list->num; i++) {
@@ -1267,8 +1345,95 @@ static void log_cache_reply(const mpv_event *ev)
                 rd = n;
         }
     }
+    *fw_out = fw, *total_out = total, *end_out = end, *rd_out = rd;
+}
+
+static void log_cache_reply(const mpv_event *ev)
+{
+    const mpv_event_property *prop = ev->data;
+    if (ev->error < 0 || !prop || prop->format != MPV_FORMAT_NODE)
+        return;
+    double fw, total, end, rd;
+    cache_numbers(prop->data, &fw, &total, &end, &rd);
     BS_LOG_D("mpv", "demuxer cache: %.1f MiB ahead, %.1f MiB total, ends at %.1f s (reading at %.1f s)",
              fw / 1048576.0, total / 1048576.0, end, rd);
+}
+
+static const char *stats_text(const struct stats_answer *a) { return a->ok && a->text[0] ? a->text : NULL; }
+
+/* One of the Info Panel's answers (true when it was one). The batch's
+ * last delivers BS_PLAYER_STATS, if the file asked about still plays. */
+static bool stats_replied(bs_mpv_player *p, const mpv_event *ev,
+                          void (*deliver)(void *ctx, const bs_player_event *event), void *ctx, size_t *delivered)
+{
+    if (ev->reply_userdata < STATS_REPLY_BASE || ev->reply_userdata >= STATS_REPLY_BASE + STATS_COUNT)
+        return false;
+    int i = (int)(ev->reply_userdata - STATS_REPLY_BASE);
+    const mpv_event_property *prop = ev->data;
+    struct stats_answer *a = &p->stats[i];
+    if (ev->error >= 0 && prop && prop->format == stats_props[i].format && prop->data) {
+        a->ok = true;
+        switch (prop->format) {
+        case MPV_FORMAT_STRING:
+            snprintf(a->text, sizeof a->text, "%s", *(char **)prop->data);
+            break;
+        case MPV_FORMAT_INT64:
+            a->integer = *(int64_t *)prop->data;
+            break;
+        case MPV_FORMAT_DOUBLE:
+            a->number = *(double *)prop->data;
+            break;
+        case MPV_FORMAT_NODE: { /* demuxer-cache-state: the bytes read ahead */
+            double total, end, rd;
+            cache_numbers(prop->data, &a->number, &total, &end, &rd);
+            break;
+        }
+        default:
+            a->ok = false;
+        }
+    }
+    if (i != STATS_COUNT - 1)
+        return true;
+    p->stats_out = false;
+    uint64_t file = bs_mpv_files_current(&p->files);
+    if (!file || file != p->stats_file)
+        return true; /* that file ended meanwhile */
+    const struct stats_answer *st = p->stats;
+#define INT(k) (st[k].ok ? st[k].integer : -1)
+#define NUM(k) (st[k].ok ? st[k].number : NAN)
+    char audio_out[sizeof p->ao_name + sizeof p->ao_params + 8];
+    snprintf(audio_out, sizeof audio_out, "%s \xc2\xb7 %s", p->ao_name, p->ao_params); /* " · " */
+    bool hdr_source = bs_hdr_source(p->transfer);
+    bs_player_stats stats = {
+        .video_codec = stats_text(&st[ST_CODEC]),
+        .width = INT(ST_W),
+        .height = INT(ST_H),
+        .pixel_format = stats_text(&st[ST_HW_PIXFMT]) ? stats_text(&st[ST_HW_PIXFMT]) : stats_text(&st[ST_PIXFMT]),
+        .hwdec = p->hwdec_now[0] ? p->hwdec_now : NULL,
+        .transfer = p->transfer[0] ? p->transfer : NULL,
+        .primaries = stats_text(&st[ST_PRIMARIES]),
+        .hdr10_out = p->mpv_pq,
+        .sdr_why = !p->mpv_pq && hdr_source && p->hdr_why && *p->hdr_why ? p->hdr_why : NULL,
+        .mastering_nits = p->mpv_pq ? p->meta.max_lum : 0,
+        .max_cll = p->mpv_pq ? p->meta.max_cll : 0,
+        .display_fps = NUM(ST_DISPLAY_FPS),
+        .video_sync = stats_text(&st[ST_VIDEO_SYNC]),
+        .video_bitrate = NUM(ST_VIDEO_BITRATE),
+        .audio_bitrate = NUM(ST_AUDIO_BITRATE),
+        .dropped = INT(ST_DROPPED),
+        .decoder_dropped = INT(ST_DECODER_DROPPED),
+        .mistimed = INT(ST_MISTIMED),
+        .avsync = NUM(ST_AVSYNC),
+        .audio_out = p->ao_open ? audio_out : NULL,
+        .cache_s = NUM(ST_CACHE_S),
+        .cache_bytes = NUM(ST_CACHE_STATE),
+        .cache_speed = NUM(ST_CACHE_SPEED),
+    };
+#undef INT
+#undef NUM
+    deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_STATS, .stats = &stats, .load_id = file});
+    (*delivered)++;
+    return true;
 }
 
 /* MPV_EVENT_SHUTDOWN: mpv's core has quit by itself (an [mpv] option such
@@ -1297,6 +1462,7 @@ static bool mpv_quit_by_itself(bs_mpv_player *p, void (*deliver)(void *ctx, cons
     bs_mpv_files_reset(&p->files);
     p->ao_open = false;
     p->hdr_file = false, p->hdr_out = BS_HDR_OUT_SDR, p->mpv_pq = false; /* the next mpv starts SDR */
+    p->stats_out = false;
     atomic_store(&p->frame_flag, false);
     if (tell)
         deliver(ctx, &(bs_player_event){.kind = BS_PLAYER_END_FILE, .end_reason = BS_PLAYER_END_ERROR,
@@ -1335,7 +1501,7 @@ size_t bs_mpv_player_drain(bs_mpv_player *p, void (*deliver)(void *ctx, const bs
                 target_replied(p, ev);
             break;
         case MPV_EVENT_GET_PROPERTY_REPLY:
-            if (probe_answer(p, ev))
+            if (probe_answer(p, ev) || stats_replied(p, ev, deliver, ctx, &delivered))
                 break;
             if (ev->reply_userdata == GET_CURRENT_AO) {
                 snprintf(p->ao_name, sizeof p->ao_name, "%s", reply_string(ev));

@@ -156,7 +156,8 @@ typedef struct fake_player {
     /* char *, in call order:
      *   "load <path> start=<seconds>[ paused][ options=<n>]"
      *   "pause yes|no", "seek <s> exact|keyframe", "aid <id>", "sid <id>|no",
-     *   "stop", "display-fps-override <fps>", "release audio", "hdr on|off";
+     *   "stop", "display-fps-override <fps>", "release audio", "hdr on|off",
+ *   "stats";
      * a load whose hdr_allowed is false ends " hdr-off" */
     bs_ptr_list commands;
     int load_result; /* what load returns; 0 by default */
@@ -180,6 +181,10 @@ const char *fake_player_last(const fake_player *player, const char *prefix);
  * default): records "release audio"; the test answers with
  * BS_PLAYER_AUDIO_RELEASED. */
 void fake_player_release_audio(void *self);
+/* A request_stats for tests to set on the port (the Info Panel; NULL by
+ * default, so there is no Info button): records "stats"; the test answers
+ * with BS_PLAYER_STATS. */
+void fake_player_request_stats(void *self);
 
 /* ---- Display Mode Switcher: records requests, answers when told --------- */
 

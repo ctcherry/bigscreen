@@ -269,6 +269,12 @@ typedef enum bs_playback_end {
     BS_PLAYBACK_END_STILL_WATCHING, /* "Still watching?" + "Play S2·E8" */
 } bs_playback_end;
 
+/* One row of the Info Panel. */
+typedef struct bs_model_stat_row {
+    char *label;
+    char *value;
+} bs_model_stat_row;
+
 typedef struct bs_model_playback {
     bs_playback_phase phase;
     bool video;          /* draw the Player's picture under the UI */
@@ -320,6 +326,13 @@ typedef struct bs_model_playback {
      * seconds when it came (10 at a credits chapter; with none, what was
      * left of the file), so the bar runs down from full. */
     int countdown_total_s;
+    /* Appended by the Info Panel (core/info_rules.h; PLAYING / PAUSED,
+     * not dimmed): it shows, with its rows, label and value ("Video",
+     * "HEVC · 3840×2160 · 23.976 fps"); none until the Player's first
+     * answer. */
+    bool info_panel;
+    bs_model_stat_row *info_rows;
+    size_t info_row_count;
 } bs_model_playback;
 
 /* Notices (appended by ticket 20; core/notices.h). `items` are the active,

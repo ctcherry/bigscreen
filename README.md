@@ -23,7 +23,7 @@ It is a browser and player only: Sonarr and Radarr stay in charge of your librar
 - **Title pages** with artwork, an overview and, for a series, its Seasons and Episodes.
 - **Watch state and Resume Points**, kept on this machine. A film you stopped resumes a few seconds before where you left it.
 - **Auto-play** of the next Episode, with a "Still watching?" question after a few Episodes with no input.
-- **The Playback Overlay** for play and pause, seeking, chapters, and audio and subtitle tracks, with your preferred languages picked for you.
+- **The Playback Overlay** for play and pause, seeking, chapters, and audio and subtitle tracks, with your preferred languages picked for you. Its Info button shows how the film is playing: the decoder, HDR or SDR output, the refresh rate, dropped frames, the audio output and the cache.
 - **Refresh-rate switching:** the TV changes to the film's frame rate (23.976 Hz, 25 Hz, ...) for the film and back afterwards, holding the picture for a few seconds while the TV and an AV receiver re-lock.
 - **HDR10 output (Linux, KDE Plasma):** an HDR film goes to the TV as HDR10 when Plasma's HDR is on, and with `hdr_switching = true` in the config bigscreen turns Plasma's HDR on for an HDR film and back off afterwards, with the frame-rate switch. The overlay's HDR item turns it off for a title you'd rather watch in SDR. Windows stays SDR.
 - **Media Facts** before Play: a Movie's or an Episode's resolution, HDR, audio, tracks, size and bitrate, as Sonarr and Radarr measured the file. On the Series page a panel beside the Episode list follows focus.

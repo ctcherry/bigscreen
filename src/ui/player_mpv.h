@@ -36,8 +36,9 @@
  * never blocks the loop. Synchronous reads wait for mpv's core thread, so
  * after an mpv has started they are made only at a file's first frame
  * (height, transfer, frame rate, chapters, tracks), never on a handle with
- * a stop out (ADR 0005's amendment); the log's other values are observed
- * or asked for asynchronously.
+ * a stop out (ADR 0005's amendment); the log's other values, and the Info
+ * Panel's stats (request_stats, a batch of gets about once a second while
+ * the panel shows), are observed or asked for asynchronously.
  */
 #ifndef BS_UI_PLAYER_MPV_H
 #define BS_UI_PLAYER_MPV_H

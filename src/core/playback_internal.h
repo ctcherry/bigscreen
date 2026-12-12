@@ -15,6 +15,7 @@
 #define BS_PLAYBACK_INTERNAL_H
 
 #include "core/action.h"
+#include "core/info_rules.h"
 #include "core/playback.h"
 #include "core/util.h"
 
@@ -160,6 +161,13 @@ struct bs_playback {
     /* -- HDR output (ADR 0014) -- */
     bool hdr_on;    /* HDR allowed for this title: [playback] hdr_output and no remembered "off" */
     bool hdr_offer; /* the Player says the file could go out as HDR: the overlay's HDR item shows */
+
+    /* -- the Info Panel (playback_info.c) -- */
+    bool info_offered;   /* the Player can report stats: the overlay's Info button shows */
+    bool info_open;
+    int64_t info_due_ms; /* open: the next ask; -1 = none */
+    bs_info_row info_rows[BS_INFO_ROWS]; /* from the latest answer */
+    size_t info_row_count;
 
     /* -- Episodes, Auto-play, Next Episode prompt (ticket 14) -- */
     bs_subject_kind kind;       /* MOVIE or EPISODE */
@@ -364,6 +372,22 @@ int64_t bs_pb_overlay_next_deadline_ms(const bs_playback *p);
 /* May end the session (30 min paused). */
 bool bs_pb_overlay_tick(bs_core *core, bs_playback *p, int64_t now_ms);
 void bs_pb_overlay_build_model(const bs_playback *p, bs_screen_model *model, bs_model_playback *out);
+
+/* playback_info.c (the Info Panel), called from playback.c and
+ * playback_overlay.c: */
+/* Playing starts (from bs_pb_overlay_begin): closed, offered when the
+ * Player can report stats. */
+void bs_pb_info_begin(bs_core *core, bs_playback *p);
+/* The overlay's Info button: opens it (asking the Player at once) or
+ * closes it. */
+void bs_pb_info_toggle(bs_core *core, bs_playback *p);
+/* Back with the overlay hidden, and the burn-in dim. */
+void bs_pb_info_close(bs_playback *p);
+/* BS_PLAYER_STATS; true when the model changed. */
+bool bs_pb_info_on_stats(bs_playback *p, const bs_player_event *e);
+int64_t bs_pb_info_deadline(const bs_playback *p);
+bool bs_pb_info_tick(bs_core *core, bs_playback *p, int64_t now_ms);
+void bs_pb_info_build_model(const bs_playback *p, bs_model_playback *out);
 
 /* Starts the file of `subject` in the session (the playback screen is on
  * the stack already): what Play does after pushing it, and what Auto-play

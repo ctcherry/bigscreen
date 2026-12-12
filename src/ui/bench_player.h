@@ -28,7 +28,8 @@ void bs_bench_player_install(bs_ports *ports);
  * libmpv, a file or a display switch. With the first frame it also sends
  * a made-up track list (English audio and subtitles, and other languages
  * behind "More languages…", enough to scroll the picker), and a load
- * wakes the loop, which polls it through the CLI's poll_core. */
+ * wakes the loop, which polls it through the CLI's poll_core. It answers
+ * the Info Panel's asks with made-up stats (a 4K HDR10 film). */
 void bs_bench_player_install_dev(bs_ports *ports);
 /* The loop's thread, with the core: delivers what a load is owed. */
 void bs_bench_player_poll(bs_core *core);

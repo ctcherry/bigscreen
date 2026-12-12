@@ -5,6 +5,7 @@
  * and press/release routing. Actions (presses and releases), scripted
  * Player events and Clock advances in; the Player's commands, the Screen
  * Model and state.db out. */
+#include <math.h>
 #include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -277,6 +278,122 @@ static void test_no_hdr_button_without_the_players_offer(void)
     tap(core, BS_ACTION_DOWN);
     const bs_model_section *s = buttons(core);
     CHECK(s && s->item_count == 3);
+    test_env_free(env);
+}
+
+/* ---- The Info Panel -------------------------------------------------------- */
+
+static size_t stats_asked(test_env *env) { return fake_player_count(&env->player, "stats"); }
+
+static void answer_stats(bs_core *core, uint64_t load_id)
+{
+    bs_player_stats s = {
+        .video_codec = "hevc", .width = 3840, .height = 2160, .display_fps = NAN, .video_bitrate = NAN,
+        .audio_bitrate = NAN, .dropped = 3, .decoder_dropped = -1, .mistimed = -1, .avsync = NAN,
+        .cache_s = NAN, .cache_bytes = NAN, .cache_speed = NAN,
+    };
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_STATS, .stats = &s, .load_id = load_id});
+}
+
+/* From the overlay's buttons, Info is last; OK on it opens the panel. */
+static void open_info(bs_core *core)
+{
+    tap(core, BS_ACTION_DOWN);
+    const bs_model_section *b = buttons(core);
+    for (size_t i = 1; b && i < b->item_count; i++)
+        tap(core, BS_ACTION_RIGHT);
+    CHECK_STR(focused_button(core), "Info");
+    tap(core, BS_ACTION_SELECT);
+}
+
+/* A Player that reports stats gets an Info button, last. The panel asks
+ * at once and then each second, shows the answer's rows, stays as the
+ * overlay hides and playback goes on, and Back closes it before Back asks
+ * to stop; closed, nothing more is asked. */
+static void test_the_info_panel_refreshes_each_second_and_back_closes_it(void)
+{
+    test_env *env = test_env_new();
+    env->player.port.request_stats = fake_player_request_stats;
+    bs_core *core = start(env);
+    playing_at(env, 100);
+    tap(core, BS_ACTION_DOWN);
+    const bs_model_section *b = buttons(core);
+    CHECK(b && b->item_count == 4);
+    if (b && b->item_count == 4)
+        CHECK_STR(b->items[3].lines[0], "Info");
+    tap(core, BS_ACTION_UP); /* back on the bar */
+    open_info(core);
+    CHECK_INT(stats_asked(env), 1);
+    CHECK(pb(core)->info_panel);
+    CHECK_INT(pb(core)->info_row_count, 0); /* no answer yet */
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING); /* it doesn't pause */
+    answer_stats(core, env->player.last_load_id);
+    CHECK(pb(core)->info_row_count >= 3);
+    if (pb(core)->info_row_count >= 3) {
+        CHECK_STR(pb(core)->info_rows[0].label, "Video");
+        CHECK_STR(pb(core)->info_rows[0].value, "HEVC · 3840×2160");
+    }
+    advance(env, 1000);
+    CHECK_INT(stats_asked(env), 2);
+    advance(env, BS_OVERLAY_HIDE_MS);
+    CHECK(!pb(core)->overlay);
+    CHECK(pb(core)->info_panel);
+    CHECK(pb(core)->info_row_count >= 3); /* the rows stay until the next answer */
+    CHECK_INT(stats_asked(env), 2 + BS_OVERLAY_HIDE_MS / 1000);
+    tap(core, BS_ACTION_BACK);
+    CHECK(!pb(core)->info_panel);
+    CHECK(!model(core)->overlay.active); /* not "Stop watching?" yet */
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PLAYING);
+    size_t asked = stats_asked(env);
+    advance(env, 5000);
+    CHECK_INT(stats_asked(env), asked);
+    answer_stats(core, env->player.last_load_id); /* one asked before it closed */
+    CHECK(!pb(core)->info_panel);
+    CHECK_INT(pb(core)->info_row_count, 0);
+    tap(core, BS_ACTION_BACK);
+    CHECK_INT(model(core)->overlay.kind, BS_SCREEN_exit_confirm);
+    test_env_free(env);
+}
+
+/* Info again closes it; an answer about an earlier file is dropped. */
+static void test_info_again_closes_the_panel_and_old_answers_are_dropped(void)
+{
+    test_env *env = test_env_new();
+    env->player.port.request_stats = fake_player_request_stats;
+    bs_core *core = start(env);
+    playing_at(env, 100);
+    open_info(core);
+    answer_stats(core, env->player.last_load_id + 7);
+    CHECK(pb(core)->info_panel);
+    CHECK_INT(pb(core)->info_row_count, 0);
+    CHECK_STR(focused_button(core), "Info");
+    tap(core, BS_ACTION_SELECT);
+    CHECK(!pb(core)->info_panel);
+    CHECK(pb(core)->overlay);
+    advance(env, 3000);
+    CHECK_INT(stats_asked(env), 1);
+    test_env_free(env);
+}
+
+/* Paused, the panel keeps refreshing; the burn-in dim closes it. */
+static void test_the_burn_in_dim_closes_the_info_panel(void)
+{
+    test_env *env = test_env_new();
+    env->player.port.request_stats = fake_player_request_stats;
+    bs_core *core = start(env);
+    playing_at(env, 100);
+    open_info(core);
+    tap(core, BS_ACTION_UP);     /* the bar */
+    tap(core, BS_ACTION_SELECT); /* pause */
+    CHECK_INT(pb(core)->phase, BS_PLAYBACK_PAUSED);
+    advance(env, 2000);
+    CHECK_INT(stats_asked(env), 3);
+    advance(env, BS_BURN_IN_DIM_MS);
+    CHECK(pb(core)->dimmed);
+    CHECK(!pb(core)->info_panel);
+    size_t asked = stats_asked(env);
+    advance(env, 10000);
+    CHECK_INT(stats_asked(env), asked);
     test_env_free(env);
 }
 
@@ -1290,6 +1407,9 @@ int main(void)
     RUN(test_the_overlay_starts_hidden);
     RUN(test_the_hdr_button_turns_hdr_off_and_on_for_the_title);
     RUN(test_no_hdr_button_without_the_players_offer);
+    RUN(test_the_info_panel_refreshes_each_second_and_back_closes_it);
+    RUN(test_info_again_closes_the_panel_and_old_answers_are_dropped);
+    RUN(test_the_burn_in_dim_closes_the_info_panel);
     RUN(test_toggle_fullscreen_works_during_playback);
     RUN(test_the_keys_overlay_over_a_film_takes_the_keys);
     RUN(test_ok_pauses_and_shows_the_overlay_on_the_bar);

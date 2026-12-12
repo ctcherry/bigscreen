@@ -27,6 +27,7 @@ typedef struct fake_event {
     mpv_event_property prop;
     mpv_event_log_message log;
     double d;
+    int64_t i;
     int flag;
     char *str;   /* the property's string value (prop.data points at this pointer) */
     char *name;  /* the property's name */
@@ -302,6 +303,22 @@ void fake_mpv_push_get_reply(uint64_t reply, const char *name, int error, const 
         e->str = str_copy(value);
         e->prop.format = MPV_FORMAT_STRING;
         e->prop.data = &e->str;
+    }
+    e->ev.data = &e->prop;
+}
+
+void fake_mpv_push_get_number_reply(uint64_t reply, const char *name, mpv_format format, double value)
+{
+    fake_event *e = push(MPV_EVENT_GET_PROPERTY_REPLY);
+    e->ev.reply_userdata = reply;
+    e->name = str_copy(name);
+    e->prop = (mpv_event_property){.name = e->name, .format = format};
+    if (format == MPV_FORMAT_INT64) {
+        e->i = (int64_t)value;
+        e->prop.data = &e->i;
+    } else {
+        e->d = value;
+        e->prop.data = &e->d;
     }
     e->ev.data = &e->prop;
 }

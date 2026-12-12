@@ -98,6 +98,10 @@ _Avoid_: New, latest
 bigscreen's own controls drawn over a playing Movie or Episode: what's playing, where it is, and the play, track and next-Episode actions.
 _Avoid_: OSD, OSC, controls bar
 
+**Info Panel**:
+The panel the Playback Overlay's Info button opens over a playing Movie or Episode: what the file is and how it is playing (decoder, colour and HDR output, refresh rate, dropped frames, audio output, cache), refreshed each second. It doesn't take the keys, so it stays while the film plays.
+_Avoid_: Stats overlay, diagnostics, OSD
+
 **Auto-play**:
 Playing the following regular Episode of a Series straight after one ends, without returning to the Series page; it never crosses into a new Season on its own.
 _Avoid_: Binge mode, continuous play

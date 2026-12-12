@@ -219,8 +219,9 @@ typedef struct bs_player_load {
  */
 /* Required: load, set_pause, seek, stop.
  * Optional: set_audio_track, set_subtitle_track, set_display_fps_override,
- * release_audio. The port itself may be NULL (mpv couldn't start): nothing
- * plays. The load and its strings are borrowed for the call. */
+ * release_audio, set_hdr_allowed, request_stats. The port itself may be
+ * NULL (mpv couldn't start): nothing plays. The load and its strings are
+ * borrowed for the call. */
 typedef struct bs_player_port {
     void *self;
     int (*load)(void *self, const bs_player_load *load);
@@ -250,6 +251,12 @@ typedef struct bs_player_port {
      * Overlay's HDR choice for the playing file, applied at once (as
      * bs_player_load.hdr_allowed for the next file). */
     void (*set_hdr_allowed)(void *self, bool allowed);
+    /* The Info Panel (NULL: no panel, and no Info button): read the
+     * playing file's stats without blocking, answered with one
+     * BS_PLAYER_STATS for the file playing when it was asked (none when no
+     * file plays, or it ends first). The core asks about once a second,
+     * only while the panel shows. */
+    void (*request_stats)(void *self);
 } bs_player_port;
 
 typedef enum bs_player_event_kind {
@@ -269,6 +276,8 @@ typedef enum bs_player_event_kind {
      * the audio device is closed, 0 when it couldn't be (not
      * pipewire-pulse, no sound server, refused); also between sessions. */
     BS_PLAYER_AUDIO_RELEASED,
+    /* Appended by the Info Panel: the answer to request_stats (stats). */
+    BS_PLAYER_STATS,
 } bs_player_event_kind;
 
 /* Why a file ended (BS_PLAYER_END_FILE). */
@@ -301,6 +310,38 @@ typedef struct bs_player_track {
     bool hearing_impaired;     /* mpv's flag where the file has it */
     bool selected;             /* what mpv has playing now */
 } bs_player_track;
+
+/* What the Player reports about the playing file for the Info Panel
+ * (BS_PLAYER_STATS), as mpv names things. NULL strings, negative numbers
+ * and NAN are unknown. */
+typedef struct bs_player_stats {
+    const char *video_codec;  /* "hevc", "h264", "av1" */
+    int64_t width, height;    /* the decoded picture */
+    const char *pixel_format; /* "p010", "yuv420p": the hardware surface's when decoded in hardware */
+    const char *hwdec;        /* hwdec-current: "vaapi", "d3d11va-copy", "no" */
+    const char *transfer;     /* video-params/gamma: "pq", "hlg", "bt.1886" */
+    const char *primaries;    /* "bt.2020", "bt.709" */
+    bool hdr10_out;           /* mpv renders PQ/BT.2020 now, as it confirmed (ADR 0014) */
+    /* An HDR source that goes out as SDR: why ("desktop SDR", "HDR off");
+     * NULL otherwise. */
+    const char *sdr_why;
+    unsigned mastering_nits;  /* HDR10 out: the mastering peak sent, cd/m²; 0 = unknown */
+    unsigned max_cll;         /* HDR10 out: MaxCLL sent; 0 = none */
+    double display_fps;       /* the refresh rate mpv paces to */
+    const char *video_sync;   /* "display-resample", "audio" */
+    double video_bitrate;     /* bits a second */
+    double audio_bitrate;
+    int64_t dropped;          /* frames the output dropped (frame-drop-count) */
+    int64_t decoder_dropped;  /* frames the decoder dropped */
+    int64_t mistimed;         /* frames shown off their vsync (display sync only) */
+    double avsync;            /* mpv's last A/V difference, in seconds */
+    /* The audio output: the driver and what it was opened with, as
+     * "pipewire · 48000 Hz 7.1 (8 ch, floatp)"; NULL while it is closed. */
+    const char *audio_out;
+    double cache_s;           /* demuxer-cache-duration: seconds read ahead */
+    double cache_bytes;       /* bytes read ahead (demuxer-cache-state fw-bytes) */
+    double cache_speed;       /* bytes a second being read */
+} bs_player_stats;
 
 typedef struct bs_player_event {
     bs_player_event_kind kind;
@@ -338,6 +379,8 @@ typedef struct bs_player_event {
      * test fake, the bench's stand-in): then it is taken as the current
      * session's. The libmpv adapter always says. */
     uint64_t load_id;
+    /* STATS (appended by the Info Panel); valid only during the call. */
+    const bs_player_stats *stats;
 } bs_player_event;
 
 /* ---- Display Mode Switcher ------------------------------------------------- */

@@ -444,6 +444,7 @@ static void player_stop(void *self) { record(self, bs_xstrdup("stop")); }
 static void player_fps(void *self, double fps) { record(self, bs_xasprintf("display-fps-override %g", fps)); }
 static void player_hdr(void *self, bool allowed) { record(self, bs_xasprintf("hdr %s", allowed ? "on" : "off")); }
 void fake_player_release_audio(void *self) { record(self, bs_xstrdup("release audio")); }
+void fake_player_request_stats(void *self) { record(self, bs_xstrdup("stats")); }
 
 void fake_player_init(fake_player *player)
 {
