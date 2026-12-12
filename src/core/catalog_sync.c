@@ -209,7 +209,8 @@ bs_sonarr_sync *bs_sync_sonarr_series_apply(sqlite3 *db, const bs_source_config 
     sync->wanted = bs_xcalloc(sync->series.count + 1, sizeof *sync->wanted);
     for (size_t i = 0; i < sync->series.count; i++) {
         const bs_series *s = &sync->series.items[i];
-        char *old = bs_catalog_series_stats(db, s->key);
+        /* A full sweep fetches every Series whatever its statistics. */
+        char *old = full ? NULL : bs_catalog_series_stats(db, s->key);
         bool same = !full && old && strcmp(old, s->stats) == 0;
         free(old);
         if (!same)
@@ -225,6 +226,14 @@ char *bs_sync_sonarr_episodes_url(const bs_sonarr_sync *sync, size_t i)
     return bs_sonarr_episodes_url(&sync->client, sync->series.items[sync->wanted[i].series].sonarr_id);
 }
 
+static bool episodes_have_a_file(const bs_episode_list *list)
+{
+    for (size_t i = 0; i < list->count; i++)
+        if (list->items[i].file_id)
+            return true;
+    return false;
+}
+
 void bs_sync_sonarr_episodes_apply(bs_sonarr_sync *sync, size_t i, bs_http_response *response)
 {
     if (i >= sync->wanted_count || sync->wanted[i].answered)
@@ -234,6 +243,16 @@ void bs_sync_sonarr_episodes_apply(bs_sonarr_sync *sync, size_t i, bs_http_respo
     w->answered = true;
     bs_source_reply reply;
     w->ok = bs_sonarr_episodes_from_response(&sync->client, s->sonarr_id, s->key, response, &w->episodes, &reply);
+    /* A list with no playable Episode for a Series Sonarr says has files
+     * (an empty array, every record unreadable, the files left out) would
+     * replace good Episodes with nothing to play: taken as a failed fetch,
+     * so the last good Episodes stay and the next sync asks again. */
+    if (w->ok && s->file_count > 0 && !episodes_have_a_file(&w->episodes)) {
+        w->ok = false;
+        bs_source_reply_clear(&reply);
+        reply.message = bs_xasprintf("Sonarr listed no Episode files for it, though it counts %lld.",
+                                     (long long)s->file_count);
+    }
     if (!w->ok) {
         BS_LOG_W("sync", "Sonarr: \"%s\" keeps its last good Episodes: %s", s->title,
                  reply.message ? reply.message : "its Episodes couldn't be fetched");

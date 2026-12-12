@@ -656,14 +656,54 @@ static void test_an_episode_whose_file_is_not_in_the_reply_has_nothing_to_play(v
     fake_http_respond(&env->http, url,  200,
                       "[{\"seriesId\":1,\"tvdbId\":1001,\"episodeFileId\":11,\"seasonNumber\":1,"
                       "\"episodeNumber\":1,\"title\":\"Pilot\",\"runtime\":45,\"hasFile\":true,"
-                      "\"monitored\":true,\"id\":10001}]");
+                      "\"monitored\":true,\"id\":10001},"
+                      "{\"seriesId\":1,\"tvdbId\":1002,\"episodeFileId\":12,\"seasonNumber\":1,"
+                      "\"episodeNumber\":2,\"title\":\"Second\",\"runtime\":45,\"hasFile\":true,"
+                      "\"monitored\":true,\"id\":10002,\"episodeFile\":{\"id\":12,\"path\":\"/tv/n/2.mkv\"}}]");
     free(url);
     bs_core *core = test_env_start(env);
     bs_core_tick(core);
-    CHECK_INT(catalog_int(env, "SELECT count(*) FROM episode WHERE series_key = ?1", "tvdb:100"), 1);
+    CHECK_INT(catalog_int(env, "SELECT count(*) FROM episode WHERE series_key = ?1", "tvdb:100"), 2);
     CHECK_INT(catalog_int(env, "SELECT episode_file_id FROM episode WHERE key = ?1", "tvdb:100:ep:1001"), 0);
-    CHECK_INT(catalog_int(env, "SELECT count(*) FROM episode_file WHERE series_key = ?1", "tvdb:100"), 0);
+    CHECK_INT(catalog_int(env, "SELECT episode_file_id FROM episode WHERE key = ?1", "tvdb:100:ep:1002"), 12);
+    CHECK_INT(catalog_int(env, "SELECT count(*) FROM episode_file WHERE series_key = ?1", "tvdb:100"), 1);
     test_env_free(env);
+}
+
+/* An Episode list with no file for a Series Sonarr says has files (an
+ * empty array, every record unreadable, every file left out) is taken as
+ * a failed fetch: the Series keeps its last good Episodes and is asked for
+ * again next time. */
+static void test_an_episode_list_with_no_files_for_a_series_with_files_keeps_the_old_episodes(void)
+{
+    static const char *const replies[] = {
+        "[]",
+        "[{\"id\":10001,\"title\":\"No numbers\"}]",
+        ("[{\"seriesId\":1,\"tvdbId\":1001,\"episodeFileId\":11,\"seasonNumber\":1,\"episodeNumber\":1,"
+         "\"title\":\"Pilot\",\"hasFile\":true,\"id\":10001}]"),
+    };
+    for (size_t r = 0; r < sizeof replies / sizeof replies[0]; r++) {
+        test_env *env = test_env_new();
+        fake_series series[] = {{.tvdb = 100, .title = "North of Night", .episodes = two_files, .episode_count = 2}};
+        start_with_series(env, series, 1);
+        /* Sonarr's statistics move (so the light sync fetches), but the
+         * Episode list comes back with nothing to play. */
+        series[0].stats = "moved";
+        fake_sonarr_serve(&env->http, series, 1);
+        char *url = fake_sonarr_episodes_url(1);
+        fake_http_respond(&env->http, url, 200, replies[r]);
+        bs_core *core = restart(env);
+        CHECK_INT(catalog_int(env, "SELECT count(*) FROM episode WHERE series_key = ?1", "tvdb:100"), 2);
+        CHECK_INT(catalog_int(env, "SELECT count(*) FROM episode_file WHERE series_key = ?1", "tvdb:100"), 2);
+        open_series_grid(core);
+        CHECK_LABELS(grid(core), "North of Night");
+        /* Its statistics were cleared, so the next sync asks again. */
+        fake_sonarr_serve(&env->http, series, 1);
+        restart(env);
+        CHECK_INT(fake_http_calls_to(&env->http, url), 3);
+        free(url);
+        test_env_free(env);
+    }
 }
 
 /* The start-up check's Sonarr sample files (bs_catalog_series_sample_paths):
@@ -719,5 +759,6 @@ int main(void)
     RUN(test_an_unchanged_sonarr_sync_does_not_write_state_db);
     RUN(test_a_file_shared_by_two_episodes_is_stored_once);
     RUN(test_an_episode_whose_file_is_not_in_the_reply_has_nothing_to_play);
+    RUN(test_an_episode_list_with_no_files_for_a_series_with_files_keeps_the_old_episodes);
     return test_report();
 }

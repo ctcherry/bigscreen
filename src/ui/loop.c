@@ -1215,6 +1215,8 @@ static void run(loop *L)
             if (!ui_fbo)
                 video_fbo = 0;
             hdr = ui_fbo != 0;
+            if (!hdr) /* only this frame is drawn as SDR from PQ pixels */
+                bs_mpv_player_hdr_compose_failed(L->opt->player);
         }
         if (video)
             bs_mpv_player_render(L->opt->player, video_fbo, L->fb_w, L->fb_h);

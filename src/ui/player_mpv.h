@@ -82,6 +82,9 @@ bool bs_mpv_player_hdr_frame(bs_mpv_player *p);
 /* Before every swap, video or not: whether this frame was composed in PQ.
  * The surface is tagged PQ exactly then, sRGB otherwise. */
 void bs_mpv_player_hdr_shown(bs_mpv_player *p, bool pq);
+/* The loop couldn't compose a PQ frame (hdr_compose.h failed): it drew
+ * that frame as SDR, and mpv is asked for SDR, for the rest of the run. */
+void bs_mpv_player_hdr_compose_failed(bs_mpv_player *p);
 /* SDL_EVENT_WINDOW_HDR_STATE_CHANGED: the desktop's HDR went on or off;
  * the playing file is decided again. */
 void bs_mpv_player_desktop_hdr_changed(bs_mpv_player *p);

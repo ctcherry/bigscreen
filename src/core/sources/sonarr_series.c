@@ -167,6 +167,8 @@ static bool read_series(yyjson_val *obj, bs_series *s)
     s->status = bs_json_dup_nonempty(obj, "status");
     s->monitored = bs_json_bool(obj, "monitored");
     s->stats = stats_of(obj, s->sonarr_id);
+    yyjson_val *files = yyjson_ptr_get(obj, "/statistics/episodeFileCount");
+    s->file_count = yyjson_is_int(files) && yyjson_get_sint(files) >= 0 ? yyjson_get_sint(files) : -1;
     bs_json_image_tokens(yyjson_obj_get(obj, "images"), &s->poster_token, &s->fanart_token, &s->clearlogo_token);
     s->raw_json = bs_json_write(obj);
     return true;

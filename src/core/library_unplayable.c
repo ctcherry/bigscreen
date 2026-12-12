@@ -29,7 +29,7 @@ bool bs_library_file_of(sqlite3 *db, bs_subject_kind kind, const char *key, bs_l
     } else if (kind == BS_SUBJECT_EPISODE) {
         out->source = BS_SOURCE_SONARR;
         sql = "SELECT f.path, f.size, f.date_added_ms, s.title FROM episode e"
-              " JOIN episode_file f ON f.sonarr_id = e.episode_file_id"
+              " JOIN episode_file f ON f.sonarr_id = e.episode_file_id AND f.series_key = e.series_key"
               " JOIN series s ON s.key = e.series_key"
               " WHERE e.key = ?1 AND f.path IS NOT NULL";
     } else {
@@ -136,7 +136,7 @@ static const char marks_sql[] =
     " SELECT ?2, e.key, u.reason, u.detail"
     "  FROM unplayable u CROSS JOIN episode p CROSS JOIN episode_file f CROSS JOIN episode e"
     " WHERE u.kind = 'episode' AND p.key = u.key"
-    "   AND f.sonarr_id = p.episode_file_id AND f.path = u.source_path"
+    "   AND f.sonarr_id = p.episode_file_id AND f.series_key = p.series_key AND f.path = u.source_path"
     "   AND coalesce(f.size, -1) = u.size"
     "   AND coalesce(f.date_added_ms, -1) = u.date_added_ms"
     "   AND e.series_key = p.series_key AND e.episode_file_id = p.episode_file_id";

@@ -140,6 +140,8 @@ static void test_codecs_and_channels_are_named(void)
         CHECK_STR(badges(&f, &n), cases[i].badge);
         CHECK_STR(row(&f), cases[i].row);
     }
+    bs_media_facts huge = {.measured = true, .channels = 1e12};
+    CHECK_STR(row(&huge), ""); /* no channel count that large */
     bs_media_facts v = {.measured = true, .video_codec = (char *)"XviD", .bit_depth = 8};
     CHECK_STR(details(&v), "XviD");
     bs_media_facts odd = {.measured = true, .video_codec = (char *)"Something", .bit_depth = 12};
@@ -170,6 +172,12 @@ static void test_parsing(void)
     CHECK_INT(bs_media_parse_runtime("0:45"), 45);
     CHECK_INT(bs_media_parse_runtime("46:75"), 0);
     CHECK_INT(bs_media_parse_runtime("soon"), 0);
+    CHECK_INT(bs_media_parse_runtime("46:35garbage"), 0);
+    CHECK_INT(bs_media_parse_runtime("46:35:"), 0);
+    CHECK_INT(bs_media_parse_runtime("1:02:03x"), 0);
+    CHECK_INT(bs_media_parse_runtime("1000000:00:00"), 0);
+    CHECK_INT(bs_media_parse_runtime("999:00:00"), 999 * 3600);
+    CHECK_INT(bs_media_parse_runtime("-1:30"), 0);
     CHECK_INT(bs_media_parse_runtime(NULL), 0);
     CHECK_INT(bs_media_count_list("eng/ger/jpn"), 3);
     CHECK_INT(bs_media_count_list("eng"), 1);

@@ -27,16 +27,23 @@ bool bs_media_parse_resolution(const char *text, int *width, int *height)
     return true;
 }
 
+/* At most 999 hours: anything longer isn't a running time. */
+#define RUNTIME_MAX_HOURS 999
+
 int bs_media_parse_runtime(const char *text)
 {
-    int a = 0, b = 0, c = 0;
-    char extra;
+    int a = 0, b = 0, c = 0, end = -1;
     if (!text)
         return 0;
-    int n = sscanf(text, "%d:%d:%d%c", &a, &b, &c, &extra);
-    if (n == 3 && a >= 0 && b >= 0 && b < 60 && c >= 0 && c < 60)
-        return a * 3600 + b * 60 + c;
-    if (n == 2 && a >= 0 && b >= 0 && b < 60)
+    /* The whole text, "h:mm:ss" or "m:ss", and nothing after it. */
+    if (sscanf(text, "%d:%d:%d%n", &a, &b, &c, &end) == 3 && text[end] == 0) {
+        if (a >= 0 && a <= RUNTIME_MAX_HOURS && b >= 0 && b < 60 && c >= 0 && c < 60)
+            return a * 3600 + b * 60 + c;
+        return 0;
+    }
+    end = -1;
+    if (sscanf(text, "%d:%d%n", &a, &b, &end) == 2 && end >= 0 && text[end] == 0 && a >= 0 &&
+        a <= RUNTIME_MAX_HOURS * 60 && b >= 0 && b < 60)
         return a * 60 + b;
     return 0;
 }
@@ -122,7 +129,7 @@ static const char *audio_codec_label(const bs_media_facts *f)
 static bool channels_label(const bs_media_facts *f, char *buf, size_t size)
 {
     double c = f->channels;
-    if (c <= 0)
+    if (!(c > 0 && c <= 64)) /* also NaN: no layout has more */
         return false;
     double whole = floor(c);
     if (c - whole > 0.05)

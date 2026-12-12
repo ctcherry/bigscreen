@@ -48,6 +48,10 @@ typedef struct bs_series {
     char *fanart_token;
     char *clearlogo_token;
     char *raw_json;
+    /* statistics.episodeFileCount: how many Episode files Sonarr says it
+     * has; -1 = not reported. An Episode list with none of them is taken
+     * as incomplete (bs_sync_sonarr_episodes_apply). */
+    int64_t file_count;
 } bs_series;
 
 typedef struct bs_series_list {
