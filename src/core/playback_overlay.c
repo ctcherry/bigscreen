@@ -81,9 +81,10 @@ static void toggle_hdr(bs_core *core, bs_playback *p)
         player->set_hdr_allowed(player->self, p->hdr_on);
     char *scope = bs_pb_scope_key(p);
     char *error = NULL;
-    if (!bs_state_remember_hdr(bs_core_library_db(core), scope, !p->hdr_on, &error))
+    bool saved = bs_state_remember_hdr(bs_core_library_db(core), scope, !p->hdr_on, &error);
+    if (!saved)
         BS_LOG_E("playback", "%s", error);
-    BS_LOG_I("playback", "%s: HDR %s (remembered)", scope, p->hdr_on ? "on" : "off");
+    BS_LOG_I("playback", "%s: HDR %s (%s)", scope, p->hdr_on ? "on" : "off", saved ? "remembered" : "this time only");
     free(error);
     free(scope);
 }

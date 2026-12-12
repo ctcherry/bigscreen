@@ -123,7 +123,7 @@ static bool query_movies(sqlite3 *db, const char *where, bs_grid_sort sort, bs_l
         return false;
     }
     size_t cap = 0;
-    while (sqlite3_step(st) == SQLITE_ROW) {
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
         if (out->count == cap) {
             cap = cap ? cap * 2 : 64;
             out->items = bs_xrealloc(out->items, cap * sizeof *out->items);
@@ -131,6 +131,12 @@ static bool query_movies(sqlite3 *db, const char *where, bs_grid_sort sort, bs_l
         read_movie(st, &out->items[out->count++]);
     }
     sqlite3_finalize(st);
+    /* A read that stops early is a failure, not a shorter list. */
+    if (rc != SQLITE_DONE) {
+        BS_LOG_E("library", "Movies query failed: %s", sqlite3_errstr(rc));
+        bs_library_movies_clear(out);
+        return false;
+    }
     return true;
 }
 
@@ -381,7 +387,7 @@ static bool query_series(sqlite3 *db, const char *where, bs_grid_sort sort, bs_l
         return false;
     }
     size_t cap = 0;
-    while (sqlite3_step(st) == SQLITE_ROW) {
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
         if (out->count == cap) {
             cap = cap ? cap * 2 : 64;
             out->items = bs_xrealloc(out->items, cap * sizeof *out->items);
@@ -389,6 +395,11 @@ static bool query_series(sqlite3 *db, const char *where, bs_grid_sort sort, bs_l
         read_series(st, &out->items[out->count++]);
     }
     sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) {
+        BS_LOG_E("library", "Series query failed: %s", sqlite3_errstr(rc));
+        bs_library_series_list_clear(out);
+        return false;
+    }
     return true;
 }
 
@@ -586,7 +597,8 @@ bool bs_library_series_episodes(sqlite3 *db, const char *series_key, int64_t now
     }
     bs_db_bind_text(st, 1, series_key);
     size_t cap = 0;
-    while (sqlite3_step(st) == SQLITE_ROW) {
+    int rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
         if (out->count == cap) {
             cap = cap ? cap * 2 : 32;
             out->items = bs_xrealloc(out->items, cap * sizeof *out->items);
@@ -610,6 +622,12 @@ bool bs_library_series_episodes(sqlite3 *db, const char *series_key, int64_t now
         e->status = episode_status(e, now_ms);
     }
     sqlite3_finalize(st);
+    /* A partial list would make a bulk mark mark only some Episodes. */
+    if (rc != SQLITE_DONE) {
+        BS_LOG_E("library", "Episodes query failed: %s", sqlite3_errstr(rc));
+        bs_library_episodes_clear(out);
+        return false;
+    }
     return true;
 }
 
@@ -648,9 +666,16 @@ void bs_library_episode_file_keys(sqlite3 *db, const char *key, bs_ptr_list *out
                            " WHERE e.key = ?1 ORDER BY o.season, o.number, o.key",
                            -1, &st, NULL) == SQLITE_OK) {
         bs_db_bind_text(st, 1, key);
-        while (sqlite3_step(st) == SQLITE_ROW)
+        int rc;
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW)
             bs_ptr_list_push(out, bs_db_column_dup(st, 0));
         sqlite3_finalize(st);
+        /* Some of the file's Episodes and not others would be marked
+         * apart: on a failed read, only the one asked for. */
+        if (rc != SQLITE_DONE) {
+            BS_LOG_E("library", "Episodes sharing %s's file: %s", key, sqlite3_errstr(rc));
+            bs_ptr_list_clear(out, free);
+        }
     }
     if (!out->count)
         bs_ptr_list_push(out, bs_xstrdup(key));
@@ -946,10 +971,14 @@ char *bs_library_episode_heading(sqlite3 *db, const char *key)
     return out;
 }
 
+/* Every Episode-to-file join also matches the Series: a file id is
+ * Sonarr's own and unique, but a file row that somehow belongs to another
+ * Series must never give an Episode that Series' path. */
 double bs_library_file_fps(sqlite3 *db, bool episode, const char *key)
 {
     const char *sql = episode ? "SELECT json_extract(f.raw_json, '$.mediaInfo.videoFps') FROM episode e"
-                                " JOIN episode_file f ON f.sonarr_id = e.episode_file_id WHERE e.key = ?1"
+                                " JOIN episode_file f ON f.sonarr_id = e.episode_file_id"
+                                " AND f.series_key = e.series_key WHERE e.key = ?1"
                               : "SELECT json_extract(raw_json, '$.movieFile.mediaInfo.videoFps') FROM movie"
                                 " WHERE key = ?1";
     sqlite3_stmt *st = NULL;
@@ -979,7 +1008,8 @@ int bs_library_dynamic_range_hdr(const char *type)
 int bs_library_file_hdr(sqlite3 *db, bool episode, const char *key)
 {
     const char *sql = episode ? "SELECT json_extract(f.raw_json, '$.mediaInfo.videoDynamicRangeType') FROM episode e"
-                                " JOIN episode_file f ON f.sonarr_id = e.episode_file_id WHERE e.key = ?1"
+                                " JOIN episode_file f ON f.sonarr_id = e.episode_file_id"
+                                " AND f.series_key = e.series_key WHERE e.key = ?1"
                               : "SELECT json_extract(raw_json, '$.movieFile.mediaInfo.videoDynamicRangeType')"
                                 " FROM movie WHERE key = ?1";
     sqlite3_stmt *st = NULL;
@@ -1070,7 +1100,8 @@ void bs_library_series_episode_extras(sqlite3 *db, const char *series_key, const
     /* The order bs_library_series_episodes lists them in. */
     if (sqlite3_prepare_v2(db,
                            "SELECT e.key, e.overview, " MEDIA_COLUMNS("f.raw_json", "$")
-                           " FROM episode e LEFT JOIN episode_file f ON f.sonarr_id = e.episode_file_id"
+                           " FROM episode e LEFT JOIN episode_file f"
+                           " ON f.sonarr_id = e.episode_file_id AND f.series_key = e.series_key"
                            " WHERE e.series_key = ?1 ORDER BY e.season, e.number, e.key",
                            -1, &st, NULL) != SQLITE_OK) {
         BS_LOG_D("library", "Episode extras query failed: %s", sqlite3_errmsg(db));
@@ -1110,7 +1141,8 @@ bool bs_library_episode_file(sqlite3 *db, const char *key, char **path)
     *path = NULL;
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
-                           "SELECT f.path FROM episode e JOIN episode_file f ON f.sonarr_id = e.episode_file_id"
+                           "SELECT f.path FROM episode e JOIN episode_file f"
+                           " ON f.sonarr_id = e.episode_file_id AND f.series_key = e.series_key"
                            " WHERE e.key = ?1 AND f.path IS NOT NULL",
                            -1, &st, NULL) != SQLITE_OK) {
         BS_LOG_E("library", "Episode file query failed: %s", sqlite3_errmsg(db));

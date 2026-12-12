@@ -76,6 +76,12 @@ static bool on_action(bs_core *core, bs_screen *screen, const bs_action_event *e
     int which[2] = {0, 0};
     int n = shown(s, which);
     bs_track_menu menu;
+    /* The track list can shrink under an open picker: the focus is then
+     * shown on the last entry (build_model), so it acts from there too. */
+    menu_of(core, s, which[s->section], &menu);
+    if (menu.count && s->item >= (int)menu.count)
+        s->item = (int)menu.count - 1;
+    bs_track_menu_free(&menu);
     switch (event->action) {
     case BS_ACTION_UP:
         if (s->item > 0) {

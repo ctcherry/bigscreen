@@ -155,6 +155,7 @@ struct bs_mpv_player {
      * whether it may go out as HDR10, and what goes out now. */
     bs_hdr_surface *hdr_surface;
     bool hdr_tried;
+    bool compose_failed;  /* the loop couldn't compose PQ frames: SDR for the rest of the run */
     int desktop_hdr_said; /* the desktop's HDR as last logged: -1 never, 0 off, 1 on */
     int fb_bits;          /* the window's bits a channel (bs_mpv_player_set_fb_bits) */
     bool hdr_allowed;
@@ -846,7 +847,7 @@ static bool hdr_platform(bs_mpv_player *p)
         else
             p->hdr_surface = bs_hdr_surface_create(p->window); /* logs whether it can */
     }
-    return p->hdr_surface != NULL;
+    return p->hdr_surface != NULL && !p->compose_failed;
 }
 
 /* target-trc, last, after the settings that go with it: its reply says
@@ -1544,6 +1545,19 @@ bool bs_mpv_player_hdr_frame(bs_mpv_player *p)
 }
 
 void bs_mpv_player_hdr_shown(bs_mpv_player *p, bool pq) { bs_hdr_surface_show_pq(p->hdr_surface, pq); }
+
+void bs_mpv_player_hdr_compose_failed(bs_mpv_player *p)
+{
+    if (p->compose_failed)
+        return;
+    /* Without the composition the frames go out tagged SDR, so mpv must
+     * render SDR too (ADR 0014: the pixels and the tag agree). The surface
+     * isn't usable for HDR any more this run, so every later file decides
+     * SDR, and the overlay offers no HDR item. */
+    p->compose_failed = true;
+    BS_LOG_W("hdr", "HDR frames couldn't be composed; HDR films go out as SDR until bigscreen restarts");
+    hdr_reapply(p, "the HDR composition failed");
+}
 
 void bs_mpv_player_desktop_hdr_changed(bs_mpv_player *p)
 {

@@ -81,11 +81,13 @@ static bool delete_removed(sqlite3 *db, const char **keys, size_t count, const c
     bs_ptr_list removed = {0};
     sqlite3_stmt *st;
     bool ok = sqlite3_prepare_v2(db, select, -1, &st, NULL) == SQLITE_OK;
-    while (ok && sqlite3_step(st) == SQLITE_ROW) {
+    int rc = SQLITE_DONE;
+    while (ok && (rc = sqlite3_step(st)) == SQLITE_ROW) {
         const char *key = (const char *)sqlite3_column_text(st, 0);
         if (!bsearch(&key, keys, count, sizeof *keys, compare_keys))
             bs_ptr_list_push(&removed, bs_xstrdup(key));
     }
+    ok = ok && rc == SQLITE_DONE;
     sqlite3_finalize(st);
     if (!ok) {
         bs_ptr_list_clear(&removed, free);
@@ -607,7 +609,7 @@ static const char prune_episodes_sql[] =
     "DELETE FROM unplayable"
     " WHERE kind = 'episode'"
     "   AND NOT EXISTS (SELECT 1 FROM episode p"
-    "                     JOIN episode_file f ON f.sonarr_id = p.episode_file_id"
+    "                     JOIN episode_file f ON f.sonarr_id = p.episode_file_id AND f.series_key = p.series_key"
     "                    WHERE p.key = unplayable.key"
     "                      AND f.path = unplayable.source_path"
     "                      AND coalesce(f.size, -1) = unplayable.size"

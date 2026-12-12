@@ -634,6 +634,58 @@ static void test_a_subtitle_pick_does_not_follow_the_audio(void)
     test_env_free(env);
 }
 
+/* A pick state.db couldn't save still plays, but isn't shown as Chosen:
+ * it holds for this time only. */
+static void test_a_pick_that_could_not_be_saved_is_not_marked_chosen(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_film(env);
+    char *path = bs_dirs_state_db(&env->dirs);
+    sqlite3 *db = NULL;
+    sqlite3_open(path, &db);
+    free(path);
+    sqlite3_exec(db,
+                 "CREATE TRIGGER full BEFORE INSERT ON track_choice BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+                 NULL, NULL, NULL);
+    sqlite3_close(db);
+    press_button(core, 2);
+    for (int i = 0; i < 4; i++)
+        tap(core, BS_ACTION_DOWN);
+    tap(core, BS_ACTION_SELECT); /* English (SDH) */
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid 6");
+    char *r = remembered(env, "tmdb:1001");
+    CHECK(r == NULL);
+    free(r);
+    press_button(core, 2);
+    char *l = labels(core, 0);
+    CHECK_STR(l, "Auto (English forced)|Off|English (forced)|English|*English (SDH)|Unknown 1|More languages…");
+    free(l);
+    test_env_free(env);
+}
+
+/* The track list shrinking under an open picker: the focus shown on the
+ * last entry is the one Select acts on. */
+static void test_select_acts_on_the_shown_focus_after_the_list_shrinks(void)
+{
+    test_env *env = test_env_new();
+    bs_core *core = start(env, NULL);
+    play_film(env);
+    press_button(core, 2);
+    for (int i = 0; i < 6; i++)
+        tap(core, BS_ACTION_DOWN); /* More languages… */
+    size_t n;
+    const bs_player_track *t = film_tracks(&n);
+    send_tracks(core, t, 5); /* the audio, Forced and English left */
+    char *l = labels(core, 0);
+    CHECK_STR(l, "*Auto (English forced)|Off|English (forced)|English");
+    free(l);
+    CHECK_INT(overlay(core)->focus.item, 3);
+    tap(core, BS_ACTION_SELECT);
+    CHECK_STR(fake_player_last(&env->player, "sid"), "sid 5");
+    test_env_free(env);
+}
+
 /* ---- state.db migration 7 ------------------------------------------------------------- */
 
 static void exec_sql(sqlite3 *db, const char *sql)
@@ -805,6 +857,8 @@ int main(void)
     RUN(test_the_empire_sequence_remembers_only_the_audio);
     RUN(test_the_empire_with_the_default_config_plays_english);
     RUN(test_auto_forgets_the_subtitle_pick);
+    RUN(test_a_pick_that_could_not_be_saved_is_not_marked_chosen);
+    RUN(test_select_acts_on_the_shown_focus_after_the_list_shrinks);
     RUN(test_auto_forgets_the_audio_pick_and_the_subtitles_follow);
     RUN(test_a_subtitle_pick_does_not_follow_the_audio);
     RUN(test_migration_7_keeps_audio_and_watch_state_and_drops_old_subtitles);

@@ -196,26 +196,33 @@ void bs_playback_pick_track(bs_core *core, bs_playback *p, bool audio, const bs_
     char *scope = bs_pb_scope_key(p);
     char *error = NULL;
     bool remember = entry->kind != BS_TRACK_COMMENTARY; /* a commentary is for this time only */
+    /* Only a pick that was saved is shown as chosen; one that couldn't be
+     * (state.db read-only, the disk full) still plays, for this time. */
+    bool saved = remember;
     if (entry->is_auto) {
         pick_auto(core, p, audio, scope);
     } else if (audio) {
         play_audio(core, p, entry->track_id);
-        if (remember && !bs_state_remember_audio(db, scope, entry->lang, &error))
+        if (remember && !bs_state_remember_audio(db, scope, entry->lang, &error)) {
             BS_LOG_E("playback", "%s", error);
+            saved = false;
+        }
         p->audio_auto = false;
-        p->audio_chosen = remember;
+        p->audio_chosen = saved;
         subtitles_follow_audio(core, p);
     } else {
         play_subtitles(core, p, entry->off ? 0 : entry->track_id);
         if (remember && !bs_state_remember_subtitles(db, scope, entry->off ? "" : entry->lang,
-                                                     entry->off ? BS_TRACK_OFF : entry->kind, &error))
+                                                     entry->off ? BS_TRACK_OFF : entry->kind, &error)) {
             BS_LOG_E("playback", "%s", error);
+            saved = false;
+        }
         p->subtitles_auto = false;
-        p->subtitles_chosen = remember;
+        p->subtitles_chosen = saved;
     }
     free(error);
     BS_LOG_I("playback", "%s: %s -> %s%s", scope, audio ? "audio" : "subtitles", entry->label,
-             entry->is_auto ? " (pick forgotten)" : remember ? " (remembered)" : " (this time only)");
+             entry->is_auto ? " (pick forgotten)" : saved ? " (remembered)" : " (this time only)");
     free(scope);
 }
 
