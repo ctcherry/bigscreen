@@ -7,6 +7,7 @@
  *     its fade into the video (ui/playback_hold.c, ticket 10);
  *   - the Playback Overlay, the mini progress bar and the burn-in dim
  *     (ui/playback_overlay.c, ticket 12);
+ *   - the Info Panel (ui/info_panel.c);
  *   - Auto-play's Next Episode prompt over the video and its end screens
  *     over the Series' dimmed fanart (ui/playback_prompt.c, ticket 14).
  * A failure shows the Playback message centred on the background, with
@@ -18,6 +19,7 @@
 #include "core/util.h"
 #include "ui/gfx.h"
 #include "ui/grid_layout.h"
+#include "ui/info_panel.h"
 #include "ui/playback_hold.h"
 #include "ui/playback_overlay.h"
 #include "ui/playback_prompt.h"
@@ -128,6 +130,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     if (m->playback.waiting && m->playback.phase != BS_PLAYBACK_END) {
         bs_playback_hold_draw(&p->hold, ctx);
         bs_overlay_paint_draw(&p->overlay, m, ctx);
+        bs_info_panel_draw(&m->playback, ctx); /* the cache, while the Media Share is slow */
         draw_waiting(p, &m->playback, ctx);
         return;
     }
@@ -137,6 +140,7 @@ static void draw(void *state, const bs_screen_model *m, bs_paint_ctx *ctx)
     }
     bs_playback_hold_draw(&p->hold, ctx);
     bs_overlay_paint_draw(&p->overlay, m, ctx);
+    bs_info_panel_draw(&m->playback, ctx);
     bs_prompt_paint_draw(&p->prompt, m, ctx);
 }
 

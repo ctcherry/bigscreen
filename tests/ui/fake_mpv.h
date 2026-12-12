@@ -100,6 +100,8 @@ void fake_mpv_push_unset(const char *name); /* MPV_FORMAT_NONE */
 void fake_mpv_push_audio_out(int64_t samplerate, const char *channels, int64_t channel_count, const char *format);
 /* An asynchronous get's reply: a string value, or error < 0 with no value. */
 void fake_mpv_push_get_reply(uint64_t reply, const char *name, int error, const char *value);
+/* An asynchronous get's reply as a number: MPV_FORMAT_INT64 or MPV_FORMAT_DOUBLE. */
+void fake_mpv_push_get_number_reply(uint64_t reply, const char *name, mpv_format format, double value);
 /* demuxer-cache-state's reply (a node map with fw-bytes and total-bytes). */
 void fake_mpv_push_cache_state_reply(uint64_t reply, int64_t fw_bytes, int64_t total_bytes);
 size_t fake_mpv_queued(void); /* events not yet read from the newest handle */

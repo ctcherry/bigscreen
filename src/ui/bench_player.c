@@ -9,6 +9,7 @@
 /* Set on the core's thread (the loop's), read there too; atomics in case
  * a load ever comes from elsewhere. */
 static atomic_bool loaded_due;
+static atomic_bool stats_due; /* dev: request_stats asked */
 static atomic_uint loads;
 static bool dev; /* BIGSCREEN_DEV_FAKE_PLAYER: tracks and a wake too */
 static bs_display_port display;
@@ -36,6 +37,13 @@ static void fake_seek(void *self, double position_s, bool exact) { (void)self, (
 static void fake_track(void *self, int64_t id) { (void)self, (void)id; }
 static void fake_fps(void *self, double fps) { (void)self, (void)fps; }
 
+static void fake_request_stats(void *self)
+{
+    (void)self;
+    atomic_store(&stats_due, true);
+    bs_ui_wake(BS_WAKE_STARTUP); /* read by the poll every pass */
+}
+
 static const bs_player_port player = {
     .load = fake_load,
     .set_pause = fake_pause,
@@ -44,6 +52,18 @@ static const bs_player_port player = {
     .set_subtitle_track = fake_track,
     .stop = fake_stop,
     .set_display_fps_override = fake_fps,
+};
+
+/* Dev: the same, with made-up stats for the Info Panel. */
+static const bs_player_port dev_player = {
+    .load = fake_load,
+    .set_pause = fake_pause,
+    .seek = fake_seek,
+    .set_audio_track = fake_track,
+    .set_subtitle_track = fake_track,
+    .stop = fake_stop,
+    .set_display_fps_override = fake_fps,
+    .request_stats = fake_request_stats,
 };
 
 static bool no_mode(void *self, bs_display_mode *out)
@@ -76,6 +96,7 @@ void bs_bench_player_install_dev(bs_ports *ports)
 {
     dev = true;
     bs_bench_player_install(ports);
+    ports->player = &dev_player;
     BS_LOG_W("bench", "BIGSCREEN_DEV_FAKE_PLAYER: Play uses a stand-in Player (no file, no display switch)");
 }
 
@@ -109,8 +130,24 @@ static const bs_player_track dev_tracks[] = {
     {.id = 12, .lang = "kor", .codec = "subrip"},
 };
 
+/* The dev stand-in's stats: a 4K HDR10 film going out as HDR10. */
+static void send_dev_stats(bs_core *core)
+{
+    bs_player_stats stats = {
+        .video_codec = "hevc", .width = 3840, .height = 2160, .pixel_format = "p010", .hwdec = "vaapi",
+        .transfer = "pq", .primaries = "bt.2020", .hdr10_out = true, .mastering_nits = 1000, .max_cll = 846,
+        .display_fps = 23.976023, .video_sync = "audio", .video_bitrate = 58.3e6, .audio_bitrate = 4.6e6,
+        .dropped = 0, .decoder_dropped = 0, .mistimed = -1, .avsync = 0.0021,
+        .audio_out = "pipewire \xc2\xb7 48000 Hz 7.1 (8 ch, floatp)",
+        .cache_s = 41.6, .cache_bytes = 312.0 * 1048576, .cache_speed = 14.2e6,
+    };
+    bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_STATS, .stats = &stats});
+}
+
 void bs_bench_player_poll(bs_core *core)
 {
+    if (core && dev && atomic_exchange(&stats_due, false))
+        send_dev_stats(core);
     if (!core || !atomic_exchange(&loaded_due, false))
         return;
     bs_core_on_player_event(core, &(bs_player_event){.kind = BS_PLAYER_LOADED, .number = 1080});

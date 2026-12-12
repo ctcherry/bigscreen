@@ -113,6 +113,11 @@ static void free_playback(bs_model_playback *p)
     free(p->end_title);
     free(p->heading);
     free(p->detail);
+    for (size_t i = 0; i < p->info_row_count; i++) {
+        free(p->info_rows[i].label);
+        free(p->info_rows[i].value);
+    }
+    free(p->info_rows);
 }
 
 static void free_notices(bs_model_notices *n)

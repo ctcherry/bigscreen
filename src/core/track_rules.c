@@ -465,6 +465,16 @@ static const char *channel_layout(int ch, char buf[16])
     }
 }
 
+char *bs_track_audio_sound(const bs_player_track *t)
+{
+    char buf[16];
+    char *codec = audio_codec_name(t);
+    const char *layout = channel_layout(t->channels, buf);
+    char *out = layout ? bs_xasprintf("%s %s", codec, layout) : bs_xstrdup(codec);
+    free(codec);
+    return out;
+}
+
 static const char *sub_codec_name(const bs_player_track *t)
 {
     const char *c = safe(t->codec);

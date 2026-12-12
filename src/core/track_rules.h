@@ -115,6 +115,9 @@ bs_track_choice bs_track_choose_subtitles(const bs_player_track *tracks, size_t 
 /* The log's account of a choice: "audio #2 English (remembered),
  * subtitles off (rule: audio is English)". Free it. */
 char *bs_track_describe(const bs_player_track *tracks, size_t count, const bs_track_choice *choice);
+/* An audio track's sound as the pickers name it: "TrueHD Atmos 7.1",
+ * "Dolby Digital 5.1", "AAC Stereo". Free it. */
+char *bs_track_audio_sound(const bs_player_track *track);
 
 /* ---- Picker contents ---------------------------------------------------------- */
 

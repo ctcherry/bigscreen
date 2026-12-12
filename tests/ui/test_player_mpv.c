@@ -5,6 +5,7 @@
 #include "fake_hdr_surface.h"
 #include "fake_mpv.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,6 +22,11 @@ typedef struct got {
     uint64_t load_id;
     bool hdr_offer;
     char text[128];
+    /* STATS: a few of them. */
+    char codec[16], hwdec[16], pixfmt[16];
+    int64_t width, dropped, mistimed;
+    double display_fps, cache_bytes, avsync;
+    bool hdr10_out, audio_out;
 } got;
 
 static got events[64];
@@ -35,6 +41,15 @@ static void deliver(void *ctx, const bs_player_event *e)
     *g = (got){.kind = e->kind, .number = e->number, .fps = e->fps, .flag = e->flag, .end_reason = e->end_reason,
               .load_id = e->load_id, .hdr_offer = e->hdr_offer};
     snprintf(g->text, sizeof g->text, "%s", e->text ? e->text : "");
+    if (e->stats) {
+        const bs_player_stats *st = e->stats;
+        snprintf(g->codec, sizeof g->codec, "%s", st->video_codec ? st->video_codec : "(null)");
+        snprintf(g->hwdec, sizeof g->hwdec, "%s", st->hwdec ? st->hwdec : "(null)");
+        snprintf(g->pixfmt, sizeof g->pixfmt, "%s", st->pixel_format ? st->pixel_format : "(null)");
+        g->width = st->width, g->dropped = st->dropped, g->mistimed = st->mistimed;
+        g->display_fps = st->display_fps, g->cache_bytes = st->cache_bytes, g->avsync = st->avsync;
+        g->hdr10_out = st->hdr10_out, g->audio_out = st->audio_out != NULL;
+    }
 }
 
 static size_t count_of(bs_player_event_kind kind)
@@ -688,6 +703,100 @@ static void test_the_first_frame_reads_are_exactly_six(void)
     end();
 }
 
+/* ---- The Info Panel (port request_stats) --------------------------------------- */
+
+/* mpv's answers to every get the adapter sent since `mark`, in order: a
+ * few known (the codec, the drops, display-fps, the cache), the rest
+ * unavailable, as for a file with no audio. */
+static void answer_stats_gets(size_t mark)
+{
+    for (size_t i = mark; i < fake_mpv.sent_count; i++) {
+        const fake_mpv_sent *g = &fake_mpv.sent[i];
+        if (g->kind != FAKE_MPV_GET)
+            continue;
+        if (strcmp(g->name, "current-tracks/video/codec") == 0)
+            fake_mpv_push_get_reply(g->reply, g->name, 0, "hevc");
+        else if (strcmp(g->name, "video-params/hw-pixelformat") == 0)
+            fake_mpv_push_get_reply(g->reply, g->name, 0, "p010");
+        else if (strcmp(g->name, "video-params/pixelformat") == 0)
+            fake_mpv_push_get_reply(g->reply, g->name, 0, "vaapi");
+        else if (strcmp(g->name, "video-params/w") == 0)
+            fake_mpv_push_get_number_reply(g->reply, g->name, MPV_FORMAT_INT64, 3840);
+        else if (strcmp(g->name, "frame-drop-count") == 0)
+            fake_mpv_push_get_number_reply(g->reply, g->name, MPV_FORMAT_INT64, 5);
+        else if (strcmp(g->name, "display-fps") == 0)
+            fake_mpv_push_get_number_reply(g->reply, g->name, MPV_FORMAT_DOUBLE, 23.976);
+        else if (strcmp(g->name, "demuxer-cache-state") == 0)
+            fake_mpv_push_cache_state_reply(g->reply, 10 << 20, 12 << 20);
+        else
+            fake_mpv_push_get_reply(g->reply, g->name, MPV_ERROR_PROPERTY_UNAVAILABLE, NULL);
+    }
+}
+
+/* Stats are read with asynchronous gets only (ADR 0005's amendment),
+ * one batch at a time, and the batch's last answer reaches the core as
+ * one STATS for the playing file, what mpv couldn't say unknown. */
+static void test_stats_are_read_asynchronously_and_reach_the_core_once(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    fake_mpv_push_string("hwdec-current", "vaapi");
+    drain();
+    CHECK(port->request_stats != NULL);
+    size_t mark = fake_mpv.sent_count, sync = fake_mpv.sync_calls;
+    event_count = 0;
+    port->request_stats(port->self);
+    size_t asked = fake_mpv.sent_count - mark;
+    CHECK(asked >= 10);
+    CHECK_INT(fake_mpv_count(FAKE_MPV_GET, "frame-drop-count", mark), 1);
+    port->request_stats(port->self); /* the first batch is still out */
+    CHECK_INT(fake_mpv.sent_count - mark, asked);
+    answer_stats_gets(mark);
+    drain();
+    CHECK_INT(fake_mpv.sync_calls, sync);
+    CHECK_INT(count_of(BS_PLAYER_STATS), 1);
+    const got *g = find_event(BS_PLAYER_STATS);
+    if (g) {
+        CHECK_INT(g->load_id, 1);
+        CHECK_STR(g->codec, "hevc");
+        CHECK_STR(g->hwdec, "vaapi");
+        CHECK_STR(g->pixfmt, "p010"); /* the hardware surface's format */
+        CHECK_INT(g->width, 3840);
+        CHECK_INT(g->dropped, 5);
+        CHECK_INT(g->mistimed, -1);
+        CHECK(fabs(g->display_fps - 23.976) < 1e-9);
+        CHECK(fabs(g->cache_bytes - (10 << 20)) < 1);
+        CHECK(isnan(g->avsync));
+        CHECK(!g->hdr10_out);
+        CHECK(!g->audio_out); /* no audio output open */
+    }
+    /* Answered: the next ask is sent. */
+    mark = fake_mpv.sent_count;
+    port->request_stats(port->self);
+    CHECK_INT(fake_mpv.sent_count - mark, asked);
+    end();
+}
+
+/* A file that ended before its answers came gets no STATS, and with no
+ * file playing nothing is asked. */
+static void test_stats_for_a_file_that_ended_are_dropped(void)
+{
+    begin(BS_LOG_INFO);
+    play("/films/a.mkv", 1);
+    size_t mark = fake_mpv.sent_count;
+    port->request_stats(port->self);
+    port->stop(port->self);
+    fake_mpv_push_end_file(1, MPV_END_FILE_REASON_STOP, 0);
+    answer_stats_gets(mark);
+    event_count = 0;
+    drain();
+    CHECK_INT(count_of(BS_PLAYER_STATS), 0);
+    mark = fake_mpv.sent_count;
+    port->request_stats(port->self);
+    CHECK_INT(fake_mpv.sent_count - mark, 0);
+    end();
+}
+
 /* ---- Per-file bookkeeping and per-load stops (step 11) ------------------------ */
 
 /* The reply id of the nth loadfile sent (from 0). */
@@ -825,6 +934,8 @@ static void test_pause_changes_mpv_confirms_are_logged_once_each(void)
 
 int main(void)
 {
+    RUN(test_stats_are_read_asynchronously_and_reach_the_core_once);
+    RUN(test_stats_for_a_file_that_ended_are_dropped);
     RUN(test_a_file_loads_and_reports_its_first_frame);
     RUN(test_preload_opens_the_library_and_starts_no_mpv);
     RUN(test_time_pos_reaches_the_core_only_for_the_current_file);

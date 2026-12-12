@@ -38,6 +38,7 @@ core_tests = [
   'test_display_loss',
   'test_grid_sort_filter',
   'test_help',
+  'test_info_rules',
   'test_input_mapper',
   'test_media_facts',
   'test_pad_mouse',

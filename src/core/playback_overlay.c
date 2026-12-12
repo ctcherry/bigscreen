@@ -39,7 +39,9 @@ typedef enum button {
     BTN_AUDIO,
     BTN_SUBTITLES,
     BTN_NEXT_EPISODE,
-    BTN_HDR, /* HDR output (ADR 0014): "HDR On"/"HDR Off", last, for an HDR file that could go out as HDR */
+    BTN_HDR,  /* HDR output (ADR 0014): "HDR: On"/"HDR: Off", for an HDR file that could go out as HDR */
+    BTN_INFO, /* the Info Panel (playback_info.c), last, when the Player can report stats */
+    BTN_COUNT
 } button;
 
 static bool running(const bs_playback *p)
@@ -52,7 +54,7 @@ static bool running(const bs_playback *p)
 static bool has_next_episode(const bs_playback *p) { return bs_pb_autoplay_button_label(p) != NULL; }
 
 /* The buttons shown, left to right; returns how many. */
-static int button_list(const bs_playback *p, button out[5])
+static int button_list(const bs_playback *p, button out[BTN_COUNT])
 {
     int n = 0;
     out[n++] = BTN_PLAY_PAUSE;
@@ -62,12 +64,14 @@ static int button_list(const bs_playback *p, button out[5])
         out[n++] = BTN_NEXT_EPISODE;
     if (p->hdr_offer)
         out[n++] = BTN_HDR;
+    if (p->info_offered)
+        out[n++] = BTN_INFO;
     return n;
 }
 
 static int button_count(const bs_playback *p)
 {
-    button list[5];
+    button list[BTN_COUNT];
     return button_list(p, list);
 }
 
@@ -105,6 +109,7 @@ void bs_pb_overlay_begin(bs_core *core, bs_playback *p)
     p->dimmed = false;
     p->idle_since_ms = -1;
     p->ends_refresh_due_ms = -1;
+    bs_pb_info_begin(core, p);
     /* p->shift survives: Shift may already be down. */
 }
 
@@ -453,7 +458,7 @@ static bool seek_key(const bs_playback *p, bs_action a, int *dir, bool *fast)
 
 static void press_button(bs_core *core, bs_playback *p)
 {
-    button list[5];
+    button list[BTN_COUNT];
     int n = button_list(p, list);
     if (p->ov_focus < 0 || p->ov_focus >= n)
         return;
@@ -472,6 +477,11 @@ static void press_button(bs_core *core, bs_playback *p)
         break;
     case BTN_HDR:
         toggle_hdr(core, p);
+        break;
+    case BTN_INFO:
+        bs_pb_info_toggle(core, p);
+        break;
+    case BTN_COUNT:
         break;
     }
 }
@@ -523,11 +533,14 @@ static void on_press(bs_core *core, bs_playback *p, bs_action a, int64_t now)
         bs_playback_toggle_pause(core, p);
         break;
     case BS_ACTION_BACK:
-        /* Overlay shown: Back hides it (v1 issue 16), else it asks
-         * "Stop watching?" (ticket 68). */
+        /* Overlay shown: Back hides it (v1 issue 16), then the Info
+         * Panel closes, else it asks "Stop watching?" (ticket 68). */
         if (p->ov_visible) {
             hide(p);
             p->input_note = "hid the Playback Overlay";
+        } else if (p->info_open) {
+            bs_pb_info_close(p);
+            p->input_note = "closed the Info Panel";
         } else {
             ask_stop(core, p, now);
         }
@@ -660,6 +673,7 @@ bool bs_pb_overlay_tick(bs_core *core, bs_playback *p, int64_t now)
             BS_LOG_I("playback", "paused 5 min: dimming the picture");
             p->dimmed = true;
             hide(p);
+            bs_pb_info_close(p);
             if (p->key_held)
                 cancel_hold(p, now);
             changed = true;
@@ -699,7 +713,7 @@ void bs_pb_overlay_build_model(const bs_playback *p, bs_screen_model *model, bs_
     if (!p->ov_visible)
         return;
     int section = bs_model_add_section(model, BS_SECTION_BUTTONS, NULL, 0);
-    button list[5];
+    button list[BTN_COUNT];
     int n = button_list(p, list);
     for (int i = 0; i < n; i++) {
         bs_model_item *item = bs_model_add_item(model, section, BS_CARD_TEXT, BS_SUBJECT_NONE, NULL);
@@ -719,6 +733,12 @@ void bs_pb_overlay_build_model(const bs_playback *p, bs_screen_model *model, bs_
             break;
         case BTN_HDR:
             bs_model_item_set_line(item, 0, "%s", p->hdr_on ? "HDR: On" : "HDR: Off");
+            break;
+        case BTN_INFO:
+            bs_model_item_set_line(item, 0, "Info");
+            item->selected = p->info_open;
+            break;
+        case BTN_COUNT:
             break;
         }
     }
